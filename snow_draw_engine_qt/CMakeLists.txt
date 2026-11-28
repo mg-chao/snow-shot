@@ -698,6 +698,10 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_TESTS)
     )
     add_test(NAME snow-canvas-eraser-widget-tests
         COMMAND snow-canvas-custom-renderer-tests --eraser-only)
+    add_test(NAME snow-canvas-free-draw-continuation-tests
+        COMMAND snow-canvas-custom-renderer-tests --free-draw-continuation-only)
+    set_tests_properties(snow-canvas-free-draw-continuation-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60)
     snow_shot_import_offscreen_platform(snow-canvas-custom-renderer-tests)
     snow_shot_offscreen_qpa_environment(_snow_canvas_reset_qpa_environment)
     add_test(NAME snow-canvas-crosshair-factory-tests
@@ -720,7 +724,8 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_TESTS)
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
         LABELS "unit")
     set_tests_properties(snow-canvas-document-reset-tests snow-canvas-render-state-tests
-        snow-canvas-filter-creation-tests snow-canvas-eraser-widget-tests PROPERTIES
+        snow-canvas-filter-creation-tests snow-canvas-eraser-widget-tests
+        snow-canvas-free-draw-continuation-tests PROPERTIES
         ENVIRONMENT "${_snow_canvas_reset_qpa_environment}"
         ENVIRONMENT_MODIFICATION
             "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"

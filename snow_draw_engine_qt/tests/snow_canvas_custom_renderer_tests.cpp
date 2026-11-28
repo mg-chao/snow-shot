@@ -1426,10 +1426,12 @@ void freeDrawContinuationRendersOneStrokeAndActivatedEndpoint() {
                                SnowCanvasShapeStylePropertyOpacity;
     require(canvas.setCanvasShapeStylePatch(style, properties, SnowCanvasShapeKind::FreeDraw),
             "free draw fixture style must apply");
-    auto pointer = [&](QEvent::Type type, QPointF position, bool pressed) {
+    auto pointer = [&](QEvent::Type type, QPointF position, bool pressed, bool snap = false) {
         const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+        Qt::KeyboardModifiers modifiers = Qt::ShiftModifier;
+        modifiers.setFlag(Qt::ControlModifier, snap);
         QMouseEvent event(type, position, position, button, pressed ? Qt::LeftButton : Qt::NoButton,
-                          Qt::ShiftModifier);
+                          modifiers);
         QEventLoop loop;
         bool batchProcessed = false;
         QObject::connect(&canvas, &SnowCanvasWidget::freeDrawMoveBatchProcessed, &loop, [&]() {
@@ -1448,17 +1450,17 @@ void freeDrawContinuationRendersOneStrokeAndActivatedEndpoint() {
     pointer(QEvent::MouseMove, QPointF(120, 80), true);
     pointer(QEvent::MouseButtonRelease, QPointF(120, 80), false);
     const QImage original = renderCanvas(canvas);
-    pointer(QEvent::MouseMove, QPointF(124, 82), false);
+    pointer(QEvent::MouseMove, QPointF(124, 82), false, true);
     const QImage snapped = renderCanvas(canvas);
     require(snapped.pixelColor(120, 80) == QColor(106, 189, 252),
             "hover must render the activated blue marker at the exact endpoint");
-    pointer(QEvent::MouseMove, QPointF(145, 105), false);
+    pointer(QEvent::MouseMove, QPointF(145, 105), false, true);
     require(renderCanvas(canvas) == original, "moving away must clear endpoint feedback");
     style.stroke = QColor(30, 220, 50);
     style.opacity = 1.0;
     require(canvas.setCanvasShapeStylePatch(style, properties, SnowCanvasShapeKind::FreeDraw),
             "different creation defaults must apply");
-    pointer(QEvent::MouseButtonPress, QPointF(124, 82), true);
+    pointer(QEvent::MouseButtonPress, QPointF(124, 82), true, true);
     pointer(QEvent::MouseMove, QPointF(190, 80), true);
     const QImage preview = renderCanvas(canvas);
     require(preview.pixelColor(70, 80) == original.pixelColor(70, 80),
@@ -1471,7 +1473,7 @@ void freeDrawContinuationRendersOneStrokeAndActivatedEndpoint() {
     require(renderCanvas(canvas) == original, "undo must restore the original rendered stroke");
     require(canvas.redo(), "continuation must redo");
     require(renderCanvas(canvas) == preview, "redo must restore the extended rendered stroke");
-    pointer(QEvent::MouseButtonPress, QPointF(40, 80), true);
+    pointer(QEvent::MouseButtonPress, QPointF(40, 80), true, true);
     pointer(QEvent::MouseMove, QPointF(20, 130), true);
     const QImage prepended = renderCanvas(canvas);
     pointer(QEvent::MouseButtonRelease, QPointF(20, 130), false);
@@ -1642,6 +1644,10 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--render-state-only"))) {
         renderStateCleanupPreservesDocument();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--free-draw-continuation-only"))) {
+        freeDrawContinuationRendersOneStrokeAndActivatedEndpoint();
         return 0;
     }
     freeDrawContinuationRendersOneStrokeAndActivatedEndpoint();

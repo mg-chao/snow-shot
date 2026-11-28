@@ -25,6 +25,7 @@ pub struct RetainedSceneComposer {
     topology_dirty: bool,
     document_dirty: bool,
     initialized: bool,
+    viewport: EditorViewportState,
     frame: FrameView,
     document_revision: u64,
     order_generation: u64,
@@ -95,6 +96,7 @@ impl RetainedSceneComposer {
             && !self.document_dirty
             && self.document_revision == document_revision
             && self.frame == frame
+            && !view.presentation_changed_since(self.viewport)
             && self.scene_input_revision == scene_input
             && self.overlay_input_revision == overlay_input
         {
@@ -232,6 +234,7 @@ impl RetainedSceneComposer {
         self.topology_dirty = false;
         self.pending.clear();
         self.initialized = true;
+        self.viewport = *view;
         self.frame = frame;
         if !changed {
             return;

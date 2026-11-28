@@ -112,22 +112,30 @@ impl FreeDrawData {
     }
 
     pub fn global_vertices(&self) -> Vec<Point<f64>> {
+        self.vertices.iter().map(self.vertex_transform()).collect()
+    }
+
+    pub fn global_endpoints(&self) -> Option<[Point<f64>; 2]> {
+        let transform = self.vertex_transform();
+        Some([
+            transform(self.vertices.first()?),
+            transform(self.vertices.last()?),
+        ])
+    }
+
+    fn vertex_transform(&self) -> impl Fn(&[f64; 2]) -> Point<f64> + '_ {
         let center = Point::new(self.x + self.width / 2.0, self.y + self.height / 2.0);
-        let cosine = self.rotation.cos();
-        let sine = self.rotation.sin();
-        self.vertices
-            .iter()
-            .map(|point| {
-                let x = self.x + point[0] * self.width;
-                let y = self.y + point[1] * self.height;
-                let dx = x - center.x;
-                let dy = y - center.y;
-                Point::new(
-                    center.x + dx * cosine - dy * sine,
-                    center.y + dx * sine + dy * cosine,
-                )
-            })
-            .collect()
+        let (sine, cosine) = self.rotation.sin_cos();
+        move |point| {
+            let x = self.x + point[0] * self.width;
+            let y = self.y + point[1] * self.height;
+            let dx = x - center.x;
+            let dy = y - center.y;
+            Point::new(
+                center.x + dx * cosine - dy * sine,
+                center.y + dx * sine + dy * cosine,
+            )
+        }
     }
 
     pub fn path_commands(&self) -> Vec<PathCommand> {

@@ -67,7 +67,11 @@ impl Engine {
             || self.editor.overlay_input_revision() != before_overlay_revision
         {
             self.refresh_all_viewports()?.changed_viewports
-        } else if self.viewport_slot(id)?.view != before_view {
+        } else if self
+            .viewport_slot(id)?
+            .view
+            .presentation_changed_since(before_view)
+        {
             self.refresh_single_viewport(id)?.changed_viewports
         } else {
             Vec::new()
@@ -119,7 +123,11 @@ impl Engine {
                 interaction: update.interaction,
                 changed_viewports: result.changed_viewports,
             })
-        } else if self.viewport_slot(id)?.view != before_view {
+        } else if self
+            .viewport_slot(id)?
+            .view
+            .presentation_changed_since(before_view)
+        {
             let result = self.refresh_single_viewport(id)?;
             Ok(InputUpdate {
                 interaction: update.interaction,

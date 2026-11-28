@@ -1,5 +1,7 @@
 mod connection_overlay;
 mod element;
+#[cfg(test)]
+mod endpoint_snap_tests;
 mod host_controls;
 mod overlay_geometry;
 mod selection_guides;
@@ -24,9 +26,10 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, KeyDownEvent, KeyUpEvent,
-    LayoutId, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
-    Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Style, Subscription, Task,
-    UTF16Selection, Window, div, fill, point, prelude::*, px, relative, rgb, rgba,
+    LayoutId, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Style,
+    Subscription, Task, UTF16Selection, Window, div, fill, point, prelude::*, px, relative, rgb,
+    rgba,
 };
 use snow_draw_engine as draw;
 use unicode_segmentation::UnicodeSegmentation;
@@ -127,6 +130,8 @@ pub struct CanvasView {
     caret_blink_task: Option<Task<()>>,
     text_selection_overlay: text_overlay::TextSelectionOverlay,
     selecting_text: bool,
+    pointer_over_canvas: bool,
+    pointer_window_was_hovered: bool,
     pan: Option<(Point<Pixels>, draw::Camera)>,
     space_down: bool,
     space_key: Option<String>,
@@ -236,6 +241,8 @@ impl CanvasView {
             caret_blink_task: None,
             text_selection_overlay: Default::default(),
             selecting_text: false,
+            pointer_over_canvas: false,
+            pointer_window_was_hovered: false,
             pan: None,
             space_down: false,
             space_key: None,
@@ -854,6 +861,8 @@ impl CanvasView {
         self.space_down = false;
         self.space_key = None;
         self.selecting_text = false;
+        self.pointer_over_canvas = false;
+        self.pointer_window_was_hovered = false;
         window.release_pointer();
         match self
             .session
@@ -872,13 +881,13 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.input_with_consumption(event, hitbox, window, cx);
+        self.input_with_consumption(event, Some(hitbox), window, cx);
     }
 
     fn input_with_consumption(
         &mut self,
         event: draw::InputEvent,
-        hitbox: &Hitbox,
+        hitbox: Option<&Hitbox>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -886,7 +895,11 @@ impl CanvasView {
             Ok(update) => {
                 let consumed = update.interaction.consumed;
                 match update.interaction.capture {
-                    draw::PointerCaptureCommand::Capture(_) => window.capture_pointer(hitbox.id),
+                    draw::PointerCaptureCommand::Capture(_) => {
+                        if let Some(hitbox) = hitbox {
+                            window.capture_pointer(hitbox.id);
+                        }
+                    }
                     draw::PointerCaptureCommand::Release => window.release_pointer(),
                     _ => {}
                 }
@@ -925,6 +938,8 @@ impl Render for CanvasView {
             .key_context("SnowCanvas")
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
+            .on_modifiers_changed(cx.listener(Self::canvas_modifiers_changed))
+            .on_mouse_exit(cx.listener(|this, _, window, cx| this.leave_canvas_pointer(window, cx)))
             .child(element::CanvasElement { view: cx.entity() })
     }
 }

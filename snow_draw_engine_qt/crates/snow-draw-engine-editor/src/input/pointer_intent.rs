@@ -1,4 +1,5 @@
 use super::*;
+use crate::snapping::EndpointSnapKind;
 
 impl Editor {
     pub(crate) fn resolve_primary_pointer_intent(
@@ -31,6 +32,34 @@ impl Editor {
         {
             return PrimaryPointerIntent::BeginSelectionInteraction { target };
         }
+        let hit = self.resolve_canvas_hit(document, policy, canvas_point, true);
+        if modifiers.ctrl {
+            if let CanvasHit::ArrowHandle(target @ ArrowHitTarget::Endpoint(_)) = hit
+                && self
+                    .selected_single_arrow_snapshot(document)
+                    .is_some_and(|(_, arrow)| arrow.is_line())
+            {
+                return PrimaryPointerIntent::BeginSelectedArrowInteraction { target };
+            }
+            if self.state.active_tool == ActiveTool::Line
+                && !modifiers.alt
+                && matches!(
+                    hit,
+                    CanvasHit::Empty | CanvasHit::EligibleElement(_, ElementKind::Line)
+                )
+                && let Some(target) = self.nearby_endpoint(
+                    document,
+                    canvas_point,
+                    EndpointSnapKind::Line,
+                    None,
+                    |_| true,
+                )
+            {
+                return PrimaryPointerIntent::BeginSnappedLine {
+                    point: target.point,
+                };
+            }
+        }
         if modifiers.shift
             && policy.allow_shift_toggle
             && let CanvasHit::EligibleElement(id, _) =
@@ -39,7 +68,6 @@ impl Editor {
             return PrimaryPointerIntent::ToggleSelection { id };
         }
 
-        let hit = self.resolve_canvas_hit(document, policy, canvas_point, true);
         if self.state.active_distance_value_owner.is_none()
             && !modifiers.shift
             && !modifiers.alt
@@ -85,15 +113,6 @@ impl Editor {
                     id,
                     ElementKind::Distance | ElementKind::Angle | ElementKind::Bracket,
                 ) => PrimaryPointerIntent::BeginArrowElementInteraction { id },
-                CanvasHit::EligibleElement(_, ElementKind::Line)
-                    if self.state.active_tool == ActiveTool::Line
-                        && !modifiers.alt
-                        && self
-                            .nearby_line_endpoint(document, canvas_point, None)
-                            .is_some() =>
-                {
-                    PrimaryPointerIntent::EmptyCanvas
-                }
                 CanvasHit::EligibleElement(id, ElementKind::Line) => {
                     PrimaryPointerIntent::BeginArrowElementInteraction { id }
                 }
@@ -213,7 +232,9 @@ impl Editor {
                 CursorStyle::Text,
                 (!self.state.selection.contains(id)).then_some(id),
             ),
-            PrimaryPointerIntent::EmptyCanvas => (policy.default_cursor, None),
+            PrimaryPointerIntent::EmptyCanvas | PrimaryPointerIntent::BeginSnappedLine { .. } => {
+                (policy.default_cursor, None)
+            }
         }
     }
 }

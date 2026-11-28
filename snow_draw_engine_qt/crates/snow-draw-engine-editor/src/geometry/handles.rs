@@ -102,6 +102,7 @@ pub(crate) struct SelectionEditPreview {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ArrowEditPreview {
+    pub(crate) endpoint_snap: Option<crate::snapping::EndpointSnap>,
     pub(crate) arrow: ArrowData,
     pub(crate) reorder_targets: Vec<ElementId>,
     pub(crate) next_mode: Option<ArrowEditMode>,

@@ -67,6 +67,10 @@ impl Element for CanvasElement {
             {
                 window.capture_pointer(hitbox.id);
             }
+            // GPUI's Windows backend refreshes on WM_MOUSELEAVE without sending MouseExitEvent.
+            if cfg!(target_os = "windows") {
+                this.reconcile_window_pointer_hover(window.is_window_hovered(), window, cx);
+            }
             this.prepare_display_frame(window, cx);
         });
         hitbox
@@ -188,11 +192,15 @@ impl Element for CanvasElement {
         let entity = self.view.downgrade();
         let hit = hitbox.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase.bubble()
-                && (hit.is_hovered_at(event.position, window)
-                    || window.captured_hitbox() == Some(hit.id))
-            {
-                let _ = entity.update(cx, |this, cx| this.mouse_move(event, &hit, window, cx));
+            if phase.bubble() {
+                let inside = hit.is_hovered_at(event.position, window);
+                let _ = entity.update(cx, |this, cx| {
+                    if inside || window.captured_hitbox() == Some(hit.id) {
+                        this.mouse_move(event, &hit, window, cx);
+                    } else {
+                        this.leave_canvas_pointer(window, cx);
+                    }
+                });
             }
         });
         let entity = self.view.downgrade();
@@ -291,6 +299,7 @@ impl CanvasView {
         if !self.options.interaction_enabled {
             return;
         }
+        self.track_canvas_pointer(window.is_window_hovered());
         self.focus.focus(window, cx);
         if event.button == MouseButton::Middle || self.space_down {
             let space = self.space_down;
@@ -377,7 +386,7 @@ impl CanvasView {
                 event.modifiers,
                 cx,
             ),
-            hitbox,
+            Some(hitbox),
             window,
             cx,
         );
@@ -467,6 +476,7 @@ impl CanvasView {
         if self.draft.is_some() {
             return;
         }
+        self.track_canvas_pointer(window.is_window_hovered());
         self.input(
             self.pointer(
                 draw::PointerEventType::Move,
@@ -476,6 +486,70 @@ impl CanvasView {
                 cx,
             ),
             hitbox,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn track_canvas_pointer(&mut self, window_hovered: bool) {
+        self.pointer_over_canvas = true;
+        self.pointer_window_was_hovered |= window_hovered;
+    }
+
+    pub(super) fn reconcile_window_pointer_hover(
+        &mut self,
+        window_hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pointer_window_was_hovered
+            && !window_hovered
+            && !self.document.engine().has_pointer_capture()
+        {
+            self.leave_canvas_pointer(window, cx);
+        }
+    }
+
+    pub(super) fn leave_canvas_pointer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pointer_window_was_hovered = false;
+        if !std::mem::take(&mut self.pointer_over_canvas)
+            || self.pan.is_some()
+            || self.draft.is_some()
+        {
+            return;
+        }
+        let event = self.pointer(
+            draw::PointerEventType::Leave,
+            window.mouse_position(),
+            None,
+            Modifiers::default(),
+            cx,
+        );
+        self.input_with_consumption(event, None, window, cx);
+    }
+
+    pub(super) fn canvas_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.options.interaction_enabled
+            || !self.pointer_over_canvas
+            || self.pan.is_some()
+            || self.draft.is_some()
+        {
+            return;
+        }
+        // A modifier snapshot uses the key path without invoking a drawing shortcut.
+        self.input_with_consumption(
+            draw::InputEvent::Key(draw::KeyEvent {
+                event_type: draw::KeyEventType::KeyUp,
+                key_code: draw::KeyCode::Unknown,
+                modifiers: modifiers(event.modifiers, cx),
+                repeat: false,
+            }),
+            None,
             window,
             cx,
         );

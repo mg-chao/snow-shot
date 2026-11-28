@@ -55,6 +55,7 @@ struct ScreenshotShortcutHintRow {
     QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Auto-align"),
     QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Delete selected elements"),
     QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Draw straight line"),
+    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Endpoint snapping"),
     QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Mouse wheel"),
     QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "%1 + %2"),
 };
@@ -169,6 +170,9 @@ screenshotShortcutHintSelectionModeForContext(const ScreenshotShortcutHintContex
     }
     if (sourceText == QStringLiteral("Draw straight line: Shift")) {
         return row("Draw straight line", display.modifierText(Qt::ShiftModifier));
+    }
+    if (sourceText == QStringLiteral("Endpoint snapping: Ctrl")) {
+        return row("Endpoint snapping", display.modifierText(Qt::ControlModifier));
     }
     const QString text = screenshotShortcutHintText(source);
     const qsizetype separator = screenshotShortcutHintSeparatorIndex(text);
@@ -468,6 +472,7 @@ screenshotShortcutHintRows(const ScreenshotShortcutHintContext& context) {
         break;
     case ScreenshotActiveTool::Brush:
         append(rows, "Draw straight line: Shift");
+        append(rows, "Endpoint snapping: Ctrl");
         append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::FreeDraw));
         append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::FreeDraw));
         append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::FreeDraw));

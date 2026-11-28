@@ -495,7 +495,10 @@ pub struct EditorPresentationState {
     pub duplicate_preview: Option<snow_draw_engine_document::Transaction>,
     pub creation_preview: Option<ElementCreationPreview>,
     pub distance_creation_text: Option<(ElementId, TextData)>,
+    /// The continuation target while hovering with the Brush tool.
     pub free_draw_endpoint: Option<Point<f64>>,
+    /// The live endpoint marker for Brush continuation or Line placement.
+    pub endpoint_snap_marker: Option<Point<f64>>,
     pub free_draw_replacement: Option<(ElementId, Arc<FreeDrawPreview>)>,
     pub active_text_draft: Option<ActiveTextDraftPresentation>,
     pub shape_bound_text_preview: Option<crate::ShapeBoundTextPreview>,
@@ -545,12 +548,21 @@ pub fn selection_box_visible_for_members(
         )
 }
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EndpointSnapPointer {
+    pub(crate) event: snow_draw_engine_interaction::PointerEvent,
+    pub(crate) generation: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorViewportState {
     pub surface: SurfaceSize,
     pub camera: Camera,
     pub snap_guide_targets: SnapGuideTargets,
     pub distance_pixel_scale: Point<f64>,
+    #[doc(hidden)]
+    pub endpoint_snap_pointer: Option<EndpointSnapPointer>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -565,6 +577,7 @@ impl Default for EditorViewportState {
             surface: SurfaceSize::default(),
             snap_guide_targets: SnapGuideTargets::default(),
             distance_pixel_scale: Point::new(1.0, 1.0),
+            endpoint_snap_pointer: None,
             camera: Camera {
                 center: Point::default(),
                 zoom: 1.0,
@@ -574,6 +587,28 @@ impl Default for EditorViewportState {
 }
 
 impl EditorViewportState {
+    /// Pointer tracking affects presentation only while an endpoint can be snapped.
+    pub fn presentation_changed_since(self, previous: Self) -> bool {
+        let marker_input = |pointer: Option<EndpointSnapPointer>| {
+            pointer
+                .filter(|pointer| pointer.event.modifiers.ctrl)
+                .map(|pointer| {
+                    (
+                        pointer.event.position,
+                        pointer.event.modifiers.alt,
+                        pointer.generation,
+                    )
+                })
+        };
+        let view_without_pointer = |view| Self {
+            endpoint_snap_pointer: None,
+            ..view
+        };
+        view_without_pointer(self) != view_without_pointer(previous)
+            || marker_input(self.endpoint_snap_pointer)
+                != marker_input(previous.endpoint_snap_pointer)
+    }
+
     pub fn set_surface_size(&mut self, width: u32, height: u32) {
         self.surface = SurfaceSize { width, height };
     }

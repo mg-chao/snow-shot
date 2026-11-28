@@ -522,6 +522,10 @@
             <translation>Нарисовать прямую линию</translation>
         </message>
         <message>
+            <source>Endpoint snapping</source>
+            <translation>Привязка к конечным точкам</translation>
+        </message>
+        <message>
             <source>Fixed-angle rotation</source>
             <translation>Поворот на фиксированный угол</translation>
         </message>

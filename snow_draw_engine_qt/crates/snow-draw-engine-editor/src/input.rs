@@ -1,5 +1,6 @@
 use super::*;
 
+mod endpoint_snap;
 mod hit_resolution;
 mod non_pointer;
 mod pointer_idle;
@@ -29,9 +30,22 @@ impl Editor {
         self.state.pending_new_text_draft = false;
         self.state.pending_speech_bubble_text_edit = None;
         let mut interaction = match event {
-            InputEvent::Pointer(pointer) => self.process_pointer_event(document, pointer),
+            InputEvent::Pointer(pointer) => {
+                let was_idle = matches!(self.state.interaction, InteractionState::Idle);
+                let generation = self.endpoint_snap_generation;
+                let output = self.process_pointer_event(document, pointer)?;
+                self.track_endpoint_snap_pointer(pointer, was_idle, generation);
+                Ok(output)
+            }
             InputEvent::Wheel(wheel) => self.process_wheel_event(document, wheel),
-            InputEvent::Key(key) => self.process_key_event(document, key),
+            InputEvent::Key(key) => {
+                let mut output = self.process_key_event(document, key)?;
+                if !key.repeat && !output.consumed {
+                    output.cursor =
+                        self.refresh_endpoint_snap_modifiers(document, key.modifiers)?;
+                }
+                Ok(output)
+            }
             InputEvent::FocusLost => self.handle_focus_lost(document),
         }?;
         if std::mem::take(&mut self.pending_capture_release)
@@ -565,11 +579,14 @@ mod stroke_cursor_tests {
         );
         assert!(!editor.state.stroke_cursor_active);
 
+        let InputEvent::Pointer(mut endpoint_move) =
+            pointer(PointerEventType::Move, Point::new(60.0, 80.0))
+        else {
+            unreachable!()
+        };
+        endpoint_move.modifiers.ctrl = true;
         let endpoint_hover = editor
-            .process_input(
-                &document,
-                pointer(PointerEventType::Move, Point::new(60.0, 80.0)),
-            )
+            .process_input(&document, InputEvent::Pointer(endpoint_move))
             .unwrap();
         assert_eq!(
             endpoint_hover.interaction.cursor,

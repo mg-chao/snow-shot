@@ -4,9 +4,11 @@
 
 #include <QApplication>
 #include <QFocusEvent>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPointingDevice>
 #include <QTabletEvent>
@@ -178,6 +180,46 @@ void nativeStrokeCommitsOnceAndKeepsMouseUsable() {
             "a real mouse remains usable after native tablet drawing and produces its own stroke");
 }
 
+void stationaryEndpointFeedbackFollowsModifierKeys() {
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(320, 240);
+    canvas.show();
+    QApplication::processEvents();
+    // Snow Shot rebuilds key events with its command-key resolver installed.
+    canvas.setCommandKeyResolver([](const QKeyEvent& event) { return Qt::Key(event.key()); });
+    require(canvas.setCanvasTool(SnowCanvasTool::Line), "activate the Line endpoint fixture");
+
+    const QPoint endpoint(215, 70);
+    mouse(canvas, QEvent::MouseButtonPress, {40, 70}, Qt::MouseEventNotSynthesized, 100);
+    mouse(canvas, QEvent::MouseButtonRelease, endpoint, Qt::MouseEventNotSynthesized, 110);
+    require(runtime.hasDocumentContent(), "draw a Line with a visible endpoint");
+    require(canvas.setCanvasTool(SnowCanvasTool::Select) &&
+                canvas.setCanvasTool(SnowCanvasTool::Line),
+            "leave the target Line unselected");
+
+    const QPointF nearby = endpoint + QPoint(0, 6);
+    QMouseEvent hover(QEvent::MouseMove, nearby, canvas.mapToGlobal(nearby), Qt::NoButton,
+                      Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &hover);
+    const QColor markerColor(106, 189, 252);
+    const auto hasMarker = [&] {
+        QImage image(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        canvas.render(&image);
+        return image.pixelColor(endpoint) == markerColor;
+    };
+    require(!hasMarker(), "moving near the endpoint with no key held shows no marker");
+
+    QKeyEvent press(QEvent::KeyPress, Qt::Key_Control, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &press);
+    require(hasMarker(), "pressing the snapping modifier paints the filled endpoint circle");
+
+    QKeyEvent release(QEvent::KeyRelease, Qt::Key_Control, Qt::ControlModifier);
+    QApplication::sendEvent(&canvas, &release);
+    require(!hasMarker(), "releasing the modifier erases the marker with no pointer movement");
+}
+
 void unhandledToolsAndCancelledTabletStreamsKeepTheirExistingBehavior() {
     QPointingDevice pen(QStringLiteral("cancel tablet"), 45, QInputDevice::DeviceType::Stylus,
                         QPointingDevice::PointerType::Pen,
@@ -260,6 +302,7 @@ int main(int argc, char** argv) {
     QApplication app(argc, argv);
     adapterPreservesAvailablePressureAndTimestamps();
     nativeStrokeCommitsOnceAndKeepsMouseUsable();
+    stationaryEndpointFeedbackFollowsModifierKeys();
     unhandledToolsAndCancelledTabletStreamsKeepTheirExistingBehavior();
     barrelButtonsPreserveTheOwnedTipStroke();
     return 0;
