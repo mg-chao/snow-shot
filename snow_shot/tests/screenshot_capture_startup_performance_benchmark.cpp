@@ -19,12 +19,15 @@
 #include <objbase.h>
 #include <psapi.h>
 
+#include "screenshot_capture_desktop_probe.h"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -34,6 +37,7 @@
 
 namespace {
 using namespace std::chrono_literals;
+using namespace capture_startup;
 
 template <typename T> class ComPtr final {
   public:
@@ -225,29 +229,12 @@ bool invoke(IUIAutomationElement& element) {
     return false;
 }
 
-LONG absoluteCoordinate(LONG value, LONG origin, LONG extent) {
-    return extent <= 1
-               ? 0
-               : static_cast<LONG>((static_cast<double>(value - origin) * 65535.0) / (extent - 1));
-}
-
-void sendMouse(int x, int y, DWORD flags) {
-    const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN),
-               top = GetSystemMetrics(SM_YVIRTUALSCREEN);
-    const LONG width = GetSystemMetrics(SM_CXVIRTUALSCREEN),
-               height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-    INPUT input{};
-    input.type = INPUT_MOUSE;
-    input.mi.dx = absoluteCoordinate(x, left, width);
-    input.mi.dy = absoluteCoordinate(y, top, height);
-    input.mi.dwFlags = flags | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    require(SendInput(1, &input, sizeof(input)) == 1, "SendInput failed");
-}
-
-void rightClickAt(int x, int y) {
-    sendMouse(x, y, MOUSEEVENTF_MOVE);
-    sendMouse(x, y, MOUSEEVENTF_RIGHTDOWN);
-    sendMouse(x, y, MOUSEEVENTF_RIGHTUP);
+void dismissWithRightClick() {
+    INPUT buttons[2]{};
+    buttons[0].type = buttons[1].type = INPUT_MOUSE;
+    buttons[0].mi.dwFlags = MOUSEEVENTF_RIGHTDOWN;
+    buttons[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
+    require(SendInput(2, buttons, sizeof(INPUT)) == 2, "could not dismiss the screenshot");
 }
 
 bool probeColorNear(COLORREF actual, COLORREF expected, int tolerance = 24) {
@@ -266,105 +253,244 @@ QString probeColorName(COLORREF color) {
         .arg(static_cast<int>(GetBValue(color)));
 }
 
-// Solid-color topmost window used as capture content that the revealed overlay
-// must show. Recoloring it after the reveal discriminates a fresh overlay frame
-// (shows the capture-time color) from a blank or stale overlay (shows the live
-// desktop or an older capture).
+// The two topmost windows supply distinct captured pixels inside and outside the
+// selection. Alternating their colors exposes a stale image on either side.
 class RevealProbeFixture final {
   public:
-    explicit RevealProbeFixture(const RECT& workArea) {
-        constexpr int kWidth = 128;
-        constexpr int kHeight = 96;
-        const int x = workArea.left + std::max<LONG>(64, (workArea.right - workArea.left) / 5);
-        const int y = workArea.top + std::max<LONG>(64, (workArea.bottom - workArea.top) / 5);
+    explicit RevealProbeFixture(const RECT& workArea)
+        : m_center{(workArea.left + workArea.right) / 2, (workArea.top + workArea.bottom) / 2} {
+        require(workArea.right - workArea.left >= 800 && workArea.bottom - workArea.top >= 450,
+                "the fixture requires a work area of at least 800 by 450 physical pixels");
         WNDCLASSEXW windowClass{};
         windowClass.cbSize = sizeof(windowClass);
-        windowClass.lpfnWndProc = DefWindowProcW;
+        windowClass.lpfnWndProc = &paint;
         windowClass.hInstance = GetModuleHandleW(nullptr);
-        windowClass.hbrBackground = CreateSolidBrush(kCaptureColors[0]);
         windowClass.lpszClassName = L"SnowShotRevealProbeFixture";
         require(RegisterClassExW(&windowClass) != 0,
                 "could not register the reveal probe fixture class");
-        m_window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, windowClass.lpszClassName,
-                                   L"Snow Shot reveal probe", WS_POPUP, x, y, kWidth, kHeight,
-                                   nullptr, nullptr, windowClass.hInstance, nullptr);
-        require(m_window != nullptr, "could not create the reveal probe fixture window");
-        ShowWindow(m_window, SW_SHOWNOACTIVATE);
-        applyColor(kCaptureColors[0]);
-        if (!probeColorNear(centerPixel(), kCaptureColors[0])) {
-            std::cerr << "reveal probe fixture did not composite; reads "
-                      << probeColorName(centerPixel()).toStdString() << '\n';
-        }
+        m_target = createWindow(m_center.x - 180, m_center.y - 120, 360, 240,
+                                L"Snow Shot selection target");
+        m_outside = createWindow(m_center.x - 375, m_center.y - 80, 160, 160,
+                                 L"Snow Shot background probe");
+        setVerificationColors();
     }
 
     ~RevealProbeFixture() {
-        if (m_window != nullptr) {
-            DestroyWindow(m_window);
-        }
+        DestroyWindow(m_outside);
+        DestroyWindow(m_target);
+        UnregisterClassW(L"SnowShotRevealProbeFixture", GetModuleHandleW(nullptr));
     }
 
-    RevealProbeFixture(const RevealProbeFixture&) = delete;
-    RevealProbeFixture& operator=(const RevealProbeFixture&) = delete;
-
-    void setColor(COLORREF color) {
-        applyColor(color);
+    [[nodiscard]] POINT cursor() const {
+        return m_center;
     }
 
-    [[nodiscard]] COLORREF captureColorAt(int captureIndex) const {
-        return kCaptureColors[(captureIndex - 1) % static_cast<int>(kCaptureColorCount)];
+    [[nodiscard]] UINT dpi() const {
+        return GetDpiForWindow(m_target);
     }
 
-    [[nodiscard]] COLORREF centerPixel() const {
-        require(SUCCEEDED(DwmFlush()), "reveal probe could not flush composition");
-        RECT client{};
-        require(GetClientRect(m_window, &client) != FALSE,
-                "reveal probe could not query its client rect");
-        POINT center{client.right / 2, client.bottom / 2};
-        require(ClientToScreen(m_window, &center) != FALSE,
-                "reveal probe could not map its center to the desktop");
-        HDC screen = GetDC(nullptr);
-        require(screen != nullptr, "reveal probe could not access the desktop DC");
-        const COLORREF pixel = GetPixel(screen, center.x, center.y);
-        ReleaseDC(nullptr, screen);
-        require(pixel != CLR_INVALID, "reveal probe could not read the desktop pixel");
-        return pixel;
+    [[nodiscard]] ProbePoints points(bool smartSelection) const {
+        // Manual selection can show the picker below the cursor after the desktop presents.
+        const LONG secondTargetY = smartSelection ? 65 : -65;
+        return {{{m_center.x - 120, m_center.y - 65},
+                 {m_center.x + 120, m_center.y + secondTargetY},
+                 {m_center.x - 330, m_center.y - 45},
+                 {m_center.x - 260, m_center.y + 45}}};
     }
 
-    static constexpr COLORREF kPostCaptureColor = RGB(47, 91, 213);
+    ProbePixels setCaptureColors(int captureIndex) {
+        const bool odd = captureIndex % 2 != 0;
+        return setColors(odd ? RGB(14, 205, 68) : RGB(226, 25, 126),
+                         odd ? RGB(220, 46, 20) : RGB(29, 140, 232));
+    }
+
+    ProbePixels setVerificationColors() {
+        return setColors(RGB(40, 63, 251), RGB(104, 230, 20));
+    }
 
   private:
-    static constexpr COLORREF kCaptureColors[] = {RGB(20, 173, 109), RGB(194, 33, 71)};
-    static constexpr std::size_t kCaptureColorCount = 2;
-
-    void applyColor(COLORREF color) {
-        HBRUSH brush = CreateSolidBrush(color);
-        require(brush != nullptr, "reveal probe could not create a color brush");
-        const LONG_PTR previous =
-            SetClassLongPtrW(m_window, GCLP_HBRBACKGROUND, reinterpret_cast<LONG_PTR>(brush));
-        if (previous != 0) {
-            DeleteObject(reinterpret_cast<HBRUSH>(previous));
-        }
-        InvalidateRect(m_window, nullptr, TRUE);
-        pumpMessagesFor(15);
-        RedrawWindow(m_window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ERASE);
+    static LRESULT CALLBACK paint(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+        if (message != WM_PAINT)
+            return DefWindowProcW(window, message, wparam, lparam);
+        PAINTSTRUCT painting{};
+        const HDC dc = BeginPaint(window, &painting);
+        SetDCBrushColor(dc, static_cast<COLORREF>(GetWindowLongPtrW(window, GWLP_USERDATA)));
+        FillRect(dc, &painting.rcPaint, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        EndPaint(window, &painting);
+        return 0;
     }
 
-    HWND m_window = nullptr;
+    static HWND createWindow(int x, int y, int width, int height, const wchar_t* title) {
+        const HWND window = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"SnowShotRevealProbeFixture", title, WS_POPUP, x, y,
+            width, height, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        require(window != nullptr, "could not create the desktop probe window");
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        return window;
+    }
+
+    static void setColor(HWND window, COLORREF color) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, color);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+    }
+
+    ProbePixels setColors(COLORREF target, COLORREF outside) {
+        setColor(m_target, target);
+        setColor(m_outside, outside);
+        return {target, target, outside, outside};
+    }
+
+    POINT m_center;
+    HWND m_target = nullptr;
+    HWND m_outside = nullptr;
 };
 
-QVector<RECT> monitors() {
-    QVector<RECT> result;
+struct Monitor {
+    HMONITOR handle;
+    RECT bounds;
+    RECT workArea;
+    DWORD refreshRate;
+};
+
+QVector<Monitor> monitors() {
+    QVector<Monitor> result;
     EnumDisplayMonitors(
         nullptr, nullptr,
         [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
-            MONITORINFO info{};
+            MONITORINFOEXW info{};
             info.cbSize = sizeof(info);
-            GetMonitorInfoW(monitor, &info);
-            static_cast<QVector<RECT>*>(reinterpret_cast<void*>(data))->push_back(info.rcWork);
+            if (!GetMonitorInfoW(monitor, reinterpret_cast<LPMONITORINFO>(&info)))
+                return TRUE;
+            DEVMODEW mode{};
+            mode.dmSize = sizeof(mode);
+            const DWORD refreshRate =
+                EnumDisplaySettingsExW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode, 0)
+                    ? mode.dmDisplayFrequency
+                    : 0;
+            static_cast<QVector<Monitor>*>(reinterpret_cast<void*>(data))
+                ->push_back({monitor, info.rcMonitor, info.rcWork, refreshRate});
             return TRUE;
         },
         reinterpret_cast<LPARAM>(&result));
     return result;
+}
+
+ProbePixels screenPixels(const ProbePoints& points) {
+    const HDC screen = GetDC(nullptr);
+    require(screen != nullptr, "could not access the desktop DC");
+    ProbePixels pixels{};
+    for (std::size_t i = 0; i < points.size(); ++i)
+        pixels[i] = GetPixel(screen, points[i].x, points[i].y);
+    ReleaseDC(nullptr, screen);
+    require(std::none_of(pixels.begin(), pixels.end(),
+                         [](COLORREF pixel) { return pixel == CLR_INVALID; }),
+            "could not read the desktop probe pixels");
+    return pixels;
+}
+
+bool pixelsNear(const ProbePixels& actual, const ProbePixels& expected, int tolerance = 10) {
+    return std::equal(actual.begin(), actual.end(), expected.begin(),
+                      [tolerance](auto a, auto b) { return probeColorNear(a, b, tolerance); });
+}
+
+COLORREF dimmed(COLORREF pixel) {
+    // The fixture uses the default #00000080 screenshot selection mask.
+    return RGB(GetRValue(pixel) / 2, GetGValue(pixel) / 2, GetBValue(pixel) / 2);
+}
+
+ProbePixels expectedOverlayPixels(ProbePixels live, bool smartSelection) {
+    for (std::size_t i = smartSelection ? 2 : 0; i < live.size(); ++i)
+        live[i] = dimmed(live[i]);
+    return live;
+}
+
+ProbePixels desktopPixels(ProbePixels srgb, bool linear) {
+    if (!linear)
+        return srgb;
+    const auto channel = [](std::uint8_t byte) {
+        const double value = byte / 255.0;
+        const double linearValue =
+            value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        return qRound(255.0 * linearValue);
+    };
+    for (auto& pixel : srgb) {
+        pixel =
+            RGB(channel(GetRValue(pixel)), channel(GetGValue(pixel)), channel(GetBValue(pixel)));
+    }
+    return srgb;
+}
+
+QJsonArray reportPixels(const ProbePixels& pixels) {
+    QJsonArray values;
+    for (const auto pixel : pixels)
+        values.append(probeColorName(pixel));
+    return values;
+}
+
+template <typename Predicate>
+DesktopFrame waitForDesktopFrame(DesktopProbe& desktop, std::int64_t after, int timeoutMs,
+                                 Predicate matches) {
+    const std::unique_ptr<void, decltype(&CloseHandle)> ready(
+        CreateEventW(nullptr, TRUE, FALSE, nullptr), CloseHandle);
+    require(ready != nullptr, "could not create a desktop observer event");
+    DesktopFrame result;
+    std::exception_ptr error;
+    // Keep the fixture's HWND owner responsive to the app's native accessibility queries
+    // while DXGI waits for the next display frame.
+    std::jthread observer([&] {
+        try {
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+            while (std::chrono::steady_clock::now() < deadline) {
+                const DesktopFrame frame = desktop.nextFrame(4);
+                if (frame.presentCounter > after && matches(frame.pixels)) {
+                    result = frame;
+                    break;
+                }
+            }
+        } catch (...) {
+            error = std::current_exception();
+        }
+        SetEvent(ready.get());
+    });
+    const HANDLE waitHandle = ready.get();
+    MSG message{};
+    for (;;) {
+        const DWORD state =
+            MsgWaitForMultipleObjectsEx(1, &waitHandle, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (state == WAIT_OBJECT_0)
+            break;
+        require(state == WAIT_OBJECT_0 + 1, "desktop observer message wait failed");
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+    observer.join();
+    if (error)
+        std::rethrow_exception(error);
+    require(result.presentCounter != 0, "timed out waiting for a composed desktop change");
+    return result;
+}
+
+void triggerShortcut() {
+    INPUT key[2]{};
+    key[0].type = key[1].type = INPUT_KEYBOARD;
+    key[0].ki.wVk = key[1].ki.wVk = VK_F22;
+    key[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    require(SendInput(2, key, sizeof(INPUT)) == 2, "could not send the screenshot shortcut");
+}
+
+qint64 idleWorkingSet(ChildProcess& child) {
+    std::array<qint64, 3> samples{};
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        if (i != 0)
+            pumpMessagesFor(100);
+        samples[i] = child.workingSetBytes(false);
+    }
+    std::sort(samples.begin(), samples.end());
+    require(samples.front() > 0, "could not read the application working set");
+    return samples[1];
 }
 
 int traceLineCount(const QString& path) {
@@ -439,6 +565,10 @@ QVector<MetricSource> derivedMetrics() {
     };
     return {
         {QStringLiteral("end_to_end"),
+         [](const QJsonObject& record) {
+             return record.value(QStringLiteral("trigger_to_first_frame_ns")).toInteger();
+         }},
+        {QStringLiteral("workflow_to_dwm_flush"),
          [](const QJsonObject& record) {
              return record.value(QStringLiteral("end_to_end_ns")).toInteger();
          }},
@@ -554,7 +684,7 @@ bool runSelfTest() {
     milestones[QStringLiteral("capture.native_returned")] = 5000000;
     milestones[QStringLiteral("capture.ui_finish_entry")] = 8000000;
     record.insert(QStringLiteral("milestones_ns"), milestones);
-    record.insert(QStringLiteral("end_to_end_ns"), 20000000);
+    record.insert(QStringLiteral("trigger_to_first_frame_ns"), 20000000);
     const auto metrics = derivedMetrics();
     bool hasEndToEnd = false;
     bool hasMarshalling = false;
@@ -598,7 +728,14 @@ bool runSelfTest() {
         record.insert(QStringLiteral("milestones_ns"), invalid);
         return !revealPaintOrderValid(record);
     };
-    return rejects(QStringLiteral("presentation.window.canvas.paint_begin"), 9000000) &&
+    const ProbePixels live{RGB(10, 200, 100), RGB(10, 200, 100), RGB(208, 50, 20),
+                           RGB(208, 50, 20)};
+    const ProbePixels selected = expectedOverlayPixels(live, true);
+    const ProbePixels manual = expectedOverlayPixels(live, false);
+    return selected == ProbePixels{live[0], live[1], RGB(104, 25, 10), RGB(104, 25, 10)} &&
+           manual == ProbePixels{RGB(5, 100, 50), RGB(5, 100, 50), selected[2], selected[3]} &&
+           !pixelsNear(selected, manual) && !pixelsNear(selected, live) &&
+           rejects(QStringLiteral("presentation.window.canvas.paint_begin"), 9000000) &&
            rejects(QStringLiteral("presentation.window.canvas.paint_end"), 17000000) &&
            rejects(QStringLiteral("selector.initial_resolved"), 13500000) &&
            rejects(QStringLiteral("presentation.window.opacity_restored"), 13000000);
@@ -608,23 +745,30 @@ int run(const QCommandLineParser& parser) {
     const QString appPath = parser.value(QStringLiteral("app"));
     const QString output = QDir::cleanPath(parser.value(QStringLiteral("output")));
     const int captures = parser.value(QStringLiteral("captures")).toInt();
+    const int launches = parser.value(QStringLiteral("launches")).toInt();
     const int settleMs = parser.value(QStringLiteral("settle-ms")).toInt();
+    const int idleMs = parser.value(QStringLiteral("idle-memory-ms")).toInt();
     const int timeout = parser.value(QStringLiteral("timeout-ms")).toInt();
     const int screenIndex = parser.value(QStringLiteral("screen-index")).toInt();
     const QString revealStrategy = parser.value(QStringLiteral("reveal-strategy")).trimmed();
-    require(!appPath.isEmpty() && captures >= 2 && settleMs >= 0 && timeout > 0,
+    const QString selectionMode = parser.value(QStringLiteral("selection-mode"));
+    const bool smartSelection = selectionMode != QStringLiteral("disabled");
+    const bool useShortcut = parser.isSet(QStringLiteral("global-shortcut"));
+    require(!appPath.isEmpty() && captures >= 2 && launches > 0 && settleMs >= 0 && idleMs >= 0 &&
+                timeout > 0,
             "invalid benchmark arguments");
+    require(!smartSelection || selectionMode == QStringLiteral("window") ||
+                selectionMode == QStringLiteral("window_sub_element"),
+            "unsupported smart-selection mode");
     const QStringList supportedRevealStrategies{
         QStringLiteral("single-repaint"), QStringLiteral("posted-update"),
         QStringLiteral("native-update"), QStringLiteral("native-invalidate"),
         QStringLiteral("native-invalidate-suppressed")};
     require(revealStrategy.isEmpty() || supportedRevealStrategies.contains(revealStrategy),
             "unsupported reveal strategy");
-    const QVector<RECT> displayList = monitors();
+    const QVector<Monitor> displayList = monitors();
     require(screenIndex >= 0 && screenIndex < displayList.size(), "monitor index unavailable");
-    const RECT screen = displayList.at(screenIndex);
-    const int cursorX = (screen.left + screen.right) / 2;
-    const int cursorY = (screen.top + screen.bottom) / 2;
+    const Monitor screen = displayList.at(screenIndex);
 
     QDir().mkpath(output);
     const QString tracePath = QDir(output).filePath(QStringLiteral("app-trace.jsonl"));
@@ -635,86 +779,116 @@ int run(const QCommandLineParser& parser) {
     ScopedCom com;
     require(SUCCEEDED(com.result()), "COM initialization failed");
     auto automation = createAutomation();
-    ChildProcess child;
-    require(child.start(appPath), "could not start snow_shot");
-
-    auto quickScreenshotItem = [&]() {
-        if (!child.alive()) {
-            throw std::runtime_error(QStringLiteral("snow_shot exited before capture (code 0x%1)")
-                                         .arg(child.exitCode(), 8, 16, QLatin1Char('0'))
-                                         .toStdString());
-        }
-        return findByAutomationIdSuffix(*automation.get(), child.pid(),
-                                        L"settings-item-quick-screenshot");
-    };
-    require(waitFor(quickScreenshotItem, timeout).get() != nullptr,
-            "settings quick screenshot item did not appear");
-
     QVector<QJsonObject> records;
-    RevealProbeFixture revealProbe(screen);
+    RevealProbeFixture revealProbe(screen.workArea);
+    const POINT cursor = revealProbe.cursor();
+    const ProbePoints points = revealProbe.points(smartSelection);
+    DesktopProbe desktop(screen.handle, points);
     int line = 0;
-    for (int capture = 1; capture <= captures; ++capture) {
-        // Park the cursor deterministically so every initial smart-selection
-        // hit test targets the same screen content.
-        sendMouse(cursorX, cursorY, MOUSEEVENTF_MOVE);
-        const COLORREF captureColor = revealProbe.captureColorAt(capture);
-        revealProbe.setColor(captureColor);
-        auto screenshot = waitFor(quickScreenshotItem, timeout);
-        require(screenshot.get() != nullptr && invoke(*screenshot.get()),
-                "could not invoke screenshot capture");
-        const auto invokedAt = std::chrono::steady_clock::now();
+    for (int launch = 1; launch <= launches; ++launch) {
+        ChildProcess child;
+        require(child.start(appPath), "could not start snow_shot");
+        const auto quickScreenshotItem = [&]() {
+            if (!child.alive()) {
+                throw std::runtime_error(
+                    QStringLiteral("snow_shot exited before capture (code 0x%1)")
+                        .arg(child.exitCode(), 8, 16, QLatin1Char('0'))
+                        .toStdString());
+            }
+            return findByAutomationIdSuffix(*automation.get(), child.pid(),
+                                            L"settings-item-quick-screenshot");
+        };
+        require(waitFor(quickScreenshotItem, timeout).get() != nullptr,
+                "settings quick screenshot item did not appear");
+        pumpMessagesFor(idleMs);
+        const qint64 idleBeforeFirst = idleWorkingSet(child);
 
-        const int targetLine = line + 1;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
-        while (traceLineCount(tracePath) < targetLine && child.alive() &&
-               std::chrono::steady_clock::now() < deadline) {
-            pumpMessagesFor(10);
+        for (int capture = 1; capture <= captures; ++capture) {
+            require(SetCursorPos(cursor.x, cursor.y) != FALSE, "could not park the cursor");
+            const ProbePixels srgb =
+                revealProbe.setCaptureColors((launch - 1) * captures + capture);
+            const ProbePixels linear = desktopPixels(srgb, true);
+            const DesktopFrame fixture =
+                waitForDesktopFrame(desktop, 0, timeout, [&](const auto& pixels) {
+                    return pixelsNear(pixels, srgb) || pixelsNear(pixels, linear);
+                });
+            // Desktop Duplication can expose linear samples on a color-managed output.
+            // Calibrate against the known desktop colors before starting the clock.
+            const bool linearOutput = pixelsNear(fixture.pixels, linear);
+            const ProbePixels expected =
+                desktopPixels(expectedOverlayPixels(srgb, smartSelection), linearOutput);
+
+            auto screenshot = useShortcut ? ComPtr<IUIAutomationElement>{}
+                                          : waitFor(quickScreenshotItem, timeout);
+            const auto triggeredAt = performanceCounter();
+            if (useShortcut)
+                triggerShortcut();
+            else
+                require(screenshot.get() != nullptr && invoke(*screenshot.get()),
+                        "could not invoke screenshot capture");
+            const DesktopFrame first =
+                waitForDesktopFrame(desktop, triggeredAt, timeout, [&fixture](const auto& pixels) {
+                    return !pixelsNear(pixels, fixture.pixels);
+                });
+
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+            while (traceLineCount(tracePath) <= line && child.alive() &&
+                   std::chrono::steady_clock::now() < deadline) {
+                pumpMessagesFor(2);
+            }
+            require(traceLineCount(tracePath) > line, "capture trace sample timed out");
+            QJsonObject record = readTraceLine(tracePath, ++line);
+            require(record.value(QStringLiteral("success")).toBool(),
+                    "capture sample was not presented successfully");
+
+            // The captured image must stay frozen when both live markers change.
+            const ProbePixels verification = revealProbe.setVerificationColors();
+            require(SUCCEEDED(DwmFlush()), "reveal probe could not flush verification colors");
+            const ProbePixels settled = desktopPixels(screenPixels(points), linearOutput);
+            const bool frozen = pixelsNear(settled, first.pixels);
+            const bool framePixelsOk = pixelsNear(first.pixels, expected);
+            record.insert(QStringLiteral("reveal_first_frame_ok"),
+                          first.accumulatedFrames == 1 && framePixelsOk && frozen);
+            record.insert(QStringLiteral("reveal_paint_order_ok"), revealPaintOrderValid(record));
+            record.insert(QStringLiteral("reveal_settled_ok"), frozen);
+            record.insert(QStringLiteral("post_recolor_pixels"), reportPixels(settled));
+            record.insert(QStringLiteral("expected_first_frame_pixels"), reportPixels(expected));
+            record.insert(QStringLiteral("first_frame_pixels"), reportPixels(first.pixels));
+            record.insert(QStringLiteral("pre_trigger_pixels"), reportPixels(fixture.pixels));
+            record.insert(QStringLiteral("dxgi_accumulated_frames"),
+                          static_cast<qint64>(first.accumulatedFrames));
+            record.insert(QStringLiteral("trigger_to_first_frame_ns"),
+                          qRound64(millisecondsBetween(triggeredAt, first.presentCounter) * 1e6));
+            record.insert(QStringLiteral("capture_index"), capture);
+            record.insert(QStringLiteral("launch"), launch);
+            record.insert(QStringLiteral("group"),
+                          capture == 1 ? QStringLiteral("first") : QStringLiteral("subsequent"));
+            record.insert(QStringLiteral("invoke_to_trace_line_ms"),
+                          millisecondsBetween(triggeredAt, performanceCounter()));
+            record.insert(QStringLiteral("working_set_bytes"), child.workingSetBytes(false));
+            record.insert(QStringLiteral("peak_working_set_bytes"), child.workingSetBytes(true));
+
+            const auto dismissedAt = performanceCounter();
+            dismissWithRightClick();
+            const ProbePixels liveAfterClose = desktopPixels(verification, linearOutput);
+            const DesktopFrame dismissed = waitForDesktopFrame(
+                desktop, dismissedAt, timeout, [&liveAfterClose](const auto& pixels) {
+                    return pixelsNear(pixels, liveAfterClose);
+                });
+            record.insert(
+                QStringLiteral("dismiss_to_desktop_ns"),
+                qRound64(millisecondsBetween(dismissedAt, dismissed.presentCounter) * 1e6));
+            pumpMessagesFor(settleMs);
+            records.push_back(std::move(record));
         }
-        require(traceLineCount(tracePath) >= targetLine, "capture sample timed out");
-        line = targetLine;
-        const auto traceLineAt = std::chrono::steady_clock::now();
-        const double invokeToLineMs =
-            std::chrono::duration<double, std::milli>(traceLineAt - invokedAt).count();
-
-        QJsonObject record = readTraceLine(tracePath, line);
-        require(record.value(QStringLiteral("success")).toBool(),
-                "capture sample was not presented successfully");
-
-        // The external pixel probe can run after deferred paints. Require the
-        // trace to prove a complete image/selection paint before reveal as well.
-        // Recoloring distinguishes captured content from a transparent overlay;
-        // the settled pixel accounts for the overlay's selection dimming.
-        revealProbe.setColor(RevealProbeFixture::kPostCaptureColor);
-        const COLORREF pixelAtComposited = revealProbe.centerPixel();
-        pumpMessagesFor(300);
-        const COLORREF pixelSettled = revealProbe.centerPixel();
-        const bool settledShowsOverlay =
-            !probeColorNear(pixelSettled, RevealProbeFixture::kPostCaptureColor);
-        const bool paintOrderValid = revealPaintOrderValid(record);
-        const bool firstFrameFresh = paintOrderValid && settledShowsOverlay &&
-                                     probeColorNear(pixelAtComposited, pixelSettled, 12);
-        record.insert(QStringLiteral("reveal_paint_order_ok"), paintOrderValid);
-        record.insert(QStringLiteral("reveal_first_frame_ok"), firstFrameFresh);
-        record.insert(QStringLiteral("reveal_settled_ok"), settledShowsOverlay);
-        record.insert(QStringLiteral("reveal_pixel_at_composited"),
-                      probeColorName(pixelAtComposited));
-        record.insert(QStringLiteral("reveal_pixel_settled"), probeColorName(pixelSettled));
-
-        record.insert(QStringLiteral("capture_index"), capture);
-        record.insert(QStringLiteral("group"), capture == 1   ? QStringLiteral("first")
-                                               : capture == 2 ? QStringLiteral("second")
-                                                              : QStringLiteral("steady"));
-        record.insert(QStringLiteral("invoke_to_trace_line_ms"), invokeToLineMs);
-        record.insert(QStringLiteral("working_set_bytes"), child.workingSetBytes(false));
-        record.insert(QStringLiteral("peak_working_set_bytes"), child.workingSetBytes(true));
-        records.push_back(record);
-
-        // Dismiss the selection overlay so the app returns to idle before the
-        // next capture. A right-click while intelligent-selecting cancels.
-        rightClickAt(cursorX, cursorY);
-        pumpMessagesFor(settleMs);
+        pumpMessagesFor(idleMs);
+        records[records.size() - captures].insert(QStringLiteral("idle_before_first_bytes"),
+                                                  idleBeforeFirst);
+        records.last().insert(QStringLiteral("idle_after_final_close_bytes"),
+                              idleWorkingSet(child));
+        child.stop();
     }
-    child.stop();
 
     QFile raw(QDir(output).filePath(QStringLiteral("raw.jsonl")));
     require(raw.open(QIODevice::WriteOnly | QIODevice::Truncate), "could not write raw report");
@@ -724,8 +898,20 @@ int run(const QCommandLineParser& parser) {
     }
     raw.close();
 
-    const QStringList groups{QStringLiteral("first"), QStringLiteral("second"),
-                             QStringLiteral("steady")};
+    QVector<double> idleBefore;
+    QVector<double> idleAfter;
+    constexpr double bytesPerMiB = 1024.0 * 1024.0;
+    for (const QJsonObject& record : records) {
+        if (record.contains(QStringLiteral("idle_before_first_bytes")))
+            idleBefore.push_back(
+                record.value(QStringLiteral("idle_before_first_bytes")).toDouble() / bytesPerMiB);
+        if (record.contains(QStringLiteral("idle_after_final_close_bytes")))
+            idleAfter.push_back(
+                record.value(QStringLiteral("idle_after_final_close_bytes")).toDouble() /
+                bytesPerMiB);
+    }
+
+    const QStringList groups{QStringLiteral("first"), QStringLiteral("subsequent")};
     const auto metrics = derivedMetrics();
     QJsonArray groupReports;
     for (const QString& group : groups) {
@@ -797,11 +983,20 @@ int run(const QCommandLineParser& parser) {
     }
 
     const QJsonObject report{
-        {QStringLiteral("schema_version"), 1},
+        {QStringLiteral("schema_version"), 2},
         {QStringLiteral("benchmark"), QStringLiteral("screenshot_capture_startup")},
         {QStringLiteral("generated_utc"),
          QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
         {QStringLiteral("captures"), captures},
+        {QStringLiteral("launches"), launches},
+        {QStringLiteral("idle_memory_ms"), idleMs},
+        {QStringLiteral("idle_working_set"),
+         QJsonObject{
+             {QStringLiteral("before_first"), statistics(idleBefore, QStringLiteral("mib"))},
+             {QStringLiteral("after_final_close"), statistics(idleAfter, QStringLiteral("mib"))}}},
+        {QStringLiteral("trigger"),
+         useShortcut ? QStringLiteral("F22") : QStringLiteral("UI Automation")},
+        {QStringLiteral("selection_mode"), selectionMode},
         {QStringLiteral("screen_index"), screenIndex},
         {QStringLiteral("settle_ms"), settleMs},
         {QStringLiteral("reveal_strategy"),
@@ -811,7 +1006,13 @@ int run(const QCommandLineParser& parser) {
          QJsonObject{{QStringLiteral("os"), QSysInfo::prettyProductName()},
                      {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
                      {QStringLiteral("architecture"), QSysInfo::currentCpuArchitecture()},
-                     {QStringLiteral("monitor_count"), displayList.size()}}}};
+                     {QStringLiteral("monitor_count"), displayList.size()},
+                     {QStringLiteral("monitor_width"),
+                      static_cast<int>(screen.bounds.right - screen.bounds.left)},
+                     {QStringLiteral("monitor_height"),
+                      static_cast<int>(screen.bounds.bottom - screen.bounds.top)},
+                     {QStringLiteral("monitor_dpi"), static_cast<int>(revealProbe.dpi())},
+                     {QStringLiteral("refresh_hz"), static_cast<int>(screen.refreshRate)}}}};
     QFile reportFile(QDir(output).filePath(QStringLiteral("report.json")));
     require(reportFile.open(QIODevice::WriteOnly | QIODevice::Truncate),
             "could not write report.json");
@@ -821,7 +1022,7 @@ int run(const QCommandLineParser& parser) {
     require(html.open(QIODevice::WriteOnly | QIODevice::Truncate), "could not write report.html");
     html.write(
         ("<!doctype html><meta charset=utf-8><title>Snow Shot capture startup "
-         "performance</title><h1>Capture startup performance (first/second capture)</h1><pre>" +
+         "performance</title><h1>Capture startup performance (first and subsequent)</h1><pre>" +
          htmlEscape(QString::fromUtf8(QJsonDocument(report).toJson(QJsonDocument::Indented))) +
          "</pre>")
             .toUtf8());
@@ -854,10 +1055,21 @@ int main(int argc, char** argv) {
     parser.addOption({QStringLiteral("screen-index"), QStringLiteral("monitor index"),
                       QStringLiteral("index"), QStringLiteral("0")});
     parser.addOption({QStringLiteral("captures"),
-                      QStringLiteral("total capture count (first, second, then steady state)"),
+                      QStringLiteral("number of captures per process launch"),
                       QStringLiteral("count"), QStringLiteral("12")});
+    parser.addOption({QStringLiteral("launches"), QStringLiteral("number of fresh app processes"),
+                      QStringLiteral("count"), QStringLiteral("1")});
     parser.addOption({QStringLiteral("settle-ms"), QStringLiteral("idle delay between captures"),
                       QStringLiteral("milliseconds"), QStringLiteral("500")});
+    parser.addOption({QStringLiteral("idle-memory-ms"),
+                      QStringLiteral("settling time for pre-capture and post-dismissal memory"),
+                      QStringLiteral("milliseconds"), QStringLiteral("2000")});
+    parser.addOption({QStringLiteral("selection-mode"),
+                      QStringLiteral("smart-selection mode configured in the app profile"),
+                      QStringLiteral("mode"), QStringLiteral("window_sub_element")});
+    parser.addOption(
+        {QStringLiteral("global-shortcut"),
+         QStringLiteral("inject F22, which must be bound to the standard screenshot")});
     parser.addOption({QStringLiteral("timeout-ms"), QStringLiteral("sample timeout"),
                       QStringLiteral("milliseconds"), QStringLiteral("30000")});
     parser.addOption({QStringLiteral("reveal-strategy"),

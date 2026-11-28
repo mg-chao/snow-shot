@@ -426,8 +426,8 @@ void ScreenshotCaptureWorkflow::beginCapturePreparation(quint64 sessionId,
     if (sessionId != m_state.sessionId || !m_state.captureInProgress) {
         return;
     }
-    if (preCapturePrepared && !m_state.presentationSuppressed &&
-        m_toolbarPreparation == ToolbarPreparation::Prewarm) {
+    if (preCapturePrepared && m_startMode == StartMode::ExternalDrag &&
+        !m_state.presentationSuppressed && m_toolbarPreparation == ToolbarPreparation::Prewarm) {
         m_context.runtime.prewarmToolbarSurface(m_context.displaySession);
     }
 }
@@ -772,6 +772,12 @@ void ScreenshotCaptureWorkflow::handleLayoutReady(const ScreenshotCaptureLayout&
         m_context.selection.regionType() == ScreenshotRegionType::Rectangle)
         m_context.runtime.startWorkflowRefresh();
     if (beginCapturePresentation(layout.requestId)) {
+        // Let the initial hit test run while the hidden editing toolbar is prepared.
+        if (layout.requestId == m_state.sessionId && m_state.captureInProgress &&
+            !m_state.presentationSuppressed && m_startMode == StartMode::Normal &&
+            m_toolbarPreparation == ToolbarPreparation::Prewarm) {
+            m_context.runtime.prewarmToolbarSurface(m_context.displaySession);
+        }
         prepareOverlayPresentation(layout.requestId);
         // Native acquisition is already running and the native/Qt layout now
         // agrees. Prepare the real hidden pixels without delaying capture dispatch

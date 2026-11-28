@@ -11502,7 +11502,9 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
     )
     target_link_libraries(snow-shot-capture-startup-performance-benchmark PRIVATE
         Qt6::Core
+        d3d11
         dwmapi
+        dxgi
         gdi32
         ole32
         oleaut32

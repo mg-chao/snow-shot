@@ -6,6 +6,7 @@
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
+#include "snow_shot/presentation/screenshottoolbarwindow.h"
 #include "screenshot_controller_test_access.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
 
@@ -437,7 +438,8 @@ void delayedPresentationWaitsForSuspensionRestoration() {
             QCoreApplication::processEvents();
         for (auto* widget : QApplication::topLevelWidgets()) {
             require(!qobject_cast<ScreenshotOverlayWindow*>(widget) &&
-                        !qobject_cast<ScreenshotPinnedWindow*>(widget),
+                        !qobject_cast<ScreenshotPinnedWindow*>(widget) &&
+                        !qobject_cast<ScreenshotToolbarWindow*>(widget),
                     "queued prewarm and restore cannot construct presentation while suspended");
         }
         controller.setCaptureSuspended(false);
@@ -457,6 +459,14 @@ void delayedPresentationWaitsForSuspensionRestoration() {
         if (!restored)
             reportRestoreFailure(record.id, controller);
         require(restored, "resuming retains and presents the deferred persisted pin");
+        int preparedToolbars = 0;
+        for (QWidget* widget : QApplication::topLevelWidgets()) {
+            if (auto* toolbar = qobject_cast<ScreenshotToolbarWindow*>(widget)) {
+                require(toolbar->isHidden(), "the editing toolbar must stay hidden during prewarm");
+                ++preparedToolbars;
+            }
+        }
+        require(preparedToolbars == 1, "startup prewarm must prepare one editing toolbar");
         requireFixturePixels(*restored, record.image);
         closeFixturePin(record.id);
     }
