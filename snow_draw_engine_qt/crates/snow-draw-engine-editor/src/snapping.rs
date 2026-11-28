@@ -9,6 +9,67 @@ mod bracket_snap_tests;
 #[path = "snapping/line_endpoint_tests.rs"]
 mod line_endpoint_tests;
 
+const ENDPOINT_SNAP_RADIUS_PX: u32 = 8;
+
+#[derive(Clone, Copy)]
+pub(crate) enum EndpointSnapKind {
+    Brush,
+    Line,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EndpointSnap {
+    pub(crate) id: ElementId,
+    pub(crate) point: Point<f64>,
+    pub(crate) at_start: bool,
+}
+
+impl EndpointSnap {
+    pub(crate) fn is_current_line_endpoint(&self, document: &DocumentModel) -> bool {
+        document
+            .element(self.id)
+            .is_ok_and(|element| element.meta.visible)
+            && document.arrow(self.id).is_ok_and(|line| {
+                line.is_line()
+                    && !snow_draw_engine_document::arrow_is_degenerate(line)
+                    && self.point
+                        == if self.at_start {
+                            line.start()
+                        } else {
+                            line.end()
+                        }
+            })
+    }
+}
+
+pub(crate) struct LineSnapRay {
+    origin: Point<f64>,
+    direction: Point<f64>,
+}
+
+impl LineSnapRay {
+    pub(crate) fn new(origin: Point<f64>, projected: Point<f64>) -> Self {
+        let length = point_distance(origin, projected);
+        let direction = if length > 0.0 {
+            Point::new(
+                (projected.x - origin.x) / length,
+                (projected.y - origin.y) / length,
+            )
+        } else {
+            Point::default()
+        };
+        Self { origin, direction }
+    }
+
+    pub(crate) fn contains(&self, point: Point<f64>) -> bool {
+        let dx = point.x - self.origin.x;
+        let dy = point.y - self.origin.y;
+        let along = dx * self.direction.x + dy * self.direction.y;
+        let across = dx * self.direction.y - dy * self.direction.x;
+        along > 0.0 && across.abs() <= 1e-6
+    }
+}
+
 /// Actual binding-target geometry, independent of compound selection/layout bounds.
 pub(crate) struct BindableElementOverride {
     pub(crate) id: ElementId,
@@ -30,6 +91,13 @@ impl EditSelectionState {
 }
 
 impl Editor {
+    pub(crate) fn set_endpoint_snap_marker(&mut self, target: Option<EndpointSnap>) {
+        if self.state.ui.endpoint_snap_marker != target {
+            self.state.ui.endpoint_snap_marker = target;
+            self.bump_overlay_state_revision();
+        }
+    }
+
     pub(crate) fn snap_point_to_external_guides(
         &self,
         source: Point<f64>,
@@ -105,36 +173,77 @@ impl Editor {
         LINE_CONFIRM_THRESHOLD_PX / self.camera().zoom.max(0.0001)
     }
 
-    pub(crate) fn nearby_line_endpoint(
+    pub(crate) fn nearby_endpoint(
         &self,
         document: &DocumentModel,
         point: Point<f64>,
-        excluded_line: Option<ElementId>,
-    ) -> Option<Point<f64>> {
-        let diameter = (2.0 * LINE_CONFIRM_THRESHOLD_PX) as u32;
+        kind: EndpointSnapKind,
+        excluded: Option<ElementId>,
+        accepts: impl Fn(Point<f64>) -> bool,
+    ) -> Option<EndpointSnap> {
+        let diameter = 2 * ENDPOINT_SNAP_RADIUS_PX;
+        let zoom = self.camera().zoom.max(1e-6);
         let candidates = document.visible_element_ids(snow_draw_engine_core::ViewportQuery {
             camera: Camera {
                 center: point,
-                zoom: self.camera().zoom.max(0.0001),
+                zoom,
             },
             surface: SurfaceSize {
                 width: diameter,
                 height: diameter,
             },
         });
-        let threshold = self.line_confirm_threshold();
-        candidates
+        let threshold = f64::from(ENDPOINT_SNAP_RADIUS_PX) / zoom;
+        let mut best = None;
+        let mut best_distance = f64::INFINITY;
+        for id in candidates
             .into_iter()
-            // Favor the topmost line when endpoints are equally close.
             .rev()
-            .filter(|id| Some(*id) != excluded_line)
-            .filter_map(|id| document.arrow(id).ok())
-            .filter(|line| line.is_line() && !snow_draw_engine_document::arrow_is_degenerate(line))
-            .flat_map(|line| [line.start(), line.end()])
-            .map(|endpoint| (endpoint, point_distance(point, endpoint)))
-            .filter(|(_, distance)| *distance <= threshold)
-            .min_by(|(_, left), (_, right)| left.total_cmp(right))
-            .map(|(endpoint, _)| endpoint)
+            .filter(|id| Some(*id) != excluded)
+        {
+            let Ok(element) = document.element(id) else {
+                continue;
+            };
+            if !element.meta.visible {
+                continue;
+            }
+            let endpoints = match kind {
+                EndpointSnapKind::Brush if !element.meta.locked => {
+                    let Ok(stroke) = document.free_draw(id) else {
+                        continue;
+                    };
+                    if stroke.closed {
+                        continue;
+                    }
+                    let Some([start, end]) = stroke.global_endpoints() else {
+                        continue;
+                    };
+                    [(false, end), (true, start)]
+                }
+                EndpointSnapKind::Line => {
+                    let Ok(line) = document.arrow(id) else {
+                        continue;
+                    };
+                    if !line.is_line() || snow_draw_engine_document::arrow_is_degenerate(line) {
+                        continue;
+                    }
+                    [(true, line.start()), (false, line.end())]
+                }
+                EndpointSnapKind::Brush => continue,
+            };
+            for (at_start, endpoint) in endpoints {
+                let distance = point_distance(point, endpoint);
+                if distance <= threshold && distance < best_distance && accepts(endpoint) {
+                    best = Some(EndpointSnap {
+                        id,
+                        point: endpoint,
+                        at_start,
+                    });
+                    best_distance = distance;
+                }
+            }
+        }
+        best
     }
 
     pub(crate) fn arrow_engine_context(&self, modifiers: Modifiers) -> EngineContext {

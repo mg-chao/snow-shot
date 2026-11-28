@@ -315,6 +315,7 @@ impl Editor {
         event: PointerEvent,
         policy: ToolPolicy,
         canvas_point: Point<f64>,
+        snapped_line_start: Option<Point<f64>>,
     ) -> Result<InteractionOutput, ErrorCode> {
         if policy.empty_canvas_action.starts_creation() && !self.state.selection.is_empty() {
             self.clear_selection();
@@ -374,12 +375,7 @@ impl Editor {
                 })
             }
             ToolEmptyCanvasAction::CreateArrow => {
-                let endpoint = if self.state.active_tool == ActiveTool::Line {
-                    self.nearby_line_endpoint(document, canvas_point, None)
-                } else {
-                    None
-                };
-                let start_canvas_position = endpoint.unwrap_or_else(|| {
+                let start_canvas_position = snapped_line_start.unwrap_or_else(|| {
                     self.snap_creation_start_position(canvas_point, event.modifiers)
                 });
                 self.begin_arrow_creation(
@@ -388,6 +384,10 @@ impl Editor {
                     start_canvas_position,
                     event.position,
                 );
+                if let InteractionState::CreatingArrow(state) = &mut self.state.interaction {
+                    state.line_start_snapped = snapped_line_start.is_some();
+                    state.line_last_snap_pointer = snapped_line_start.map(|_| canvas_point);
+                }
                 Ok(InteractionOutput {
                     consumed: true,
                     capture: self.capture_command_for_start(event.pointer_id),
@@ -546,7 +546,9 @@ impl Editor {
 
         let policy = self.tool_policy();
         let canvas_point = view_to_canvas(event.position, &self.camera(), self.surface_size());
-        if let Some(target) = self.resolve_free_draw_endpoint(document, canvas_point) {
+        if let Some(target) =
+            self.resolve_free_draw_endpoint(document, canvas_point, event.modifiers)
+        {
             self.begin_free_draw_continuation(document, event, target);
             return Ok(InteractionOutput {
                 consumed: true,
@@ -644,8 +646,16 @@ impl Editor {
                     cursor: CursorCommand::Set(CursorStyle::Text),
                 })
             }
+            PrimaryPointerIntent::BeginSnappedLine { point } => self
+                .handle_empty_canvas_pointer_down(
+                    document,
+                    event,
+                    policy,
+                    canvas_point,
+                    Some(point),
+                ),
             PrimaryPointerIntent::EmptyCanvas => {
-                self.handle_empty_canvas_pointer_down(document, event, policy, canvas_point)
+                self.handle_empty_canvas_pointer_down(document, event, policy, canvas_point, None)
             }
         }
     }
@@ -657,6 +667,17 @@ impl Editor {
     ) -> Result<InteractionOutput, ErrorCode> {
         let policy = self.tool_policy();
         let canvas_point = view_to_canvas(event.position, &self.camera(), self.surface_size());
+        if self
+            .resolve_free_draw_endpoint(document, canvas_point, event.modifiers)
+            .is_some()
+        {
+            self.set_hovered_element(None);
+            self.set_hovered_arrow_handle(None);
+            return Ok(InteractionOutput {
+                cursor: CursorCommand::Set(CursorStyle::Crosshair),
+                ..InteractionOutput::default()
+            });
+        }
         let intent =
             self.resolve_primary_pointer_intent(document, policy, canvas_point, event.modifiers);
         let cursor = self.update_hover_feedback_for_primary_pointer_intent(
@@ -665,21 +686,6 @@ impl Editor {
             intent,
             canvas_point,
         );
-        if self.state.active_tool == ActiveTool::FreeDraw {
-            self.state.ui.free_draw_hover_position = Some(event.position);
-            self.bump_overlay_state_revision();
-            if self
-                .resolve_free_draw_endpoint(document, canvas_point)
-                .is_some()
-            {
-                self.state.ui.hovered_element = None;
-                return Ok(InteractionOutput {
-                    consumed: false,
-                    capture: PointerCaptureCommand::NoChange,
-                    cursor: CursorCommand::Set(CursorStyle::Crosshair),
-                });
-            }
-        }
         Ok(InteractionOutput {
             consumed: false,
             capture: PointerCaptureCommand::NoChange,

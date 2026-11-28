@@ -8,6 +8,7 @@ use snow_draw_engine_core::{
 use snow_draw_engine_document::{ElementMeta, FreeDrawData, FreeDrawStyle};
 
 use super::*;
+use crate::snapping::{EndpointSnap, EndpointSnapKind};
 
 const MAX_PENDING_SAMPLES: usize = 128;
 const PENDING_OVERLAP: usize = 4;
@@ -721,69 +722,27 @@ impl Editor {
         &self,
         document: &DocumentModel,
         point: Point<f64>,
-    ) -> Option<(ElementId, bool, Point<f64>)> {
-        if self.state.active_tool != ActiveTool::FreeDraw
-            || !matches!(self.state.interaction, InteractionState::Idle)
+        modifiers: Modifiers,
+    ) -> Option<EndpointSnap> {
+        if modifiers.ctrl
+            && self.state.active_tool == ActiveTool::FreeDraw
+            && matches!(self.state.interaction, InteractionState::Idle)
         {
-            return None;
+            self.nearby_endpoint(document, point, EndpointSnapKind::Brush, None, |_| true)
+        } else {
+            None
         }
-        let zoom = self.camera().zoom.max(1e-6);
-        // A small viewport query uses the document spatial index and returns paint order.
-        let candidates = document.visible_element_ids(snow_draw_engine_core::ViewportQuery {
-            camera: snow_draw_engine_core::Camera {
-                center: point,
-                zoom,
-            },
-            surface: snow_draw_engine_core::SurfaceSize {
-                width: 18,
-                height: 18,
-            },
-        });
-        let mut best = None;
-        let mut best_distance = 8.0 / zoom;
-        for id in candidates.into_iter().rev() {
-            let Ok(element) = document.element(id) else {
-                continue;
-            };
-            if !element.meta.visible || element.meta.locked {
-                continue;
-            }
-            let Ok(data) = document.free_draw(id) else {
-                continue;
-            };
-            if data.closed {
-                continue;
-            }
-            let vertices = data.global_vertices();
-            for (at_start, endpoint) in [(false, vertices.last()), (true, vertices.first())] {
-                let Some(&endpoint) = endpoint else {
-                    continue;
-                };
-                let d = distance(point, endpoint);
-                if d <= best_distance && (best.is_none() || d < best_distance) {
-                    best_distance = d;
-                    best = Some((id, at_start, endpoint));
-                }
-            }
-        }
-        best
-    }
-
-    pub(crate) fn free_draw_endpoint_feedback(
-        &self,
-        document: &DocumentModel,
-    ) -> Option<Point<f64>> {
-        let position = self.state.ui.free_draw_hover_position?;
-        let point = view_to_canvas(position, &self.camera(), self.surface_size());
-        self.resolve_free_draw_endpoint(document, point)
-            .map(|(_, _, endpoint)| endpoint)
     }
 
     pub(crate) fn begin_free_draw_continuation(
         &mut self,
         document: &DocumentModel,
         event: PointerEvent,
-        (id, at_start, endpoint): (ElementId, bool, Point<f64>),
+        EndpointSnap {
+            id,
+            at_start,
+            point: endpoint,
+        }: EndpointSnap,
     ) {
         let original = document.free_draw(id).expect("resolved endpoint").clone();
         let meta = document.element(id).expect("resolved endpoint").meta;

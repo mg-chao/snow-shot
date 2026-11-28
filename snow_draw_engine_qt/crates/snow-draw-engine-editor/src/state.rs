@@ -94,7 +94,7 @@ pub(crate) struct UiState {
     pub(crate) snap_guides: Vec<SnapGuide>,
     pub(crate) hovered_element: Option<ElementId>,
     pub(crate) hovered_arrow_handle: Option<ArrowHitTarget>,
-    pub(crate) free_draw_hover_position: Option<Point<f64>>,
+    pub(crate) endpoint_snap_marker: Option<crate::snapping::EndpointSnap>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -120,6 +120,9 @@ pub(crate) struct CreateArrowState {
     pub(crate) stroke_rendering_seed: u32,
     pub(crate) pointer_id: u32,
     pub(crate) committed_points: Vec<Point<f64>>,
+    pub(crate) line_start_snapped: bool,
+    /// Raw click position for confirming a snapped terminal point after releasing Ctrl.
+    pub(crate) line_last_snap_pointer: Option<Point<f64>>,
     pub(crate) press_view_position: Point<f64>,
     pub(crate) phase: ArrowCreationPhase,
     pub(crate) distance_pixel_scale: Point<f64>,
@@ -348,8 +351,9 @@ pub(crate) enum CanvasHit {
     Empty,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PrimaryPointerIntent {
+    BeginSnappedLine { point: Point<f64> },
     BeginSerialNumberArrow { id: ElementId },
     BeginMagnifierLens { id: ElementId },
     ToggleSelection { id: ElementId },

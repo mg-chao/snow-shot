@@ -206,7 +206,7 @@ pub(crate) fn compose_overlay_items(
         }
     }
 
-    if let Some(point) = presentation.free_draw_endpoint {
+    if let Some(point) = presentation.endpoint_snap_marker {
         items.push(OverlayDisplayItem::Rectangle(
             binding_snapped_midpoint_dot_item(point, zoom),
         ));

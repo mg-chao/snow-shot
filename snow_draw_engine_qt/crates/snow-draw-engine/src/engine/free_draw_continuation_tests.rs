@@ -5,7 +5,8 @@ use snow_draw_engine_document::{
     ElementMeta, FillStyle, FreeDrawData, FreeDrawStyle, StrokeStyle, Transaction,
 };
 use snow_draw_engine_interaction::{
-    PointerButton, PointerButtons, PointerDevice, PointerEvent, PointerEventType,
+    KeyCode, KeyEvent, KeyEventType, Modifiers, PointerButton, PointerButtons, PointerDevice,
+    PointerEvent, PointerEventType,
 };
 
 fn setup() -> (Engine, ViewportId) {
@@ -64,6 +65,26 @@ fn insert(e: &mut Engine, v: ViewportId, data: FreeDrawData, meta: ElementMeta) 
     id
 }
 fn pointer(e: &mut Engine, v: ViewportId, kind: PointerEventType, p: Point, shift: bool) {
+    pointer_with_modifiers(
+        e,
+        v,
+        kind,
+        p,
+        Modifiers {
+            ctrl: true,
+            shift,
+            ..Default::default()
+        },
+    );
+}
+
+fn pointer_with_modifiers(
+    e: &mut Engine,
+    v: ViewportId,
+    kind: PointerEventType,
+    p: Point,
+    modifiers: Modifiers,
+) {
     e.process_input(
         v,
         InputEvent::Pointer(PointerEvent {
@@ -75,37 +96,99 @@ fn pointer(e: &mut Engine, v: ViewportId, kind: PointerEventType, p: Point, shif
             position: Point::new(p.x + 400.0, p.y + 300.0),
             button: Some(PointerButton::Primary),
             buttons: PointerButtons(PointerButtons::PRIMARY),
-            modifiers: snow_draw_engine_interaction::Modifiers {
-                shift,
-                ..Default::default()
-            },
+            modifiers,
         }),
     )
     .unwrap();
 }
-fn marker(e: &Engine, v: ViewportId) -> Option<Point> {
-    e.acquire_patch(v, None)
-        .unwrap()
-        .overlay
-        .ops
-        .iter()
-        .flat_map(|op| &op.insert_items)
-        .find_map(|item| {
-            if let OverlayDisplayItem::Rectangle(rect) = item
-                && rect.fill
-                    == (ColorRgba8 {
-                        r: 106,
-                        g: 189,
-                        b: 252,
-                        a: 255,
-                    })
-            {
-                Some(Point::new(rect.center_x, rect.center_y))
+fn key(e: &mut Engine, v: ViewportId, ctrl: bool) {
+    e.process_input(
+        v,
+        InputEvent::Key(KeyEvent {
+            event_type: if ctrl {
+                KeyEventType::KeyDown
             } else {
-                None
-            }
-        })
+                KeyEventType::KeyUp
+            },
+            key_code: KeyCode::Unknown,
+            modifiers: Modifiers {
+                ctrl,
+                ..Default::default()
+            },
+            repeat: false,
+        }),
+    )
+    .unwrap();
 }
+
+fn marker(e: &Engine, v: ViewportId) -> Option<Point> {
+    let patch = e.acquire_patch(v, None).unwrap();
+    marker_in_items(patch.overlay.ops.iter().flat_map(|op| &op.insert_items))
+}
+
+fn marker_in_items<'a>(items: impl IntoIterator<Item = &'a OverlayDisplayItem>) -> Option<Point> {
+    items.into_iter().find_map(|item| {
+        if let OverlayDisplayItem::Rectangle(rect) = item
+            && rect.fill
+                == (ColorRgba8 {
+                    r: 106,
+                    g: 189,
+                    b: 252,
+                    a: 255,
+                })
+        {
+            Some(Point::new(rect.center_x, rect.center_y))
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn free_draw_continuation_refreshes_retained_overlays_without_scene_work() {
+    let mut e = Engine::default();
+    let v = e
+        .create_retained_viewport(ViewportConfig::default())
+        .unwrap();
+    e.set_viewport_surface_size(v, 800, 600).unwrap();
+    e.set_viewport_active_tool(v, ActiveTool::FreeDraw).unwrap();
+    let endpoint = Point::new(40.0, 0.0);
+    insert(
+        &mut e,
+        v,
+        stroke(&[Point::new(-40.0, 0.0), endpoint]),
+        ElementMeta::default(),
+    );
+    pointer_with_modifiers(
+        &mut e,
+        v,
+        PointerEventType::Move,
+        Point::new(47.0, 0.0),
+        Modifiers::default(),
+    );
+    let idle = e.acquire_retained_scene_delta(v, None).unwrap();
+    assert_eq!(marker_in_items(idle.overlays.as_deref().unwrap()), None);
+
+    key(&mut e, v, true);
+    let snapped = e
+        .acquire_retained_scene_delta(v, Some(idle.revision))
+        .unwrap();
+    assert_eq!(
+        marker_in_items(snapped.overlays.as_deref().unwrap()),
+        Some(endpoint)
+    );
+    assert_eq!(snapped.scene_revision, idle.scene_revision);
+    assert!(snapped.upserts.is_empty());
+
+    key(&mut e, v, false);
+    let released = e
+        .acquire_retained_scene_delta(v, Some(snapped.revision))
+        .unwrap();
+    assert_eq!(marker_in_items(released.overlays.as_deref().unwrap()), None);
+    assert_eq!(released.scene_revision, idle.scene_revision);
+    assert!(released.upserts.is_empty());
+}
+
 fn scene(e: &Engine, v: ViewportId) -> Vec<SceneDisplayItem> {
     e.acquire_patch(v, None)
         .unwrap()
@@ -181,6 +264,48 @@ fn free_draw_continuation_hover_radius_priority_and_cleanup() {
     assert_eq!(marker(&e, v), None);
 }
 #[test]
+fn free_draw_continuation_requires_modifier_and_hover_is_viewport_local() {
+    let (mut e, v) = setup();
+    let other = e.create_viewport(ViewportConfig::default()).unwrap();
+    e.set_viewport_surface_size(other, 800, 600).unwrap();
+    let endpoint = Point::new(40.0, 0.0);
+    let near = Point::new(40.0, 7.0);
+    let data = stroke(&[Point::new(-40.0, 0.0), endpoint]);
+    let id = insert(&mut e, v, data.clone(), ElementMeta::default());
+    pointer_with_modifiers(
+        &mut e,
+        v,
+        PointerEventType::Move,
+        near,
+        Modifiers::default(),
+    );
+    assert_eq!(marker(&e, v), None);
+    key(&mut e, v, true);
+    assert_eq!(marker(&e, v), Some(endpoint));
+    assert_eq!(marker(&e, other), None);
+    key(&mut e, v, false);
+    assert_eq!(marker(&e, v), None);
+    pointer_with_modifiers(
+        &mut e,
+        v,
+        PointerEventType::Down,
+        near,
+        Modifiers::default(),
+    );
+    pointer_with_modifiers(
+        &mut e,
+        v,
+        PointerEventType::Up,
+        Point::new(75.0, 30.0),
+        Modifiers::default(),
+    );
+    assert_eq!(e.model.paint_order().len(), 2);
+    assert_eq!(e.model.free_draw(id).unwrap(), &data);
+    e.undo().unwrap();
+    assert_eq!(e.model.paint_order(), &[id]);
+}
+
+#[test]
 fn free_draw_continuation_append_prepend_preview_and_history() {
     for at_start in [false, true] {
         let (mut e, v) = setup();
@@ -199,7 +324,17 @@ fn free_draw_continuation_append_prepend_preview_and_history() {
         let endpoint = Point::new(if at_start { -60.0 } else { 60.0 }, 0.0);
         let next = Point::new(if at_start { -100.0 } else { 100.0 }, 50.0);
         pointer(&mut e, v, PointerEventType::Down, endpoint, false);
-        pointer(&mut e, v, PointerEventType::Move, next, true);
+        key(&mut e, v, false);
+        pointer_with_modifiers(
+            &mut e,
+            v,
+            PointerEventType::Move,
+            next,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(
             e.model.free_draw(id).unwrap(),
             &data,
@@ -213,7 +348,16 @@ fn free_draw_continuation_append_prepend_preview_and_history() {
         assert_eq!(preview.id.index, id.index);
         assert_eq!(preview.opacity, 0.5);
         let preview_commands = preview.geometry.flattened_commands();
-        pointer(&mut e, v, PointerEventType::Up, next, true);
+        pointer_with_modifiers(
+            &mut e,
+            v,
+            PointerEventType::Up,
+            next,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
         let result = e.model.free_draw(id).unwrap().clone();
         assert_eq!(e.model.paint_order(), &[id, other]);
         assert_eq!(result.stroke, data.stroke);

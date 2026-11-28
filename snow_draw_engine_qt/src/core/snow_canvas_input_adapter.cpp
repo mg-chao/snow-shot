@@ -224,7 +224,27 @@ SnowInputEvent makeKeyInput(const QKeyEvent& event, SnowKeyEventType eventType) 
     input.kind = SNOW_INPUT_EVENT_KEY;
     input.key.event_type = eventType;
     input.key.key_code = mapKeyCode(event, &input.key.codepoint);
-    input.key.modifiers = mapModifiers(event.modifiers());
+    auto modifiers = event.modifiers();
+    const bool pressed = eventType == SNOW_KEY_EVENT_DOWN;
+    // Key events may have been remapped by the command-key resolver. Normalize
+    // the transitioning flag so mouse and key input both report the current state.
+    switch (event.key()) {
+    case Qt::Key_Control:
+        modifiers.setFlag(Qt::ControlModifier, pressed);
+        break;
+    case Qt::Key_Shift:
+        modifiers.setFlag(Qt::ShiftModifier, pressed);
+        break;
+    case Qt::Key_Alt:
+        modifiers.setFlag(Qt::AltModifier, pressed);
+        break;
+    case Qt::Key_Meta:
+        modifiers.setFlag(Qt::MetaModifier, pressed);
+        break;
+    default:
+        break;
+    }
+    input.key.modifiers = mapModifiers(modifiers);
     input.key.repeat = event.isAutoRepeat();
     return input;
 }

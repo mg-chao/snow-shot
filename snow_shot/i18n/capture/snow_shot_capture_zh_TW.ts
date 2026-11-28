@@ -522,6 +522,10 @@
             <translation>繪製直線</translation>
         </message>
         <message>
+            <source>Endpoint snapping</source>
+            <translation>端點吸附</translation>
+        </message>
+        <message>
             <source>Fixed-angle rotation</source>
             <translation>固定角度旋轉</translation>
         </message>

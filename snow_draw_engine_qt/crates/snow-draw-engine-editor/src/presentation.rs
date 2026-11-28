@@ -9,6 +9,10 @@ use snow_draw_engine_document::{
 use snow_draw_engine_model::DocumentModel;
 
 use crate::{
+    ActiveTool, arrow_endpoint_index, arrow_loop_active, point_distance, segment_handle_visible,
+    segment_is_fixed, visible_arrow_focus_points, visible_arrow_point_indices,
+};
+use crate::{
     ArrowHandleKind, ArrowHandleState, BindingHighlightPresentation, Editor,
     EditorPresentationState, EditorViewState, MIN_BINDING_HIGHLIGHT_ZOOM, SelectionArrowState,
     SelectionBounds, SelectionRectState, SerialNumberToolbarState, TextPreviewPaint,
@@ -18,10 +22,6 @@ use crate::{
     },
     state::{ArrowHitTarget, InteractionState, ResizeHandle, SelectionEditMode},
     text::text_resize_layout_override_matches_rect,
-};
-use crate::{
-    arrow_endpoint_index, arrow_loop_active, point_distance, segment_handle_visible,
-    segment_is_fixed, visible_arrow_focus_points, visible_arrow_point_indices,
 };
 
 const SERIAL_TOOLBAR_WIDTH: f64 = 72.0;
@@ -244,9 +244,14 @@ impl Editor {
             None
         };
         let copying = duplicate_preview.is_some();
+        let endpoint_snap_marker = self.endpoint_snap_feedback(document);
         EditorPresentationState {
             distance_creation_text: self.distance_creation_text(document),
-            free_draw_endpoint: self.free_draw_endpoint_feedback(document),
+            free_draw_endpoint: endpoint_snap_marker.filter(|_| {
+                self.state.active_tool == ActiveTool::FreeDraw
+                    && matches!(self.state.interaction, InteractionState::Idle)
+            }),
+            endpoint_snap_marker,
             free_draw_replacement: self.free_draw_replacement_preview(document),
             duplicate_preview,
             auto_filter_highlights: self.auto_filter_highlights(document),

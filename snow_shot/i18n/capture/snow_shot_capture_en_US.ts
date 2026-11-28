@@ -522,6 +522,10 @@
             <translation>Draw straight line</translation>
         </message>
         <message>
+            <source>Endpoint snapping</source>
+            <translation>Endpoint snapping</translation>
+        </message>
+        <message>
             <source>Fixed-angle rotation</source>
             <translation>Fixed-angle rotation</translation>
         </message>

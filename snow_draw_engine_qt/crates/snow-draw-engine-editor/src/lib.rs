@@ -186,6 +186,7 @@ pub struct Editor {
     speech_bubble_draft_geometry: Option<(ElementId, snow_draw_engine_document::SpeechBubbleData)>,
     captured_pointer: Option<u32>,
     pending_capture_release: bool,
+    endpoint_snap_generation: u64,
 }
 
 impl Editor {
@@ -215,6 +216,7 @@ impl Editor {
             speech_bubble_draft_geometry: None,
             captured_pointer: None,
             pending_capture_release: false,
+            endpoint_snap_generation: 0,
         })
     }
 
@@ -420,7 +422,8 @@ impl Editor {
         if self.state.shape_text_drag.take().is_some() {
             self.bump_scene_state_revision();
         }
-        self.state.ui.free_draw_hover_position = None;
+        self.endpoint_snap_generation = self.endpoint_snap_generation.wrapping_add(1);
+        self.view.get_mut().endpoint_snap_pointer = None;
         self.state.ui.hovered_arrow_handle = None;
         self.state.pending_text_edit = None;
         self.state.pending_distance_value_edit = None;
@@ -482,6 +485,7 @@ impl Editor {
     }
 
     fn clear_transient_visuals(&mut self) {
+        self.set_endpoint_snap_marker(None);
         if self.state.creation_preview.take().is_some() {
             self.bump_scene_state_revision();
         }

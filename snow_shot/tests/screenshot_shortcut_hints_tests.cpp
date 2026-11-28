@@ -99,10 +99,17 @@ void toolMatrixMatchesRequestedVisibility() {
     require(hintLines(ScreenshotActiveTool::RectangleFilter) == transformHints,
             "rectangle-filter hint matrix changed");
 
-    QStringList penTransformHints = withDefaultCursorHints(
-        {shortcutLine(QStringLiteral("Draw straight line"), {QStringLiteral("Shift")})});
+    const QString drawStraightLine =
+        shortcutLine(QStringLiteral("Draw straight line"), {QStringLiteral("Shift")});
+    QStringList penTransformHints = withDefaultCursorHints({drawStraightLine});
     penTransformHints.append(transformHints.mid(4));
-    require(hintLines(ScreenshotActiveTool::Brush) == penTransformHints,
+    const QString endpointSnapping =
+        modifierLine(QStringLiteral("Endpoint snapping"), Qt::ControlModifier);
+    const QStringList brushCreationHints =
+        withDefaultCursorHints({drawStraightLine, endpointSnapping});
+    QStringList brushTransformHints = brushCreationHints;
+    brushTransformHints.append(transformHints.mid(4));
+    require(hintLines(ScreenshotActiveTool::Brush) == brushTransformHints,
             "free-draw hint matrix changed");
     require(hintLines(ScreenshotActiveTool::BrushFilter) == penTransformHints,
             "pen-filter hint matrix changed");
@@ -161,12 +168,10 @@ void toolMatrixMatchesRequestedVisibility() {
             }),
         "rectangle-filter quick-selection suppression changed");
     require(hintLines(ScreenshotActiveTool::Brush, {SnowCanvasTool::FreeDraw}) ==
-                withDefaultCursorHints({shortcutLine(QStringLiteral("Draw straight line"),
-                                                     {QStringLiteral("Shift")})}),
+                brushCreationHints,
             "free-draw quick-selection suppression changed");
     require(hintLines(ScreenshotActiveTool::BrushFilter, {SnowCanvasTool::PenFilter}) ==
-                withDefaultCursorHints({shortcutLine(QStringLiteral("Draw straight line"),
-                                                     {QStringLiteral("Shift")})}),
+                withDefaultCursorHints({drawStraightLine}),
             "pen-filter quick-selection suppression changed");
     require(hintLines(ScreenshotActiveTool::BrushHighlight, {SnowCanvasTool::PenHighlight}) ==
                 withDefaultCursorHints({}),
