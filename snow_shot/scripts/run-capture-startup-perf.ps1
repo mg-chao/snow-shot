@@ -5,8 +5,12 @@ param(
     [string]$OutputDirectory = "",
     [int]$ScreenIndex = 0,
     [int]$Captures = 12,
+    [int]$Launches = 1,
     [int]$SettleMilliseconds = 500,
+    [int]$IdleMemoryMilliseconds = 2000,
     [int]$TimeoutMilliseconds = 30000,
+    [ValidateSet("window_sub_element", "window", "disabled")][string]$SelectionMode = "window_sub_element",
+    [switch]$GlobalShortcut,
     [ValidateSet("", "single-repaint", "posted-update", "native-update", "native-invalidate", "native-invalidate-suppressed")]
     [string]$RevealStrategy = "",
     [switch]$SkipBuild,
@@ -40,7 +44,13 @@ $release = Join-Path $performanceBuildDirectory "snow_shot/test-bin/Release"
 $benchmark = Join-Path $release "snow-shot-capture-startup-performance-benchmark.exe"
 $application = Join-Path $release "snow_shot.exe"
 if (!(Test-Path $benchmark)) {
+    $benchmark = Join-Path $performanceBuildDirectory "snow_shot/Release/snow-shot-capture-startup-performance-benchmark.exe"
+}
+if (!(Test-Path $benchmark)) {
     $benchmark = (Get-ChildItem -Path ($performanceBuildDirectory) -Recurse -Filter "snow-shot-capture-startup-performance-benchmark.exe" | Select-Object -First 1).FullName
+}
+if (!(Test-Path $application)) {
+    $application = Join-Path $performanceBuildDirectory "snow_shot/Release/snow_shot.exe"
 }
 if (!(Test-Path $application)) {
     $application = (Get-ChildItem -Path ($performanceBuildDirectory) -Recurse -Filter "snow_shot.exe" | Select-Object -First 1).FullName
@@ -54,7 +64,40 @@ $qtRuntime = Set-SnowPerformanceQtRuntime -Architecture $Architecture
 $savedTrace = $env:SNOW_SHOT_CAPTURE_PERF_TRACE; $cursor = [System.Windows.Forms.Cursor]::Position
 try {
     New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
-    $arguments = @("--app", $application, "--output", $OutputDirectory, "--screen-index", $ScreenIndex.ToString(), "--captures", $Captures.ToString(), "--settle-ms", $SettleMilliseconds.ToString(), "--timeout-ms", $TimeoutMilliseconds.ToString())
+    if (!$SelfTest) {
+        $fixture = Join-Path $OutputDirectory ([IO.Path]::GetRandomFileName())
+        $profile = Join-Path $fixture "profile"
+        New-Item -ItemType Directory -Force -Path $profile | Out-Null
+        $applicationDirectory = Split-Path $application
+        Get-ChildItem -LiteralPath $applicationDirectory -Filter "*.dll" -File |
+            Copy-Item -Destination $fixture
+        foreach ($runtime in @($application, "crashpad_handler.exe", "snow-shot-updater.exe", "snow-shot-mcp.exe")) {
+            $runtimePath = if ([IO.Path]::IsPathFullyQualified($runtime)) { $runtime }
+                else { Join-Path $applicationDirectory $runtime }
+            if (Test-Path -LiteralPath $runtimePath -PathType Leaf) {
+                Copy-Item -LiteralPath $runtimePath -Destination $fixture
+            }
+        }
+        $application = Join-Path $fixture (Split-Path $application -Leaf)
+        [IO.File]::WriteAllText((Join-Path $fixture "__data_directory"), "profile")
+        $schemaSource = Join-Path $shot "src/storage/configurationschema.cpp"
+        $schema = Select-String -LiteralPath $schemaSource -Pattern 'kConfigurationSchemaVersion\s*=\s*(\d+)\s*;' |
+            Select-Object -First 1
+        if (!$schema) { throw "The screenshot benchmark could not determine the settings schema version." }
+        @{
+            storage = @{ schema_version = [int]$schema.Matches[0].Groups[1].Value }
+            system = @{ auto_start_at_boot = $false; context_menu_mode = "disabled" }
+            updates = @{ mode = "manual" }
+            global_shortcuts = @{ screenshot = @("F22") }
+            screenshot_selection = @{ smart_selection = $SelectionMode }
+        } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $profile "config.json") -Encoding utf8
+    }
+    $arguments = @("--app", $application, "--output", $OutputDirectory,
+        "--screen-index", $ScreenIndex.ToString(), "--captures", $Captures.ToString(),
+        "--launches", $Launches.ToString(), "--settle-ms", $SettleMilliseconds.ToString(),
+        "--idle-memory-ms", $IdleMemoryMilliseconds.ToString(),
+        "--timeout-ms", $TimeoutMilliseconds.ToString(), "--selection-mode", $SelectionMode)
+    if ($GlobalShortcut) { $arguments += "--global-shortcut" }
     if (![string]::IsNullOrWhiteSpace($RevealStrategy)) { $arguments += @("--reveal-strategy", $RevealStrategy) }
     if ($SelfTest) { $arguments += "--self-test" }
     Write-Host "The benchmark controls the mouse cursor; do not touch the machine while it runs."

@@ -105,6 +105,7 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     }
     void clearSelectorSelection() override {}
     [[nodiscard]] bool updateSelectorSelectionAt(const QPoint& point) override {
+        operations.push_back(QStringLiteral("selector-hit-test"));
         queriedPoint = point;
         return acceptSelectorHitTest;
     }
@@ -183,6 +184,7 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
     }
     void prewarmToolbarSurface(const ScreenshotDisplaySession&) override {
         ++prewarmToolbarSurfaceCalls;
+        operations.push_back(QStringLiteral("prewarm-toolbar"));
         prewarmToolbarSawDispatchedCapture = captureAllAsyncCalls > 0;
     }
 
@@ -1148,7 +1150,7 @@ void capturedOverlayWaitsForImageAndSelectionInEitherOrder() {
     }
 }
 
-void overlayCapturePrewarmsToolbarSurfaceAfterCaptureDispatch() {
+void overlayCaptureDispatchesSelectionBeforePreparingToolbar() {
     ScreenshotCaptureState state;
     state.sessionState = ScreenshotSessionState::IdlePrepared;
     ScreenshotDisplaySession displaySession;
@@ -1157,18 +1159,24 @@ void overlayCapturePrewarmsToolbarSurfaceAfterCaptureDispatch() {
     ScreenshotSelectionModel selection;
     ScreenshotIntelligentSelectionModel intelligentSelection;
     CaptureRuntime runtime;
+    runtime.seedActiveDisplayOnPrepare = false;
     auto workflow = makeWorkflow(state, displaySession, geometry, interaction, selection,
                                  intelligentSelection, runtime);
 
-    workflow.startCapture();
-    require(runtime.prewarmToolbarSurfaceCalls == 1 && runtime.prewarmToolbarSawDispatchedCapture,
-            "an overlay capture must prewarm the hidden toolbar surface after the capture is "
-            "dispatched");
-
-    workflow.startCapture();
-    require(runtime.prewarmToolbarSurfaceCalls == 2,
-            "every capture session must prewarm the toolbar surface again once the previous "
-            "session retired it");
+    for (int capture = 1; capture <= 2; ++capture) {
+        runtime.operations.clear();
+        workflow.startCapture();
+        require(
+            runtime.prewarmToolbarSurfaceCalls == capture - 1,
+            "normal capture must wait for the initial display layout before preparing the toolbar");
+        runtime.deliverLayout();
+        const qsizetype hitTest = runtime.operations.indexOf(QStringLiteral("selector-hit-test"));
+        const qsizetype toolbar = runtime.operations.indexOf(QStringLiteral("prewarm-toolbar"));
+        require(
+            runtime.prewarmToolbarSurfaceCalls == capture &&
+                runtime.prewarmToolbarSawDispatchedCapture && hitTest >= 0 && hitTest < toolbar,
+            "each normal capture must dispatch its initial hit test before preparing the toolbar");
+    }
 }
 
 void overlayCaptureDoesNotShowWarmSurfaceAfterCaptureDispatch() {
@@ -2800,7 +2808,7 @@ int main() {
     capturePresentedRunsAfterCapturedOverlayIsShown();
     presentationCallbacksCannotContinueIntoAnotherSession();
     capturedOverlayWaitsForImageAndSelectionInEitherOrder();
-    overlayCapturePrewarmsToolbarSurfaceAfterCaptureDispatch();
+    overlayCaptureDispatchesSelectionBeforePreparingToolbar();
     overlayCaptureDoesNotShowWarmSurfaceAfterCaptureDispatch();
     backingStorePreparationRequiresValidatedVisibleCapture();
     displayChangesRefreshWithoutCancelingIdleOrActiveCapture();

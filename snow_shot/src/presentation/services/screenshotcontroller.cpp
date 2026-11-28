@@ -792,7 +792,19 @@ ScreenshotController::Impl::Impl(ScreenshotController& controller,
                                  SnowShotApiClient* sharedApiClient)
     : owner(controller),
       m_deferredPresentation(controller,
-                             {[this] { m_captureWorkflow->prewarmResources(); },
+                             {[this] {
+                                  const QPointer<ScreenshotController> guard(&owner);
+                                  m_captureWorkflow->prewarmResources();
+                                  if (guard && m_captureState.sessionId == 0 &&
+                                      m_captureState.sessionState ==
+                                          ScreenshotSessionState::IdlePrepared &&
+                                      m_overlayCoordinator->toolbar() == nullptr) {
+                                      // Build the hidden toolbar in the startup pass so the first
+                                      // capture can dispatch its display and selector results
+                                      // sooner.
+                                      static_cast<void>(m_overlayCoordinator->ensureToolbar());
+                                  }
+                              },
                               [this] {
                                   if (!ensureExportFeature() || !m_selectionExportUiServices)
                                       return;
