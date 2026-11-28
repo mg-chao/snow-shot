@@ -1,12 +1,19 @@
 <div align="center">
   <a href="https://snowshot.top">
-    <img src="docs/imgs/app-icon.png" width="112" height="112" alt="Snow Shot logo">
+    <img src="docs/images/readme/snow-shot-poster-en.svg" width="100%" alt="Snow Shot's main window and tools for screenshot annotation, pinning content to the screen, text recognition, and screen recording">
   </a>
 
-  <h1>Snow Shot</h1>
+  <p>
+    Snow Shot is a free, open-source screenshot and screen recording tool for Windows and macOS.
+    Take scrolling screenshots, annotate images, extract text, and pin content above other windows.
+  </p>
 
-  <p><strong>Capture. Annotate. Keep creating.</strong></p>
-  <p>A free, open-source screenshot and screen recording tool for Windows and macOS.</p>
+  <p>
+    <a href="https://snowshot.top"><strong>Website</strong></a> ·
+    <a href="https://github.com/mg-chao/snow-shot/releases"><strong>Download</strong></a> ·
+    <a href="https://github.com/mg-chao/snow-shot/issues">Report an issue</a> ·
+    English · <a href="README.zh-CN.md">简体中文</a>
+  </p>
 
   <p>
     <a href="https://github.com/mg-chao/snow-shot/releases"><img src="https://img.shields.io/github/v/release/mg-chao/snow-shot?style=flat-square&amp;color=9254DE&amp;logo=github&amp;label=release" alt="Latest release"></a>
@@ -15,33 +22,7 @@
     <a href="https://github.com/mg-chao/snow-shot/commits"><img src="https://img.shields.io/github/last-commit/mg-chao/snow-shot?style=flat-square&amp;color=389E8D&amp;label=last%20commit" alt="Latest commit"></a>
     <a href="snow_shot/COPYRIGHT"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-81B950?style=flat-square" alt="GPL-3.0-or-later license"></a>
   </p>
-
-  <p>
-    <a href="#download"><img src="https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078D4?style=flat-square" alt="Windows x64 and ARM64"></a>
-    <a href="#download"><img src="https://img.shields.io/badge/macOS-15%2B-64748B?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="macOS 15 and later"></a>
-    <a href="docs/development.md"><img src="https://img.shields.io/badge/C%2B%2B-00599C?style=flat-square&amp;logo=cplusplus&amp;logoColor=white" alt="Built with C++"></a>
-    <a href="docs/development.md"><img src="https://img.shields.io/badge/Qt-2E8B57?style=flat-square&amp;logo=qt&amp;logoColor=white" alt="Built with Qt"></a>
-    <a href="docs/development.md"><img src="https://img.shields.io/badge/Rust-A65332?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Built with Rust"></a>
-  </p>
-
-  <p>
-    <a href="https://snowshot.top"><strong>Website</strong></a> ·
-    <a href="https://github.com/mg-chao/snow-shot/releases"><strong>Download</strong></a> ·
-    <a href="https://github.com/mg-chao/snow-shot/issues">Report a bug</a> ·
-    English · <a href="README.zh-CN.md">简体中文</a>
-  </p>
 </div>
-
-<br>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme/showcase-dark.svg">
-    <img src="docs/images/readme/showcase.svg" width="100%" alt="An illustration of Snow Shot's tools: select a region, annotate an image, pin a reference, extract text, and record the screen.">
-  </picture>
-</p>
-
-<p align="center"><sub>A little capture. A clearer idea. An illustrated look at the Snow Shot toolkit.</sub></p>
 
 ## ✨ Features
 
@@ -51,16 +32,12 @@
 - 🔎 **Turn pixels into text.** Extract text with local OCR and read QR codes. Optional online services add translation, table recognition, and AI conversion.
 - 🎬 **Show how it works.** Record your screen, include system or microphone audio, and export video or GIF, APNG, and WebP animations.
 - 🧩 **Finish the picture.** Stitch images, split them into pieces, or sketch on a full-screen canvas.
-- 🎨 **Make it yours.** Customize shortcuts, toolbars, themes, and export preferences. Use the interface in English, Simplified Chinese, Traditional Chinese, or Russian.
+- 🎨 **Make it yours.** Customize shortcuts, toolbars, themes, and export preferences. Use the interface in English, Simplified Chinese, or Traditional Chinese.
 - 🔌 **Connect your workflow.** Enable MCP integration to let a compatible AI client use supported Snow Shot tools.
-
-Core capture, annotation, recording, standard OCR, and QR recognition run on your device.
-Translation, advanced recognition, AI conversion, and cloud uploads use the services you choose.
-MCP is optional and off by default. See the [privacy policy](docs/snow-shot-privacy-policy.en.md).
 
 <a id="download"></a>
 
-## 📦 Download
+## 📦 Download and install
 
 [![WinGet](https://img.shields.io/badge/WinGet-0078D4?style=flat-square)](docs/snow-shot-releases.md#winget)
 [![Scoop](https://img.shields.io/badge/Scoop-2E8B57?style=flat-square)](docs/snow-shot-releases.md#scoop)
@@ -69,10 +46,10 @@ MCP is optional and off by default. See the [privacy policy](docs/snow-shot-priv
 Get Snow Shot from [GitHub Releases](https://github.com/mg-chao/snow-shot/releases).
 Choose a package for your operating system and processor.
 
-| Platform | Packages |
-| --- | --- |
-| **Windows · x64 / ARM64** | Installer or portable ZIP; the full edition's offline installer includes the default OCR resources. |
-| **macOS 15+ · Apple Silicon / Intel** | DMG or Homebrew; availability depends on the architectures included in the release. |
+| Platform                              | Installation options |
+| ------------------------------------- | -------------------- |
+| **Windows · x64 / ARM64**             | Installer or portable ZIP. The full edition's offline installer includes the default OCR resources. |
+| **macOS 15+ · Apple Silicon / Intel** | DMG or Homebrew. Check the release for available architectures. |
 
 <details>
 <summary><strong>Windows · WinGet</strong></summary>
@@ -81,7 +58,7 @@ Choose a package for your operating system and processor.
 winget install --exact --id mg-chao.snow-shot --source winget
 ```
 
-The package includes the default OCR resources and can include published beta versions.
+The package includes the default OCR resources. Published beta releases may also appear in the WinGet catalog.
 See [WinGet installation and updates](docs/snow-shot-releases.md#winget).
 
 </details>
@@ -89,15 +66,15 @@ See [WinGet installation and updates](docs/snow-shot-releases.md#winget).
 <details>
 <summary><strong>Windows · Scoop</strong></summary>
 
-Install the Windows x64 portable edition from the official Extras bucket:
+Install the Windows x64 portable edition from the official Extras bucket.
 
 ```powershell
 scoop bucket add extras
 scoop install extras/snowshot
 ```
 
-Quit Snow Shot before upgrading with `scoop update snowshot`; use Scoop to manage
-updates. Settings and history persist across upgrades and ordinary uninstall.
+To update, quit Snow Shot and run `scoop update snowshot`. Scoop preserves your settings and history
+when you update or perform a standard uninstall.
 See [Scoop installation and updates](docs/snow-shot-releases.md#scoop).
 
 </details>
@@ -111,8 +88,6 @@ brew install --cask mg-chao/tap/snow-shot
 ```
 
 To update, quit Snow Shot and run `brew upgrade --cask snow-shot`.
-Project-signed releases preserve the same identity across DMG, script, and Homebrew
-installation. First installation or migration may require macOS privacy permissions. See [installation and migration](docs-macos-build.md#homebrew-installation).
 
 </details>
 
@@ -131,13 +106,9 @@ See [edition details](docs/snow-shot-releases.md#snow-shot-mini-paired-releases)
 
 ## 🚀 Get started
 
-1. **Set your shortcut.** Open Snow Shot and choose a capture action in **Global shortcuts**.
+1. **Set your shortcut.** In **Global shortcuts**, choose a capture action and assign a key combination.
 2. **Select and refine.** Capture a region, add annotations, or run text recognition.
 3. **Keep it moving.** Copy the result, save it, or pin it beside your work. Use screen recording when a still image is not enough.
-
-On macOS, follow the permission prompts for the features you use.
-For installation help and platform notes, visit the [website](https://snowshot.top)
-or the [macOS guide](docs-macos-build.md).
 
 ## 🛠 Development
 
@@ -157,8 +128,8 @@ and [Windows ARM64](docs-windows-arm64-build.md) guides.
 Found a bug? [Open an issue](https://github.com/mg-chao/snow-shot/issues) with your
 OS, Snow Shot version, and steps to reproduce it.
 
-Only bug-fix PRs are reviewed. For new features or enhancements, start a community
-discussion before submitting a PR. Read [CONTRIBUTING.md](CONTRIBUTING.md) and
+Only bug-fix PRs are reviewed. For a new feature or enhancement, discuss it with the
+community first to agree on the next steps. Read [CONTRIBUTING.md](CONTRIBUTING.md) and
 [AGENTS.md](AGENTS.md) before making changes.
 
 [![LINUX DO community](https://img.shields.io/badge/LINUX%20DO-Community-1677FF?style=flat-square)](https://linux.do)
