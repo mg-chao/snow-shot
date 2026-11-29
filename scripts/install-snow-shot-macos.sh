@@ -19,6 +19,7 @@ prepare_committed=0
 work=''
 mount_dir=''
 package_mounted=0
+mounted_device=''
 slot=''
 state=''
 lock_owned=0
@@ -56,7 +57,8 @@ message() {
         failed) en='Installation failed. Check the diagnostic below, resolve the issue, and retry.'; cn='安装失败。请检查下方诊断信息，解决问题后重试。'; tw='安裝失敗。請檢查下方診斷資訊，解決問題後重試。' ;;
         rollback) en='Restoring the previous application…'; cn='正在恢复原应用…'; tw='正在還原原應用程式…' ;;
         recovery) en='Automatic cleanup or recovery failed. Keep the following directory; it may contain your previous app. Restore previous.app to the installation path printed below before retrying:'; cn='自动清理或恢复失败。请保留以下目录，其中可能包含原应用。重试前请将 previous.app 恢复到下方显示的安装路径：'; tw='自動清理或還原失敗。請保留以下目錄，其中可能包含原應用程式。重試前請將 previous.app 還原至下方顯示的安裝路徑：' ;;
-        detach) en='Could not detach the installer volume. Eject it in Finder:'; cn='无法卸载安装卷。请在访达中推出：'; tw='無法卸載安裝卷。請在 Finder 中退出：' ;;
+        eject_failed) en='Installation stopped because the installer disk image could not be ejected.'; cn='无法推出安装镜像，安装已停止。'; tw='無法退出安裝映像檔，安裝已停止。' ;;
+        detach) en='If the installer disk image is still attached, eject it from Terminal:'; cn='如果安装镜像仍处于挂载状态，请在终端中推出：'; tw='如果安裝映像檔仍處於掛載狀態，請在終端機中退出：' ;;
         state) en='Installer state is unsafe or another installation is running. Check ownership and symlinks in the directory below. Remove its lock directory only after confirming no installer is running:'; cn='安装器状态不安全或已有安装正在运行。请检查下方目录的所有权及符号链接。仅在确认没有安装器运行后移除 lock 目录：'; tw='安裝程式狀態不安全或已有安裝正在執行。請檢查下方目錄的擁有權及符號連結。僅在確認沒有安裝程式執行後移除 lock 目錄：' ;;
         launch) en='Installed successfully, but launch failed. Open Snow Shot from Applications in Finder.'; cn='安装成功，但启动失败。请从访达的“应用程序”打开 Snow Shot。'; tw='安裝成功，但啟動失敗。請從 Finder 的「應用程式」開啟 Snow Shot。' ;;
         *) return 1 ;;
@@ -336,11 +338,41 @@ download_selected_package() {
     validate_and_stage "$work/package.dmg" "$work/package.dmg.sha256"
 }
 
+mount_package() {
+    local dmg="$1" help status=0
+    : > "$work/attach.log" || return 1
+    mount_dir="$work/volume"
+    mkdir -p "$mount_dir" || return 1
+    help=$(diskutil image attach --help 2>/dev/null) || help=''
+    # Capture the device list separately so cleanup can read it even after an interrupt.
+    if [[ "$help" == *--mountPoint* && "$help" == *--mountOptions* ]]; then
+        diskutil image attach --readOnly --mountOptions nobrowse --mountPoint "$mount_dir" "$dmg" \
+            > "$work/attach.log" 2>> "$work/diagnostic.log" || status=$?
+    else
+        hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "$dmg" \
+            > "$work/attach.log" 2>> "$work/diagnostic.log" || status=$?
+    fi
+    if [[ "$status" == 0 ]]; then package_mounted=1; fi
+    cat "$work/attach.log" >> "$work/diagnostic.log"
+    return "$status"
+}
+
 unmount_package() {
-    # mount(8) can canonicalize /var aliases and repeated slashes; track ownership instead.
-    [[ "$package_mounted" == 1 ]] || { mount_dir=''; return 0; }
-    run hdiutil detach "$mount_dir" || return 1
+    [[ -n "$mount_dir" ]] || return 0
+    local attempt
+    if [[ -s "$work/attach.log" ]]; then
+        # The whole disk precedes its partitions and survives a partial unmount.
+        mounted_device=$(awk '$1 ~ /^\/dev\/disk[0-9]+$/ { print $1; exit }' "$work/attach.log") || return 1
+    fi
+    if [[ -n "$mounted_device" || "$package_mounted" == 1 ]]; then
+        for attempt in 1 2 3; do
+            if run diskutil eject "${mounted_device:-$mount_dir}"; then break; fi
+            [[ "$attempt" != 3 ]] || return 1
+            sleep 1
+        done
+    fi
     package_mounted=0
+    mounted_device=''
     mount_dir=''
 }
 
@@ -348,10 +380,7 @@ validate_and_stage() {
     local dmg="$1" sum="$2" bundle minimum executable description
     verify_checksum "$dmg" "$sum" || return 1
     run hdiutil verify "$dmg" || return 1
-    mount_dir="$work/volume"
-    mkdir -p "$mount_dir" || return 1
-    run hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" "$dmg" || return 1
-    package_mounted=1
+    mount_package "$dmg" || return 1
     bundle="$mount_dir/$product_name.app"
     if [[ ! -e "$bundle" ]]; then bundle="$mount_dir/$product_executable.app"; fi
     [[ -d "$bundle" && ! -L "$bundle" ]] || return 1
@@ -365,7 +394,7 @@ validate_and_stage() {
     verify_project_application "$bundle" || return 1
     run ditto "$bundle" "$work/$product_executable.app" || return 1
     verify_project_application "$work/$product_executable.app" || return 1
-    unmount_package || return 1
+    unmount_package || die eject_failed
 }
 
 obtain_package() {
@@ -381,7 +410,7 @@ obtain_package() {
         stop_discovery
         return
     fi
-    unmount_package || die invalid
+    unmount_package || die eject_failed
     rm -rf -- "$work/$product_executable.app"
     say fallback
     tag=${selected_urls%%$'\n'*}
@@ -544,7 +573,9 @@ cleanup() {
         if [[ "$safe_to_remove" == 0 ]]; then message recovery >&2; printf '%s\n' "$previous_destination" >&2; printf '%s\n' "$slot" >&2; status=1; fi
     fi
     if ! unmount_package; then
-        message detach >&2; printf '%s\n' "$mount_dir" >&2; status=1
+        message detach >&2
+        printf '  diskutil eject %q\n' "${mounted_device:-$mount_dir}" >&2
+        status=1
         # Never recursively remove a directory that might still contain a mount.
     elif [[ -n "$work" ]]; then
         rm -rf -- "$work"
