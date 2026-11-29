@@ -64,6 +64,8 @@ snow_shot_nsis_replace("${_snow_nsis_uninit}" "${_snow_nsis_localized_uninit}")
 snow_shot_nsis_replace([=["$1 is already installed. $\n$\nDo you want to uninstall the old version before installing the new one?"]=]
     [=["$(SnowShotUpgradePrompt)"]=])
 snow_shot_nsis_replace([=["Uninstall failed."]=] [=["$(SnowShotUninstallFailed)"]=])
+snow_shot_nsis_replace("  !insertmacro MUI_PAGE_DIRECTORY"
+    [=[  !insertmacro SnowShotInstallDirectoryPage "@CPACK_PACKAGE_INSTALL_DIRECTORY@"]=])
 snow_shot_nsis_replace([=["Install Options" "Choose options for installing @CPACK_NSIS_PACKAGE_NAME@"]=]
     [=["$(SnowShotOptionsTitle)" "$(SnowShotOptionsDescription)"]=])
 snow_shot_nsis_replace("Function InstallOptionsPage\n" [=[Function InstallOptionsPage
@@ -177,10 +179,34 @@ set(_snow_nsis_architecture "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/In
 cmake_path(NATIVE_PATH _snow_nsis_architecture NORMALIZE _snow_nsis_architecture_native)
 set(_snow_nsis_payload "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/InstallerPayload.nsh")
 cmake_path(NATIVE_PATH _snow_nsis_payload NORMALIZE _snow_nsis_payload_native)
+if(NOT CPACK_SNOW_SHOT_NSIS_PICKER_DIR)
+    # The NSIS stub is x86 even in x64 and ARM64 packages. Build its plug-in
+    # separately from the application so both editions can use the same DLL.
+    set(_snow_picker_source "${CMAKE_CURRENT_LIST_DIR}/../snow_shot/packaging/folder-picker")
+    set(_snow_picker_build "${CMAKE_BINARY_DIR}/snow-shot-nsis-folder-picker")
+    set(_snow_picker_generator "Visual Studio 18 2026")
+    set(_snow_picker_instance)
+    if(CMAKE_GENERATOR MATCHES "^Visual Studio")
+        set(_snow_picker_generator "${CMAKE_GENERATOR}")
+        if(CMAKE_GENERATOR_INSTANCE)
+            set(_snow_picker_instance "-DCMAKE_GENERATOR_INSTANCE=${CMAKE_GENERATOR_INSTANCE}")
+        endif()
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${_snow_picker_source}/CMakeLists.txt" "${_snow_picker_source}/folderpicker.cpp")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -S "${_snow_picker_source}" -B "${_snow_picker_build}"
+        -G "${_snow_picker_generator}" -A Win32 ${_snow_picker_instance}
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_snow_picker_build}" --config Release
+        COMMAND_ERROR_IS_FATAL ANY)
+    set(CPACK_SNOW_SHOT_NSIS_PICKER_DIR "${_snow_picker_build}/Release")
+endif()
+cmake_path(NATIVE_PATH CPACK_SNOW_SHOT_NSIS_PICKER_DIR NORMALIZE _snow_nsis_picker_native)
 if(NOT SNOW_WINDOWS_ARCHITECTURE)
     set(SNOW_WINDOWS_ARCHITECTURE x64)
 endif()
 string(APPEND CPACK_NSIS_DEFINES "\nVar SnowShotPreviousRoot\nUnicode true\n!include \"${_snow_nsis_guard_native}\"\n"
+    "!addplugindir /x86-unicode \"${_snow_nsis_picker_native}\"\n"
     "!include \"${_snow_nsis_launch_native}\"\n"
     "!include \"${_snow_nsis_owned_cleanup_native}\"\n"
     "!include \"${_snow_nsis_upgrade_helper_native}\"\n"

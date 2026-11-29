@@ -10,6 +10,8 @@ Use PowerShell 7.2+, CMake 4.2+, Visual Studio 2026/MSVC 14.51 or newer, the mat
 Windows SDK ARM64 libraries, and Rust 1.97.1 or newer. Install the Visual Studio C++ ARM64
 build-tools component, including `armasm64.exe`. A native ARM64 host uses
 `HostARM64/arm64`; an x64 host uses `Hostx64/arm64`.
+The standalone NSIS package also uses the Visual Studio x86 C++ toolset to build
+the folder picker DLL for the 32-bit installer process.
 
 The OCR worker enables the `gpu` Cargo feature on both Windows architectures.
 Its host-side shaderc build requires Python, CMake, and the host C++ compiler;

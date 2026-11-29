@@ -61,4 +61,18 @@ if (-not $init.Contains('"Software\Snow Apps\SnowShotInstallerTest"')) {
     throw 'Directory restoration must use the registry key written by CPack.'
 }
 Write-Output 'PASS: CPack compiles directory restoration before upgrade removal.'
+
+if (-not $generated.Contains('!insertmacro SnowShotInstallDirectoryPage "snow-shot-installer-test 1.0.0"')) {
+    throw 'CPack must use the modern directory picker with its package install directory name.'
+}
+$pickerInstaller = Join-Path $testRoot 'folder-picker.exe'
+$pickerDirectory = Join-Path $cpackBuild 'snow-shot-nsis-folder-picker\Release'
+$freshDirectory = Join-Path $testRoot 'missing parent\SnowShot'
+& $compiler /V2 "/DOUTPUT=$pickerInstaller" "/DPACKAGING=$repoRoot\snow_shot\packaging" `
+    "/DPICKER_DIRECTORY=$pickerDirectory" "/DDEFAULT_DIRECTORY=$freshDirectory" `
+    "$repoRoot\snow_shot\tests\installer_folder_picker_tests.nsi"
+if ($LASTEXITCODE -ne 0) { throw 'Folder picker test compilation failed.' }
+& python "$repoRoot\snow_shot\tests\installer_folder_picker_tests.py" $pickerInstaller $freshDirectory
+if ($LASTEXITCODE -ne 0) { throw 'Modern folder picker test failed.' }
+Write-Output 'PASS: Modern folder picker starts in This PC or the existing directory, selects paths, and cancels.'
 Write-Output "Installer directory test artifacts: $testRoot"
