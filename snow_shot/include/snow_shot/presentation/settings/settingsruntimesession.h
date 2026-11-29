@@ -158,6 +158,13 @@ class SettingsRuntimeSession final : public QObject {
     [[nodiscard]] bool
     applyGlobalMouseCombination(SettingsGlobalMouseAction action,
                                 const SettingsGlobalMouseCombination& combination);
+    [[nodiscard]] const SettingsFieldDescriptor*
+    globalMouseCombinationOwner(SettingsGlobalMouseAction action,
+                                const SettingsGlobalMouseCombination& combination) const;
+    [[nodiscard]] const SettingsFieldDescriptor*
+    shortcutConflictField(const ShortcutConflictOwner& owner) const;
+    [[nodiscard]] bool clearBinding(const QString& fieldId,
+                                    const shortcuts::ShortcutBinding& shortcut = {});
     [[nodiscard]] bool
     globalMouseCombinationAvailable(SettingsGlobalMouseAction action,
                                     const SettingsGlobalMouseCombination& combination) const;

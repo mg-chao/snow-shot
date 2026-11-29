@@ -290,6 +290,9 @@ class GlobalMouseTranslator final : public QTranslator {
             QString::fromUtf8(sourceText) == QStringLiteral("Global mouse gestures are ready")) {
             return QStringLiteral("Globale Mausgesten sind bereit.");
         }
+        if (qstrcmp(context, "QObject") == 0 && qstrcmp(sourceText, "Unregister") == 0) {
+            return QStringLiteral("Zuordnung aufheben");
+        }
         if (QString::fromLatin1(context) != QStringLiteral("GlobalMouseRow") &&
             QString::fromLatin1(context) != QStringLiteral("MouseOperations")) {
             return {};
@@ -302,6 +305,8 @@ class GlobalMouseTranslator final : public QTranslator {
             {QStringLiteral("Ctrl"), QStringLiteral("Strg")},
             {QStringLiteral("Control"), QStringLiteral("Strg")},
             {QStringLiteral("None"), QStringLiteral("Keine")},
+            {QStringLiteral("This mouse combination is assigned to %1"),
+             QStringLiteral("Diese Mauskombination ist %1 zugeordnet")},
             {QStringLiteral("Right-button drag"), QStringLiteral("Rechts ziehen")},
         };
         return translations.value(QString::fromUtf8(sourceText));
@@ -433,15 +438,24 @@ void mouseOperationsPreventConflicts() {
             "mouse operation selectors describe the modifiers and operation");
     const auto choices = mouse::choices(mouse::Kind::Click);
     choice->setCurrentValue(int(choices.indexOf({mouse::Kind::DoubleClick, Qt::RightButton})));
-    const auto labels = modal->contentWidget()->findChildren<QLabel*>();
-    require(!modal->acceptButton()->isEnabled() &&
-                std::any_of(
-                    labels.cbegin(), labels.cend(),
-                    [](QLabel* label) { return label->text().contains(QStringLiteral("Menu")); }),
-            "right double-click conflicts with the existing Menu assignment");
+    QLabel* conflictMessage = nullptr;
+    for (auto* label : modal->contentWidget()->findChildren<QLabel*>()) {
+        if (label->text().contains(QStringLiteral("This gesture is assigned to Menu "))) {
+            conflictMessage = label;
+            break;
+        }
+    }
+    require(!modal->acceptButton()->isEnabled() && conflictMessage &&
+                conflictMessage->text().endsWith(QStringLiteral("Unregister</a>")),
+            "the mouse conflict must name Menu and end with the action link without a period");
     choice->setCurrentValue(int(choices.indexOf({mouse::Kind::Click, Qt::LeftButton})));
     require(!modal->acceptButton()->isEnabled(), "unmodified left single-click is reserved");
     choice->setCurrentValue(int(choices.indexOf({mouse::Kind::DoubleClick, Qt::RightButton})));
+    QKeyEvent unregister(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(conflictMessage, &unregister);
+    require(session.mouseBindings().get(mouse::Action::Menu) == mouse::Binding{} &&
+                modal->acceptButton()->isEnabled(),
+            "unregistering the Menu action clears its binding and revalidates the current gesture");
     mods->setCurrentValues({int(Qt::ControlModifier)});
     require(modal->acceptButton()->isEnabled(), "exact modified gesture is available");
     modal->acceptButton()->click();
@@ -725,8 +739,27 @@ void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
             "an empty activation-key selection must not be saved");
     require(modal->contentWidget()->height() == editorHeight,
             "changing validation messages must preserve the mouse editor height");
+    const QVariantList conflictKeys{QStringLiteral("shift"),
+                                    snow_shot::presentation::globalMouseActivationKeys().at(1)};
+    activation->setCurrentValues(conflictKeys);
+    mouseButton->setCurrentValue(saved.mouseButton);
+    const auto selectedConflictKeys = activation->currentValues();
+    require(validation->text().contains(QStringLiteral("assigned to Copy to clipboard")) &&
+                validation->text().endsWith(QStringLiteral("Unregister</a>")),
+            "global mouse feedback must name the owner and end with an Unregister link");
+    QKeyEvent unregister(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(validation, &unregister);
+    require(session.globalMouseCombination(Action::ScreenshotCopy).isUnset() &&
+                session.globalMouseCombination(Action::ScreenshotPinToScreen).isUnset() &&
+                modal->acceptButton()->isEnabled() && !validation->isVisible() &&
+                activation->currentValues() == selectedConflictKeys &&
+                mouseButton->currentValue() == saved.mouseButton,
+            "unregistering clears only the owner and keeps the combination awaiting confirmation");
     modal->rejectButton()->click();
     flushEvents();
+    require(session.globalMouseCombination(Action::ScreenshotCopy).isUnset() &&
+                session.globalMouseCombination(Action::ScreenshotPinToScreen).isUnset(),
+            "cancelling the editor keeps the old action cleared and discards the new combination");
 }
 
 void noneClearsAssignedMouseBinding() {
@@ -925,6 +958,11 @@ void globalMouseLanguageAndThemeChangesRefreshOpenUi() {
             Action::ScreenshotCopy, {{snow_shot::presentation::globalMouseActivationKeys().at(1)},
                                      QStringLiteral("right_drag")}),
         "language test fixture must save a mouse combination");
+    require(session.applyGlobalMouseCombination(
+                Action::ScreenshotPinToScreen,
+                {{snow_shot::presentation::globalMouseActivationKeys().at(1)},
+                 QStringLiteral("left_drag")}),
+            "language test fixture must have a conflicting mouse combination");
     SettingsPageWidget page(registry, QStringLiteral("global-mouse"), session);
     page.resize(900, 720);
     page.show();
@@ -942,6 +980,10 @@ void globalMouseLanguageAndThemeChangesRefreshOpenUi() {
     auto* mouseButton =
         namedWidget<adqt::widgets::AdSelect>(QStringLiteral("globalMouseButtonSelect"));
 
+    mouseButton->setCurrentValue(QStringLiteral("left_drag"));
+    auto* feedback = namedWidget<QLabel>(QStringLiteral("globalMouseValidationMessage"));
+    require(feedback && feedback->text().endsWith(QStringLiteral("Unregister</a>")),
+            "the original conflict link is visible before switching language");
     GlobalMouseTranslator translator;
     require(QApplication::installTranslator(&translator), "Global mouse translator must install");
     flushEvents();
@@ -960,6 +1002,10 @@ void globalMouseLanguageAndThemeChangesRefreshOpenUi() {
                 mouseButton->options().at(1).label == QStringLiteral("Rechts ziehen") &&
                 mouseButton->options().last().label == QStringLiteral("Keine"),
             "language changes must refresh button and open-modal text without losing selection");
+    require(feedback->text().contains(QStringLiteral("Diese Mauskombination")) &&
+                feedback->text().endsWith(QStringLiteral("Zuordnung aufheben</a>")) &&
+                !modal->acceptButton()->isEnabled(),
+            "the open conflict and its link retranslate without losing the selected combination");
 
     namespace mouse = snow_shot::mouse;
     const Qt::MouseButton buttons[] = {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton,
@@ -972,11 +1018,14 @@ void globalMouseLanguageAndThemeChangesRefreshOpenUi() {
 
     styles::ThemeColorScheme scheme = styles::ThemeManager::instance().themeColorScheme();
     scheme.map.colorText = QColor(QStringLiteral("#123456"));
+    scheme.map.colorLink = QColor(QStringLiteral("#214fa6"));
     page.applyTheme(scheme);
     auto* label = row->findChild<QLabel*>(QStringLiteral("globalMouseActionLabel"));
     require(label != nullptr &&
                 label->palette().color(QPalette::WindowText) == scheme.map.colorText,
             "theme changes must refresh Global mouse row presentation");
+    require(feedback->palette().color(QPalette::Link) == scheme.map.colorLink,
+            "theme changes recolor the open conflict link");
 
     QApplication::removeTranslator(&translator);
     flushEvents();

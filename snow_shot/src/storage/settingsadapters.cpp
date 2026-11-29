@@ -1697,6 +1697,33 @@ bool ScreenshotShortcutSettings::isReservedShortcutAllowed(
     return false;
 }
 
+QString localShortcutConflictKey(const QMap<QString, QJsonValue>& current, const QString& key,
+                                 const shortcuts::ShortcutBinding& binding) {
+    if (localShortcutGroup(key) == nullptr || binding.portableText.isEmpty()) {
+        return {};
+    }
+
+    for (const auto& group : localShortcutGroups()) {
+        for (const auto& id : group.ids) {
+            const QString otherKey = group.prefix + id;
+            if (key == otherKey || !shortcuts::localShortcutKeysMayConflict(key, otherKey)) {
+                continue;
+            }
+            const auto bindings = shortcuts::shortcutBindingsFromJson(
+                current.value(otherKey), ConfigurationSchema::allowsModifierOnlyShift(otherKey), -1,
+                nullptr, nullptr, otherKey == QStringLiteral("screenshot_shortcuts/toggle_guides"),
+                shortcuts::ShortcutPolicy::Application);
+            if (std::ranges::any_of(bindings, [&binding](const auto& existing) {
+                    return shortcuts::bindingsConflict(existing, binding,
+                                                       shortcuts::ShortcutPolicy::Application);
+                })) {
+                return otherKey;
+            }
+        }
+    }
+    return {};
+}
+
 bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
                                const QMap<QString, QJsonValue>& changes, bool validateUnchanged) {
     QSet<QString> affectedGroups;

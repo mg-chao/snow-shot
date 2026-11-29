@@ -2185,12 +2185,16 @@ BuiltInSettingsBackend::validateLocalShortcut(SettingsLocalShortcutScope scope,
         const bool valid =
             storage::ConfigurationSchema::contains(kMenuShortcutPrefix + shortcutId) &&
             !canonical.portableText.isEmpty();
-        if (valid && !storage::localShortcutChangesValid(
-                         storage::ApplicationStorage::instance().configuration().snapshot(),
-                         {{kMenuShortcutPrefix + shortcutId,
-                           shortcuts::shortcutBindingsToJson({canonical})}}))
-            return {shortcut.portableText, false, GlobalShortcutFailureReason::AlreadyInUse,
-                    canonical};
+        if (valid) {
+            const QString key = kMenuShortcutPrefix + shortcutId;
+            const auto snapshot =
+                storage::ApplicationStorage::instance().configuration().snapshot();
+            if (!storage::localShortcutChangesValid(
+                    snapshot, {{key, shortcuts::shortcutBindingsToJson({canonical})}})) {
+                return {shortcut.portableText, false, GlobalShortcutFailureReason::AlreadyInUse,
+                        canonical, storage::localShortcutConflictKey(snapshot, key, canonical)};
+            }
+        }
         return {shortcut.portableText, valid,
                 valid ? GlobalShortcutFailureReason::None
                       : GlobalShortcutFailureReason::InvalidShortcut,
@@ -2220,11 +2224,15 @@ BuiltInSettingsBackend::validateLocalShortcut(SettingsLocalShortcutScope scope,
                 canonical};
     }
     const auto& configuration = storage::ApplicationStorage::instance().configuration();
-    if (!storage::localShortcutChangesValid(configuration.snapshot(),
-                                            {{key, shortcuts::shortcutBindingsToJson({canonical})}},
-                                            true)) {
-        return {canonical.portableText, false, GlobalShortcutFailureReason::AlreadyInUse,
-                canonical};
+    const auto snapshot = configuration.snapshot();
+    if (!storage::localShortcutChangesValid(
+            snapshot, {{key, shortcuts::shortcutBindingsToJson({canonical})}}, true)) {
+        const bool pinnedReserved =
+            scope == SettingsLocalShortcutScope::PinToScreen &&
+            storage::PinToScreenShortcutSettings::isReservedShortcut(canonical);
+        return {canonical.portableText, false, GlobalShortcutFailureReason::AlreadyInUse, canonical,
+                pinnedReserved ? QString()
+                               : storage::localShortcutConflictKey(snapshot, key, canonical)};
     }
     return {canonical.portableText, true, GlobalShortcutFailureReason::None, canonical};
 }

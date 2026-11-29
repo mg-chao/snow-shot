@@ -52,9 +52,17 @@ void duplicateShortcutSharesOnlyHistoryContexts(settings::SettingsRuntimeSession
 
 void screenshotQuickActionShortcutsReset(settings::SettingsRuntimeSession& session) {
     using Action = snow_shot::presentation::GlobalShortcutAction;
+    const shortcuts::ShortcutBinding removed{QStringLiteral("Ctrl+Alt+F8")};
     const shortcuts::ShortcutBindingList historyBinding{QStringLiteral("Ctrl+Alt+F12")};
-    require(session.applyShortcuts(Action::OpenCaptureHistory, historyBinding) &&
-                session.reset(settings::SettingsSectionReset::OtherShortcuts) &&
+    const auto* historyField = session.shortcutConflictField(Action::OpenCaptureHistory);
+    require(
+        historyField &&
+            session.applyShortcuts(Action::OpenCaptureHistory, {removed, historyBinding.first()}) &&
+            session.clearBinding(historyField->id, removed) &&
+            !session.clearBinding(historyField->id, removed) &&
+            session.shortcutState(Action::OpenCaptureHistory).shortcuts == historyBinding,
+        "clearing a global conflict preserves the owner's other shortcut and rejects stale clears");
+    require(session.reset(settings::SettingsSectionReset::OtherShortcuts) &&
                 session.shortcutState(Action::OpenCaptureHistory).shortcuts == historyBinding,
             "Other reset must preserve the Screenshot history hotkey");
     require(
@@ -113,7 +121,8 @@ void copyShortcutReset(settings::SettingsRuntimeSession& session) {
             "the shared OCR copy binding resets to Not set from Image recognition");
 }
 
-void sharedOcrShortcutsRespectPinCommands(settings::BuiltInSettingsBackend& backend) {
+void sharedOcrShortcutsRespectPinCommands(settings::SettingsRuntimeSession& session,
+                                          settings::BuiltInSettingsBackend& backend) {
     constexpr auto screenshot = settings::SettingsLocalShortcutScope::Screenshot;
     constexpr auto pinned = settings::SettingsLocalShortcutScope::PinToScreen;
     auto& configuration = storage::ApplicationStorage::instance().configuration();
@@ -123,20 +132,25 @@ void sharedOcrShortcutsRespectPinCommands(settings::BuiltInSettingsBackend& back
     const auto pinKey = QStringLiteral("pin_to_screen_shortcuts/") + saveAs;
     const auto f8 = QStringLiteral("F8");
     const auto f9 = QStringLiteral("F9");
+    const auto f10 = QStringLiteral("F10");
     for (const auto& ocr :
          {QStringLiteral("text_recognition"), QStringLiteral("text_recognition_copy")}) {
         const auto sharedKey = QStringLiteral("screenshot_shortcuts/") + ocr;
-        require(backend.applyLocalShortcuts(pinned, saveAs, {f9}) &&
-                    !backend.validateLocalShortcut(screenshot, ocr, f9).supported &&
+        require(backend.applyLocalShortcuts(pinned, saveAs, {f9}),
+                "install the dedicated pin command");
+        const auto conflict = backend.validateLocalShortcut(screenshot, ocr, f9);
+        require(!conflict.supported &&
+                    conflict.conflictOwner ==
+                        snow_shot::presentation::ShortcutConflictOwner{pinKey} &&
                     !backend.applyLocalShortcuts(screenshot, ocr, {f9}),
-                "a dedicated pin command reserves its shortcut against shared OCR");
+                "shared OCR validation identifies the dedicated pin command that owns the key");
         require(backend.applyLocalShortcuts(screenshot, ocr, {f8}) &&
                     !backend.validateLocalShortcut(pinned, saveAs, f8).supported &&
                     !storage::setLocalShortcutValuesAtomic({{pinKey, QJsonArray{f8}}}) &&
                     backend.localShortcuts(pinned, saveAs) == shortcuts::ShortcutBindingList{f9},
                 "assigning a shared OCR shortcut to a pin command is rejected atomically");
         require(storage::setLocalShortcutValuesAtomic(
-                    {{sharedKey, QJsonArray{f9}}, {pinKey, QJsonArray{f8}}}) &&
+                    {{sharedKey, QJsonArray{f9}}, {pinKey, QJsonArray{f8, f10}}}) &&
                     backend.applyLocalShortcuts(pinned, QStringLiteral("next_frame"), {f9}),
                 "a cross-scope swap is atomic and animated pins can reuse the static OCR key");
         require(
@@ -144,9 +158,11 @@ void sharedOcrShortcutsRespectPinCommands(settings::BuiltInSettingsBackend& back
                 backend.localShortcuts(screenshot, ocr) == shortcuts::ShortcutBindingList{f8, f9} &&
                 pinSettings.screenshotShortcuts(ocr) == shortcuts::ShortcutBindingList{f9},
             "older profiles retain both screenshot keys and prioritize dedicated commands on pins");
-        require(backend.applyLocalShortcuts(pinned, saveAs, {}) &&
+        const auto* owner = session.shortcutConflictField(conflict.conflictOwner);
+        require(owner && session.clearBinding(owner->id, f8) &&
+                    backend.localShortcuts(pinned, saveAs) == shortcuts::ShortcutBindingList{f10} &&
                     pinSettings.screenshotShortcuts(ocr) == shortcuts::ShortcutBindingList{f8, f9},
-                "releasing a dedicated pin key immediately restores its shared OCR binding");
+                "clearing a local conflict preserves the pin command's other shortcut");
         require(configuration.applySnapshot(original), "restore shortcut settings");
     }
 }
@@ -431,7 +447,7 @@ int main(int argc, char** argv) {
         duplicateShortcutSharesOnlyHistoryContexts(session, backend);
         screenshotQuickActionShortcutsReset(session);
         copyShortcutReset(session);
-        sharedOcrShortcutsRespectPinCommands(backend);
+        sharedOcrShortcutsRespectPinCommands(session, backend);
         ocrCopyRejectsSelectAll(backend);
         printShortcutsReset(session);
         selectionTypeShortcutsPersistValidateAndReset(

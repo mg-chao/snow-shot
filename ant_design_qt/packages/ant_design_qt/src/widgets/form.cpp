@@ -1421,6 +1421,15 @@ void AdFormItem::clearHelpText() {
   refresh();
 }
 
+void AdFormItem::setHelpAction(const QString& label, const QColor& color) {
+  if (helpActionLabel_ == label && helpActionColor_ == color) {
+    return;
+  }
+  helpActionLabel_ = label;
+  helpActionColor_ = color;
+  refreshMessages();
+}
+
 QString AdFormItem::extraText() const { return extraText_; }
 
 void AdFormItem::setExtraText(const QString& value) {
@@ -1861,6 +1870,8 @@ void AdFormItem::ensureUi() {
   helpWidget_->setWordWrap(true);
   helpWidget_->setTextFormat(Qt::PlainText);
   helpWidget_->setTextInteractionFlags(Qt::NoTextInteraction);
+  helpWidget_->setOpenExternalLinks(false);
+  connect(helpWidget_, &QLabel::linkActivated, this, &AdFormItem::helpActionRequested);
   helpWidget_->setVisible(false);
 
   extraWidget_ = new QLabel(additionalHost_);
@@ -2102,11 +2113,25 @@ void AdFormItem::refreshMessages(const detail::FormVisualStyle* resolvedStyle) {
     helpColor = style.warningColor;
   }
 
-  helpWidget_->setText(helpText);
+  const bool hasAction = !helpText.isEmpty() && !helpActionLabel_.isEmpty();
+  helpWidget_->setTextFormat(hasAction ? Qt::RichText : Qt::PlainText);
+  helpWidget_->setTextInteractionFlags(hasAction ? Qt::LinksAccessibleByMouse |
+                                                       Qt::LinksAccessibleByKeyboard
+                                                 : Qt::NoTextInteraction);
+  helpWidget_->setFocusPolicy(hasAction ? Qt::StrongFocus : Qt::NoFocus);
+  helpWidget_->setText(
+      hasAction ? helpText.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
+                      QStringLiteral(" <a href=\"help-action\">%1</a>")
+                          .arg(helpActionLabel_.toHtmlEscaped())
+                : helpText);
   extraWidget_->setText(extraText_);
 
   QPalette helpPalette = helpWidget_->palette();
   helpPalette.setColor(QPalette::WindowText, helpColor);
+  if (hasAction && helpActionColor_.isValid()) {
+    helpPalette.setColor(QPalette::Link, helpActionColor_);
+    helpPalette.setColor(QPalette::LinkVisited, helpActionColor_);
+  }
   helpWidget_->setPalette(helpPalette);
 
   QPalette extraPalette = extraWidget_->palette();

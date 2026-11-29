@@ -152,6 +152,7 @@ struct FormField::Impl {
     QStringList errors;
     QStringList warnings;
     QString descriptionOverride;
+    QString feedbackAction;
     bool descriptionError = false;
 
     void refreshDescriptionStyle(const styles::ThemeColorScheme& scheme) const {
@@ -327,6 +328,11 @@ FormField::FormField(const Metadata& metadata, const Options& options, CustomBin
     });
     state.view->setFocusProxy(state.focus);
     state.feedback = state.item->findChild<QLabel*>(QStringLiteral("ad-form-item-explain"));
+    if (state.feedback) {
+        state.feedback->installEventFilter(this);
+    }
+    connect(state.item, &AdFormItem::helpActionRequested, this,
+            &FormField::feedbackActionRequested);
     state.additional = state.item->findChild<QWidget*>(QStringLiteral("ad-form-item-additional"));
     state.view->installEventFilter(this);
     if (state.view != state.item) {
@@ -431,10 +437,16 @@ void FormField::setChoiceUpdater(std::function<void(const QVector<Choice>&)> upd
     m_impl->choiceUpdater = std::move(updater);
 }
 
-void FormField::setFeedback(const QStringList& errors, const QStringList& warnings, bool busy) {
+void FormField::setFeedback(const QStringList& errors, const QStringList& warnings, bool busy,
+                            const QString& action) {
     auto& state = *m_impl;
     state.errors = errors;
     state.warnings = warnings;
+    state.feedbackAction = action;
+    state.item->setHelpAction(
+        action, action.isEmpty()
+                    ? QColor()
+                    : styles::ThemeManager::instance().themeColorScheme().map.colorLink);
     state.item->setErrorMessages(errors);
     state.item->setWarningMessages(warnings);
     state.item->setValidateStatus(!errors.isEmpty()     ? AdFormItem::ValidateStatus::Error
@@ -563,6 +575,9 @@ void FormField::applyTheme(const styles::ThemeColorScheme& scheme) {
             copy->layout()->setSpacing(scheme.metricAlias.marginXXS);
         }
     }
+    if (!m_impl->feedbackAction.isEmpty()) {
+        m_impl->item->setHelpAction(m_impl->feedbackAction, scheme.map.colorLink);
+    }
     m_impl->item->refresh();
     if (m_impl->metadata.description.isValid() || !m_impl->descriptionOverride.isEmpty() ||
         m_impl->item->required()) {
@@ -617,14 +632,19 @@ void FormField::notifyCommitted() {
 
 bool FormField::eventFilter(QObject* watched, QEvent* event) {
     const QPointer<FormField> guard(this);
-    if (watched == m_impl->description && m_impl->metadata.descriptionAction.isValid() &&
-        event->type() == QEvent::KeyPress) {
+    const bool descriptionAction =
+        watched == m_impl->description && m_impl->metadata.descriptionAction.isValid();
+    const bool feedbackAction = watched == m_impl->feedback && !m_impl->feedbackAction.isEmpty();
+    if ((descriptionAction || feedbackAction) && event->type() == QEvent::KeyPress) {
         const auto* key = static_cast<QKeyEvent*>(event);
         if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
             (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier)) {
-            // There is one action in the description, regardless of the rich-text cursor position.
             event->accept();
-            emit descriptionActionRequested();
+            if (descriptionAction) {
+                emit descriptionActionRequested();
+            } else {
+                emit feedbackActionRequested();
+            }
             return true;
         }
     }
@@ -647,6 +667,14 @@ bool FormField::eventFilter(QObject* watched, QEvent* event) {
         notifyCommitted();
     }
     return guard == nullptr || QObject::eventFilter(watched, event);
+}
+
+QString unregisterActionText() {
+    return QObject::tr("Unregister");
+}
+
+QString unregisterFailureText() {
+    return QObject::tr("The conflicting binding could not be cleared");
 }
 
 void configureForm(AdForm* form) {

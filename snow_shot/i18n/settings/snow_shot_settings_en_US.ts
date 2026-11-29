@@ -1026,8 +1026,8 @@
             <translation>Select at least one activation key</translation>
         </message>
         <message>
-            <source>This mouse combination is already assigned to another action. Choose a different combination</source>
-            <translation>This mouse combination is already assigned to another action. Choose a different combination</translation>
+            <source>This mouse combination is assigned to %1</source>
+            <translation>This mouse combination is assigned to %1</translation>
         </message>
     </context>
     <context>
@@ -1095,16 +1095,16 @@
             <translation>The mouse operation could not be saved.</translation>
         </message>
         <message>
-            <source>The unmodified left single-click is reserved for selection.</source>
-            <translation>The unmodified left single-click is reserved for selection.</translation>
+            <source>The unmodified left single-click is reserved for selection</source>
+            <translation>The unmodified left single-click is reserved for selection</translation>
         </message>
         <message>
-            <source>This gesture is assigned to %1.</source>
-            <translation>This gesture is assigned to %1.</translation>
+            <source>This gesture is assigned to %1</source>
+            <translation>This gesture is assigned to %1</translation>
         </message>
         <message>
-            <source>Unmodified right clicks are reserved for Go back one step.</source>
-            <translation>Unmodified right clicks are reserved for Go back one step.</translation>
+            <source>Unmodified right clicks are reserved for Go back one step</source>
+            <translation>Unmodified right clicks are reserved for Go back one step</translation>
         </message>
     </context>
     <context>
@@ -5919,6 +5919,10 @@
             <translation>Already used by another application or action</translation>
         </message>
         <message>
+            <source>Assigned to %1</source>
+            <translation>Assigned to %1</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>Cancel</translation>
         </message>
@@ -6582,8 +6586,8 @@ Unavailable: %2</translation>
             <translation>Some custom API configurations are invalid and were ignored</translation>
         </message>
         <message>
-            <source>The mouse operation is already assigned.</source>
-            <translation>The mouse operation is already assigned.</translation>
+            <source>The mouse operation is already assigned</source>
+            <translation>The mouse operation is already assigned</translation>
         </message>
         <message>
             <source>This context menu shortcut is already assigned</source>

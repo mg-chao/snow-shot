@@ -104,7 +104,7 @@ class FormField final : public QObject {
     void setDescriptionOverride(const QString& description, bool error = false);
     void setChoices(const QVector<Choice>& choices);
     void setFeedback(const QStringList& errors = {}, const QStringList& warnings = {},
-                     bool busy = false);
+                     bool busy = false, const QString& action = {});
     void setFieldEnabled(bool enabled);
     void setFieldVisible(bool visible);
     [[nodiscard]] QLabel* feedbackLabel() const;
@@ -121,6 +121,7 @@ class FormField final : public QObject {
     void valueEdited(const QVariant& value);
     void valueCommitted(const QVariant& value);
     void descriptionActionRequested();
+    void feedbackActionRequested();
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -129,6 +130,9 @@ class FormField final : public QObject {
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
+
+[[nodiscard]] QString unregisterActionText();
+[[nodiscard]] QString unregisterFailureText();
 
 template <typename Editor> struct Handle {
     FormField* field = nullptr;

@@ -4,7 +4,10 @@
 
 #include "antd_icons.h"
 #include "widgets/tooltip.h"
+#include "widgets/popover.h"
 
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPixmap>
 #include <QPalette>
 #include <QSize>
@@ -42,12 +45,54 @@ QString InfoTooltipIcon::tooltipText() const {
 void InfoTooltipIcon::setTooltipText(const QString& text) {
     const bool hasText = !text.trimmed().isEmpty();
     m_tooltip->setText(hasText ? text : QString());
-    m_tooltip->setEnabled(hasText);
+    m_tooltip->setEnabled(hasText && !(m_popover && m_popover->isEnabled()));
     setAccessibleDescription(hasText ? text : QString());
 
     if (!hasText) {
         m_tooltip->hide();
     }
+}
+
+void InfoTooltipIcon::setInteractiveContent(QWidget* content) {
+    if (content && !m_popover) {
+        m_popover = new adqt::widgets::AdPopover(this);
+        m_popover->setSourceWidget(this);
+        m_popover->setAnchorWidget(this);
+        m_popover->setPlacement(adqt::widgets::AdPopover::Placement::Top);
+        m_popover->setArrowPointAtCenter(true);
+        m_popover->setHoverOpenDelayMs(0);
+        m_popover->setHoverCloseDelayMs(180);
+        m_popover->setTriggers(adqt::widgets::AdPopover::Trigger::Hover);
+    }
+    if (m_popover) {
+        m_popover->setContentWidget(content);
+        m_popover->setEnabled(content != nullptr);
+    }
+    setFocusPolicy(content ? Qt::StrongFocus : Qt::NoFocus);
+    m_tooltip->setEnabled(!content && !m_tooltip->text().isEmpty());
+}
+
+void InfoTooltipIcon::keyPressEvent(QKeyEvent* event) {
+    if (m_popover && m_popover->isEnabled() &&
+        (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter ||
+         event->key() == Qt::Key_Space)) {
+        event->accept();
+        m_popover->show();
+        if (auto* content = m_popover->contentWidget()) {
+            content->setFocus(Qt::TabFocusReason);
+        }
+        return;
+    }
+    QLabel::keyPressEvent(event);
+}
+
+void InfoTooltipIcon::mousePressEvent(QMouseEvent* event) {
+    if (m_popover && m_popover->isEnabled() && event->button() == Qt::LeftButton) {
+        event->accept();
+        m_popover->show();
+        return;
+    }
+    QLabel::mousePressEvent(event);
 }
 
 void InfoTooltipIcon::setIconColor(const QColor& color) {

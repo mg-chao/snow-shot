@@ -1026,8 +1026,8 @@
             <translation>Выберите хотя бы одну клавишу активации</translation>
         </message>
         <message>
-            <source>This mouse combination is already assigned to another action. Choose a different combination</source>
-            <translation>Это сочетание мыши уже назначено другому действию. Выберите другое сочетание</translation>
+            <source>This mouse combination is assigned to %1</source>
+            <translation>Эта комбинация мыши уже назначена действию «%1»</translation>
         </message>
     </context>
     <context>
@@ -1095,16 +1095,16 @@
             <translation>Не удалось сохранить действие мышью.</translation>
         </message>
         <message>
-            <source>The unmodified left single-click is reserved for selection.</source>
-            <translation>Одиночный щелчок левой кнопкой без модификаторов зарезервирован для выделения.</translation>
+            <source>The unmodified left single-click is reserved for selection</source>
+            <translation>Одиночный щелчок левой кнопкой без модификаторов зарезервирован для выделения</translation>
         </message>
         <message>
-            <source>This gesture is assigned to %1.</source>
-            <translation>Этот жест уже назначен действию «%1».</translation>
+            <source>This gesture is assigned to %1</source>
+            <translation>Этот жест уже назначен действию «%1»</translation>
         </message>
         <message>
-            <source>Unmodified right clicks are reserved for Go back one step.</source>
-            <translation>Щелчки правой кнопкой без модификаторов зарезервированы для действия «Вернуться на шаг назад».</translation>
+            <source>Unmodified right clicks are reserved for Go back one step</source>
+            <translation>Щелчки правой кнопкой без модификаторов зарезервированы для действия «Вернуться на шаг назад»</translation>
         </message>
     </context>
     <context>
@@ -5919,6 +5919,10 @@
             <translation>Уже используется другим приложением или действием</translation>
         </message>
         <message>
+            <source>Assigned to %1</source>
+            <translation>Назначено действию «%1»</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>Отмена</translation>
         </message>
@@ -6583,8 +6587,8 @@ Unavailable: %2</source>
             <translation>Некоторые пользовательские конфигурации API недопустимы и были пропущены</translation>
         </message>
         <message>
-            <source>The mouse operation is already assigned.</source>
-            <translation>Это действие мыши уже назначено.</translation>
+            <source>The mouse operation is already assigned</source>
+            <translation>Это действие мыши уже назначено</translation>
         </message>
         <message>
             <source>This context menu shortcut is already assigned</source>
