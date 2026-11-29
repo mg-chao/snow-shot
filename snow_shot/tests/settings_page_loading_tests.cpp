@@ -1,3 +1,4 @@
+#include "../src/presentation/radialmenu/radialmenurenderer.h"
 #include "snow_shot/presentation/components/settingspagewidget.h"
 #include "snow_shot/presentation/components/formfields.h"
 #include "snow_shot/presentation/components/pathinput.h"
@@ -33,6 +34,8 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEvent>
 #include <QFontDatabase>
 #include <QFileDialog>
@@ -40,13 +43,17 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QVBoxLayout>
 #include <QMap>
 #include <QProxyStyle>
 #include <QResizeEvent>
 #include <QPixmap>
+#include <QPainter>
 #include <QPalette>
 #include <QPointer>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSet>
 #include <QTemporaryDir>
@@ -2236,6 +2243,258 @@ void floatingToolbarDropSetting(const settings::SettingsRegistry& registry,
             "reset restores Pin to screen in storage and the dropdown");
 }
 
+void customizeWheelMenu(const settings::SettingsRegistry& registry,
+                        settings::SettingsRuntimeSession& session) {
+    namespace radial = snow_shot::presentation::radial;
+    namespace storage = snow_shot::storage;
+    const auto field = QStringLiteral("wheel-menu.layout");
+    const auto key = storage::radialMenuLayoutKey();
+    const auto addedTool = QStringLiteral("global_shortcuts/screenshot_ocr_copy");
+    const auto replacement = QStringLiteral("global_shortcuts/screenshot_focused_window");
+    const storage::RadialMenuSettings preferences;
+    const auto defaults = storage::defaultRadialMenuLayout();
+    auto& applicationStorage = storage::ApplicationStorage::instance();
+    auto& store = applicationStorage.configuration();
+    const auto floatingKey = QStringLiteral("floating_toolbar/layout");
+    const auto initialToolbar = store.value(floatingKey);
+
+    SettingsPageWidget page(registry, QStringLiteral("desktop-tools"), session);
+    page.resize(880, 760);
+    page.show();
+    page.reveal({page.pageId(), QStringLiteral("floating-toolbar"),
+                 QStringLiteral("interface.floating-toolbar.editor")});
+    drainEvents();
+    auto* zone = page.findChild<QWidget*>(QStringLiteral("settings-floating-toolbar-hidden-zone"));
+    auto* toolbarPreview =
+        page.findChild<QScrollArea*>(QStringLiteral("settings-floating-toolbar-preview-scroll"));
+    require(zone && toolbarPreview && toolbarPreview->widget() &&
+                toolbarPreview->widget()->graphicsEffect(),
+            "the expanded floating-toolbar preview keeps its shadow");
+    QSet<int> rows;
+    for (const auto* button :
+         zone->findChildren<adqt::widgets::AdButton*>(QString(), Qt::FindDirectChildrenOnly)) {
+        require(zone->rect().contains(button->geometry()), "each hidden action fits its row");
+        rows.insert(button->y());
+    }
+    require(rows.size() > 1, "the expanded hidden tools wrap across rows");
+    constexpr auto floatingKind = storage::ScreenshotToolbarLayoutKind::FloatingTools;
+    const auto oldToolbar = session.toolbarLayout(floatingKind);
+    storage::ScreenshotToolbarLayout expandedToolbar;
+    for (const auto& id : storage::floatingToolbarItemIds())
+        expandedToolbar.positions.push_back({id});
+    require(session.applyToolbarLayout(floatingKind, expandedToolbar),
+            "place every available action on the toolbar");
+    drainEvents();
+    require(toolbarPreview->horizontalScrollBar()->maximum() > 0 &&
+                session.applyToolbarLayout(floatingKind, oldToolbar),
+            "the preview scrolls to positions beyond its viewport");
+
+    page.reveal({page.pageId(), QStringLiteral("wheel-menu"), field});
+    drainEvents();
+    auto* preview = page.findChild<QWidget*>(QStringLiteral("settings-wheel-menu-preview"));
+    auto* hidden = page.findChild<QWidget*>(QStringLiteral("settings-wheel-menu-hidden-zone"));
+    auto* previewStage =
+        page.findChild<QWidget*>(QStringLiteral("settings-wheel-menu-preview-stage"));
+    auto* toolbarStage =
+        page.findChild<QWidget*>(QStringLiteral("settings-floating-toolbar-preview-stage"));
+    auto* instruction = page.findChild<QLabel*>(QStringLiteral("settings-wheel-menu-instruction"));
+    auto* title = page.findChild<QLabel*>(QStringLiteral("settings-wheel-menu-hidden-title"));
+    auto* toolbarTitle =
+        page.findChild<QLabel*>(QStringLiteral("settings-floating-toolbar-hidden-title"));
+    auto* hiddenSection =
+        page.findChild<QWidget*>(QStringLiteral("settings-wheel-menu-hidden-section"));
+    require(preview && hidden && preview->isVisible() &&
+                hidden->accessibleName() == QStringLiteral("Hidden wheel menu tools"),
+            "the wheel editor is reachable from its section");
+    require(!preview->graphicsEffect(), "the preview has no shadow, like the runtime wheel");
+    require(previewStage && toolbarStage && instruction && title && toolbarTitle && hiddenSection &&
+                previewStage->isAncestorOf(preview) &&
+                previewStage->layout()->contentsMargins() ==
+                    toolbarStage->layout()->contentsMargins() &&
+                previewStage->geometry().bottom() < instruction->y() &&
+                instruction->geometry().bottom() < hiddenSection->y() &&
+                instruction->alignment() == Qt::AlignHCenter &&
+                title->text() == toolbarTitle->text() && title->font() == toolbarTitle->font(),
+            "the wheel editor shares the toolbar preview spacing, visual order and heading style");
+    const auto hiddenButton = [](QWidget* parent, const QString& prefix, const QString& id) {
+        return parent->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("%1-item-%2").arg(prefix, id));
+    };
+    const auto* wheelButton =
+        hiddenButton(hidden, QStringLiteral("settings-wheel-menu"), addedTool);
+    const auto* toolbarButton =
+        hiddenButton(zone, QStringLiteral("settings-floating-toolbar"), addedTool);
+    require(wheelButton && toolbarButton && wheelButton->size() == toolbarButton->size() &&
+                wheelButton->iconSize() == toolbarButton->iconSize() &&
+                wheelButton->buttonStyle() == toolbarButton->buttonStyle() &&
+                wheelButton->accessibleName() == wheelButton->toolTip(),
+            "the wheel uses the same accessible icon buttons as the floating toolbar");
+    rows.clear();
+    for (const auto* button :
+         hidden->findChildren<adqt::widgets::AdButton*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (!button->isHidden()) {
+            require(hidden->rect().contains(button->geometry()), "each hidden wheel tool fits");
+            rows.insert(button->y());
+        }
+    }
+    require(rows.size() > 1, "hidden wheel tools wrap beneath the preview");
+
+    const radial::Layout geometry{preview->width() * 0.5 - 1};
+    radial::Renderer renderer;
+    renderer.prepare(
+        geometry, defaults,
+        snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme(),
+        preview->font(), preview->devicePixelRatioF(),
+        session.integerValue(settings::SettingsIntegerBinding::ScreenshotDelaySeconds));
+    const auto checkAppearance = [&](radial::Highlight highlight, const char* message) {
+        const auto actual = preview->grab().toImage();
+        QImage expected(actual.size(), QImage::Format_ARGB32_Premultiplied);
+        expected.setDevicePixelRatio(actual.devicePixelRatio());
+        expected.fill(Qt::transparent);
+        QPainter painter(&expected);
+        renderer.paint(painter, highlight);
+        painter.end();
+        int opaque = 0;
+        int matching = 0;
+        for (int y = 0; y < expected.height(); ++y) {
+            for (int x = 0; x < expected.width(); ++x) {
+                const auto pixel = expected.pixel(x, y);
+                // The preview is composited onto its settings card.
+                if (qAlpha(pixel) == 255) {
+                    ++opaque;
+                    matching += pixel == actual.pixel(x, y);
+                }
+            }
+        }
+        require(opaque > 0 && matching >= opaque * 99 / 100, message);
+    };
+    QEvent leave(QEvent::Leave);
+    QCoreApplication::sendEvent(preview, &leave);
+    checkAppearance({}, "the idle wheel preview uses the same faces, icons and cancel caption");
+    const auto hovered = geometry.itemCenter(0);
+    QMouseEvent hover(QEvent::MouseMove, hovered, preview->mapToGlobal(hovered), Qt::NoButton,
+                      Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(preview, &hover);
+    checkAppearance({.hovered = 0}, "pointer hover reuses the popup sector highlight and caption");
+    const auto global = preview->mapToGlobal(hovered);
+    QMouseEvent press(QEvent::MouseButtonPress, hovered, global, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QCoreApplication::sendEvent(preview, &press);
+    checkAppearance({.hovered = 0, .pressed = true}, "the preview uses the popup's pressed style");
+    QMouseEvent release(QEvent::MouseButtonRelease, hovered, global, Qt::LeftButton, Qt::NoButton,
+                        Qt::NoModifier);
+    QCoreApplication::sendEvent(preview, &release);
+    {
+        QMimeData mime;
+        mime.setData(QStringLiteral("application/x-snow-shot-wheel-tool"),
+                     QByteArray("-1\n") + addedTool.toUtf8());
+        const auto target = geometry.itemCenter(15);
+        QDragEnterEvent enter(target, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(preview, &enter);
+        require(enter.isAccepted(), "an empty outer sector accepts drag tracking");
+        checkAppearance({.hovered = 15, .allowEmpty = true},
+                        "empty drop targets use the normal wheel highlight and ring fade");
+        QDragLeaveEvent dragLeave;
+        QCoreApplication::sendEvent(preview, &dragLeave);
+        checkAppearance({}, "drag leave restores the idle preview");
+    }
+
+    const auto isHidden = [hidden, hiddenButton](const QString& id) {
+        const auto* button = hiddenButton(hidden, QStringLiteral("settings-wheel-menu"), id);
+        return button && !button->isHidden();
+    };
+    const auto drop = [](QWidget* target, QPointF position, int source, const QString& id) {
+        QMimeData mime;
+        mime.setData(QStringLiteral("application/x-snow-shot-wheel-tool"),
+                     QByteArray::number(source) + '\n' + id.toUtf8());
+        QDragEnterEvent enter(position, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &enter);
+        QDropEvent event(position, Qt::MoveAction, &mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &event);
+        return event.isAccepted();
+    };
+    require(isHidden(addedTool) && !isHidden(defaults[2]) && preferences.layout() == defaults,
+            "unassigned actions appear alongside the default wheel assignments");
+    require(!drop(preview, geometry.center(), -1, addedTool) && preferences.layout() == defaults,
+            "the center cannot accept a tool");
+    require(drop(preview, geometry.itemCenter(15), -1, addedTool) &&
+                preferences.layout()[15] == addedTool && !isHidden(addedTool),
+            "assign a hidden tool to an exact outer sector");
+    require(drop(preview, geometry.itemCenter(13), 15, addedTool) &&
+                preferences.layout()[13] == addedTool && preferences.layout()[15].isEmpty(),
+            "moving to an empty sector clears the original sector");
+    require(drop(preview, geometry.itemCenter(2), 13, addedTool) &&
+                preferences.layout()[13] == defaults[2] && preferences.layout()[2] == addedTool,
+            "two assigned tools swap sectors");
+    require(drop(preview, geometry.itemCenter(2), -1, replacement) && isHidden(addedTool) &&
+                !isHidden(replacement) && preferences.layout()[2] == replacement &&
+                preferences.layout()[13] == defaults[2],
+            "a hidden tool replaces the destination and returns the displaced tool to the list");
+    require(!drop(preview, geometry.itemCenter(10), 2, addedTool),
+            "a stale drag cannot move a tool from its previous position");
+    require(drop(hidden, QPointF(10, 10), 2, replacement) && isHidden(replacement),
+            "a wheel tool can be dropped back into the hidden list");
+    const auto saved = preferences.layout();
+    auto expected = defaults;
+    expected[13] = defaults[2];
+    expected[2].clear();
+    require(saved == expected && store.value(floatingKey) == initialToolbar,
+            "hiding leaves a gap and changes only the wheel layout");
+
+    store.suspendWrites(true);
+    require(!drop(preview, geometry.itemCenter(9), -1, addedTool) &&
+                session.state(field).phase == settings::SettingsWritePhase::Rejected &&
+                preferences.layout() == saved && isHidden(addedTool),
+            "rejected writes restore the accepted layout in the editor");
+    store.suspendWrites(false);
+    require(applicationStorage.flushNow().success, "persist the edited wheel layout");
+    const storage::ConfigurationStore reloaded(
+        QDir(applicationStorage.configurationDirectory()).filePath(QStringLiteral("config.json")),
+        true, false);
+    const auto persisted = storage::radialMenuLayoutToJson(saved);
+    require(reloaded.value(key) == persisted, "a reload preserves the exact sector positions");
+
+    QTemporaryDir backup;
+    const auto archive = backup.filePath(QStringLiteral("settings.zip"));
+    require(storage::ConfigurationArchive::write(archive, store.snapshot(),
+                                                 storage::ConfigurationSchema::currentVersion())
+                .isEmpty(),
+            "write a backup with the customized wheel");
+    const auto imported = storage::ConfigurationArchive::read(archive);
+    require(imported.isValid() && imported.values.value(key) == persisted,
+            "the layout round-trips through a configuration archive");
+    require(session.reset(settings::SettingsSectionReset::RadialMenu) &&
+                preferences.layout() == defaults && !isHidden(defaults[2]) &&
+                store.value(floatingKey) == initialToolbar,
+            "wheel section reset restores its exact defaults");
+
+    constexpr auto delayBinding = settings::SettingsIntegerBinding::ScreenshotDelaySeconds;
+    const int oldDelay = session.integerValue(delayBinding);
+    const int newDelay = oldDelay == 7 ? 8 : 7;
+    const auto delayPosition = geometry.itemCenter(1);
+    QMouseEvent hoverDelay(QEvent::MouseMove, delayPosition, preview->mapToGlobal(delayPosition),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(preview, &hoverDelay);
+    const auto beforeDelayChange = preview->grab().toImage();
+    require(session.applyIntegerValue(delayBinding, newDelay), "change the mounted preview delay");
+    require(preview->grab().toImage() != beforeDelayChange,
+            "the visible delay caption changes in the mounted preview");
+
+    require(drop(hidden, QPointF(10, 10), 1, defaults[1]), "hide the delayed screenshot tool");
+    const auto* hiddenDelay =
+        hiddenButton(hidden, QStringLiteral("settings-wheel-menu"), defaults[1]);
+    const auto* delayTool = settings::builtInShortcutTool(
+        snow_shot::presentation::GlobalShortcutAction::ScreenshotDelay);
+    require(hiddenDelay && delayTool && hiddenDelay->toolTip() == delayTool->title(newDelay),
+            "the hidden tool shows the updated delay");
+    require(session.applyIntegerValue(delayBinding, oldDelay) &&
+                hiddenDelay->toolTip() == delayTool->title(oldDelay) &&
+                hiddenDelay->accessibleName() == hiddenDelay->toolTip(),
+            "a subsequent delay change updates the hidden tooltip and accessible name");
+    require(session.reset(settings::SettingsSectionReset::RadialMenu),
+            "restore the delayed screenshot sector");
+}
+
 void catalogResetsPreserveOtherSections(settings::SettingsRuntimeSession& session) {
     using Reset = settings::SettingsSectionReset;
     using Schema = snow_shot::storage::ConfigurationSchema;
@@ -2386,6 +2645,11 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--catalog-resets-only"))) {
         floatingToolbarDropSetting(registry, session);
         catalogResetsPreserveOtherSections(session);
+        storage.shutdown();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--wheel-menu-only"))) {
+        customizeWheelMenu(registry, session);
         storage.shutdown();
         return 0;
     }

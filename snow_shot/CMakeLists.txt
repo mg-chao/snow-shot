@@ -755,6 +755,8 @@ set(SNOW_SHOT_STORAGE_SOURCES
     src/storage/preparedpngimage.cpp
     src/storage/mouseoperations.cpp
     src/storage/settingsadapters.cpp
+    include/snow_shot/storage/radialmenusettings.h
+    src/storage/radialmenusettings.cpp
     src/storage/storagedirectoryutils_p.h
     src/storage/storagelogging.cpp
     src/storage/storageusagetracker.cpp
@@ -954,6 +956,13 @@ target_include_directories(snow_shot_main_window_skin PUBLIC "${CMAKE_CURRENT_SO
 target_link_libraries(snow_shot_main_window_skin PUBLIC Qt6::Widgets
     PRIVATE snow_shot_storage snow_shot_image_codec snow_draw_engine_qt_canvas)
 
+set(SNOW_RADIAL_MENU_RENDER_SOURCES
+    src/presentation/radialmenu/radialmenucaption.h
+    src/presentation/radialmenu/radialmenulayout.h
+    src/presentation/radialmenu/radialmenutools.h
+    src/presentation/radialmenu/radialmenurenderer.h
+    src/presentation/radialmenu/radialmenurenderer.cpp)
+
 set(SNOW_SHOT_SETTINGS_SOURCES
     include/snow_shot/presentation/components/accountpagewidget.h
     src/presentation/components/accountpagewidget.cpp
@@ -1034,6 +1043,12 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     src/presentation/components/texttranslationsettingswidget.cpp
     src/presentation/components/customaimodelssettingswidget.cpp
     src/presentation/components/settingscustomwidget.cpp
+    src/presentation/components/toollayouteditor_p.h
+    src/presentation/components/toollayouteditor.cpp
+    include/snow_shot/presentation/floatingtoolbardescriptors.h
+    ${SNOW_RADIAL_MENU_RENDER_SOURCES}
+    src/presentation/radialmenu/radialmenueditor.h
+    src/presentation/radialmenu/radialmenueditor.cpp
     src/presentation/components/settingspagewidget.cpp
     include/snow_shot/presentation/components/screenrecordingsettingsdialog.h
     include/snow_shot/presentation/components/screenrecordingmodal.h
@@ -2024,7 +2039,19 @@ set(SNOW_SHOT_IMAGE_EDITING_SOURCES
     src/presentation/imageediting/imageeditingcanvas.cpp
     src/presentation/imageediting/imageeditingwindow.cpp)
 
+set(SNOW_RADIAL_MENU_TEST_THEME_SOURCES
+    include/snow_shot/presentation/styles/thememanager.h
+    src/presentation/styles/thememanager.cpp
+    src/presentation/styles/themecolorscheme.cpp)
+
+set(SNOW_RADIAL_MENU_SOURCES
+    src/presentation/radialmenu/radialmenucontroller.h
+    src/presentation/radialmenu/radialmenucontroller.cpp
+    src/presentation/radialmenu/radialmenupopup.h
+    src/presentation/radialmenu/radialmenupopup.cpp)
+
 set(PROJECT_CXX_SOURCES
+    ${SNOW_RADIAL_MENU_SOURCES}
     src/presentation/services/imagecompressionwindow.cpp
     ${SNOW_SHOT_IMAGE_EDITING_SOURCES}
     ${SNOW_SELECTED_FILES_SOURCES}
@@ -3625,9 +3652,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-settings-page-loading-tests --tray-selection-only)
     add_test(NAME snow-shot-settings-catalog-reset-tests
         COMMAND snow-shot-settings-page-loading-tests --catalog-resets-only)
+    add_test(NAME snow-shot-wheel-menu-settings-tests
+        COMMAND snow-shot-settings-page-loading-tests --wheel-menu-only -platform offscreen)
     set_tests_properties(snow-shot-settings-navigation-tests snow-shot-action-toolbar-settings-tests
         snow-shot-settings-layout-stability-tests snow-shot-tray-selection-settings-tests
-        snow-shot-settings-catalog-reset-tests snow-shot-fullscreen-settings-tests PROPERTIES
+        snow-shot-settings-catalog-reset-tests snow-shot-fullscreen-settings-tests
+        snow-shot-wheel-menu-settings-tests PROPERTIES
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
@@ -4096,6 +4126,32 @@ if(SNOW_SHOT_BUILD_TESTS)
             COMMAND snow-shot-system-tray-controller-tests --native-menu -platform cocoa)
         set_tests_properties(snow-shot-system-tray-menu-native-tests PROPERTIES
             LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 30)
+    endif()
+
+    add_executable(snow-shot-radial-menu-tests tests/radial_menu_tests.cpp ${SNOW_RADIAL_MENU_SOURCES}
+        ${SNOW_RADIAL_MENU_RENDER_SOURCES} ${SNOW_RADIAL_MENU_TEST_THEME_SOURCES}
+        ${SNOW_SHOT_GLOBAL_SHORTCUT_SOURCES})
+    target_link_libraries(snow-shot-radial-menu-tests PRIVATE snow_shot_settings_catalog snow_shot_global_mouse ant_design_qt)
+    snow_shot_link_macos_window_platform(snow-shot-radial-menu-tests)
+    if(WIN32)
+        target_sources(snow-shot-radial-menu-tests PRIVATE
+            src/platform/windows/monitorgeometry.cpp
+            src/platform/windows/windowalwaysontop.cpp)
+        target_link_libraries(snow-shot-radial-menu-tests PRIVATE dwmapi)
+    elseif(APPLE)
+        set_source_files_properties(tests/radial_menu_tests.cpp PROPERTIES LANGUAGE OBJCXX)
+        target_link_libraries(snow-shot-radial-menu-tests PRIVATE "-framework AppKit" "-framework Carbon" "-framework ApplicationServices")
+    endif()
+    snow_shot_import_offscreen_platform(snow-shot-radial-menu-tests)
+    snow_shot_add_translations(snow-shot-radial-menu-tests)
+    add_test(NAME snow-shot-radial-menu-tests COMMAND snow-shot-radial-menu-tests -platform offscreen)
+    set_tests_properties(snow-shot-radial-menu-tests PROPERTIES
+        LABELS unit ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    if(APPLE OR WIN32)
+        add_test(NAME snow-shot-radial-menu-native-tests COMMAND snow-shot-radial-menu-tests --native)
+        set_tests_properties(snow-shot-radial-menu-native-tests PROPERTIES LABELS interactive RUN_SERIAL TRUE
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
 
     add_executable(snow-shot-window-group-switcher-tests
@@ -10461,6 +10517,23 @@ if(APPLE AND SNOW_SHOT_BUILD_BENCHMARKS)
 endif()
 
 if(SNOW_SHOT_BUILD_BENCHMARKS)
+    add_executable(snow-shot-radial-menu-benchmark tests/radial_menu_benchmark.cpp
+        src/presentation/radialmenu/radialmenupopup.h src/presentation/radialmenu/radialmenupopup.cpp
+        ${SNOW_RADIAL_MENU_RENDER_SOURCES})
+    target_sources(snow-shot-radial-menu-benchmark PRIVATE ${SNOW_RADIAL_MENU_TEST_THEME_SOURCES})
+    target_link_libraries(snow-shot-radial-menu-benchmark PRIVATE snow_shot_settings_catalog ant_design_qt)
+    snow_shot_link_macos_window_platform(snow-shot-radial-menu-benchmark)
+    snow_shot_import_offscreen_platform(snow-shot-radial-menu-benchmark)
+    if(WIN32)
+        target_link_libraries(snow-shot-radial-menu-benchmark PRIVATE dwmapi)
+    endif()
+    snow_shot_offscreen_qpa_environment(_radial_menu_benchmark_environment)
+    foreach(_scale IN ITEMS 1 1.5 2)
+        add_test(NAME snow-shot-radial-menu-${_scale}x-benchmark COMMAND snow-shot-radial-menu-benchmark)
+        set_tests_properties(snow-shot-radial-menu-${_scale}x-benchmark PROPERTIES LABELS benchmark
+            ENVIRONMENT "${_radial_menu_benchmark_environment};QT_SCALE_FACTOR=${_scale}"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endforeach()
     add_executable(snow-shot-window-group-switcher-benchmark
         tests/window_group_switcher_benchmark.cpp
         include/snow_shot/presentation/styles/thememanager.h
@@ -13300,7 +13373,8 @@ if(SNOW_SHOT_BUILD_TESTS OR SNOW_APPS_BUILD_BENCHMARKS)
             SNOW_FLOATING_TEST_TRANSLATIONS_DIR="${CMAKE_CURRENT_BINARY_DIR}")
         add_dependencies(snow-shot-floating-toolbar-tests snow_shot_release_translations)
         list(APPEND _snow_floating_targets snow-shot-floating-toolbar-tests)
-        add_test(NAME snow-shot-floating-toolbar-tests COMMAND snow-shot-floating-toolbar-tests)
+        add_test(NAME snow-shot-floating-toolbar-tests
+            COMMAND snow-shot-floating-toolbar-tests -platform offscreen)
         add_test(NAME snow-shot-floating-toolbar-hover-placement-tests
             COMMAND snow-shot-floating-toolbar-tests --hover-placement-only -platform offscreen)
         set_tests_properties(snow-shot-floating-toolbar-hover-placement-tests PROPERTIES

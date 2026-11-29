@@ -5,7 +5,6 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPointer>
-#include <array>
 #include <utility>
 
 namespace snow_shot::presentation {
@@ -15,20 +14,9 @@ struct GlobalMouseManager::Impl {
 
     void reload() {
         configuration.bindings.clear();
-        using Action = settings::SettingsGlobalMouseAction;
-        const std::array pairs{
-            std::pair{Action::Screenshot, "global_mouse/screenshot"},
-            std::pair{Action::ScreenshotCopy, "global_mouse/screenshot_copy"},
-            std::pair{Action::ScreenshotPinToScreen, "global_mouse/screenshot_fixed"},
-            std::pair{Action::ScreenshotOcr, "global_mouse/screenshot_ocr"},
-            std::pair{Action::ScreenshotOcrCopy, "global_mouse/screenshot_ocr_copy"},
-            std::pair{Action::ScreenshotTranslation, "global_mouse/screenshot_translation"},
-            std::pair{Action::ScreenshotSave, "global_mouse/screenshot_save"},
-            std::pair{Action::ScreenshotQuickSave, "global_mouse/screenshot_quick_save"},
-            std::pair{Action::ScreenRecording, "global_mouse/screen_recording"}};
         auto& store = storage::ApplicationStorage::instance().configuration();
-        for (const auto& [action, key] : pairs) {
-            const auto value = store.value(QString::fromLatin1(key)).toObject();
+        for (const auto& [action, key] : settings::globalMouseActionSettings) {
+            const auto value = store.value(QString(key)).toObject();
             const auto binding = globalMouseBinding(
                 action, {value.value(QStringLiteral("activation_key")).toVariant().toStringList(),
                          value.value(QStringLiteral("mouse_button")).toString()});
@@ -43,8 +31,9 @@ struct GlobalMouseManager::Impl {
         if (globalMouseEnabled && !fullscreenSuppressionActive) {
             backend->configure(configuration);
         } else {
-            // Direct settings-button drags still need capture availability.
-            backend->configure({{}, configuration.captureAvailable});
+            // Preview buttons still use the availability of their own action.
+            backend->configure(
+                {{}, configuration.captureAvailable, configuration.radialMenuAvailable});
         }
     }
 
@@ -82,7 +71,8 @@ struct GlobalMouseManager::Impl {
                     return;
                 }
                 event = pending.front();
-                if (event.kind == Kind::Update && event.id == activeId && pending.size() == 1) {
+                if (event.kind == Kind::Update && event.id == activeId && pending.size() == 1 &&
+                    event.action != settings::SettingsGlobalMouseAction::RadialMenu) {
                     // Leave the endpoint in the mailbox until the display frame consumes it.
                     deliveryQueued = false;
                     if (moveAnnounced)
@@ -248,7 +238,7 @@ void GlobalMouseManager::deliverPendingDrag(quint64 id, bool includeTerminal) {
 }
 
 void GlobalMouseManager::beginButtonDrag(settings::SettingsGlobalMouseAction action) {
-    if (m_impl->started && m_impl->configuration.captureAvailable) {
+    if (m_impl->started && m_impl->configuration.allows(action)) {
         m_impl->backend->beginButtonDrag(action);
     }
 }
@@ -322,6 +312,12 @@ void GlobalMouseManager::setCaptureAvailable(bool available) {
     m_impl->configuration.captureAvailable = available;
     m_impl->configureBackend();
 }
+
+void GlobalMouseManager::setRadialMenuAvailable(bool available) {
+    m_impl->configuration.radialMenuAvailable = available;
+    m_impl->configureBackend();
+}
+
 void GlobalMouseManager::cancelGesture(quint64 id) {
     if (m_impl->pendingCaptureId == id) {
         m_impl->pendingCaptureId = 0;

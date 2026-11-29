@@ -144,6 +144,9 @@ void verifySettings() {
     legacy.positions.swapItemsAt(0, 1);
     for (const auto& action : kOptionalActions)
         legacy.hidden.removeAll(QString::fromLatin1(action.id));
+    legacy.hidden.removeIf([](const QString& id) {
+        return id.startsWith(QLatin1String("global_shortcuts/"));
+    });
     require(toolbar_layout::normalizedLayout(legacy,
                                              storage::ScreenshotToolbarLayoutKind::FloatingTools)
                     .positions == legacy.positions,
@@ -221,15 +224,16 @@ void verifySettings() {
     require(catalog.validationErrors().isEmpty(), "settings catalog validates");
     const auto* desktopTools = catalog.page(QStringLiteral("desktop-tools"));
     require(desktopTools != nullptr, "desktop tools settings page exists");
-    require(desktopTools->sections.size() == 2 &&
+    require(desktopTools->sections.size() == 3 &&
                 desktopTools->sections.at(0).id == QStringLiteral("tray") &&
                 desktopTools->sections.at(1).id == QStringLiteral("floating-toolbar") &&
                 desktopTools->sections.at(1).items.size() == 4 &&
                 desktopTools->sections.at(1).items.at(0).id ==
                     QStringLiteral("floating-toolbar.enabled") &&
                 desktopTools->sections.at(1).items.at(1).id ==
-                    QStringLiteral("floating-toolbar.drop-behavior"),
-            "the unified floating toolbar section follows the unified tray section");
+                    QStringLiteral("floating-toolbar.drop-behavior") &&
+                desktopTools->sections.at(2).id == QStringLiteral("wheel-menu"),
+            "the floating toolbar section stays between Tray and Wheel Menu");
 }
 void verifyHoverMovementWithoutEnter() {
     const storage::FloatingToolbarSettings stored;
@@ -703,9 +707,15 @@ void verifyCustomizedActions() {
     stored.setHideInFullscreen(false);
     const auto ids = storage::floatingToolbarItemIds();
     const storage::ScreenshotToolbarLayout allTools{{ids}, {}};
-    require(storage::ScreenshotToolbarSettings().setLayout(
-                storage::ScreenshotToolbarLayoutKind::FloatingTools, allTools),
+    constexpr auto kind = storage::ScreenshotToolbarLayoutKind::FloatingTools;
+    const storage::ScreenshotToolbarSettings toolbarSettings;
+    require(toolbarSettings.setLayout(kind, allTools),
             "all floating tools can be combined into one position");
+#if SNOW_SHOT_ENABLE_EXTENDED_FEATURES && SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    const storage::ExtendedFeaturesSettings extended;
+    const bool wasTranslationEnabled = extended.translationPageEnabled();
+    require(extended.setTranslationPageEnabled(false), "start with selected text disabled");
+#endif
     FloatingToolbarController controller;
     QString selected;
     QObject::connect(&controller, &FloatingToolbarController::actionRequested, &controller,
@@ -713,13 +723,29 @@ void verifyCustomizedActions() {
     stored.setEnabled(true);
     pump();
     auto* toolbar = window("floatingToolbarWindow");
+#if SNOW_SHOT_ENABLE_EXTENDED_FEATURES && SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    const auto translationId = QStringLiteral("global_shortcuts/translate_selected_text");
+    require(toolbar, "the toolbar stays visible with translation disabled");
+    auto* disabledPopover = toolbar->findChild<adqt::widgets::AdPopover*>();
+    require(disabledPopover, "the remaining group tools still have a popover");
+    disabledPopover->show();
+    pump();
+    auto* disabledContent = disabledPopover->contentWidget();
+    require(disabledContent &&
+                !disabledContent->findChild<adqt::widgets::AdButton*>(translationId) &&
+                toolbarSettings.layout(kind) == allTools,
+            "omit the disabled translation tool while keeping its saved position");
+    require(extended.setTranslationPageEnabled(true), "enable the selected text tool");
+    pump();
+#endif
     const auto popovers = toolbar->findChildren<adqt::widgets::AdPopover*>();
     require(popovers.size() == 1, "custom group uses one shared hover popover");
     for (const auto& id : ids) {
         popovers.front()->show();
         pump();
         auto* content = popovers.front()->contentWidget();
-        require(content, "group options materialize on open");
+        require(content && content->width() <= toolbar->screen()->availableGeometry().width(),
+                "a group with every available action fits the screen");
         auto* item = content->findChild<adqt::widgets::AdButton*>(id);
         require(item && item->iconRef().isValid() && !item->toolTip().isEmpty() &&
                     item->accessibleName() == item->toolTip(),
@@ -747,9 +773,11 @@ void verifyCustomizedActions() {
             "mode and layout survive disk reload and configuration import");
     stored.setEnabled(false);
     pump();
-    storage::ScreenshotToolbarSettings().setLayout(
-        storage::ScreenshotToolbarLayoutKind::FloatingTools,
-        storage::defaultFloatingToolbarLayout());
+#if SNOW_SHOT_ENABLE_EXTENDED_FEATURES && SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    require(extended.setTranslationPageEnabled(wasTranslationEnabled),
+            "restore the original translation setting");
+#endif
+    toolbarSettings.setLayout(kind, storage::defaultFloatingToolbarLayout());
 }
 void verifyOptionalActions() {
     constexpr auto kind = storage::ScreenshotToolbarLayoutKind::FloatingTools;

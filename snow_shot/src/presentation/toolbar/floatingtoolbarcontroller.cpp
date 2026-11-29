@@ -4,7 +4,7 @@
 #include "snow_shot/presentation/floatingtoolbarplacement.h"
 #include "snow_shot/presentation/components/pointerhoverevents.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
-#include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
+#include "snow_shot/presentation/floatingtoolbardescriptors.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/platform/focusedfullscreenwindow.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -52,6 +52,7 @@ QString text(const char* source) {
     return QCoreApplication::translate("FloatingToolbar", source);
 }
 constexpr auto kKind = storage::ScreenshotToolbarLayoutKind::FloatingTools;
+const auto kTranslationPageEnabled = QStringLiteral("extended_features/translation_page_enabled");
 
 class ToolbarShadow final : public QGraphicsDropShadowEffect {
   public:
@@ -373,12 +374,14 @@ class FloatingToolbarController::Impl {
                              if (key == QStringLiteral("floating_toolbar/placement")) {
                                  if (!saving)
                                      restorePlacement();
-                             } else if (key.startsWith(QLatin1String("floating_toolbar/")) ||
+                             } else if (key == QStringLiteral("floating_toolbar/layout") ||
                                         key == QStringLiteral("screenshot/delay_seconds") ||
-                                        key == QStringLiteral("screenshot_ui/toolbar_size"))
-                                 queueRefresh(key == QStringLiteral("floating_toolbar/layout") ||
-                                              key == QStringLiteral("screenshot/delay_seconds") ||
-                                              key == QStringLiteral("screenshot_ui/toolbar_size"));
+                                        key == QStringLiteral("screenshot_ui/toolbar_size") ||
+                                        key == kTranslationPageEnabled) {
+                                 queueRefresh();
+                             } else if (key.startsWith(QLatin1String("floating_toolbar/"))) {
+                                 queueRefresh(false);
+                             }
                          });
         restorePlacement();
         queueRefresh();
@@ -527,17 +530,20 @@ class FloatingToolbarController::Impl {
         place();
     }
     QString label(const QString& id) const {
-        for (const auto& item : toolbar_layout::editorDescriptors(kKind))
-            if (id == QLatin1String(item.id))
-                return QCoreApplication::translate(item.translationContext, item.label)
-                    .replace(QStringLiteral("%1"),
-                             QString::number(storage::ScreenshotSettings().delaySeconds()));
+        for (const auto& item : toolbar_layout::floatingToolbarEditorDescriptors()) {
+            if (id != QLatin1String(item.id))
+                continue;
+            const auto title = QCoreApplication::translate(item.translationContext, item.label);
+            return id == QStringLiteral("screenshot-delay")
+                       ? title.arg(storage::ScreenshotSettings().delaySeconds())
+                       : title;
+        }
         return {};
     }
     adqt::icons::IconRef toolIcon(const QString& id) const {
-        for (const auto& item : toolbar_layout::editorDescriptors(kKind))
+        for (const auto& item : toolbar_layout::floatingToolbarEditorDescriptors())
             if (id == QLatin1String(item.id))
-                return toolbar_layout::icon(item.icon);
+                return toolbar_layout::icon(item);
         return {};
     }
     void invoke(const QString& id) {
@@ -606,6 +612,11 @@ class FloatingToolbarController::Impl {
         ScreenshotToolPaletteOptionPopoverEditorConfig config;
         config.contentObjectName = QStringLiteral("floatingToolbarGroupContent");
         config.optionSpacing = 8;
+        // Keep every option on-screen when many tools share a group.
+        constexpr int popoverMargin = 40;
+        config.maximumColumns =
+            std::max(1, (bounds().width() - popoverMargin + config.optionSpacing) /
+                            (panel->buttonSize() + config.optionSpacing));
         for (int item = 0; item < group.items.size(); ++item)
             config.options.push_back({item, QString(), toolIcon(group.items[item])});
         const auto editor = materializeScreenshotToolPaletteOptionPopoverEditor(
@@ -647,9 +658,13 @@ class FloatingToolbarController::Impl {
         panel->resetContentLayout();
         const auto layout = toolbar_layout::normalizedLayout(
             storage::ScreenshotToolbarSettings().layout(kKind), kKind);
+        const bool translationPageEnabled = configuration->value(kTranslationPageEnabled).toBool();
         for (const auto& position : layout.positions) {
-            auto stack =
-                toolbar_layout::stackPresentation(position, [](const QString&) { return true; });
+            auto stack = toolbar_layout::stackPresentation(
+                position, [translationPageEnabled](const QString& id) {
+                    return auxiliaryToolAvailable(id, AuxiliaryToolSurface::FloatingToolbar,
+                                                  translationPageEnabled);
+                });
             if (stack.itemIds.isEmpty())
                 continue;
             Group group;

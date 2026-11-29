@@ -3,6 +3,7 @@
 
 #include "snow_shot/globalmouseactivationkeys.h"
 #include <QMetaType>
+#include <array>
 #include <QFlags>
 #include <optional>
 #include <QString>
@@ -51,7 +52,43 @@ enum class SettingsGlobalMouseAction {
     ScreenRecording,
     ScreenshotOcrCopy,
     Screenshot,
+    RadialMenu,
 };
+
+struct GlobalMouseActionSetting {
+    SettingsGlobalMouseAction action;
+    QLatin1StringView key;
+};
+
+inline constexpr std::array globalMouseActionSettings{
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::Screenshot,
+                             QLatin1StringView("global_mouse/screenshot")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotCopy,
+                             QLatin1StringView("global_mouse/screenshot_copy")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotPinToScreen,
+                             QLatin1StringView("global_mouse/screenshot_fixed")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotOcr,
+                             QLatin1StringView("global_mouse/screenshot_ocr")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotOcrCopy,
+                             QLatin1StringView("global_mouse/screenshot_ocr_copy")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotTranslation,
+                             QLatin1StringView("global_mouse/screenshot_translation")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotSave,
+                             QLatin1StringView("global_mouse/screenshot_save")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenshotQuickSave,
+                             QLatin1StringView("global_mouse/screenshot_quick_save")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::ScreenRecording,
+                             QLatin1StringView("global_mouse/screen_recording")},
+    GlobalMouseActionSetting{SettingsGlobalMouseAction::RadialMenu,
+                             QLatin1StringView("global_mouse/radial_menu")},
+};
+
+[[nodiscard]] inline QString globalMouseConfigurationKey(SettingsGlobalMouseAction action) {
+    for (const auto& setting : globalMouseActionSettings)
+        if (setting.action == action)
+            return QString(setting.key);
+    return {};
+}
 
 struct SettingsGlobalMouseCombination {
     QStringList activationKeys;

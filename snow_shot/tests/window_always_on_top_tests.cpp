@@ -73,6 +73,25 @@ void togglesBothDirections() {
             "a second invocation removes topmost");
 }
 
+void explicitSelectionPointSkipsTheWheel() {
+    Fixture fixture;
+    fixture.access.cursorPosition = []() -> std::optional<QPoint> {
+        require(false, "the live cursor must not be sampled for an explicit selection");
+        return std::nullopt;
+    };
+    const QPoint selection(-1200, 250);
+    for (const WId wheel : {fixture.hit, fixture.root}) {
+        require(toggleWindowAtPointAlwaysOnTop(fixture.access, selection, wheel) ==
+                        WindowAlwaysOnTopResult::Ignored &&
+                    fixture.reads == 0 && fixture.writes == 0,
+                "the wheel handle is ignored both as a direct hit and as the root");
+    }
+    require(toggleWindowAtPointAlwaysOnTop(fixture.access, selection, WId{42}) ==
+                    WindowAlwaysOnTopResult::ChangeRequested &&
+                fixture.topmost == true,
+            "the explicit selection point targets the eligible window beneath the dismissed wheel");
+}
+
 void invalidTargetsAreIgnored() {
     for (int scenario = 0; scenario != 3; ++scenario) {
         Fixture fixture;
@@ -235,6 +254,7 @@ void nativeChangesDoNotWaitForTheWindowThread() {
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     togglesBothDirections();
+    explicitSelectionPointSkipsTheWheel();
     invalidTargetsAreIgnored();
     shellAndTransientSurfacesAreExcluded();
     nativeFailuresDoNotReportSuccess();
@@ -243,5 +263,7 @@ int main(int argc, char** argv) {
     nativeChangesDoNotWaitForTheWindowThread();
     require(toggleWindowUnderCursorAlwaysOnTop() == WindowAlwaysOnTopResult::Failed,
             "the native helper cannot manipulate the real desktop from an offscreen session");
+    require(toggleWindowAtPointAlwaysOnTop(QPoint(0, 0), {}) == WindowAlwaysOnTopResult::Failed,
+            "the explicit-point helper also requires a native session");
     return 0;
 }

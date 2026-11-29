@@ -13,6 +13,7 @@
 #include <QSet>
 #include <QTimer>
 
+#include "snow_shot/presentation/globalactiontraits.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -24,9 +25,7 @@ namespace {
 constexpr int MAX_SHORTCUTS_PER_ACTION = 2;
 constexpr int FIRST_REGISTRATION_ID = 0x2200;
 constexpr int LAST_REGISTRATION_ID = 0xBFFF;
-constexpr std::size_t ACTION_COUNT = 34;
-
-constexpr std::array<GlobalShortcutAction, ACTION_COUNT> ALL_ACTIONS = {
+constexpr std::array ALL_ACTIONS = {
     GlobalShortcutAction::Screenshot,
     GlobalShortcutAction::ScreenshotDelay,
     GlobalShortcutAction::ScreenshotPinToScreen,
@@ -45,6 +44,7 @@ constexpr std::array<GlobalShortcutAction, ACTION_COUNT> ALL_ACTIONS = {
     GlobalShortcutAction::OpenScreenRecordingFolder,
     GlobalShortcutAction::OpenCaptureHistory,
     GlobalShortcutAction::OpenPinToScreenManagement,
+    GlobalShortcutAction::RadialMenu,
     GlobalShortcutAction::GlobalCanvas,
     GlobalShortcutAction::StitchSelectedImages,
     GlobalShortcutAction::SplitSelectedImages,
@@ -183,6 +183,8 @@ shortcuts::ShortcutBindingList persistedShortcuts(const storage::ShortcutSetting
         return settings.switchWindowGroup();
     case GlobalShortcutAction::GlobalCanvas:
         return settings.globalCanvas();
+    case GlobalShortcutAction::RadialMenu:
+        return settings.radialMenu();
     case GlobalShortcutAction::StitchSelectedImages:
         return settings.stitchSelectedImages();
     case GlobalShortcutAction::SplitSelectedImages:
@@ -266,6 +268,8 @@ bool persistShortcuts(const storage::ShortcutSettings& settings, GlobalShortcutA
         return settings.setSwitchWindowGroup(bindings);
     case GlobalShortcutAction::GlobalCanvas:
         return settings.setGlobalCanvas(bindings);
+    case GlobalShortcutAction::RadialMenu:
+        return settings.setRadialMenu(bindings);
     case GlobalShortcutAction::StitchSelectedImages:
         return settings.setStitchSelectedImages(bindings);
     case GlobalShortcutAction::SplitSelectedImages:
@@ -601,10 +605,8 @@ class GlobalShortcutManager::Impl {
     }
 
     bool actionAvailable(GlobalShortcutAction action) const {
-#ifndef Q_OS_WIN
-        if (action == GlobalShortcutAction::ToggleWindowUnderCursorAlwaysOnTop)
+        if (!globalActionSupportedInBuild(action))
             return false;
-#endif
         if (action != GlobalShortcutAction::TranslateSelectedText) {
             return true;
         }
@@ -663,7 +665,7 @@ class GlobalShortcutManager::Impl {
             }
         }
 
-        std::array<GlobalShortcutRegistrationState, ACTION_COUNT> nextStates;
+        std::array<GlobalShortcutRegistrationState, ALL_ACTIONS.size()> nextStates;
         for (GlobalShortcutAction action : ALL_ACTIONS) {
             auto& state = nextStates[actionIndex(action)];
             state.action = action;
@@ -745,8 +747,8 @@ class GlobalShortcutManager::Impl {
     std::function<bool()> m_focusedFullscreenDetector;
     std::function<bool()> m_focusedFullscreenGameDetector;
     QTimer m_fullscreenTimer;
-    std::array<shortcuts::ShortcutBindingList, ACTION_COUNT> m_shortcuts;
-    std::array<GlobalShortcutRegistrationState, ACTION_COUNT> m_states;
+    std::array<shortcuts::ShortcutBindingList, ALL_ACTIONS.size()> m_shortcuts;
+    std::array<GlobalShortcutRegistrationState, ALL_ACTIONS.size()> m_states;
     QHash<QString, ActiveRegistration> m_activeRegistrations;
     QHash<int, QString> m_registrationKeysById;
     QSet<RegistrationSuspensionHandle> m_suspensions;

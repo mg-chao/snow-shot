@@ -39,6 +39,7 @@ void shortcutFamiliesAreComplete() {
         {GlobalShortcutAction::OpenScreenRecordingFolder, std::nullopt},
         {GlobalShortcutAction::OpenCaptureHistory, std::nullopt},
         {GlobalShortcutAction::OpenPinToScreenManagement, std::nullopt},
+        {GlobalShortcutAction::RadialMenu, std::nullopt},
         {GlobalShortcutAction::GlobalCanvas, std::nullopt},
         {GlobalShortcutAction::StitchSelectedImages, std::nullopt},
         {GlobalShortcutAction::SplitSelectedImages, std::nullopt},

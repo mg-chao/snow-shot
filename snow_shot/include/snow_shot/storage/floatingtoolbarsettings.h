@@ -2,6 +2,7 @@
 #define SNOW_SHOT_STORAGE_FLOATINGTOOLBARSETTINGS_H
 
 #include "snow_shot/app/editionfeatures.h"
+#include "snow_shot/presentation/globalactiontraits.h"
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QJsonObject>
@@ -26,6 +27,13 @@ inline ScreenshotToolbarLayout defaultFloatingToolbarLayout() {
         position.removeIf(unavailable);
     layout.positions.removeIf([](const QStringList& position) { return position.isEmpty(); });
     layout.hidden.removeIf(unavailable);
+    for (const auto& traits : presentation::globalActionTraitsCatalog) {
+        const char* id = presentation::auxiliaryGlobalToolId(
+            traits.action, presentation::AuxiliaryToolSurface::FloatingToolbar);
+        // The legacy IDs above already have positions or entries in the hidden list.
+        if (id && !traits.floatingToolbarId)
+            layout.hidden.push_back(QString::fromLatin1(id));
+    }
     return layout;
 }
 

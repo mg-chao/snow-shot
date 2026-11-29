@@ -108,6 +108,7 @@ permissionForRenderer(settings::SettingsCustomRenderer renderer) {
     case Renderer::RecordingToolbarEditor:
     case Renderer::PinnedToolbarEditor:
     case Renderer::FloatingToolbarEditor:
+    case Renderer::RadialMenuEditor:
     case Renderer::TrayMenuOptions:
         return std::nullopt;
     }

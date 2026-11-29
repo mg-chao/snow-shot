@@ -511,6 +511,25 @@ void managerLoadsLiveSettingsAndCoalescesOnlyMovement() {
     manager.setCaptureAvailable(false);
     manager.beginButtonDrag(Action::ScreenshotPinToScreen);
     require(input->buttonDrags == 1, "busy capture must reject a direct button drag");
+    manager.setRadialMenuAvailable(true);
+    manager.beginButtonDrag(Action::RadialMenu);
+    require(input->buttonDrags == 2 && input->buttonAction == Action::RadialMenu,
+            "the settings radial gesture works while capture is busy");
+    const GlobalMouseConfiguration radialOnly{
+        {{Action::RadialMenu, GlobalMouseModifier::Shift, Qt::RightButton},
+         {Action::Screenshot, GlobalMouseModifier::Shift, Qt::LeftButton}},
+        false,
+        true};
+    GlobalMouseGesture gesture;
+    require(!gesture.handle({InputKind::Press, {}, Qt::LeftButton, GlobalMouseModifier::Shift},
+                            radialOnly)
+                    .consumed &&
+                gesture
+                    .handle({InputKind::Press, {}, Qt::RightButton, GlobalMouseModifier::Shift},
+                            radialOnly)
+                    .consumed,
+            "capture availability gates only screenshot gestures");
+    manager.setRadialMenuAvailable(false);
     manager.setCaptureAvailable(true);
     auto& store = storage.configuration();
     require(store.setValue(
@@ -626,6 +645,21 @@ void managerPacesSustainedMovementAndDeliversTerminalEventsImmediately() {
         QObject::connect(&manager, &GlobalMouseManager::dragUpdatePending, &manager,
                          [&](quint64, QPointF) { ++requests; });
         const auto drain = [&] { QCoreApplication::sendPostedEvents(&manager, QEvent::MetaCall); };
+        input->handler({EventKind::Begin, 42, Action::RadialMenu, {0, 0}});
+        drain();
+        input->handler({EventKind::Update, 42, Action::RadialMenu, {20, 20}});
+        input->handler({EventKind::Update, 42, Action::RadialMenu, {50, 20}});
+        drain();
+        require(delivered.size() == 2 && delivered.back().position == QPoint(50, 20) &&
+                    requests == 0,
+                "radial hover coalesces without waiting for a screenshot presenter");
+        input->handler({EventKind::Finish, 42, Action::RadialMenu, {70, 30}});
+        drain();
+        require(delivered.back().kind == EventKind::Finish &&
+                    delivered.back().position == QPoint(70, 30),
+                "radial release delivers the native endpoint");
+        manager.cancelGesture(42);
+        delivered.clear();
         input->handler({EventKind::Begin, 1, Action::ScreenshotCopy, {10, 20}});
         drain();
         for (int frame = 0; frame < 3; ++frame) {

@@ -135,9 +135,12 @@ void unsupportedSettingsRemainInert(settings::BuiltInSettingsBackend& backend) {
 void requireDefault(const QString& key) {
     const auto expected = storage::ConfigurationSchema::normalize(
         key, storage::ConfigurationSchema::defaultValue(key));
-    require(expected.valid && storage::ApplicationStorage::instance().configuration().value(key) ==
-                                  expected.value,
-            "Mini section reset must restore every retained setting default");
+    const bool restored =
+        expected.valid &&
+        storage::ApplicationStorage::instance().configuration().value(key) == expected.value;
+    if (!restored)
+        std::cerr << "Mini reset key: " << key.toStdString() << '\n';
+    require(restored, "Mini section reset must restore every retained setting default");
 }
 
 void shortcutAndMouseResets(settings::BuiltInSettingsBackend& backend) {
@@ -154,8 +157,10 @@ void shortcutAndMouseResets(settings::BuiltInSettingsBackend& backend) {
     requireDefault(QStringLiteral("global_shortcuts/screenshot_ocr"));
     requireDefault(QStringLiteral("screenshot/delay_seconds"));
 
-    require(configuration.setValue(QStringLiteral("global_shortcuts/global_canvas"),
-                                   QJsonArray{QStringLiteral("Ctrl+Alt+F10")}),
+    require(configuration.setValue(QStringLiteral("global_shortcuts/radial_menu"),
+                                   QJsonArray{QStringLiteral("Shift+F8")}) &&
+                configuration.setValue(QStringLiteral("global_shortcuts/global_canvas"),
+                                       QJsonArray{QStringLiteral("Ctrl+Alt+F10")}),
             "customize retained other shortcut before resetting");
 #ifdef Q_OS_WIN
     const QString topmostKey =
@@ -166,6 +171,7 @@ void shortcutAndMouseResets(settings::BuiltInSettingsBackend& backend) {
     require(backend.resetSection(settings::SettingsSectionReset::OtherShortcuts),
             "Mini other shortcut reset must skip unavailable selected-text translation");
     requireDefault(QStringLiteral("global_shortcuts/global_canvas"));
+    requireDefault(QStringLiteral("global_shortcuts/radial_menu"));
 #ifdef Q_OS_WIN
     requireDefault(topmostKey);
 #endif
@@ -174,9 +180,14 @@ void shortcutAndMouseResets(settings::BuiltInSettingsBackend& backend) {
                 settings::SettingsGlobalMouseAction::ScreenshotCopy,
                 {{QStringLiteral("shift")}, QStringLiteral("left_drag")}),
             "customize retained global mouse action before resetting");
+    require(backend.applyGlobalMouseCombination(
+                settings::SettingsGlobalMouseAction::RadialMenu,
+                {{QStringLiteral("shift")}, QStringLiteral("right_drag")}),
+            "customize radial gesture");
     require(backend.resetSection(settings::SettingsSectionReset::GlobalMouse),
             "Mini global mouse reset must omit unavailable translation atomically");
     requireDefault(QStringLiteral("global_mouse/screenshot_copy"));
+    requireDefault(QStringLiteral("global_mouse/radial_menu"));
     requireDefault(QStringLiteral("global_mouse/screenshot_ocr"));
 
     require(backend.applyLocalShortcuts(settings::SettingsLocalShortcutScope::Screenshot,
@@ -257,15 +268,17 @@ void screenshotBehaviorReset(settings::BuiltInSettingsBackend& backend) {
     require(configuration.setValue(QStringLiteral("screenshot/confirm_before_exiting_via_shortcut"),
                                    true),
             "customize shortcut exit confirmation before resetting");
-    require(configuration.setValue(QStringLiteral("screenshot/double_click_action"),
-                                   QStringLiteral("none")),
-            "customize screenshot click action before resetting");
+    require(
+        configuration.setValue(
+            QStringLiteral("screenshot/keep_annotations_editable_after_pinning_to_screen"), true),
+        "customize pinned annotations before resetting screenshot behavior");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotSettings),
             "Mini screenshot behavior reset must omit unavailable automatic QR recognition");
-    for (const QString& key : {QStringLiteral("screenshot_selection/smart_selection"),
-                               QStringLiteral("screenshot/shutter_sound_notification"),
-                               QStringLiteral("screenshot/confirm_before_exiting_via_shortcut"),
-                               QStringLiteral("screenshot/double_click_action")})
+    for (const QString& key :
+         {QStringLiteral("screenshot_selection/smart_selection"),
+          QStringLiteral("screenshot/shutter_sound_notification"),
+          QStringLiteral("screenshot/confirm_before_exiting_via_shortcut"),
+          QStringLiteral("screenshot/keep_annotations_editable_after_pinning_to_screen")})
         requireDefault(key);
     require(!storage::ConfigurationSchema::contains(
                 QStringLiteral("screenshot/auto_recognize_qr_code")),

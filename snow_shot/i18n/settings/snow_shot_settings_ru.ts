@@ -1433,6 +1433,25 @@
         </message>
     </context>
     <context>
+        <name>RadialMenuEditor</name>
+        <message>
+            <source>Could not save the wheel layout</source>
+            <translation>Не удалось сохранить раскладку кругового меню</translation>
+        </message>
+        <message>
+            <source>Drag tools here to hide them from the wheel menu</source>
+            <translation>Перетащите инструменты сюда, чтобы скрыть их из кругового меню</translation>
+        </message>
+        <message>
+            <source>Hidden wheel menu tools</source>
+            <translation>Скрытые инструменты кругового меню</translation>
+        </message>
+        <message>
+            <source>Wheel menu preview</source>
+            <translation>Предпросмотр кругового меню</translation>
+        </message>
+    </context>
+    <context>
         <name>RecordingToolbarEditorSettingsWidget</name>
         <message>
             <source>Close recording</source>
@@ -2407,6 +2426,10 @@
             <translation>Выберите сервис перевода или модель ИИ</translation>
         </message>
         <message>
+            <source>Choose tools for each wheel sector</source>
+            <translation>Выберите инструменты для секторов кругового меню</translation>
+        </message>
+        <message>
             <source>Choose what happens automatically when text recognition completes</source>
             <translation>Выберите, что выполнять автоматически по завершении распознавания текста</translation>
         </message>
@@ -3001,6 +3024,10 @@
         <message>
             <source>Draw solid grid lines along the screenshot selection edges</source>
             <translation>Рисовать сплошные линии сетки вдоль границ выделенной области скриншота</translation>
+        </message>
+        <message>
+            <source>Drop tools into wheel sectors to arrange them</source>
+            <translation>Распределите инструменты по секторам кругового меню</translation>
         </message>
         <message>
             <source>Duplicate latest region</source>
@@ -3937,6 +3964,10 @@
         <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>Открыть историю скриншотов в главном окне</translation>
+        </message>
+        <message>
+            <source>Open the wheel menu at the pointer</source>
+            <translation>Открыть круговое меню в позиции указателя</translation>
         </message>
         <message>
             <source>OpenAI-compatible Chat Completions</source>
@@ -5503,8 +5534,8 @@
             <translation>Трей</translation>
         </message>
         <message>
-            <source>Tray &amp; floating toolbar</source>
-            <translation>Трей и плавающая панель инструментов</translation>
+            <source>Tray and Auxiliary Tools</source>
+            <translation>Область уведомлений и вспомогательные инструменты</translation>
         </message>
         <message>
             <source>Tray appearance</source>
@@ -5677,6 +5708,18 @@
         <message>
             <source>WebP</source>
             <translation>WebP</translation>
+        </message>
+        <message>
+            <source>Wheel Menu</source>
+            <translation>Круговое меню</translation>
+        </message>
+        <message>
+            <source>Wheel layout</source>
+            <translation>Раскладка кругового меню</translation>
+        </message>
+        <message>
+            <source>Wheel menu</source>
+            <translation>Круговое меню</translation>
         </message>
         <message>
             <source>When pinning duplicate content</source>

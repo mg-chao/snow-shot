@@ -17,6 +17,7 @@ void flushScreenshotPresentationTransactions(const QWidget& widget);
 // empty presentation can be committed before returning to the terminal hide.
 void retireScreenshotWindowPresentation(QWidget* widget);
 void configureScreenshotColorPickerWindow(QWidget* widget);
+void configureRadialMenuWindow(QWidget* widget);
 void configureGlobalCanvasWindow(QWidget* widget);
 void configureScreenRecordingAreaWindow(QWidget* widget);
 void configureScreenRecordingToolbarWindow(QWidget* widget);

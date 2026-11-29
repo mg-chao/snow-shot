@@ -510,7 +510,7 @@ void globalMousePageRendersActionButtons() {
 
     const auto rows = page.findChildren<GlobalMouseRow*>();
     const auto dividers = page.findChildren<adqt::widgets::AdDivider*>();
-    require(rows.size() == 9, "Global mouse must render nine action rows");
+    require(rows.size() == 10, "Global mouse must render ten action rows");
     require(dividers.isEmpty(), "Global mouse action buttons must use the quick-action layout");
 
     QStringList remainingTitles{QStringLiteral("Screenshot"),
@@ -521,7 +521,8 @@ void globalMousePageRendersActionButtons() {
                                 QStringLiteral("Text translation"),
                                 QStringLiteral("Save as file"),
                                 QStringLiteral("Quick save"),
-                                QStringLiteral("Screen recording")};
+                                QStringLiteral("Screen recording"),
+                                QStringLiteral("Wheel menu")};
     for (GlobalMouseRow* row : rows) {
         auto* label = row->findChild<QLabel*>(QStringLiteral("globalMouseActionLabel"));
         auto* icon = row->findChild<QLabel*>(QStringLiteral("globalMouseActionIcon"));
@@ -549,6 +550,13 @@ void globalMousePageRendersActionButtons() {
                 row->devicePixelRatioF(), label->palette().color(QPalette::WindowText));
             require(icon->pixmap().toImage() == expected.toImage(),
                     "Quick save must display the supplied quick-save icon");
+        }
+        if (label->text() == QStringLiteral("Wheel menu")) {
+            const QPixmap expected = presentation::icons::renderTintedIconPixmap(
+                presentation::icons::custom::outlined::WheelMenu(), icon->size(),
+                row->devicePixelRatioF(), label->palette().color(QPalette::WindowText));
+            require(icon->pixmap().toImage() == expected.toImage(),
+                    "Wheel menu must display its dedicated icon");
         }
         require(remainingTitles.removeOne(label->text()),
                 "Global mouse rows must expose each declared action label exactly once");

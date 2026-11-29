@@ -1433,6 +1433,25 @@
         </message>
     </context>
     <context>
+        <name>RadialMenuEditor</name>
+        <message>
+            <source>Could not save the wheel layout</source>
+            <translation>無法儲存輪盤選單版面配置</translation>
+        </message>
+        <message>
+            <source>Drag tools here to hide them from the wheel menu</source>
+            <translation>將工具拖曳到此處即可從輪盤選單中隱藏</translation>
+        </message>
+        <message>
+            <source>Hidden wheel menu tools</source>
+            <translation>輪盤選單的隱藏工具</translation>
+        </message>
+        <message>
+            <source>Wheel menu preview</source>
+            <translation>輪盤選單預覽</translation>
+        </message>
+    </context>
+    <context>
         <name>RecordingToolbarEditorSettingsWidget</name>
         <message>
             <source>Close recording</source>
@@ -2407,6 +2426,10 @@
             <translation>選擇翻譯服務或 AI 模型</translation>
         </message>
         <message>
+            <source>Choose tools for each wheel sector</source>
+            <translation>為輪盤的各個扇區選擇工具</translation>
+        </message>
+        <message>
             <source>Choose what happens automatically when text recognition completes</source>
             <translation>選擇文字辨識完成後自動執行的動作</translation>
         </message>
@@ -3001,6 +3024,10 @@
         <message>
             <source>Draw solid grid lines along the screenshot selection edges</source>
             <translation>沿截圖選取範圍邊緣繪製實線網格輔助線</translation>
+        </message>
+        <message>
+            <source>Drop tools into wheel sectors to arrange them</source>
+            <translation>將工具拖曳到輪盤扇區以調整版面配置</translation>
         </message>
         <message>
             <source>Duplicate latest region</source>
@@ -3937,6 +3964,10 @@
         <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>在主視窗開啟截圖歷史</translation>
+        </message>
+        <message>
+            <source>Open the wheel menu at the pointer</source>
+            <translation>在指標位置開啟輪盤選單</translation>
         </message>
         <message>
             <source>OpenAI-compatible Chat Completions</source>
@@ -5503,8 +5534,8 @@
             <translation>系統匣</translation>
         </message>
         <message>
-            <source>Tray &amp; floating toolbar</source>
-            <translation>系統匣與浮動工具列</translation>
+            <source>Tray and Auxiliary Tools</source>
+            <translation>系統匣和輔助工具</translation>
         </message>
         <message>
             <source>Tray appearance</source>
@@ -5677,6 +5708,18 @@
         <message>
             <source>WebP</source>
             <translation>WebP</translation>
+        </message>
+        <message>
+            <source>Wheel Menu</source>
+            <translation>輪盤選單</translation>
+        </message>
+        <message>
+            <source>Wheel layout</source>
+            <translation>輪盤版面配置</translation>
+        </message>
+        <message>
+            <source>Wheel menu</source>
+            <translation>輪盤選單</translation>
         </message>
         <message>
             <source>When pinning duplicate content</source>

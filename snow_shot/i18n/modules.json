@@ -19,6 +19,7 @@
     "SystemTrayController",
     "TitleBarWidget",
     "snow_shot::app::ApplicationController",
+    "snow_shot::presentation::RadialMenuPopup",
     "snow_shot::presentation::SystemTrayController"
   ],
   "settings": [
@@ -40,6 +41,7 @@
     "MainWindowSkin",
     "PermissionGuide",
     "PinnedToolbarEditorSettingsWidget",
+    "RadialMenuEditor",
     "RecordingToolbarEditorSettingsWidget",
     "ScreenshotMcpSettings",
     "ScreenshotToolbarEditorSettingsWidget",

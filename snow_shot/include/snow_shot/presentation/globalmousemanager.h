@@ -61,6 +61,7 @@ class GlobalMouseManager final : public QObject {
     void setGlobalMouseEnabled(bool enabled);
     void setFocusedFullscreenSuppressionActive(bool active);
     void setCaptureAvailable(bool available);
+    void setRadialMenuAvailable(bool available);
     void cancelGesture(quint64 id);
     [[nodiscard]] Qt::KeyboardModifiers heldActivationModifiers() const;
     void deliverPendingDrag(quint64 id, bool includeTerminal = false);
