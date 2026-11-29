@@ -14,6 +14,7 @@
 #include <QDebug>
 #include <QImage>
 #include <QMetaObject>
+#include <QStringList>
 
 #include <limits>
 #include <algorithm>
@@ -374,13 +375,24 @@ void ScreenshotCaptureWorker::postPrepared(
 
 void ScreenshotCaptureWorker::postCaptureResult(
     const QPointer<ScreenshotCaptureCoordinator>& coordinator, ScreenshotCaptureResult result) {
+    QJsonObject fields{{QStringLiteral("operation"), QString::number(result.requestId)},
+                       {QStringLiteral("count"), result.displays.size()},
+                       {QStringLiteral("outcome"), result.succeeded ? QStringLiteral("succeeded")
+                                                   : coordinator.isNull()
+                                                       ? QStringLiteral("cancelled")
+                                                       : QStringLiteral("failed")}};
+    if (result.succeeded) {
+        QStringList displayBackends;
+        displayBackends.reserve(result.displays.size());
+        for (const auto& display : result.displays) {
+            displayBackends.append(QString::number(static_cast<int>(display.backend)));
+        }
+        // Structured diagnostics store scalar fields. Keep the backend codes in display order.
+        fields.insert(QStringLiteral("display_backends"), displayBackends.join(u','));
+        fields.insert(QStringLiteral("preferred_backend"), static_cast<int>(m_sessionBackend));
+    }
     snow_shot::diagnostics::logEvent(
-        QStringLiteral("snow_shot.capture"), QStringLiteral("capture.finished"),
-        {{QStringLiteral("operation"), QString::number(result.requestId)},
-         {QStringLiteral("count"), result.displays.size()},
-         {QStringLiteral("outcome"), result.succeeded       ? QStringLiteral("succeeded")
-                                     : coordinator.isNull() ? QStringLiteral("cancelled")
-                                                            : QStringLiteral("failed")}},
+        QStringLiteral("snow_shot.capture"), QStringLiteral("capture.finished"), fields,
         result.succeeded || coordinator.isNull() ? QtInfoMsg : QtWarningMsg);
     if (coordinator.isNull()) {
         return;
