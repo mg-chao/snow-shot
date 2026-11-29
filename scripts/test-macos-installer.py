@@ -35,6 +35,15 @@ args = sys.argv[1:]
 root = pathlib.Path(os.environ['FIXTURE'])
 with (root / 'calls.jsonl').open('a') as f: f.write(json.dumps([name] + args) + '\n')
 def fail(code=1): sys.exit(code)
+def attach(mount):
+    if os.environ.get('FAIL_ATTACH'): fail()
+    shutil.copytree(root / 'bundle', mount / os.environ.get('BUNDLE_NAME', 'Snow Shot.app'), dirs_exist_ok=True)
+    (root / 'mounted').touch()
+    (root / 'attached').touch()
+    print('/dev/disk99  \tGUID_partition_scheme')
+    print('/dev/disk99s1\tApple_HFS\t' + str(mount.resolve()))
+    if os.environ.get('FAIL_ATTACH_WITH_DEVICE'): fail()
+
 if name == 'curl':
     if args[-1] == os.environ.get('BLOCK_URL'):
         def stopped(signum, frame):
@@ -55,20 +64,28 @@ elif name == 'hdiutil':
     if args[0] == 'verify':
         if pathlib.Path(args[1]).read_bytes().startswith(b'BAD'): fail()
     elif args[0] == 'attach':
-        if os.environ.get('FAIL_ATTACH'): fail()
-        mount = pathlib.Path(args[args.index('-mountpoint') + 1])
-        shutil.copytree(root / 'bundle', mount / os.environ.get('BUNDLE_NAME', 'Snow Shot.app'), dirs_exist_ok=True)
-        (root / 'mounted').write_text(str(mount))
-    elif args[0] == 'detach':
-        if os.environ.get('FAIL_DETACH'): fail()
-        (root / 'mounted').unlink(missing_ok=True)
-elif name == 'mount':
-    if (root / 'mounted').exists():
-        reported = (root / 'mounted').read_text()
-        if os.environ.get('CANONICAL_MOUNT_PATH'):
-            reported = os.path.normpath(reported)
-            if reported.startswith('/var/'): reported = '/private' + reported
-        print('/dev/disk99 on ' + reported + ' (apfs, local, read-only)')
+        attach(pathlib.Path(args[args.index('-mountpoint') + 1]))
+    else: fail()
+elif name == 'diskutil':
+    if args == ['image', 'attach', '--help']:
+        if os.environ.get('LEGACY_DISKUTIL'):
+            print('diskutil image attach [--readOnly] <image-url>')
+        else:
+            print('diskutil image attach [--readOnly] [--mountOptions <options>] [--mountPoint <path>]')
+    elif args[:5] == ['image', 'attach', '--readOnly', '--mountOptions', 'nobrowse']:
+        attach(pathlib.Path(args[args.index('--mountPoint') + 1]))
+    elif args == ['eject', '/dev/disk99'] and (root / 'attached').exists():
+        mounted = root / 'mounted'
+        if os.environ.get('FAIL_DETACH'):
+            print('Resource busy', file=sys.stderr)
+            fail()
+        if os.environ.get('DETACH_BUSY_ONCE') and mounted.exists():
+            mounted.unlink()
+            print('Resource busy', file=sys.stderr)
+            fail()
+        mounted.unlink(missing_ok=True)
+        (root / 'attached').unlink()
+    else: fail()
 elif name == 'plutil':
     data = plistlib.loads(pathlib.Path(args[-1]).read_bytes())
     key = args[args.index('-extract') + 1]
@@ -171,7 +188,7 @@ class InstallerTests(unittest.TestCase):
         self.mock = self.bin / 'mock'
         self.mock.write_text(MOCK.replace('#!/usr/bin/env python3', '#!' + sys.executable))
         self.mock.chmod(0o755)
-        self.commands = ['curl', 'hdiutil', 'mount', 'plutil', 'file', 'codesign', 'ditto', 'security', 'openssl', 'uuidgen', 'xattr', 'pgrep', 'osascript', 'sleep', 'open', 'sudo', 'uname', 'sysctl', 'defaults']
+        self.commands = ['curl', 'hdiutil', 'diskutil', 'plutil', 'file', 'codesign', 'ditto', 'security', 'openssl', 'uuidgen', 'xattr', 'pgrep', 'osascript', 'sleep', 'open', 'sudo', 'uname', 'sysctl', 'defaults']
         for command in self.commands:
             (self.bin / command).symlink_to(self.mock)
 
@@ -234,9 +251,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), expected)
 
     def test_all_message_keys_have_three_translations(self):
-        result = self.shell("for key in usage help arguments platform root primary fallback unavailable verify invalid signing continuity install sudo quit running done permissions failed rollback recovery detach state launch; do for language in en zh-CN zh-TW; do message \"$key\"; done; done")
+        result = self.shell("for key in usage help arguments platform root primary fallback unavailable verify invalid signing continuity install sudo quit running done permissions failed rollback recovery eject_failed detach state launch; do for language in en zh-CN zh-TW; do message \"$key\"; done; done")
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 24 * 3)
+        self.assertEqual(len(lines), 25 * 3)
         for offset in range(0, len(lines), 3):
             self.assertTrue(all(lines[offset:offset+3]))
             self.assertNotEqual(lines[offset], lines[offset+1])
@@ -266,11 +283,22 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.root / 'mounted').exists())
         self.assertFalse(self.calls('security'))
 
-    def test_detach_does_not_depend_on_mount_path_spelling(self):
-        self.shell('work="$FIXTURE//work"; local_dmg="$FIXTURE/package.dmg"; obtain_package', CANONICAL_MOUNT_PATH='1')
+    def test_eject_retries_the_whole_device_after_partial_unmount(self):
+        self.shell('work="$FIXTURE//work"; local_dmg="$FIXTURE/package.dmg"; obtain_package', DETACH_BUSY_ONCE='1')
         self.assertFalse((self.root / 'mounted').exists())
-        self.assertEqual(len([call for call in self.calls('hdiutil') if call[1] == 'detach']), 1)
-        self.assertFalse(self.calls('mount'))
+        self.assertFalse((self.root / 'attached').exists())
+        self.assertEqual([call[1] for call in self.calls('hdiutil')], ['verify'])
+        ejections = [call for call in self.calls('diskutil') if call[1] == 'eject']
+        self.assertEqual(ejections, [['diskutil', 'eject', '/dev/disk99']] * 2)
+        self.assertEqual(self.calls('sleep'), [['sleep', '1']])
+
+    def test_legacy_attach_still_ejects_the_whole_device(self):
+        self.shell('local_dmg="$FIXTURE/package.dmg"; obtain_package', LEGACY_DISKUTIL='1')
+        self.assertEqual([call[1] for call in self.calls('hdiutil')], ['verify', 'attach'])
+        self.assertEqual(self.calls('diskutil'), [
+            ['diskutil', 'image', 'attach', '--help'], ['diskutil', 'eject', '/dev/disk99'],
+        ])
+        self.assertFalse((self.root / 'attached').exists())
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Requires built-in JXA')
     def test_missing_github_uses_gitee(self):
@@ -363,7 +391,8 @@ class InstallerTests(unittest.TestCase):
     def test_wrong_bundle_identifier_rejected_and_unmounted(self):
         self.info['CFBundleIdentifier'] = 'other.app'
         self.write_info()
-        self.shell('trap cleanup EXIT; local_dmg="$FIXTURE/package.dmg"; obtain_package', success=False)
+        result = self.shell('trap cleanup EXIT; local_dmg="$FIXTURE/package.dmg"; obtain_package', success=False)
+        self.assertIn('Package validation failed', result.stderr)
         self.assertFalse((self.root / 'mounted').exists())
         self.assertFalse(self.work.exists())
 
@@ -403,12 +432,33 @@ class InstallerTests(unittest.TestCase):
 
     def test_attach_failure_does_not_leave_cleanup_mount(self):
         self.shell('trap cleanup EXIT; local_dmg="$FIXTURE/package.dmg"; obtain_package', success=False, FAIL_ATTACH='1')
+        self.assertEqual([call[1] for call in self.calls('hdiutil')], ['verify'])
+        self.assertFalse(any(call[1] == 'eject' for call in self.calls('diskutil')))
         self.assertFalse(self.work.exists())
 
-    def test_detach_failure_preserves_mount(self):
-        self.shell('trap cleanup EXIT; local_dmg="$FIXTURE/package.dmg"; obtain_package', success=False, FAIL_DETACH='1')
+    def test_cleanup_ejects_device_reported_by_failed_attach(self):
+        self.shell('trap cleanup EXIT; local_dmg="$FIXTURE/package.dmg"; obtain_package',
+                   success=False, FAIL_ATTACH_WITH_DEVICE='1')
+        self.assertIn(['diskutil', 'eject', '/dev/disk99'], self.calls('diskutil'))
+        self.assertFalse((self.root / 'attached').exists())
+        self.assertFalse(self.work.exists())
+
+    def test_detach_failure_preserves_mount_and_reports_device(self):
+        result = self.shell('trap cleanup EXIT; local_dmg="$FIXTURE/package.dmg"; obtain_package',
+                            success=False, FAIL_DETACH='1')
+        self.assertIn('could not be ejected', result.stderr)
+        self.assertIn('diskutil eject /dev/disk99', result.stderr)
+        self.assertNotIn('Package validation failed', result.stderr)
         self.assertTrue(self.work.exists())
         self.assertTrue((self.root / 'mounted').exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Requires built-in JXA')
+    def test_detach_failure_does_not_switch_download_channels(self):
+        result = self.shell('trap cleanup EXIT; obtain_package', success=False,
+                            BLOCK_URL=GITEE_API, WAIT_FOR_BLOCK_URL=API, FAIL_DETACH='1')
+        self.assertIn('could not be ejected', result.stderr)
+        self.assertNotIn('trying the same release', result.stdout)
+        self.assertNotIn(GITEE, [call[-1] for call in self.calls('curl')])
 
     def test_project_signature_preserves_every_file_without_keychain_access(self):
         self.stage()
