@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use crate::CapturePixelFormat;
 use crate::CaptureTarget;
-use crate::backend::{
-    self, AutoBackendPolicy, CaptureBackend, CaptureBackendKind, CaptureWorkload,
-};
+use crate::backend::{AutoBackendPolicy, CaptureBackend, CaptureBackendKind, CaptureWorkload};
 use crate::capture_session::{CaptureSession, CaptureTargetInfo, inspect_target_from_backend};
 use crate::error::CaptureResult;
 use crate::monitor::MonitorId;
@@ -59,8 +57,13 @@ impl Default for CaptureOptions {
 pub struct CaptureSystem {
     backend: Arc<dyn CaptureBackend>,
     backend_kind: CaptureBackendKind,
-    auto_backend_policy: AutoBackendPolicy,
-    auto_backend_policy_is_explicit: bool,
+}
+
+/// Preference used only by screenshot entry points. Explicit backends retain automatic fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotBackendPreference {
+    Backend(CaptureBackendKind),
+    DisplayAuto,
 }
 
 impl CaptureSystem {
@@ -69,6 +72,29 @@ impl CaptureSystem {
     }
     pub fn builder() -> CaptureSystemBuilder {
         CaptureSystemBuilder::new()
+    }
+
+    /// Share Windows display observations across screenshot entry points. Each session still
+    /// owns its capture resources. DisplayAuto changes only the order for monitor snapshots.
+    pub fn for_screenshots(preference: ScreenshotBackendPreference) -> CaptureResult<Self> {
+        #[cfg(windows)]
+        {
+            let backend = crate::platform::windows::WindowsBackend::for_screenshots(preference)?;
+            Ok(Self {
+                backend: Arc::new(backend),
+                backend_kind: CaptureBackendKind::Auto,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let mut builder = Self::builder();
+            if let ScreenshotBackendPreference::Backend(kind) = preference
+                && kind != CaptureBackendKind::Auto
+            {
+                builder = builder.with_auto_backend_policy(AutoBackendPolicy::prefer(kind));
+            }
+            builder.build()
+        }
     }
 
     pub fn enumerate_monitors(&self) -> CaptureResult<Vec<MonitorId>> {
@@ -105,31 +131,20 @@ impl CaptureSystem {
         target: CaptureTarget,
         options: CaptureOptions,
     ) -> CaptureResult<CaptureSession> {
-        let session_backend = if options.workload == CaptureWorkload::Snapshot {
-            backend::backend_for_kind_with_auto_policy(
-                self.backend_kind,
-                self.auto_backend_policy.clone(),
-                self.auto_backend_policy_is_explicit,
-            )?
-        } else {
-            Arc::clone(&self.backend)
-        };
-        CaptureSession::open_with_backend(target, session_backend, options)
+        CaptureSession::open_with_backend(target, Arc::clone(&self.backend), options)
     }
 }
 
 pub struct CaptureSystemBuilder {
     backend_kind: CaptureBackendKind,
-    auto_backend_policy: AutoBackendPolicy,
-    auto_backend_policy_is_explicit: bool,
+    auto_backend_policy: Option<AutoBackendPolicy>,
 }
 
 impl CaptureSystemBuilder {
     pub fn new() -> Self {
         Self {
             backend_kind: CaptureBackendKind::Auto,
-            auto_backend_policy: AutoBackendPolicy::default(),
-            auto_backend_policy_is_explicit: false,
+            auto_backend_policy: None,
         }
     }
 
@@ -139,22 +154,15 @@ impl CaptureSystemBuilder {
     }
 
     pub fn with_auto_backend_policy(mut self, auto_backend_policy: AutoBackendPolicy) -> Self {
-        self.auto_backend_policy = auto_backend_policy;
-        self.auto_backend_policy_is_explicit = true;
+        self.auto_backend_policy = Some(auto_backend_policy);
         self
     }
 
     pub fn build(self) -> CaptureResult<CaptureSystem> {
-        let backend = backend::backend_for_kind_with_auto_policy(
-            self.backend_kind,
-            self.auto_backend_policy.clone(),
-            self.auto_backend_policy_is_explicit,
-        )?;
+        let backend = crate::platform::build_backend(self.backend_kind, self.auto_backend_policy)?;
         Ok(CaptureSystem {
             backend,
             backend_kind: self.backend_kind,
-            auto_backend_policy: self.auto_backend_policy,
-            auto_backend_policy_is_explicit: self.auto_backend_policy_is_explicit,
         })
     }
 }

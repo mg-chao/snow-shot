@@ -59,7 +59,9 @@ pub use region::{CaptureRegion, MonitorLayout};
 pub use streaming::{
     CaptureStream, CaptureStreamConfig, CaptureStreamStats, CaptureStreamStatsSnapshot,
 };
-pub use system::{CaptureOptions, CaptureSystem, CaptureSystemBuilder};
+pub use system::{
+    CaptureOptions, CaptureSystem, CaptureSystemBuilder, ScreenshotBackendPreference,
+};
 #[cfg(feature = "stage-timing")]
 pub use timing::StageTiming;
 pub use window::WindowId;

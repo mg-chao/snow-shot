@@ -4615,7 +4615,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/capture"
             "${SNOW_SHOT_CAPTURE_CRATES_DIR}/crates/snow-capture-c/include")
-        target_link_libraries(snow-shot-capture-policy-tests PRIVATE Qt6::Gui user32)
+        target_link_libraries(snow-shot-capture-policy-tests PRIVATE Qt6::Gui)
         add_test(NAME snow-shot-capture-policy-tests COMMAND snow-shot-capture-policy-tests)
         set_tests_properties(snow-shot-capture-policy-tests PROPERTIES
             LABELS "unit;windows" TIMEOUT 30

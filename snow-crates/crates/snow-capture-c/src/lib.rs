@@ -14,15 +14,17 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, any(windows, target_os = "macos")))]
+use snow_capture::backend::AutoBackendPolicy;
 use snow_capture::color_effect::{ColorCorrection, PendingScreenColorTransform};
 use snow_capture::cursor_snapshot::ScreenshotCursorSnapshot;
 use snow_capture::frame::{CaptureEvent, CapturePixelFormat, CapturedFrame, Frame};
 use snow_capture::{
     CaptureOptions, CaptureRegion, CaptureSession, CaptureStream, CaptureStreamConfig,
-    CaptureSystem, CaptureTarget, CaptureWorkload, MonitorId, MonitorLayout, WgcUpdateMode,
-    WindowId,
-    backend::{AutoBackendPolicy, CaptureBackendKind},
+    CaptureSystem, CaptureTarget, CaptureWorkload, MonitorId, MonitorLayout,
+    ScreenshotBackendPreference, WgcUpdateMode, WindowId, backend::CaptureBackendKind,
 };
+
 use snow_core::cancellation::CancellationToken;
 use snow_core::error::RecvTimeoutError;
 
@@ -475,7 +477,7 @@ enum LayoutRefresh {
 }
 
 enum WorkerCommand {
-    Prepare(LayoutRefresh, mpsc::Sender<Result<(), String>>),
+    Prepare(mpsc::Sender<Result<(), String>>),
     Capture(
         mpsc::Sender<Result<Frame, String>>,
         Option<PendingScreenColorTransform>,
@@ -688,10 +690,20 @@ fn platform_tuning(
     }
 }
 
+const SCREENSHOT_BACKEND_DISPLAY_AUTO: u8 = 5;
+
+fn parse_screenshot_backend(value: u8) -> Result<ScreenshotBackendPreference, String> {
+    if value == SCREENSHOT_BACKEND_DISPLAY_AUTO {
+        Ok(ScreenshotBackendPreference::DisplayAuto)
+    } else {
+        parse_capture_backend(value).map(ScreenshotBackendPreference::Backend)
+    }
+}
+
 #[allow(clippy::needless_update)] // Optional stage-timing adds another field.
 fn default_options(
     config: *const SnowCaptureDesktopSessionConfig,
-) -> Result<(CaptureOptions, CaptureBackendKind), String> {
+) -> Result<(CaptureOptions, ScreenshotBackendPreference), String> {
     let (
         capture_retry_count,
         wgc_update_mode,
@@ -703,7 +715,7 @@ fn default_options(
         (
             1,
             WgcUpdateMode::Auto,
-            CaptureBackendKind::Auto,
+            ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto),
             CapturePixelFormat::Rgba8,
             Arc::from(Vec::<u32>::new()),
             Arc::from(Vec::<i32>::new()),
@@ -714,7 +726,7 @@ fn default_options(
         (
             config.capture_retry_count.max(1),
             parse_wgc_update_mode(config.wgc_update_mode)?,
-            parse_capture_backend(config.capture_backend)?,
+            parse_screenshot_backend(config.capture_backend)?,
             parse_pixel_format(config.pixel_format)?,
             excluded_windows,
             excluded_processes,
@@ -742,22 +754,10 @@ fn default_options(
     ))
 }
 
-fn desktop_backend_policy(preferred: CaptureBackendKind) -> Option<AutoBackendPolicy> {
-    if preferred == CaptureBackendKind::Auto {
-        return None;
-    }
-    let mut policy = AutoBackendPolicy::default();
-    policy.priority.retain(|kind| *kind != preferred);
-    policy.priority.insert(0, preferred);
-    Some(policy)
-}
-
-fn screenshot_capture_system(preferred: CaptureBackendKind) -> Result<CaptureSystem, String> {
-    let mut builder = CaptureSystem::builder();
-    if let Some(policy) = desktop_backend_policy(preferred) {
-        builder = builder.with_auto_backend_policy(policy);
-    }
-    builder.build().map_err(|error| error.to_string())
+fn screenshot_capture_system(
+    preferred: ScreenshotBackendPreference,
+) -> Result<CaptureSystem, String> {
+    CaptureSystem::for_screenshots(preferred).map_err(|error| error.to_string())
 }
 
 #[allow(clippy::needless_update)] // needed when snow-capture enables its `stage-timing` feature
@@ -858,13 +858,10 @@ impl MonitorWorker {
                     // These threads outlive individual screenshots. Drain Cocoa's
                     // temporary objects after each request, including error paths.
                     with_capture_autoreleasepool(|| match command {
-                        WorkerCommand::Prepare(refresh, reply) => {
+                        WorkerCommand::Prepare(reply) => {
                             let started = Instant::now();
                             let result = match session.as_mut() {
-                                Ok(capture_session) => match refresh {
-                                    LayoutRefresh::Reconcile => capture_session.prewarm_environment(),
-                                    LayoutRefresh::Recover => capture_session.recover_environment(),
-                                }
+                                Ok(capture_session) => capture_session.prewarm_environment()
                                     .map(|_| ())
                                     .map_err(|error| {
                                         capture_stage_error("monitor preparation", started, error)
@@ -945,13 +942,10 @@ impl MonitorWorker {
         }
     }
 
-    fn request_prepare(
-        &self,
-        refresh: LayoutRefresh,
-    ) -> Result<mpsc::Receiver<Result<(), String>>, String> {
+    fn request_prepare(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
         let (tx, rx) = mpsc::channel();
         self.tx
-            .send(WorkerCommand::Prepare(refresh, tx))
+            .send(WorkerCommand::Prepare(tx))
             .map_err(|_| "capture worker is not running".to_owned())?;
         Ok(rx)
     }
@@ -1013,15 +1007,10 @@ fn session_mut<'a>(
 }
 
 // Dispatch to every monitor before waiting, so independent displays prepare concurrently.
-fn prepare_workers(warm: &[MonitorWorker], revalidate: &[MonitorWorker]) -> Result<(), String> {
-    let receivers = warm
-        .iter()
-        .map(|worker| worker.request_prepare(LayoutRefresh::Reconcile))
-        .chain(
-            revalidate
-                .iter()
-                .map(|worker| worker.request_prepare(LayoutRefresh::Recover)),
-        )
+fn prepare_workers<'a>(workers: impl IntoIterator<Item = &'a MonitorWorker>) -> Result<(), String> {
+    let receivers = workers
+        .into_iter()
+        .map(MonitorWorker::request_prepare)
         .collect::<Vec<_>>();
     let mut result = Ok(());
     for receiver in receivers {
@@ -1076,8 +1065,9 @@ fn reconcile_workers(
         }
     }
 
+    let revalidate = if recover { retained.as_slice() } else { &[] };
     if (was_prepared || recover)
-        && let Err(error) = prepare_workers(&created, if recover { &retained } else { &[] })
+        && let Err(error) = prepare_workers(created.iter().chain(revalidate))
     {
         for worker in created {
             worker.stop();
@@ -1111,6 +1101,14 @@ fn rebuild_workers(
         .system
         .refresh_display_configuration()
         .map_err(|error| capture_stage_error("display configuration refresh", started, error))?;
+    reconcile_current_layout(session, refresh)
+}
+
+// Creation and explicit refresh both validate the current snapshot before assigning workers.
+fn reconcile_current_layout(
+    session: &mut SnowCaptureDesktopSessionImpl,
+    refresh: LayoutRefresh,
+) -> Result<(), String> {
     let started = Instant::now();
     let entries = build_monitor_entries(&session.system)
         .map_err(|error| capture_stage_error("display enumeration", started, error))?;
@@ -1448,7 +1446,7 @@ fn native_window_id(value: isize) -> Result<WindowId, String> {
 fn capture_window_snapshot(
     hwnd: isize,
     options: CaptureOptions,
-    preferred: CaptureBackendKind,
+    preferred: ScreenshotBackendPreference,
     include_cursor: bool,
     cancellation: CancellationToken,
     correction: Option<PendingScreenColorTransform>,
@@ -1583,7 +1581,7 @@ pub extern "C" fn snow_capture_desktop_session_create(
                 workers: Vec::new(),
                 prepared: false,
             };
-            if let Err(error) = rebuild_workers(&mut session, LayoutRefresh::Reconcile) {
+            if let Err(error) = reconcile_current_layout(&mut session, LayoutRefresh::Reconcile) {
                 set_last_error(error);
             } else {
                 clear_last_error();
@@ -1614,7 +1612,7 @@ pub extern "C" fn snow_capture_desktop_session_prepare(
         return 0;
     };
 
-    if let Err(error) = prepare_workers(&session.workers, &[]) {
+    if let Err(error) = prepare_workers(&session.workers) {
         set_last_error(error);
         return 0;
     }
@@ -1837,7 +1835,7 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
                 let result = capture_window_snapshot(
                     hwnd,
                     options,
-                    CaptureBackendKind::Auto,
+                    ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto),
                     include_cursor,
                     canceled.clone().unwrap_or_default(),
                     correction,
@@ -3109,12 +3107,12 @@ mod tests {
 
     #[test]
     fn recovery_prepares_new_and_retained_workers_once_each() {
-        fn observed_worker() -> (MonitorWorker, mpsc::Receiver<LayoutRefresh>) {
+        fn observed_worker() -> (MonitorWorker, mpsc::Receiver<()>) {
             let (tx, rx) = mpsc::channel();
             let (record, observed) = mpsc::channel();
             let join = thread::spawn(move || {
-                while let Ok(WorkerCommand::Prepare(refresh, reply)) = rx.recv() {
-                    record.send(refresh).unwrap();
+                while let Ok(WorkerCommand::Prepare(reply)) = rx.recv() {
+                    record.send(()).unwrap();
                     reply.send(Ok(())).unwrap();
                 }
             });
@@ -3129,11 +3127,11 @@ mod tests {
         }
         let (new, warmed) = observed_worker();
         let (retained, revalidated) = observed_worker();
-        prepare_workers(std::slice::from_ref(&new), std::slice::from_ref(&retained)).unwrap();
+        prepare_workers([&new, &retained]).unwrap();
         new.stop();
         retained.stop();
-        assert!(warmed.into_iter().eq([LayoutRefresh::Reconcile]));
-        assert!(revalidated.into_iter().eq([LayoutRefresh::Recover]));
+        assert!(warmed.into_iter().eq([()]));
+        assert!(revalidated.into_iter().eq([()]));
     }
 
     #[test]
@@ -3784,7 +3782,10 @@ mod tests {
             WgcUpdateMode::CompleteOnly
         );
         assert_eq!(options.output_pixel_format, CapturePixelFormat::Rgba8);
-        assert_eq!(backend, CaptureBackendKind::WindowsGraphicsCapture);
+        assert_eq!(
+            backend,
+            ScreenshotBackendPreference::Backend(CaptureBackendKind::WindowsGraphicsCapture)
+        );
     }
 
     #[test]
@@ -3803,10 +3804,12 @@ mod tests {
             ),
             (Gdi, [Gdi, WindowsGraphicsCapture, DxgiDuplication]),
         ] {
-            let policy = desktop_backend_policy(preferred).unwrap();
+            let policy = AutoBackendPolicy::prefer(preferred);
             assert_eq!(policy.normalized_priority(), expected);
             assert_eq!(
-                screenshot_capture_system(preferred).unwrap().backend_kind(),
+                screenshot_capture_system(ScreenshotBackendPreference::Backend(preferred))
+                    .unwrap()
+                    .backend_kind(),
                 CaptureBackendKind::Auto
             );
         }
@@ -3814,9 +3817,11 @@ mod tests {
 
     #[test]
     fn desktop_auto_preserves_default_target_priorities() {
-        assert_eq!(desktop_backend_policy(CaptureBackendKind::Auto), None);
         let (_, backend) = default_options(ptr::null()).unwrap();
-        assert_eq!(backend, CaptureBackendKind::Auto);
+        assert_eq!(
+            backend,
+            ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto)
+        );
     }
 
     #[test]

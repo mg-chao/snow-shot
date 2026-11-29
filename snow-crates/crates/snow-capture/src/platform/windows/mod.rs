@@ -3,6 +3,7 @@ pub(crate) mod cursor;
 pub(crate) mod d3d11;
 pub(crate) mod dirty_rect;
 pub(crate) mod display_change;
+mod display_color;
 pub(crate) mod duplication;
 pub(crate) mod gdi;
 pub(crate) mod gpu_tonemap;
@@ -71,17 +72,6 @@ const DEFAULT_WINDOW_AUTO_PRIORITY: [CaptureBackendKind; 3] = [
     CaptureBackendKind::Gdi,
 ];
 
-fn window_auto_priority(
-    policy: &AutoBackendPolicy,
-    policy_is_explicit: bool,
-) -> Vec<CaptureBackendKind> {
-    if policy_is_explicit {
-        policy.normalized_priority()
-    } else {
-        DEFAULT_WINDOW_AUTO_PRIORITY.to_vec()
-    }
-}
-
 #[derive(Clone)]
 enum AutoTarget {
     Monitor(MonitorId),
@@ -93,6 +83,25 @@ struct AutoCandidate {
     capturer: Option<Box<dyn MonitorCapturer>>,
 }
 
+fn auto_candidates(priority: impl IntoIterator<Item = CaptureBackendKind>) -> Vec<AutoCandidate> {
+    priority
+        .into_iter()
+        .map(|kind| AutoCandidate {
+            kind,
+            capturer: None,
+        })
+        .collect()
+}
+
+fn desktop_screenshot_priority(hdr: bool) -> Vec<CaptureBackendKind> {
+    let preferred = if hdr {
+        CaptureBackendKind::WindowsGraphicsCapture
+    } else {
+        CaptureBackendKind::Gdi
+    };
+    AutoBackendPolicy::prefer(preferred).priority
+}
+
 struct AutomaticWindowsCapturer {
     resolver: Arc<monitor::MonitorResolver>,
     target: AutoTarget,
@@ -101,6 +110,7 @@ struct AutomaticWindowsCapturer {
     selected: Option<CaptureBackendKind>,
     last_successful: Option<CaptureBackendKind>,
     topology_generation: Option<u64>,
+    desktop_screenshot_auto: bool,
     capture_mode: CaptureMode,
     gpu_hdr_conversion_enabled: bool,
     hdr_tonemap_lut_enabled: bool,
@@ -116,23 +126,18 @@ impl AutomaticWindowsCapturer {
     fn new(
         resolver: Arc<monitor::MonitorResolver>,
         target: AutoTarget,
-        priority: Vec<CaptureBackendKind>,
+        priority: impl IntoIterator<Item = CaptureBackendKind>,
     ) -> Self {
         let topology_generation = resolver.display_generation();
         Self {
             resolver,
             target,
-            candidates: priority
-                .into_iter()
-                .map(|kind| AutoCandidate {
-                    kind,
-                    capturer: None,
-                })
-                .collect(),
+            candidates: auto_candidates(priority),
             preferred: None,
             selected: None,
             last_successful: None,
             topology_generation,
+            desktop_screenshot_auto: false,
             capture_mode: CaptureMode::Snapshot,
             gpu_hdr_conversion_enabled: true,
             hdr_tonemap_lut_enabled: true,
@@ -145,10 +150,33 @@ impl AutomaticWindowsCapturer {
         }
     }
 
+    fn for_desktop_screenshot(
+        resolver: Arc<monitor::MonitorResolver>,
+        monitor: MonitorId,
+    ) -> CaptureResult<Self> {
+        let (generation, hdr) = resolver.desktop_screenshot_configuration()?;
+        let mut capturer = Self::new(
+            resolver,
+            AutoTarget::Monitor(monitor),
+            desktop_screenshot_priority(hdr),
+        );
+        capturer.topology_generation = generation;
+        capturer.desktop_screenshot_auto = true;
+        Ok(capturer)
+    }
+
     fn refresh_topology_state(&mut self) -> CaptureResult<()> {
-        let generation = self.resolver.checked_display_generation()?;
+        let (generation, screenshot_hdr) = if self.capture_mode == CaptureMode::Snapshot {
+            let (generation, hdr) = self.resolver.desktop_screenshot_configuration()?;
+            (generation, self.desktop_screenshot_auto.then_some(hdr))
+        } else {
+            (self.resolver.checked_display_generation()?, None)
+        };
         if generation != self.topology_generation {
             self.discard_all_candidates();
+            if let Some(hdr) = screenshot_hdr {
+                self.candidates = auto_candidates(desktop_screenshot_priority(hdr));
+            }
             self.preferred = None;
             self.selected = None;
             self.last_successful = None;
@@ -678,27 +706,66 @@ fn all_backends_failed(
     ))
 }
 
+enum WindowsAutoPolicy {
+    TargetDefault,
+    Ordered(AutoBackendPolicy),
+    DesktopScreenshot,
+}
+
+impl WindowsAutoPolicy {
+    fn priority(&self, defaults: &[CaptureBackendKind]) -> Vec<CaptureBackendKind> {
+        match self {
+            Self::Ordered(policy) => policy.normalized_priority(),
+            _ => defaults.to_vec(),
+        }
+    }
+}
+
 pub(crate) struct WindowsBackend {
     resolver: Arc<monitor::MonitorResolver>,
     kind: CaptureBackendKind,
-    auto_policy: AutoBackendPolicy,
-    auto_policy_is_explicit: bool,
+    auto_policy: WindowsAutoPolicy,
 }
 
 impl WindowsBackend {
     pub(crate) fn with_kind_and_policy(
         kind: CaptureBackendKind,
-        auto_policy: AutoBackendPolicy,
-        auto_policy_is_explicit: bool,
+        auto_policy: Option<AutoBackendPolicy>,
     ) -> CaptureResult<Self> {
-        let display_cache = display_change::DisplayInfoCache::new()?;
-        let resolver = Arc::new(monitor::MonitorResolver::with_display_cache(display_cache));
+        let cache = display_change::DisplayInfoCache::new()?;
         Ok(Self {
-            resolver,
+            resolver: Arc::new(monitor::MonitorResolver::with_display_cache(cache)),
             kind,
-            auto_policy,
-            auto_policy_is_explicit,
+            auto_policy: auto_policy
+                .map_or(WindowsAutoPolicy::TargetDefault, WindowsAutoPolicy::Ordered),
         })
+    }
+
+    pub(crate) fn for_screenshots(
+        preference: crate::ScreenshotBackendPreference,
+    ) -> CaptureResult<Self> {
+        Ok(Self::with_screenshot_cache(
+            preference,
+            display_change::screenshot_display_cache()?,
+        ))
+    }
+
+    fn with_screenshot_cache(
+        preference: crate::ScreenshotBackendPreference,
+        cache: Arc<display_change::DisplayInfoCache>,
+    ) -> Self {
+        use crate::ScreenshotBackendPreference::{Backend, DisplayAuto};
+        Self {
+            resolver: Arc::new(monitor::MonitorResolver::with_display_cache(cache)),
+            kind: CaptureBackendKind::Auto,
+            auto_policy: match preference {
+                Backend(kind) if kind != CaptureBackendKind::Auto => {
+                    WindowsAutoPolicy::Ordered(AutoBackendPolicy::prefer(kind))
+                }
+                DisplayAuto => WindowsAutoPolicy::DesktopScreenshot,
+                Backend(_) => WindowsAutoPolicy::TargetDefault,
+            },
+        }
     }
 
     fn create_by_kind(
@@ -717,19 +784,32 @@ impl WindowsBackend {
         create_window_by_kind(&self.resolver, kind, window)
     }
 
-    fn create_auto_capturer(&self, monitor: &MonitorId) -> CaptureResult<Box<dyn MonitorCapturer>> {
-        Ok(Box::new(AutomaticWindowsCapturer::new(
+    fn create_auto_capturer(
+        &self,
+        monitor: &MonitorId,
+        mode: CaptureMode,
+    ) -> CaptureResult<AutomaticWindowsCapturer> {
+        if matches!(self.auto_policy, WindowsAutoPolicy::DesktopScreenshot)
+            && mode == CaptureMode::Snapshot
+        {
+            return AutomaticWindowsCapturer::for_desktop_screenshot(
+                self.resolver.clone(),
+                monitor.clone(),
+            );
+        }
+        Ok(AutomaticWindowsCapturer::new(
             self.resolver.clone(),
             AutoTarget::Monitor(monitor.clone()),
-            self.auto_policy.normalized_priority(),
-        )))
+            self.auto_policy
+                .priority(&crate::backend::DEFAULT_AUTO_BACKEND_PRIORITY),
+        ))
     }
 
     fn create_auto_window_capturer(
         &self,
         window: &WindowId,
     ) -> CaptureResult<Box<dyn MonitorCapturer>> {
-        let priority = window_auto_priority(&self.auto_policy, self.auto_policy_is_explicit);
+        let priority = self.auto_policy.priority(&DEFAULT_WINDOW_AUTO_PRIORITY);
         Ok(Box::new(AutomaticWindowsCapturer::new(
             self.resolver.clone(),
             AutoTarget::Window(*window),
@@ -806,8 +886,16 @@ impl CaptureBackend for WindowsBackend {
         &self,
         monitor: &MonitorId,
     ) -> CaptureResult<Box<dyn MonitorCapturer>> {
+        self.create_monitor_capturer_for_mode(monitor, CaptureMode::Snapshot)
+    }
+
+    fn create_monitor_capturer_for_mode(
+        &self,
+        monitor: &MonitorId,
+        mode: CaptureMode,
+    ) -> CaptureResult<Box<dyn MonitorCapturer>> {
         match self.kind {
-            CaptureBackendKind::Auto => self.create_auto_capturer(monitor),
+            CaptureBackendKind::Auto => Ok(Box::new(self.create_auto_capturer(monitor, mode)?)),
             other => self.create_by_kind(other, monitor),
         }
     }
@@ -916,7 +1004,7 @@ mod tests {
         let mut capturer = AutomaticWindowsCapturer::new(
             resolver,
             AutoTarget::Monitor(monitor),
-            scripts.iter().map(|(kind, _)| *kind).collect(),
+            scripts.iter().map(|(kind, _)| *kind),
         );
         for (candidate, (kind, state)) in capturer.candidates.iter_mut().zip(scripts) {
             state.lock().unwrap().creations += 1;
@@ -1473,11 +1561,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            window_auto_priority(&AutoBackendPolicy::default(), false),
+            WindowsAutoPolicy::TargetDefault.priority(&DEFAULT_WINDOW_AUTO_PRIORITY),
             DEFAULT_WINDOW_AUTO_PRIORITY
         );
         assert_eq!(
-            window_auto_priority(&AutoBackendPolicy::default(), true),
+            WindowsAutoPolicy::Ordered(AutoBackendPolicy::default())
+                .priority(&DEFAULT_WINDOW_AUTO_PRIORITY),
             crate::backend::DEFAULT_AUTO_BACKEND_PRIORITY
         );
     }

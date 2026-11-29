@@ -90,6 +90,7 @@ name = "dxgi_region_dirty_rect_benchmark"
 windows = { workspace = true, features = [
     "Foundation",
     "Foundation_Collections",
+    "Wdk_Graphics_Direct3D",
     "Graphics_Capture",
     "Graphics_DirectX",
     "Graphics_DirectX_Direct3D11",

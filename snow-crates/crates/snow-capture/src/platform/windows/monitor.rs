@@ -1,26 +1,12 @@
-use std::mem;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustc_hash::FxHashMap;
-
 use anyhow::Context;
-use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
-    DISPLAYCONFIG_SOURCE_DEVICE_NAME, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
-    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
-};
-use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020,
-    DXGI_MODE_ROTATION,
-};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HWND, POINT, RECT};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_TYPE, DXGI_MODE_ROTATION};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_NOT_FOUND, IDXGIAdapter, IDXGIFactory1, IDXGIOutput,
-    IDXGIOutput6,
+    CreateDXGIFactory1, DXGI_ERROR_INVALID_CALL, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_UNSUPPORTED,
+    DXGI_OUTPUT_DESC1, IDXGIAdapter, IDXGIFactory1, IDXGIOutput, IDXGIOutput6,
 };
 use windows::Win32::Graphics::Gdi::{
     HMONITOR, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint, MonitorFromWindow,
@@ -33,14 +19,39 @@ use crate::monitor::{MonitorId, MonitorKey};
 use crate::region::{MonitorGeometry, MonitorLayout};
 
 use super::display_change::DisplayInfoCache;
+use super::display_color::{
+    DisplayColors, HdrStatus, SdrWhiteLevel, dxgi_active_hdr, utf16z_to_string,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HdrMonitorMetadata {
-    pub advanced_color_enabled: bool,
-    pub hdr_enabled: bool,
-    pub color_space: i32,
+    pub(super) hdr_enabled: HdrStatus,
+    pub color_space: Option<DXGI_COLOR_SPACE_TYPE>,
     pub sdr_white_nits: Option<f32>,
     pub hdr_peak_nits: Option<f32>,
+}
+
+impl HdrMonitorMetadata {
+    pub(super) fn retain_missing_from(
+        &mut self,
+        previous: Self,
+        retry_dxgi_color: bool,
+        retry_sdr_white: bool,
+    ) {
+        let mode_unknown = self.hdr_enabled.value().is_none();
+        if mode_unknown && previous.hdr_enabled.value().is_some() {
+            self.hdr_enabled = previous.hdr_enabled;
+        }
+        if self.hdr_enabled == previous.hdr_enabled {
+            if retry_dxgi_color {
+                self.color_space = self.color_space.or(previous.color_space);
+                self.hdr_peak_nits = self.hdr_peak_nits.or(previous.hdr_peak_nits);
+            }
+            if mode_unknown || retry_sdr_white {
+                self.sdr_white_nits = self.sdr_white_nits.or(previous.sdr_white_nits);
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -53,6 +64,8 @@ pub(crate) struct ResolvedMonitor {
     pub adapter: IDXGIAdapter,
     pub output: IDXGIOutput,
     pub hdr_metadata: HdrMonitorMetadata,
+    pub retry_dxgi_color: bool,
+    pub retry_sdr_white: bool,
 }
 
 #[derive(Default)]
@@ -114,6 +127,14 @@ impl MonitorResolver {
             .as_ref()
             .map(|dc| dc.checked_generation())
             .transpose()
+    }
+
+    pub(super) fn desktop_screenshot_configuration(&self) -> CaptureResult<(Option<u64>, bool)> {
+        let Some(cache) = &self.display_cache else {
+            return Ok((None, false));
+        };
+        let (generation, hdr) = cache.desktop_screenshot_configuration()?;
+        Ok((Some(generation), hdr))
     }
 
     pub(crate) fn refresh_display_configuration(&self) -> CaptureResult<()> {
@@ -298,7 +319,7 @@ fn primary_hmonitor() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
-fn luid_to_u64(luid: windows::Win32::Foundation::LUID) -> u64 {
+pub(super) fn luid_to_u64(luid: windows::Win32::Foundation::LUID) -> u64 {
     (u64::from(luid.HighPart as u32) << 32) | u64::from(luid.LowPart)
 }
 
@@ -334,146 +355,51 @@ pub(crate) fn resolve_adapter_by_luid(adapter_luid: u64) -> CaptureResult<IDXGIA
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct DisplayConfigHdrInfo {
-    advanced_color_enabled: bool,
-    sdr_white_nits: Option<f32>,
-}
-
-fn utf16z_to_string(input: &[u16]) -> String {
-    let len = input.iter().position(|&ch| ch == 0).unwrap_or(input.len());
-    String::from_utf16_lossy(&input[..len])
-}
-
-fn query_displayconfig_hdr_map() -> FxHashMap<String, DisplayConfigHdrInfo> {
-    let mut path_count = 0u32;
-    let mut mode_count = 0u32;
-    if unsafe {
-        GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
-    }
-    .ok()
-    .is_err()
-    {
-        return FxHashMap::default();
-    }
-
-    if path_count == 0 {
-        return FxHashMap::default();
-    }
-
-    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
-    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
-    if unsafe {
-        QueryDisplayConfig(
-            QDC_ONLY_ACTIVE_PATHS,
-            &mut path_count,
-            paths.as_mut_ptr(),
-            &mut mode_count,
-            modes.as_mut_ptr(),
-            None,
-        )
-    }
-    .ok()
-    .is_err()
-    {
-        return FxHashMap::default();
-    }
-
-    let mut map = FxHashMap::default();
-    let count = usize::min(path_count as usize, paths.len());
-    for path in &paths[..count] {
-        let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size: mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                adapterId: path.sourceInfo.adapterId,
-                id: path.sourceInfo.id,
-            },
-            ..Default::default()
-        };
-        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 {
-            continue;
-        }
-        let gdi_name = utf16z_to_string(&source.viewGdiDeviceName);
-        if gdi_name.is_empty() {
-            continue;
-        }
-
-        let mut advanced = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
-                size: mem::size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32,
-                adapterId: path.targetInfo.adapterId,
-                id: path.targetInfo.id,
-            },
-            ..Default::default()
-        };
-        let advanced_color_enabled =
-            if unsafe { DisplayConfigGetDeviceInfo(&mut advanced.header) } == 0 {
-                let flags = unsafe { advanced.Anonymous.value };
-
-                (flags & 0x1) != 0 && (flags & 0x2) != 0
-            } else {
-                false
-            };
-
-        let mut sdr_white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
-                size: mem::size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
-                adapterId: path.targetInfo.adapterId,
-                id: path.targetInfo.id,
-            },
-            ..Default::default()
-        };
-        let sdr_white_nits = if advanced_color_enabled
-            && unsafe { DisplayConfigGetDeviceInfo(&mut sdr_white.header) } == 0
-        {
-            Some((sdr_white.SDRWhiteLevel as f32) * 80.0 / 1000.0)
-        } else {
-            None
-        };
-
-        let entry = map
-            .entry(gdi_name)
-            .or_insert_with(DisplayConfigHdrInfo::default);
-        entry.advanced_color_enabled |= advanced_color_enabled;
-        if entry.sdr_white_nits.is_none() {
-            entry.sdr_white_nits = sdr_white_nits;
-        }
-    }
-
-    map
-}
-
-fn query_dxgi_hdr_metadata(output: &IDXGIOutput) -> HdrMonitorMetadata {
-    let mut metadata = HdrMonitorMetadata::default();
-    let Ok(output6) = output.cast::<IDXGIOutput6>() else {
-        return metadata;
-    };
-    let Ok(desc1) = (unsafe { output6.GetDesc1() }) else {
-        return metadata;
-    };
-
-    metadata.color_space = desc1.ColorSpace.0;
-    metadata.hdr_enabled = matches!(
-        desc1.ColorSpace,
-        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 | DXGI_COLOR_SPACE_RGB_STUDIO_G2084_NONE_P2020
-    );
-
-    if desc1.MaxLuminance.is_finite() && desc1.MaxLuminance > 0.0 {
-        metadata.hdr_peak_nits = Some(desc1.MaxLuminance);
-    }
-    metadata
+pub(super) fn create_display_factory() -> CaptureResult<IDXGIFactory1> {
+    unsafe { CreateDXGIFactory1() }
+        .context("CreateDXGIFactory1 failed")
+        .map_err(CaptureError::platform)
 }
 
 pub(crate) fn enumerate_resolved() -> CaptureResult<Vec<ResolvedMonitor>> {
-    let displayconfig_hdr_map = query_displayconfig_hdr_map();
+    enumerate_resolved_with_colors(&create_display_factory()?, &mut DisplayColors::query())
+}
 
-    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
-        .context("CreateDXGIFactory1 failed")
-        .map_err(CaptureError::platform)?;
+fn dxgi_color_metadata(
+    description: windows::core::Result<DXGI_OUTPUT_DESC1>,
+) -> (HdrMonitorMetadata, bool) {
+    match description {
+        Ok(description) => (
+            HdrMonitorMetadata {
+                color_space: Some(description.ColorSpace),
+                // Cloned outputs can report SDR defaults even when a target is in HDR mode.
+                hdr_peak_nits: Some(description.MaxLuminance).filter(|&nits| {
+                    nits.is_finite()
+                        && nits > 0.0
+                        && dxgi_active_hdr(description.ColorSpace) != Some(false)
+                }),
+                ..HdrMonitorMetadata::default()
+            },
+            false,
+        ),
+        Err(error) => {
+            let retry = !matches!(
+                error.code(),
+                E_NOINTERFACE
+                    | E_NOTIMPL
+                    | E_INVALIDARG
+                    | DXGI_ERROR_INVALID_CALL
+                    | DXGI_ERROR_UNSUPPORTED
+            );
+            (HdrMonitorMetadata::default(), retry)
+        }
+    }
+}
 
+pub(super) fn enumerate_resolved_with_colors(
+    factory: &IDXGIFactory1,
+    colors: &mut DisplayColors,
+) -> CaptureResult<Vec<ResolvedMonitor>> {
     let mut monitors = Vec::new();
     let mut adapter_idx = 0u32;
 
@@ -515,13 +441,11 @@ pub(crate) fn enumerate_resolved() -> CaptureResult<Vec<ResolvedMonitor>> {
 
             if desc.AttachedToDesktop.as_bool() {
                 let name = utf16z_to_string(&desc.DeviceName);
-                let mut hdr_metadata = query_dxgi_hdr_metadata(&output);
-                if let Some(displayconfig_hdr) = displayconfig_hdr_map.get(&name) {
-                    hdr_metadata.advanced_color_enabled = displayconfig_hdr.advanced_color_enabled;
-                    if hdr_metadata.sdr_white_nits.is_none() {
-                        hdr_metadata.sdr_white_nits = displayconfig_hdr.sdr_white_nits;
-                    }
-                }
+                let (hdr_metadata, retry_dxgi_color) = dxgi_color_metadata(
+                    output
+                        .cast::<IDXGIOutput6>()
+                        .and_then(|output| unsafe { output.GetDesc1() }),
+                );
                 monitors.push(ResolvedMonitor {
                     key: MonitorKey::from_device_name(adapter_luid, &name),
                     name,
@@ -531,6 +455,8 @@ pub(crate) fn enumerate_resolved() -> CaptureResult<Vec<ResolvedMonitor>> {
                     adapter: adapter.clone(),
                     output,
                     hdr_metadata,
+                    retry_dxgi_color,
+                    retry_sdr_white: false,
                 });
             }
 
@@ -540,14 +466,22 @@ pub(crate) fn enumerate_resolved() -> CaptureResult<Vec<ResolvedMonitor>> {
         adapter_idx += 1;
     }
 
+    colors.match_output_sources(monitors.iter().map(|monitor| monitor.name.as_str()));
+    for monitor in &mut monitors {
+        let (hdr, white) = colors.for_output(
+            &monitor.name,
+            monitor.key.adapter_luid,
+            monitor.hdr_metadata.color_space,
+            monitor.retry_dxgi_color,
+        );
+        monitor.hdr_metadata.hdr_enabled = hdr;
+        monitor.hdr_metadata.sdr_white_nits = white.value();
+        monitor.retry_sdr_white = white == SdrWhiteLevel::Retry;
+    }
     Ok(monitors)
 }
 pub(crate) fn hdr_to_sdr_params(hdr: HdrMonitorMetadata) -> Option<HdrFrameContext> {
-    if !hdr.advanced_color_enabled {
-        return None;
-    }
-
-    if !hdr.hdr_enabled {
+    if hdr.hdr_enabled != HdrStatus::Known(true) {
         return None;
     }
 
@@ -566,25 +500,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hdr_conversion_requires_advanced_color_and_hdr() {
-        let hdr_only = HdrMonitorMetadata {
-            hdr_enabled: true,
-            ..HdrMonitorMetadata::default()
-        };
-        assert!(hdr_to_sdr_params(hdr_only).is_none());
+    fn dxgi_metadata_retries_failed_reads_without_polling_unavailable_values() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_ACCESS_LOST;
+        use windows::core::Error;
 
-        let advanced_color_only = HdrMonitorMetadata {
-            advanced_color_enabled: true,
-            ..HdrMonitorMetadata::default()
-        };
-        assert!(hdr_to_sdr_params(advanced_color_only).is_none());
+        assert_eq!(
+            dxgi_color_metadata(Err(Error::from_hresult(DXGI_ERROR_ACCESS_LOST))),
+            (HdrMonitorMetadata::default(), true)
+        );
+        for unavailable in [
+            E_NOINTERFACE,
+            E_NOTIMPL,
+            E_INVALIDARG,
+            DXGI_ERROR_UNSUPPORTED,
+            DXGI_ERROR_INVALID_CALL,
+        ] {
+            assert_eq!(
+                dxgi_color_metadata(Err(Error::from_hresult(unavailable))),
+                (HdrMonitorMetadata::default(), false)
+            );
+        }
+        for peak in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let (metadata, retry) = dxgi_color_metadata(Ok(DXGI_OUTPUT_DESC1 {
+                ColorSpace: DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+                MaxLuminance: peak,
+                ..DXGI_OUTPUT_DESC1::default()
+            }));
+            assert!(metadata.color_space.is_some());
+            assert_eq!(metadata.hdr_peak_nits, None);
+            assert!(!retry);
+        }
+        let (metadata, retry) = dxgi_color_metadata(Ok(DXGI_OUTPUT_DESC1 {
+            ColorSpace: DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+            MaxLuminance: 1600.0,
+            ..DXGI_OUTPUT_DESC1::default()
+        }));
+        assert_eq!(metadata.hdr_peak_nits, Some(1600.0));
+        assert!(!retry);
+    }
+
+    #[test]
+    fn hdr_conversion_requires_an_active_hdr_mode() {
+        for hdr_enabled in [
+            HdrStatus::Known(false),
+            HdrStatus::Unavailable,
+            HdrStatus::Retry,
+        ] {
+            assert!(
+                hdr_to_sdr_params(HdrMonitorMetadata {
+                    hdr_enabled,
+                    sdr_white_nits: Some(203.0),
+                    hdr_peak_nits: Some(1600.0),
+                    ..HdrMonitorMetadata::default()
+                })
+                .is_none()
+            );
+        }
     }
 
     #[test]
     fn hdr_conversion_preserves_display_luminance() {
         let params = hdr_to_sdr_params(HdrMonitorMetadata {
-            advanced_color_enabled: true,
-            hdr_enabled: true,
+            hdr_enabled: HdrStatus::Known(true),
             sdr_white_nits: Some(203.0),
             hdr_peak_nits: Some(1600.0),
             ..HdrMonitorMetadata::default()
@@ -596,10 +574,30 @@ mod tests {
     }
 
     #[test]
+    fn hdr_conversion_discards_the_peak_from_an_sdr_descriptor() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+
+        let (mut metadata, retry) = dxgi_color_metadata(Ok(DXGI_OUTPUT_DESC1 {
+            ColorSpace: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+            MaxLuminance: 270.0,
+            ..DXGI_OUTPUT_DESC1::default()
+        }));
+        metadata.hdr_enabled = HdrStatus::Known(true);
+        metadata.sdr_white_nits = Some(203.0);
+        let params = hdr_to_sdr_params(metadata).unwrap();
+
+        assert_eq!(params.sdr_white_nits, 203.0);
+        assert_eq!(
+            params.hdr_peak_nits,
+            HdrFrameContext::default().hdr_peak_nits
+        );
+        assert!(!retry);
+    }
+
+    #[test]
     fn hdr_conversion_uses_luminance_defaults_when_metadata_is_missing() {
         let params = hdr_to_sdr_params(HdrMonitorMetadata {
-            advanced_color_enabled: true,
-            hdr_enabled: true,
+            hdr_enabled: HdrStatus::Known(true),
             ..HdrMonitorMetadata::default()
         })
         .expect("HDR display metadata should use conservative luminance defaults");

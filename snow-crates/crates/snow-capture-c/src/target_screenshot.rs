@@ -31,7 +31,7 @@ unsafe fn plan(
         SnowCaptureScreenshotRequest,
         Target,
         CapturePixelFormat,
-        CaptureBackendKind,
+        ScreenshotBackendPreference,
     ),
     String,
 > {
@@ -66,11 +66,17 @@ unsafe fn plan(
         (window, None) if window != 0 => Target::Window(window),
         _ => return Err("target screenshot requires exactly one monitor or window".to_owned()),
     };
+    let preferred = match &target {
+        Target::Monitor(_) => parse_screenshot_backend(request.capture_backend)?,
+        Target::Window(_) => {
+            ScreenshotBackendPreference::Backend(parse_capture_backend(request.capture_backend)?)
+        }
+    };
     Ok((
         screenshot,
         target,
         parse_pixel_format(request.pixel_format)?,
-        parse_capture_backend(request.capture_backend)?,
+        preferred,
     ))
 }
 
@@ -87,7 +93,7 @@ fn capture_target(
     request: SnowCaptureScreenshotRequest,
     target: Target,
     pixel_format: CapturePixelFormat,
-    preferred: CaptureBackendKind,
+    preferred: ScreenshotBackendPreference,
 ) -> Result<SnowCaptureScreenshotResultImpl, String> {
     let cancellation = if request.cancellation_token.is_null() {
         CancellationToken::default()
@@ -260,7 +266,10 @@ mod tests {
         assert_eq!(target, Target::Monitor("display:7".into()));
         assert_eq!(capture.flags, input.screenshot.flags);
         assert_eq!(format, CapturePixelFormat::Bgra8);
-        assert_eq!(backend, CaptureBackendKind::Auto);
+        assert_eq!(
+            backend,
+            ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto)
+        );
         input.screenshot.focused_window = 42;
         assert!(unsafe { plan(&input) }.is_err());
         input.monitor_utf8 = ptr::null();
@@ -307,9 +316,22 @@ mod tests {
             (4, CaptureBackendKind::ScreenCaptureKit),
         ] {
             input.capture_backend = value;
-            assert_eq!(unsafe { plan(&input) }.unwrap().3, expected);
+            assert_eq!(
+                unsafe { plan(&input) }.unwrap().3,
+                ScreenshotBackendPreference::Backend(expected)
+            );
         }
-        for value in [5, u8::MAX] {
+        input.capture_backend = SCREENSHOT_BACKEND_DISPLAY_AUTO;
+        assert_eq!(
+            unsafe { plan(&input) }.unwrap().3,
+            ScreenshotBackendPreference::DisplayAuto
+        );
+        input.monitor_utf8 = ptr::null();
+        input.screenshot.focused_window = 42;
+        assert!(unsafe { plan(&input) }.is_err());
+
+        input = request();
+        for value in [6, u8::MAX] {
             input.capture_backend = value;
             assert!(unsafe { snow_capture_target_screenshot(&input) }.is_null());
             assert!(LAST_ERROR.with(|error| {
@@ -357,7 +379,10 @@ mod tests {
         input.struct_size = valid.struct_size;
         input.screenshot = valid.screenshot;
         input.monitor_utf8 = valid.monitor_utf8;
-        assert_eq!(unsafe { plan(&input) }.unwrap().3, CaptureBackendKind::Auto);
+        assert_eq!(
+            unsafe { plan(&input) }.unwrap().3,
+            ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto)
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -8,6 +8,7 @@ use windows::Win32::Foundation::{
     WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_MODE_ROTATION;
+use windows::Win32::Graphics::Dxgi::IDXGIFactory1;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -19,12 +20,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::error::{CaptureError, CaptureResult, DisplayRefreshRetry};
 use crate::monitor::{MonitorId, MonitorKey};
 
-use super::monitor::{HdrMonitorMetadata, ResolvedMonitor};
+use super::display_color::{DisplayColors, HdrStatus};
+use super::monitor::{HdrMonitorMetadata, ResolvedMonitor, hdr_to_sdr_params};
 
-// Bound topology staleness during active capture without polling while idle. Failed
-// enumeration has its own cooldown so a 60-fps caller cannot hammer display APIs.
+// Bound topology and incomplete HDR refreshes during capture without polling while idle.
 const FALLBACK_FRESHNESS: Duration = Duration::from_secs(1);
+const HDR_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 const REFRESH_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+const UNVALIDATED_GENERATION: u64 = u64::MAX;
 
 /// Classify failures in display enumeration, without making unrelated platform
 /// errors retryable or discarding the HRESULT and operation context.
@@ -79,63 +82,145 @@ impl DisplayRefreshFailure {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct DisplayMonitorConfiguration {
+struct DisplayMonitorTopology {
     key: MonitorKey,
     name: String,
     handle: isize,
     desktop_coordinates: RECT,
     rotation: DXGI_MODE_ROTATION,
-    hdr_metadata: HdrMonitorMetadata,
     is_primary: bool,
+}
+
+#[derive(Clone, Debug)]
+struct DisplayMonitorConfiguration {
+    topology: DisplayMonitorTopology,
+    hdr_metadata: HdrMonitorMetadata,
+    retry_dxgi_color: bool,
+    retry_sdr_white: bool,
 }
 
 #[derive(Default)]
 struct DisplaySnapshot {
+    factory: Option<IDXGIFactory1>,
+    desktop_hdr: HdrStatus,
     monitors: Vec<MonitorId>,
     resolved: Vec<ResolvedMonitor>,
     configuration: Vec<DisplayMonitorConfiguration>,
+    #[cfg(test)]
+    factory_is_current: Option<Arc<AtomicBool>>,
 }
 
 impl DisplaySnapshot {
     fn enumerate() -> CaptureResult<Self> {
-        let resolved = super::monitor::enumerate_resolved()?;
+        let factory = super::monitor::create_display_factory()?;
+        let mut colors = DisplayColors::query();
+        let resolved = super::monitor::enumerate_resolved_with_colors(&factory, &mut colors)?;
+        let desktop_hdr = colors.desktop_hdr(
+            resolved
+                .iter()
+                .map(|monitor| (monitor.name.as_str(), monitor.hdr_metadata.hdr_enabled)),
+        );
         let monitors = super::monitor::to_monitor_ids(&resolved);
         let configuration = resolved
             .iter()
             .zip(&monitors)
             .map(|(resolved, monitor)| DisplayMonitorConfiguration {
-                key: resolved.key,
-                name: resolved.name.clone(),
-                handle: resolved.handle.0 as isize,
-                desktop_coordinates: resolved.desktop_coordinates,
-                rotation: resolved.rotation,
+                topology: DisplayMonitorTopology {
+                    key: resolved.key,
+                    name: resolved.name.clone(),
+                    handle: resolved.handle.0 as isize,
+                    desktop_coordinates: resolved.desktop_coordinates,
+                    rotation: resolved.rotation,
+                    is_primary: monitor.is_primary(),
+                },
                 hdr_metadata: resolved.hdr_metadata,
-                is_primary: monitor.is_primary(),
+                retry_dxgi_color: resolved.retry_dxgi_color,
+                retry_sdr_white: resolved.retry_sdr_white,
             })
             .collect();
         Ok(Self {
+            factory: Some(factory),
+            desktop_hdr,
             monitors,
             resolved,
             configuration,
+            #[cfg(test)]
+            factory_is_current: None,
         })
+    }
+
+    fn factory_is_current(&self) -> bool {
+        #[cfg(test)]
+        if let Some(current) = &self.factory_is_current {
+            return current.load(Ordering::Acquire);
+        }
+        self.factory
+            .as_ref()
+            .is_none_or(|factory| unsafe { factory.IsCurrent() }.as_bool())
     }
 
     fn same_configuration(&self, other: &Self) -> bool {
         // DXGI enumeration order and newly allocated COM interfaces do not change
         // capture geometry. Compare native identity, geometry and color metadata instead.
         self.configuration.len() == other.configuration.len()
-            && self
+            && self.configuration.iter().all(|monitor| {
+                other.configuration.iter().any(|other| {
+                    monitor.topology == other.topology
+                        && hdr_to_sdr_params(monitor.hdr_metadata)
+                            == hdr_to_sdr_params(other.hdr_metadata)
+                })
+            })
+    }
+
+    fn needs_hdr_retry(&self) -> bool {
+        self.desktop_hdr == HdrStatus::Retry
+            || self
                 .configuration
                 .iter()
-                .all(|monitor| other.configuration.contains(monitor))
+                .any(|monitor| match monitor.hdr_metadata.hdr_enabled {
+                    HdrStatus::Known(true) => monitor.retry_sdr_white || monitor.retry_dxgi_color,
+                    HdrStatus::Retry => true,
+                    HdrStatus::Known(false) | HdrStatus::Unavailable => false,
+                })
+    }
+
+    fn retain_known_hdr(&mut self, previous: &Self) {
+        if self.configuration.len() != previous.configuration.len()
+            || !self.configuration.iter().all(|monitor| {
+                previous
+                    .configuration
+                    .iter()
+                    .any(|old| monitor.topology == old.topology)
+            })
+        {
+            return;
+        }
+        for monitor in &mut self.configuration {
+            if let Some(old) = previous
+                .configuration
+                .iter()
+                .find(|old| monitor.topology == old.topology)
+            {
+                monitor.hdr_metadata.retain_missing_from(
+                    old.hdr_metadata,
+                    monitor.retry_dxgi_color,
+                    monitor.retry_sdr_white,
+                );
+            }
+        }
+        for (resolved, monitor) in self.resolved.iter_mut().zip(&self.configuration) {
+            resolved.hdr_metadata = monitor.hdr_metadata;
+        }
     }
 }
 
 #[derive(Default)]
 struct DisplayCacheState {
     snapshot: DisplaySnapshot,
+    last_known_desktop_hdr: Arc<AtomicBool>,
     refreshed_at: Option<Instant>,
     refreshed_generation: Option<u64>,
+    hdr_retry_at: Option<Instant>,
     failure: Option<DisplayRefreshFailure>,
     successful_refreshes: u64,
 }
@@ -158,11 +243,15 @@ impl DisplayCacheShared {
     fn new(
         enumerate: impl Fn() -> CaptureResult<DisplaySnapshot> + Send + Sync + 'static,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
+        last_known_desktop_hdr: Arc<AtomicBool>,
     ) -> Self {
         Self {
-            state: Mutex::new(DisplayCacheState::default()),
+            state: Mutex::new(DisplayCacheState {
+                last_known_desktop_hdr,
+                ..Default::default()
+            }),
             generation: AtomicU64::new(0),
-            validated_generation: AtomicU64::new(u64::MAX),
+            validated_generation: AtomicU64::new(UNVALIDATED_GENERATION),
             listening: AtomicBool::new(false),
             enumerate: Box::new(enumerate),
             clock: Box::new(clock),
@@ -194,22 +283,34 @@ impl DisplayCacheShared {
         })?;
         let mut generation = self.generation.load(Ordering::Acquire);
         let listening = self.listening.load(Ordering::Acquire);
+        // Display-change messages cover topology. DXGI also tracks color-only changes.
+        let factory_stale = !force
+            && state.refreshed_generation == Some(generation)
+            && !state.snapshot.factory_is_current();
         if !force
             && listening
             && state.refreshed_generation == Some(generation)
+            && state.hdr_retry_at.is_none()
             && state.failure.is_none()
+            && !factory_stale
         {
             return Ok(consume(&state));
         }
         let now = (self.clock)();
-        let expired = !listening
+        let topology_expired = !listening
             && state
                 .refreshed_at
                 .is_none_or(|at| now.duration_since(at) >= FALLBACK_FRESHNESS);
+        let hdr_retry_due = state.hdr_retry_at.is_some_and(|retry_at| now >= retry_at);
         if force {
             generation = self.invalidate();
         }
-        if expired || state.refreshed_generation != Some(generation) || state.failure.is_some() {
+        let topology_refresh = force
+            || topology_expired
+            || factory_stale
+            || state.refreshed_generation != Some(generation)
+            || state.failure.is_some();
+        if topology_refresh || hdr_retry_due {
             if !force
                 && let Some(failure) = &state.failure
                 && failure.generation == generation
@@ -217,20 +318,42 @@ impl DisplayCacheShared {
             {
                 return Err(failure.error.clone());
             }
-            let snapshot = match (self.enumerate)() {
+            let can_reuse_snapshot = || {
+                !topology_refresh
+                    && listening
+                    && self.listening.load(Ordering::Acquire)
+                    && self.generation.load(Ordering::Acquire) == generation
+            };
+            let mut snapshot = match (self.enumerate)() {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    let failure = DisplayRefreshFailure::new(generation, error, (self.clock)());
+                    let failed_at = (self.clock)();
+                    if can_reuse_snapshot() {
+                        // A metadata retry is optional while the subscribed topology is current.
+                        state.hdr_retry_at = Some(failed_at + HDR_RETRY_INTERVAL);
+                        return Ok(consume(&state));
+                    }
+                    let failure = DisplayRefreshFailure::new(generation, error, failed_at);
                     let error = failure.error.clone();
                     state.failure = Some(failure);
+                    // A stale factory can fail validation without a listener generation change.
+                    self.validated_generation
+                        .store(UNVALIDATED_GENERATION, Ordering::Release);
                     return Err(error);
                 }
             };
+            // Retry decisions follow this query even when capture can still use older values.
+            let needs_hdr_retry = snapshot.needs_hdr_retry();
+            if can_reuse_snapshot() {
+                snapshot.retain_known_hdr(&state.snapshot);
+            }
+            let last_known = state.last_known_desktop_hdr.load(Ordering::Relaxed);
+            let desktop_hdr = snapshot.desktop_hdr.value().unwrap_or(last_known);
             if state.refreshed_generation == Some(generation)
-                && !state.snapshot.same_configuration(&snapshot)
+                && (last_known != desktop_hdr || !state.snapshot.same_configuration(&snapshot))
             {
-                // An expired fallback snapshot only invalidates capture resources when
-                // its configuration changes. Do not consume a concurrent notification:
+                // A scheduled refresh only invalidates capture resources when its configuration
+                // changes. Do not consume a concurrent notification:
                 // that newer generation must remain dirty for the next lookup.
                 if self
                     .generation
@@ -245,20 +368,32 @@ impl DisplayCacheShared {
                     generation += 1;
                 }
             }
+            let refreshed_at = (self.clock)();
+            state.hdr_retry_at = needs_hdr_retry.then(|| refreshed_at + HDR_RETRY_INTERVAL);
             state.snapshot = snapshot;
-            state.refreshed_at = Some((self.clock)());
+            state
+                .last_known_desktop_hdr
+                .store(desktop_hdr, Ordering::Relaxed);
+            state.refreshed_at = Some(refreshed_at);
             // A notification arriving during enumeration remains dirty for the next read.
             state.refreshed_generation = Some(generation);
             state.failure = None;
             state.successful_refreshes += 1;
+            // Incomplete HDR metadata keeps generation-only readers on the rate-limited path.
+            let validated_generation = if state.hdr_retry_at.is_some() {
+                UNVALIDATED_GENERATION
+            } else {
+                generation
+            };
             self.validated_generation
-                .store(generation, Ordering::Release);
+                .store(validated_generation, Ordering::Release);
         }
         Ok(consume(&state))
     }
 }
 
-/// Event-driven while the listener is healthy; bounded, on-demand refresh otherwise.
+/// Event-driven with a healthy listener and complete HDR metadata.
+/// Falls back to bounded, on-demand refresh when either is unavailable.
 /// The worker owns only shared cache state, never the owner of its join handle.
 pub(crate) struct DisplayInfoCache {
     shared: Arc<DisplayCacheShared>,
@@ -271,15 +406,47 @@ struct ListenerRecovery {
     last_attempt: Option<(u64, Instant)>,
 }
 
+// Concurrent desktop and targeted screenshots use the same observation. Between owners only
+// the last confirmed mode survives; releasing the last cache joins the listener and drops DXGI.
+#[derive(Default)]
+struct ScreenshotDisplays {
+    cache: Mutex<Weak<DisplayInfoCache>>,
+    last_known_hdr: Arc<AtomicBool>,
+}
+
+impl ScreenshotDisplays {
+    fn acquire(
+        &self,
+        create: impl FnOnce(Arc<AtomicBool>) -> CaptureResult<Arc<DisplayInfoCache>>,
+    ) -> CaptureResult<Arc<DisplayInfoCache>> {
+        let mut slot = self
+            .cache
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(cache) = slot.upgrade() {
+            return Ok(cache);
+        }
+        let cache = create(Arc::clone(&self.last_known_hdr))?;
+        *slot = Arc::downgrade(&cache);
+        Ok(cache)
+    }
+}
+
+pub(super) fn screenshot_display_cache() -> CaptureResult<Arc<DisplayInfoCache>> {
+    static DISPLAYS: LazyLock<ScreenshotDisplays> = LazyLock::new(ScreenshotDisplays::default);
+    DISPLAYS.acquire(DisplayInfoCache::with_hdr_history)
+}
+
 impl DisplayInfoCache {
     pub(crate) fn new() -> CaptureResult<Arc<Self>> {
-        Self::with_listener(
-            Arc::new(DisplayCacheShared::new(
-                DisplaySnapshot::enumerate,
-                Instant::now,
-            )),
-            |shared| DisplayListener::start(shared, run_message_loop),
-        )
+        Self::with_hdr_history(Arc::default())
+    }
+
+    fn with_hdr_history(history: Arc<AtomicBool>) -> CaptureResult<Arc<Self>> {
+        let shared = DisplayCacheShared::new(DisplaySnapshot::enumerate, Instant::now, history);
+        Self::with_listener(Arc::new(shared), |shared| {
+            DisplayListener::start(shared, run_message_loop)
+        })
     }
 
     fn with_listener(
@@ -370,6 +537,15 @@ impl DisplayInfoCache {
             return Ok(generation);
         }
         self.read(false, |state| state.refreshed_generation.unwrap())
+    }
+
+    pub(super) fn desktop_screenshot_configuration(&self) -> CaptureResult<(u64, bool)> {
+        self.read(false, |state| {
+            (
+                state.refreshed_generation.unwrap(),
+                state.last_known_desktop_hdr.load(Ordering::Relaxed),
+            )
+        })
     }
 
     pub(crate) fn monitors(&self) -> CaptureResult<Vec<MonitorId>> {
@@ -775,20 +951,30 @@ mod tests {
         clock_reads: Arc<AtomicUsize>,
         fail: Arc<AtomicBool>,
         configuration: Arc<Mutex<Vec<DisplayMonitorConfiguration>>>,
+        desktop_hdr: Arc<Mutex<HdrStatus>>,
+        factory_is_current: Arc<AtomicBool>,
     }
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_history(Arc::default())
+        }
+
+        fn with_history(history: Arc<AtomicBool>) -> Self {
             let now = Arc::new(Mutex::new(Instant::now()));
             let calls = Arc::new(AtomicUsize::new(0));
             let clock_reads = Arc::new(AtomicUsize::new(0));
             let fail = Arc::new(AtomicBool::new(false));
             let configuration = Arc::new(Mutex::new(Vec::<DisplayMonitorConfiguration>::new()));
+            let desktop_hdr = Arc::new(Mutex::new(HdrStatus::Unavailable));
+            let factory_is_current = Arc::new(AtomicBool::new(true));
             let shared = Arc::new(DisplayCacheShared::new(
                 {
                     let calls = Arc::clone(&calls);
                     let fail = Arc::clone(&fail);
                     let configuration = Arc::clone(&configuration);
+                    let desktop_hdr = Arc::clone(&desktop_hdr);
+                    let factory_is_current = Arc::clone(&factory_is_current);
                     move || {
                         calls.fetch_add(1, Ordering::SeqCst);
                         if fail.load(Ordering::SeqCst) {
@@ -798,18 +984,22 @@ mod tests {
                             let monitors = configuration
                                 .iter()
                                 .map(|monitor| {
+                                    let topology = &monitor.topology;
                                     MonitorId::from_parts(
-                                        monitor.key.adapter_luid,
-                                        monitor.key.output_id,
-                                        monitor.handle,
-                                        &monitor.name,
-                                        monitor.is_primary,
+                                        topology.key.adapter_luid,
+                                        topology.key.output_id,
+                                        topology.handle,
+                                        &topology.name,
+                                        topology.is_primary,
                                     )
                                 })
                                 .collect();
+                            factory_is_current.store(true, Ordering::Release);
                             Ok(DisplaySnapshot {
                                 monitors,
                                 configuration,
+                                desktop_hdr: *desktop_hdr.lock().unwrap(),
+                                factory_is_current: Some(Arc::clone(&factory_is_current)),
                                 ..Default::default()
                             })
                         }
@@ -823,6 +1013,7 @@ mod tests {
                         *now.lock().unwrap()
                     }
                 },
+                history,
             ));
             Self {
                 shared,
@@ -831,6 +1022,8 @@ mod tests {
                 clock_reads,
                 fail,
                 configuration,
+                desktop_hdr,
+                factory_is_current,
             }
         }
         fn advance(&self, duration: Duration) {
@@ -845,26 +1038,350 @@ mod tests {
             })
             .unwrap()
         }
+
+        fn healthy_cache(&self) -> Arc<DisplayInfoCache> {
+            self.shared.listening.store(true, Ordering::Release);
+            DisplayInfoCache::with_listener(Arc::clone(&self.shared), |_| {
+                unreachable!("the listener is already healthy")
+            })
+            .unwrap()
+        }
     }
 
     fn monitor_configuration(output_id: u64) -> DisplayMonitorConfiguration {
         DisplayMonitorConfiguration {
-            key: MonitorKey {
-                adapter_luid: 1,
-                output_id,
+            topology: DisplayMonitorTopology {
+                key: MonitorKey {
+                    adapter_luid: 1,
+                    output_id,
+                },
+                name: format!("display-{output_id}"),
+                handle: output_id as isize,
+                desktop_coordinates: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                },
+                rotation: DXGI_MODE_ROTATION(1),
+                is_primary: true,
             },
-            name: format!("display-{output_id}"),
-            handle: output_id as isize,
-            desktop_coordinates: RECT {
-                left: 0,
-                top: 0,
-                right: 1920,
-                bottom: 1080,
+            hdr_metadata: HdrMonitorMetadata {
+                hdr_enabled: HdrStatus::Known(false),
+                ..HdrMonitorMetadata::default()
             },
-            rotation: DXGI_MODE_ROTATION(1),
-            hdr_metadata: HdrMonitorMetadata::default(),
-            is_primary: true,
+            retry_dxgi_color: false,
+            retry_sdr_white: false,
         }
+    }
+
+    fn cached_hdr(cache: &DisplayInfoCache, output_id: u64) -> HdrMonitorMetadata {
+        cache
+            .shared
+            .read(false, |state| {
+                state
+                    .snapshot
+                    .configuration
+                    .iter()
+                    .find(|monitor| monitor.topology.key.output_id == output_id)
+                    .unwrap()
+                    .hdr_metadata
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn desktop_screenshot_auto_refreshes_a_prepared_capturer_without_notifications() {
+        use crate::backend::{CaptureBackendKind, MonitorCapturer};
+        use crate::frame::Frame;
+        use crate::platform::windows::AutomaticWindowsCapturer;
+        use crate::platform::windows::monitor::MonitorResolver;
+
+        struct PreparedBackend;
+        impl MonitorCapturer for PreparedBackend {
+            fn capture(&mut self, _: Option<Frame>) -> CaptureResult<Frame> {
+                unreachable!("no native frame is needed to verify preparation")
+            }
+        }
+
+        let fixture = Fixture::new();
+        fixture
+            .configuration
+            .lock()
+            .unwrap()
+            .push(monitor_configuration(1));
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(false);
+        let cache = fixture.healthy_cache();
+        let resolver = Arc::new(MonitorResolver::with_display_cache(Arc::clone(&cache)));
+        let monitor = cache.monitors().unwrap().remove(0);
+        let mut capturer =
+            AutomaticWindowsCapturer::for_desktop_screenshot(resolver, monitor).unwrap();
+        assert_eq!(capturer.candidates[0].kind, CaptureBackendKind::Gdi);
+        let calls = fixture.calls();
+
+        for (hdr, expected) in [
+            (true, CaptureBackendKind::WindowsGraphicsCapture),
+            (false, CaptureBackendKind::Gdi),
+        ] {
+            capturer.candidates[0].capturer = Some(Box::new(PreparedBackend));
+            capturer.prewarm_environment().unwrap();
+            let generation = cache.generation();
+
+            // Keep geometry identical. This also covers HDR targets without a DXGI output.
+            *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(hdr);
+            fixture.factory_is_current.store(false, Ordering::Release);
+            capturer.refresh_topology_state().unwrap();
+
+            assert!(cache.generation() > generation);
+            assert_eq!(capturer.candidates[0].kind, expected);
+            assert!(
+                capturer
+                    .candidates
+                    .iter()
+                    .all(|candidate| candidate.capturer.is_none())
+            );
+        }
+        assert_eq!(fixture.calls(), calls + 2);
+    }
+
+    #[test]
+    fn desktop_and_targeted_screenshots_share_last_known_hdr_across_owners() {
+        use super::super::WindowsBackend;
+        use crate::ScreenshotBackendPreference::DisplayAuto;
+        use crate::backend::{CaptureBackendKind::WindowsGraphicsCapture, CaptureMode};
+
+        let displays = ScreenshotDisplays::default();
+        let fixture = Fixture::with_history(Arc::clone(&displays.last_known_hdr));
+        fixture
+            .configuration
+            .lock()
+            .unwrap()
+            .push(monitor_configuration(1));
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(true);
+        let cache = displays.acquire(|_| Ok(fixture.healthy_cache())).unwrap();
+        let monitor = cache.monitors().unwrap().remove(0);
+        let desktop = WindowsBackend::with_screenshot_cache(DisplayAuto, Arc::clone(&cache));
+        let preferred = |backend: &WindowsBackend| {
+            backend
+                .create_auto_capturer(&monitor, CaptureMode::Snapshot)
+                .unwrap()
+                .candidates[0]
+                .kind
+        };
+        assert_eq!(preferred(&desktop), WindowsGraphicsCapture);
+
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Retry;
+        fixture.factory_is_current.store(false, Ordering::Release);
+        let targeted = displays
+            .acquire(|_| panic!("the desktop owns the cache"))
+            .unwrap();
+        assert!(Arc::ptr_eq(&cache, &targeted));
+        assert_eq!(
+            preferred(&WindowsBackend::with_screenshot_cache(
+                DisplayAuto,
+                targeted
+            )),
+            WindowsGraphicsCapture
+        );
+        assert_eq!(preferred(&desktop), WindowsGraphicsCapture);
+        drop(desktop);
+        drop(cache);
+        assert!(displays.cache.lock().unwrap().upgrade().is_none());
+
+        let reopened = displays
+            .acquire(|history| {
+                let fresh = Fixture::with_history(history);
+                fresh
+                    .configuration
+                    .lock()
+                    .unwrap()
+                    .push(monitor_configuration(1));
+                *fresh.desktop_hdr.lock().unwrap() = HdrStatus::Unavailable;
+                Ok(fresh.healthy_cache())
+            })
+            .unwrap();
+        assert_eq!(
+            preferred(&WindowsBackend::with_screenshot_cache(
+                DisplayAuto,
+                reopened
+            )),
+            WindowsGraphicsCapture
+        );
+    }
+
+    #[test]
+    fn explicit_screenshot_backends_refresh_color_without_changing_priority() {
+        use super::super::WindowsBackend;
+        use crate::ScreenshotBackendPreference::Backend;
+        use crate::backend::{
+            CaptureBackendKind::{DxgiDuplication, WindowsGraphicsCapture},
+            CaptureMode,
+        };
+
+        for kind in [WindowsGraphicsCapture, DxgiDuplication] {
+            let fixture = Fixture::new();
+            fixture
+                .configuration
+                .lock()
+                .unwrap()
+                .push(monitor_configuration(1));
+            let cache = fixture.healthy_cache();
+            let monitor = cache.monitors().unwrap().remove(0);
+            let backend = WindowsBackend::with_screenshot_cache(Backend(kind), Arc::clone(&cache));
+            let mut capturer = backend
+                .create_auto_capturer(&monitor, CaptureMode::Snapshot)
+                .unwrap();
+            let generation = capturer.topology_generation;
+            assert!(hdr_to_sdr_params(cached_hdr(&cache, 1)).is_none());
+
+            fixture.configuration.lock().unwrap()[0]
+                .hdr_metadata
+                .hdr_enabled = HdrStatus::Known(true);
+            fixture.factory_is_current.store(false, Ordering::Release);
+            capturer.refresh_topology_state().unwrap();
+
+            assert_ne!(generation, capturer.topology_generation);
+            assert_eq!(capturer.candidates[0].kind, kind);
+            assert!(hdr_to_sdr_params(cached_hdr(&cache, 1)).is_some());
+        }
+    }
+
+    #[test]
+    fn continuous_capture_keeps_default_order_on_an_sdr_screenshot_system() {
+        use super::super::WindowsBackend;
+        use crate::backend::{CaptureBackendKind::Gdi, CaptureMode, DEFAULT_AUTO_BACKEND_PRIORITY};
+        let fixture = Fixture::new();
+        fixture
+            .configuration
+            .lock()
+            .unwrap()
+            .push(monitor_configuration(1));
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(false);
+        let cache = fixture.healthy_cache();
+        let monitor = cache.monitors().unwrap().remove(0);
+        let backend = WindowsBackend::with_screenshot_cache(
+            crate::ScreenshotBackendPreference::DisplayAuto,
+            cache,
+        );
+        let capture = |mode| backend.create_auto_capturer(&monitor, mode).unwrap();
+        assert_eq!(capture(CaptureMode::Snapshot).candidates[0].kind, Gdi);
+        assert!(
+            capture(CaptureMode::Continuous)
+                .candidates
+                .iter()
+                .map(|c| c.kind)
+                .eq(DEFAULT_AUTO_BACKEND_PRIORITY)
+        );
+    }
+
+    #[test]
+    fn failed_color_refresh_invalidates_generation_only_readers() {
+        let fixture = Fixture::new();
+        fixture
+            .configuration
+            .lock()
+            .unwrap()
+            .push(monitor_configuration(1));
+        let cache = fixture.healthy_cache();
+        cache.checked_generation().unwrap();
+        fixture.factory_is_current.store(false, Ordering::Release);
+        fixture.fail.store(true, Ordering::Release);
+        assert!(cache.desktop_screenshot_configuration().is_err());
+        let attempts = fixture.calls();
+        assert!(cache.checked_generation().is_err());
+        assert_eq!(fixture.calls(), attempts);
+        fixture.advance(REFRESH_RETRY_INTERVAL);
+        fixture.fail.store(false, Ordering::Release);
+        cache.checked_generation().unwrap();
+        assert_eq!(fixture.calls(), attempts + 1);
+    }
+
+    #[test]
+    fn unavailable_hdr_waits_for_invalidation_instead_of_retrying() {
+        let fixture = Fixture::new();
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata.hdr_enabled = HdrStatus::Unavailable;
+        fixture.configuration.lock().unwrap().push(display);
+        let cache = fixture.healthy_cache();
+        let snapshot = cache.desktop_screenshot_configuration().unwrap();
+        let calls = fixture.calls();
+        for _ in 0..3 {
+            fixture.advance(HDR_RETRY_INTERVAL);
+            assert_eq!(cache.desktop_screenshot_configuration().unwrap(), snapshot);
+        }
+        assert_eq!(fixture.calls(), calls);
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(true);
+        fixture.factory_is_current.store(false, Ordering::Release);
+        assert!(cache.desktop_screenshot_configuration().unwrap().1);
+        assert_eq!(fixture.calls(), calls + 1);
+    }
+
+    #[test]
+    fn desktop_screenshot_auto_keeps_last_known_mode_and_retries_unknown_status() {
+        let fixture = Fixture::new();
+        fixture
+            .configuration
+            .lock()
+            .unwrap()
+            .push(monitor_configuration(1));
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Retry;
+        let cache = fixture.healthy_cache();
+        assert!(!cache.desktop_screenshot_configuration().unwrap().1);
+
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(true);
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert!(cache.desktop_screenshot_configuration().unwrap().1);
+
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Retry;
+        fixture.shared.invalidate();
+        assert!(cache.desktop_screenshot_configuration().unwrap().1);
+        let calls = fixture.calls();
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(false);
+        assert!(cache.desktop_screenshot_configuration().unwrap().1);
+        assert_eq!(fixture.calls(), calls);
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert!(!cache.desktop_screenshot_configuration().unwrap().1);
+        assert_eq!(fixture.calls(), calls + 1);
+    }
+
+    #[test]
+    fn unavailable_hdr_white_uses_default_without_retry_or_spurious_invalidation() {
+        let fixture = Fixture::new();
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata.hdr_enabled = HdrStatus::Known(true);
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(true);
+        fixture.configuration.lock().unwrap().push(display);
+        let cache = fixture.healthy_cache();
+        let (generation, _) = cache.desktop_screenshot_configuration().unwrap();
+        let calls = fixture.calls();
+        fixture.advance(HDR_RETRY_INTERVAL * 10);
+        assert_eq!(
+            cache.desktop_screenshot_configuration().unwrap(),
+            (generation, true)
+        );
+        assert_eq!(fixture.calls(), calls);
+        assert_eq!(
+            hdr_to_sdr_params(cached_hdr(&cache, 1))
+                .unwrap()
+                .sdr_white_nits,
+            80.0
+        );
+
+        fixture.configuration.lock().unwrap()[0]
+            .hdr_metadata
+            .sdr_white_nits = Some(80.0);
+        fixture.factory_is_current.store(false, Ordering::Release);
+        assert_eq!(
+            cache.desktop_screenshot_configuration().unwrap(),
+            (generation, true)
+        );
+        assert_eq!(fixture.calls(), calls + 1);
+
+        fixture.configuration.lock().unwrap()[0]
+            .hdr_metadata
+            .sdr_white_nits = Some(203.0);
+        fixture.factory_is_current.store(false, Ordering::Release);
+        assert!(cache.desktop_screenshot_configuration().unwrap().0 > generation);
     }
 
     #[test]
@@ -886,21 +1403,17 @@ mod tests {
     #[test]
     fn fallback_configuration_changes_invalidate_capture_generation() {
         let changes: &[fn(&mut DisplayMonitorConfiguration)] = &[
-            |monitor| monitor.key.adapter_luid += 1,
-            |monitor| monitor.key.output_id += 1,
-            |monitor| monitor.name.push_str("-renamed"),
-            |monitor| monitor.handle += 1,
-            |monitor| monitor.desktop_coordinates.left -= 100,
-            |monitor| monitor.desktop_coordinates.top -= 100,
-            |monitor| monitor.desktop_coordinates.right += 100,
-            |monitor| monitor.desktop_coordinates.bottom += 100,
-            |monitor| monitor.rotation = DXGI_MODE_ROTATION(2),
-            |monitor| monitor.hdr_metadata.advanced_color_enabled = true,
-            |monitor| monitor.hdr_metadata.hdr_enabled = true,
-            |monitor| monitor.hdr_metadata.color_space += 1,
-            |monitor| monitor.hdr_metadata.sdr_white_nits = Some(203.0),
-            |monitor| monitor.hdr_metadata.hdr_peak_nits = Some(1600.0),
-            |monitor| monitor.is_primary = false,
+            |monitor| monitor.topology.key.adapter_luid += 1,
+            |monitor| monitor.topology.key.output_id += 1,
+            |monitor| monitor.topology.name.push_str("-renamed"),
+            |monitor| monitor.topology.handle += 1,
+            |monitor| monitor.topology.desktop_coordinates.left -= 100,
+            |monitor| monitor.topology.desktop_coordinates.top -= 100,
+            |monitor| monitor.topology.desktop_coordinates.right += 100,
+            |monitor| monitor.topology.desktop_coordinates.bottom += 100,
+            |monitor| monitor.topology.rotation = DXGI_MODE_ROTATION(2),
+            |monitor| monitor.hdr_metadata.hdr_enabled = HdrStatus::Known(true),
+            |monitor| monitor.topology.is_primary = false,
         ];
         for (index, change) in changes.iter().enumerate() {
             let fixture = Fixture::new();
@@ -975,6 +1488,364 @@ mod tests {
     }
 
     #[test]
+    fn unknown_hdr_retries_without_a_notification_and_discards_prepared_capture() {
+        use crate::backend::{CaptureBackendKind, MonitorCapturer};
+        use crate::frame::Frame;
+        use crate::platform::windows::monitor::{MonitorResolver, hdr_to_sdr_params};
+        use crate::platform::windows::{AutoTarget, AutomaticWindowsCapturer};
+
+        struct PreparedWgc;
+        impl MonitorCapturer for PreparedWgc {
+            fn capture(&mut self, _: Option<Frame>) -> CaptureResult<Frame> {
+                unreachable!("only topology refresh is exercised");
+            }
+        }
+
+        let fixture = Fixture::new();
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata.hdr_enabled = HdrStatus::Retry;
+        fixture.configuration.lock().unwrap().push(display);
+        let cache = fixture.healthy_cache();
+        let monitor = cache.monitors().unwrap().remove(0);
+        let mut capturer = AutomaticWindowsCapturer::new(
+            Arc::new(MonitorResolver::with_display_cache(Arc::clone(&cache))),
+            AutoTarget::Monitor(monitor),
+            vec![CaptureBackendKind::WindowsGraphicsCapture],
+        );
+        capturer.candidates[0].capturer = Some(Box::new(PreparedWgc));
+        let generation = cache.generation();
+        let calls = fixture.calls();
+        for _ in 0..2 {
+            fixture.advance(HDR_RETRY_INTERVAL / 2);
+            for _ in 0..100 {
+                capturer.refresh_topology_state().unwrap();
+            }
+        }
+        assert_eq!(fixture.calls(), calls + 1);
+        assert_eq!(cache.generation(), generation);
+        assert!(capturer.candidates[0].capturer.is_some());
+
+        fixture.configuration.lock().unwrap()[0].hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(true),
+            sdr_white_nits: Some(203.0),
+            ..Default::default()
+        };
+        fixture.advance(HDR_RETRY_INTERVAL / 2);
+        capturer.refresh_topology_state().unwrap();
+        assert_eq!(fixture.calls(), calls + 1);
+        assert!(capturer.candidates[0].capturer.is_some());
+
+        fixture.advance(HDR_RETRY_INTERVAL / 2);
+        capturer.refresh_topology_state().unwrap();
+        assert_eq!(fixture.calls(), calls + 2);
+        assert!(cache.generation() > generation);
+        assert!(capturer.candidates[0].capturer.is_none());
+        cache
+            .shared
+            .read(false, |state| {
+                assert!(hdr_to_sdr_params(state.snapshot.configuration[0].hdr_metadata).is_some());
+            })
+            .unwrap();
+
+        let reads = fixture.clock_reads.load(Ordering::SeqCst);
+        fixture.advance(HDR_RETRY_INTERVAL);
+        capturer.refresh_topology_state().unwrap();
+        assert_eq!(fixture.calls(), calls + 2);
+        assert_eq!(fixture.clock_reads.load(Ordering::SeqCst), reads);
+    }
+
+    #[test]
+    fn temporary_hdr_white_level_failure_retries_without_interrupting_capture() {
+        use crate::platform::windows::monitor::hdr_to_sdr_params;
+
+        let fixture = Fixture::new();
+        *fixture.desktop_hdr.lock().unwrap() = HdrStatus::Known(true);
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata.hdr_enabled = HdrStatus::Known(true);
+        display.retry_sdr_white = true;
+        fixture.configuration.lock().unwrap().push(display);
+        let cache = fixture.healthy_cache();
+        let generation = cache.checked_generation().unwrap();
+        let calls = fixture.calls();
+        let white = || {
+            cache
+                .shared
+                .read(false, |state| {
+                    hdr_to_sdr_params(state.snapshot.configuration[0].hdr_metadata)
+                        .unwrap()
+                        .sdr_white_nits
+                })
+                .unwrap()
+        };
+        assert_eq!(white(), 80.0);
+
+        fixture.fail.store(true, Ordering::SeqCst);
+        fixture.advance(HDR_RETRY_INTERVAL);
+        for _ in 0..100 {
+            assert_eq!(cache.checked_generation().unwrap(), generation);
+            assert_eq!(white(), 80.0);
+        }
+        assert_eq!(fixture.calls(), calls + 1);
+
+        fixture.fail.store(false, Ordering::SeqCst);
+        {
+            let display = &mut fixture.configuration.lock().unwrap()[0];
+            display.hdr_metadata.sdr_white_nits = Some(203.0);
+            display.retry_sdr_white = false;
+        }
+        fixture.advance(HDR_RETRY_INTERVAL / 2);
+        assert_eq!(cache.checked_generation().unwrap(), generation);
+        assert_eq!(fixture.calls(), calls + 1);
+
+        fixture.advance(HDR_RETRY_INTERVAL / 2);
+        assert!(cache.checked_generation().unwrap() > generation);
+        assert_eq!(white(), 203.0);
+        assert_eq!(fixture.calls(), calls + 2);
+
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(white(), 203.0);
+        assert_eq!(fixture.calls(), calls + 2);
+    }
+
+    #[test]
+    fn hdr_retry_preserves_other_displays_and_retries_missing_observations() {
+        let fixture = Fixture::new();
+        let mut first = monitor_configuration(1);
+        first.hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(true),
+            color_space: Some(Default::default()),
+            sdr_white_nits: Some(203.0),
+            hdr_peak_nits: Some(1600.0),
+        };
+        let mut second = monitor_configuration(2);
+        second.hdr_metadata.hdr_enabled = HdrStatus::Known(true);
+        second.retry_sdr_white = true;
+        *fixture.configuration.lock().unwrap() = vec![first.clone(), second.clone()];
+        let cache = fixture.healthy_cache();
+        let generation = cache.checked_generation().unwrap();
+
+        let mut unreadable = first.clone();
+        unreadable.hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Retry,
+            ..Default::default()
+        };
+        unreadable.retry_dxgi_color = true;
+        *fixture.configuration.lock().unwrap() = vec![second.clone(), unreadable.clone()];
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(cache.checked_generation().unwrap(), generation);
+        assert_eq!(cached_hdr(&cache, 1), first.hdr_metadata);
+
+        second.hdr_metadata.sdr_white_nits = Some(160.0);
+        second.retry_sdr_white = false;
+        *fixture.configuration.lock().unwrap() = vec![second.clone(), unreadable];
+        fixture.advance(HDR_RETRY_INTERVAL);
+        let recovered_second = cache.checked_generation().unwrap();
+        assert!(recovered_second > generation);
+        assert_eq!(cached_hdr(&cache, 1), first.hdr_metadata);
+        assert_eq!(cached_hdr(&cache, 2), second.hdr_metadata);
+
+        *fixture.configuration.lock().unwrap() = vec![first.clone(), second];
+        let calls = fixture.calls();
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(cache.checked_generation().unwrap(), recovered_second);
+        assert_eq!(cached_hdr(&cache, 1), first.hdr_metadata);
+        assert_eq!(fixture.calls(), calls + 1);
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(cache.checked_generation().unwrap(), recovered_second);
+        assert_eq!(fixture.calls(), calls + 1);
+    }
+
+    #[test]
+    fn hdr_retry_accepts_confirmed_mode_changes_without_reusing_previous_mode_metadata() {
+        let fixture = Fixture::new();
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(true),
+            sdr_white_nits: Some(203.0),
+            hdr_peak_nits: Some(1600.0),
+            ..Default::default()
+        };
+        display.retry_dxgi_color = true;
+        let mut other = monitor_configuration(2);
+        other.hdr_metadata.hdr_enabled = HdrStatus::Retry;
+        *fixture.configuration.lock().unwrap() = vec![display, other];
+        let cache = fixture.healthy_cache();
+        let hdr_generation = cache.checked_generation().unwrap();
+
+        fixture.configuration.lock().unwrap()[0].hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(false),
+            hdr_peak_nits: Some(400.0),
+            ..Default::default()
+        };
+        fixture.advance(HDR_RETRY_INTERVAL);
+        let sdr_generation = cache.checked_generation().unwrap();
+        assert!(sdr_generation > hdr_generation);
+        let sdr = cached_hdr(&cache, 1);
+        assert_eq!(sdr.hdr_enabled, HdrStatus::Known(false));
+        assert_eq!(sdr.sdr_white_nits, None);
+        assert_eq!(sdr.hdr_peak_nits, Some(400.0));
+
+        fixture.configuration.lock().unwrap()[0].hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(true),
+            ..Default::default()
+        };
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert!(cache.checked_generation().unwrap() > sdr_generation);
+        let hdr = cached_hdr(&cache, 1);
+        assert_eq!(hdr.hdr_enabled, HdrStatus::Known(true));
+        assert_eq!(hdr.sdr_white_nits, None);
+        assert_eq!(hdr.hdr_peak_nits, None);
+    }
+
+    #[test]
+    fn hdr_retry_reuses_metadata_only_for_an_unchanged_topology() {
+        for notification in [false, true] {
+            let fixture = Fixture::new();
+            let mut display = monitor_configuration(1);
+            display.hdr_metadata.hdr_enabled = HdrStatus::Known(true);
+            display.hdr_metadata.hdr_peak_nits = Some(1600.0);
+            display.retry_sdr_white = true;
+            *fixture.configuration.lock().unwrap() = vec![display];
+            let cache = fixture.healthy_cache();
+            let generation = cache.checked_generation().unwrap();
+
+            {
+                let mut configuration = fixture.configuration.lock().unwrap();
+                configuration[0].hdr_metadata = HdrMonitorMetadata::default();
+                if !notification {
+                    configuration[0].topology.handle += 1;
+                }
+            }
+            if notification {
+                fixture.shared.invalidate();
+            } else {
+                fixture.advance(HDR_RETRY_INTERVAL);
+            }
+            assert!(cache.checked_generation().unwrap() > generation);
+            assert_eq!(cached_hdr(&cache, 1), HdrMonitorMetadata::default());
+        }
+    }
+
+    #[test]
+    fn hdr_peak_query_failure_retries_without_a_display_notification() {
+        use crate::platform::windows::monitor::hdr_to_sdr_params;
+
+        let fixture = Fixture::new();
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(true),
+            sdr_white_nits: Some(203.0),
+            ..Default::default()
+        };
+        display.retry_dxgi_color = true;
+        *fixture.configuration.lock().unwrap() = vec![display];
+        let cache = fixture.healthy_cache();
+        let generation = cache.checked_generation().unwrap();
+        let calls = fixture.calls();
+        assert_eq!(
+            hdr_to_sdr_params(cached_hdr(&cache, 1))
+                .unwrap()
+                .hdr_peak_nits,
+            1000.0
+        );
+        fixture.advance(HDR_RETRY_INTERVAL / 2);
+        assert_eq!(cache.checked_generation().unwrap(), generation);
+        assert_eq!(fixture.calls(), calls);
+        fixture.advance(HDR_RETRY_INTERVAL / 2);
+        assert_eq!(cache.checked_generation().unwrap(), generation);
+        assert_eq!(fixture.calls(), calls + 1);
+
+        {
+            let mut configuration = fixture.configuration.lock().unwrap();
+            configuration[0].retry_dxgi_color = false;
+            configuration[0].hdr_metadata.hdr_peak_nits = Some(1600.0);
+        }
+        fixture.advance(HDR_RETRY_INTERVAL);
+        let recovered = cache.checked_generation().unwrap();
+        assert!(recovered > generation);
+        assert_eq!(
+            hdr_to_sdr_params(cached_hdr(&cache, 1))
+                .unwrap()
+                .hdr_peak_nits,
+            1600.0
+        );
+        assert_eq!(fixture.calls(), calls + 2);
+
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(cache.checked_generation().unwrap(), recovered);
+        assert_eq!(fixture.calls(), calls + 2);
+    }
+
+    #[test]
+    fn hdr_peak_unavailable_stops_retries_without_rebuilding_capture() {
+        let fixture = Fixture::new();
+        let mut display = monitor_configuration(1);
+        display.hdr_metadata.hdr_enabled = HdrStatus::Known(true);
+        display.hdr_metadata.sdr_white_nits = Some(203.0);
+        display.retry_dxgi_color = true;
+        *fixture.configuration.lock().unwrap() = vec![display];
+        let cache = fixture.healthy_cache();
+        let generation = cache.checked_generation().unwrap();
+        let calls = fixture.calls();
+
+        fixture.configuration.lock().unwrap()[0].retry_dxgi_color = false;
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(cache.checked_generation().unwrap(), generation);
+        assert_eq!(fixture.calls(), calls + 1);
+        fixture.advance(HDR_RETRY_INTERVAL);
+        assert_eq!(cache.checked_generation().unwrap(), generation);
+        assert_eq!(fixture.calls(), calls + 1);
+    }
+
+    #[test]
+    fn notification_during_failed_hdr_retry_requires_topology_validation() {
+        let slot = Arc::new(Mutex::new(None::<std::sync::Weak<DisplayCacheShared>>));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let shared = Arc::new(DisplayCacheShared::new(
+            {
+                let slot = Arc::clone(&slot);
+                let calls = Arc::clone(&calls);
+                move || {
+                    if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                        slot.lock()
+                            .unwrap()
+                            .as_ref()
+                            .unwrap()
+                            .upgrade()
+                            .unwrap()
+                            .invalidate();
+                        return Err(CaptureError::AccessLost);
+                    }
+                    let mut display = monitor_configuration(1);
+                    display.hdr_metadata.hdr_enabled = HdrStatus::Retry;
+                    Ok(DisplaySnapshot {
+                        configuration: vec![display],
+                        ..Default::default()
+                    })
+                }
+            },
+            {
+                let now = Arc::clone(&now);
+                move || *now.lock().unwrap()
+            },
+            Arc::default(),
+        ));
+        *slot.lock().unwrap() = Some(Arc::downgrade(&shared));
+        shared.listening.store(true, Ordering::Release);
+        let generation = shared
+            .read(true, |state| state.refreshed_generation.unwrap())
+            .unwrap();
+        *now.lock().unwrap() += HDR_RETRY_INTERVAL;
+        access_lost_retry(shared.read(false, |_| ()).unwrap_err());
+        let next = shared
+            .read(false, |state| state.refreshed_generation.unwrap())
+            .unwrap();
+        assert!(next > generation);
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
     fn healthy_generation_checks_revalidate_notifications_and_failed_explicit_refreshes() {
         let fixture = Fixture::new();
         let cache = DisplayInfoCache::with_listener(Arc::clone(&fixture.shared), |shared| {
@@ -1034,6 +1905,7 @@ mod tests {
                 let now = Arc::clone(&now);
                 move || *now.lock().unwrap()
             },
+            Arc::default(),
         ));
         *slot.lock().unwrap() = Some(Arc::downgrade(&shared));
         shared.read(true, |_| ()).unwrap();
@@ -1173,6 +2045,7 @@ mod tests {
                 }
             },
             Instant::now,
+            Arc::default(),
         ));
         *shared_slot.lock().unwrap() = Some(Arc::downgrade(&shared));
         shared.listening.store(true, Ordering::Release);
