@@ -368,6 +368,8 @@ struct DiagnosticsService::Impl {
                                            QStringLiteral("code"),
                                            QStringLiteral("status"),
                                            QStringLiteral("backend"),
+                                           QStringLiteral("preferred_backend"),
+                                           QStringLiteral("display_backends"),
                                            QStringLiteral("version"),
                                            QStringLiteral("revision"),
                                            QStringLiteral("build"),

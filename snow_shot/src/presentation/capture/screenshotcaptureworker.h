@@ -31,8 +31,8 @@ class ScreenshotCaptureWorker final : public QObject {
     bool applyLayoutRevision(quint64 revision);
     static void postPrepared(quint64 requestId,
                              const QPointer<ScreenshotCaptureCoordinator>& coordinator, bool ok);
-    static void postCaptureResult(const QPointer<ScreenshotCaptureCoordinator>& coordinator,
-                                  ScreenshotCaptureResult result);
+    void postCaptureResult(const QPointer<ScreenshotCaptureCoordinator>& coordinator,
+                           ScreenshotCaptureResult result);
 
     SnowCaptureDesktopSession* m_session = nullptr;
     quint64 m_layoutRevision = 0;

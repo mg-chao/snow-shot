@@ -1,4 +1,5 @@
 #include "screenshotcaptureworker.h"
+#include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/presentation/capture/screenshotcapturepolicy.h"
 #include "snow_shot/presentation/screenshotcapturecoordinator.h"
 #include "snow_shot/storage/applicationstorage.h"
@@ -8,6 +9,8 @@
 
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QFile>
+#include <QJsonDocument>
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -18,6 +21,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 
 struct SnowCaptureDesktopLayoutImpl {};
 
@@ -62,6 +66,7 @@ thread_local const char* lastError = "injected native capture failure";
 bool invalidLayout = false;
 uint8_t preparedBackend = SNOW_CAPTURE_BACKEND_AUTO;
 uint8_t refreshedBackend = SNOW_CAPTURE_BACKEND_AUTO;
+std::optional<uint8_t> secondDisplayBackend;
 uint32_t capturedFlags = 0;
 QVector<std::uint32_t> capturedWindowIds;
 std::atomic<uint8_t> liveCursorPixel{71};
@@ -97,11 +102,12 @@ capture(ScreenshotCaptureWorker& worker, bool restoreColors = false, bool captur
     ScreenshotCaptureResult result;
     bool received = false;
     int layouts = 0;
+    const qsizetype displayCount = secondDisplayBackend ? 2 : 1;
     QObject::connect(
         &coordinator, &ScreenshotCaptureCoordinator::layoutReady, &coordinator,
         [&](const ScreenshotCaptureLayout& layout) {
             require(!received && layout.requestId == 42 && layout.generation == 42 &&
-                        layout.displays.size() == 1,
+                        layout.displays.size() == displayCount,
                     "native layout must be queued before frames with the same request identity");
             ++layouts;
         });
@@ -177,6 +183,47 @@ uint8_t backendFor(const char* mode) {
     const auto requested = policy::screenshotApiModeFromValue(mode);
     return policy::nativeBackendForNormalScreenshot(requested);
 }
+
+#ifdef Q_OS_WIN
+void captureLogRecordsActualBackendPerDisplay(const QString& logDirectory) {
+    using namespace snow_shot::diagnostics;
+    DiagnosticsOptions options;
+    options.directories = {logDirectory};
+    options.enableCrashCapture = false;
+    options.installMessageHandler = false;
+    options.mirrorToConsole = false;
+    auto& diagnostics = DiagnosticsService::instance();
+    require(diagnostics.initialize(options), "capture diagnostics did not initialize");
+
+    setMode("wgc");
+    ScreenshotCaptureWorker worker;
+    secondDisplayBackend = SNOW_CAPTURE_BACKEND_GDI;
+    const auto result = capture(worker);
+    secondDisplayBackend.reset();
+    require(result.succeeded && result.displays.size() == 2,
+            "capture did not return both displays");
+    require(diagnostics.flush(), "capture diagnostics did not flush");
+
+    QFile file(diagnostics.status().currentFile);
+    require(file.open(QIODevice::ReadOnly), "capture diagnostics log could not be read");
+    QJsonObject finished;
+    while (!file.atEnd()) {
+        const auto event = QJsonDocument::fromJson(file.readLine()).object();
+        if (event.value(QStringLiteral("event")) == QStringLiteral("capture.finished")) {
+            finished = event.value(QStringLiteral("fields")).toObject();
+            break;
+        }
+    }
+    require(finished.value(QStringLiteral("operation")).toString() == QStringLiteral("42") &&
+                finished.value(QStringLiteral("preferred_backend")).toInt() ==
+                    SNOW_CAPTURE_BACKEND_WGC &&
+                finished.value(QStringLiteral("display_backends")).toString() ==
+                    QStringLiteral("2,3"),
+            "capture log must contain the preferred and actual backend codes in display order");
+    file.close();
+    diagnostics.shutdown();
+}
+#endif
 
 void changedModeReplacesPrewarmedSession() {
     setMode("dxgi");
@@ -529,13 +576,13 @@ void snow_capture_desktop_layout_destroy(SnowCaptureDesktopLayout* layout) {
     delete layout;
 }
 size_t snow_capture_desktop_layout_count(const SnowCaptureDesktopLayout*) {
-    return 1;
+    return secondDisplayBackend ? 2 : 1;
 }
-uint8_t snow_capture_desktop_layout_display(const SnowCaptureDesktopLayout*, size_t,
+uint8_t snow_capture_desktop_layout_display(const SnowCaptureDesktopLayout*, size_t index,
                                             SnowCaptureDisplayDescriptor* d) {
     d->stable_id = "test";
     d->name = "test";
-    d->x = 0;
+    d->x = static_cast<double>(index);
     d->y = 0;
     d->width = 1;
     d->height = 1;
@@ -680,18 +727,20 @@ uint8_t snow_capture_screenshot_result_cursor_patch(const SnowCaptureScreenshotR
 }
 
 size_t snow_capture_screenshot_result_display_count(const SnowCaptureScreenshotResult*) {
-    return 1;
+    return secondDisplayBackend ? 2 : 1;
 }
 
 uint8_t snow_capture_screenshot_result_display_info(const SnowCaptureScreenshotResult* result,
-                                                    size_t, SnowCaptureFrameInfo* info) {
+                                                    size_t index, SnowCaptureFrameInfo* info) {
     *info = {};
+    info->x = static_cast<int32_t>(index);
     info->width = 1;
     info->height = 1;
     info->stride_bytes = 4;
     info->rgba_bytes = result->frame.pixels->data();
     info->rgba_len = result->frame.pixels->size();
-    info->backend_kind = result->backend;
+    info->backend_kind =
+        index == 1 ? secondDisplayBackend.value_or(result->backend) : result->backend;
     info->pixel_format = result->pixelFormat;
     return 1;
 }
@@ -701,7 +750,7 @@ uint8_t snow_capture_screenshot_result_display_geometry(const SnowCaptureScreens
                                                         SnowCaptureFrameGeometry* geometry) {
     geometry->coordinate_space = 1;
     geometry->display_id = static_cast<uint32_t>(index + 1);
-    geometry->x = 0;
+    geometry->x = static_cast<double>(index);
     geometry->y = 0;
     geometry->width = 1;
     geometry->height = 1;
@@ -750,6 +799,9 @@ int main(int argc, char** argv) {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
     static_cast<void>(storage.initialize({temporary.filePath(QStringLiteral("bin")),
                                           temporary.filePath(QStringLiteral("data")), 60000}));
+#ifdef Q_OS_WIN
+    captureLogRecordsActualBackendPerDisplay(temporary.filePath(QStringLiteral("logs")));
+#endif
     recaptureExclusionsReplaceSessionAndDoNotLeak();
     invalidLayoutDoesNotAcquireFrames();
     changedModeReplacesPrewarmedSession();
