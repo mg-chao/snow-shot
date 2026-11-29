@@ -1794,8 +1794,7 @@ mod tests {
         let params = WorkerTarget::Window {
             hwnd: 1,
             hdr_metadata: HdrMonitorMetadata {
-                advanced_color_enabled: true,
-                hdr_enabled: true,
+                hdr_enabled: crate::platform::windows::display_color::HdrStatus::Known(true),
                 sdr_white_nits: Some(160.0),
                 hdr_peak_nits: Some(1200.0),
                 ..HdrMonitorMetadata::default()

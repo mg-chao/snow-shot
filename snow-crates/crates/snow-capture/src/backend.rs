@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Instant;
 
 use crate::capture_session::CaptureTargetInfo;
@@ -82,6 +81,16 @@ pub struct AutoBackendPolicy {
 }
 
 impl AutoBackendPolicy {
+    /// Try a requested backend first, preserving the platform's remaining fallback order.
+    pub fn prefer(kind: CaptureBackendKind) -> Self {
+        let mut policy = Self::default();
+        if kind != CaptureBackendKind::Auto {
+            policy.priority.retain(|candidate| *candidate != kind);
+            policy.priority.insert(0, kind);
+        }
+        policy
+    }
+
     pub fn normalized_priority(&self) -> Vec<CaptureBackendKind> {
         let mut normalized = Vec::new();
         for kind in &self.priority {
@@ -361,6 +370,13 @@ pub(crate) trait CaptureBackend: Send + Sync {
         &self,
         monitor: &MonitorId,
     ) -> CaptureResult<Box<dyn MonitorCapturer>>;
+    fn create_monitor_capturer_for_mode(
+        &self,
+        monitor: &MonitorId,
+        _mode: CaptureMode,
+    ) -> CaptureResult<Box<dyn MonitorCapturer>> {
+        self.create_monitor_capturer(monitor)
+    }
     fn create_window_capturer(
         &self,
         _window: &WindowId,
@@ -369,12 +385,4 @@ pub(crate) trait CaptureBackend: Send + Sync {
             "window capture is not supported by this backend".into(),
         ))
     }
-}
-
-pub(crate) fn backend_for_kind_with_auto_policy(
-    kind: CaptureBackendKind,
-    auto_policy: AutoBackendPolicy,
-    auto_policy_is_explicit: bool,
-) -> CaptureResult<Arc<dyn CaptureBackend>> {
-    crate::platform::build_backend(kind, auto_policy, auto_policy_is_explicit)
 }

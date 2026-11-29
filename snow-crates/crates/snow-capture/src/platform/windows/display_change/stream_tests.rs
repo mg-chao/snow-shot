@@ -93,6 +93,7 @@ impl StreamFixture {
                 let clock = clock.clone();
                 move || clock.lock().unwrap().unwrap_or_else(Instant::now)
             },
+            Arc::default(),
         ));
         // Exercise fallback without real displays or a window listener.
         let cache =

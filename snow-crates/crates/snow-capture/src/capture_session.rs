@@ -248,12 +248,7 @@ impl CaptureSessionBuilder {
         })?;
         let backend = match backend_override {
             Some(b) => b,
-            None => crate::platform::build_backend_for_mode(
-                backend::CaptureBackendKind::Auto,
-                backend::AutoBackendPolicy::default(),
-                false,
-                config.mode,
-            )?,
+            None => crate::platform::build_backend(backend::CaptureBackendKind::Auto, None)?,
         };
         Ok((target, backend, config))
     }
@@ -660,8 +655,9 @@ impl MonitorCaptureRuntime {
         config: CaptureSessionConfig,
         monitor: &MonitorId,
     ) -> CaptureResult<&mut Box<dyn MonitorCapturer>> {
+        let mode = config.mode;
         self.capturers.get_or_create(monitor.key(), config, || {
-            backend.create_monitor_capturer(monitor)
+            backend.create_monitor_capturer_for_mode(monitor, mode)
         })
     }
 
@@ -729,8 +725,9 @@ impl RegionCaptureRuntime {
         config: CaptureSessionConfig,
         monitor: &MonitorId,
     ) -> CaptureResult<&mut Box<dyn MonitorCapturer>> {
+        let mode = config.mode;
         self.capturers.get_or_create(monitor.key(), config, || {
-            backend.create_monitor_capturer(monitor)
+            backend.create_monitor_capturer_for_mode(monitor, mode)
         })
     }
 
@@ -887,7 +884,7 @@ impl CaptureSession {
         }
     }
 
-    /// Refresh this session's own display cache before preparing a retained snapshot target.
+    /// Refresh the system's display cache before preparing a retained snapshot target.
     pub fn recover_environment(&mut self) -> CaptureResult<CaptureTargetInfo> {
         self.backend.refresh_display_configuration()?;
         self.prewarm_environment()

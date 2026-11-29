@@ -67,6 +67,7 @@ bool invalidLayout = false;
 uint8_t preparedBackend = SNOW_CAPTURE_BACKEND_AUTO;
 uint8_t refreshedBackend = SNOW_CAPTURE_BACKEND_AUTO;
 std::optional<uint8_t> secondDisplayBackend;
+uint8_t displayAutoBackend = SNOW_CAPTURE_BACKEND_GDI;
 uint32_t capturedFlags = 0;
 QVector<std::uint32_t> capturedWindowIds;
 std::atomic<uint8_t> liveCursorPixel{71};
@@ -170,10 +171,15 @@ void invalidLayoutDoesNotAcquireFrames() {
     require(capture(worker).succeeded, "valid layout must recover on the next invocation");
 }
 
+uint8_t actualBackend(uint8_t preference) {
+    return preference == SNOW_CAPTURE_SCREENSHOT_BACKEND_DISPLAY_AUTO ? displayAutoBackend
+                                                                      : preference;
+}
+
 void requireBackend(ScreenshotCaptureWorker& worker, uint8_t expected) {
     const auto result = capture(worker);
     require(result.succeeded && result.displays.size() == 1, "capture did not return a display");
-    require(static_cast<uint8_t>(result.displays.front().backend) == expected,
+    require(static_cast<uint8_t>(result.displays.front().backend) == actualBackend(expected),
             "regular screenshot used the previous API mode's backend");
     require(!result.displays.front().image.isNull(), "capture did not retain the frame");
 }
@@ -248,13 +254,30 @@ void allModeTransitionsApplyWithoutRestart() {
             const int replacements = backendFor(before) == backendFor(after) ? 0 : 1;
             require(created == previousCreated + replacements &&
                         destroyed == previousDestroyed + replacements,
-                    "session reuse must depend on the resolved capture backend");
+                    "session reuse must depend on the requested capture policy");
             requireBackend(worker, backendFor(after));
             require(created == previousCreated + replacements,
                     "unchanged API mode discarded the warm capture session");
         }
     }
 }
+
+#ifdef Q_OS_WIN
+void autoModeKeepsTheSessionWhenTheNativeBackendChanges() {
+    setMode("auto");
+    ScreenshotCaptureWorker worker;
+    worker.prepare(1, {});
+    require(preparedBackend == SNOW_CAPTURE_SCREENSHOT_BACKEND_DISPLAY_AUTO,
+            "Auto must be passed through during prewarming");
+    const int previousCreated = created;
+    requireBackend(worker, SNOW_CAPTURE_BACKEND_GDI);
+    displayAutoBackend = SNOW_CAPTURE_BACKEND_WGC;
+    requireBackend(worker, SNOW_CAPTURE_BACKEND_WGC);
+    displayAutoBackend = SNOW_CAPTURE_BACKEND_GDI;
+    requireBackend(worker, SNOW_CAPTURE_BACKEND_GDI);
+    require(created == previousCreated, "native Auto changes must reuse the prewarmed session");
+}
+#endif
 
 void colorRestorationAppliesAcrossBackendChanges() {
     ScreenshotCaptureWorker worker;
@@ -682,7 +705,7 @@ snow_capture_desktop_session_capture(SnowCaptureDesktopSession* session,
         return nullptr;
     }
     return new SnowCaptureScreenshotResult{
-        session->config.capture_backend, session->config.pixel_format, {}};
+        actualBackend(session->config.capture_backend), session->config.pixel_format, {}};
 }
 
 SnowCaptureCursorSnapshot* snow_capture_cursor_snapshot_create() {
@@ -801,6 +824,7 @@ int main(int argc, char** argv) {
                                           temporary.filePath(QStringLiteral("data")), 60000}));
 #ifdef Q_OS_WIN
     captureLogRecordsActualBackendPerDisplay(temporary.filePath(QStringLiteral("logs")));
+    autoModeKeepsTheSessionWhenTheNativeBackendChanges();
 #endif
     recaptureExclusionsReplaceSessionAndDoNotLeak();
     invalidLayoutDoesNotAcquireFrames();

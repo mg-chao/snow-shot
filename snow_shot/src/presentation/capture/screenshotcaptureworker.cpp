@@ -300,7 +300,8 @@ bool ScreenshotCaptureWorker::ensureSession(const QVector<std::uint32_t>& exclud
         return true;
     }
 
-    // Backend policy and exclusions are fixed at creation, including for prewarmed sessions.
+    // Reuse the session while its requested policy and exclusions stay the same. Native Auto
+    // can update its preferred backend as the display configuration changes.
     m_layoutRevision = 0;
     if (m_session != nullptr) {
         snow_capture_desktop_session_destroy(m_session);

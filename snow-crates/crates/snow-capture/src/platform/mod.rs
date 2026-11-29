@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use crate::backend::MonitorCapturer;
-use crate::backend::{AutoBackendPolicy, CaptureBackend, CaptureBackendKind, CaptureMode};
+use crate::backend::{AutoBackendPolicy, CaptureBackend, CaptureBackendKind};
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use crate::error::{CaptureError, CaptureResult};
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
@@ -63,26 +63,9 @@ impl CaptureBackend for UnsupportedBackend {
 #[cfg(target_os = "windows")]
 pub(crate) fn build_backend(
     kind: CaptureBackendKind,
-    auto_policy: AutoBackendPolicy,
-    auto_policy_is_explicit: bool,
+    auto_policy: Option<AutoBackendPolicy>,
 ) -> crate::error::CaptureResult<Arc<dyn CaptureBackend>> {
-    build_backend_for_mode(
-        kind,
-        auto_policy,
-        auto_policy_is_explicit,
-        CaptureMode::Continuous,
-    )
-}
-
-#[cfg(target_os = "windows")]
-pub(crate) fn build_backend_for_mode(
-    kind: CaptureBackendKind,
-    auto_policy: AutoBackendPolicy,
-    auto_policy_is_explicit: bool,
-    _mode: CaptureMode,
-) -> crate::error::CaptureResult<Arc<dyn CaptureBackend>> {
-    let backend =
-        windows::WindowsBackend::with_kind_and_policy(kind, auto_policy, auto_policy_is_explicit)?;
+    let backend = windows::WindowsBackend::with_kind_and_policy(kind, auto_policy)?;
     Ok(Arc::new(backend))
 }
 
@@ -96,23 +79,7 @@ pub(crate) fn monitor_layout_from_monitors(
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn build_backend(
     _kind: CaptureBackendKind,
-    _auto_policy: AutoBackendPolicy,
-    _auto_policy_is_explicit: bool,
-) -> crate::error::CaptureResult<Arc<dyn CaptureBackend>> {
-    build_backend_for_mode(
-        _kind,
-        _auto_policy,
-        _auto_policy_is_explicit,
-        CaptureMode::Continuous,
-    )
-}
-
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub(crate) fn build_backend_for_mode(
-    _kind: CaptureBackendKind,
-    _auto_policy: AutoBackendPolicy,
-    _auto_policy_is_explicit: bool,
-    _mode: CaptureMode,
+    _auto_policy: Option<AutoBackendPolicy>,
 ) -> crate::error::CaptureResult<Arc<dyn CaptureBackend>> {
     Ok(Arc::new(UnsupportedBackend))
 }
@@ -129,17 +96,7 @@ pub(crate) mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) fn build_backend(
     kind: CaptureBackendKind,
-    policy: AutoBackendPolicy,
-    explicit: bool,
-) -> crate::error::CaptureResult<Arc<dyn CaptureBackend>> {
-    build_backend_for_mode(kind, policy, explicit, CaptureMode::Snapshot)
-}
-#[cfg(target_os = "macos")]
-pub(crate) fn build_backend_for_mode(
-    kind: CaptureBackendKind,
-    _policy: AutoBackendPolicy,
-    _explicit: bool,
-    _mode: CaptureMode,
+    _policy: Option<AutoBackendPolicy>,
 ) -> crate::error::CaptureResult<Arc<dyn CaptureBackend>> {
     if !matches!(
         kind,
