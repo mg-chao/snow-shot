@@ -568,6 +568,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>%1 已指派給其他快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
+            <source>%1 is assigned to %2</source>
+            <translation>%1 已由「%2」使用</translation>
+        </message>
+        <message>
             <source>Add key configuration</source>
             <translation>新增按鍵設定</translation>
         </message>
@@ -604,6 +608,14 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>請按下按鍵</translation>
         </message>
         <message>
+            <source>Tap Control to focus Unregister</source>
+            <translation>輕按 Control 鍵，將焦點移至「取消註冊」</translation>
+        </message>
+        <message>
+            <source>The conflicting binding could not be cleared</source>
+            <translation>無法清除占用方的綁定</translation>
+        </message>
+        <message>
             <source>This key cannot be registered as a global shortcut, try another key</source>
             <translation>無法將此按鍵註冊為全域快速鍵，請嘗試其他按鍵</translation>
         </message>
@@ -638,6 +650,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>This key is already assigned to another shortcut, try another key</source>
             <translation>此按鍵已指派給其他快速鍵，請嘗試其他按鍵</translation>
+        </message>
+        <message>
+            <source>Unregister</source>
+            <translation>取消註冊</translation>
         </message>
         <message>
             <source>Unsupported key</source>

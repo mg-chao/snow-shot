@@ -1587,6 +1587,12 @@ void globalMouseCombinationsUseTypedStateAndRejectDuplicates() {
                 rejectedState.draftValue.value<Combination>() == rejected &&
                 rejectedState.error == QStringLiteral("rejected"),
             "global mouse persistence failures must use normal field error state");
+    const auto* owner = session.globalMouseCombinationOwner(actions[1], multi);
+    require(owner && owner->id == globalMouseFieldId(actions[0]) &&
+                !session.clearBinding(owner->id) &&
+                session.globalMouseCombination(actions[0]) == multi &&
+                session.globalMouseCombinationOwner(actions[1], multi) == owner,
+            "a rejected unregister keeps the assigned owner visible and the conflict active");
 
     require(session.reset(settings::SettingsSectionReset::GlobalMouse),
             "the Global mouse reset must be accepted");

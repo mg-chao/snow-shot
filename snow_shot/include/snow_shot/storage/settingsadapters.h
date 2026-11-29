@@ -356,6 +356,9 @@ class DrawingSettings final {
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values);
 [[nodiscard]] bool setLocalShortcutValuesAtomic(const QMap<QString, QJsonValue>& values,
                                                 ConfigurationWriteOrigin origin);
+[[nodiscard]] QString localShortcutConflictKey(const QMap<QString, QJsonValue>& current,
+                                               const QString& key,
+                                               const shortcuts::ShortcutBinding& binding);
 [[nodiscard]] bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
                                              const QMap<QString, QJsonValue>& changes,
                                              bool validateUnchanged = false);

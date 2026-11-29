@@ -133,6 +133,8 @@ void GlobalMouseRow::applyTheme(const snow_shot::presentation::styles::ThemeColo
     if (m_validationLabel != nullptr) {
         QPalette palette = m_validationLabel->palette();
         palette.setColor(QPalette::WindowText, scheme.map.colorError);
+        palette.setColor(QPalette::Link, scheme.map.colorLink);
+        palette.setColor(QPalette::LinkVisited, scheme.map.colorLink);
         m_validationLabel->setPalette(palette);
     }
     if (m_button != nullptr) {
@@ -219,6 +221,15 @@ void GlobalMouseRow::openConfigurationDialog() {
     m_mouseButtonController = mouseField.field;
     m_validationLabel = mouseField.field->feedbackLabel();
     m_validationLabel->setObjectName(QStringLiteral("globalMouseValidationMessage"));
+    connect(m_mouseButtonController, &fields::FormField::feedbackActionRequested, modal, [this] {
+        const auto* owner =
+            m_runtimeSession.globalMouseCombinationOwner(m_action, modalCombination());
+        const bool failed = owner != nullptr && owner == m_conflictOwner &&
+                            !m_runtimeSession.clearBinding(owner->id);
+        syncModalValidation(failed);
+    });
+    connect(&m_runtimeSession, &settings::SettingsRuntimeSession::fieldChanged, modal,
+            [this](const QString&, const settings::SettingsFieldState&) { syncModalValidation(); });
 
     const settings::SettingsGlobalMouseCombination initial =
         m_combination.isUnset()
@@ -277,6 +288,7 @@ void GlobalMouseRow::openConfigurationDialog() {
                 m_mouseButtonField = nullptr;
                 m_mouseButtonController = nullptr;
                 m_validationLabel = nullptr;
+                m_conflictOwner = nullptr;
                 m_activationSelect = nullptr;
                 m_mouseButtonSelect = nullptr;
             });
@@ -342,19 +354,28 @@ void GlobalMouseRow::syncModalText() {
     const QFontMetrics metrics(m_validationLabel->font());
     const int messageWidth = CONFIGURATION_MODAL_WIDTH - 2 * m_colorScheme.metricAlias.paddingLG;
     int messageHeight = 0;
-    for (const QString& message :
-         {tr("Select at least one activation key"), tr("Select a mouse button"),
-          tr("This mouse combination is already assigned to another action. Choose a "
-             "different combination")}) {
+    const auto reserveMessage = [&](const QString& message) {
         messageHeight = qMax(
             messageHeight,
             metrics.boundingRect(QRect(0, 0, messageWidth, 0), Qt::TextWordWrap, message).height());
+    };
+    reserveMessage(tr("Select at least one activation key"));
+    reserveMessage(tr("Select a mouse button"));
+    for (const auto& field : m_runtimeSession.registry().fields()) {
+        if (field.definition &&
+            std::holds_alternative<settings::SettingsGlobalMouseActionDefinition>(
+                field.definition->payload)) {
+            reserveMessage(fields::unregisterFailureText() + QLatin1Char('\n') +
+                           tr("This mouse combination is assigned to %1")
+                               .arg(field.definition->title.translated()) +
+                           QLatin1Char(' ') + fields::unregisterActionText());
+        }
     }
     m_mouseButtonController->reserveFeedbackHeight(messageHeight);
     syncModalValidation();
 }
 
-void GlobalMouseRow::syncModalValidation() {
+void GlobalMouseRow::syncModalValidation(bool unregisterFailed) {
     if (m_modal == nullptr || m_validationLabel == nullptr || m_activationSelect == nullptr ||
         m_mouseButtonSelect == nullptr) {
         return;
@@ -363,17 +384,26 @@ void GlobalMouseRow::syncModalValidation() {
     const bool hasMouseButton = m_mouseButtonSelect->currentValue().isValid();
     const bool none = m_mouseButtonSelect->currentValue() == QStringLiteral("none");
     m_activationSelect->setEnabled(!none);
-    const bool available =
-        (none || hasKeys) && hasMouseButton &&
-        m_runtimeSession.globalMouseCombinationAvailable(m_action, modalCombination());
-    const QString message =
-        available  ? QString()
-        : !hasKeys ? tr("Select at least one activation key")
-        : !hasMouseButton
-            ? tr("Select a mouse button")
-            : tr("This mouse combination is already assigned to another action. Choose a "
-                 "different combination");
-    m_mouseButtonController->setFeedback(message.isEmpty() ? QStringList() : QStringList{message});
+    const auto combination = modalCombination();
+    m_conflictOwner = m_runtimeSession.globalMouseCombinationOwner(m_action, combination);
+    const bool available = (none || hasKeys) && hasMouseButton && m_conflictOwner == nullptr &&
+                           m_runtimeSession.globalMouseCombinationAvailable(m_action, combination);
+    QString message;
+    if (m_conflictOwner != nullptr) {
+        message = tr("This mouse combination is assigned to %1")
+                      .arg(m_conflictOwner->definition->title.translated());
+    } else if (!available) {
+        message = !hasKeys ? tr("Select at least one activation key") : tr("Select a mouse button");
+    }
+    QStringList errors;
+    if (unregisterFailed) {
+        errors.append(fields::unregisterFailureText());
+    }
+    if (!message.isEmpty()) {
+        errors.append(message);
+    }
+    m_mouseButtonController->setFeedback(
+        errors, {}, false, m_conflictOwner ? fields::unregisterActionText() : QString());
     if (m_modal->acceptButton() != nullptr) {
         m_modal->acceptButton()->setEnabled(available);
     }

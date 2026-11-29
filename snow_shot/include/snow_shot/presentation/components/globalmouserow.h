@@ -22,6 +22,7 @@ class AdSelect;
 } // namespace adqt::widgets
 namespace snow_shot::presentation::settings {
 class SettingsRuntimeSession;
+struct SettingsFieldDescriptor;
 }
 
 class GlobalMouseRow final : public ActionRow {
@@ -52,7 +53,7 @@ class GlobalMouseRow final : public ActionRow {
     void openConfigurationDialog();
     void syncButton();
     void syncModalText();
-    void syncModalValidation();
+    void syncModalValidation(bool unregisterFailed = false);
     [[nodiscard]] snow_shot::presentation::settings::SettingsGlobalMouseCombination
     modalCombination() const;
 
@@ -67,6 +68,7 @@ class GlobalMouseRow final : public ActionRow {
     QPointer<adqt::widgets::AdFormItem> m_mouseButtonField;
     QPointer<snow_shot::presentation::components::form_fields::FormField> m_mouseButtonController;
     QPointer<QLabel> m_validationLabel;
+    const snow_shot::presentation::settings::SettingsFieldDescriptor* m_conflictOwner = nullptr;
     QPointer<adqt::widgets::AdSelect> m_activationSelect;
     QPointer<adqt::widgets::AdSelect> m_mouseButtonSelect;
 };

@@ -1698,11 +1698,14 @@ bool SettingsRuntimeSession::applyGlobalMouseCombination(
 
 bool SettingsRuntimeSession::globalMouseCombinationAvailable(
     SettingsGlobalMouseAction action, const SettingsGlobalMouseCombination& combination) const {
-    if (combination.isUnset()) {
-        return true;
-    }
-    if (!globalMouseBinding(action, combination)) {
-        return false;
+    return combination.isUnset() || (globalMouseBinding(action, combination) &&
+                                     !globalMouseCombinationOwner(action, combination));
+}
+
+const SettingsFieldDescriptor* SettingsRuntimeSession::globalMouseCombinationOwner(
+    SettingsGlobalMouseAction action, const SettingsGlobalMouseCombination& combination) const {
+    if (combination.isUnset() || !globalMouseBinding(action, combination)) {
+        return nullptr;
     }
     for (const SettingsFieldDescriptor& descriptor : m_registry.fields()) {
         const auto* definition =
@@ -1712,12 +1715,62 @@ bool SettingsRuntimeSession::globalMouseCombinationAvailable(
         if (definition == nullptr || definition->action == action) {
             continue;
         }
-        if (state(descriptor.id).draftValue.value<SettingsGlobalMouseCombination>() ==
-            combination) {
-            return false;
+        if (m_backend.globalMouseCombination(definition->action) == combination) {
+            return &descriptor;
         }
     }
-    return true;
+    return nullptr;
+}
+
+const SettingsFieldDescriptor*
+SettingsRuntimeSession::shortcutConflictField(const ShortcutConflictOwner& owner) const {
+    if (const auto* action = std::get_if<GlobalShortcutAction>(&owner)) {
+        return descriptorForShortcut(*action);
+    }
+    if (const auto* key = std::get_if<QString>(&owner); key && !key->isEmpty()) {
+        return m_registry.fieldForConfigurationKey(*key);
+    }
+    return nullptr;
+}
+
+bool SettingsRuntimeSession::clearBinding(const QString& fieldId,
+                                          const shortcuts::ShortcutBinding& shortcut) {
+    const auto* descriptor = descriptorFor(fieldId);
+    if (descriptor == nullptr || descriptor->definition == nullptr) {
+        return false;
+    }
+    const auto& payload = descriptor->definition->payload;
+    const bool globalShortcut = std::holds_alternative<SettingsShortcutActionDefinition>(payload);
+    const bool shortcutField =
+        globalShortcut || std::holds_alternative<SettingsLocalShortcutDefinition>(payload);
+    QVariant nextValue;
+    if (shortcutField) {
+        if (shortcut.portableText.isEmpty()) {
+            return false;
+        }
+        auto bindings = shortcutListValue(readValue(*descriptor));
+        const auto policy = globalShortcut ? shortcuts::ShortcutPolicy::Native
+                                           : shortcuts::ShortcutPolicy::Application;
+        if (bindings.removeIf([&](const auto& binding) {
+                return shortcuts::bindingsConflict(binding, shortcut, policy);
+            }) == 0) {
+            return false;
+        }
+        nextValue = shortcutListVariant(bindings);
+    } else if (std::holds_alternative<SettingsGlobalMouseActionDefinition>(payload)) {
+        nextValue = globalMouseCombinationVariant({});
+    } else if (std::holds_alternative<SettingsMouseOperationDefinition>(payload)) {
+        nextValue = mouse::encode({});
+    } else {
+        return false;
+    }
+    // The backend's shortcut list can be newer than the session's accepted value.
+    if (submitDraftInternal(fieldId, nextValue, shortcutField)) {
+        return true;
+    }
+    // The dialog still shows the conflict and offers another attempt.
+    discard(fieldId);
+    return false;
 }
 
 SettingsActionState SettingsRuntimeSession::actionState(SettingsActionBinding binding) const {

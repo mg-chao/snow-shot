@@ -105,6 +105,42 @@ void inlineDescriptionAction() {
             "description overrides must retain the help action and plain accessibility text");
 }
 
+void inlineFeedbackAction() {
+    QWidget owner;
+    auto* layout = new QVBoxLayout(&owner);
+    fields::Options options;
+    options.parent = &owner;
+    const auto field = fields::text(metadata("feedback-action"), options);
+    layout->addWidget(field.viewWidget());
+    owner.resize(880, 180);
+    owner.show();
+    field.field->setFeedback({QStringLiteral("Used by <action>")}, {}, false,
+                             QStringLiteral("Unregister"));
+    auto scheme = styles::ThemeManager::instance().themeColorScheme();
+    scheme.map.colorLink = QColor(QStringLiteral("#214fa6"));
+    field.field->applyTheme(scheme);
+    field.item()->refresh();
+    flushEvents();
+
+    auto* label = field.field->feedbackLabel();
+    require(label->text().contains(QStringLiteral("Used by &lt;action&gt; ")) &&
+                label->text().endsWith(QStringLiteral("Unregister</a>")) &&
+                label->palette().color(QPalette::Link) == scheme.map.colorLink &&
+                field.editor->accessibleDescription().contains(QStringLiteral("Used by <action>")),
+            "feedback links preserve plain text accessibility and link styling after refresh");
+    int activations = 0;
+    QObject::connect(field.field, &fields::FormField::feedbackActionRequested, &owner,
+                     [&] { ++activations; });
+    label->setFocus(Qt::TabFocusReason);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(label, &enter);
+    require(activations == 1, "the feedback link can be activated from the keyboard");
+    field.field->setFeedback({QStringLiteral("Reserved")});
+    require(label->text() == QStringLiteral("Reserved") &&
+                label->textInteractionFlags() == Qt::NoTextInteraction,
+            "ordinary feedback clears the previous link");
+}
+
 void optionalMetadataAndChoiceLabels() {
     QWidget owner;
     fields::Options options;
@@ -1059,6 +1095,7 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     styles::ThemeManager::instance().initialize(application);
     inlineDescriptionAction();
+    inlineFeedbackAction();
     optionalMetadataAndChoiceLabels();
     typingPreservesInputAccessories();
     formValueSignalsRemainAvailable();

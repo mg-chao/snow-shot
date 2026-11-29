@@ -1026,8 +1026,8 @@
             <translation>請至少選擇一個啟用按鍵</translation>
         </message>
         <message>
-            <source>This mouse combination is already assigned to another action. Choose a different combination</source>
-            <translation>此滑鼠組合已指派給其他操作。請選擇不同的組合</translation>
+            <source>This mouse combination is assigned to %1</source>
+            <translation>此滑鼠組合已由「%1」使用</translation>
         </message>
     </context>
     <context>
@@ -1095,16 +1095,16 @@
             <translation>無法儲存滑鼠操作。</translation>
         </message>
         <message>
-            <source>The unmodified left single-click is reserved for selection.</source>
-            <translation>未搭配修飾鍵的左鍵單擊已保留供選取使用。</translation>
+            <source>The unmodified left single-click is reserved for selection</source>
+            <translation>未搭配修飾鍵的左鍵單擊已保留供選取使用</translation>
         </message>
         <message>
-            <source>This gesture is assigned to %1.</source>
-            <translation>此手勢已指派給「%1」。</translation>
+            <source>This gesture is assigned to %1</source>
+            <translation>此手勢已由「%1」使用</translation>
         </message>
         <message>
-            <source>Unmodified right clicks are reserved for Go back one step.</source>
-            <translation>未搭配修飾鍵的右鍵點擊已保留給「返回上一步」。</translation>
+            <source>Unmodified right clicks are reserved for Go back one step</source>
+            <translation>未搭配修飾鍵的右鍵點擊已保留給「返回上一步」</translation>
         </message>
     </context>
     <context>
@@ -5919,6 +5919,10 @@
             <translation>已被其他應用程式或動作使用</translation>
         </message>
         <message>
+            <source>Assigned to %1</source>
+            <translation>已由「%1」使用</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
@@ -6581,8 +6585,8 @@ Unavailable: %2</source>
             <translation>部分自訂 API 設定無效，已被忽略</translation>
         </message>
         <message>
-            <source>The mouse operation is already assigned.</source>
-            <translation>此滑鼠操作已指派給其他動作。</translation>
+            <source>The mouse operation is already assigned</source>
+            <translation>此滑鼠操作已指派給其他動作</translation>
         </message>
         <message>
             <source>This context menu shortcut is already assigned</source>

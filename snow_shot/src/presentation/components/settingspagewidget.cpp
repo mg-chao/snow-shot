@@ -527,6 +527,7 @@ class SettingsPageWidget::Impl {
                             [this, action = payload.shortcutAction](const auto& shortcut) {
                                 return runtimeSession.validateShortcut(action, shortcut);
                             };
+                        configureShortcutConflictActions(config);
                         config.suspendGlobalShortcuts = [this]() {
                             return runtimeSession.suspendGlobalShortcuts();
                         };
@@ -591,6 +592,7 @@ class SettingsPageWidget::Impl {
                             return runtimeSession.validateLocalShortcut(scope, shortcutId,
                                                                         shortcut);
                         };
+                        configureShortcutConflictActions(config);
                         config.showRegistrationStatus = false;
                         config.validationScope =
                             payload.scope == settings::SettingsLocalShortcutScope::Screenshot
@@ -1012,6 +1014,17 @@ class SettingsPageWidget::Impl {
         if (!runtimeSession.reset(reset)) {
             syncValues();
         }
+    }
+
+    void configureShortcutConflictActions(ShortcutKeyRowConfig& config) {
+        config.conflictTitle = [this](const auto& owner) {
+            const auto* field = runtimeSession.shortcutConflictField(owner);
+            return field && field->definition ? field->definition->title.translated() : QString();
+        };
+        config.clearConflict = [this](const auto& owner, const auto& shortcut) {
+            const auto* field = runtimeSession.shortcutConflictField(owner);
+            return field && runtimeSession.clearBinding(field->id, shortcut);
+        };
     }
 
     void syncField(RuntimeItem& runtime,

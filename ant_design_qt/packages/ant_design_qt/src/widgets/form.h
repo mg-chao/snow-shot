@@ -385,6 +385,7 @@ class AdFormItem final : public QWidget {
   QString helpText() const;
   void setHelpText(const QString& value);
   void clearHelpText();
+  void setHelpAction(const QString& label, const QColor& color);
 
   QString extraText() const;
   void setExtraText(const QString& value);
@@ -452,6 +453,7 @@ class AdFormItem final : public QWidget {
   void dirtyChanged(bool value);
   void validateStatusChanged(ValidateStatus value);
   void helpTextChanged(const QString& value);
+  void helpActionRequested();
   void extraTextChanged(const QString& value);
   void tooltipTextChanged(const QString& value);
   void errorMessagesChanged(const QStringList& messages);
@@ -531,6 +533,8 @@ class AdFormItem final : public QWidget {
   bool validateStatusExplicit_ = false;
   ItemLayout itemLayout_ = ItemLayout::Inherit;
   QString helpText_;
+  QString helpActionLabel_;
+  QColor helpActionColor_;
   QString extraText_;
   QString tooltipText_;
   QStringList errorMessages_;

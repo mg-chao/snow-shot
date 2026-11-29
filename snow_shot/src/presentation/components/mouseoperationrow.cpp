@@ -8,6 +8,8 @@
 #include "widgets/modal.h"
 #include <QEvent>
 #include <QSignalBlocker>
+
+#include <memory>
 namespace mouse = snow_shot::mouse;
 namespace fields = snow_shot::presentation::components::form_fields;
 using snow_shot::presentation::settings::SettingsRuntimeSession;
@@ -93,21 +95,45 @@ void MouseOperationRow::openDialog() {
             binding.modifiers |= Qt::KeyboardModifier(value.toInt());
         return binding;
     };
-    const auto validate = [this, modal, op, draft] {
-        const auto b = draft();
+    const auto displayedOwner = std::make_shared<std::optional<mouse::Action>>();
+    const auto validate = [this, modal, op, draft, displayedOwner](bool unregisterFailed = false) {
+        const auto binding = draft();
+        displayedOwner->reset();
         QString message;
-        if (!mouse::allowed(mouse::definition(m_action), b)) {
-            message = b.button == Qt::RightButton
-                          ? tr("Unmodified right clicks are reserved for Go back one step.")
-                          : tr("The unmodified left single-click is reserved for selection.");
-        } else if (auto owner = m_session.mouseBindings().owner(m_action, b)) {
-            message = tr("This gesture is assigned to %1.").arg(mouse::title(*owner));
+        if (!mouse::allowed(mouse::definition(m_action), binding)) {
+            message = binding.button == Qt::RightButton
+                          ? tr("Unmodified right clicks are reserved for Go back one step")
+                          : tr("The unmodified left single-click is reserved for selection");
+        } else if (const auto owner = m_session.mouseBindings().owner(m_action, binding)) {
+            if (m_session.registry().fieldForConfigurationKey(mouse::definition(*owner).key())) {
+                *displayedOwner = owner;
+            }
+            message = tr("This gesture is assigned to %1").arg(mouse::title(*owner));
         }
-        op.field->setFeedback(message.isEmpty() ? QStringList{} : QStringList{message});
+        QStringList errors;
+        if (unregisterFailed) {
+            errors.append(fields::unregisterFailureText());
+        }
+        if (!message.isEmpty()) {
+            errors.append(message);
+        }
+        op.field->setFeedback(errors, {}, false,
+                              *displayedOwner ? fields::unregisterActionText() : QString());
         if (modal->acceptButton())
             modal->acceptButton()->setEnabled(message.isEmpty());
         return message.isEmpty();
     };
+    connect(op.field, &fields::FormField::feedbackActionRequested, modal,
+            [this, draft, displayedOwner, validate] {
+                const auto owner = m_session.mouseBindings().owner(m_action, draft());
+                const auto* field = owner && owner == *displayedOwner
+                                        ? m_session.registry().fieldForConfigurationKey(
+                                              mouse::definition(*owner).key())
+                                        : nullptr;
+                validate(field != nullptr && !m_session.clearBinding(field->id));
+            });
+    connect(&m_session, &SettingsRuntimeSession::fieldChanged, modal,
+            [validate](const QString&, const auto&) { validate(); });
     m_dialogRefresh = [=, this] {
         modal->setWindowTitle(mouse::title(m_action));
         const auto selectedMods = mods.editor->currentValues();

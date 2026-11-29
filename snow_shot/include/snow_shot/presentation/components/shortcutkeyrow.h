@@ -14,6 +14,7 @@
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 
 class QWidget;
+class InfoTooltipIcon;
 class QLabel;
 class QColor;
 class QEvent;
@@ -24,6 +25,10 @@ struct MainWindowComponentMetricToken;
 struct ThemeAliasMetricToken;
 } // namespace snow_shot::presentation::styles
 struct ShortcutKeyRowConfig {
+    using ConflictClearer =
+        std::function<bool(const snow_shot::presentation::ShortcutConflictOwner&,
+                           const snow_shot::shortcuts::ShortcutBinding&)>;
+
     enum class Presentation {
         ActionCard,
         CompactFormField,
@@ -48,6 +53,8 @@ struct ShortcutKeyRowConfig {
     std::function<snow_shot::presentation::GlobalShortcutValidationResult(
         const snow_shot::shortcuts::ShortcutBinding&)>
         shortcutValidator;
+    std::function<QString(const snow_shot::presentation::ShortcutConflictOwner&)> conflictTitle;
+    ConflictClearer clearConflict;
     std::function<quint64()> suspendGlobalShortcuts;
     std::function<void(quint64)> resumeGlobalShortcuts;
     bool adjustableDelay = false;
@@ -90,7 +97,8 @@ class ShortcutKeyRow : public ActionRow {
     bool adjustDelayFromWheel(QEvent* event);
     void syncDelayUnderline();
     void syncRegistrationStatus();
-    [[nodiscard]] QString registrationTooltipText() const;
+    [[nodiscard]] QString registrationTooltipText(bool withLinks = false) const;
+    void syncRegistrationConflictActions(InfoTooltipIcon& trigger);
 
     QWidget* m_delayUnderline = nullptr;
     adqt::widgets::AdButton* m_shortcutButton = nullptr;
@@ -107,6 +115,8 @@ class ShortcutKeyRow : public ActionRow {
     std::function<snow_shot::presentation::GlobalShortcutValidationResult(
         const snow_shot::shortcuts::ShortcutBinding&)>
         m_shortcutValidator;
+    std::function<QString(const snow_shot::presentation::ShortcutConflictOwner&)> m_conflictTitle;
+    ShortcutKeyRowConfig::ConflictClearer m_clearConflict;
     std::function<quint64()> m_suspendGlobalShortcuts;
     std::function<void(quint64)> m_resumeGlobalShortcuts;
 };
