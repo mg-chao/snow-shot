@@ -10,7 +10,6 @@ $projects = @(
     "snow-crates",
     "snow_draw_engine_qt",
     "snow_image",
-    "snow_image_viewer",
     "snow_shot"
 )
 $extensions = @(".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".mm")

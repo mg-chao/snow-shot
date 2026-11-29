@@ -153,9 +153,9 @@ stamp fingerprints the feature policy and patch contents. Bootstrap and packagin
 verify the installed Qt version and feature exports as well as the stamp;
 packaging also checks the installed patch hashes. Rebuild into a distinct
 installation prefix when upgrading an older kit. All presets require Qt 6.12.0;
-Debug source kits include Qt Test and Concurrent for the widget tests and image
-viewer and use bundled codecs to match the Debug runtime. Windows bootstrap also
-discovers kits under `.tools/qt/<version>/`.
+Debug source kits include Qt Test for widget tests and Concurrent for cloud uploads
+and printing. They use bundled codecs to match the Debug runtime. Windows bootstrap
+also discovers kits under `.tools/qt/<version>/`.
 
 For a Release development kit used by `windows-msvc-performance`, pass
 `-DevelopmentModules` to `scripts/build-static-qt.ps1`. It enables Qt Test and

@@ -727,6 +727,14 @@
     },
     {
       "variant": "outlined",
+      "symbol": "FitToWindow",
+      "name": "fit-to-window",
+      "source": "../src/presentation/components/icons/resources/fit-to-window.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "FlipHorizontal",
       "name": "flip-horizontal",
       "source": "../src/presentation/components/icons/resources/flip-horizontal.svg",

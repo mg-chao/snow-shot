@@ -79,12 +79,6 @@
         "openexr",
         { "name": "tiff", "default-features": false, "features": ["jpeg", "zip"] }
       ]
-    },
-    "image-viewer": {
-      "description": "Build the native dependencies required by Snow Image Viewer.",
-      "dependencies": [
-        "vulkan-headers"
-      ]
     }
   }
 }

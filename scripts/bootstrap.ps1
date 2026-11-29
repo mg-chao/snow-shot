@@ -217,7 +217,6 @@ if (-not $SkipDependencyInstall) {
           )
         if ($variant -eq "Dynamic") {
             $vcpkgArguments += "--x-feature=full-codecs"
-            if ($Architecture -eq "x64") { $vcpkgArguments += "--x-feature=image-viewer" }
         }
         Invoke-Checked -Command $vcpkgExe -Arguments $vcpkgArguments -WorkingDirectory $repoRoot
     }

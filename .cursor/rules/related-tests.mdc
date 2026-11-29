@@ -9,7 +9,7 @@ After any code change, run **only** the tests that cover those changes. The full
 
 ## How to choose tests
 
-- Map the edited files to the matching CTest name (`snow-shot-<feature>-tests`, `adqt-*`, `snow-canvas-*`, `snow_image_viewer_*`, `snow_image_*`) or Rust crate/test.
+- Map the edited files to the matching CTest name (`snow-shot-<feature>-tests`, `adqt-*`, `snow-canvas-*`, `snow_image_*`) or Rust crate/test.
 - Prefer the existing `*_tests.cpp` / `#[cfg(test)]` next to the change. If none exists, add a focused test rather than widening the run.
 
 ## Allowed

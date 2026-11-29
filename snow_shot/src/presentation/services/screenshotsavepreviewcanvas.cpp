@@ -6,7 +6,6 @@
 #include "snow_shot/presentation/components/canvascheckerboard.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/screenshotwheelinput.h"
-#include "antd_icons.h"
 #include "theme/theme_manager.h"
 
 #include <QKeyEvent>
@@ -39,7 +38,8 @@ ScreenshotSavePreviewCanvas::ScreenshotSavePreviewCanvas(QWidget* parent) : QWid
     setFocusPolicy(Qt::StrongFocus);
     auto* toolbar = new snow_shot::presentation::components::CanvasActionToolbar(this);
     toolbar->setObjectName(QStringLiteral("savePreviewCanvasToolbar"));
-    m_fitButton = toolbar->addAction(adqt::icons::antd::outlined::Fullscreen(), "savePreviewFit");
+    m_fitButton = toolbar->addAction(
+        snow_shot::presentation::icons::custom::outlined::FitToWindow(), "savePreviewFit");
     m_actualSizeButton = toolbar->addAction(
         snow_shot::presentation::icons::custom::outlined::ActualSize(), "savePreviewActualSize");
     m_fitButton->setEnabled(false);

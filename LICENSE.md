@@ -10,7 +10,6 @@ that directory tree unless a file or nested directory states otherwise.
 | --- | --- |
 | `snow_shot/` | GPL-3.0-or-later |
 | `snow_image/` | GPL-3.0-or-later |
-| `snow_image_viewer/` | GPL-3.0-or-later |
 | `ant_design_qt/` | Apache-2.0 |
 | `snow-crates/` | GPL-3.0-or-later |
 | `snow_draw_engine_qt/` | Apache-2.0 |

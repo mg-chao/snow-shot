@@ -10,7 +10,6 @@
 #include "snow_shot/presentation/components/imagedropsurface.h"
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
-#include "antd_icons.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/screenshotdrawingtoolbaroptions.h"
@@ -266,7 +265,7 @@ struct ImageEditingWindow::Impl {
           stack(new QStackedLayout(surface)),
           floating(new ScreenshotFloatingToolPaletteWindow(editorOptions())),
           host(floating->paletteHost()), palette(host->palette()),
-          fit(zoomToolbar->addAction(adqt::icons::antd::outlined::Fullscreen(), "imageEditingFit")),
+          fit(zoomToolbar->addAction(icons::custom::outlined::FitToWindow(), "imageEditingFit")),
           actual(zoomToolbar->addAction(icons::custom::outlined::ActualSize(),
                                         "imageEditingActualSize")),
           shortcuts(&q), autoFilter(new ScreenshotAutoFilterController(
