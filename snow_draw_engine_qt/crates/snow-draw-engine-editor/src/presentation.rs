@@ -3,8 +3,8 @@ use snow_draw_engine_core::{
     rectangle_intersects_viewport,
 };
 use snow_draw_engine_document::{
-    ArrowData, ArrowSuggestedBinding, ElementId, MIN_TEXT_FONT_SIZE, RectangleData,
-    SerialNumberData, arrow_hit_test, arrow_segment_midpoints,
+    ArrowData, ArrowSuggestedBinding, CanvasFilterType, ElementId, MIN_TEXT_FONT_SIZE,
+    RectangleData, SerialNumberData, arrow_hit_test, arrow_segment_midpoints,
 };
 use snow_draw_engine_model::DocumentModel;
 
@@ -182,6 +182,15 @@ impl Editor {
             }
         }
         let selection_elements = self.presentation_selection_elements(document);
+        let selected_filter_rects = selection_elements
+            .iter()
+            .filter(|element| {
+                document
+                    .filter(element.id)
+                    .is_ok_and(|filter| filter.filter_type != CanvasFilterType::RestoreBackground)
+            })
+            .map(|element| element.rect)
+            .collect();
         let selection_arrows = self.presentation_selection_arrows(document);
         let selection_bounds =
             self.presentation_selection_bounds(document, &selection_elements, &selection_arrows);
@@ -288,6 +297,7 @@ impl Editor {
             hovered_arrow: self.hovered_arrow(document),
             selection_bounds,
             selection_elements,
+            selected_filter_rects,
             selection_arrows,
             selected_single_rect,
             selected_single_text_rect,

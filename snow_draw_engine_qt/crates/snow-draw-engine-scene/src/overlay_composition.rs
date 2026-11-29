@@ -1,4 +1,14 @@
 use super::*;
+use snow_draw_engine_document::{CanvasFilterType, filter_rect_proxy};
+
+const RECTANGLE_FILTER_OUTLINE_WIDTH_PX: f64 = 1.0;
+// Ant Design neutral gray (#8c8c8c).
+const RECTANGLE_FILTER_OUTLINE_COLOR: ColorRgba8 = ColorRgba8 {
+    r: 0x8c,
+    g: 0x8c,
+    b: 0x8c,
+    a: 0xff,
+};
 
 pub(crate) fn compose_overlay_items(
     snap_config: SnapConfig,
@@ -7,6 +17,34 @@ pub(crate) fn compose_overlay_items(
 ) -> Vec<OverlayDisplayItem> {
     let mut items = Vec::new();
     let zoom = frame_view.camera.zoom;
+
+    let draft_filter = match &presentation.creation_preview {
+        Some(ElementCreationPreview::Filter(filter))
+            if filter.filter_type != CanvasFilterType::RestoreBackground =>
+        {
+            Some(filter_rect_proxy(filter))
+        }
+        _ => None,
+    };
+    for rect in presentation
+        .selected_filter_rects
+        .iter()
+        .copied()
+        .chain(draft_filter)
+        .filter(|rect| rect.width > 0.0 && rect.height > 0.0)
+    {
+        items.push(OverlayDisplayItem::Rectangle(ui_rect_item(
+            UiShapeKind::RectangleFilterOutline,
+            RectangleData {
+                fill: TRANSPARENT,
+                fill_style: FillStyle::Solid,
+                stroke: RECTANGLE_FILTER_OUTLINE_COLOR,
+                stroke_width: RECTANGLE_FILTER_OUTLINE_WIDTH_PX / zoom.max(0.0001),
+                corner_radii: CornerRadii::default(),
+                ..rect
+            },
+        )));
+    }
 
     for element in &presentation.marquee_candidate_elements {
         items.push(OverlayDisplayItem::Rectangle(ui_rect_item(
@@ -638,6 +676,56 @@ mod tests {
             OverlayDisplayItem::Rectangle(item) => item,
             _ => panic!("expected rectangle overlay item"),
         }
+    }
+
+    #[test]
+    fn rectangle_filter_outline_tracks_rotated_bounds_at_each_zoom() {
+        use snow_draw_engine_document::FilterData;
+
+        let filter = FilterData {
+            center: Point::new(60.0, 40.0),
+            width: 80.0,
+            height: 30.0,
+            rotation: 0.4,
+            opacity: 0.0,
+            ..FilterData::default()
+        };
+        let mut presentation = EditorPresentationState {
+            creation_preview: Some(ElementCreationPreview::Filter(filter)),
+            ..EditorPresentationState::default()
+        };
+        for zoom in [0.5, 2.0] {
+            let mut view = frame_view();
+            view.camera.zoom = zoom;
+            let draft = compose_overlay_items(SnapConfig::default(), &presentation, view);
+            assert_eq!(draft.len(), 1);
+            let outline = overlay_rect(&draft, 0);
+            assert_eq!(outline.kind, UiShapeKind::RectangleFilterOutline);
+            assert_eq!((outline.center_x, outline.center_y), (60.0, 40.0));
+            assert_eq!(
+                (outline.width, outline.height, outline.rotation),
+                (80.0, 30.0, 0.4)
+            );
+            assert_eq!(outline.stroke_width * zoom, 1.0);
+            assert_eq!(outline.fill, TRANSPARENT);
+
+            let selected = EditorPresentationState {
+                selected_filter_rects: vec![filter_rect_proxy(&filter)],
+                ..EditorPresentationState::default()
+            };
+            assert_eq!(
+                compose_overlay_items(SnapConfig::default(), &selected, view),
+                draft
+            );
+        }
+
+        presentation.creation_preview = Some(ElementCreationPreview::Filter(FilterData {
+            filter_type: CanvasFilterType::RestoreBackground,
+            ..filter
+        }));
+        assert!(
+            compose_overlay_items(SnapConfig::default(), &presentation, frame_view()).is_empty()
+        );
     }
 
     #[test]

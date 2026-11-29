@@ -589,6 +589,7 @@ fn snow_overlay_rect_kind_from_rust(value: UiRectKind) -> SnowOverlayRectKind {
         UiRectKind::ShapeTextHandle => SnowOverlayRectKind::ShapeTextHandle,
         UiRectKind::SpeechBubbleTailBaseHandle => SnowOverlayRectKind::SpeechBubbleTailBaseHandle,
         UiRectKind::SpeechBubbleTailTipHandle => SnowOverlayRectKind::SpeechBubbleTailTipHandle,
+        UiRectKind::RectangleFilterOutline => SnowOverlayRectKind::RectangleFilterOutline,
     }
 }
 
