@@ -526,6 +526,7 @@ pub struct EditorPresentationState {
     pub hovered_arrow: Option<ArrowData>,
     pub selection_bounds: Option<SelectionBounds>,
     pub selection_elements: Vec<SelectionRectState>,
+    pub selected_filter_rects: Vec<RectangleData>,
     pub selection_arrows: Vec<SelectionArrowState>,
     pub selected_single_rect: Option<RectangleData>,
     pub selected_single_text_rect: Option<RectangleData>,

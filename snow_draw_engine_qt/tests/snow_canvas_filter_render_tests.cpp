@@ -18,6 +18,7 @@
 #include <QColorSpace>
 #include <QFontDatabase>
 #include <QImage>
+#include <QKeyEvent>
 #include <QPainter>
 #include <QMouseEvent>
 #include <QStringList>
@@ -2799,6 +2800,105 @@ void mosaicReplayRendersEveryFreeDrawChunk() {
     }
 }
 
+void rectangleFilterOutlineIsVisibleOnlyDuringEditing() {
+    class Backdrop final : public SnowCanvasCustomRenderer {
+      public:
+        explicit Backdrop(const QColor& color) : m_color(color) {}
+
+        void renderBeforeCanvas(QPainter& painter,
+                                const SnowCanvasRenderContext& context) override {
+            painter.fillRect(context.viewportRect, m_color);
+        }
+
+      private:
+        QColor m_color;
+    };
+
+    const QColor gray(0x8c, 0x8c, 0x8c);
+    // Center the one-pixel stroke on pixel centers for exact color checks.
+    const QPointF start(48.5, 40.5);
+    const QPointF end(104.5, 80.5);
+    for (const QColor& background : {QColor(Qt::white), QColor(32, 32, 32)}) {
+        Backdrop backdrop(background);
+        SnowCanvasRuntime runtime;
+        SnowCanvasWidget canvas(runtime);
+        canvas.resize(160, 120);
+        canvas.show();
+        QApplication::processEvents();
+        canvas.setCustomRenderer(&backdrop);
+        require(runtime.setAutomaticallySelectNewlyCreatedElements(true) &&
+                    runtime.setAutomaticSelectionExcludedTools({}) &&
+                    canvas.setViewportCamera(80, 60, 1) &&
+                    canvas.setCanvasTool(SnowCanvasTool::RectangleFilter) &&
+                    canvas.setCanvasFilterStyle({SnowCanvasFilterType::GaussianBlur, 0.5, 1, 8},
+                                                SnowCanvasFilterStylePropertyType |
+                                                    SnowCanvasFilterStylePropertyStrength),
+                "configure the rectangle filter outline fixture");
+
+        const auto mouse = [&](QEvent::Type type, const QPointF& position, Qt::MouseButton button,
+                               Qt::MouseButtons buttons) {
+            QMouseEvent event(type, position, position, position, button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(&canvas, &event);
+        };
+        const auto render = [&] {
+            QImage image(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            canvas.render(&painter);
+            painter.end();
+            return image;
+        };
+        const auto startDraft = [&] {
+            mouse(QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+            mouse(QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+        };
+        const auto release = [&] {
+            mouse(QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+        };
+        const auto requireOutline = [&](const char* message) {
+            const QImage image = render();
+            require(image.pixelColor(48, 60) == gray && image.pixelColor(104, 60) == gray &&
+                        image.pixelColor(76, 40) == gray && image.pixelColor(76, 80) == gray &&
+                        image.pixelColor(47, 60) == background &&
+                        image.pixelColor(49, 60) == background &&
+                        image.pixelColor(76, 60) == background,
+                    message);
+        };
+
+        const QImage baseline = render();
+        startDraft();
+        requireOutline("the draft must outline all four edges on a uniform background");
+        mouse(QEvent::MouseMove, QPointF(112.5, 88.5), Qt::NoButton, Qt::LeftButton);
+        const QImage expanded = render();
+        require(expanded.pixelColor(112, 60) == gray && expanded.pixelColor(104, 60) == background,
+                "resizing the draft must move the outline off the old edge");
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &escape);
+        release();
+        require(render() == baseline, "cancelling a filter draft must remove its outline");
+
+        startDraft();
+        release();
+        requireOutline("the committed selection must keep the outline");
+        require(canvas.renderContentToImage(canvas.size()).pixelColor(48, 60) == background,
+                "a content snapshot must omit the selection outline");
+        QImage base(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+        base.fill(background);
+        const QRectF exportBounds(canvas.rect());
+        const QImage exported =
+            runtime.renderToImage(exportBounds, base.size(), {{base, exportBounds}});
+        require(exported.pixelColor(48, 60) == background,
+                "an export must omit the selection outline");
+
+        require(canvas.setCanvasTool(SnowCanvasTool::Select) && canvas.resetEditingState(),
+                "clear the committed selection");
+        require(render() == baseline, "deselecting the filter must remove the outline");
+        mouse(QEvent::MouseButtonPress, {76, 60}, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, {76, 60}, Qt::LeftButton, Qt::NoButton);
+        requireOutline("reselecting an existing rectangle filter must restore the outline");
+    }
+}
+
 void runtimeExportPreservesOffscreenSourceBoundaries() {
     SnowCanvasRuntime runtime;
     SnowCanvasWidget canvas(runtime);
@@ -4110,6 +4210,10 @@ int main(int argc, char** argv) {
         retainedFilterTilesRenderWithoutReopeningAnActivePainter();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--rectangle-filter-outline-only"))) {
+        rectangleFilterOutlineIsVisibleOnlyDuringEditing();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--background-alpha-only"))) {
         cachedFiltersPreserveTransparentBackdrops();
         filteredBackgroundIsCompositedOnce();
@@ -4127,6 +4231,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     filteredImagesReturnMappedStorageAfterDetaching();
+    rectangleFilterOutlineIsVisibleOnlyDuringEditing();
     brightnessHasNeutralMidpointAndPreservesAlpha();
     publicRegionFilterApiRestrictsEffectsToTheRequestedRegion();
     publicSingleThreadedRegionFilterMatchesDefaultAndRetainsBoundedScratch();

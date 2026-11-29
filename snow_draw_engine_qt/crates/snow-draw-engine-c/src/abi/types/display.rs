@@ -246,6 +246,7 @@ pub enum SnowOverlayRectKind {
     SpeechBubbleTailBaseHandle = 18,
     SpeechBubbleTailTipHandle = 19,
     ShapeTextHandle = 20,
+    RectangleFilterOutline = 21,
 }
 
 #[repr(C)]

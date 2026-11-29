@@ -718,6 +718,7 @@ pub enum UiShapeKind {
     SpeechBubbleTailBaseHandle,
     SpeechBubbleTailTipHandle,
     ShapeTextHandle,
+    RectangleFilterOutline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

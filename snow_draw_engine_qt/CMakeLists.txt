@@ -868,10 +868,13 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_TESTS)
         COMMAND snow-canvas-filter-render-tests --retained-filter-paint-only)
     add_test(NAME snow-canvas-sparse-filter-damage-tests
         COMMAND snow-canvas-filter-render-tests --sparse-filter-damage-only)
+    add_test(NAME snow-canvas-rectangle-filter-outline-tests
+        COMMAND snow-canvas-filter-render-tests --rectangle-filter-outline-only)
     set_tests_properties(
         snow-canvas-filter-render-tests snow-canvas-filter-background-alpha-tests
         snow-canvas-export-tests snow-canvas-filter-simd-tests snow-canvas-retained-filter-paint-tests
-        snow-canvas-sparse-filter-damage-tests snow-canvas-serial-number-font-tests PROPERTIES
+        snow-canvas-sparse-filter-damage-tests snow-canvas-serial-number-font-tests
+        snow-canvas-rectangle-filter-outline-tests PROPERTIES
         ENVIRONMENT
             "QT_QPA_PLATFORM=offscreen;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>"
         ENVIRONMENT_MODIFICATION
