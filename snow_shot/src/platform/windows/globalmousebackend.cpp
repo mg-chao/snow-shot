@@ -130,7 +130,7 @@ class NativeGlobalMouseBackend final : public GlobalMouseBackend {
         }
         const QPoint start(cursor.x, cursor.y);
         onWorker([this, action, start]() {
-            if (keyboardHook == nullptr || !configuration.captureAvailable || gesture.pending() ||
+            if (keyboardHook == nullptr || !configuration.allows(action) || gesture.pending() ||
                 gesture.needsMouseInput()) {
                 return;
             }
@@ -175,10 +175,12 @@ class NativeGlobalMouseBackend final : public GlobalMouseBackend {
     }
 
     bool activationEligible() const {
-        return configuration.captureAvailable && !gesture.pending() &&
-               std::any_of(
-                   configuration.bindings.cbegin(), configuration.bindings.cend(),
-                   [this](const auto& binding) { return binding.modifiers == modifiers(); });
+        return !gesture.pending() &&
+               std::any_of(configuration.bindings.cbegin(), configuration.bindings.cend(),
+                           [this](const auto& binding) {
+                               return configuration.allows(binding.action) &&
+                                      binding.modifiers == modifiers();
+                           });
     }
 
     bool ensureMouseHook() {

@@ -1,6 +1,8 @@
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/floatingtoolbarsettings.h"
+#include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/exporttasks.h"
 #include "snow_shot/app/edition.h"
@@ -222,9 +224,11 @@ void cloudSyncConfiguration() {
     using namespace snow_shot::storage;
     const auto& keys = cloudSettingKeys();
     const QSet<QString> unique(keys.cbegin(), keys.cend());
-    require(keys.size() == 348 && unique.size() == keys.size() &&
-                std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 195,
-            "cloud allowlist requires all 348 unique schema keys and 195 platform records");
+    require(keys.size() == 350 && unique.contains(QStringLiteral("global_shortcuts/radial_menu")) &&
+                unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
+                unique.size() == keys.size() &&
+                std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 197,
+            "cloud allowlist requires all 350 unique schema keys and 197 platform records");
     const QString gridGuideKey = QStringLiteral("screenshot_ui/selection_grid_guide_line_color");
     require(unique.contains(gridGuideKey) && !cloudSettingPlatformSpecific(gridGuideKey) &&
                 cloudSettingSupported(gridGuideKey) == !snow_shot::app::edition::isMini &&
@@ -414,6 +418,100 @@ void boundStylesMigrateOnceAndSurviveRestart() {
             "a restart preserves the migrated profiles independently of later edits");
 }
 
+void desktopToolLayouts() {
+    using namespace snow_shot::storage;
+    using snow_shot::app::edition::textTranslation;
+    const auto& wheelIds = radialMenuToolIds();
+    const auto floatingIds = floatingToolbarItemIds();
+    const auto alwaysOnTop =
+        QStringLiteral("global_shortcuts/toggle_window_under_cursor_always_on_top");
+    const auto wheelTrigger = QStringLiteral("global_shortcuts/radial_menu");
+    const auto openSettings = QStringLiteral("global_shortcuts/open_settings");
+    const auto translation = QStringLiteral("global_shortcuts/translate_selected_text");
+    const auto shortcutWithoutBinding = QStringLiteral("global_shortcuts/screenshot_quick_save");
+    require(wheelIds.contains(shortcutWithoutBinding) &&
+                floatingIds.contains(shortcutWithoutBinding) && !wheelIds.contains(wheelTrigger) &&
+                !floatingIds.contains(wheelTrigger) && !wheelIds.contains(openSettings) &&
+                !floatingIds.contains(openSettings),
+            "current shortcut actions are assignable independently of bindings");
+    require(wheelIds.contains(translation) == textTranslation &&
+                floatingIds.contains(translation) == textTranslation,
+            "the tool inventories reflect the linked edition");
+    require(!floatingIds.contains(alwaysOnTop) && !floatingIds.contains(radialMenuMainWindowId()),
+            "the desktop toolbar excludes wheel-specific tools");
+#ifdef Q_OS_WIN
+    require(wheelIds.contains(alwaysOnTop) &&
+                !radialMenuLayoutToJson(defaultRadialMenuLayout()).contains(alwaysOnTop),
+            "Windows Always on Top is assignable and hidden by default");
+#else
+    require(!wheelIds.contains(alwaysOnTop), "only Windows offers Always on Top");
+#endif
+    for (const auto& legacy :
+         {QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
+          QStringLiteral("table-recognition"), QStringLiteral("convert-to-markdown"),
+          QStringLiteral("convert-to-html")}) {
+        require(floatingIds.contains(legacy) == snow_shot::app::editionActionToolAvailable(legacy),
+                "each existing toolbar-only action keeps its edition support");
+    }
+
+    const auto key = radialMenuLayoutKey();
+    const auto defaults = ConfigurationSchema::defaultValue(key).toArray();
+    require(defaults.size() == 16 &&
+                defaults.at(0) == QStringLiteral("global_shortcuts/screenshot") &&
+                defaults.at(8) == radialMenuMainWindowId() && defaults.at(9).isNull(),
+            "the wheel persists stable slots and explicit gaps");
+    QJsonArray badLayout{shortcutWithoutBinding,
+                         QJsonValue(),
+                         shortcutWithoutBinding,
+                         wheelTrigger,
+                         42,
+                         QStringLiteral("unknown-tool"),
+                         radialMenuMainWindowId()};
+    const auto normalized = ConfigurationSchema::normalize(key, badLayout);
+    const auto repaired = normalized.value.toArray();
+    require(normalized.valid && repaired.size() == 16 && repaired.at(0) == shortcutWithoutBinding &&
+                repaired.at(1).isNull() && repaired.at(2).isNull() && repaired.at(3).isNull() &&
+                repaired.at(4).isNull() && repaired.at(5).isNull() &&
+                repaired.at(6) == radialMenuMainWindowId() && repaired.at(15).isNull(),
+            "malformed and duplicate assignments clear in place");
+    const auto empty = ConfigurationSchema::normalize(key, QJsonArray{});
+    require(empty.valid && empty.value.toArray().size() == 16 &&
+                empty.value.toArray().at(0).isNull() && empty.value.toArray().at(8).isNull() &&
+                !ConfigurationSchema::normalize(key, QJsonObject{}).valid,
+            "an empty wheel is stored distinctly from a missing or invalid setting");
+
+    const auto floatingKey = QStringLiteral("floating_toolbar/layout");
+    const QJsonArray legacyPositions{
+        QJsonArray{QStringLiteral("pin-to-screen"), QStringLiteral("screenshot-delay")},
+        QJsonArray{QStringLiteral("text-recognition")}};
+    const QJsonArray legacyHidden{
+        QStringLiteral("record-screen"),        QStringLiteral("screenshot"),
+        QStringLiteral("scrolling-screenshot"), QStringLiteral("text-translation"),
+        QStringLiteral("latex-recognition"),    QStringLiteral("barcode-recognition"),
+        QStringLiteral("table-recognition")};
+    const auto toolbar = ConfigurationSchema::normalize(
+        floatingKey, QJsonObject{{QStringLiteral("positions"), legacyPositions},
+                                 {QStringLiteral("hidden"), legacyHidden}});
+    const auto toolbarLayout = toolbar.value.toObject();
+    const auto hidden = toolbarLayout.value(QStringLiteral("hidden")).toArray();
+    require(toolbar.valid && toolbarLayout.value(QStringLiteral("positions")) == legacyPositions &&
+                hidden.at(0) == QStringLiteral("record-screen") &&
+                hidden.at(1) == QStringLiteral("screenshot") &&
+                hidden.contains(shortcutWithoutBinding),
+            "older toolbar groups and hidden order survive expansion");
+    const auto allVisible = QJsonObject{
+        {QStringLiteral("positions"),
+         QJsonArray{QJsonArray{QStringLiteral("pin-to-screen"), shortcutWithoutBinding}}},
+        {QStringLiteral("hidden"), QJsonArray{}}};
+    const auto customized =
+        ConfigurationSchema::normalize(floatingKey, allVisible).value.toObject();
+    require(
+        customized.value(QStringLiteral("positions")).toArray().at(0) ==
+                allVisible.value(QStringLiteral("positions")).toArray().at(0) &&
+            !customized.value(QStringLiteral("hidden")).toArray().contains(shortcutWithoutBinding),
+        "a newly assigned toolbar tool can stay visible in a saved group");
+}
+
 void journalSnapshotsCoalesce() {
     using namespace snow_shot::storage;
     QTemporaryDir directory;
@@ -459,6 +557,7 @@ int main(int argc, char** argv) {
     publicMetadataMatchesOriginal(before);
     nativeDefaultsRemainIntact(movies, pictures);
     entryReferencesAndCopiesRemainIndependent();
+    desktopToolLayouts();
     cloudSyncConfiguration();
     journalSnapshotsCoalesce();
     boundStylesMigrateOnceAndSurviveRestart();

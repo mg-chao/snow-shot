@@ -102,6 +102,7 @@ SettingsRuntimeSession::SettingsRuntimeSession(const SettingsRegistry& registry,
     qRegisterMetaType<SettingsCommand>();
     qRegisterMetaType<SettingsCommandKind>();
     qRegisterMetaType<storage::ScreenshotToolbarLayout>();
+    qRegisterMetaType<storage::RadialMenuLayout>();
     qRegisterMetaType<SettingsGlobalMouseCombination>();
     qRegisterMetaType<shortcuts::ShortcutBinding>();
     qRegisterMetaType<shortcuts::ShortcutBindingList>();
@@ -1031,6 +1032,8 @@ QVariant SettingsRuntimeSession::readValue(const SettingsFieldDescriptor& descri
                 case SettingsCustomRenderer::FloatingToolbarEditor:
                     return QVariant::fromValue(m_backend.toolbarLayout(
                         storage::ScreenshotToolbarLayoutKind::FloatingTools));
+                case SettingsCustomRenderer::RadialMenuEditor:
+                    return QVariant::fromValue(m_backend.radialMenuLayout());
                 case SettingsCustomRenderer::PinnedToolbarEditor:
                     return QVariant::fromValue(m_backend.toolbarLayout(
                         storage::ScreenshotToolbarLayoutKind::PinnedActionTools));
@@ -1125,6 +1128,9 @@ bool SettingsRuntimeSession::writeValue(const SettingsFieldDescriptor& descripto
                            m_backend.applyToolbarLayout(
                                storage::ScreenshotToolbarLayoutKind::FloatingTools,
                                value.value<storage::ScreenshotToolbarLayout>());
+                case SettingsCustomRenderer::RadialMenuEditor:
+                    return value.canConvert<storage::RadialMenuLayout>() &&
+                           m_backend.applyRadialMenuLayout(value.value<storage::RadialMenuLayout>());
                 case SettingsCustomRenderer::PinnedToolbarEditor:
                     return value.canConvert<storage::ScreenshotToolbarLayout>() &&
                            m_backend.applyToolbarLayout(

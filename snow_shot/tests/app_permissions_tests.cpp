@@ -344,14 +344,17 @@ void routingPolicy() {
             "selected text needs Accessibility");
     for (auto action :
          {A::OpenScreenRecordingFolder, A::OpenCaptureHistory, A::OpenPinToScreenManagement,
-          A::GlobalCanvas, A::StitchSelectedImages, A::SplitSelectedImages, A::EditSelectedImages,
-          A::CompressSelectedImages, A::OpenSettings, A::PinClipboardContent, A::PinSelectedFiles,
-          A::HideShowAllWindows, A::RestoreLastClosedWindows, A::SwitchWindowGroup,
-          A::ToggleGlobalShortcuts, A::ToggleGlobalMouse, A::ToggleDisableOnFocusedFullscreenWindow,
-          A::ToggleWindowUnderCursorAlwaysOnTop})
+          A::RadialMenu, A::GlobalCanvas, A::StitchSelectedImages, A::SplitSelectedImages,
+          A::EditSelectedImages, A::CompressSelectedImages, A::OpenSettings, A::PinClipboardContent,
+          A::PinSelectedFiles, A::HideShowAllWindows, A::RestoreLastClosedWindows,
+          A::SwitchWindowGroup, A::ToggleGlobalShortcuts, A::ToggleGlobalMouse,
+          A::ToggleDisableOnFocusedFullscreenWindow, A::ToggleWindowUnderCursorAlwaysOnTop})
         require(requiredPermissions(action, true).isEmpty(),
                 "permission-free actions must remain usable");
     using M = settings::SettingsGlobalMouseAction;
+    require(requiredPermissions(M::RadialMenu, true) ==
+                AppPermissions{P::Accessibility, P::InputMonitoring},
+            "opening a radial gesture needs only native mouse permissions");
     for (auto action : {M::ScreenshotCopy, M::ScreenshotPinToScreen, M::ScreenshotOcr,
                         M::ScreenshotOcrCopy, M::ScreenshotTranslation, M::ScreenshotQuickSave,
                         M::ScreenshotSave, M::ScreenRecording}) {

@@ -186,7 +186,25 @@
           "global-canvas",
           "stitch-selected-images",
           "split-selected-images",
-          "edit-selected-images"
+          "edit-selected-images",
+          "global_shortcuts/screenshot_copy",
+          "global_shortcuts/screenshot_full_screen",
+          "global_shortcuts/screenshot_focused_window",
+          "global_shortcuts/screen_record_copy",
+          "global_shortcuts/open_screen_recording_folder",
+          "global_shortcuts/pin_clipboard_content",
+          "global_shortcuts/pin_selected_files",
+          "global_shortcuts/restore_last_closed_windows",
+          "global_shortcuts/toggle_global_hotkeys",
+          "global_shortcuts/toggle_disable_on_focused_fullscreen_window",
+          "global_shortcuts/open_pin_to_screen_management",
+          "global_shortcuts/switch_window_group",
+          "global_shortcuts/screenshot_quick_save",
+          "global_shortcuts/hide_show_all_windows",
+          "global_shortcuts/screenshot_ocr_copy",
+          "global_shortcuts/toggle_global_mouse",
+          "global_shortcuts/compress_selected_images",
+          "global_shortcuts/screenshot_pin_window_to_screen"
         ],
         "positions": [
           [
@@ -207,6 +225,33 @@
       },
       "integerRange": null,
       "key": "floating_toolbar/layout",
+      "maximumListItems": -1,
+      "valueKind": "Structured"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
+      "defaultValue": [
+        "global_shortcuts/screenshot",
+        "global_shortcuts/screenshot_delay",
+        "global_shortcuts/screenshot_fixed",
+        "global_shortcuts/screenshot_ocr",
+        "global_shortcuts/screenshot_copy",
+        "global_shortcuts/pin_clipboard_content",
+        "global_shortcuts/restore_last_closed_windows",
+        "global_shortcuts/screen_record",
+        "tray.show-main-window",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ],
+      "integerRange": null,
+      "key": "radial_menu/layout",
       "maximumListItems": -1,
       "valueKind": "Structured"
     },
@@ -950,6 +995,16 @@
       "defaultStringIsNull": false,
       "defaultValue": [],
       "integerRange": null,
+      "key": "global_shortcuts/radial_menu",
+      "maximumListItems": 2,
+      "valueKind": "ShortcutList"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
       "key": "global_shortcuts/global_canvas",
       "maximumListItems": 2,
       "valueKind": "ShortcutList"
@@ -1216,6 +1271,16 @@
       "defaultValue": {},
       "integerRange": null,
       "key": "global_mouse/screen_recording",
+      "maximumListItems": -1,
+      "valueKind": "Structured"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 5,
+      "defaultStringIsNull": false,
+      "defaultValue": {},
+      "integerRange": null,
+      "key": "global_mouse/radial_menu",
       "maximumListItems": -1,
       "valueKind": "Structured"
     },
@@ -4685,6 +4750,7 @@
         "quick.screen-record",
         "quick.screen-record-copy",
         "quick.open-screen-recording-folder",
+        "quick.radial-menu",
         "quick.global-canvas",
         "quick.stitch-selected-images",
         "quick.split-selected-images",

@@ -58,6 +58,8 @@ QString globalMouseFieldId(settings::SettingsGlobalMouseAction action) {
         return QStringLiteral("global-mouse.screenshot-save");
     case settings::SettingsGlobalMouseAction::ScreenshotQuickSave:
         return QStringLiteral("global-mouse.screenshot-quick-save");
+    case settings::SettingsGlobalMouseAction::RadialMenu:
+        return QStringLiteral("global-mouse.radial-menu");
     case settings::SettingsGlobalMouseAction::ScreenRecording:
         return QStringLiteral("global-mouse.screen-recording");
     }
@@ -1523,7 +1525,7 @@ void globalMouseCombinationsUseTypedStateAndRejectDuplicates() {
     const Action actions[]{
         Action::Screenshot,          Action::ScreenshotCopy,    Action::ScreenshotPinToScreen,
         Action::ScreenshotOcr,       Action::ScreenshotOcrCopy, Action::ScreenshotTranslation,
-        Action::ScreenshotQuickSave, Action::ScreenshotSave};
+        Action::ScreenshotQuickSave, Action::ScreenshotSave,    Action::RadialMenu};
     const Combination combinations[]{
         {{snow_shot::presentation::globalMouseActivationKeys().at(0)}, QStringLiteral("left_drag")},
         {{snow_shot::presentation::globalMouseActivationKeys().at(1)},
@@ -1538,6 +1540,7 @@ void globalMouseCombinationsUseTypedStateAndRejectDuplicates() {
           snow_shot::presentation::globalMouseActivationKeys().at(2)},
          QStringLiteral("left_drag")},
         {{QStringLiteral("shift")}, QStringLiteral("side_button_2_drag")},
+        {{QStringLiteral("shift")}, QStringLiteral("wheel_drag")},
     };
 
     const settings::SettingsRegistry& registry = settings::builtInSettingsRegistry();

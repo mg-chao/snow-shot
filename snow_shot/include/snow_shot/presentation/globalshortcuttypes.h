@@ -44,6 +44,7 @@ enum class GlobalShortcutAction {
     ToggleGlobalMouse,
     CompressSelectedImages,
     ScreenshotPinWindowToScreen,
+    RadialMenu,
 };
 
 [[nodiscard]] constexpr bool controlsGlobalShortcutGates(GlobalShortcutAction action) {

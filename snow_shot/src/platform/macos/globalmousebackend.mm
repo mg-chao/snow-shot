@@ -208,7 +208,7 @@ class MacOSGlobalMouseBackend final : public QObject, public GlobalMouseBackend 
         if (!startPosition)
             return;
         submit([this, action, startPosition] {
-            if (!configuration.captureAvailable || input.gesture.pending())
+            if (!configuration.allows(action) || input.gesture.pending())
                 return;
             reconcile(true);
             if (!tap)

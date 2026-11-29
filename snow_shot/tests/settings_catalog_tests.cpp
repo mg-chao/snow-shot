@@ -4,7 +4,9 @@
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/settings/settingssearchindex.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
+#include "snow_shot/presentation/globalactiontraits.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/radialmenusettings.h"
 
 #include "antd_icons.h"
 
@@ -782,13 +784,13 @@ void builtInCatalogIsCompleteAndValid() {
         }
     }
 #ifdef Q_OS_MACOS
-    require(sectionCount == 55, "macOS includes permissions and merged storage and desktop groups");
+    require(sectionCount == 57, "macOS includes permissions and merged storage and desktop groups");
 #elif defined(Q_OS_WIN)
     require(
-        sectionCount == 56,
+        sectionCount == 58,
         "Windows includes the context menu shortcut category with capture and recording groups");
 #else
-    require(sectionCount == 55,
+    require(sectionCount == 57,
             "catalog includes capture and recording groups with merged storage and desktop groups");
 #endif
     // Verify platform membership directly; shared features have their own binding and metadata
@@ -2414,6 +2416,7 @@ void globalMouseSettingsHaveStableContracts() {
          Action::ScreenshotQuickSave},
         {"global-mouse.screen-recording", "Screen recording", "global_mouse/screen_recording",
          Action::ScreenRecording},
+        {"global-mouse.radial-menu", "Wheel menu", "global_mouse/radial_menu", Action::RadialMenu},
     };
 
     const settings::SettingsRegistry& registry = settings::builtInSettingsRegistry();
@@ -2422,8 +2425,10 @@ void globalMouseSettingsHaveStableContracts() {
     const auto* section =
         catalog.section(QStringLiteral("global-mouse"), QStringLiteral("screenshot"));
     require(page != nullptr && page->route == QStringLiteral("/global-mouse") &&
-                page->sections.size() == 2 && section == &page->sections.constFirst(),
-            "Global mouse must be a stable top-level page with two categories");
+                page->sections.size() == 3 && section == &page->sections.constFirst() &&
+                page->sections.constLast().id == QStringLiteral("other") &&
+                page->sections.constLast().items.size() == 1,
+            "Global mouse must be a stable top-level page with Other last");
     const auto* recording =
         catalog.section(QStringLiteral("global-mouse"), QStringLiteral("screen-recording"));
     require(recording != nullptr && recording->items.size() == 1 &&
@@ -2464,7 +2469,9 @@ void globalMouseSettingsHaveStableContracts() {
     for (qsizetype index = 0; index < static_cast<qsizetype>(std::size(expectations)); ++index) {
         const auto& expected = expectations[index];
         const auto& item = index < section->items.size() ? section->items.at(index)
-                                                         : recording->items.constFirst();
+                           : index == section->items.size()
+                               ? recording->items.constFirst()
+                               : page->sections.constLast().items.constFirst();
         const auto* payload =
             std::get_if<settings::SettingsGlobalMouseActionDefinition>(&item.payload);
         const auto* descriptor = registry.field(QString::fromLatin1(expected.id));
@@ -2480,7 +2487,7 @@ void globalMouseSettingsHaveStableContracts() {
                 registry.fieldForGlobalMouseAction(expected.action) == descriptor,
             "Global mouse action metadata and typed registry bindings must remain stable");
     }
-    require(registry.fieldsForReset(settings::SettingsSectionReset::GlobalMouse).size() == 9,
+    require(registry.fieldsForReset(settings::SettingsSectionReset::GlobalMouse).size() == 10,
             "Global mouse reset metadata must cover every action");
 }
 
@@ -2552,6 +2559,8 @@ void globalShortcutActionsHaveStableContracts() {
          settings::SettingsCommandKind::ExecuteQuickAction},
         {Action::SwitchWindowGroup, "pin-to-screen", "quick.switch-window-group",
          "global_shortcuts/switch_window_group", settings::SettingsCommandKind::ExecuteQuickAction},
+        {Action::RadialMenu, "other", "quick.radial-menu", "global_shortcuts/radial_menu",
+         settings::SettingsCommandKind::ExecuteQuickAction},
         {Action::GlobalCanvas, "other", "quick.global-canvas", "global_shortcuts/global_canvas",
          settings::SettingsCommandKind::ExecuteQuickAction},
         {Action::StitchSelectedImages, "other", "quick.stitch-selected-images",
@@ -2630,7 +2639,7 @@ void globalShortcutActionsHaveStableContracts() {
     }
 
     require(actions.size() == expectations.size() &&
-                expectations.size() == 32 + WINDOW_TOPMOST_ACTION_COUNT,
+                expectations.size() == 33 + WINDOW_TOPMOST_ACTION_COUNT,
             "the global-hotkeys catalog must expose all shortcut actions exactly once");
     const auto* stitch = catalog.itemForShortcut(Action::StitchSelectedImages);
     const auto* stitchSchema = storage::ConfigurationSchema::entry(
@@ -2690,6 +2699,17 @@ void globalShortcutActionsHaveStableContracts() {
     for (const auto& group : settings::builtInTrayCommandManifest().groups)
         for (const auto& option : group.options)
             require(option.id != switcher->id, "compact tray manifest excludes group switching");
+    const auto* wheelMenu = catalog.itemForShortcut(Action::RadialMenu);
+    require(wheelMenu && wheelMenu->title.translated() == QStringLiteral("Wheel menu") &&
+                wheelMenu->description.translated() ==
+                    QStringLiteral("Open the wheel menu at the pointer"),
+            "the global shortcut exposes the wheel menu name and description");
+    const auto& wheelShortcut =
+        std::get<settings::SettingsShortcutActionDefinition>(wheelMenu->payload);
+    require(wheelShortcut.iconFactory &&
+                wheelShortcut.iconFactory() ==
+                    snow_shot::presentation::icons::custom::outlined::WheelMenu(),
+            "the global shortcut uses the wheel menu icon");
     const auto* canvasItem = catalog.itemForShortcut(Action::GlobalCanvas);
     const auto* canvasSchema =
         storage::ConfigurationSchema::entry(QStringLiteral("global_shortcuts/global_canvas"));
@@ -2739,10 +2759,10 @@ void globalShortcutActionsHaveStableContracts() {
                 trayGroups.at(2).id == QStringLiteral("screen-recording") &&
                 trayGroups.at(2).options.size() == 3 &&
                 trayGroups.at(3).id == QStringLiteral("other") &&
-                trayGroups.at(3).options.size() == 9 + WINDOW_TOPMOST_ACTION_COUNT &&
+                trayGroups.at(3).options.size() == 10 + WINDOW_TOPMOST_ACTION_COUNT &&
                 trayGroups.at(4).id == QStringLiteral("system") &&
                 trayGroups.at(4).options.size() == 4 &&
-                trayOptionIds.size() == 34 + WINDOW_TOPMOST_ACTION_COUNT &&
+                trayOptionIds.size() == 35 + WINDOW_TOPMOST_ACTION_COUNT &&
                 trayOptionIds.at(6) == QStringLiteral("quick.screenshot-scrolling") &&
                 trayOptionIds.at(8) == QStringLiteral("quick.screenshot-save") &&
                 trayOptionIds.at(9) == QStringLiteral("quick.screenshot-quick-save") &&
@@ -2755,32 +2775,33 @@ void globalShortcutActionsHaveStableContracts() {
                 trayOptionIds.at(18) == QStringLiteral("quick.screen-record") &&
                 trayOptionIds.at(19) == QStringLiteral("quick.screen-record-copy") &&
                 trayOptionIds.at(20) == QStringLiteral("quick.open-screen-recording-folder") &&
-                trayOptionIds.at(21) == QStringLiteral("quick.global-canvas") &&
-                trayOptionIds.at(22) == QStringLiteral("quick.stitch-selected-images") &&
-                trayOptionIds.at(23) == QStringLiteral("quick.split-selected-images") &&
-                trayOptionIds.at(24) == QStringLiteral("quick.edit-selected-images") &&
-                trayOptionIds.at(25) == QStringLiteral("quick.compress-selected-images") &&
-                trayOptionIds.at(26) == QStringLiteral("quick.translate-selected-text") &&
-                trayOptionIds.at(27 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("quick.toggle-global-hotkeys") &&
+                trayOptionIds.at(21) == QStringLiteral("quick.radial-menu") &&
+                trayOptionIds.at(22) == QStringLiteral("quick.global-canvas") &&
+                trayOptionIds.at(23) == QStringLiteral("quick.stitch-selected-images") &&
+                trayOptionIds.at(24) == QStringLiteral("quick.split-selected-images") &&
+                trayOptionIds.at(25) == QStringLiteral("quick.edit-selected-images") &&
+                trayOptionIds.at(26) == QStringLiteral("quick.compress-selected-images") &&
+                trayOptionIds.at(27) == QStringLiteral("quick.translate-selected-text") &&
                 trayOptionIds.at(28 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("quick.toggle-global-mouse") &&
+                    QStringLiteral("quick.toggle-global-hotkeys") &&
                 trayOptionIds.at(29 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window") &&
+                    QStringLiteral("quick.toggle-global-mouse") &&
                 trayOptionIds.at(30 + WINDOW_TOPMOST_ACTION_COUNT) ==
+                    QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window") &&
+                trayOptionIds.at(31 + WINDOW_TOPMOST_ACTION_COUNT) ==
                     QStringLiteral("tray.window-grouping") &&
                 trayGroups.at(4).options.at(0).kind ==
                     settings::SettingsTrayMenuOptionKind::WindowGrouping &&
-                trayOptionIds.at(31 + WINDOW_TOPMOST_ACTION_COUNT) ==
-                    QStringLiteral("tray.show-main-window") &&
                 trayOptionIds.at(32 + WINDOW_TOPMOST_ACTION_COUNT) ==
+                    QStringLiteral("tray.show-main-window") &&
+                trayOptionIds.at(33 + WINDOW_TOPMOST_ACTION_COUNT) ==
                     QStringLiteral("tray.restart-app") &&
                 trayGroups.at(4).options.at(2).kind ==
                     settings::SettingsTrayMenuOptionKind::RestartApp &&
                 trayGroups.at(4).options.at(2).iconFactory &&
                 trayGroups.at(4).options.at(2).iconFactory() ==
                     snow_shot::presentation::icons::custom::outlined::Restart() &&
-                trayOptionIds.at(33 + WINDOW_TOPMOST_ACTION_COUNT) == QStringLiteral("tray.exit") &&
+                trayOptionIds.at(34 + WINDOW_TOPMOST_ACTION_COUNT) == QStringLiteral("tray.exit") &&
                 trayMenuSchema != nullptr && trayMenuSchema->allowedStringValues == trayOptionIds,
             "tray menu options must derive all global-hotkey groups and append system commands");
 
@@ -2793,8 +2814,8 @@ void globalShortcutActionsHaveStableContracts() {
 
     for (const auto& id :
          {QStringLiteral("quick.open-pin-to-screen-management"),
-          QStringLiteral("quick.hide-show-all-windows"), QStringLiteral("quick.global-canvas"),
-          QStringLiteral("quick.stitch-selected-images"),
+          QStringLiteral("quick.hide-show-all-windows"), QStringLiteral("quick.radial-menu"),
+          QStringLiteral("quick.global-canvas"), QStringLiteral("quick.stitch-selected-images"),
           QStringLiteral("quick.split-selected-images"),
           QStringLiteral("quick.edit-selected-images"),
           QStringLiteral("quick.toggle-global-mouse")}) {
@@ -2972,27 +2993,28 @@ void globalShortcutActionsHaveStableContracts() {
     const auto* otherShortcuts =
         catalog.section(QStringLiteral("global-hotkeys"), QStringLiteral("other"));
     require(otherShortcuts != nullptr &&
-                otherShortcuts->items.size() == 9 + WINDOW_TOPMOST_ACTION_COUNT &&
-                otherShortcuts->items.at(0).id == QStringLiteral("quick.global-canvas") &&
-                otherShortcuts->items.at(1).id == QStringLiteral("quick.stitch-selected-images") &&
-                otherShortcuts->items.at(2).id == QStringLiteral("quick.split-selected-images") &&
-                otherShortcuts->items.at(3).id == QStringLiteral("quick.edit-selected-images") &&
-                otherShortcuts->items.at(4).id ==
+                otherShortcuts->items.size() == 10 + WINDOW_TOPMOST_ACTION_COUNT &&
+                otherShortcuts->items.at(0).id == QStringLiteral("quick.radial-menu") &&
+                otherShortcuts->items.at(1).id == QStringLiteral("quick.global-canvas") &&
+                otherShortcuts->items.at(2).id == QStringLiteral("quick.stitch-selected-images") &&
+                otherShortcuts->items.at(3).id == QStringLiteral("quick.split-selected-images") &&
+                otherShortcuts->items.at(4).id == QStringLiteral("quick.edit-selected-images") &&
+                otherShortcuts->items.at(5).id ==
                     QStringLiteral("quick.compress-selected-images") &&
-                otherShortcuts->items.at(5).id == QStringLiteral("quick.translate-selected-text") &&
-                otherShortcuts->items.at(6 + WINDOW_TOPMOST_ACTION_COUNT).id ==
-                    QStringLiteral("quick.toggle-global-hotkeys") &&
+                otherShortcuts->items.at(6).id == QStringLiteral("quick.translate-selected-text") &&
                 otherShortcuts->items.at(7 + WINDOW_TOPMOST_ACTION_COUNT).id ==
-                    QStringLiteral("quick.toggle-global-mouse") &&
+                    QStringLiteral("quick.toggle-global-hotkeys") &&
                 otherShortcuts->items.at(8 + WINDOW_TOPMOST_ACTION_COUNT).id ==
+                    QStringLiteral("quick.toggle-global-mouse") &&
+                otherShortcuts->items.at(9 + WINDOW_TOPMOST_ACTION_COUNT).id ==
                     QStringLiteral("quick.toggle-disable-on-focused-fullscreen-window"),
             "Other quick actions preserve their order after moving Screenshot history");
 #ifdef Q_OS_WIN
     const auto* windowTopmost = catalog.itemForShortcut(Action::ToggleWindowUnderCursorAlwaysOnTop);
-    require(windowTopmost && otherShortcuts->items.at(6).id == windowTopmost->id &&
+    require(windowTopmost && otherShortcuts->items.at(7).id == windowTopmost->id &&
                 windowTopmost->title.translated() ==
                     QStringLiteral("Toggle always on top for the window under the cursor") &&
-                trayOptionIds.at(27) == windowTopmost->id &&
+                trayOptionIds.at(28) == windowTopmost->id &&
                 !trayMenuSchema->defaultValue.toArray().contains(windowTopmost->id),
             "window-under-cursor topmost follows translation and starts hidden in the tray");
     const settings::SettingsSearchIndex topmostSearch(settings::builtInSettingsRegistry());
@@ -4059,6 +4081,24 @@ void featureNavigationAndSearchAreConsistent() {
     require(floating->items[0].id == QStringLiteral("floating-toolbar.enabled") &&
                 floating->items[1].id == QStringLiteral("floating-toolbar.drop-behavior"),
             "toolbar drop behavior is immediately below Show toolbar");
+    const auto* desktop = catalog.page(QStringLiteral("desktop-tools"));
+    const auto* wheel = registry.fieldForCustom(settings::SettingsCustomRenderer::RadialMenuEditor);
+    require(desktop && desktop->title.translated() == QStringLiteral("Tray and Auxiliary Tools") &&
+                desktop->sections.constLast().id == QStringLiteral("wheel-menu") &&
+                desktop->sections.constLast().title.translated() == QStringLiteral("Wheel Menu") &&
+                wheel && wheel->configurationKey == storage::radialMenuLayoutKey() &&
+                wheel->reset == settings::SettingsSectionReset::RadialMenu &&
+                registry.fieldsForReset(wheel->reset).size() == 1,
+            "the wheel editor is the last section and owns its own reset field");
+    for (const auto& traits : presentation::globalActionTraitsCatalog) {
+        if (!presentation::auxiliaryGlobalToolId(traits.action,
+                                                 presentation::AuxiliaryToolSurface::WheelMenu))
+            continue;
+        const auto* tool = settings::builtInShortcutTool(traits.action);
+        require(catalog.itemForShortcut(traits.action) && tool && !tool->title(3).isEmpty() &&
+                    tool->iconFactory().isValid(),
+                "assignable global actions have a label and icon from the shortcut catalog");
+    }
     auto pages = catalog.pages();
     auto page = std::find_if(pages.begin(), pages.end(), [](const auto& definition) {
         return definition.id == QStringLiteral("screenshots");

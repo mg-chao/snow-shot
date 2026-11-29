@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"
+     fill="none" stroke="currentColor" stroke-width="72"
+     stroke-linecap="round" stroke-linejoin="round" data-adqt-slot="primary">
+  <path d="M512 100A412 412 0 0 1 924 512H664A152 152 0 0 0 512 360Z"
+        fill="currentColor" stroke="none"/>
+  <circle cx="512" cy="512" r="412"/>
+  <circle cx="512" cy="512" r="152"/>
+  <path d="M512 100V360M924 512H664M512 924V664M100 512H360"/>
+</svg>

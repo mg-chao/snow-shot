@@ -865,6 +865,14 @@ bool ShortcutSettings::setSwitchWindowGroup(const shortcuts::ShortcutBindingList
     return setShortcutValue(QStringLiteral("global_shortcuts/switch_window_group"), bindings);
 }
 
+shortcuts::ShortcutBindingList ShortcutSettings::radialMenu() const {
+    return shortcutValue(QStringLiteral("global_shortcuts/radial_menu"));
+}
+
+bool ShortcutSettings::setRadialMenu(const shortcuts::ShortcutBindingList& bindings) const {
+    return setShortcutValue(QStringLiteral("global_shortcuts/radial_menu"), bindings);
+}
+
 shortcuts::ShortcutBindingList ShortcutSettings::globalCanvas() const {
     return shortcutValue(QStringLiteral("global_shortcuts/global_canvas"));
 }

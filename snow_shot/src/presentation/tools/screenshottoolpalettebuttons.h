@@ -129,6 +129,7 @@ struct ScreenshotToolPaletteOptionPopoverEditorConfig {
     QString contentObjectName;
     QVector<ScreenshotToolPaletteOptionPopoverOption> options;
     int optionSpacing = 0;
+    int maximumColumns = 0;
 };
 
 [[nodiscard]] adqt::widgets::AdPopover*

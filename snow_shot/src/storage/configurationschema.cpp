@@ -6,6 +6,7 @@
 #include "snow_shot/proxyconfiguration.h"
 #include "snow_shot/selectiontransitionanimation.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
+#include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/clouduploadconfiguration.h"
 #if SNOW_SHOT_ENABLE_API_CONFIGURATION
@@ -123,6 +124,7 @@ enum class SchemaDefaultKind : quint8 {
 enum class SchemaDefaultFactory : quint8 {
     CloudUpload,
     FloatingToolbar,
+    RadialMenu,
     MoviesDirectory,
     PicturesDirectory,
     DrawingToolbar,
@@ -744,6 +746,7 @@ constexpr SchemaString kSchemaStrings119[] = {u"quick.screenshot",
                                               u"quick.screen-record",
                                               u"quick.screen-record-copy",
                                               u"quick.open-screen-recording-folder",
+                                              u"quick.radial-menu",
                                               u"quick.global-canvas",
                                               u"quick.stitch-selected-images",
                                               u"quick.split-selected-images",
@@ -781,6 +784,7 @@ constexpr SchemaString kSchemaStrings120[] = {u"quick.screenshot",
                                               u"quick.screen-record",
                                               u"quick.screen-record-copy",
                                               u"quick.open-screen-recording-folder",
+                                              u"quick.radial-menu",
                                               u"quick.global-canvas",
                                               u"quick.stitch-selected-images",
                                               u"quick.split-selected-images",
@@ -894,6 +898,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      &kSchemaAllowed0},
     {u"floating_toolbar/placement", emptyObjectDefault(), ConfigurationValueKind::Structured},
     {u"floating_toolbar/layout", factoryDefault(SchemaDefaultFactory::FloatingToolbar),
+     ConfigurationValueKind::Structured},
+    {u"radial_menu/layout", factoryDefault(SchemaDefaultFactory::RadialMenu),
      ConfigurationValueKind::Structured},
 #if SNOW_SHOT_ENABLE_API_CONFIGURATION
     {u"api_configuration/server_url", stringDefault({}), ConfigurationValueKind::String},
@@ -1080,6 +1086,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"global_shortcuts/switch_window_group", emptyArrayDefault(),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
+    {u"global_shortcuts/radial_menu", emptyArrayDefault(), ConfigurationValueKind::StringList,
+     nullptr, nullptr, 2},
     {u"global_shortcuts/global_canvas", emptyArrayDefault(), ConfigurationValueKind::StringList,
      nullptr, nullptr, 2},
     {u"global_shortcuts/stitch_selected_images", emptyArrayDefault(),
@@ -1152,6 +1160,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Structured},
     {u"global_mouse/screenshot_save", emptyObjectDefault(), ConfigurationValueKind::Structured},
     {u"global_mouse/screen_recording", emptyObjectDefault(), ConfigurationValueKind::Structured},
+    {u"global_mouse/radial_menu", emptyObjectDefault(), ConfigurationValueKind::Structured},
     {u"screen_recording/area_history", emptyArrayDefault(), ConfigurationValueKind::Structured},
     {u"screen_recording/enable_microphone", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"screen_recording/enable_system_audio", booleanDefault(true),
@@ -1823,6 +1832,8 @@ QJsonValue materializeFactory(SchemaDefaultFactory factory) {
         return QJsonObject{
             {QStringLiteral("positions"), jsonArray(defaultFloatingToolbarLayout().positions)},
             {QStringLiteral("hidden"), jsonArray(defaultFloatingToolbarLayout().hidden)}};
+    case SchemaDefaultFactory::RadialMenu:
+        return radialMenuLayoutToJson(defaultRadialMenuLayout());
     case SchemaDefaultFactory::MoviesDirectory:
         return defaultOutputDirectory(QStandardPaths::MoviesLocation);
     case SchemaDefaultFactory::PicturesDirectory:
@@ -2981,6 +2992,12 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
             {QStringLiteral("x"), x},
             {QStringLiteral("y"), y}};
         return {result, true, result != input};
+    }
+    if (key == radialMenuLayoutKey()) {
+        if (!value.isArray())
+            return {};
+        const auto layout = radialMenuLayoutToJson(radialMenuLayoutFromJson(value.toArray()));
+        return {layout, true, layout != value};
     }
     if (key == QStringLiteral("floating_toolbar/layout")) {
         return normalizeToolbarLayout(value, floatingToolbarItemIds(),

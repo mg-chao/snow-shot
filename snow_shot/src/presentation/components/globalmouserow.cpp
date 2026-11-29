@@ -48,6 +48,8 @@ adqt::icons::IconRef actionIcon(settings::SettingsGlobalMouseAction action) {
         return custom_outlined_icons::Save();
     case settings::SettingsGlobalMouseAction::ScreenshotQuickSave:
         return custom_outlined_icons::QuickSave();
+    case settings::SettingsGlobalMouseAction::RadialMenu:
+        return custom_outlined_icons::WheelMenu();
     case settings::SettingsGlobalMouseAction::ScreenRecording:
         return custom_outlined_icons::RecordScreen();
     }

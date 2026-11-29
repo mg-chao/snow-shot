@@ -713,6 +713,12 @@ void configureScreenshotColorPickerWindow(QWidget* widget) {
     registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Screenshot, true);
 }
 
+void configureRadialMenuWindow(QWidget* widget) {
+    macos::configureWindowCursorUpdates(widget);
+    configureControlledWindowDragging(widget, true);
+    registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Screenshot, true);
+}
+
 void configureScreenRecordingAreaWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     // The recording controller owns minimum extents and edge crossing. AppKit's

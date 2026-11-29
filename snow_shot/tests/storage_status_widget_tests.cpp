@@ -839,7 +839,7 @@ void recordingToolbarToolsCanMoveStackHideAndReset() {
     require(
         surface != nullptr && hidden != nullptr && guidance != nullptr &&
             surface->accessibleName() == QStringLiteral("Recording toolbar preview") &&
-            guidance->text().contains(QStringLiteral("Recording duration and Separator component")),
+            guidance->text().contains(QStringLiteral("Recording duration and separator component")),
         "recording editor must explain its two standalone controls");
     const auto buttonFor = [&editor](const QString& id) {
         auto* button = editor->findChild<QAbstractButton*>(
@@ -928,7 +928,7 @@ void recordingToolbarToolsCanMoveStackHideAndReset() {
     require(buttonFor(QStringLiteral("start-stop"))->accessibleName() ==
                     QStringLiteral("Translated: Start / stop recording") &&
                 buttonFor(QStringLiteral("copy"))->toolTip() ==
-                    QStringLiteral("Translated: Copy recording content") &&
+                    QStringLiteral("Translated: Copy recording") &&
                 surface->accessibleName() ==
                     QStringLiteral("Translated: Recording toolbar preview") &&
                 guidance->text().startsWith(QStringLiteral("Translated: ")),

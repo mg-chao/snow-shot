@@ -15,6 +15,7 @@
 #include "snow_shot/platform/macos/loginitemservice.h"
 #include "snow_shot/platform/windows/administratorlaunch.h"
 #include "snow_shot/platform/windows/shellcontextmenuregistration.h"
+#include "snow_shot/storage/radialmenusettings.h"
 
 #include <QObject>
 #include <QHash>
@@ -172,6 +173,13 @@ class SettingsBackend : public QObject {
     [[nodiscard]] virtual bool
     applyToolbarLayout(storage::ScreenshotToolbarLayoutKind kind,
                        const storage::ScreenshotToolbarLayout& layout) = 0;
+
+    [[nodiscard]] virtual storage::RadialMenuLayout radialMenuLayout() const {
+        return storage::defaultRadialMenuLayout();
+    }
+    [[nodiscard]] virtual bool applyRadialMenuLayout(const storage::RadialMenuLayout&) {
+        return false;
+    }
 
     [[nodiscard]] virtual CloudUploadSettings cloudUploadSettings() const {
         return {};
@@ -374,6 +382,8 @@ class BuiltInSettingsBackend final : public SettingsBackend {
     toolbarLayout(storage::ScreenshotToolbarLayoutKind kind) const override;
     [[nodiscard]] bool applyToolbarLayout(storage::ScreenshotToolbarLayoutKind kind,
                                           const storage::ScreenshotToolbarLayout& layout) override;
+    [[nodiscard]] storage::RadialMenuLayout radialMenuLayout() const override;
+    [[nodiscard]] bool applyRadialMenuLayout(const storage::RadialMenuLayout& layout) override;
     [[nodiscard]] GlobalShortcutRegistrationState
     shortcutState(GlobalShortcutAction action) const override;
     [[nodiscard]] GlobalShortcutValidationResult

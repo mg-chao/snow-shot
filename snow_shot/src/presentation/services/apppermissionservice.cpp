@@ -54,11 +54,12 @@ AppPermissions requiredPermissions(GlobalShortcutAction action, bool /*microphon
     }
     return {};
 }
-AppPermissions requiredPermissions(settings::SettingsGlobalMouseAction /*action*/,
+AppPermissions requiredPermissions(settings::SettingsGlobalMouseAction action,
                                    bool /*microphoneEnabled*/) {
-    AppPermissions result{AppPermission::ScreenRecording, AppPermission::Accessibility,
-                          AppPermission::InputMonitoring};
-    return result;
+    if (action == settings::SettingsGlobalMouseAction::RadialMenu)
+        return {AppPermission::Accessibility, AppPermission::InputMonitoring};
+    return {AppPermission::ScreenRecording, AppPermission::Accessibility,
+            AppPermission::InputMonitoring};
 }
 AppPermissions pagePermissions(bool mousePage, bool microphoneEnabled, bool selectedTextEnabled) {
     AppPermissions result{AppPermission::ScreenRecording};

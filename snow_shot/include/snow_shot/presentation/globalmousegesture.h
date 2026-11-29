@@ -22,6 +22,12 @@ globalMouseBinding(settings::SettingsGlobalMouseAction action,
 struct GlobalMouseConfiguration {
     QVector<GlobalMouseBinding> bindings;
     bool captureAvailable = false;
+    bool radialMenuAvailable = false;
+
+    [[nodiscard]] bool allows(settings::SettingsGlobalMouseAction action) const {
+        return action == settings::SettingsGlobalMouseAction::RadialMenu ? radialMenuAvailable
+                                                                         : captureAvailable;
+    }
 };
 
 struct GlobalMouseInput {

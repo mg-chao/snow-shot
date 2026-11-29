@@ -38,6 +38,16 @@ toggleWindowUnderCursorAlwaysOnTop(const WindowAlwaysOnTopAccess& access,
 [[nodiscard]] WindowAlwaysOnTopResult
 toggleWindowUnderCursorAlwaysOnTop(const LocalWindowAlwaysOnTopHandler& localHandler = {});
 
+// The explicit point is in physical desktop pixels. The caller dismisses its
+// overlay before hit testing, and the handle prevents that overlay being toggled.
+[[nodiscard]] WindowAlwaysOnTopResult
+toggleWindowAtPointAlwaysOnTop(const WindowAlwaysOnTopAccess& access, const QPoint& position,
+                               WId excludedWindow,
+                               const LocalWindowAlwaysOnTopHandler& localHandler = {});
+[[nodiscard]] WindowAlwaysOnTopResult
+toggleWindowAtPointAlwaysOnTop(const QPoint& position, WId excludedWindow,
+                               const LocalWindowAlwaysOnTopHandler& localHandler = {});
+
 } // namespace snow_shot::platform::windows
 
 #endif // SNOW_SHOT_PLATFORM_WINDOWS_WINDOWALWAYSONTOP_H

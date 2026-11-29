@@ -131,6 +131,7 @@ struct EditorDescriptor {
     const char* translationContext = nullptr;
     const char* label = nullptr;
     Icon icon = Icon::Shape;
+    adqt::icons::IconRef iconOverride = {};
 };
 
 [[nodiscard]] inline const QVector<Descriptor>& descriptors() {
@@ -357,40 +358,6 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
     if (kind == storage::ScreenshotToolbarLayoutKind::RecordingActionTools) {
         return recordingDescriptors();
     }
-    if (kind == storage::ScreenshotToolbarLayoutKind::FloatingTools) {
-        auto result = actionDescriptors();
-        const auto ids = storage::floatingToolbarItemIds();
-        result.removeIf([&ids](const EditorDescriptor& item) {
-            return !ids.contains(QString::fromLatin1(item.id));
-        });
-        for (auto& item : result) {
-            if (QLatin1String(item.id) == QLatin1String("record-screen")) {
-                item.translationContext = "FloatingToolbar";
-                item.label = QT_TRANSLATE_NOOP("FloatingToolbar", "Screen recording");
-            }
-        }
-        result.prepend({"screenshot-delay", "FloatingToolbar",
-                        QT_TRANSLATE_NOOP("FloatingToolbar", "Run after %1 seconds"),
-                        Icon::ScreenshotDelay});
-        result.prepend({"screenshot", "FloatingToolbar",
-                        QT_TRANSLATE_NOOP("FloatingToolbar", "Screenshot"), Icon::Screenshot});
-        result.append({"screenshot-history", "FloatingToolbar",
-                       QT_TRANSLATE_NOOP("FloatingToolbar", "Screenshot history"),
-                       Icon::ScreenshotHistory});
-        result.append({"global-canvas", "FloatingToolbar",
-                       QT_TRANSLATE_NOOP("FloatingToolbar", "Full-screen canvas"),
-                       Icon::FullScreenCanvas});
-        result.append({"stitch-selected-images", "FloatingToolbar",
-                       QT_TRANSLATE_NOOP("FloatingToolbar", "Stitch selected images"),
-                       Icon::ImageStitching});
-        result.append({"split-selected-images", "FloatingToolbar",
-                       QT_TRANSLATE_NOOP("FloatingToolbar", "Split selected images"),
-                       Icon::ImageSplitting});
-        result.append({"edit-selected-images", "FloatingToolbar",
-                       QT_TRANSLATE_NOOP("FloatingToolbar", "Edit selected images"),
-                       Icon::ImageEditing});
-        return result;
-    }
     if (kind == storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
         QVector<EditorDescriptor> result;
         for (const auto& descriptor : actionDescriptors()) {
@@ -523,6 +490,8 @@ defaultPositions(storage::ScreenshotToolbarLayoutKind kind) {
 }
 
 [[nodiscard]] inline QStringList defaultOrder(storage::ScreenshotToolbarLayoutKind kind) {
+    if (kind == storage::ScreenshotToolbarLayoutKind::FloatingTools)
+        return storage::floatingToolbarItemIds();
     QStringList result;
     const QVector<EditorDescriptor> definitions = editorDescriptors(kind);
     result.reserve(definitions.size());

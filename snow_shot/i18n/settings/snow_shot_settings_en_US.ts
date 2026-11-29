@@ -1433,6 +1433,25 @@
         </message>
     </context>
     <context>
+        <name>RadialMenuEditor</name>
+        <message>
+            <source>Could not save the wheel layout</source>
+            <translation>Could not save the wheel layout</translation>
+        </message>
+        <message>
+            <source>Drag tools here to hide them from the wheel menu</source>
+            <translation>Drag tools here to hide them from the wheel menu</translation>
+        </message>
+        <message>
+            <source>Hidden wheel menu tools</source>
+            <translation>Hidden wheel menu tools</translation>
+        </message>
+        <message>
+            <source>Wheel menu preview</source>
+            <translation>Wheel menu preview</translation>
+        </message>
+    </context>
+    <context>
         <name>RecordingToolbarEditorSettingsWidget</name>
         <message>
             <source>Close recording</source>
@@ -2407,6 +2426,10 @@
             <translation>Choose the translation service or AI model</translation>
         </message>
         <message>
+            <source>Choose tools for each wheel sector</source>
+            <translation>Choose tools for each wheel sector</translation>
+        </message>
+        <message>
             <source>Choose what happens automatically when text recognition completes</source>
             <translation>Choose what happens automatically when text recognition completes</translation>
         </message>
@@ -3001,6 +3024,10 @@
         <message>
             <source>Draw solid grid lines along the screenshot selection edges</source>
             <translation>Draw solid grid lines along the screenshot selection edges</translation>
+        </message>
+        <message>
+            <source>Drop tools into wheel sectors to arrange them</source>
+            <translation>Drop tools into wheel sectors to arrange them</translation>
         </message>
         <message>
             <source>Duplicate latest region</source>
@@ -3937,6 +3964,10 @@
         <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>Open the screenshot history page in the main window</translation>
+        </message>
+        <message>
+            <source>Open the wheel menu at the pointer</source>
+            <translation>Open the wheel menu at the pointer</translation>
         </message>
         <message>
             <source>OpenAI-compatible Chat Completions</source>
@@ -5503,8 +5534,8 @@
             <translation>Tray</translation>
         </message>
         <message>
-            <source>Tray &amp; floating toolbar</source>
-            <translation>Tray &amp; floating toolbar</translation>
+            <source>Tray and Auxiliary Tools</source>
+            <translation>Tray and Auxiliary Tools</translation>
         </message>
         <message>
             <source>Tray appearance</source>
@@ -5677,6 +5708,18 @@
         <message>
             <source>WebP</source>
             <translation>WebP</translation>
+        </message>
+        <message>
+            <source>Wheel Menu</source>
+            <translation>Wheel Menu</translation>
+        </message>
+        <message>
+            <source>Wheel layout</source>
+            <translation>Wheel layout</translation>
+        </message>
+        <message>
+            <source>Wheel menu</source>
+            <translation>Wheel menu</translation>
         </message>
         <message>
             <source>When pinning duplicate content</source>
