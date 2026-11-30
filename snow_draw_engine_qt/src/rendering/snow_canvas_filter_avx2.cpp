@@ -1,6 +1,7 @@
 #include "snow_canvas_filter_avx2.h"
 
 #include <algorithm>
+#include <array>
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
@@ -40,6 +41,167 @@ bool copyRowsAvx2(ConstImageView source, ImageView destination, int beginRow, in
 #endif
 }
 
+int verticalBoxBlurAvx2(ConstImageView source, ImageView destination, int radius,
+                        std::uint32_t reciprocal, int beginRow, int endRow) {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    // A 16-bit lane can hold the sum of 257 eight-bit samples.
+    if (radius > 128 || beginRow >= endRow)
+        return 0;
+
+    constexpr int pixelsPerBand = 64;
+    constexpr int pixelsPerVector = 8;
+    constexpr int bytesPerVector = pixelsPerVector * sizeof(QRgb);
+    const int vectorWidth = source.width - source.width % pixelsPerVector;
+    const auto zero = _mm256_setzero_si256();
+    const auto multiplier = _mm256_set1_epi32(static_cast<int>(reciprocal));
+    const auto bias = _mm256_set1_epi32(1 << 23);
+    const auto average = [=](__m256i sum) {
+        // Use the scalar box pass's fixed-point rounding.
+        const auto widenLow = _mm256_unpacklo_epi16(sum, zero);
+        const auto widenHigh = _mm256_unpackhi_epi16(sum, zero);
+        const auto normalize = [&](const __m256i channels) {
+            return _mm256_srli_epi32(
+                _mm256_add_epi32(_mm256_mullo_epi32(channels, multiplier), bias), 24);
+        };
+        return _mm256_packus_epi32(normalize(widenLow), normalize(widenHigh));
+    };
+    const auto row = [source](int y) {
+        return source.data + qsizetype(std::clamp(y, 0, source.height - 1)) * source.stride;
+    };
+    struct Sum {
+        __m256i low;
+        __m256i high;
+    };
+    for (int left = 0; left < vectorWidth; left += pixelsPerBand) {
+        const int vectors = std::min(pixelsPerBand, vectorWidth - left) / pixelsPerVector;
+        const qsizetype offset = qsizetype(left) * qsizetype(sizeof(QRgb));
+        std::array<Sum, pixelsPerBand / pixelsPerVector> sums{};
+        for (int dy = -radius; dy <= radius; ++dy) {
+            const auto* input = row(beginRow + dy) + offset;
+            for (int i = 0; i < vectors; ++i) {
+                const auto pixels = _mm256_loadu_si256(
+                    reinterpret_cast<const __m256i*>(input + i * bytesPerVector));
+                auto& sum = sums[static_cast<std::size_t>(i)];
+                sum.low = _mm256_add_epi16(sum.low, _mm256_unpacklo_epi8(pixels, zero));
+                sum.high = _mm256_add_epi16(sum.high, _mm256_unpackhi_epi8(pixels, zero));
+            }
+        }
+        for (int y = beginRow; y < endRow; ++y) {
+            auto* output = destination.data + qsizetype(y) * destination.stride + offset;
+            const auto* removed = row(y - radius) + offset;
+            const auto* added = row(y + radius + 1) + offset;
+            for (int i = 0; i < vectors; ++i) {
+                auto& sum = sums[static_cast<std::size_t>(i)];
+                const auto pixels = _mm256_packus_epi16(average(sum.low), average(sum.high));
+                const int column = i * bytesPerVector;
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(output + column), pixels);
+                const auto out =
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(removed + column));
+                const auto in =
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(added + column));
+                sum.low =
+                    _mm256_add_epi16(sum.low, _mm256_sub_epi16(_mm256_unpacklo_epi8(in, zero),
+                                                               _mm256_unpacklo_epi8(out, zero)));
+                sum.high =
+                    _mm256_add_epi16(sum.high, _mm256_sub_epi16(_mm256_unpackhi_epi8(in, zero),
+                                                                _mm256_unpackhi_epi8(out, zero)));
+            }
+        }
+    }
+    return vectorWidth;
+#else
+    Q_UNUSED(source);
+    Q_UNUSED(destination);
+    Q_UNUSED(radius);
+    Q_UNUSED(reciprocal);
+    Q_UNUSED(beginRow);
+    Q_UNUSED(endRow);
+    return 0;
+#endif
+}
+
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+namespace {
+
+template <int Radius>
+void horizontalSmallBox(ConstImageView source, ImageView destination, int beginRow, int endRow) {
+    constexpr int count = Radius * 2 + 1;
+    constexpr int reciprocal = (65536 + count - 1) / count;
+    static_assert(count <= 7 && 255 * count + Radius < 65536 / count);
+    const auto zero = _mm256_setzero_si256();
+    const auto bias = _mm256_set1_epi16(Radius);
+    const auto multiplier = _mm256_set1_epi16(reciprocal);
+    const auto average = [=](__m256i sum) {
+        // The rounded quotient is exact for the full input range of these odd windows.
+        return _mm256_mulhi_epu16(_mm256_add_epi16(sum, bias), multiplier);
+    };
+    for (int y = beginRow; y < endRow; ++y) {
+        const auto* input =
+            reinterpret_cast<const QRgb*>(source.data + qsizetype(y) * source.stride);
+        auto* output =
+            reinterpret_cast<QRgb*>(destination.data + qsizetype(y) * destination.stride);
+        const auto edge = [&](int x) {
+            int red = Radius, green = Radius, blue = Radius, alpha = Radius;
+            for (int dx = -Radius; dx <= Radius; ++dx) {
+                const QRgb pixel = input[std::clamp(x + dx, 0, source.width - 1)];
+                red += qRed(pixel);
+                green += qGreen(pixel);
+                blue += qBlue(pixel);
+                alpha += qAlpha(pixel);
+            }
+            output[x] = qRgba(red / count, green / count, blue / count, alpha / count);
+        };
+        for (int x = 0; x < Radius; ++x)
+            edge(x);
+        int x = Radius;
+        for (; x + 8 <= source.width - Radius; x += 8) {
+            auto low = zero;
+            auto high = zero;
+            for (int dx = -Radius; dx <= Radius; ++dx) {
+                const auto pixels =
+                    _mm256_loadu_si256(reinterpret_cast<const __m256i*>(input + x + dx));
+                low = _mm256_add_epi16(low, _mm256_unpacklo_epi8(pixels, zero));
+                high = _mm256_add_epi16(high, _mm256_unpackhi_epi8(pixels, zero));
+            }
+            _mm256_storeu_si256(reinterpret_cast<__m256i*>(output + x),
+                                _mm256_packus_epi16(average(low), average(high)));
+        }
+        for (; x < source.width; ++x)
+            edge(x);
+    }
+}
+
+} // namespace
+#endif
+
+bool horizontalSmallBoxBlurAvx2(ConstImageView source, ImageView destination, int radius,
+                                int beginRow, int endRow) {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    if (source.width < 16 || beginRow >= endRow)
+        return false;
+    switch (radius) {
+    case 1:
+        horizontalSmallBox<1>(source, destination, beginRow, endRow);
+        return true;
+    case 2:
+        horizontalSmallBox<2>(source, destination, beginRow, endRow);
+        return true;
+    case 3:
+        horizontalSmallBox<3>(source, destination, beginRow, endRow);
+        return true;
+    default:
+        return false;
+    }
+#else
+    Q_UNUSED(source);
+    Q_UNUSED(destination);
+    Q_UNUSED(radius);
+    Q_UNUSED(beginRow);
+    Q_UNUSED(endRow);
+    return false;
+#endif
+}
+
 bool downsampleFourTapAvx2(ConstImageView source, int sourceLeft, int sourceTop, int sourceRight,
                            int sourceBottom, ImageView destination, int factor, int beginRow,
                            int endRow) {
@@ -49,6 +211,11 @@ bool downsampleFourTapAvx2(ConstImageView source, int sourceLeft, int sourceTop,
     }
     bool executed = false;
     const __m256i zero = _mm256_setzero_si256();
+    const int completeColumns = std::min(destination.width, (sourceRight - sourceLeft) / factor);
+    const auto columnOffsets =
+        _mm256_mullo_epi32(_mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7), _mm256_set1_epi32(factor));
+    const int firstSample = factor / 4;
+    const int secondSample = (factor * 3) / 4;
     for (int y = beginRow; y < endRow; ++y) {
         const int top = sourceTop + y * factor;
         const int bottom = std::min(sourceBottom, top + factor);
@@ -61,27 +228,14 @@ bool downsampleFourTapAvx2(ConstImageView source, int sourceLeft, int sourceTop,
         auto* output = reinterpret_cast<std::uint32_t*>(
             destination.data + static_cast<qsizetype>(y) * destination.stride);
         int x = 0;
-        alignas(32) int firstIndices[8];
-        alignas(32) int secondIndices[8];
-        for (; x + 8 <= destination.width; x += 8) {
-            bool full = y0 != y1;
-            for (int lane = 0; lane < 8; ++lane) {
-                const int left = sourceLeft + (x + lane) * factor;
-                const int right = std::min(sourceRight, left + factor);
-                firstIndices[lane] = left + (right - left) / 4;
-                secondIndices[lane] = left + ((right - left) * 3) / 4;
-                full = full && firstIndices[lane] != secondIndices[lane];
-            }
-            if (!full) {
-                break;
-            }
-            const __m256i first = _mm256_load_si256(reinterpret_cast<const __m256i*>(firstIndices));
-            const __m256i second =
-                _mm256_load_si256(reinterpret_cast<const __m256i*>(secondIndices));
-            const __m256i a = _mm256_i32gather_epi32(line0, first, 4);
-            const __m256i b = _mm256_i32gather_epi32(line0, second, 4);
-            const __m256i c = _mm256_i32gather_epi32(line1, first, 4);
-            const __m256i d = _mm256_i32gather_epi32(line1, second, 4);
+        // Unclipped blocks share one vector of offsets. Partial edge blocks
+        // use the scalar samples below.
+        for (; y0 != y1 && x + 8 <= completeColumns; x += 8) {
+            const int left = sourceLeft + x * factor;
+            const __m256i a = _mm256_i32gather_epi32(line0 + left + firstSample, columnOffsets, 4);
+            const __m256i b = _mm256_i32gather_epi32(line0 + left + secondSample, columnOffsets, 4);
+            const __m256i c = _mm256_i32gather_epi32(line1 + left + firstSample, columnOffsets, 4);
+            const __m256i d = _mm256_i32gather_epi32(line1 + left + secondSample, columnOffsets, 4);
             const __m256i low = _mm256_srli_epi16(
                 _mm256_add_epi16(
                     _mm256_add_epi16(_mm256_unpacklo_epi8(a, zero), _mm256_unpacklo_epi8(b, zero)),
@@ -455,6 +609,92 @@ bool colorMaskedAvx2(ConstImageView source, ImageView destination, AlphaView mas
 #endif
 
 } // namespace
+
+void blendMosaicRowAvx2(QRgb* destination, const QRgb* samples, const uchar* mask, int count,
+                        int mix) {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    int x = 0;
+    for (; x + 8 <= count; x += 8) {
+        auto* out = reinterpret_cast<__m256i*>(destination + x);
+        const auto effect = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(samples + x));
+        if (mask == nullptr) {
+            _mm256_storeu_si256(out, blendConstant(_mm256_loadu_si256(out), effect, mix));
+            continue;
+        }
+        const auto coverage = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(mask + x));
+        if (_mm_testz_si128(coverage, coverage))
+            continue;
+        if ((_mm_movemask_epi8(_mm_cmpeq_epi8(coverage, _mm_set1_epi8(-1))) & 0xff) == 0xff) {
+            _mm256_storeu_si256(out, effect);
+            continue;
+        }
+        _mm256_storeu_si256(
+            out, blendVariable(_mm256_loadu_si256(out), effect, _mm256_cvtepu8_epi32(coverage)));
+    }
+    for (; x < count; ++x) {
+        const int coverage = mask == nullptr ? mix : mask[x];
+        if (coverage != 0)
+            destination[x] = blendPixel(destination[x], samples[x], coverage);
+    }
+#else
+    Q_UNUSED(destination);
+    Q_UNUSED(samples);
+    Q_UNUSED(mask);
+    Q_UNUSED(count);
+    Q_UNUSED(mix);
+#endif
+}
+
+int embossSpanAvx2(const QRgb* negative, const QRgb* positive, const QRgb* center,
+                   QRgb* destination, const uchar* mask, int count, const double* response,
+                   int mix) {
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+    const auto rgbSum = [](__m256i pixels) {
+        const auto pairs = _mm256_maddubs_epi16(pixels, _mm256_set1_epi32(0x00010101));
+        return _mm256_madd_epi16(pairs, _mm256_set1_epi16(1));
+    };
+    const auto shade = [&](const __m128i index, const __m128i alpha) {
+        const auto gray = _mm256_i32gather_pd(response, index, 8);
+        // The response is nonnegative, so this is qRound(gray * alpha).
+        return _mm256_cvttpd_epi32(
+            _mm256_add_pd(_mm256_mul_pd(gray, _mm256_cvtepi32_pd(alpha)), _mm256_set1_pd(0.5)));
+    };
+    int x = 0;
+    for (; x + 8 <= count; x += 8) {
+        const auto from = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(negative + x));
+        const auto to = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(positive + x));
+        const auto middle = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(center + x));
+        const auto index =
+            _mm256_add_epi32(_mm256_sub_epi32(rgbSum(to), rgbSum(from)), _mm256_set1_epi32(765));
+        const auto alpha = _mm256_srli_epi32(middle, 24);
+        const auto firstGray = shade(_mm256_castsi256_si128(index), _mm256_castsi256_si128(alpha));
+        const auto lastGray =
+            shade(_mm256_extracti128_si256(index, 1), _mm256_extracti128_si256(alpha, 1));
+        const auto gray = _mm256_inserti128_si256(_mm256_castsi128_si256(firstGray), lastGray, 1);
+        auto result = _mm256_or_si256(_mm256_mullo_epi32(gray, _mm256_set1_epi32(0x00010101)),
+                                      _mm256_slli_epi32(alpha, 24));
+        auto* out = reinterpret_cast<__m256i*>(destination + x);
+        if (mask != nullptr) {
+            const auto coverage = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(mask + x));
+            result = blendVariable(_mm256_loadu_si256(out), result, _mm256_cvtepu8_epi32(coverage));
+        } else if (mix != 255) {
+            result = blendConstant(_mm256_loadu_si256(out), result, mix);
+        }
+        _mm256_storeu_si256(out, result);
+    }
+    return x;
+#else
+    Q_UNUSED(negative);
+    Q_UNUSED(positive);
+    Q_UNUSED(center);
+    Q_UNUSED(destination);
+    Q_UNUSED(mask);
+    Q_UNUSED(count);
+    Q_UNUSED(response);
+    Q_UNUSED(mix);
+    return 0;
+#endif
+}
 
 bool brightnessRectAvx2(ConstImageView source, ImageView destination, AlphaView mask,
                         QPoint maskOrigin, const QRect& pixels, int scale, int mix) {

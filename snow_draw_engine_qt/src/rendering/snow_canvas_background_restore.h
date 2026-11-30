@@ -1,10 +1,7 @@
 #pragma once
 
-#include "snow_canvas_filter_tile_cache.h"
-
 #include <QImage>
 #include <QRect>
-#include <memory>
 
 class SnowCanvasSceneItem;
 struct SceneDisplayInfo;
@@ -29,12 +26,10 @@ bool hasCoverage(const SnowCanvasSceneItem& item,
                  snow_canvas_pen_mask::PenMaskAtlas& atlas,
                  const snow_canvas_filter_render::ExecutionOptions& execution);
 
-const QImage*
-originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
-                   const QRect& physicalBounds, qreal dpr,
-                   snow_canvas_filter_render::RenderWorkspace& workspace,
-                   std::shared_ptr<const snow_canvas_filter_tile_cache::Entry>& retained,
-                   snow_canvas_renderer::FilterRenderDiagnostics& diagnostics);
+QImage originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
+                          const QRect& physicalBounds, qreal dpr,
+                          snow_canvas_filter_render::RenderWorkspace& workspace,
+                          snow_canvas_renderer::FilterRenderDiagnostics& diagnostics);
 
 bool apply(const QImage& original, QImage& destination, const SnowCanvasSceneItem& item,
            const snow_canvas_renderer::FilterFrameInfo& geometry, const SceneDisplayInfo& info,

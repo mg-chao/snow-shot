@@ -13,6 +13,8 @@
 #include "snow_draw_engine_qt/snow_canvas_image.h"
 #include "../../test-support/virtualmemory.h"
 
+#include <snow/memory/pixel_buffer.h>
+
 #include <QApplication>
 #include <QColor>
 #include <QColorSpace>
@@ -2302,6 +2304,34 @@ void scaledFilteredExportMatchesPreparedBackdrop() {
         check(smallFrame, {{smallSource, smallFrame}}, QSize(side, side));
 }
 
+void mappedScaledFilteredExportPreservesTransparentGaps() {
+    SnowCanvasRuntime runtime;
+    require(
+        !runtime
+             .applyAnnotationTransaction(QByteArrayLiteral(
+                 R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[0,0,320,256],"style":{"filter":"gaussian_blur","strength":0.5}}]})"))
+             .isEmpty(),
+        "the mapped export fixture must filter the full frame");
+
+    QImage source(320, 256, QImage::Format_ARGB32_Premultiplied);
+    source.fill(QColor(40, 135, 220, 128));
+    const QRectF frame(source.rect());
+    const QList<CanvasExportSource> sources{{source, frame, QRectF(0, 0, 160, 256)}};
+    const QSize outputSize(640, 512);
+    const auto prepared = SnowCanvasRuntime::renderImageSourcesToImage(frame, outputSize, sources);
+    require(!prepared.isNull(), "the mapped export fixture must prepare a backdrop");
+    const auto expected = runtime.renderToImage(frame, outputSize, sources, prepared);
+    const auto actual = runtime.renderToImage(frame, outputSize, sources);
+    const auto diagnostics = snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread();
+    require(diagnostics.peakWorkingPixelCount * sizeof(QRgb) >=
+                snow::memory::kMappedPixelBufferMinimum,
+            "scaled source replay must exercise a mapped compositor scratch raster");
+    require(!actual.isNull() && actual != prepared && actual == expected,
+            "scaled source replay on mapped scratch must match the prepared filtered backdrop");
+    require(actual.pixel(480, 256) == 0,
+            "mapped scratch must preserve transparency outside the replayed source coverage");
+}
+
 void annotatedExportUsesDirectSourceFastPath() {
     SnowCanvasRuntime runtime;
     SnowCanvasWidget canvas(runtime);
@@ -2446,11 +2476,13 @@ void maskedKernelsMatchAcrossBackendsAndRespectBlurMemoryBound() {
     }
     const QRect affected(3, 2, size.width() - 8, size.height() - 7);
     const QImage croppedMask = mask.copy(affected);
-    for (std::uint32_t type : {2u, 3u, 4u, 6u}) {
+    for (std::uint32_t type : {0u, 2u, 3u, 4u, 6u}) {
         for (double strength : {0.0, 0.2, 0.5, 0.63, 1.0}) {
             snow_canvas_filter_render::Parameters parameters;
             parameters.type = type;
             parameters.strength = strength;
+            parameters.logicalBlockSize = 7.0;
+            parameters.gridOriginInImage = QPointF(3.0, -2.0);
             QImage scalar = destination;
             QImage optimized = destination;
             require(snow_canvas_filter_render::applyMasked(
@@ -4335,6 +4367,7 @@ int main(int argc, char** argv) {
         plainExportUsesDirectSourceFastPath();
         nativeFilteredExportPreservesTranslucentBackdrop();
         scaledFilteredExportMatchesPreparedBackdrop();
+        mappedScaledFilteredExportPreservesTransparentGaps();
         annotatedExportUsesDirectSourceFastPath();
         runtimeExportPreservesOffscreenSourceBoundaries();
         runtimeExportUsesExactFractionalProjection();
@@ -4425,6 +4458,7 @@ int main(int argc, char** argv) {
     plainExportUsesDirectSourceFastPath();
     nativeFilteredExportPreservesTranslucentBackdrop();
     scaledFilteredExportMatchesPreparedBackdrop();
+    mappedScaledFilteredExportPreservesTransparentGaps();
     annotatedExportUsesDirectSourceFastPath();
     scalarAvx2AndThreadingProduceIdenticalPixels();
     maskedKernelsMatchAcrossBackendsAndRespectBlurMemoryBound();

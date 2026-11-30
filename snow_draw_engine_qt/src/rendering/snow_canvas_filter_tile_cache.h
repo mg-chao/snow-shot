@@ -55,6 +55,9 @@ struct Diagnostics {
 std::shared_ptr<const Entry> find(const Key& key, Diagnostics* diagnostics = nullptr);
 bool store(const Key& key, const QImage& image, const QRect& physicalRect,
            Diagnostics* diagnostics = nullptr);
+// The image must own its pixels. Renderer workspace views can be reused independently.
+bool storeOwned(const Key& key, QImage image, const QRect& physicalRect,
+                Diagnostics* diagnostics = nullptr);
 
 void invalidateNamespace(const void* canvasNamespace);
 void invalidateRegion(const void* canvasNamespace, const QRect& logicalRegion,

@@ -7,7 +7,9 @@ batching, mask composition, filtering, retained filter-source tile behavior, and
 The workflow suite covers widget input and painting, pinned reference rebuilds and zoom, and
 runtime export for every canvas filter type. The
 [initial performance report](snow_canvas_filter_optimization.md) and
-[24-round follow-up](snow_canvas_filter_followup.md) record the measurements.
+[24-round ARM64 follow-up](snow_canvas_filter_followup.md) record the macOS measurements.
+The [Windows study](snow_canvas_filter_windows_optimization.md) records the Windows x64
+baseline, end-to-end filter trace, and optimization rounds.
 
 `snow-canvas-pen-filter-pipeline-benchmark` measures the interactive path from batched pointer
 input through Rust composition, the incremental C ABI, the C++ display cache, mask generation,

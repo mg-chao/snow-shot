@@ -128,16 +128,21 @@ bool store(const Key& key, const QImage& image, const QRect& physicalRect,
     if (key.canvasNamespace == nullptr || image.isNull() || physicalRect.isEmpty()) {
         return false;
     }
-    std::shared_ptr<Entry> retainedEntry;
-    std::size_t bytes = 0;
     try {
-        retainedEntry = std::make_shared<Entry>();
-        retainedEntry->image = snowCanvasCopyImage(image);
-        retainedEntry->physicalRect = physicalRect;
-        if (retainedEntry->image.isNull()) {
-            return false;
-        }
-        bytes = imageBytes(retainedEntry->image);
+        return storeOwned(key, snowCanvasCopyImage(image), physicalRect, diagnostics);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+
+bool storeOwned(const Key& key, QImage image, const QRect& physicalRect, Diagnostics* diagnostics) {
+    if (key.canvasNamespace == nullptr || image.isNull() || physicalRect.isEmpty())
+        return false;
+
+    const std::size_t bytes = imageBytes(image);
+    std::shared_ptr<Entry> retainedEntry;
+    try {
+        retainedEntry = std::make_shared<Entry>(Entry{std::move(image), physicalRect});
     } catch (const std::bad_alloc&) {
         return false;
     }
