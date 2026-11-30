@@ -2031,6 +2031,8 @@ endif()
 set(SNOW_SHOT_IMAGE_EDITING_SOURCES
     include/snow_shot/presentation/imageeditingdocument.h
     include/snow_shot/presentation/imageeditingcanvas.h
+    include/snow_shot/presentation/imageeditingmode.h
+    include/snow_shot/presentation/imageeditingstrip.h
     include/snow_shot/presentation/imageeditingwindow.h
     src/presentation/imageediting/imageeditingdocument.cpp
     src/presentation/imageediting/imageeditingexportcontroller.cpp
@@ -5778,6 +5780,12 @@ if(SNOW_SHOT_BUILD_TESTS)
             LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60
             ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     endforeach()
+    add_test(NAME snow-shot-image-editing-strip-tools-tests
+        COMMAND snow-shot-pinned-window-tests --image-editing-only --image-editing-strip-tools-only
+            -platform offscreen)
+    set_tests_properties(snow-shot-image-editing-strip-tools-tests PROPERTIES
+        LABELS "unit" SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-image-editing-lifetime-tests
         COMMAND snow-shot-pinned-window-tests --image-editing-only
             --image-editing-lifetime-only -platform offscreen)

@@ -1,4 +1,5 @@
 use super::*;
+use snow_draw_engine_document::ImageStripEdit;
 
 impl Engine {
     pub fn host_history_state(&self, direction: i32) -> u64 {
@@ -33,6 +34,23 @@ impl Engine {
         self.refresh_all_viewports()
     }
 
+    pub fn commit_host_strip_edit(
+        &mut self,
+        state: u64,
+        edit: ImageStripEdit,
+    ) -> Result<MutationResult, ErrorCode> {
+        if state == 0 || state == self.history.host_state() {
+            return Err(ErrorCode::InvalidArgument);
+        }
+        let transaction = self.model.document().host_strip_transaction(edit)?;
+        let snapshot = self.capture_session_snapshot();
+        let applied = self.model.apply_host_strip_transaction(&transaction)?;
+        self.history
+            .push_host_strip(state, snapshot.clone(), applied.inverse);
+        self.speech_bubble_layout_origin = None;
+        Ok(self.finish_document_change(&snapshot, &applied.changes))
+    }
+
     pub fn history_state(&self) -> HistoryState {
         HistoryState {
             can_undo: self.history.can_undo(),
@@ -46,28 +64,7 @@ impl Engine {
     }
 
     pub fn undo_with_viewport_changes(&mut self) -> Result<MutationResult, ErrorCode> {
-        let following_numeric_types = self
-            .editor
-            .serial_number_types_following_document(&self.model);
-        let Some(history_result) = self.history.undo(&mut self.model)? else {
-            return Ok(MutationResult::default());
-        };
-        self.speech_bubble_layout_origin = None;
-        self.editor.reset_magnifier_wheel_input();
-        if serial_number_population_changed(&self.model, &history_result.apply_result) {
-            self.editor.sync_serial_number_types_after_document_change(
-                &self.model,
-                &following_numeric_types,
-            );
-        }
-        if history_result.restore_selection {
-            self.editor
-                .restore_history_selection(&self.model, &history_result.snapshot);
-        }
-        Ok(self.finish_document_change(
-            &history_result.snapshot,
-            &history_result.apply_result.changes,
-        ))
+        self.travel_history(false, None)
     }
 
     pub fn redo(&mut self) -> Result<bool, ErrorCode> {
@@ -76,15 +73,36 @@ impl Engine {
     }
 
     pub fn redo_with_viewport_changes(&mut self) -> Result<MutationResult, ErrorCode> {
+        self.travel_history(true, None)
+    }
+
+    pub fn travel_host_strip_history(
+        &mut self,
+        redo: bool,
+        destination: u64,
+    ) -> Result<MutationResult, ErrorCode> {
+        self.travel_history(redo, Some(destination))
+    }
+
+    fn travel_history(
+        &mut self,
+        redo: bool,
+        prepared_host_state: Option<u64>,
+    ) -> Result<MutationResult, ErrorCode> {
         let following_numeric_types = self
             .editor
             .serial_number_types_following_document(&self.model);
-        let Some(history_result) = self.history.redo(&mut self.model)? else {
+        let history_result = match prepared_host_state {
+            Some(state) => self.history.travel(&mut self.model, redo, Some(state)),
+            None if redo => self.history.redo(&mut self.model),
+            None => self.history.undo(&mut self.model),
+        }?;
+        let Some(history_result) = history_result else {
             return Ok(MutationResult::default());
         };
         self.speech_bubble_layout_origin = None;
         self.editor.reset_magnifier_wheel_input();
-        if serial_number_population_changed(&self.model, &history_result.apply_result) {
+        if history_result.serial_population_changed {
             self.editor.sync_serial_number_types_after_document_change(
                 &self.model,
                 &following_numeric_types,
@@ -94,10 +112,7 @@ impl Engine {
             self.editor
                 .restore_history_selection(&self.model, &history_result.snapshot);
         }
-        Ok(self.finish_document_change(
-            &history_result.snapshot,
-            &history_result.apply_result.changes,
-        ))
+        Ok(self.finish_document_change(&history_result.snapshot, &history_result.changes))
     }
 
     pub(super) fn apply_editor_command(
@@ -240,28 +255,6 @@ impl Engine {
             .sync_after_document_change(&self.model, snapshot);
         self.refresh_all_viewports().unwrap_or_default()
     }
-}
-
-fn serial_number_population_changed(
-    model: &DocumentModel,
-    result: &snow_draw_engine_model::ApplyResult,
-) -> bool {
-    use snow_draw_engine_document::{ElementData, Operation};
-
-    // History of edits to existing badges must not turn their values into
-    // creation counters. The inverse retains removed data and identifies
-    // inserted/restored badges even when the transaction also updates them.
-    result
-        .inverse
-        .operations()
-        .iter()
-        .any(|operation| match operation {
-            Operation::RestoreElement { element, .. } => {
-                matches!(element.data, ElementData::SerialNumber(_))
-            }
-            Operation::RemoveElement { id } => model.serial_number(*id).is_ok(),
-            _ => false,
-        })
 }
 
 #[cfg(test)]

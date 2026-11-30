@@ -56,11 +56,6 @@ void report(QString* destination, const QString& error) {
         *destination = error;
 }
 
-struct CapturedImageLifetime final {
-    std::shared_ptr<image_stitching_detail::ResourceReservation> reservation;
-    QImage image;
-};
-
 struct SourceLifetime final {
     std::shared_ptr<image_stitching_detail::ResourceReservation> source;
     std::shared_ptr<image_stitching_detail::ResourceReservation> preview;
@@ -1886,47 +1881,31 @@ qint64 imageStitchingImageImportBytes(QSize size, QString* error) {
     return bytes * 2;
 }
 
-namespace {
 QImage retainImageStitchingRaster(QSize size, qint64 bytes, const std::function<QImage()>& render,
                                   QString* error) {
     try {
-        auto lifetime = std::make_unique<CapturedImageLifetime>();
-        lifetime->reservation = image_stitching_detail::reserve(bytes, error);
-        if (!lifetime->reservation)
+        if (size.isEmpty() || bytes <= 0 || !render) {
+            report(error, preparationError());
             return {};
-        lifetime->image = render();
-        const QImage image = lifetime->image;
+        }
+        const auto reservation = image_stitching_detail::reserve(bytes, error);
+        if (!reservation)
+            return {};
+        const QImage image = render();
         if (image.isNull() || image.size() != size || image.sizeInBytes() > bytes) {
             report(error, preparationError());
             return {};
         }
-        static_cast<void>(lifetime->reservation->resize(image.sizeInBytes()));
-        // A const view keeps admission attached to QImage's implicitly shared pixel lifetime.
-        // Metadata changes below do not duplicate the raster; writers detach as usual.
-        QImage result(
-            image.constBits(), image.width(), image.height(), image.bytesPerLine(), image.format(),
-            [](void* context) { delete static_cast<CapturedImageLifetime*>(context); },
-            lifetime.get());
-        if (result.isNull()) {
+        static_cast<void>(reservation->resize(image.sizeInBytes()));
+        const auto result = snowCanvasRetainImage(image, reservation);
+        if (result.isNull())
             report(error, preparationError());
-            return {};
-        }
-        [[maybe_unused]] const auto* imageOwner = lifetime.release();
-        result.setColorSpace(image.colorSpace());
-        result.setDevicePixelRatio(image.devicePixelRatio());
-        result.setDotsPerMeterX(image.dotsPerMeterX());
-        result.setDotsPerMeterY(image.dotsPerMeterY());
-        result.setOffset(image.offset());
-        result.setColorTable(image.colorTable());
-        for (const auto& key : image.textKeys())
-            result.setText(key, image.text(key));
         return result;
     } catch (const std::bad_alloc&) {
         report(error, preparationError());
         return {};
     }
 }
-} // namespace
 
 QImage captureImageStitchingImage(QSize size, const std::function<QImage()>& capture,
                                   QString* error) {

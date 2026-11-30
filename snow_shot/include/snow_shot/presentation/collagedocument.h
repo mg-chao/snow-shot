@@ -292,6 +292,11 @@ struct ImageStitchingResourceUsage final {
 // four-byte rasters; use the same admission policy before capturing or importing live pins.
 [[nodiscard]] qint64 imageStitchingImageImportBytes(QSize size, QString* error = nullptr);
 
+// Reserve the output before rendering and tie its charge to the shared QImage storage.
+[[nodiscard]] QImage retainImageStitchingRaster(QSize size, qint64 bytes,
+                                                const std::function<QImage()>& render,
+                                                QString* error = nullptr);
+
 // Admit pixels and painting scratch before capture() allocates its four-byte raster. The returned
 // immutable image owns the pixel reservation, including while queued or held by an export worker.
 [[nodiscard]] QImage captureImageStitchingImage(QSize size, const std::function<QImage()>& capture,

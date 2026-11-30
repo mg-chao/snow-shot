@@ -165,6 +165,10 @@
             <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
         </message>
         <message>
+            <source>Choose a strip that does not cross a pen or rotated filter</source>
+            <translation>请选择与画笔滤镜或旋转后的滤镜不相交的条带</translation>
+        </message>
+        <message>
             <source>Could not read the selected image files. Please try again</source>
             <translation>无法读取选中的图像文件，请重试</translation>
         </message>
@@ -187,6 +191,10 @@
         <message>
             <source>The image is too large or there is not enough memory to load it</source>
             <translation>图像过大，或内存不足，无法加载</translation>
+        </message>
+        <message>
+            <source>The strip edit could not be applied</source>
+            <translation>无法应用条带编辑</translation>
         </message>
     </context>
     <context>

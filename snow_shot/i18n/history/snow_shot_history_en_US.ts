@@ -165,6 +165,10 @@
             <translation>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</translation>
         </message>
         <message>
+            <source>Choose a strip that does not cross a pen or rotated filter</source>
+            <translation>Choose a strip that does not cross a pen or rotated filter</translation>
+        </message>
+        <message>
             <source>Could not read the selected image files. Please try again</source>
             <translation>Could not read the selected image files. Please try again</translation>
         </message>
@@ -187,6 +191,10 @@
         <message>
             <source>The image is too large or there is not enough memory to load it</source>
             <translation>The image is too large or there is not enough memory to load it</translation>
+        </message>
+        <message>
+            <source>The strip edit could not be applied</source>
+            <translation>The strip edit could not be applied</translation>
         </message>
     </context>
     <context>

@@ -99,8 +99,8 @@ void everySnowShotEntryRenders() {
     const auto registered = icons::registerWith(renderer);
     require(registered.ok(), "Snow Shot pack registration should succeed");
     const adqt::icons::IconPack* staticPack = icons::pack().staticPack();
-    require(staticPack != nullptr && staticPack->entryCount == 227,
-            "Snow Shot pack should contain all 227 project-owned assets");
+    require(staticPack != nullptr && staticPack->entryCount == 229,
+            "Snow Shot pack should contain all 229 project-owned assets");
     require(adqt::icons::describeIcon(icons::outlined::FitToWindow()).key.name ==
                 QStringLiteral("fit-to-window"),
             "fit to window should resolve to its project-owned icon");
@@ -887,8 +887,9 @@ void revealIconFollowsAntDesign() {
 
 void cropIconsFollowAntDesign() {
     namespace icons = snow_shot::presentation::icons::custom::outlined;
-    const std::array refs{icons::CropVertical(), icons::CropHorizontal(), icons::ApplyCrop(),
-                          icons::CancelCrop()};
+    const std::array refs{icons::CropVertical(),   icons::CropHorizontal(),
+                          icons::ExpandVertical(), icons::ExpandHorizontal(),
+                          icons::ApplyCrop(),      icons::CancelCrop()};
     QImage preview(240 * static_cast<int>(refs.size()), 160, QImage::Format_ARGB32_Premultiplied);
     QPainter painter(&preview);
     for (int row = 0; row < 2; ++row) {
@@ -917,6 +918,11 @@ void cropIconsFollowAntDesign() {
     painter.end();
     require(render(refs[0], QSize(24, 24)).toImage() != render(refs[1], QSize(24, 24)).toImage(),
             "crop directions are visually distinct at toolbar size");
+    require(
+        render(refs[2], QSize(16, 16)).toImage() != render(refs[3], QSize(16, 16)).toImage() &&
+            render(refs[2], QSize(16, 16)).toImage() != render(refs[0], QSize(16, 16)).toImage() &&
+            render(refs[3], QSize(16, 16)).toImage() != render(refs[1], QSize(16, 16)).toImage(),
+        "expansion marks distinguish insertion directions and cropping at toolbar size");
     require(render(icons::ApplyCrop(), QSize(16, 16)).toImage() !=
                 render(icons::CancelCrop(), QSize(16, 16)).toImage(),
             "apply and cancel have distinct marks at menu size");

@@ -696,18 +696,26 @@ QImage expandRgba64Image(const QImage& source) {
 }
 } // namespace
 
-QImage snowCanvasAllocateImage(const QSize& size, QImage::Format format) {
+qsizetype snowCanvasImageStorageBytes(const QSize& size, QImage::Format format) {
     if (size.width() <= 0 || size.height() <= 0 || format <= QImage::Format_Invalid ||
         format >= QImage::NImageFormats)
-        return {};
+        return 0;
     const auto& info = imageFormatInfo(format);
     const quint64 depth = info.depth;
     const quint64 stride = ((static_cast<quint64>(size.width()) * depth + 31) / 32) * 4;
     const auto maximum = static_cast<quint64>(std::numeric_limits<qsizetype>::max());
     if (stride == 0 || stride > maximum / static_cast<quint64>(size.height()))
+        return 0;
+    return static_cast<qsizetype>(stride * static_cast<quint64>(size.height()));
+}
+
+QImage snowCanvasAllocateImage(const QSize& size, QImage::Format format) {
+    const auto bytes = snowCanvasImageStorageBytes(size, format);
+    if (bytes == 0)
         return {};
-    const quint64 bytes = stride * static_cast<quint64>(size.height());
-    if (bytes < snow::memory::kMappedPixelBufferMinimum)
+    const auto stride = bytes / size.height();
+    const auto& info = imageFormatInfo(format);
+    if (bytes < qsizetype(snow::memory::kMappedPixelBufferMinimum))
         return QImage(size, format);
 
     try {
@@ -732,6 +740,33 @@ QImage snowCanvasAllocateImage(const QSize& size, QImage::Format format) {
     } catch (const std::bad_alloc&) {
         return {};
     }
+}
+
+QImage snowCanvasAllocateImageLike(const QImage& source, const QSize& size) {
+    QImage result = snowCanvasAllocateImage(size, source.format());
+    if (!result.isNull())
+        copyMetadata(source, result);
+    return result;
+}
+
+QImage snowCanvasRetainImage(const QImage& image, std::shared_ptr<void> resource) {
+    if (image.isNull() || !resource)
+        return {};
+    struct Storage {
+        std::shared_ptr<void> resource;
+        QImage pixels;
+    };
+    auto owner = std::unique_ptr<Storage>(new (std::nothrow) Storage{std::move(resource), image});
+    if (!owner)
+        return {};
+    QImage view(
+        image.constBits(), image.width(), image.height(), image.bytesPerLine(), image.format(),
+        [](void* context) { delete static_cast<Storage*>(context); }, owner.get());
+    if (!view.isNull()) {
+        static_cast<void>(owner.release());
+        copyMetadata(image, view);
+    }
+    return view;
 }
 
 QImage snowCanvasAllocateZeroedImage(const QSize& size, QImage::Format format) {
@@ -872,10 +907,9 @@ QImage snowCanvasCopyImage(const QImage& image, const QRect& rect) {
     const QRect requested = rect.isNull() ? image.rect() : rect;
     if (requested.isEmpty())
         return {};
-    QImage copy = snowCanvasAllocateImage(requested.size(), image.format());
+    QImage copy = snowCanvasAllocateImageLike(image, requested.size());
     if (copy.isNull())
         return {};
-    copyMetadata(image, copy);
     const qsizetype destinationStride = copy.bytesPerLine();
     const qsizetype sourceStride = image.bytesPerLine();
     if (requested == image.rect() && destinationStride == sourceStride) {

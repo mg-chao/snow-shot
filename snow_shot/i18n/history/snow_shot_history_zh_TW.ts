@@ -165,6 +165,10 @@
             <translation>請在「系統設定 &gt; 隱私權與安全性 &gt; 自動化」中允許 Snow Shot 存取 Finder，然後再試一次</translation>
         </message>
         <message>
+            <source>Choose a strip that does not cross a pen or rotated filter</source>
+            <translation>請選擇與畫筆濾鏡或旋轉後的濾鏡不相交的區帶</translation>
+        </message>
+        <message>
             <source>Could not read the selected image files. Please try again</source>
             <translation>無法讀取選取的影像檔案，請重試</translation>
         </message>
@@ -187,6 +191,10 @@
         <message>
             <source>The image is too large or there is not enough memory to load it</source>
             <translation>影像過大，或記憶體不足，無法載入</translation>
+        </message>
+        <message>
+            <source>The strip edit could not be applied</source>
+            <translation>無法套用條帶編輯</translation>
         </message>
     </context>
     <context>

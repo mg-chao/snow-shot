@@ -755,6 +755,10 @@
             <translation>水平裁剪</translation>
         </message>
         <message>
+            <source>Horizontal expansion</source>
+            <translation>水平扩展</translation>
+        </message>
+        <message>
             <source>Horizontal scrolling</source>
             <translation>水平滚动</translation>
         </message>
@@ -1609,6 +1613,10 @@
         <message>
             <source>Vertical crop</source>
             <translation>垂直裁剪</translation>
+        </message>
+        <message>
+            <source>Vertical expansion</source>
+            <translation>垂直扩展</translation>
         </message>
         <message>
             <source>Vertical scrolling</source>

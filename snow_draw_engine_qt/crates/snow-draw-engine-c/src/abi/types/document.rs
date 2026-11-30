@@ -2,6 +2,18 @@ use super::*;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SnowImageStripEdit {
+    pub axis: u32,
+    pub dividing_line: f64,
+    pub offset: f64,
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SnowArrowTextLayoutRequest {
     pub info: SnowTextElementInfo,
     pub style: SnowTextStyle,

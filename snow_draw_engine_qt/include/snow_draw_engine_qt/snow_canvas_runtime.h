@@ -19,6 +19,16 @@ namespace snow_canvas_runtime {
 struct Access;
 }
 
+enum class SnowCanvasStripResult { Applied, IntersectsFilter, Failed };
+
+struct SnowCanvasImageStripEdit {
+    enum class Axis { Rows, Columns };
+    Axis axis;
+    double dividingLine;
+    double offset;
+    QRectF imageBoundsAfter;
+};
+
 class SnowCanvasRuntime {
   public:
     SnowCanvasRuntime();
@@ -66,6 +76,13 @@ class SnowCanvasRuntime {
     // direction: -1 previews undo, 0 reads the current state, +1 previews redo.
     quint64 hostHistoryState(int direction = 0) const;
     bool commitHostHistoryState(quint64 state);
+    // Install the prepared host raster after the engine succeeds and before observers run.
+    SnowCanvasStripResult commitHostStripEdit(quint64 state, const SnowCanvasImageStripEdit& edit,
+                                              const QList<SnowCanvasBaseImageSource>& sources,
+                                              const std::function<void()>& installRaster);
+    bool travelHostStripHistory(bool redo, quint64 destination,
+                                const QList<SnowCanvasBaseImageSource>& sources,
+                                const std::function<void()>& installRaster);
     quint64 documentRevision() const;
     // Includes hidden elements and watermark content, but excludes creation styles and history.
     bool hasDocumentContent() const;

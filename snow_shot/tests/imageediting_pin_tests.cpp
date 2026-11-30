@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotselectionexportuiservices.h"
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
+#include "snow_shot/presentation/shortcutdisplaytext.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/button.h"
 #include "widgets/modal.h"
@@ -150,8 +151,10 @@ void toolbarAndShortcut() {
     window.present(source());
     auto* pin =
         window.palette()->findChild<AdButton*>(QStringLiteral("screenshotPinToScreenButton"));
+    const auto displayShortcut = snow_shot::presentation::formatShortcutListDisplayText(
+        shortcuts.shortcuts(QStringLiteral("pin_to_screen")));
     require(pin && pin->accessibleName() == QStringLiteral("Pin to screen") &&
-                pin->toolTip().contains(QStringLiteral("Alt+F")),
+                !displayShortcut.isEmpty() && pin->toolTip().contains(displayShortcut),
             "editor pin reuses its accessible label and configured shortcut tooltip");
     const auto verifyOrder = [&] {
         drainEvents();

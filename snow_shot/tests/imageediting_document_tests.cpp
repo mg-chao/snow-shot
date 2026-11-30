@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
+#include "snow_shot/presentation/imageeditingmode.h"
 #include <QApplication>
+#include <QColorSpace>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -142,6 +144,31 @@ void samplingContextDoesNotRevealOriginalPixelsAfterCrop() {
             "sampling pixels outside the original editable bounds remain available");
 }
 
+void expandedBoundsExcludeOriginalSamplingDonors() {
+    auto imported = source();
+    imported.image.fill(Qt::transparent);
+    QImage donor(64, 48, QImage::Format_ARGB32_Premultiplied);
+    donor.fill(Qt::red);
+    imported.samplingSources = {{donor, QRectF(-16, 0, 64, 48), {}}};
+    ImageEditingDocument document;
+    require(document.load(imported), "expansion fixture imports exterior sampling context");
+    const ImageEditingStrip strip{ImageStripAxis::Rows, 20, 4};
+    require(document.applyStrip(ImageEditingDocument::prepareStrip(
+                document.stripRequest(strip, QPoint(2, 22)))) == SnowCanvasStripResult::Applied,
+            "transparent expansion overlaps the original exterior donor area");
+    QList<CanvasExportSource> sources;
+    for (const auto& layer : document.baseImageSources())
+        sources.append({layer.image, layer.canvasRect, layer.coverage});
+    const auto rendered =
+        document.runtime().renderToImage(document.bounds(), document.image().size(), sources);
+    require(!rendered.isNull() && rendered.pixelColor(5, rendered.height() - 1).alpha() == 0,
+            "the enlarged image remains transparent where it covers a retained original donor");
+    const auto exterior =
+        document.runtime().renderToImage(QRectF(-16, 0, 4, 4), QSize(4, 4), sources);
+    require(exterior.pixelColor(1, 1) == QColor(Qt::red),
+            "sampling outside the expanded image keeps the original exterior context");
+}
+
 void cropHistoryPreservesPixelsAndCancellation() {
     for (const auto axis :
          {ImageEditingDocument::CropAxis::Rows, ImageEditingDocument::CropAxis::Columns}) {
@@ -155,6 +182,9 @@ void cropHistoryPreservesPixelsAndCancellation() {
         require(document.crop(axis, 5, 11), "crop removes the requested strip");
         const auto cropped = document.image();
         const auto edited = document.checkpoint();
+        require(!document.applyHistoryTransition(document.historyTransition(false)) &&
+                    document.image() == cropped && document.checkpoint() == edited,
+                "unprepared raster history cannot advance the engine stack");
         for (int round = 0; round < 3; ++round) {
             for (const bool redo : {false, true}) {
                 const auto before = document.image();
@@ -170,6 +200,157 @@ void cropHistoryPreservesPixelsAndCancellation() {
                             document.dirty() == redo,
                         "repeated undo and redo preserve every pixel and saved-content identity");
             }
+        }
+    }
+}
+
+QJsonArray annotationSlots(const ImageEditingDocument& document) {
+    return QJsonDocument::fromJson(document.snapshot().canvasSession)
+        .object()
+        .value(QStringLiteral("document"))
+        .toObject()
+        .value(QStringLiteral("slots"))
+        .toArray();
+}
+
+void stripEditsMoveWholeAnnotations() {
+    for (const auto mode : {ImageEditingMode::CropRows, ImageEditingMode::CropColumns,
+                            ImageEditingMode::ExpandRows, ImageEditingMode::ExpandColumns}) {
+        auto original = source();
+        const auto strip =
+            ImageEditingStripSelection::fromDrag(mode, original.image.size(), 8, 2).edit();
+        const qreal dividingLine = strip.expands() ? 8 : 2;
+        require(strip.start == dividingLine && strip.length() == 6,
+                "reverse gestures divide at the expansion anchor or crop edge for their tool");
+        // Exact fractional scales and a non-zero origin exercise the pixel-to-canvas conversion.
+        original.canvasRect.setSize(QSizeF(40, 36));
+        const qreal scale = strip.rows() ? 1.5 : 1.25;
+        const qreal origin = strip.rows() ? original.canvasRect.y() : original.canvasRect.x();
+        const int extent = imageStripExtent(strip.axis, original.image.size());
+        QJsonArray operations;
+        const qreal centers[]{dividingLine - 1, dividingLine, dividingLine + 0.5, dividingLine + 8,
+                              qreal(extent) + 1};
+        for (const qreal pixel : centers) {
+            const qreal coordinate = origin + pixel * scale;
+            const QPointF center = strip.rows() ? QPointF(5, coordinate) : QPointF(coordinate, 24);
+            operations.append(QJsonObject{
+                {QStringLiteral("type"), QStringLiteral("rectangle")},
+                {QStringLiteral("bounds"), QJsonArray{center.x() - 2, center.y() - 2, 4, 4}}});
+        }
+        ImageEditingDocument document;
+        require(document.load(original), "strip annotation fixture opens");
+        require(!document.runtime()
+                     .applyAnnotationTransaction(
+                         QJsonDocument(QJsonObject{{QStringLiteral("version"), 1},
+                                                   {QStringLiteral("operations"), operations}})
+                             .toJson(QJsonDocument::Compact))
+                     .isEmpty(),
+                "strip annotation fixture inserts shapes");
+        const auto before = annotationSlots(document);
+        auto after = before;
+        const auto axis = strip.rows() ? QStringLiteral("y") : QStringLiteral("x");
+        const qreal offset = strip.offset * scale;
+        for (qsizetype i = 2; i < after.size(); ++i) {
+            auto slot = after.at(i).toObject();
+            auto data = slot.value(QStringLiteral("data")).toObject();
+            auto rectangle = data.value(QStringLiteral("Rectangle")).toObject();
+            auto center = rectangle.value(QStringLiteral("center")).toObject();
+            center[axis] = center.value(axis).toDouble() + offset;
+            rectangle[QStringLiteral("center")] = center;
+            data[QStringLiteral("Rectangle")] = rectangle;
+            slot[QStringLiteral("data")] = data;
+            after[i] = slot;
+        }
+        const auto saved = document.checkpoint();
+        document.markExported(saved);
+        int publications = 0;
+        bool publishedPair = false;
+        QObject::connect(&document, &ImageEditingDocument::changed, &document, [&] {
+            ++publications;
+            publishedPair =
+                imageStripExtent(strip.axis, document.image().size()) == extent + strip.offset &&
+                annotationSlots(document) == after;
+        });
+        require(document.applyStrip(ImageEditingDocument::prepareStrip(
+                    document.stripRequest(strip, QPoint(8, 9)))) == SnowCanvasStripResult::Applied,
+                "strip edit commits");
+        require(publications == 1 && publishedPair,
+                "the first document notification sees both new dimensions and translated shapes");
+        require(
+            after.size() == 5 && annotationSlots(document) == after &&
+                document.bounds().topLeft() == original.canvasRect.topLeft(),
+            "the seam leaves tied centers in place and moves all later centers as intact objects");
+        const auto edited = document.image();
+        require(!document.runtime().undo(), "engine-only undo cannot advance raster history");
+        require(document.undo() && annotationSlots(document) == before &&
+                    document.image() == original.image && document.checkpoint() == saved &&
+                    !document.dirty(),
+                "one undo restores both raster and exact annotation placement");
+        require(document.redo() && annotationSlots(document) == after && document.image() == edited,
+                "one redo restores both raster and exact annotation placement");
+        require(document.undo() && document.undo() && !document.runtime().hasDocumentContent() &&
+                    document.redo() && document.redo() && annotationSlots(document) == after,
+                "annotation creation and strip edits share chronological history");
+    }
+}
+
+void expansionKeepsNativePixelsAndRejectsStaleWork() {
+    for (const auto format : {QImage::Format_Indexed8, QImage::Format_RGBA64_Premultiplied}) {
+        for (const auto mode : {ImageEditingMode::ExpandRows, ImageEditingMode::ExpandColumns}) {
+            auto original = source();
+            original.image = QImage(original.image.size(), format);
+            if (format == QImage::Format_Indexed8)
+                original.image.setColorTable({qRgba(80, 30, 10, 0), qRgba(40, 90, 180, 112)});
+            original.image.setColorSpace(QColorSpace::SRgb);
+            for (int y = 0; y < original.image.height(); ++y) {
+                for (int x = 0; x < original.image.width(); ++x) {
+                    if (format == QImage::Format_Indexed8)
+                        original.image.setPixel(x, y, uint((x + y) % 2));
+                    else
+                        original.image.setPixelColor(x, y, QColor(x * 7, y * 9, 75, 123));
+                }
+            }
+            ImageEditingDocument document;
+            require(document.load(original), "native pixel fixture opens");
+            const int extent = imageStripExtent(stripAxis(mode), original.image.size());
+            const auto strip =
+                ImageEditingStripSelection::fromDrag(mode, original.image.size(), extent, 0).edit();
+            const QPoint sample = strip.rows() ? QPoint(9, extent - 1) : QPoint(extent - 1, 11);
+            const auto prepared =
+                ImageEditingDocument::prepareStrip(document.stripRequest(strip, sample));
+            require(document.load(original) &&
+                        document.applyStrip(prepared) != SnowCanvasStripResult::Applied &&
+                        !document.dirty(),
+                    "a replacement using the same image rejects the old worker result");
+
+            const auto request = document.stripRequest(strip, sample);
+            require(document.applyStrip(ImageEditingDocument::prepareStrip(
+                        request, [] { return true; })) != SnowCanvasStripResult::Applied &&
+                        !document.dirty(),
+                    "cancelled expansion has no content or history effect");
+            require(document.applyStrip(ImageEditingDocument::prepareStrip(request)) ==
+                        SnowCanvasStripResult::Applied,
+                    "a reverse drag can append a full image extent at the last boundary");
+            const auto expanded = document.image();
+            require(expanded.format() == format &&
+                        expanded.colorTable() == original.image.colorTable() &&
+                        expanded.colorSpace() == original.image.colorSpace() &&
+                        imageStripExtent(strip.axis, expanded.size()) == strip.length() * 2,
+                    "expansion preserves pixel format, palette and color space");
+            for (int y = 0; y < expanded.height(); ++y) {
+                for (int x = 0; x < expanded.width(); ++x) {
+                    const int coord = strip.rows() ? y : x;
+                    const QPoint sourcePixel = coord < extent ? QPoint(x, y) : request.sample;
+                    require(expanded.pixelColor(x, y) == original.image.pixelColor(sourcePixel),
+                            "the entire inserted band equals the original sampled color and alpha");
+                }
+            }
+            require(document.undo() && document.image() == original.image && document.redo() &&
+                        document.image() == expanded,
+                    "native pixels round-trip exactly");
+            require(document.undo() && document.crop(ImageEditingDocument::CropAxis::Rows, 1, 2) &&
+                        !document.redo(),
+                    "a crop discards the abandoned expansion redo branch");
         }
     }
 }
@@ -242,6 +423,42 @@ QImage rendered(ScreenshotExportSource source) {
     return result.image;
 }
 
+void expansionKeepsMosaicCoverageInExport() {
+    for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+        ImageEditingSource original;
+        const bool rows = axis == ImageStripAxis::Rows;
+        const QPoint marker = rows ? QPoint(20, 55) : QPoint(55, 20);
+        original.image =
+            QImage(rows ? QSize(40, 100) : QSize(100, 40), QImage::Format_ARGB32_Premultiplied);
+        original.image.fill(Qt::white);
+        original.image.setPixelColor(marker, Qt::black);
+        original.canvasRect = QRectF(QPointF{}, original.image.size());
+        ImageEditingDocument document;
+        require(document.load(original), "open mosaic fixture");
+        require(!document.runtime()
+                     .applyAnnotationTransaction(
+                         QByteArrayLiteral(
+                             R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":)") +
+                         (rows ? "[10,40,20,20]" : "[40,10,20,20]") +
+                         R"(,"style":{"filter":"mosaic","strength":1.0}}]})")
+                     .isEmpty(),
+                "mask the source pixel");
+        const auto before = rendered(document.exportSource());
+        require(qGray(before.pixel(marker)) > 200, "the source pixel is concealed");
+        const ImageEditingStrip edit{axis, 50, 20};
+        require(document.applyStrip(ImageEditingDocument::prepareStrip(
+                    document.stripRequest(edit))) == SnowCanvasStripResult::Applied,
+                "insert through the mosaic");
+        const QPoint moved = marker + (rows ? QPoint(0, 20) : QPoint(20, 0));
+        const auto after = rendered(document.exportSource());
+        require(document.image().pixelColor(moved) == Qt::black && qGray(after.pixel(moved)) > 200,
+                "the exported mosaic still covers the displaced source pixel");
+        require(document.undo() && rendered(document.exportSource()) == before && document.redo() &&
+                    rendered(document.exportSource()) == after,
+                "undo and redo restore the exact masked exports");
+    }
+}
+
 void exportsShareOnlyUnchangedImmutablePixels() {
     ImageEditingDocument document;
     const auto original = source();
@@ -277,7 +494,11 @@ void runImageEditingDocumentTests() {
     rejectedReplacementPreservesDocument();
     historicalEditsDoNotLimitContentOperations();
     samplingContextDoesNotRevealOriginalPixelsAfterCrop();
+    expandedBoundsExcludeOriginalSamplingDonors();
     cropHistoryPreservesPixelsAndCancellation();
+    stripEditsMoveWholeAnnotations();
+    expansionKeepsNativePixelsAndRejectsStaleWork();
     contentCheckpointsFollowReplacementAndSavedRevisions();
+    expansionKeepsMosaicCoverageInExport();
     exportsShareOnlyUnchangedImmutablePixels();
 }

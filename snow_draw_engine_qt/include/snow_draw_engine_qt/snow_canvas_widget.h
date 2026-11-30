@@ -138,8 +138,8 @@ class SnowCanvasWidget : public QWidget {
     SnowCanvasGridConfig canvasGridConfig() const;
     bool setCanvasGridConfig(const SnowCanvasGridConfig& config);
 
-    bool undo();
-    bool redo();
+    virtual bool undo();
+    virtual bool redo();
     bool deleteSelected();
     // Deletes every document element as one undoable history entry, preserving viewports,
     // creation styles, history, and document-wide configuration.

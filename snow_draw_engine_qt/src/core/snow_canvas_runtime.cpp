@@ -56,6 +56,9 @@ struct SnowCanvasRuntime::Impl {
     void unregisterClient(snow_canvas_runtime::Client* client);
     void syncChangedViewports(SnowChangedViewportList changedViewports);
     void syncChangedViewportIds(const std::vector<std::uint64_t>& changedViewportIds);
+    void publishHostStrip(SnowChangedViewportList changed,
+                          const QList<SnowCanvasBaseImageSource>& sources,
+                          const std::function<void()>& installRaster);
     std::function<void()> documentChanged;
     quint64 observedRevision = 0;
     void observeDocument() {
@@ -443,6 +446,58 @@ bool SnowCanvasRuntime::commitHostHistoryState(quint64 state) {
         m_impl->syncChangedViewports(changed);
     snow_changed_viewports_destroy(changed);
     return ok;
+}
+
+void SnowCanvasRuntime::Impl::publishHostStrip(SnowChangedViewportList changed,
+                                               const QList<SnowCanvasBaseImageSource>& sources,
+                                               const std::function<void()>& installRaster) {
+    const auto publicationLifetime = observeLifetime();
+    installRaster();
+    if (publicationLifetime.expired())
+        return;
+    smartErase().setSources(&owner, sources);
+    if (!publicationLifetime.expired())
+        syncChangedViewports(changed);
+}
+
+SnowCanvasStripResult
+SnowCanvasRuntime::commitHostStripEdit(quint64 state, const SnowCanvasImageStripEdit& edit,
+                                       const QList<SnowCanvasBaseImageSource>& sources,
+                                       const std::function<void()>& installRaster) {
+    if (!isOwnerThread() || !installRaster)
+        return SnowCanvasStripResult::Failed;
+    const auto& bounds = edit.imageBoundsAfter;
+    const SnowImageStripEdit input{edit.axis == SnowCanvasImageStripEdit::Axis::Rows
+                                       ? SNOW_IMAGE_STRIP_ROWS
+                                       : SNOW_IMAGE_STRIP_COLUMNS,
+                                   edit.dividingLine,
+                                   edit.offset,
+                                   bounds.left(),
+                                   bounds.top(),
+                                   bounds.right(),
+                                   bounds.bottom()};
+    ScopedChangedViewportList changed;
+    const auto result =
+        snow_runtime_commit_host_strip_edit(m_impl->handle(), state, &input, changed.outParam());
+    if (result == SNOW_ERROR_UNSUPPORTED)
+        return SnowCanvasStripResult::IntersectsFilter;
+    if (result != SNOW_OK)
+        return SnowCanvasStripResult::Failed;
+    m_impl->publishHostStrip(changed.get(), sources, installRaster);
+    return SnowCanvasStripResult::Applied;
+}
+
+bool SnowCanvasRuntime::travelHostStripHistory(bool redo, quint64 destination,
+                                               const QList<SnowCanvasBaseImageSource>& sources,
+                                               const std::function<void()>& installRaster) {
+    if (!isOwnerThread() || !installRaster)
+        return false;
+    ScopedChangedViewportList changed;
+    if (snow_runtime_travel_host_strip_history(m_impl->handle(), redo ? 1 : -1, destination,
+                                               changed.outParam()) != SNOW_OK)
+        return false;
+    m_impl->publishHostStrip(changed.get(), sources, installRaster);
+    return true;
 }
 bool SnowCanvasRuntime::canRedo() const {
     SnowHistoryState state{};

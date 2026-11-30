@@ -139,6 +139,25 @@ constexpr int kRecordingSettingsColorPickerWidth = 154;
 
 namespace outlined_icons = adqt::icons::antd::outlined;
 namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
+
+using snow_shot::presentation::ImageEditingMode;
+struct ImageEditingStripButton {
+    ImageEditingMode mode;
+    const char* text;
+    QString objectName;
+    adqt::icons::IconRef (*icon)(const adqt::icons::IconColors&);
+};
+const ImageEditingStripButton kImageEditingStripButtons[]{
+    {ImageEditingMode::CropRows, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical crop"),
+     QStringLiteral("imageEditingCropRows"), &custom_outlined_icons::CropVertical},
+    {ImageEditingMode::CropColumns, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal crop"),
+     QStringLiteral("imageEditingCropColumns"), &custom_outlined_icons::CropHorizontal},
+    {ImageEditingMode::ExpandRows, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical expansion"),
+     QStringLiteral("imageEditingExpandRows"), &custom_outlined_icons::ExpandVertical},
+    {ImageEditingMode::ExpandColumns,
+     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal expansion"),
+     QStringLiteral("imageEditingExpandColumns"), &custom_outlined_icons::ExpandHorizontal},
+};
 namespace toolbar_layout = snow_shot::presentation::toolbar_layout;
 
 constexpr int TOOLBAR_ITEM_SPACING = 8;
@@ -6490,11 +6509,11 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         }
     }
 
-    bool cropToolsAdded = false;
-    const auto addCropTools = [&] {
-        addFixedWidget(m_cropRowsButton);
-        addFixedWidget(m_cropColumnsButton);
-        cropToolsAdded = true;
+    bool stripToolsAdded = false;
+    const auto addStripTools = [&] {
+        for (auto* button : m_imageEditingStripButtons)
+            addFixedWidget(button);
+        stripToolsAdded = true;
     };
     bool hasActionPositions = false;
     bool actionSeparatorPending = false;
@@ -6534,8 +6553,8 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         if (!hasActionPositions && hasContent) {
             addSeparator();
         }
-        if (!cropToolsAdded && availableItemIds.contains(QStringLiteral("table-recognition"))) {
-            addCropTools();
+        if (!stripToolsAdded && availableItemIds.contains(QStringLiteral("table-recognition"))) {
+            addStripTools();
         }
         if (hasContent && !separated) {
             addMainToolbarSpacing(TOOLBAR_ITEM_SPACING);
@@ -6550,9 +6569,9 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         hasActionPositions = true;
     }
 
-    // Keep editor crop tools available even when recognition is hidden or unavailable.
-    if (!cropToolsAdded) {
-        addCropTools();
+    // Keep the editor tools available even when recognition is hidden or unavailable.
+    if (!stripToolsAdded) {
+        addStripTools();
     }
 
     QVector<QWidget*> resultActions{
@@ -6788,14 +6807,13 @@ void ScreenshotToolPalette::setHistoryState(const SnowCanvasHistoryState& state)
     updateHistoryActionAvailability();
 }
 
-void ScreenshotToolPalette::setCropToolsState(bool rowsActive, bool columnsActive) {
-    if (m_cropRowsButton != nullptr) {
-        m_cropRowsButton->setChecked(rowsActive);
-        setScreenshotToolPaletteButtonActive(m_cropRowsButton, rowsActive);
-    }
-    if (m_cropColumnsButton != nullptr) {
-        m_cropColumnsButton->setChecked(columnsActive);
-        setScreenshotToolPaletteButtonActive(m_cropColumnsButton, columnsActive);
+void ScreenshotToolPalette::setImageEditingMode(ImageEditingMode mode) {
+    for (std::size_t i = 0; i < m_imageEditingStripButtons.size(); ++i) {
+        if (auto* button = m_imageEditingStripButtons[i]) {
+            const bool active = mode == kImageEditingStripButtons[i].mode;
+            button->setChecked(active);
+            setScreenshotToolPaletteButtonActive(button, active);
+        }
     }
 }
 
@@ -6866,33 +6884,25 @@ bool ScreenshotToolPalette::addMainSecondaryButtons(const Options& options, QBox
         hasButton = true;
     };
 
-    if (options.showCropTools) {
-        m_cropRowsButton =
-            addToolButton(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical crop"),
-                          custom_outlined_icons::CropVertical());
-        m_cropColumnsButton =
-            addToolButton(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal crop"),
-                          custom_outlined_icons::CropHorizontal());
-        m_cropRowsButton->setObjectName(QStringLiteral("imageEditingCropRows"));
-        m_cropColumnsButton->setObjectName(QStringLiteral("imageEditingCropColumns"));
-        for (auto* button : {m_cropRowsButton, m_cropColumnsButton}) {
+    if (options.showImageEditingStripTools) {
+        static_assert(std::size(kImageEditingStripButtons) ==
+                      std::tuple_size_v<decltype(m_imageEditingStripButtons)>);
+        for (std::size_t i = 0; i < m_imageEditingStripButtons.size(); ++i) {
+            const auto& definition = kImageEditingStripButtons[i];
+            auto* button = addToolButton(definition.text, definition.icon({}));
+            button->setObjectName(definition.objectName);
             button->setCheckable(true);
             button->setCheckedUsesActiveStyle(false);
+            m_imageEditingStripButtons[i] = button;
+            addButton(button);
+            connect(button, &adqt::widgets::AdButton::clicked, this,
+                    [this, mode = definition.mode](bool checked) {
+                        if (checked)
+                            emit imageEditingStripToolRequested(mode);
+                        else
+                            activateDefaultToolbarTool();
+                    });
         }
-        addButton(m_cropRowsButton);
-        addButton(m_cropColumnsButton);
-        connect(m_cropRowsButton, &adqt::widgets::AdButton::clicked, this, [this](bool checked) {
-            if (checked)
-                emit cropRowsRequested();
-            else
-                activateDefaultToolbarTool();
-        });
-        connect(m_cropColumnsButton, &adqt::widgets::AdButton::clicked, this, [this](bool checked) {
-            if (checked)
-                emit cropColumnsRequested();
-            else
-                activateDefaultToolbarTool();
-        });
     }
 
     if ((options.showTableTool && snow_shot::app::edition::tableRecognition) &&

@@ -28,6 +28,46 @@ void require(bool value, const char* message) {
 double milliseconds(const QElapsedTimer& timer) {
     return double(timer.nsecsElapsed()) / 1e6;
 }
+QJsonObject measureExpansion(const QString& name, QSize size, ImageStripAxis axis) {
+    ImageEditingSource source;
+    source.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+    source.image.fill(QColor(230, 240, 250, 160));
+    source.canvasRect = QRectF(QPointF(), size);
+    ImageEditingDocument document;
+    require(document.load(source), "expansion benchmark image opens");
+    const int extent = imageStripExtent(axis, size);
+    const ImageEditingStrip strip{axis, extent / 3, extent / 6};
+
+    constexpr int repetitions = 5;
+    double expandMs = 0;
+    double undoMs = 0;
+    double redoMs = 0;
+    QElapsedTimer timer;
+    for (int pass = 0; pass < repetitions; ++pass) {
+        timer.start();
+        require(document.applyStrip(ImageEditingDocument::prepareStrip(
+                    document.stripRequest(strip, QPoint(size.width() / 2, size.height() / 2)))) ==
+                    SnowCanvasStripResult::Applied,
+                "prepare and commit an expansion");
+        expandMs += milliseconds(timer);
+        timer.restart();
+        require(document.undo(), "undo an expansion");
+        undoMs += milliseconds(timer);
+        timer.restart();
+        require(document.redo(), "redo an expansion");
+        redoMs += milliseconds(timer);
+        require(imageStripExtent(strip.axis, document.image().size()) == extent + strip.length() &&
+                    document.undo() && document.image().size() == size,
+                "expansion benchmark round-trips dimensions");
+    }
+    return {
+        {QStringLiteral("fixture"), name},
+        {QStringLiteral("axis"), strip.rows() ? QStringLiteral("rows") : QStringLiteral("columns")},
+        {QStringLiteral("expand_mean_ms"), expandMs / repetitions},
+        {QStringLiteral("undo_mean_ms"), undoMs / repetitions},
+        {QStringLiteral("redo_mean_ms"), redoMs / repetitions}};
+}
+
 QJsonObject run(const QString& name, QSize size, int annotations, bool filtered = false) {
     ImageEditingSource source;
     source.image = QImage(size, QImage::Format_ARGB32_Premultiplied);
@@ -194,11 +234,18 @@ int main(int argc, char** argv) {
         return 1;
     try {
         QJsonArray report;
-        report.append(run(QStringLiteral("4k"), QSize(3840, 2160), 0));
-        report.append(run(QStringLiteral("tall"), QSize(2160, 16000), 0));
-        report.append(run(QStringLiteral("annotation-heavy"), QSize(3840, 2160), 500));
-        report.append(run(QStringLiteral("filtered-4k"), QSize(3840, 2160), 0, true));
-        report.append(run(QStringLiteral("filtered-tall"), QSize(2160, 16000), 0, true));
+        if (QApplication::arguments().contains(QStringLiteral("--expansion-only"))) {
+            for (const auto axis : {ImageStripAxis::Rows, ImageStripAxis::Columns}) {
+                report.append(measureExpansion(QStringLiteral("4k"), QSize(3840, 2160), axis));
+                report.append(measureExpansion(QStringLiteral("tall"), QSize(2160, 16000), axis));
+            }
+        } else {
+            report.append(run(QStringLiteral("4k"), QSize(3840, 2160), 0));
+            report.append(run(QStringLiteral("tall"), QSize(2160, 16000), 0));
+            report.append(run(QStringLiteral("annotation-heavy"), QSize(3840, 2160), 500));
+            report.append(run(QStringLiteral("filtered-4k"), QSize(3840, 2160), 0, true));
+            report.append(run(QStringLiteral("filtered-tall"), QSize(2160, 16000), 0, true));
+        }
         std::cout << QJsonDocument(report).toJson().constData();
     } catch (const std::exception& error) {
         std::cerr << error.what();

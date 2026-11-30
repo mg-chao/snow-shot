@@ -755,6 +755,10 @@
             <translation>Обрезка по горизонтали</translation>
         </message>
         <message>
+            <source>Horizontal expansion</source>
+            <translation>Расширение по горизонтали</translation>
+        </message>
+        <message>
             <source>Horizontal scrolling</source>
             <translation>Горизонтальная прокрутка</translation>
         </message>
@@ -1609,6 +1613,10 @@
         <message>
             <source>Vertical crop</source>
             <translation>Вертикальная обрезка</translation>
+        </message>
+        <message>
+            <source>Vertical expansion</source>
+            <translation>Расширение по вертикали</translation>
         </message>
         <message>
             <source>Vertical scrolling</source>

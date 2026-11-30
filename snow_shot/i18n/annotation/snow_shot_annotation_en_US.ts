@@ -755,6 +755,10 @@
             <translation>Horizontal crop</translation>
         </message>
         <message>
+            <source>Horizontal expansion</source>
+            <translation>Horizontal expansion</translation>
+        </message>
+        <message>
             <source>Horizontal scrolling</source>
             <translation>Horizontal scrolling</translation>
         </message>
@@ -1609,6 +1613,10 @@
         <message>
             <source>Vertical crop</source>
             <translation>Vertical crop</translation>
+        </message>
+        <message>
+            <source>Vertical expansion</source>
+            <translation>Vertical expansion</translation>
         </message>
         <message>
             <source>Vertical scrolling</source>

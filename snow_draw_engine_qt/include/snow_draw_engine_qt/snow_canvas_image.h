@@ -5,11 +5,20 @@
 #include <QImage>
 #include <QColorSpace>
 #include <QTransform>
+#include <memory>
+
+// Native pixel bytes including Qt scanline alignment. Zero means invalid or unrepresentable.
+[[nodiscard]] qsizetype snowCanvasImageStorageBytes(const QSize& size, QImage::Format format);
 
 // Large rasters return their storage to the OS when the last sharing image is
 // destroyed. Small rasters use Qt's normal allocator. As with QImage, a writable
 // detached copy must be allocated explicitly if its storage policy matters.
 [[nodiscard]] QImage snowCanvasAllocateImage(const QSize& size, QImage::Format format);
+[[nodiscard]] QImage snowCanvasAllocateImageLike(const QImage& source, const QSize& size);
+
+// Share existing pixels and metadata with a read-only view. All copies of the view
+// keep the supplied resource alive until the last reader releases the raster.
+[[nodiscard]] QImage snowCanvasRetainImage(const QImage& image, std::shared_ptr<void> resource);
 
 // Initialize every storage byte, including row padding, to zero. Alpha formats
 // start transparent; opaque and indexed formats interpret zero according to
