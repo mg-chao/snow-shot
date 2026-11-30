@@ -214,18 +214,19 @@ scripts do not run WACK, upload to Partner Center or complete publisher review.
 ## Store behavior and recovery limits
 
 Startup is initially disabled. Users can enable it in Settings, subject to Windows
-policy. The package declares supported file types and an Explorer Edit with Snow Shot
-command without changing the user's default file associations. The native
+policy. The package declares supported file types and six Explorer actions
+without changing the user's default file associations. The native
 `SnowShotExplorerCommand.dll` implements `IExplorerCommand` and is registered by
 the MSIX manifest for both classic menus and the Windows 11 modern menu. Windows
-manages registration and removes it when the package is uninstalled; Snow Shot
-does not write runtime shell registrations. See Microsoft's
+manages registration and removes it when the package is uninstalled. Snow Shot
+stores the chosen scope, visible actions and access keys in the package's local
+settings. See Microsoft's
 [packaged Explorer command guidance](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer).
 MCP uses the console alias
 `snow-shot-store-mcp.exe`.
 
 The Store build uses separate default settings/data locations from the standalone
-app. It omits administrator launch and runtime shell-registration controls.
+app. It omits administrator launch.
 Microphone and camera features remain subject to Windows privacy settings.
 
 During an update, Snow Shot can defer cooperative shutdown while work is active.
@@ -264,11 +265,11 @@ Suggested reviewer notes, to confirm against the submitted build:
 > app. Core capture and bundled Small OCR work offline without an account. Launch
 > from Start, capture a region, annotate/save it and pin an image. Recording has
 > microphone and camera controls and supports Windows permission denial. Explorer's
-> Snow Shot Edit action opens supported files. Optional official online recognition
+> Snow Shot actions open supported files. Optional official online recognition
 > and AI features need a network connection; custom providers need configuration.
 > About links to privacy and feedback. Settings can enable startup and authenticated
 > local MCP through snow-shot-store-mcp.exe. Microsoft Store manages updates.
-> Administrator launch and runtime shell-registration controls are absent.
+> Settings also controls which Snow Shot actions appear in Explorer.
 
 Test updates through a private package flight before expanding production
 [gradual rollout](https://learn.microsoft.com/en-us/windows/apps/publish/gradual-package-rollout).

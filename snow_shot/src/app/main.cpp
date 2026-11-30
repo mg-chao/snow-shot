@@ -18,8 +18,6 @@
 #ifdef Q_OS_WIN
 #include "snow_shot/platform/windows/processpowerqos.h"
 #include "snow_shot/platform/windows/shellbatchfile.h"
-#include <QLibrary>
-#include <bit>
 #endif
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/platform/windows/shellcontextmenuregistration.h"
@@ -130,25 +128,6 @@ std::optional<bool> updateTransactionPending(const QString& helperPath, const QS
 } // namespace
 
 int main(int argc, char* argv[]) {
-#ifdef Q_OS_WIN
-    if (argc > 1 && QByteArrayView(argv[1]) == "--explorer-command-server") {
-        QCoreApplication helper(argc, argv);
-        const auto arguments = helper.arguments();
-        if (arguments.size() != 4 ||
-            arguments.last().compare(QStringLiteral("-Embedding"), Qt::CaseInsensitive) != 0)
-            return 2;
-        bool valid = false;
-        const auto action = arguments.at(2).toUInt(&valid);
-        if (!valid || action >= snow_shot::platform::windows::shellActionIds.size())
-            return 2;
-        QLibrary extension(QDir(helper.applicationDirPath())
-                               .filePath(QStringLiteral("SnowShotExplorerCommand.dll")));
-        using RunServer = HRESULT(WINAPI*)(ULONG, BOOL);
-        const auto run =
-            std::bit_cast<RunServer>(extension.resolve("SnowShotRunExplorerCommandServer"));
-        return run && SUCCEEDED(run(action, snow_shot::app::edition::isMini)) ? 0 : 2;
-    }
-#endif
     if (argc > 1 && QByteArray(argv[1]) == "--distribution-probe") {
         if (argc != 2)
             return 64;

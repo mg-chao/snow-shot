@@ -1086,12 +1086,19 @@ class ApplicationController::Impl {
                 ready();
         };
         for (qsizetype i = 0; i + 1 < arguments.size(); i += 2) {
+            const auto flag = arguments.at(i);
             const auto operand = arguments.at(i + 1);
-            if (arguments.at(i) == u"--edit-with-snow-shot") {
+            if (flag == u"--edit-with-snow-shot") {
                 plainPins.append(operand);
                 continue;
             }
             dispatch(ShellAction::Pin, std::exchange(plainPins, {}));
+            if (const auto action = shellFileAction(flag)) {
+                dispatch(*action, {operand});
+                continue;
+            }
+            if (flag != u"--explorer-selection")
+                continue;
             const auto directory = platform::windows::shellBatchDirectory(
                 edition::isMini, distribution::isStoreManaged());
             if (directory.empty())

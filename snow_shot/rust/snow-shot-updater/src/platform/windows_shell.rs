@@ -1,5 +1,6 @@
 //! Remove or migrate only shell verbs owned by the target installation and edition.
 use crate::error::{Result, UpdateError};
+use crate::protocol::{EXPLORER_FILE_PREFIX, SHELL_ACTION_IDS};
 use path_clean::PathClean;
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -11,10 +12,11 @@ use windows::Win32::Foundation::{
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS, KEY_READ, KEY_WRITE,
-    REG_PROCESS_APPKEY, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey,
-    RegDeleteTreeW, RegEnumKeyExW, RegFlushKey, RegGetValueW, RegLoadAppKeyW, RegOpenKeyExW,
-    RegSetValueExW,
+    REG_OPTION_NON_VOLATILE, REG_PROCESS_APPKEY, REG_SAM_FLAGS, REG_SZ, RRF_RT_REG_EXPAND_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegEnumKeyExW,
+    RegFlushKey, RegGetValueW, RegLoadAppKeyW, RegOpenKeyExW, RegSetValueExW,
 };
+use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
 use windows::core::{PCWSTR, PWSTR};
 
 const FAILURE_CODE: &str = "shell_registration_failed";
@@ -110,6 +112,15 @@ fn write(key: HKEY, name: &str, value: impl AsRef<OsStr>) -> Result<()> {
     })
 }
 
+fn remove_value(key: HKEY, name: &str) -> Result<()> {
+    let name = wide(name);
+    let status = unsafe { RegDeleteValueW(key, PCWSTR(name.as_ptr())) };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    check("RegDeleteValueW", status)
+}
+
 fn names(key: HKEY) -> Result<Vec<OsString>> {
     let mut result = Vec::new();
     for index in 0.. {
@@ -191,14 +202,17 @@ fn command_targets(value: &OsStr, executable: &Path, arguments: &str) -> bool {
 
 #[derive(Clone, Copy)]
 enum ActionKey<'a> {
-    Verb(&'a str),
+    Verb {
+        clsid: &'a str,
+        classic_arguments: Option<&'a str>,
+    },
     Class(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum ActionRegistration {
-    Verb,
-    InprocServer,
-    LocalServer(usize),
+    LegacyCom,
+    ClassicVerb,
 }
 
 fn owned_action(
@@ -214,21 +228,35 @@ fn owned_action(
         return Ok(None);
     }
     match action {
-        ActionKey::Verb(clsid) => {
-            let handler = if let Some(handler) = read(key, "ExplorerCommandHandler", false)? {
-                Some(handler)
-            } else if let Some(command) = open(key, "command", KEY_READ)? {
-                read(command.0, "DelegateExecute", false)?
-            } else {
-                None
+        ActionKey::Verb {
+            clsid,
+            classic_arguments,
+        } => {
+            let explorer = read(key, "ExplorerCommandHandler", false)?;
+            let command = open(key, "command", KEY_READ)?;
+            let delegate = match &command {
+                Some(command) => read(command.0, "DelegateExecute", false)?,
+                None => None,
             };
-            Ok(handler
-                .is_some_and(|handler| equal(handler, clsid))
-                .then_some(ActionRegistration::Verb))
+            if explorer.is_some() || delegate.is_some() {
+                let owned = explorer
+                    .iter()
+                    .chain(&delegate)
+                    .all(|handler| equal(handler, clsid));
+                return Ok(owned.then_some(ActionRegistration::LegacyCom));
+            }
+            let Some((command, arguments)) = command.zip(classic_arguments) else {
+                return Ok(None);
+            };
+            let owned = read(command.0, "", false)?.is_some_and(|command| {
+                std::iter::once(executable)
+                    .chain(replacement)
+                    .any(|target| command_targets(&command, target, arguments))
+            });
+            Ok(owned.then_some(ActionRegistration::ClassicVerb))
         }
         ActionKey::Class(index) => {
-            // The ownership marker is written last. A retried migration may see server values
-            // already changed to its exact destination.
+            // An older updater could move the server before updating the ownership marker.
             let targets = std::iter::once(executable).chain(replacement);
             if let Some(server) = open(key, "InprocServer32", KEY_READ)? {
                 return Ok(read(server.0, "", false)?
@@ -240,7 +268,7 @@ fn owned_action(
                             )
                         })
                     })
-                    .then_some(ActionRegistration::InprocServer));
+                    .then_some(ActionRegistration::LegacyCom));
             }
             let Some(server) = open(key, "LocalServer32", KEY_READ)? else {
                 return Ok(None);
@@ -253,7 +281,7 @@ fn owned_action(
                         .clone()
                         .any(|target| command_targets(&command, target, &arguments))
                 });
-            Ok(owned.then_some(ActionRegistration::LocalServer(index)))
+            Ok(owned.then_some(ActionRegistration::LegacyCom))
         }
     }
 }
@@ -270,41 +298,53 @@ fn update_action_key(
     let Some(key) = open(classes, &relative, KEY_READ)? else {
         return Ok(false);
     };
-    if owned_action(key.0, executable, action, replacement)?.is_none() {
+    let Some(registration) = owned_action(key.0, executable, action, replacement)? else {
         return Ok(false);
-    }
+    };
     drop(key);
-    if let Some(replacement) = replacement {
+    if let (
+        Some(replacement),
+        ActionKey::Verb {
+            classic_arguments: Some(arguments),
+            ..
+        },
+    ) = (replacement, action)
+    {
         let Some(key) = open(classes, &relative, KEY_READ | KEY_WRITE)? else {
             return Ok(false);
         };
-        let Some(registration) = owned_action(key.0, executable, action, Some(replacement))? else {
+        if owned_action(key.0, executable, action, Some(replacement))? != Some(registration) {
             return Ok(false);
+        }
+        let command = match open(key.0, "command", KEY_READ | KEY_WRITE)? {
+            Some(command) => command,
+            None if registration == ActionRegistration::LegacyCom => {
+                let mut command = HKEY::default();
+                check("RegCreateKeyExW", unsafe {
+                    RegCreateKeyExW(
+                        key.0,
+                        windows::core::w!("command"),
+                        None,
+                        PCWSTR::null(),
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_WRITE,
+                        None,
+                        &mut command,
+                        None,
+                    )
+                })?;
+                Key(command)
+            }
+            None => return Ok(false),
         };
+        // Write the replacement command before removing the COM activation values. Keep the
+        // old owner until the end so migration can retry either activation form after a failure.
         let replacement_path = normalized(replacement);
-        match registration {
-            ActionRegistration::Verb => write(key.0, "Icon", format!("\"{replacement_path}\",0"))?,
-            ActionRegistration::InprocServer => {
-                let Some(server) = open(key.0, "InprocServer32", KEY_READ | KEY_WRITE)? else {
-                    return Ok(false);
-                };
-                write(
-                    server.0,
-                    "",
-                    normalized(&replacement.with_file_name("SnowShotExplorerCommand.dll")),
-                )?;
-            }
-            ActionRegistration::LocalServer(index) => {
-                let Some(server) = open(key.0, "LocalServer32", KEY_READ | KEY_WRITE)? else {
-                    return Ok(false);
-                };
-                write(
-                    server.0,
-                    "",
-                    format!("\"{replacement_path}\" --explorer-command-server {index}"),
-                )?;
-                write(server.0, "ServerExecutable", &replacement_path)?;
-            }
+        write(command.0, "", format!("\"{replacement_path}\"{arguments}"))?;
+        write(key.0, "Icon", format!("\"{replacement_path}\",0"))?;
+        if registration == ActionRegistration::LegacyCom {
+            remove_value(command.0, "DelegateExecute")?;
+            remove_value(key.0, "ExplorerCommandHandler")?;
         }
         write(key.0, "InstallationExecutable", replacement_path)?;
     } else {
@@ -314,7 +354,7 @@ fn update_action_key(
         let Some(key) = open(parent.0, name, KEY_READ)? else {
             return Ok(false);
         };
-        if owned_action(key.0, executable, action, None)?.is_none() {
+        if owned_action(key.0, executable, action, replacement)? != Some(registration) {
             return Ok(false);
         }
         drop(key);
@@ -341,7 +381,9 @@ fn extension_menu_paths(classes: HKEY) -> Result<Vec<PathBuf>> {
 fn update_classes(classes: HKEY, executable: &Path, replacement: Option<&Path>) -> Result<bool> {
     let mut changed = false;
     let mut failure = None;
-    let extension_menus = extension_menu_paths(classes).unwrap_or_else(|error| {
+    let extension_menus = extension_menu_paths(classes);
+    let enumerated = extension_menus.is_ok();
+    let extension_menus = extension_menus.unwrap_or_else(|error| {
         failure = Some(error);
         Vec::new()
     });
@@ -352,47 +394,51 @@ fn update_classes(classes: HKEY, executable: &Path, replacement: Option<&Path>) 
         }
     };
     let edition = if crate::edition::MINI { 'C' } else { 'B' };
-    for (index, action) in [
-        "pin_to_screen",
-        "pin_to_screen_and_annotate",
-        "stitch_images",
-        "split_images",
-        "edit_images",
-        "compress_images",
-    ]
-    .iter()
-    .enumerate()
-    {
+    for (index, action) in SHELL_ACTION_IDS.iter().enumerate() {
         let clsid = format!("{{3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70{edition}{index}}}");
         // Earlier builds registered all-file verbs. Remove them even when relocating an install.
         let old_wildcard = format!("{}.{action}", crate::edition::REGISTRY_NAME);
-        record(update_action_key(
+        let wildcard = update_action_key(
             classes,
             Path::new(r"*\shell"),
             &old_wildcard,
             executable,
             None,
-            ActionKey::Verb(&clsid),
-        ));
+            ActionKey::Verb {
+                clsid: &clsid,
+                classic_arguments: None,
+            },
+        );
+        let mut can_remove_class = enumerated && wildcard.is_ok();
+        record(wildcard);
         let file_verb = format!("{}.File.{action}", crate::edition::REGISTRY_NAME);
+        let classic_arguments = format!(" {EXPLORER_FILE_PREFIX}{action} \"%1\"");
         for parent in &extension_menus {
-            record(update_action_key(
+            let verb = update_action_key(
                 classes,
                 parent,
                 &file_verb,
                 executable,
                 replacement,
-                ActionKey::Verb(&clsid),
+                ActionKey::Verb {
+                    clsid: &clsid,
+                    classic_arguments: Some(&classic_arguments),
+                },
+            );
+            can_remove_class &= verb.is_ok();
+            record(verb);
+        }
+        // A verb that could not be converted can still need its COM registration on retry.
+        if replacement.is_none() || can_remove_class {
+            record(update_action_key(
+                classes,
+                Path::new("CLSID"),
+                &clsid,
+                executable,
+                replacement,
+                ActionKey::Class(index),
             ));
         }
-        record(update_action_key(
-            classes,
-            Path::new("CLSID"),
-            &clsid,
-            executable,
-            replacement,
-            ActionKey::Class(index),
-        ));
     }
     record(update_legacy_classes(classes, executable, replacement));
     failure.map_or(Ok(changed), Err)
@@ -574,5 +620,7 @@ pub(super) fn migrate_installation_shell_verbs(previous: &Path, root: &Path) -> 
     if equal(normalized(previous), normalized(root)) {
         return Ok(());
     }
-    update_installation_shell_verbs(previous, Some(root))
+    let result = update_installation_shell_verbs(previous, Some(root));
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+    result
 }

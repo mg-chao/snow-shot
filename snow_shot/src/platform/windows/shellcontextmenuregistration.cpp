@@ -3,7 +3,6 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/app/supportedpinfiles.h"
-#include "snow_shot/shortcuts/menuaccesskey.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -12,7 +11,6 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSaveFile>
-#include <QSet>
 
 #include <algorithm>
 #include <limits>
@@ -254,16 +252,6 @@ ShellContextMenuRegistryAccess nativeRegistryAccess() {
     return access;
 }
 
-bool needsLocalCommandServer() {
-#if defined(Q_OS_WIN) && defined(_M_X64)
-    USHORT processMachine = 0;
-    USHORT nativeMachine = 0;
-    return IsWow64Process2(GetCurrentProcess(), &processMachine, &nativeMachine) &&
-           nativeMachine == IMAGE_FILE_MACHINE_ARM64;
-#else
-    return false;
-#endif
-}
 } // namespace
 
 ShellContextMenuRegistration::ShellContextMenuRegistration()
@@ -280,8 +268,7 @@ ShellContextMenuRegistration::ShellContextMenuRegistration(Options options)
       m_verbName(options.verbName.isEmpty() ? app::edition::registryName() + QStringLiteral(".Edit")
                                             : options.verbName),
       m_registry(options.registry.read ? std::move(options.registry) : nativeRegistryAccess()),
-      m_packagedPreferencePath(std::move(options.packagedPreferencePath)),
-      m_useLocalCommandServer(options.useLocalCommandServer.value_or(needsLocalCommandServer())) {
+      m_packagedPreferencePath(std::move(options.packagedPreferencePath)) {
 #ifdef Q_OS_WIN
     if (m_packagedPreferencePath.isEmpty() && app::distribution::isStoreManaged())
         m_packagedPreferencePath = QString::fromStdWString(packaged_context_menu::preferencePath());
@@ -318,13 +305,11 @@ ShellContextMenuMode ShellContextMenuRegistration::modeFromValue(const QString& 
     return ShellContextMenuMode::Disabled;
 }
 
-QString ShellContextMenuRegistration::classId(size_t index) const {
-    return QStringLiteral("{3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70%1%2}")
-        .arg(app::edition::isMini ? QStringLiteral("C") : QStringLiteral("B"))
-        .arg(index);
-}
-QString ShellContextMenuRegistration::classPath(size_t index) const {
-    return m_classesRoot + QStringLiteral("\\CLSID\\") + classId(index);
+QString ShellContextMenuRegistration::legacyClassPath(size_t index) const {
+    return m_classesRoot +
+           QStringLiteral("\\CLSID\\{3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70%1%2}")
+               .arg(app::edition::isMini ? QStringLiteral("C") : QStringLiteral("B"))
+               .arg(index);
 }
 QString ShellContextMenuRegistration::actionPath(size_t index, const QString& extension) const {
     const auto action = QString::fromLatin1(shellActionIds[index]);
@@ -398,7 +383,7 @@ ShellContextMenuRegistrationSnapshot ShellContextMenuRegistration::snapshot() co
         // Reconcile wildcard verbs left by earlier builds; new verbs are extension-specific.
         const QString oldVerb =
             app::edition::registryName() + u'.' + QString::fromLatin1(shellActionIds[i]);
-        if (!capture(classPath(i)) ||
+        if (!capture(legacyClassPath(i), false) ||
             !capture(verbPath(m_classesRoot, QStringLiteral("*"), oldVerb), false))
             return result;
     }
@@ -413,71 +398,32 @@ bool ShellContextMenuRegistration::apply(const ShellMenuPreferences& prefs,
     for (size_t i = 0; i < shellActionIds.size(); ++i) {
         if (prefs.mode == ShellContextMenuMode::Disabled || prefs.actions[i] == '-')
             continue;
-        const auto label = menuLabel(i, prefs.actions[i]);
-        const auto enabledKey = [&](const QString& path) {
-            auto key = previous.keys.value(path);
-            key.exists = true;
-            key.values.insert(QString(), stringValue(label));
-            key.values.insert(QStringLiteral("ProductId"), stringValue(m_productId));
-            key.values.insert(QStringLiteral("InstallationExecutable"), stringValue(m_executable));
-            return key;
-        };
-        const auto clsid = classId(i);
-        const auto classKey = classPath(i);
-        auto com = enabledKey(classKey);
-        com.values.insert(QStringLiteral("Scope"),
-                          stringValue(prefs.mode == ShellContextMenuMode::ImageFiles
-                                          ? QStringLiteral("images_only")
-                                          : QStringLiteral("image_files")));
-        if (m_useLocalCommandServer) {
-            // A native ARM64 Explorer cannot load the emulated application's x64 DLL.
-            com.children.remove(QStringLiteral("InprocServer32"));
-            auto& server = com.children[QStringLiteral("LocalServer32")];
-            server.exists = true;
-            server.values.insert(QString(),
-                                 stringValue(QStringLiteral("\"%1\" --explorer-command-server %2")
-                                                 .arg(m_executable)
-                                                 .arg(i)));
-            server.values.insert(QStringLiteral("ServerExecutable"), stringValue(m_executable));
-        } else {
-            com.children.remove(QStringLiteral("LocalServer32"));
-            auto& server = com.children[QStringLiteral("InprocServer32")];
-            server.exists = true;
-            server.values.insert(
-                QString(), stringValue(QDir::toNativeSeparators(
-                               QFileInfo(m_executable)
-                                   .dir()
-                                   .filePath(QStringLiteral("SnowShotExplorerCommand.dll")))));
-            server.values.insert(QStringLiteral("ThreadingModel"),
-                                 stringValue(QStringLiteral("Apartment")));
-        }
-        desired.insert(classKey, com);
+        const auto label = stringValue(menuLabel(i, prefs.actions[i]));
+        const auto commandLine =
+            stringValue(QStringLiteral("\"%1\" %2%3 \"%4\"")
+                            .arg(m_executable, QString::fromLatin1(shellFileArgumentPrefix),
+                                 QString::fromLatin1(shellActionIds[i]), QStringLiteral("%1")));
         for (const auto& extension : m_extensions) {
             if (app::pinDocumentFileFormat(extension.mid(1)) &&
                 (prefs.mode == ShellContextMenuMode::ImageFiles ||
                  !acceptsDocuments(static_cast<ShellAction>(i))))
                 continue;
             const auto path = actionPath(i, extension);
-            auto verb = enabledKey(path);
+            auto verb = previous.keys.value(path);
+            verb.exists = true;
+            verb.values.insert(QString(), label);
+            verb.values.insert(QStringLiteral("ProductId"), stringValue(m_productId));
+            verb.values.insert(QStringLiteral("InstallationExecutable"), stringValue(m_executable));
             verb.values.insert(QStringLiteral("NeverDefault"), stringValue({}));
             verb.values.insert(QStringLiteral("Icon"),
                                stringValue(QStringLiteral("\"%1\",0").arg(m_executable)));
             verb.values.insert(QStringLiteral("MultiSelectModel"),
                                stringValue(QStringLiteral("Player")));
-            if (m_useLocalCommandServer) {
-                verb.values.remove(QStringLiteral("ExplorerCommandHandler"));
-                auto& command = verb.children[QStringLiteral("command")];
-                command.exists = true;
-                command.values.insert(QStringLiteral("DelegateExecute"), stringValue(clsid));
-            } else {
-                auto command = verb.children.find(QStringLiteral("command"));
-                if (command != verb.children.end()) {
-                    command->values.remove(QStringLiteral("DelegateExecute"));
-                    if (command->values.isEmpty() && command->children.isEmpty())
-                        verb.children.erase(command);
-                }
-                verb.values.insert(QStringLiteral("ExplorerCommandHandler"), stringValue(clsid));
-            }
+            verb.values.remove(QStringLiteral("ExplorerCommandHandler"));
+            auto& command = verb.children[QStringLiteral("command")];
+            command.exists = true;
+            command.values.remove(QStringLiteral("DelegateExecute"));
+            command.values.insert(QString(), commandLine);
             desired.insert(path, std::move(verb));
         }
     }
@@ -515,10 +461,8 @@ ShellContextMenuRegistration::refreshLabels(const ShellMenuPreferences& preferen
     for (size_t i = 0; i < shellActionIds.size(); ++i) {
         if (preferences.actions[i] == '-')
             continue;
-        QStringList paths{classPath(i)};
-        for (const auto& extension : m_extensions)
-            paths.append(actionPath(i, extension));
-        for (const auto& path : paths) {
+        for (const auto& extension : m_extensions) {
+            const auto path = actionPath(i, extension);
             auto key = previous.keys.value(path);
             if (!ownedByProduct(key) ||
                 readString(key.values.value(QStringLiteral("InstallationExecutable")))

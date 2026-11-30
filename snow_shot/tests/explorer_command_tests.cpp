@@ -387,10 +387,15 @@ void packagedDll(const wchar_t* path) {
         exportedFunction<decltype(&DllGetClassObject)>(module, "DllGetClassObject");
     const auto canUnloadNow =
         exportedFunction<decltype(&DllCanUnloadNow)>(module, "DllCanUnloadNow");
-    const auto runServer = exportedFunction<decltype(&SnowShotRunExplorerCommandServer)>(
-        module, "SnowShotRunExplorerCommandServer");
-    require(runServer(6, FALSE) == E_INVALIDARG,
-            "the packaged DLL supplies the local-server entry point used by the application");
+    require(!GetProcAddress(module, "SnowShotRunExplorerCommandServer"),
+            "the packaged DLL exposes only its manifest activation path");
+    auto retiredClass = kEditCommandClsid;
+    retiredClass.Data4[7] = 0xb0;
+    IClassFactory* retiredFactory = nullptr;
+    require(getClassObject(retiredClass, IID_PPV_ARGS(&retiredFactory)) ==
+                    CLASS_E_CLASSNOTAVAILABLE &&
+                !retiredFactory,
+            "the packaged DLL accepts only manifest classes");
     require(canUnloadNow() == S_OK, "newly loaded DLL is initially idle");
     {
         ComPtr<IClassFactory> factory;
@@ -479,7 +484,7 @@ void expiredSelectionBatches() {
     fs::remove_all(directory);
 }
 
-void delegatedSelection() {
+void packagedEditSelection() {
     using namespace snow_shot::platform::windows;
     ComPtr<IExplorerCommand> command;
     menuPreference.mode = ShellContextMenuMode::ImageAndDocumentFiles;
@@ -487,18 +492,11 @@ void delegatedSelection() {
     launchResult = S_OK;
     require(createEditCommand(GetModuleHandleW(nullptr), captureLaunch, &command,
                               readMenuPreference, ShellAction::Edit) == S_OK,
-            "create delegate");
-    ComPtr<IObjectWithSelection> object;
-    ComPtr<IExecuteCommand> execute;
-    require(SUCCEEDED(command.As(&object)) && SUCCEEDED(command.As(&execute)),
-            "the local server exposes the standard selection and execution interfaces");
+            "create the packaged Edit images command");
     const auto selection = Microsoft::WRL::Make<ShellItems>(
         std::vector<Entry>{{L"C:\\one.png"}, {L"C:\\ignored.md"}, {L"C:\\第二张.jpg"}});
-    ComPtr<IShellItemArray> roundTrip;
-    require(object->SetSelection(selection.Get()) == S_OK &&
-                object->GetSelection(IID_PPV_ARGS(&roundTrip)) == S_OK &&
-                roundTrip.Get() == selection.Get() && execute->Execute() == S_OK,
-            "DelegateExecute retains and dispatches the complete shell selection");
+    require(command->Invoke(selection.Get(), nullptr) == S_OK,
+            "the packaged command dispatches supported files from the selection");
     const auto arguments = parseCommandLine(launchedCommandLine);
     const auto batch = shellBatchDirectory(false, true) / arguments.at(2);
     std::ifstream input(batch, std::ios::binary);
@@ -506,83 +504,20 @@ void delegatedSelection() {
     const std::wstring expected = L"4\nC:\\one.png\nC:\\第二张.jpg\n";
     require(bytes.size() == expected.size() * sizeof(wchar_t) &&
                 std::memcmp(bytes.data(), expected.data(), bytes.size()) == 0,
-            "the delegated action writes one batch with the ordered, supported files");
+            "the packaged Edit images action writes one batch with the ordered, supported files");
     input.close();
     std::filesystem::remove(batch);
-}
-
-void delegatedProcess() {
-    GUID clsid{};
-    wchar_t id[39]{};
-    require(SUCCEEDED(CoCreateGuid(&clsid)) && StringFromGUID2(clsid, id, 39),
-            "a private COM class keeps the process test independent of installed editions");
-    std::wstring executable(32768, L'\0');
-    executable.resize(
-        GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size())));
-    auto arguments = L"\"" + executable + L"\" --serve-private-command " + id;
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process{};
-    require(CreateProcessW(executable.c_str(), arguments.data(), nullptr, nullptr, FALSE,
-                           CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process),
-            "start a private out-of-process command server");
-    CloseHandle(process.hThread);
-    require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)), "initialize the COM client");
-    {
-        ComPtr<IExecuteCommand> execute;
-        const auto deadline = GetTickCount64() + 10000;
-        while (GetTickCount64() < deadline && !execute) {
-            const auto activation =
-                CoCreateInstance(clsid, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&execute));
-            if (SUCCEEDED(activation))
-                break;
-            require(activation == REGDB_E_CLASSNOTREG &&
-                        WaitForSingleObject(process.hProcess, 20) == WAIT_TIMEOUT,
-                    "the private class can activate through the standard COM proxy");
-        }
-        require(execute && SUCCEEDED(execute->SetShowWindow(SW_SHOWNORMAL)),
-                "IExecuteCommand calls reach the helper process");
-        ComPtr<IObjectWithSelection> delegate;
-        ComPtr<IShellItem> item;
-        ComPtr<IShellItemArray> selection;
-        ComPtr<IShellItemArray> returned;
-        DWORD count = 0;
-        require(SUCCEEDED(execute.As(&delegate)) &&
-                    SUCCEEDED(SHCreateItemFromParsingName(executable.c_str(), nullptr,
-                                                          IID_PPV_ARGS(&item))) &&
-                    SUCCEEDED(SHCreateShellItemArrayFromShellItem(item.Get(),
-                                                                  IID_PPV_ARGS(&selection))) &&
-                    SUCCEEDED(delegate->SetSelection(selection.Get())) &&
-                    SUCCEEDED(delegate->GetSelection(IID_PPV_ARGS(&returned))) &&
-                    SUCCEEDED(returned->GetCount(&count)) && count == 1,
-                "the standard proxy marshals shell items into and out of the helper process");
-    }
-    CoUninitialize();
-    DWORD exitCode = 0;
-    require(WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0 &&
-                GetExitCodeProcess(process.hProcess, &exitCode) && exitCode == 0,
-            "releasing the command exits the single-use server");
-    CloseHandle(process.hProcess);
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 3 && std::wstring_view(argv[1]) == L"--serve-private-command") {
-        GUID clsid{};
-        using snow_shot::platform::windows::ShellAction;
-        return SUCCEEDED(IIDFromString(argv[2], &clsid)) &&
-                       SUCCEEDED(serveExplorerCommand(clsid, ShellAction::Edit, false))
-                   ? EXIT_SUCCESS
-                   : EXIT_FAILURE;
-    }
     require(argc == 2, "pass the built Explorer command DLL for activation smoke tests");
     legacyStoreProjection();
     expiredSelectionBatches();
     pathAndCommandLinePolicy();
     commandBehavior();
-    delegatedSelection();
-    delegatedProcess();
+    packagedEditSelection();
     using namespace snow_shot::platform::windows;
     const auto docs =
         Microsoft::WRL::Make<ShellItems>(std::vector<Entry>{{L"C:\\selection\\notes.md"}});

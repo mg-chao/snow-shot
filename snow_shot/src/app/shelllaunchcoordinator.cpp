@@ -25,7 +25,8 @@ ShellLaunchCoordinator::Request ShellLaunchCoordinator::parse(const QStringList&
                          (!files.requested && !request.autostart);
     if (!request.valid)
         return request;
-    const auto supported = supportedPinFileExtensions();
+    const auto pinFormats = supportedPinFileExtensions();
+    const auto imageFormats = image::supportedImageFileExtensions();
     for (qsizetype i = 0; i < files.replayArguments.size(); i += 2) {
         const auto flag = files.replayArguments.at(i);
         const auto path = files.replayArguments.at(i + 1);
@@ -33,6 +34,11 @@ ShellLaunchCoordinator::Request ShellLaunchCoordinator::parse(const QStringList&
             request.fileArguments << flag << path;
             continue;
         }
+        const auto action = shellFileAction(flag);
+        if (!action)
+            continue;
+        const auto& supported =
+            platform::windows::acceptsDocuments(*action) ? pinFormats : imageFormats;
         if (supported.contains(QFileInfo(path).suffix().toLower())) {
             request.paths.append(path);
             request.fileArguments << flag << path;

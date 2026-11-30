@@ -112,6 +112,16 @@ where
         .map(ProgressAppearance::normalized))
 }
 
+pub(crate) const EXPLORER_FILE_PREFIX: &str = "--explorer-file=";
+pub(crate) const SHELL_ACTION_IDS: [&str; 6] = [
+    "pin_to_screen",
+    "pin_to_screen_and_annotate",
+    "stitch_images",
+    "split_images",
+    "edit_images",
+    "compress_images",
+];
+
 pub fn validate_relaunch_arguments(arguments: &[String]) -> crate::Result<()> {
     let bytes = serde_json::to_vec(arguments).map_err(|error| {
         UpdateError::new(
@@ -142,7 +152,11 @@ pub fn validate_relaunch_arguments(arguments: &[String]) -> crate::Result<()> {
                         }
                     })
             })
-        } else if argument == "--edit-with-snow-shot" {
+        } else if argument == "--edit-with-snow-shot"
+            || argument
+                .strip_prefix(EXPLORER_FILE_PREFIX)
+                .is_some_and(|action| SHELL_ACTION_IDS.contains(&action))
+        {
             arguments.next().is_some_and(|path| {
                 std::path::Path::new(path).is_absolute()
                     && !path.contains(['\0', '"'])
@@ -308,6 +322,29 @@ mod tests {
             .is_ok()
         );
         assert!(validate_relaunch_arguments(&[flag, "../selection".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn classic_explorer_actions_survive_relaunch() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("first image 安.png");
+        let path = image.to_str().unwrap().to_owned();
+        let mut arguments = vec!["--skip-startup-update".to_owned()];
+        for action in SHELL_ACTION_IDS {
+            arguments.extend([format!("{EXPLORER_FILE_PREFIX}{action}"), path.clone()]);
+        }
+        arguments.extend([format!("{EXPLORER_FILE_PREFIX}stitch_images"), path.clone()]);
+        validate_relaunch_arguments(&arguments).unwrap();
+
+        let flag = format!("{EXPLORER_FILE_PREFIX}stitch_images");
+        for invalid in [
+            vec![format!("{EXPLORER_FILE_PREFIX}unknown"), path],
+            vec![flag.clone()],
+            vec![flag.clone(), "relative.png".to_owned()],
+            vec![flag, "--autostart".to_owned()],
+        ] {
+            assert!(validate_relaunch_arguments(&invalid).is_err());
+        }
     }
 
     #[test]

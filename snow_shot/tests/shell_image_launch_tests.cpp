@@ -90,11 +90,37 @@ void imageSuffixes() {
                         QString::fromLatin1(format.suffix).toUpper()) == format.format,
                 "Explorer launch admission includes every document suffix case-insensitively");
 }
+
+void classicActionArguments() {
+    using namespace snow_shot;
+    const auto path = QDir::temp().filePath(QStringLiteral("图片 one.PNG"));
+    QStringList arguments;
+    for (size_t index = 0; index < platform::windows::shellActionIds.size(); ++index) {
+        const auto flag = QStringLiteral("--explorer-file=%1")
+                              .arg(QLatin1StringView(platform::windows::shellActionIds[index]));
+        require(app::shellFileAction(flag) == static_cast<platform::windows::ShellAction>(index),
+                "each classic command maps to its stable action");
+        arguments << flag << path;
+    }
+    const auto request = app::parseShellImageLaunchRequest(arguments);
+    require(request.requested && request.valid && request.replayArguments == arguments &&
+                request.paths.size() == 6,
+            "all classic actions preserve the action and path through replay");
+    for (const QStringList& invalid :
+         {QStringList{arguments.first()}, QStringList{arguments.first(), QStringLiteral("a.png")},
+          QStringList{QStringLiteral("--explorer-file=unknown"), path},
+          QStringList{arguments.first(), path + u'"'}}) {
+        const auto rejected = app::parseShellImageLaunchRequest(invalid);
+        require(rejected.requested && !rejected.valid && rejected.replayArguments.isEmpty(),
+                "malformed classic operands are rejected without replay");
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     launchArguments();
     imageSuffixes();
+    classicActionArguments();
     return EXIT_SUCCESS;
 }
