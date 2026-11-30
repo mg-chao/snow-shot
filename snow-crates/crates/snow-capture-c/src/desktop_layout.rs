@@ -62,8 +62,12 @@ pub extern "C" fn snow_capture_desktop_session_layout_snapshot(
     let Some(session) = session_mut(session) else {
         return ptr::null_mut();
     };
+    #[cfg(windows)]
+    let refresh_kind = LayoutRefresh::Capture;
+    #[cfg(not(windows))]
+    let refresh_kind = LayoutRefresh::Reconcile;
     if (refresh != 0 || session.workers.is_empty())
-        && let Err(error) = rebuild_workers(session, LayoutRefresh::Reconcile)
+        && let Err(error) = rebuild_workers(session, refresh_kind)
     {
         set_last_error(error);
         return ptr::null_mut();
@@ -115,22 +119,40 @@ pub unsafe extern "C" fn snow_capture_desktop_layout_display(
     1
 }
 
+impl SnapshotFrame {
+    pub(super) fn matches_display(&self, expected: &MonitorEntry) -> bool {
+        let display = descriptor(expected);
+        self.entry.same_geometry(expected)
+            && self.frame.dimensions() == (display.pixel_width, display.pixel_height)
+            && self
+                .frame
+                .metadata()
+                .capture_transform()
+                .is_none_or(|transform| {
+                    let source = transform.source;
+                    (source.x, source.y, source.width, source.height)
+                        == (display.x, display.y, display.width, display.height)
+                })
+    }
+}
+
 fn matches_frames(
     layout: &SnowCaptureDesktopLayoutImpl,
     result: &SnowCaptureScreenshotResultImpl,
 ) -> bool {
-    layout.entries.len() == result.frames.len()
-        && layout.entries.iter().all(|expected| {
-            result.frames.iter().any(|actual| {
-                let d = descriptor(expected);
-                expected.id == actual.entry.id
-                    && expected.x == actual.entry.x
-                    && expected.y == actual.entry.y
-                    && d.pixel_width == actual.frame.width()
-                    && d.pixel_height == actual.frame.height()
-                    && expected.id.desktop_geometry() == actual.entry.id.desktop_geometry()
-            })
-        })
+    if layout.entries.len() != result.frames.len() {
+        return false;
+    }
+    let frames: HashMap<_, _> = result
+        .frames
+        .iter()
+        .map(|frame| (&frame.entry.id, frame))
+        .collect();
+    layout.entries.iter().all(|entry| {
+        frames
+            .get(&entry.id)
+            .is_some_and(|frame| frame.matches_display(entry))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -145,26 +167,41 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture_with_layout(
         set_last_error("desktop session or layout is null");
         return ptr::null_mut();
     };
-    let entries: Vec<_> = session_ref
-        .workers
-        .iter()
-        .map(|w| w.entry.clone())
-        .collect();
-    if !same_monitor_layout(&layout.entries, &entries) {
+    if !same_monitor_layout(
+        &layout.entries,
+        session_ref.workers.iter().map(|worker| &worker.entry),
+    ) {
         set_last_error("desktop layout changed before capture");
         return ptr::null_mut();
     }
+    #[cfg(windows)]
+    let system = session_ref.system.clone();
     let result = unsafe { snow_capture_desktop_session_capture(session, request) };
-    if let Some(frames) = unsafe { result.as_ref() }
-        && !matches_frames(layout, frames)
-    {
-        unsafe {
-            snow_capture_screenshot_result_destroy(result);
+    let Some(frames) = (unsafe { result.as_ref() }) else {
+        return result;
+    };
+    let validate = || -> Result<bool, String> {
+        if !matches_frames(layout, frames) {
+            return Ok(false);
         }
-        set_last_error("desktop layout changed during capture");
-        return ptr::null_mut();
-    }
-    result
+        // Windows monitor pixels carry no desktop origin. A same-size move can succeed
+        // without a worker retry, so confirm the layout paired with these pixels.
+        #[cfg(windows)]
+        return Ok(same_monitor_layout(
+            &layout.entries,
+            &build_monitor_entries(&system)?,
+        ));
+        #[cfg(not(windows))]
+        Ok(true)
+    };
+    let error = match validate() {
+        Ok(true) => return result,
+        Ok(false) => "desktop layout changed during capture".to_owned(),
+        Err(error) => error,
+    };
+    unsafe { snow_capture_screenshot_result_destroy(result) };
+    set_last_error(error);
+    ptr::null_mut()
 }
 
 #[cfg(test)]
@@ -225,6 +262,9 @@ mod tests {
         };
         assert!(matches_frames(&snapshot, &result));
         result.frames[0].entry.x += 1;
+        assert!(!matches_frames(&snapshot, &result));
+        result.frames[0].entry.x -= 1;
+        result.frames[0].frame = Arc::new(Frame::from_rgba8(2, 4, vec![0; 32]).unwrap());
         assert!(!matches_frames(&snapshot, &result));
     }
 }

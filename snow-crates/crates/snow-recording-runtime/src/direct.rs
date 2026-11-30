@@ -1067,7 +1067,11 @@ impl DirectRecordingSession {
                                 streaming_config = streaming_config.software_only();
                             }
                             (
-                                DirectCapture::cpu(&config, include_cursor)?,
+                                DirectCapture::cpu_with_deadline(
+                                    &config,
+                                    include_cursor,
+                                    negotiation.take_capture_deadline(),
+                                )?,
                                 None,
                                 streaming_config,
                                 reason,

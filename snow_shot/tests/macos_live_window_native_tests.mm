@@ -127,10 +127,10 @@ int runFixture() {
         QString error;
     };
     const auto initialization = std::make_shared<Initialization>();
-    source->initialize([initialization](bool success, const QString& error) {
+    source->initialize([initialization](bool success, const snow_shot::CaptureFailure& error) {
         initialization->succeeded = success;
         initialization->done = true;
-        initialization->error = error;
+        initialization->error = error.detail;
     });
     require(waitFor([&] { return initialization->done; }), "Native capture must initialize.");
     if (!initialization->succeeded)
@@ -160,11 +160,12 @@ int runFixture() {
             QString error;
         };
         const auto result = std::make_shared<Snapshot>();
-        source->requestFrame([result](const QImage& frame, const QString& message) {
-            result->image = frame;
-            result->error = message;
-            result->done = true;
-        });
+        source->requestFrame(
+            [result](const QImage& frame, const snow_shot::CaptureFailure& message) {
+                result->image = frame;
+                result->error = message.detail;
+                result->done = true;
+            });
         require(waitFor([&] { return result->done; }), "A current-frame request must complete.");
         if (!allowUnavailable && !result->error.isEmpty())
             throw std::runtime_error(result->error.toStdString());
@@ -203,8 +204,8 @@ int runFixture() {
     auto displaySource = createLiveWindowSource(displayTarget, hostBounds);
     require(bool(displaySource), "The displayed surface has a valid capture target.");
     bool displayInitialized = false;
-    displaySource->initialize([&](bool ok, const QString& message) {
-        require(ok, qPrintable(message));
+    displaySource->initialize([&](bool ok, const snow_shot::CaptureFailure& message) {
+        require(ok, qPrintable(message.detail));
         displayInitialized = true;
     });
     require(waitFor([&] { return displayInitialized; }),
@@ -212,7 +213,7 @@ int runFixture() {
     const auto displaySample = [&] {
         bool done = false;
         QImage image;
-        displaySource->requestFrame([&](const QImage& frame, const QString&) {
+        displaySource->requestFrame([&](const QImage& frame, const snow_shot::CaptureFailure&) {
             image = frame;
             done = true;
         });
@@ -382,8 +383,8 @@ int runFixture() {
                 QStringLiteral("The window is minimized. The latest content cannot be displayed"),
             "The minimized message must match the specified text.");
     bool rejected = false;
-    source->requestFrame([&](const QImage& image, const QString& message) {
-        rejected = image.isNull() && !message.isEmpty();
+    source->requestFrame([&](const QImage& image, const snow_shot::CaptureFailure& message) {
+        rejected = image.isNull() && message.failed();
     });
     require(rejected, "Minimized content must not be exported as a stale image.");
     window->showNormal();

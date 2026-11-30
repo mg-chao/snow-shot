@@ -447,6 +447,12 @@ uint8_t snow_recording_session_exclusion_status(const SnowRecordingSession* sess
                                                 SnowRecordingExclusionStatus* status);
 
 const char* snow_recording_last_error_message(void);
+typedef enum SnowRecordingErrorStatus {
+    SNOW_RECORDING_ERROR_OTHER = 0,
+    SNOW_RECORDING_ERROR_FIRST_FRAME_TIMEOUT = 1,
+    SNOW_RECORDING_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT = 2
+} SnowRecordingErrorStatus;
+SnowRecordingErrorStatus snow_recording_last_error_status(void);
 #ifdef __cplusplus
 }
 #endif

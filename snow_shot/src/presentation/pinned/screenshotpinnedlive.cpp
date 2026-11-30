@@ -424,7 +424,7 @@ ScreenshotExportSource ScreenshotPinnedWindow::liveExportSource(ViewportExportMo
     auto captured = std::make_shared<CapturedFrame>();
     // Capture starts at the action, before a dialog or queued renderer can see another frame.
     // A pending native capture owns no export worker or preparation-memory admission.
-    m_liveSource->requestFrame([captured](const QImage& frame, const QString&) {
+    m_liveSource->requestFrame([captured](const QImage& frame, const snow_shot::CaptureFailure&) {
         QMetaObject::invokeMethod(
             qApp, [captured, frame] { captured->complete(frame); }, Qt::AutoConnection);
     });

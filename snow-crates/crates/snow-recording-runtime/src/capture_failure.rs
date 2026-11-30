@@ -19,10 +19,12 @@ pub(crate) fn preserve(
     ) {
         return ScreenRecorderError::ExportCanceled;
     }
-    encoder
+    match encoder
         .preserve_failure_at_duration(&cause.to_string(), clock.active_elapsed_duration(at))
-        .map(ScreenRecorderError::from)
-        .unwrap_or(cause)
+    {
+        Some(recovery) => cause.with_recovery(recovery.into()),
+        None => cause,
+    }
 }
 
 #[cfg(test)]

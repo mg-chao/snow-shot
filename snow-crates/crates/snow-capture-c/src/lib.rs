@@ -1,6 +1,8 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod desktop_layout;
+mod desktop_workers;
+use desktop_workers::*;
 mod frame_geometry;
 #[cfg(windows)]
 mod snapshot_diagnostics;
@@ -12,6 +14,7 @@ pub use target_screenshot::{SnowCaptureTargetScreenshotRequest, snow_capture_tar
 
 use snow_capture::exclusions::SnowCaptureExclusions;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 use std::sync::{Arc, mpsc};
@@ -22,6 +25,9 @@ use std::time::{Duration, Instant};
 use snow_capture::backend::AutoBackendPolicy;
 use snow_capture::color_effect::{ColorCorrection, PendingScreenColorTransform};
 use snow_capture::cursor_snapshot::ScreenshotCursorSnapshot;
+use snow_capture::error::{CaptureError, FirstFrameTimeoutKind};
+#[cfg(windows)]
+use snow_capture::first_frame::FirstFrameDeadline;
 use snow_capture::frame::{CaptureEvent, CapturePixelFormat, CapturedFrame, Frame};
 use snow_capture::{
     CaptureOptions, CaptureRegion, CaptureSession, CaptureStream, CaptureStreamConfig,
@@ -36,7 +42,7 @@ pub struct SnowCaptureDesktopSessionImpl {
     system: CaptureSystem,
     options: CaptureOptions,
     workers: Vec<MonitorWorker>,
-    prepared: bool,
+    prepare_requested: bool,
 }
 
 #[repr(C)]
@@ -457,12 +463,6 @@ struct MonitorEntry {
     is_primary: bool,
 }
 
-struct MonitorWorker {
-    entry: MonitorEntry,
-    tx: mpsc::Sender<WorkerCommand>,
-    join: Option<JoinHandle<()>>,
-}
-
 struct SnapshotFrame {
     entry: MonitorEntry,
     frame: Arc<Frame>,
@@ -472,25 +472,6 @@ struct SnapshotWindowFrame {
     x: i32,
     y: i32,
     frame: Arc<Frame>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LayoutRefresh {
-    Reconcile,
-    Recover,
-}
-
-enum WorkerCommand {
-    Prepare(mpsc::Sender<Result<(), String>>),
-    Capture(
-        mpsc::Sender<Result<Frame, String>>,
-        Option<PendingScreenColorTransform>,
-        bool,
-        CancellationToken,
-    ),
-    ResetToPrepared(mpsc::Sender<Result<(), String>>),
-    ActiveCaptureAccessCount(mpsc::Sender<Result<usize, String>>),
-    Stop,
 }
 
 pub const SCREENSHOT_REQUEST_VERSION: u32 = 1;
@@ -606,7 +587,80 @@ unsafe fn read_screenshot_request(
 }
 
 thread_local! {
-    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::new("").expect("empty string is valid C string"));
+    static LAST_ERROR: RefCell<(CString, SnowCaptureErrorStatus)> = RefCell::new((CString::default(), SnowCaptureErrorStatus::Other));
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SnowCaptureErrorStatus {
+    Other = 0,
+    FirstFrameTimeout = 1,
+    BlockingFirstFrameTimeout = 2,
+}
+
+#[derive(Clone, Debug)]
+struct CaptureFailure {
+    retry_layout: bool,
+    message: String,
+    status: SnowCaptureErrorStatus,
+}
+
+impl From<String> for CaptureFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retry_layout: true,
+            status: SnowCaptureErrorStatus::Other,
+        }
+    }
+}
+
+impl From<&str> for CaptureFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<CaptureError> for CaptureFailure {
+    fn from(error: CaptureError) -> Self {
+        let status = match error.first_frame_timeout_kind() {
+            Some(FirstFrameTimeoutKind::Exhausted) => SnowCaptureErrorStatus::FirstFrameTimeout,
+            Some(FirstFrameTimeoutKind::BlockingCall) => {
+                SnowCaptureErrorStatus::BlockingFirstFrameTimeout
+            }
+            None => SnowCaptureErrorStatus::Other,
+        };
+        Self {
+            retry_layout: error.is_retryable()
+                || error.allows_backend_fallback()
+                || matches!(
+                    error,
+                    CaptureError::InvalidTarget(_) | CaptureError::NoPrimaryMonitor
+                ),
+            message: error.to_string(),
+            status,
+        }
+    }
+}
+
+impl CaptureFailure {
+    fn with_message(self, message: String) -> Self {
+        Self { message, ..self }
+    }
+
+    fn append(&mut self, other: Self) {
+        self.status = self.status.max(other.status);
+        self.retry_layout &= other.retry_layout;
+        self.message.push_str("; ");
+        self.message.push_str(&other.message);
+    }
+
+    fn aggregate(errors: Vec<Self>) -> Option<Self> {
+        errors.into_iter().reduce(|mut first, next| {
+            first.append(next);
+            first
+        })
+    }
 }
 
 fn sanitize_cstring(value: impl AsRef<str>) -> CString {
@@ -621,15 +675,20 @@ fn sanitize_cstring(value: impl AsRef<str>) -> CString {
 }
 
 fn set_last_error(error: impl ToString) {
-    LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = sanitize_cstring(error.to_string());
-    });
+    set_capture_failure(CaptureFailure::from(error.to_string()));
+}
+
+fn set_capture_failure(error: CaptureFailure) {
+    LAST_ERROR.with(|slot| slot.replace((sanitize_cstring(error.message), error.status)));
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = CString::new("").expect("empty string is valid C string");
-    });
+    LAST_ERROR.with(|slot| slot.replace((CString::default(), SnowCaptureErrorStatus::Other)));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_capture_last_error_status() -> SnowCaptureErrorStatus {
+    LAST_ERROR.with(|slot| slot.borrow().1)
 }
 
 fn parse_wgc_update_mode(value: u8) -> Result<WgcUpdateMode, String> {
@@ -834,171 +893,6 @@ fn capture_stage_error(stage: &str, started: Instant, error: impl std::fmt::Disp
     )
 }
 
-impl MonitorWorker {
-    fn start(
-        system: CaptureSystem,
-        options: CaptureOptions,
-        entry: MonitorEntry,
-    ) -> Result<Self, String> {
-        let (tx, rx) = mpsc::channel::<WorkerCommand>();
-        let worker_entry = entry.clone();
-        let join = thread::Builder::new()
-            .name("snow-capture-monitor".to_owned())
-            .spawn(move || {
-                snow_core::qos::apply_current_thread();
-                let mut session = with_capture_autoreleasepool(|| {
-                    let started = Instant::now();
-                    system
-                        .open_session(CaptureTarget::Monitor(worker_entry.id), options)
-                        .map_err(|error| {
-                            capture_stage_error("monitor session initialization", started, error)
-                        })
-                });
-
-                while let Ok(command) = rx.recv() {
-                    if matches!(command, WorkerCommand::Stop) {
-                        break;
-                    }
-                    // These threads outlive individual screenshots. Drain Cocoa's
-                    // temporary objects after each request, including error paths.
-                    with_capture_autoreleasepool(|| match command {
-                        WorkerCommand::Prepare(reply) => {
-                            let started = Instant::now();
-                            let result = match session.as_mut() {
-                                Ok(capture_session) => capture_session.prewarm_environment()
-                                    .map(|_| ())
-                                    .map_err(|error| {
-                                        capture_stage_error("monitor preparation", started, error)
-                                    }),
-                                Err(error) => Err(error.clone()),
-                            };
-                            let _ = reply.send(result);
-                        }
-                        WorkerCommand::Capture(reply, correction, include_cursor, cancellation) => {
-                            let started = Instant::now();
-                            let result = match session.as_mut() {
-                                Ok(session) => {
-                                    let captured = match correction {
-                                        Some(snapshot) => session.capture_snapshot_with_color_query(
-                                            include_cursor, cancellation, snapshot,
-                                        ),
-                                        None => session.capture_snapshot(include_cursor, cancellation),
-                                    };
-                                    match captured {
-                                        Ok(mut frame)
-                                            if session.active_capture_access_count() == 0 =>
-                                        {
-                                            if include_cursor {
-                                                frame.composite_attached_cursor();
-                                            }
-                                            Ok(frame)
-                                        }
-                                        Ok(_) => Err(
-                                            "capture access remained active after one-shot monitor capture"
-                                                .to_owned(),
-                                        ),
-                                        Err(error) => Err(capture_stage_error(
-                                            "monitor frame acquisition",
-                                            started,
-                                            error,
-                                        )),
-                                    }
-                                }
-                                Err(error) => Err(error.clone()),
-                            };
-                            let _ = reply.send(result);
-                        }
-                        WorkerCommand::ResetToPrepared(reply) => {
-                            let result = match session.as_mut() {
-                                Ok(capture_session) => capture_session
-                                    .reset_to_prepared()
-                                    .map_err(|err| err.to_string()),
-                                Err(error) => Err(error.clone()),
-                            };
-                            let _ = reply.send(result);
-                        }
-                        WorkerCommand::ActiveCaptureAccessCount(reply) => {
-                            let result = match session.as_ref() {
-                                Ok(capture_session) => {
-                                    Ok(capture_session.active_capture_access_count())
-                                }
-                                Err(error) => Err(error.clone()),
-                            };
-                            let _ = reply.send(result);
-                        }
-                        WorkerCommand::Stop => unreachable!(),
-                    });
-                }
-            })
-            .map_err(|err| format!("failed to spawn capture monitor worker: {err}"))?;
-
-        Ok(Self {
-            entry,
-            tx,
-            join: Some(join),
-        })
-    }
-
-    fn stop(mut self) {
-        let _ = self.tx.send(WorkerCommand::Stop);
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
-        }
-    }
-
-    fn request_prepare(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
-        let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerCommand::Prepare(tx))
-            .map_err(|_| "capture worker is not running".to_owned())?;
-        Ok(rx)
-    }
-
-    fn request_capture(
-        &self,
-        correction: Option<PendingScreenColorTransform>,
-        include_cursor: bool,
-        cancellation: CancellationToken,
-    ) -> Result<mpsc::Receiver<Result<Frame, String>>, String> {
-        let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerCommand::Capture(
-                tx,
-                correction,
-                include_cursor,
-                cancellation,
-            ))
-            .map_err(|_| "capture worker is not running".to_owned())?;
-        Ok(rx)
-    }
-
-    fn request_reset_to_prepared(&self) -> Result<mpsc::Receiver<Result<(), String>>, String> {
-        let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerCommand::ResetToPrepared(tx))
-            .map_err(|_| "capture worker is not running".to_owned())?;
-        Ok(rx)
-    }
-
-    fn request_active_capture_access_count(
-        &self,
-    ) -> Result<mpsc::Receiver<Result<usize, String>>, String> {
-        let (tx, rx) = mpsc::channel();
-        self.tx
-            .send(WorkerCommand::ActiveCaptureAccessCount(tx))
-            .map_err(|_| "capture worker is not running".to_owned())?;
-        Ok(rx)
-    }
-}
-
-impl Drop for SnowCaptureDesktopSessionImpl {
-    fn drop(&mut self) {
-        for worker in std::mem::take(&mut self.workers) {
-            worker.stop();
-        }
-    }
-}
-
 fn session_mut<'a>(
     session: *mut SnowCaptureDesktopSessionImpl,
 ) -> Option<&'a mut SnowCaptureDesktopSessionImpl> {
@@ -1011,289 +905,6 @@ fn session_mut<'a>(
 }
 
 // Dispatch to every monitor before waiting, so independent displays prepare concurrently.
-fn prepare_workers<'a>(workers: impl IntoIterator<Item = &'a MonitorWorker>) -> Result<(), String> {
-    let receivers = workers
-        .into_iter()
-        .map(MonitorWorker::request_prepare)
-        .collect::<Vec<_>>();
-    let mut result = Ok(());
-    for receiver in receivers {
-        let prepared = receiver.and_then(|reply| {
-            reply
-                .recv()
-                .map_err(|_| "capture worker stopped before prepare completed".to_owned())?
-        });
-        result = result.and(prepared);
-    }
-    result
-}
-
-fn reconcile_workers(
-    session: &mut SnowCaptureDesktopSessionImpl,
-    entries: Vec<MonitorEntry>,
-    refresh: LayoutRefresh,
-) -> Result<(), String> {
-    let recover = refresh == LayoutRefresh::Recover;
-    if recover && entries.is_empty() {
-        return Err("no active displays are available".to_owned());
-    }
-    let old_workers = std::mem::take(&mut session.workers);
-    let was_prepared = session.prepared;
-    let mut unmatched = old_workers;
-    let mut retained = Vec::with_capacity(entries.len());
-    let mut retained_updates = Vec::with_capacity(entries.len());
-    let mut created = Vec::new();
-
-    for entry in entries {
-        if let Some(index) = unmatched.iter().position(|worker| {
-            worker.entry.id.stable_id() == entry.id.stable_id()
-                && worker.entry.x == entry.x
-                && worker.entry.y == entry.y
-                && worker.entry.expected_width == entry.expected_width
-                && worker.entry.expected_height == entry.expected_height
-        }) {
-            retained.push(unmatched.swap_remove(index));
-            retained_updates.push(entry);
-        } else {
-            match MonitorWorker::start(session.system.clone(), session.options.clone(), entry) {
-                Ok(worker) => created.push(worker),
-                Err(error) => {
-                    for worker in created.drain(..) {
-                        worker.stop();
-                    }
-                    retained.extend(unmatched);
-                    session.workers = retained;
-                    return Err(error);
-                }
-            }
-        }
-    }
-
-    let revalidate = if recover { retained.as_slice() } else { &[] };
-    if (was_prepared || recover)
-        && let Err(error) = prepare_workers(created.iter().chain(revalidate))
-    {
-        for worker in created {
-            worker.stop();
-        }
-        retained.extend(unmatched);
-        session.workers = retained;
-        if recover {
-            session.prepared = false;
-        }
-        return Err(error);
-    }
-
-    for worker in unmatched {
-        worker.stop();
-    }
-    for (worker, entry) in retained.iter_mut().zip(retained_updates) {
-        worker.entry = entry;
-    }
-    retained.extend(created);
-    session.workers = retained;
-    session.prepared = was_prepared || recover;
-    Ok(())
-}
-
-fn rebuild_workers(
-    session: &mut SnowCaptureDesktopSessionImpl,
-    refresh: LayoutRefresh,
-) -> Result<(), String> {
-    let started = Instant::now();
-    session
-        .system
-        .refresh_display_configuration()
-        .map_err(|error| capture_stage_error("display configuration refresh", started, error))?;
-    reconcile_current_layout(session, refresh)
-}
-
-// Creation and explicit refresh both validate the current snapshot before assigning workers.
-fn reconcile_current_layout(
-    session: &mut SnowCaptureDesktopSessionImpl,
-    refresh: LayoutRefresh,
-) -> Result<(), String> {
-    let started = Instant::now();
-    let entries = build_monitor_entries(&session.system)
-        .map_err(|error| capture_stage_error("display enumeration", started, error))?;
-    reconcile_workers(session, entries, refresh)
-}
-
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-fn same_monitor_layout(left: &[MonitorEntry], right: &[MonitorEntry]) -> bool {
-    left.len() == right.len()
-        && left.iter().all(|candidate| {
-            right.iter().any(|existing| {
-                candidate.id == existing.id
-                    && candidate.x == existing.x
-                    && candidate.y == existing.y
-                    && candidate.expected_width == existing.expected_width
-                    && candidate.expected_height == existing.expected_height
-                    && candidate.is_primary == existing.is_primary
-                    && candidate.id.desktop_geometry() == existing.id.desktop_geometry()
-            })
-        })
-}
-
-fn capture_all_frames(
-    session: &mut SnowCaptureDesktopSessionImpl,
-    correction: Option<PendingScreenColorTransform>,
-    include_cursor: bool,
-    cancellation: CancellationToken,
-) -> Result<Vec<SnapshotFrame>, String> {
-    let mut receivers = Vec::with_capacity(session.workers.len());
-    let mut first_error = None;
-    for worker in &session.workers {
-        match worker.request_capture(correction.clone(), include_cursor, cancellation.clone()) {
-            Ok(receiver) => receivers.push((worker.entry.clone(), receiver)),
-            Err(error) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-        }
-    }
-
-    let mut frames = Vec::with_capacity(receivers.len());
-    for (entry, receiver) in receivers {
-        match receiver.recv() {
-            Ok(Ok(frame)) => {
-                frames.push(SnapshotFrame {
-                    entry,
-                    frame: Arc::new(frame),
-                });
-            }
-            Ok(Err(error)) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-            Err(_) => {
-                if first_error.is_none() {
-                    first_error =
-                        Some("capture worker stopped before capture completed".to_owned());
-                }
-            }
-        }
-    }
-
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(frames),
-    }
-}
-
-fn capture_all_frames_with_layout_retry(
-    session: &mut SnowCaptureDesktopSessionImpl,
-    correction: Option<PendingScreenColorTransform>,
-    include_cursor: bool,
-    cancellation: CancellationToken,
-) -> Result<Vec<SnapshotFrame>, String> {
-    // ScreenCaptureKit refreshes its plan per snapshot. Never retry a permission
-    // failure or cancellation by re-enumerating the desktop.
-    #[cfg(target_os = "macos")]
-    {
-        capture_all_frames(session, correction, include_cursor, cancellation)
-    }
-    #[cfg(not(target_os = "macos"))]
-    match capture_all_frames(
-        session,
-        correction.clone(),
-        include_cursor,
-        cancellation.clone(),
-    ) {
-        Ok(frames) => Ok(frames),
-        Err(first_error) => {
-            if let Err(refresh_error) = session.system.refresh_display_configuration() {
-                return Err(format!(
-                    "{first_error}; layout refresh failed: {refresh_error}"
-                ));
-            }
-
-            let entries = build_monitor_entries(&session.system).map_err(|refresh_error| {
-                format!("{first_error}; layout refresh failed: {refresh_error}")
-            })?;
-            let current_entries = session
-                .workers
-                .iter()
-                .map(|worker| worker.entry.clone())
-                .collect::<Vec<_>>();
-            if same_monitor_layout(&entries, &current_entries) {
-                return Err(first_error);
-            }
-            if let Err(refresh_error) =
-                reconcile_workers(session, entries, LayoutRefresh::Reconcile)
-            {
-                return Err(format!(
-                    "{first_error}; layout refresh failed: {refresh_error}"
-                ));
-            }
-            capture_all_frames(session, correction, include_cursor, cancellation.clone()).map_err(
-                |retry_error| {
-                    format!("{first_error}; retry after layout refresh failed: {retry_error}")
-                },
-            )
-        }
-    }
-}
-
-fn active_capture_access_count(session: &SnowCaptureDesktopSessionImpl) -> Result<usize, String> {
-    let mut receivers = Vec::with_capacity(session.workers.len());
-    let mut first_error = None;
-    for worker in &session.workers {
-        match worker.request_active_capture_access_count() {
-            Ok(receiver) => receivers.push(receiver),
-            Err(error) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-        }
-    }
-
-    let mut total = 0usize;
-    for receiver in receivers {
-        match receiver.recv() {
-            Ok(Ok(count)) => total = total.saturating_add(count),
-            Ok(Err(error)) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-            Err(_) => {
-                if first_error.is_none() {
-                    first_error =
-                        Some("capture worker stopped before lifecycle state completed".to_owned());
-                }
-            }
-        }
-    }
-
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(total),
-    }
-}
-
-fn reset_workers_to_prepared(session: &mut SnowCaptureDesktopSessionImpl) -> Result<(), String> {
-    let receivers = session
-        .workers
-        .iter()
-        .map(MonitorWorker::request_reset_to_prepared)
-        .collect::<Result<Vec<_>, _>>()?;
-    for receiver in receivers {
-        match receiver.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(error),
-            Err(_) => {
-                return Err("capture worker stopped before prepared reset completed".to_owned());
-            }
-        }
-    }
-    session.prepared = true;
-    Ok(())
-}
-
 fn select_monitor_entry(
     entries: Vec<MonitorEntry>,
     device_name: &str,
@@ -1364,18 +975,15 @@ pub unsafe extern "C" fn snow_capture_monitor_session_capture(
     session: *mut SnowCaptureMonitorSessionImpl,
     out_info: *mut SnowCaptureFrameInfo,
 ) -> u8 {
-    let result = (|| {
+    let result = (|| -> Result<(), CaptureFailure> {
         let session = unsafe { session.as_mut() }.ok_or("monitor session is null")?;
         if out_info.is_null() {
-            return Err("monitor frame out_info is null".to_owned());
+            return Err("monitor frame out_info is null".into());
         }
         session.frame = None;
-        let frame = session
-            .session
-            .capture_once()
-            .map_err(|error| error.to_string())?;
+        let frame = session.session.capture_once()?;
         if session.session.active_capture_access_count() != 0 {
-            return Err("capture access remained active after one-shot monitor capture".to_owned());
+            return Err("capture access remained active after one-shot monitor capture".into());
         }
         let target = session
             .session
@@ -1388,7 +996,10 @@ pub unsafe extern "C" fn snow_capture_monitor_session_capture(
             entry,
             frame: Arc::new(frame),
         });
-        write_snapshot_frame_info(session.frame.as_ref().unwrap(), out_info)
+        Ok(write_snapshot_frame_info(
+            session.frame.as_ref().unwrap(),
+            out_info,
+        )?)
     })();
     match result {
         Ok(()) => {
@@ -1396,7 +1007,7 @@ pub unsafe extern "C" fn snow_capture_monitor_session_capture(
             1
         }
         Err(error) => {
-            set_last_error(error);
+            set_capture_failure(error);
             0
         }
     }
@@ -1447,32 +1058,81 @@ fn native_window_id(value: isize) -> Result<WindowId, String> {
     }
 }
 
+/// One physical target's snapshot, including work queued before its backend opens.
+struct TargetSnapshot {
+    include_cursor: bool,
+    cancellation: CancellationToken,
+    correction: Option<PendingScreenColorTransform>,
+    #[cfg(windows)]
+    deadline: FirstFrameDeadline,
+}
+
+impl TargetSnapshot {
+    fn check_setup(&self) -> Result<(), CaptureError> {
+        if self.cancellation.is_canceled() {
+            return Err(CaptureError::Canceled);
+        }
+        #[cfg(windows)]
+        self.deadline.check()?;
+        Ok(())
+    }
+
+    fn open<T>(
+        &self,
+        open: impl FnOnce() -> Result<T, CaptureFailure>,
+    ) -> Result<T, CaptureFailure> {
+        let result = self.check_setup().and_then(|()| {
+            let target = open();
+            self.check_setup()?;
+            Ok(target)
+        });
+        result.map_err(|error| {
+            #[cfg(windows)]
+            snow_capture::first_frame::report_timeout(&error);
+            CaptureFailure::from(error)
+        })?
+    }
+
+    fn capture(self, session: &mut CaptureSession) -> Result<Frame, CaptureFailure> {
+        #[cfg(windows)]
+        let frame = session.capture_snapshot_with_deadline(
+            self.include_cursor,
+            self.cancellation,
+            self.correction,
+            self.deadline,
+        );
+        #[cfg(not(windows))]
+        let frame = match self.correction {
+            Some(query) => session.capture_snapshot_with_color_query(
+                self.include_cursor,
+                self.cancellation,
+                query,
+            ),
+            None => session.capture_snapshot(self.include_cursor, self.cancellation),
+        };
+        let mut frame = frame?;
+        if session.active_capture_access_count() != 0 {
+            session.release_capture_access();
+            return Err("capture access remained active after one-shot capture".into());
+        }
+        if self.include_cursor {
+            frame.composite_attached_cursor();
+        }
+        Ok(frame)
+    }
+}
+
 fn capture_window_snapshot(
     hwnd: isize,
     options: CaptureOptions,
     preferred: ScreenshotBackendPreference,
-    include_cursor: bool,
-    cancellation: CancellationToken,
-    correction: Option<PendingScreenColorTransform>,
-) -> Result<SnapshotWindowFrame, String> {
-    let system = screenshot_capture_system(preferred)?;
-    let mut session = system
-        .open_session(CaptureTarget::Window(native_window_id(hwnd)?), options)
-        .map_err(|error| error.to_string())?;
-    let mut frame = match correction {
-        Some(snapshot) => {
-            session.capture_snapshot_with_color_query(include_cursor, cancellation, snapshot)
-        }
-        None => session.capture_snapshot(include_cursor, cancellation),
-    }
-    .map_err(|error| error.to_string())?;
-    if session.active_capture_access_count() != 0 {
-        let _ = session.reset_to_prepared();
-        return Err("capture access remained active after focused-window capture".to_owned());
-    }
-    if include_cursor {
-        frame.composite_attached_cursor();
-    }
+    snapshot: TargetSnapshot,
+) -> Result<SnapshotWindowFrame, CaptureFailure> {
+    let mut session = snapshot.open(|| {
+        let system = screenshot_capture_system(preferred)?;
+        Ok(system.open_session(CaptureTarget::Window(native_window_id(hwnd)?), options)?)
+    })?;
+    let frame = snapshot.capture(&mut session)?;
     let (x, y) = if let Some(transform) = frame.metadata().capture_transform() {
         (
             transform.source.x.round() as i32,
@@ -1583,7 +1243,7 @@ pub extern "C" fn snow_capture_desktop_session_create(
                 system,
                 options,
                 workers: Vec::new(),
-                prepared: false,
+                prepare_requested: false,
             };
             if let Err(error) = reconcile_current_layout(&mut session, LayoutRefresh::Reconcile) {
                 set_last_error(error);
@@ -1616,13 +1276,13 @@ pub extern "C" fn snow_capture_desktop_session_prepare(
         return 0;
     };
 
-    if let Err(error) = prepare_workers(&session.workers) {
+    if let Err(error) = prepare_workers(&mut session.workers) {
         set_last_error(error);
         return 0;
     }
 
     clear_last_error();
-    session.prepared = true;
+    session.prepare_requested = true;
     1
 }
 
@@ -1657,7 +1317,7 @@ pub unsafe extern "C" fn snow_capture_desktop_session_state(
     unsafe {
         *out_state = SnowCaptureDesktopSessionState {
             worker_count: session.workers.len(),
-            prepared: u8::from(session.prepared),
+            prepared: u8::from(session.is_prepared()),
             reserved0: [0; 3],
             active_capture_access_count: active_count,
             retained_resource_bytes: SNOW_CAPTURE_RESOURCE_BYTES_UNKNOWN,
@@ -1673,6 +1333,14 @@ pub extern "C" fn snow_capture_desktop_session_refresh_layout(
     session: *mut SnowCaptureDesktopSessionImpl,
 ) -> u8 {
     refresh_desktop_layout(session, LayoutRefresh::Reconcile)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_capture_desktop_session_refresh_layout_for_capture(
+    session: *mut SnowCaptureDesktopSessionImpl,
+) -> u8 {
+    refresh_desktop_layout(session, LayoutRefresh::Capture)
 }
 
 #[unsafe(no_mangle)]
@@ -1795,8 +1463,12 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
     #[cfg(not(windows))]
     let correction = None;
 
+    #[cfg(windows)]
+    let refresh = LayoutRefresh::Capture;
+    #[cfg(not(windows))]
+    let refresh = LayoutRefresh::Reconcile;
     if session.workers.is_empty() {
-        if let Err(error) = rebuild_workers(session, LayoutRefresh::Reconcile) {
+        if let Err(error) = rebuild_workers(session, refresh) {
             set_last_error(error);
             return ptr::null_mut();
         }
@@ -1806,12 +1478,13 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
         }
     }
 
-    if !session.prepared && snow_capture_desktop_session_prepare(session as *mut _) == 0 {
+    #[cfg(not(windows))]
+    if !session.is_prepared() && snow_capture_desktop_session_prepare(session as *mut _) == 0 {
         return ptr::null_mut();
     }
 
     if request.flags & SCREENSHOT_REQUEST_REFRESH_LAYOUT != 0
-        && let Err(error) = rebuild_workers(session, LayoutRefresh::Reconcile)
+        && let Err(error) = rebuild_workers(session, refresh)
     {
         set_last_error(error);
         return ptr::null_mut();
@@ -1820,6 +1493,14 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
     let include_cursor = request.flags & SCREENSHOT_REQUEST_INCLUDE_CURSOR != 0;
     let focused_window_worker = if request.focused_window != 0 {
         let hwnd = request.focused_window;
+        #[cfg(windows)]
+        let deadline = match native_window_id(hwnd) {
+            Ok(window) => FirstFrameDeadline::snapshot(&CaptureTarget::Window(window)),
+            Err(error) => {
+                set_last_error(error);
+                return ptr::null_mut();
+            }
+        };
         let options = CaptureOptions {
             backend_tuning: platform_tuning(snow_capture::tuning::windows::WindowsCaptureOptions {
                 color_correction: ColorCorrection::Disabled,
@@ -1827,27 +1508,25 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
             }),
             ..session.options.clone()
         };
-        let canceled = canceled.clone();
-        let correction = correction.clone();
+        let snapshot = TargetSnapshot {
+            include_cursor,
+            cancellation: canceled.clone().unwrap_or_default(),
+            correction: correction.clone(),
+            #[cfg(windows)]
+            deadline,
+        };
         match thread::Builder::new()
             .name("snow-capture-window-once".to_owned())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
-                if canceled.as_ref().is_some_and(|state| state.is_canceled()) {
-                    return Err("screenshot capture canceled".to_owned());
-                }
-                let result = capture_window_snapshot(
-                    hwnd,
-                    options,
-                    ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto),
-                    include_cursor,
-                    canceled.clone().unwrap_or_default(),
-                    correction,
-                );
-                if canceled.as_ref().is_some_and(|state| state.is_canceled()) {
-                    return Err("screenshot capture canceled".to_owned());
-                }
-                result
+                with_capture_autoreleasepool(|| {
+                    capture_window_snapshot(
+                        hwnd,
+                        options,
+                        ScreenshotBackendPreference::Backend(CaptureBackendKind::Auto),
+                        snapshot,
+                    )
+                })
             }) {
             Ok(worker) => Some(worker),
             Err(error) => {
@@ -1868,7 +1547,7 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
     let focused_window_result = focused_window_worker.map(|worker| {
         worker
             .join()
-            .map_err(|_| "focused-window capture worker panicked".to_owned())
+            .map_err(|_| CaptureFailure::from("focused-window capture worker panicked"))
             .and_then(|result| result)
     });
 
@@ -1880,25 +1559,31 @@ pub unsafe extern "C" fn snow_capture_desktop_session_capture(
         Ok(frames) => frames,
         Err(error) => {
             let combined = match focused_window_result {
-                Some(Err(window_error)) => format!(
-                    "desktop capture failed: {error}; focused-window capture failed: {window_error}"
-                ),
+                Some(Err(mut window_error)) => {
+                    let mut desktop = error;
+                    desktop.message = format!("desktop capture failed: {}", desktop.message);
+                    window_error.message =
+                        format!("focused-window capture failed: {}", window_error.message);
+                    desktop.append(window_error);
+                    desktop
+                }
                 _ => error,
             };
-            set_last_error(combined);
+            set_capture_failure(combined);
             return ptr::null_mut();
         }
     };
     let focused_window = match focused_window_result {
         Some(Ok(frame)) => Some(frame),
         Some(Err(error)) => {
-            set_last_error(format!("focused-window capture failed: {error}"));
+            let message = format!("focused-window capture failed: {}", error.message);
+            set_capture_failure(error.with_message(message));
             return ptr::null_mut();
         }
         None => None,
     };
 
-    session.prepared = true;
+    session.prepare_requested = true;
     clear_last_error();
     Box::into_raw(Box::new(SnowCaptureScreenshotResultImpl {
         frames,
@@ -2023,7 +1708,7 @@ pub unsafe extern "C" fn snow_capture_region_session_capture(
     }
     let session = unsafe { &mut *session };
     if let Err(error) = session.session.capture_into(&mut session.frame) {
-        set_last_error(error);
+        set_capture_failure(error.into());
         return 0;
     }
     let stride_bytes = match session.frame.width().checked_mul(4) {
@@ -2156,7 +1841,7 @@ fn window_stream_backend() -> CaptureBackendKind {
 pub unsafe extern "C" fn snow_capture_stream_create_window(
     config: *const SnowCaptureWindowStreamConfig,
 ) -> *mut SnowCaptureStreamImpl {
-    let result = (|| -> Result<_, String> {
+    let result = (|| -> Result<_, CaptureFailure> {
         let config = unsafe { read_window_stream_config(config) }?;
         let system = CaptureSystem::builder()
             .with_backend_kind(window_stream_backend())
@@ -2177,8 +1862,7 @@ pub unsafe extern "C" fn snow_capture_stream_create_window(
                 pause_on_resolution_change: false,
                 include_cursor: false,
             },
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         Ok(SnowCaptureStreamImpl {
             stream,
             origin_x: 0,
@@ -2192,7 +1876,7 @@ pub unsafe extern "C" fn snow_capture_stream_create_window(
             Box::into_raw(Box::new(stream))
         }
         Err(error) => {
-            set_last_error(error);
+            set_capture_failure(error);
             ptr::null_mut()
         }
     }
@@ -2335,7 +2019,7 @@ pub unsafe extern "C" fn snow_capture_stream_create_region(
     let stream = match CaptureStream::spawn(session, stream_config) {
         Ok(stream) => stream,
         Err(error) => {
-            set_last_error(error);
+            set_capture_failure(error.into());
             return ptr::null_mut();
         }
     };
@@ -2463,7 +2147,7 @@ pub unsafe extern "C" fn snow_capture_stream_receive(
             1
         },
         Ok(CaptureEvent::Error(error)) => unsafe {
-            set_last_error(error.to_string());
+            set_capture_failure(error.into());
             (*out_event).kind = SnowCaptureStreamEventKind::Error;
             1
         },
@@ -2666,7 +2350,7 @@ pub unsafe extern "C" fn snow_capture_window_session_capture(
     }
     let session = unsafe { &mut *session };
     if let Err(error) = session.session.capture_once_into(&mut session.frame) {
-        set_last_error(error);
+        set_capture_failure(error.into());
         return 0;
     }
     if session.session.active_capture_access_count() != 0 {
@@ -2858,7 +2542,7 @@ pub unsafe extern "C" fn snow_capture_frame_lease_release(lease: *mut SnowCaptur
 
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_capture_last_error_message() -> *const c_char {
-    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
+    LAST_ERROR.with(|slot| slot.borrow().0.as_ptr())
 }
 
 pub struct SnowCaptureStreamImpl {
@@ -2882,6 +2566,30 @@ pub mod macos;
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn first_frame_timeout_status_lasts_until_the_next_ffi_result() {
+        set_capture_failure(CaptureFailure {
+            retry_layout: false,
+            message: "capture timed out".into(),
+            status: SnowCaptureErrorStatus::BlockingFirstFrameTimeout,
+        });
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::BlockingFirstFrameTimeout
+        );
+        assert_eq!(
+            std::thread::spawn(|| snow_capture_last_error_status())
+                .join()
+                .unwrap(),
+            SnowCaptureErrorStatus::Other
+        );
+        clear_last_error();
+        assert_eq!(
+            snow_capture_last_error_status(),
+            SnowCaptureErrorStatus::Other
+        );
+    }
 
     fn live_window_config() -> SnowCaptureWindowStreamConfig {
         SnowCaptureWindowStreamConfig {
@@ -3085,7 +2793,7 @@ mod tests {
         .expect("capture worker must finish");
     }
 
-    fn test_entry() -> MonitorEntry {
+    pub(super) fn test_entry() -> MonitorEntry {
         MonitorEntry {
             id: MonitorId::from_parts(1, 2, 3, "unit-monitor", true),
             stable_id: sanitize_cstring("stable-unit-monitor"),
@@ -3122,6 +2830,7 @@ mod tests {
             });
             (
                 MonitorWorker {
+                    prepared: false,
                     entry: test_entry(),
                     tx,
                     join: Some(join),
@@ -3129,11 +2838,10 @@ mod tests {
                 observed,
             )
         }
-        let (new, warmed) = observed_worker();
-        let (retained, revalidated) = observed_worker();
-        prepare_workers([&new, &retained]).unwrap();
-        new.stop();
-        retained.stop();
+        let (mut new, warmed) = observed_worker();
+        let (mut retained, revalidated) = observed_worker();
+        prepare_workers([&mut new, &mut retained]).unwrap();
+        drop((new, retained));
         assert!(warmed.into_iter().eq([()]));
         assert!(revalidated.into_iter().eq([()]));
     }
@@ -3535,7 +3243,7 @@ mod tests {
             system,
             options: CaptureOptions::default(),
             workers: Vec::new(),
-            prepared: true,
+            prepare_requested: true,
         };
         let mut state = SnowCaptureDesktopSessionState {
             worker_count: usize::MAX,
@@ -3565,11 +3273,12 @@ mod tests {
             system: CaptureSystem::builder().build().unwrap(),
             options: CaptureOptions::default(),
             workers: vec![MonitorWorker {
+                prepared: false,
                 entry: test_entry(),
                 tx,
                 join: None,
             }],
-            prepared: true,
+            prepare_requested: true,
         };
         assert!(reconcile_workers(&mut session, vec![], LayoutRefresh::Recover).is_err());
         assert_eq!(session.workers.len(), 1);

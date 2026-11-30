@@ -391,7 +391,9 @@ struct ScreenshotScrollingCaptureController::Impl {
             return;
         pipeline = std::make_unique<ScreenshotScrollingPipeline>(
             [this](ScrollingPipelineFrame frame) { handleFrame(std::move(frame)); },
-            [this](quint64 value, QString error) { handleCaptureError(value, std::move(error)); });
+            [this](quint64 value, snow_shot::CaptureFailure error) {
+                handleCaptureError(value, std::move(error));
+            });
     }
 
     void shutdownWorker() {
@@ -408,7 +410,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         pipeline.reset();
     }
 
-    void handleCaptureError(quint64 value, QString error) {
+    void handleCaptureError(quint64 value, snow_shot::CaptureFailure error) {
         if (!active || exportPaused || value != generation)
             return;
         previewWatchdog.stop();
@@ -416,7 +418,9 @@ struct ScreenshotScrollingCaptureController::Impl {
                           {{QStringLiteral("stage"), QStringLiteral("capture_or_stitch")},
                            {QStringLiteral("preview_received"), previewReceived}},
                           QtWarningMsg);
-        qWarning("Scrolling capture stream failed: %s", qUtf8Printable(error));
+        const bool showError = !error.silent();
+        if (showError)
+            qWarning("Scrolling capture stream failed: %s", qUtf8Printable(error.detail));
         autoScroller.setPaused(true);
         ++generation;
         snapshotRequest.cancel();
@@ -425,10 +429,10 @@ struct ScreenshotScrollingCaptureController::Impl {
         // sharing policies until the source has stopped, including failed starts.
         QMetaObject::invokeMethod(
             &owner,
-            [this, failedGeneration = generation]() {
+            [this, failedGeneration = generation, showError]() {
                 if (active && generation == failedGeneration) {
                     stop(true);
-                    if (context.captureFailed)
+                    if (showError && context.captureFailed)
                         context.captureFailed();
                 }
             },

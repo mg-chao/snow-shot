@@ -191,7 +191,10 @@ QJsonObject replay(const std::vector<Slice>& slices, const QImage& expected,
             require(pipeline->requestSnapshot(0, height, &loop, finish),
                     "Could not request the export snapshot.");
         },
-        [](quint64, const QString& error) { qFatal("%s", qPrintable(error)); });
+        [](quint64, const snow_shot::CaptureFailure& failure) {
+            const auto& error = failure.detail;
+            qFatal("%s", qPrintable(error));
+        });
     QTimer::singleShot(std::chrono::minutes(2), &loop, [] { qFatal("Corpus replay timed out."); });
     const auto start = scrolling_perf::now();
     input->publish(slices.front().frame);

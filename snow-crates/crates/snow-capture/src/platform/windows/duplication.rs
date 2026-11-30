@@ -23,6 +23,7 @@ use windows::core::Interface;
 use crate::backend::{CaptureBackendKind, CaptureBlitRegion, CaptureMode, CaptureSampleMetadata};
 use crate::convert::{HdrFrameContext, SurfaceConversionOptions};
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::Acquisition;
 use crate::frame::CapturePixelFormat;
 use crate::frame::{DirtyRect, Frame};
 use crate::monitor::MonitorId;
@@ -103,7 +104,8 @@ const PRESENT_TIMEOUT_MS: u32 = 16;
 const STEADY_STATE_ATTEMPTS: usize = 20;
 const STEADY_STATE_TIMEOUT_MS: u32 = 100;
 
-const SNAPSHOT_FIRST_FRAME_BUDGET: Duration = Duration::from_millis(48);
+#[cfg(test)]
+const TEST_POLL_BUDGET: Duration = Duration::from_millis(48);
 const SNAPSHOT_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const DXGI_DIRTY_COPY_MAX_RECTS: usize = 192;
 const DXGI_DIRTY_COPY_MAX_AREA_PERCENT: u64 = 70;
@@ -921,13 +923,18 @@ fn can_use_region_dirty_reconstruct(
 }
 
 fn create_duplication(
+    acquisition: &Acquisition,
     output: &IDXGIOutput,
     device: &ID3D11Device,
 ) -> CaptureResult<IDXGIOutputDuplication> {
     if let Ok(output5) = output.cast::<IDXGIOutput5>() {
         let formats = [DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM];
-        if let Ok(duplication) = unsafe { output5.DuplicateOutput1(device, 0, &formats) } {
-            return Ok(duplication);
+        match acquisition.blocking_call(|| {
+            unsafe { output5.DuplicateOutput1(device, 0, &formats) }.map_err(CaptureError::platform)
+        }) {
+            Ok(duplication) => return Ok(duplication),
+            Err(error) if error.allows_backend_fallback() => {}
+            Err(error) => return Err(error),
         }
     }
 
@@ -935,9 +942,11 @@ fn create_duplication(
         .cast()
         .context("failed to query IDXGIOutput1")
         .map_err(CaptureError::platform)?;
-    unsafe { output1.DuplicateOutput(device) }
-        .context("DuplicateOutput failed")
-        .map_err(CaptureError::platform)
+    acquisition.blocking_call(|| {
+        unsafe { output1.DuplicateOutput(device) }
+            .context("DuplicateOutput failed")
+            .map_err(CaptureError::platform)
+    })
 }
 
 #[cfg(test)]
@@ -1133,12 +1142,14 @@ fn acquire_continuous_frame_using(
     Err(CaptureError::Timeout)
 }
 
-fn acquire_snapshot_frame(
+fn acquire_first_desktop_frame(
+    acquisition: &Acquisition,
     duplication: &IDXGIOutputDuplication,
     deadline: Instant,
 ) -> CaptureResult<AcquireResult> {
     diagnostics::set_stage(Stage::FirstFrame);
     poll_until_desktop_frame(deadline, Instant::now, |timeout| {
+        acquisition.check()?;
         match try_acquire_frame(duplication, timeout, true)? {
             TryAcquireResult::Ok(texture, info, guard) => {
                 Ok(Some(AcquireResult::Ok(texture, info, guard)))
@@ -1165,7 +1176,7 @@ fn poll_until_desktop_frame<T>(
         let timeout_ms = remaining.min(SNAPSHOT_POLL_INTERVAL).as_millis() as u32;
         let result = poll(timeout_ms);
         observed_at = now();
-        if observed_at > deadline {
+        if observed_at >= deadline {
             if let Err(error) = &result {
                 diagnostics::note_error_hresult(error);
             }
@@ -1175,14 +1186,6 @@ fn poll_until_desktop_frame<T>(
             return Ok(frame);
         }
     }
-}
-
-fn check_snapshot_recovery_deadline() -> CaptureResult<()> {
-    if diagnostics::existing_dxgi_deadline().is_some_and(|deadline| Instant::now() >= deadline) {
-        diagnostics::set_stage(Stage::FirstFrame);
-        return Err(CaptureError::Timeout);
-    }
-    Ok(())
 }
 
 fn with_monitor_context<T>(
@@ -1523,6 +1526,7 @@ impl StagingRing {
     /// nanoseconds of our check.
     fn read_slot_with_strategy(
         &mut self,
+        acquisition: &Acquisition,
         context: &ID3D11DeviceContext,
         slot: usize,
         desc: &D3D11_TEXTURE2D_DESC,
@@ -1588,6 +1592,7 @@ impl StagingRing {
                 total_dirty_pixels: usize::try_from(dirty_total_pixels).ok(),
             };
             match surface::map_staging_dirty_rects_to_frame(
+                acquisition,
                 context,
                 staging,
                 staging_res,
@@ -1609,6 +1614,7 @@ impl StagingRing {
                 }
                 Ok(_) | Err(_) => {
                     surface::map_staging_to_frame(
+                        acquisition,
                         context,
                         staging,
                         staging_res,
@@ -1626,6 +1632,7 @@ impl StagingRing {
             }
         } else {
             surface::map_staging_to_frame(
+                acquisition,
                 context,
                 staging,
                 staging_res,
@@ -1653,6 +1660,7 @@ impl StagingRing {
     /// only the provided dirty rectangles.
     fn copy_and_read_with_strategy(
         &mut self,
+        acquisition: &Acquisition,
         context: &ID3D11DeviceContext,
         source: &ID3D11Texture2D,
         desc: &D3D11_TEXTURE2D_DESC,
@@ -1667,6 +1675,7 @@ impl StagingRing {
         self.copy_source_to_slot(context, source, slot, dirty_rects, use_dirty_gpu_copy)?;
         unsafe { context.Flush() };
         self.read_slot_with_strategy(
+            acquisition,
             context,
             slot,
             desc,
@@ -1686,6 +1695,7 @@ impl StagingRing {
     /// flush once, then use a blocking map without any query polling.
     fn copy_and_read_blocking(
         &mut self,
+        acquisition: &Acquisition,
         context: &ID3D11DeviceContext,
         source: &ID3D11Texture2D,
         desc: &D3D11_TEXTURE2D_DESC,
@@ -1714,6 +1724,7 @@ impl StagingRing {
         unsafe { context.Flush() };
         stage_record_since("dxgi.gpu_copy", gpu_copy_begin);
         surface::map_staging_to_frame_blocking(
+            acquisition,
             context,
             staging,
             Some(staging_res),
@@ -1947,6 +1958,7 @@ fn dxgi_frame_has_no_metadata(info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
 }
 
 struct OutputCapturer {
+    acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
     pending_screen_color_transform: Option<crate::color_effect::PendingScreenColorTransform>,
     device: ID3D11Device,
@@ -2049,9 +2061,9 @@ impl OutputCapturer {
         self.region.reset();
         self.last_present_time = 0;
     }
-    fn new(resolved: &ResolvedMonitor) -> CaptureResult<Self> {
-        let (device, context) = d3d11::create_d3d11_device_for_adapter(&resolved.adapter, true)
-            .map_err(CaptureError::platform)?;
+    fn new(resolved: &ResolvedMonitor, acquisition: &Acquisition) -> CaptureResult<Self> {
+        let (device, context) = acquisition
+            .blocking_call(|| d3d11::create_d3d11_device_for_adapter(&resolved.adapter, true))?;
         let output_desc = unsafe { resolved.output.GetDesc() }
             .context("IDXGIOutput::GetDesc failed")
             .map_err(CaptureError::platform)?;
@@ -2066,6 +2078,7 @@ impl OutputCapturer {
             output_rotation: DXGI_MODE_ROTATION_IDENTITY,
             rotation_frame: None,
             rotation_region_frame: None,
+            acquisition: acquisition.clone(),
             staging_ring: StagingRing::new(),
             pending_desc: None,
             pending_hdr: None,
@@ -2127,7 +2140,8 @@ impl OutputCapturer {
     }
 
     fn open_capture_access(&mut self) -> CaptureResult<IDXGIOutputDuplication> {
-        check_snapshot_recovery_deadline()?;
+        self.acquisition.invalidate_native_frame();
+        self.acquisition.check()?;
         diagnostics::set_stage(Stage::Initialization);
         self.reset_capture_access_state();
         let bounds = unsafe { self.output.GetDesc() }
@@ -2138,7 +2152,7 @@ impl OutputCapturer {
             (bounds.right - bounds.left).max(0) as u32,
             (bounds.bottom - bounds.top).max(0) as u32,
         )?;
-        let duplication = create_duplication(&self.output, &self.device)?;
+        let duplication = create_duplication(&self.acquisition, &self.output, &self.device)?;
         // DXGI always acquires an unrotated surface. Read the actual duplication
         // rotation on every open, including recovery after a display change.
         // https://learn.microsoft.com/windows/win32/direct3ddxgi/desktop-dup-api#rotating-the-desktop-image
@@ -2162,6 +2176,23 @@ impl OutputCapturer {
         }
         self.open_capture_access()
             .map(|duplication| (duplication, true))
+    }
+
+    fn acquire_next(
+        &self,
+        duplication: &IDXGIOutputDuplication,
+        require_presentation: bool,
+    ) -> CaptureResult<AcquireResult> {
+        let source = &self.acquisition;
+        match source.deadline() {
+            Some(deadline) => {
+                acquire_first_desktop_frame(source, duplication, deadline.expires_at())
+            }
+            None => acquire_frame(
+                duplication,
+                self.needs_presented_first_frame || require_presentation,
+            ),
+        }
     }
 
     fn recreate_duplication(
@@ -2607,6 +2638,7 @@ impl OutputCapturer {
         let map_full_slot = |out: &mut Frame| -> CaptureResult<()> {
             if write_full_slot_direct {
                 surface::map_staging_to_frame(
+                    &self.acquisition,
                     &self.context,
                     staging,
                     Some(staging_resource),
@@ -2621,6 +2653,7 @@ impl OutputCapturer {
                 )?;
             } else {
                 surface::map_staging_rect_to_frame(
+                    &self.acquisition,
                     &self.context,
                     staging,
                     Some(staging_resource),
@@ -2646,6 +2679,7 @@ impl OutputCapturer {
             };
             let dirty_map_result = if write_full_slot_direct {
                 surface::map_staging_dirty_rects_to_frame(
+                    &self.acquisition,
                     &self.context,
                     staging,
                     Some(staging_resource),
@@ -2663,6 +2697,7 @@ impl OutputCapturer {
                 )
             } else {
                 surface::map_staging_dirty_rects_to_frame_with_offset(
+                    &self.acquisition,
                     &self.context,
                     staging,
                     Some(staging_resource),
@@ -2751,6 +2786,7 @@ impl OutputCapturer {
 
         if write_full_slot_direct {
             surface::map_staging_to_frame_blocking(
+                &self.acquisition,
                 &self.context,
                 staging,
                 Some(staging_resource),
@@ -2765,6 +2801,7 @@ impl OutputCapturer {
             )?;
         } else {
             surface::map_staging_rect_to_frame_blocking(
+                &self.acquisition,
                 &self.context,
                 staging,
                 Some(staging_resource),
@@ -2977,6 +3014,7 @@ impl OutputCapturer {
                     None
                 }
                 TryAcquireResult::Retry => {
+                    self.acquisition.acquired_native_frame()?;
                     return Ok(CaptureSampleMetadata {
                         capture_time: Some(capture_time),
                         raw_os_ticks: None,
@@ -2995,32 +3033,13 @@ impl OutputCapturer {
             if let Some((texture, info, frame_guard)) = maybe_screenshot_frame {
                 (texture, info, frame_guard)
             } else {
-                let deadline = (self.capture_mode == CaptureMode::Snapshot).then(|| {
-                    diagnostics::dxgi_deadline(Instant::now(), SNAPSHOT_FIRST_FRAME_BUDGET)
-                });
-                let acquired = if let Some(deadline) = deadline {
-                    acquire_snapshot_frame(&duplication, deadline)
-                } else {
-                    acquire_frame(
-                        &duplication,
-                        self.needs_presented_first_frame || single_shot_screenshot,
-                    )
-                }?;
-                match acquired {
+                match self.acquire_next(&duplication, single_shot_screenshot)? {
                     AcquireResult::Ok(texture, info, frame_guard) => (texture, info, frame_guard),
                     AcquireResult::AccessLost => {
                         duplication = self.recreate_duplication(duplication)?;
                         destination_has_history = false;
                         self.region.ensure_blit(blit);
-                        let retry = if let Some(deadline) = deadline {
-                            acquire_snapshot_frame(&duplication, deadline)
-                        } else {
-                            acquire_frame(
-                                &duplication,
-                                self.needs_presented_first_frame || single_shot_screenshot,
-                            )
-                        }?;
-                        match retry {
+                        match self.acquire_next(&duplication, single_shot_screenshot)? {
                             AcquireResult::Ok(texture, info, frame_guard) => {
                                 (texture, info, frame_guard)
                             }
@@ -3030,14 +3049,15 @@ impl OutputCapturer {
                 }
             };
 
-        if self.resolve_pending_screen_color_transform() {
-            destination_has_history = false;
-            self.region.ensure_blit(blit);
-        }
         if self.output_rotation != capture_rotation {
             // The crop was computed for the old orientation. Let the existing
             // monitor/window recovery path resolve its desktop coordinates again.
             return Err(CaptureError::AccessLost);
+        }
+        self.acquisition.acquired_native_frame()?;
+        if self.resolve_pending_screen_color_transform() {
+            destination_has_history = false;
+            self.region.ensure_blit(blit);
         }
         let source_present_time_qpc = frame_info.LastPresentTime;
         let source_is_duplicate =
@@ -3435,6 +3455,7 @@ impl OutputCapturer {
                         None
                     }
                     TryAcquireResult::Retry => {
+                        self.acquisition.acquired_native_frame()?;
                         let previous_present_time_qpc = frame
                             .metadata
                             .stream_timestamp
@@ -3466,31 +3487,12 @@ impl OutputCapturer {
             if let Some((texture, info, frame_guard)) = maybe_screenshot_frame {
                 (texture, info, frame_guard)
             } else {
-                let deadline = (self.capture_mode == CaptureMode::Snapshot).then(|| {
-                    diagnostics::dxgi_deadline(Instant::now(), SNAPSHOT_FIRST_FRAME_BUDGET)
-                });
-                let acquired = if let Some(deadline) = deadline {
-                    acquire_snapshot_frame(&duplication, deadline)
-                } else {
-                    acquire_frame(
-                        &duplication,
-                        self.needs_presented_first_frame || single_shot_screenshot,
-                    )
-                }?;
-                match acquired {
+                match self.acquire_next(&duplication, single_shot_screenshot)? {
                     AcquireResult::Ok(texture, info, frame_guard) => (texture, info, frame_guard),
                     AcquireResult::AccessLost => {
                         duplication = self.recreate_duplication(duplication)?;
                         has_frame_history = false;
-                        let retry = if let Some(deadline) = deadline {
-                            acquire_snapshot_frame(&duplication, deadline)
-                        } else {
-                            acquire_frame(
-                                &duplication,
-                                self.needs_presented_first_frame || single_shot_screenshot,
-                            )
-                        }?;
-                        match retry {
+                        match self.acquire_next(&duplication, single_shot_screenshot)? {
                             AcquireResult::Ok(texture, info, frame_guard) => {
                                 (texture, info, frame_guard)
                             }
@@ -3500,6 +3502,7 @@ impl OutputCapturer {
                 }
             };
 
+        self.acquisition.acquired_native_frame()?;
         if self.resolve_pending_screen_color_transform() {
             has_frame_history = false;
         }
@@ -3767,6 +3770,7 @@ impl OutputCapturer {
                             && !normalized_dirty_rects.is_empty()
                             && current_dirty_strategy.cpu;
                         self.staging_ring.copy_and_read_with_strategy(
+                            &self.acquisition,
                             &self.context,
                             &effective_source,
                             &effective_desc,
@@ -3861,6 +3865,7 @@ impl OutputCapturer {
                         && !read_dirty_rects.is_empty()
                         && read_dirty_cpu_copy_preferred;
                     self.staging_ring.read_slot_with_strategy(
+                        &self.acquisition,
                         &self.context,
                         read_slot,
                         &read_desc,
@@ -3914,6 +3919,7 @@ impl OutputCapturer {
                         self.staging_ring
                             .ensure_screenshot_slot(&self.device, &effective_desc)?;
                         self.staging_ring.copy_and_read_with_strategy(
+                            &self.acquisition,
                             &self.context,
                             &effective_source,
                             &effective_desc,
@@ -3929,6 +3935,7 @@ impl OutputCapturer {
                     self.staging_ring
                         .ensure_screenshot_slot(&self.device, &effective_desc)?;
                     self.staging_ring.copy_and_read_blocking(
+                        &self.acquisition,
                         &self.context,
                         &effective_source,
                         &effective_desc,
@@ -3967,6 +3974,7 @@ impl OutputCapturer {
 }
 
 pub(crate) struct WindowsMonitorCapturer {
+    acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
     pending_screen_color_transform: Option<crate::color_effect::PendingScreenColorTransform>,
     monitor: MonitorId,
@@ -3993,6 +4001,7 @@ impl WindowsMonitorCapturer {
         let com = super::com::CoInitGuard::init_multithreaded().map_err(CaptureError::platform)?;
         resolver.resolve_monitor(monitor)?;
         Ok(Self {
+            acquisition: Acquisition::default(),
             screen_color_transform: None,
             pending_screen_color_transform: None,
             monitor: monitor.clone(),
@@ -4009,14 +4018,18 @@ impl WindowsMonitorCapturer {
     }
 
     fn reinitialize_output(&mut self, action: &'static str) -> CaptureResult<()> {
-        check_snapshot_recovery_deadline()?;
+        self.acquisition.invalidate_native_frame();
+        self.acquisition.check()?;
         diagnostics::set_stage(Stage::Initialization);
         if let Some(mut output) = self.output.take() {
             output.release_capture_access();
         }
         let resolved = self.resolver.resolve_monitor(&self.monitor)?;
-        let mut output =
-            with_monitor_context(OutputCapturer::new(&resolved), &self.monitor, action)?;
+        let mut output = with_monitor_context(
+            OutputCapturer::new(&resolved, &self.acquisition),
+            &self.monitor,
+            action,
+        )?;
         output.set_capture_mode(self.capture_mode);
         output.output_pixel_format = self.output_pixel_format;
         output.staging_ring.output_pixel_format = self.output_pixel_format;
@@ -4045,6 +4058,13 @@ impl WindowsMonitorCapturer {
 }
 
 impl crate::backend::MonitorCapturer for WindowsMonitorCapturer {
+    fn set_acquisition(&mut self, acquisition: Acquisition) {
+        if let Some(output) = &mut self.output {
+            output.acquisition = acquisition.clone();
+        }
+        self.acquisition = acquisition;
+    }
+
     fn set_pending_screen_color_transform(
         &mut self,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
@@ -4248,6 +4268,7 @@ struct SendHmon(HMONITOR);
 unsafe impl Send for SendHmon {}
 
 pub(crate) struct WindowsDxgiWindowCapturer {
+    acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
     pending_screen_color_transform: Option<crate::color_effect::PendingScreenColorTransform>,
     hwnd: SendHwnd,
@@ -4293,6 +4314,7 @@ impl WindowsDxgiWindowCapturer {
         let current_monitor_rect = monitor_rect(hmon)?;
 
         Ok(Self {
+            acquisition: Acquisition::default(),
             screen_color_transform: None,
             pending_screen_color_transform: None,
             hwnd: SendHwnd(hwnd),
@@ -4326,7 +4348,8 @@ impl WindowsDxgiWindowCapturer {
     /// Re-create the DXGI output capturer when the window moves to a
     /// different monitor or after access-lost recovery.
     fn reinit_for_monitor(&mut self, hmon: HMONITOR) -> CaptureResult<()> {
-        check_snapshot_recovery_deadline()?;
+        self.acquisition.invalidate_native_frame();
+        self.acquisition.check()?;
         diagnostics::set_stage(Stage::Initialization);
         if let Some(mut output) = self.output.take() {
             output.release_capture_access();
@@ -4337,12 +4360,10 @@ impl WindowsDxgiWindowCapturer {
         let hdr_tonemap_lut_enabled = self.hdr_tonemap_lut_enabled;
         #[cfg(feature = "stage-timing")]
         let record_stage_timings = self.record_stage_timings;
-        self.output = Some(OutputCapturer::new(&resolved).map_err(|error| {
-            diagnostics::note_error_hresult(&error);
-            CaptureError::BackendUnavailable(format!(
-                "failed to initialize DXGI capture for window's monitor: {error}"
-            ))
-        })?);
+        self.output = Some(
+            OutputCapturer::new(&resolved, &self.acquisition)
+                .inspect_err(diagnostics::note_error_hresult)?,
+        );
         self.output_mut().set_capture_mode(capture_mode);
         self.output_mut().output_pixel_format = self.output_pixel_format;
         self.output_mut().staging_ring.output_pixel_format = self.output_pixel_format;
@@ -4509,6 +4530,13 @@ impl WindowsDxgiWindowCapturer {
 }
 
 impl crate::backend::MonitorCapturer for WindowsDxgiWindowCapturer {
+    fn set_acquisition(&mut self, acquisition: Acquisition) {
+        if let Some(output) = &mut self.output {
+            output.acquisition = acquisition.clone();
+        }
+        self.acquisition = acquisition;
+    }
+
     fn set_pending_screen_color_transform(
         &mut self,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
@@ -4699,7 +4727,7 @@ mod tests {
         let released = Cell::new(0);
         let mut polls = 0;
         let frame = poll_until_desktop_frame(
-            start + SNAPSHOT_FIRST_FRAME_BUDGET,
+            start + TEST_POLL_BUDGET,
             || clock.get(),
             |wait_ms| {
                 assert_eq!(wait_ms, 16);
@@ -4777,7 +4805,7 @@ mod tests {
     fn snapshot_acquisition_preserves_errors_returned_before_deadline() {
         let now = Instant::now();
         let result = poll_until_desktop_frame::<()>(
-            now + SNAPSHOT_FIRST_FRAME_BUDGET,
+            now + TEST_POLL_BUDGET,
             || now,
             |_| Err(CaptureError::AccessLost),
         );

@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/capture/nativecapturefailure.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "screenshotcaptureworker.h"
 #include "snow_shot/diagnostics/diagnostics.h"
@@ -40,10 +41,6 @@ ScreenshotCaptureBackend backendFromNative(std::uint8_t backend) {
     }
 }
 
-QString nativeCaptureError(const char* fallback) {
-    const char* message = snow_capture_last_error_message();
-    return QString::fromUtf8(message != nullptr && *message != '\0' ? message : fallback);
-}
 } // namespace
 
 ScreenshotCaptureWorker::~ScreenshotCaptureWorker() {
@@ -59,12 +56,14 @@ void ScreenshotCaptureWorker::prepare(quint64 requestId,
     postPrepared(requestId, coordinator, ok);
 }
 
-bool ScreenshotCaptureWorker::applyLayoutRevision(quint64 revision) {
+bool ScreenshotCaptureWorker::applyLayoutRevision(quint64 revision, bool forCapture) {
 #ifdef Q_OS_WIN
-    const bool ok = snow_capture_desktop_session_recover(m_session) != 0;
+    const bool ok = (forCapture ? snow_capture_desktop_session_refresh_layout_for_capture(m_session)
+                                : snow_capture_desktop_session_recover(m_session)) != 0;
     if (!ok)
         snow_capture_desktop_session_destroy(std::exchange(m_session, nullptr));
 #else
+    Q_UNUSED(forCapture);
     const bool ok = snow_capture_desktop_session_refresh_layout(m_session) != 0;
 #endif
     if (ok)
@@ -95,14 +94,15 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
     captureResult.layoutRevision = request.layoutRevision;
     captureResult.purpose = request.purpose;
     if (!ensureSession(request.excludedWindowIds)) {
-        captureResult.errorMessage = nativeCaptureError("Failed to create desktop capture session");
+        captureResult.failure =
+            snow_shot::lastCaptureFailure("Failed to create desktop capture session");
         postCaptureResult(coordinator, std::move(captureResult));
         return;
     }
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("capture.session_ready");
     const bool revisionChanged = request.layoutRevision != m_layoutRevision;
-    if (revisionChanged && !applyLayoutRevision(request.layoutRevision)) {
-        captureResult.errorMessage = nativeCaptureError("Failed to snapshot desktop layout");
+    if (revisionChanged && !applyLayoutRevision(request.layoutRevision, true)) {
+        captureResult.failure = snow_shot::lastCaptureFailure("Failed to snapshot desktop layout");
         postCaptureResult(coordinator, std::move(captureResult));
         return;
     }
@@ -113,7 +113,8 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
         SNOW_SHOT_CAPTURE_PERF_SCOPE("capture.layout_snapshot");
         layout.reset(snow_capture_desktop_session_layout_snapshot(m_session, 0));
         if (!layout) {
-            captureResult.errorMessage = nativeCaptureError("Failed to snapshot desktop layout");
+            captureResult.failure =
+                snow_shot::lastCaptureFailure("Failed to snapshot desktop layout");
             postCaptureResult(coordinator, std::move(captureResult));
             return;
         }
@@ -159,7 +160,7 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
             prepared.displays.push_back(std::move(display));
         }
         if (!validLayout) {
-            captureResult.errorMessage = QStringLiteral("Invalid desktop layout snapshot");
+            captureResult.failure = QStringLiteral("Invalid desktop layout snapshot");
             postCaptureResult(coordinator, std::move(captureResult));
             return;
         }
@@ -194,12 +195,16 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
     }
     SNOW_SHOT_CAPTURE_PERF_MILESTONE("capture.native_returned");
     if (nativeResult == nullptr) {
-        captureResult.errorMessage = nativeCaptureError("Screenshot capture failed");
+        captureResult.failure = snow_shot::lastCaptureFailure("Screenshot capture failed");
+        if (captureResult.failure.firstFrameTimeout()) {
+            postCaptureResult(coordinator, std::move(captureResult));
+            return;
+        }
         std::unique_ptr<SnowCaptureDesktopSession, decltype(&snow_capture_desktop_session_destroy)>
             retiredSession(nullptr, snow_capture_desktop_session_destroy);
         if (snow_capture_desktop_session_reset_to_prepared(m_session) == 0) {
             qWarning("Failed to reset desktop capture session: %s",
-                     qPrintable(nativeCaptureError("Unknown reset error")));
+                     qPrintable(snow_shot::lastCaptureFailure("Unknown reset error").detail));
             // A worker can retain its initialization error until the session is recreated.
             retiredSession.reset(std::exchange(m_session, nullptr));
         }
@@ -276,8 +281,9 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
         captureResult.displays.push_back(std::move(display));
     }
 
-    if (!valid && captureResult.errorMessage.isEmpty()) {
-        captureResult.errorMessage = nativeCaptureError("Screenshot capture returned invalid data");
+    if (!valid && !captureResult.failure.failed()) {
+        captureResult.failure =
+            snow_shot::lastCaptureFailure("Screenshot capture returned invalid data");
     }
     if (!valid) {
         captureResult.displays.clear();
@@ -354,7 +360,7 @@ bool ScreenshotCaptureWorker::prepareSessionIfNeeded() {
         return true;
     }
     qWarning("Failed to prepare desktop capture session: %s",
-             qPrintable(nativeCaptureError("Unknown preparation error")));
+             qPrintable(snow_shot::lastCaptureFailure("Unknown preparation error").detail));
     snow_capture_desktop_session_destroy(std::exchange(m_session, nullptr));
     return false;
 }

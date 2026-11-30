@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_DIRECTCAPTUREWORKFLOW_H
 #define SNOW_SHOT_PRESENTATION_DIRECTCAPTUREWORKFLOW_H
 
+#include "snow_shot/capturefailure.h"
 #include "snow_shot/presentation/capture/screenshotcapturepolicy.h"
 #include "snow_shot/presentation/screenshotpdfexport.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
@@ -70,12 +71,12 @@ struct DirectCaptureFrame {
     QRect physicalBounds;
     QString identity;
     quint8 backend = 0;
-    QString error;
+    CaptureFailure failure;
     QVector<DirectCaptureDisplay> displays{};
     QRect logicalBounds{};
 
     [[nodiscard]] bool isValid() const {
-        return error.isEmpty() && !image.isNull() && physicalBounds.size() == image.size();
+        return !failure.failed() && !image.isNull() && physicalBounds.size() == image.size();
     }
 };
 

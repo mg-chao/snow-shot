@@ -1,5 +1,7 @@
 //! A recording observation never implicitly downloads a GPU surface.
 use super::*;
+#[cfg(windows)]
+use snow_capture::first_frame::{self, FirstFrameDeadline};
 
 pub(crate) enum DirectFrame {
     Cpu(CapturedFrame),
@@ -124,20 +126,45 @@ impl DirectCapture {
     }
     pub fn cpu(config: &DirectRecordingConfig, include_cursor: bool) -> Result<Self> {
         #[cfg(windows)]
+        return Self::cpu_with_deadline(config, include_cursor, None);
+        #[cfg(not(windows))]
+        Self::cpu_inner(config, include_cursor)
+    }
+
+    #[cfg(windows)]
+    pub fn cpu_with_deadline(
+        config: &DirectRecordingConfig,
+        include_cursor: bool,
+        inherited: Option<FirstFrameDeadline>,
+    ) -> Result<Self> {
+        let region = snow_capture::CaptureRegion {
+            x: config.region.x,
+            y: config.region.y,
+            width: config.region.width,
+            height: config.region.height,
+        };
+        let deadline = inherited.unwrap_or_else(|| {
+            FirstFrameDeadline::continuous(&snow_capture::CaptureTarget::Region(region))
+        });
+        deadline.check().inspect_err(first_frame::report_timeout)?;
         if config.follow_mouse {
-            return Ok(Self::Cpu(CaptureStream::spawn_follow_mouse_with_motion(
-                snow_capture::CaptureRegion {
-                    x: config.region.x,
-                    y: config.region.y,
-                    width: config.region.width,
-                    height: config.region.height,
-                },
+            return Ok(Self::Cpu(CaptureStream::spawn_follow_mouse_with_deadline(
+                region,
                 config.capture_backend,
                 capture_options(config),
                 stream_config(config, include_cursor),
                 config.follow_mouse_options,
+                deadline,
             )?));
         }
+        Self::cpu_inner(config, include_cursor, deadline)
+    }
+
+    fn cpu_inner(
+        config: &DirectRecordingConfig,
+        include_cursor: bool,
+        #[cfg(windows)] deadline: FirstFrameDeadline,
+    ) -> Result<Self> {
         let system = crate::capture_policy::recording_capture_system(
             crate::capture_policy::RecordingCapturePath::Direct,
             config.capture_backend,
@@ -146,10 +173,13 @@ impl DirectCapture {
             resolve_capture_target(&RecordingTarget::Region(config.region))?,
             capture_options(config),
         )?;
-        Ok(Self::Cpu(CaptureStream::spawn(
-            session,
-            stream_config(config, include_cursor),
-        )?))
+        let stream = stream_config(config, include_cursor);
+        #[cfg(windows)]
+        return Ok(Self::Cpu(CaptureStream::spawn_with_deadline(
+            session, stream, deadline,
+        )?));
+        #[cfg(not(windows))]
+        Ok(Self::Cpu(CaptureStream::spawn(session, stream)?))
     }
     pub fn pause(&self) {
         match self {

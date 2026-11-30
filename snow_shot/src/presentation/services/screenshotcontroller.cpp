@@ -3452,8 +3452,8 @@ void ScreenshotController::Impl::pinWindowSelectionToScreen() {
     const auto epoch = m_captureEpoch;
     const auto revision = m_selection.changeRevision();
     const std::weak_ptr<LiveWindowSource> weakSource(source);
-    source->initialize([receiver, weakSource, epoch, revision,
-                        screen = request->screen](bool initialized, const QString& error) {
+    source->initialize([receiver, weakSource, epoch, revision, screen = request->screen](
+                           bool initialized, const snow_shot::CaptureFailure& error) {
         const auto source = weakSource.lock();
         if (!source)
             return;
@@ -3469,12 +3469,14 @@ void ScreenshotController::Impl::pinWindowSelectionToScreen() {
         }
         if (!initialized || screen.isNull() || source->initialDesktopRegion().isEmpty()) {
             impl.cancelLivePinInitialization();
+            if (!initialized && error.silent())
+                return;
             impl.m_messages->error(
                 QStringLiteral("screenshot-pin-window"),
-                error.isEmpty()
+                error.detail.isEmpty()
                     ? QCoreApplication::translate("ScreenshotController",
                                                   "Live window display could not be initialized")
-                    : error);
+                    : error.detail);
             return;
         }
         const auto completed = std::make_shared<bool>(false);
@@ -4963,7 +4965,7 @@ void ScreenshotController::Impl::printSelection() {
                 {{QStringLiteral("request_kind"), QStringLiteral("capture")},
                  {QStringLiteral("operation"), QString::number(epoch)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer ? QStringLiteral("service_destroyed")
+                                           : !printer         ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,

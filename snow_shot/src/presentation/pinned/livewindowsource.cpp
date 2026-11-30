@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/capture/nativecapturefailure.h"
 #include "snow_shot/presentation/livewindowsource.h"
 #include "livewindownative_p.h"
 #include "livewindowframecropper_p.h"
@@ -24,18 +25,24 @@ namespace {
 QString liveText(const char* text) {
     return QCoreApplication::translate("LiveWindowSource", text);
 }
-QString messageFor(LiveWindowState state, const QString& error = {}) {
+QString initializationFailureText() {
+    return liveText(
+        QT_TRANSLATE_NOOP("LiveWindowSource", "The live window display could not be initialized"));
+}
+QString messageFor(LiveWindowState state, const QString& status, bool silent) {
     if (state == LiveWindowState::Minimized)
         return liveText(QT_TRANSLATE_NOOP(
             "LiveWindowSource", "The window is minimized. The latest content cannot be displayed"));
     if (state == LiveWindowState::Closed)
         return liveText(QT_TRANSLATE_NOOP(
             "LiveWindowSource", "The window is closed. The latest content cannot be displayed"));
+    if (state == LiveWindowState::Unavailable && silent)
+        return {};
     if (state == LiveWindowState::Unavailable)
-        return error.isEmpty() ? liveText(QT_TRANSLATE_NOOP(
-                                     "LiveWindowSource",
-                                     "The window content is temporarily unavailable. Retrying…"))
-                               : error;
+        return status.isEmpty() ? liveText(QT_TRANSLATE_NOOP(
+                                      "LiveWindowSource",
+                                      "The window content is temporarily unavailable. Retrying…"))
+                                : status;
     return {};
 }
 
@@ -108,13 +115,13 @@ class SharedWindowCapture final {
     }
     bool failed() const {
         std::lock_guard lock(m_mutex);
-        return !m_error.isEmpty();
+        return m_error.failed();
     }
-    CapturedWindowFrame receive(quint64* after, QString* error) {
+    CapturedWindowFrame receive(quint64* after, CaptureFailure* error) {
         std::unique_lock lock(m_mutex);
         m_changed.wait_for(lock, std::chrono::milliseconds(50),
-                           [&] { return m_sequence > *after || !m_error.isEmpty(); });
-        if (!m_error.isEmpty()) {
+                           [&] { return m_sequence > *after || m_error.failed(); });
+        if (m_error.failed()) {
             *error = m_error;
             return {};
         }
@@ -125,11 +132,15 @@ class SharedWindowCapture final {
     }
 
   private:
-    void fail() {
+    void fail(CaptureFailure failure = CaptureFailure(QString{})) {
+        if (!failure.silent() && !failure.detail.isEmpty()) {
+            // The source supplies a localized message when it delivers the failure.
+            qWarning("Live window capture failed: %s", qUtf8Printable(failure.detail));
+            failure.detail.clear();
+        }
         {
             std::lock_guard lock(m_mutex);
-            m_error = liveText(QT_TRANSLATE_NOOP(
-                "LiveWindowSource", "The window content is temporarily unavailable. Retrying…"));
+            m_error = std::move(failure);
         }
         m_changed.notify_all();
     }
@@ -168,7 +179,7 @@ class SharedWindowCapture final {
         config.pixel_format = SNOW_CAPTURE_PIXEL_FORMAT_RGBA8;
         auto* stream = snow_capture_stream_create_window(&config);
         if (!stream) {
-            fail();
+            fail(lastCaptureFailure());
             return;
         }
         {
@@ -177,21 +188,22 @@ class SharedWindowCapture final {
             if (m_stopping)
                 snow_capture_stream_stop(stream);
         }
+        CaptureFailure failure;
         while (!m_stopping) {
             SnowCaptureStreamEvent event{};
             if (!snow_capture_stream_receive(stream, 50, &event) ||
                 event.kind == SNOW_CAPTURE_STREAM_EVENT_ERROR ||
                 event.kind == SNOW_CAPTURE_STREAM_EVENT_ENDED) {
+                failure = lastCaptureFailure();
                 if (event.frame)
                     snow_capture_stream_frame_release(event.frame);
-                fail();
                 break;
             }
             if (event.kind != SNOW_CAPTURE_STREAM_EVENT_FRAME)
                 continue;
             auto frame = readFrame(event.frame);
             if (frame.image.isNull()) {
-                fail();
+                failure = CaptureFailure(QString{});
                 break;
             }
             {
@@ -206,13 +218,15 @@ class SharedWindowCapture final {
             m_stream = nullptr;
         }
         snow_capture_stream_destroy(stream);
+        if (failure.failed())
+            fail(std::move(failure));
     }
     LiveWindowTarget m_target;
     mutable std::mutex m_mutex;
     std::condition_variable m_changed;
     CapturedWindowFrame m_latest;
     quint64 m_sequence = 0;
-    QString m_error;
+    CaptureFailure m_error;
     std::atomic<bool> m_stopping{false};
     std::mutex m_streamMutex;
     SnowCaptureStream* m_stream = nullptr;
@@ -316,7 +330,7 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
   public:
     LiveCaptureWorker(LiveWindowTarget target, QRect selection, QObject* receiver,
                       std::function<void(CapturedWindowFrame)> deliver,
-                      std::function<void(const QString&)> fail)
+                      std::function<void(const CaptureFailure&)> fail)
         : m_target(std::move(target)), m_selection(selection), m_receiver(receiver),
           m_deliver(std::move(deliver)), m_fail(std::move(fail)) {}
     void start() {
@@ -361,7 +375,7 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
     }
 
   private:
-    void postFailure(const QString& error) {
+    void postFailure(const CaptureFailure& error) {
         std::lock_guard lock(m_dispatchMutex);
         if (m_receiver) {
             QMetaObject::invokeMethod(
@@ -423,17 +437,23 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
                 sequence = capture->sequence();
                 requestDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
             }
-            QString error;
+            CaptureFailure error;
             auto frame = capture->receive(&sequence, &error);
-            if (!error.isEmpty() ||
-                (requested && std::chrono::steady_clock::now() >= requestDeadline)) {
+#ifdef Q_OS_WIN
+            // Stream startup reports its own deadline after releasing native capture.
+            const bool streamStarted = capture->sequence() != 0;
+#else
+            const bool streamStarted = true;
+#endif
+            if (error.failed() || (requested && streamStarted &&
+                                   std::chrono::steady_clock::now() >= requestDeadline)) {
                 capture.reset();
                 {
                     std::lock_guard lock(m_workMutex);
                     m_captureRequested = false;
                     m_continuous = false;
                 }
-                if (error.isEmpty())
+                if (!error.failed())
                     error = liveText(QT_TRANSLATE_NOOP(
                         "LiveWindowSource",
                         "The window content is temporarily unavailable. Retrying…"));
@@ -528,7 +548,7 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
     QObject* m_receiver;
     snow_shot::runtime::RuntimeActivityLease m_retirementActivity;
     std::function<void(CapturedWindowFrame)> m_deliver;
-    std::function<void(const QString&)> m_fail;
+    std::function<void(const CaptureFailure&)> m_fail;
     std::atomic<bool> m_stopped{false};
     std::mutex m_workMutex;
     std::condition_variable m_workChanged;
@@ -558,11 +578,8 @@ class CapturedLiveWindowSource final
     void initialize(InitializationCompletion completion) override {
         if (m_initialized || m_initializing || m_stopped) {
             const bool initialized = m_initialized && !m_stopped;
-            completion(initialized, initialized
-                                        ? QString()
-                                        : liveText(QT_TRANSLATE_NOOP(
-                                              "LiveWindowSource",
-                                              "The live window display could not be initialized")));
+            completion(initialized, initialized ? CaptureFailure()
+                                                : CaptureFailure(initializationFailureText()));
             return;
         }
         if (m_worker)
@@ -582,7 +599,7 @@ class CapturedLiveWindowSource final
         m_worker = std::make_shared<LiveCaptureWorker>(
             m_target, m_selection, this,
             [this](CapturedWindowFrame frame) { acceptFrame(std::move(frame)); },
-            [this](const QString& failure) { failCapture(failure); });
+            [this](const CaptureFailure& failure) { failCapture(failure); });
         m_worker->start();
         requestCapture();
     }
@@ -606,6 +623,10 @@ class CapturedLiveWindowSource final
     }
     void requestFrame(FrameCompletion completion) override {
         if (!m_initialized || m_state != LiveWindowState::Live || m_stopped) {
+            if (m_failure.firstFrameTimeout()) {
+                completion({}, {m_failure.silent() ? m_failure.detail : m_message, m_failure.kind});
+                return;
+            }
             completion({}, m_message.isEmpty()
                                ? liveText(QT_TRANSLATE_NOOP(
                                      "LiveWindowSource",
@@ -713,22 +734,24 @@ class CapturedLiveWindowSource final
     bool event(QEvent* event) override {
         const auto keepAlive = weak_from_this().lock();
         if (event && event->type() == QEvent::LanguageChange && !m_stopped) {
-            QString error;
-            if (m_state == LiveWindowState::Unavailable && m_monitor) {
+            QString status;
+            if (m_state == LiveWindowState::Unavailable && m_monitor && !m_failure.silent()) {
                 const auto monitor = m_monitor;
                 monitor->refresh();
                 if (m_stopped)
                     return LiveWindowSource::event(event);
                 const auto current = monitor->state();
                 if (current.state == LiveWindowState::Unavailable)
-                    error = current.error;
+                    status = current.error;
             }
-            setState(m_state, error);
+            setState(m_state, status, m_failure);
         }
         return LiveWindowSource::event(event);
     }
-    void setState(LiveWindowState state, const QString& error = {}) {
-        const QString message = messageFor(state, error);
+    void setState(LiveWindowState state, const QString& status = {},
+                  const CaptureFailure& failure = {}) {
+        m_failure = failure;
+        const QString message = messageFor(state, status, failure.silent());
         if (m_state == state && m_message == message)
             return;
         m_state = state;
@@ -895,7 +918,7 @@ class CapturedLiveWindowSource final
         } else
             m_retryAttempt = 0;
     }
-    void failCapture(const QString& error) {
+    void failCapture(const CaptureFailure& error) {
         const auto keepAlive = shared_from_this();
         if (m_stopped)
             return;
@@ -915,19 +938,22 @@ class CapturedLiveWindowSource final
             return;
         const auto state = monitor->state();
         setState(state.state == LiveWindowState::Live ? LiveWindowState::Unavailable : state.state,
-                 error);
+                 state.error, error);
         if (m_stopped)
             return;
+        const bool useLocalizedFallback = error.detail.isEmpty() && !error.silent();
         if (m_initializationCompletion) {
             m_initializing = false;
             const auto completion = std::exchange(m_initializationCompletion, {});
-            completion(false, error);
+            completion(false, {useLocalizedFallback ? initializationFailureText() : error.detail,
+                               error.kind});
         }
         if (m_stopped)
             return;
         const auto pending = std::exchange(m_pendingFrames, {});
+        const CaptureFailure failure{useLocalizedFallback ? m_message : error.detail, error.kind};
         for (const auto& request : pending)
-            request.second({}, m_message);
+            request.second({}, failure);
     }
     void scheduleRetry() {
         constexpr int delays[] = {500, 1000, 2000, 5000};
@@ -944,6 +970,7 @@ class CapturedLiveWindowSource final
     bool m_nativeDisabled = false;
     std::shared_ptr<SharedWindowMonitor> m_monitor;
     QTimer m_retryTimer;
+    CaptureFailure m_failure;
     InitializationCompletion m_initializationCompletion;
     QVector<std::pair<quint64, FrameCompletion>> m_pendingFrames;
     QImage m_initialFrame;

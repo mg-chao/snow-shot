@@ -67,10 +67,13 @@ void DirectCaptureWorkflow::startNext() {
         if (!self || self->m_generation != generation || self->m_phase != Phase::Acquiring)
             return;
         if (!frame.isValid()) {
-            self->report(frame.error.isEmpty()
-                             ? QCoreApplication::translate("DirectCaptureController",
-                                                           "The capture returned an invalid image")
-                             : frame.error);
+            if (!frame.failure.silent()) {
+                self->report(
+                    frame.failure.detail.isEmpty()
+                        ? QCoreApplication::translate("DirectCaptureController",
+                                                      "The capture returned an invalid image")
+                        : frame.failure.detail);
+            }
             if (self)
                 self->finish();
             return;

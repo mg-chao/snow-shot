@@ -915,6 +915,7 @@ fn new_recording_worker(
     let mut control_stop = false;
     let mut last_observed_ts_ms: Option<u64> = None;
     let mut enqueue_error: Option<ScreenRecorderError> = None;
+    let mut first_frame_timeout = None;
 
     loop {
         while let Ok(cmd) = control_rx.try_recv() {
@@ -1011,6 +1012,9 @@ fn new_recording_worker(
                             &mut invalid_config_error,
                             &mut video_ended,
                         );
+                        if err.first_frame_timeout_kind().is_some() {
+                            first_frame_timeout = Some(err);
+                        }
                     }
                     CaptureEvent::FramesDropped { count, .. } => {
                         if let Some(last) = last_observed_ts_ms {
@@ -1091,6 +1095,9 @@ fn new_recording_worker(
                         &mut invalid_config_error,
                         &mut video_ended,
                     );
+                    if err.first_frame_timeout_kind().is_some() {
+                        first_frame_timeout = Some(err);
+                    }
                 }
                 CaptureEvent::ResolutionChanged { .. } => {}
             },
@@ -1110,7 +1117,12 @@ fn new_recording_worker(
         video_handle,
         final_ts_ms,
         enqueue_error.take(),
-    )?;
+    );
+    if let Some(error) = first_frame_timeout {
+        let _ = finish_audio_recording_if_available(audio_recording);
+        return Err(error.into());
+    }
+    let video_outcome = video_outcome?;
 
     let mouse_store = cursor.into_mouse_store();
     let audio_artifact = finish_audio_recording_if_available(audio_recording);

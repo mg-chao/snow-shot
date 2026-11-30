@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use crate::backend::CaptureBackendKind;
 use crate::convert::SurfaceConversionOptions;
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::{Acquisition, FirstFrameDeadline};
 use crate::frame::{Frame, FrameMetadata};
 use crate::gpu::{GpuCaptureSession, GpuCapturedFrame, PreparedMonitor};
 use crate::monitor::MonitorKey;
@@ -495,6 +496,7 @@ impl SourceWorker {
         settings: Settings,
         monitor: Monitor,
         output: Option<SharedDevice>,
+        deadline: Option<FirstFrameDeadline>,
     ) -> CaptureResult<Self> {
         let control = Arc::new(SourceControl::new(settings.config.target_fps));
         let (send, frames) = crossbeam_channel::bounded(SOURCE_DEPTH);
@@ -504,8 +506,15 @@ impl SourceWorker {
             .name("snow-follow-source".into())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
-                let result =
-                    source_loop(&settings, monitor, output, &worker_control, &send, &discard);
+                let result = source_loop(
+                    &settings,
+                    monitor,
+                    output,
+                    &worker_control,
+                    &send,
+                    &discard,
+                    deadline,
+                );
                 if let Err(error) = result {
                     let _ = discard.try_recv();
                     let _ = send.try_send(Err(error));
@@ -527,6 +536,14 @@ impl SourceWorker {
     }
     fn latest(&self) -> Option<CaptureResult<FollowFrame>> {
         self.frames.try_iter().last()
+    }
+
+    fn retire(mut self) -> Option<CaptureError> {
+        self.cancel();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.latest().and_then(Result::err)
     }
 }
 impl Drop for SourceWorker {
@@ -557,17 +574,26 @@ fn prepare_initial(
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
+            if let Some(error) = source.take().and_then(SourceWorker::retire)
+                && error.first_frame_timeout_kind().is_some()
+            {
+                return Err(error);
+            }
             return Err(CaptureError::Timeout);
         }
         let desired = discover(std::mem::take(&mut refresh))?;
         if source
             .as_ref()
             .is_some_and(|worker| Some(worker.monitor) != desired)
+            && let Some(error) = source.take().and_then(SourceWorker::retire)
+            && error.first_frame_timeout_kind().is_some()
         {
-            source.take();
+            return Err(error);
         }
+        let now = Instant::now();
         if source.is_none()
-            && Instant::now() >= retry_at
+            && now < deadline
+            && now >= retry_at
             && let Some(desired) = desired
         {
             stats
@@ -576,7 +602,9 @@ fn prepare_initial(
             stats.follow_peak_sources.fetch_max(1, Ordering::Relaxed);
             source = Some(spawn(desired)?);
         }
-        let wait = remaining.min(Duration::from_millis(10));
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(10));
         let Some(worker) = &source else {
             let _ = wake.recv_timeout(wait);
             continue;
@@ -585,7 +613,7 @@ fn prepare_initial(
             Ok(Ok(frame)) => {
                 // A valid frame can arrive after another display transition.
                 // Revalidate before publishing or selecting the output device.
-                if discover(false)? == Some(worker.monitor) {
+                if discover(false)? == Some(worker.monitor) && Instant::now() < deadline {
                     return Ok((source.take().unwrap(), frame));
                 }
                 source.take();
@@ -618,6 +646,7 @@ pub(crate) fn run(
     wake: &Receiver<()>,
     stats: &CaptureStreamStats,
     ready: Sender<CaptureResult<Option<SharedDevice>>>,
+    deadline: FirstFrameDeadline,
     mut publish: impl FnMut(FollowFrame),
 ) -> CaptureResult<()> {
     if settings.nominal.width == 0
@@ -628,12 +657,13 @@ pub(crate) fn run(
             "following requires nonempty geometry and positive FPS".into(),
         ));
     }
+    deadline.check()?;
     let mut discovery = Discovery::new(CaptureSystem::builder().build()?)?;
     let (mut active, first) = prepare_initial(
         stop,
         wake,
         stats,
-        Instant::now() + PREPARE_TIMEOUT,
+        deadline.expires_at(),
         |refresh| {
             if refresh {
                 discovery.invalidate();
@@ -644,10 +674,10 @@ pub(crate) fn run(
                 None
             })
         },
-        |monitor| SourceWorker::spawn(settings.clone(), monitor, None),
-    )?;
+        |monitor| SourceWorker::spawn(settings.clone(), monitor, None, Some(deadline.clone())),
+    )
+    .map_err(|error| Acquisition::new(Some(deadline.clone())).after_error(error))?;
     let output_device = first.device();
-    let _ = ready.send(Ok(output_device.clone()));
     let mut revisions = Revisions::default();
     let mut emit = |mut frame: FollowFrame, monitor: Monitor| {
         let region = frame.region();
@@ -661,7 +691,8 @@ pub(crate) fn run(
         stats.frames_captured.fetch_add(1, Ordering::Relaxed);
         publish(frame);
     };
-    emit(first, active.monitor);
+    deadline.publish(|| emit(first, active.monitor))?;
+    let _ = ready.send(Ok(output_device.clone()));
     active.control.admitted.store(true, Ordering::Release);
     let mut pending: Option<SourceWorker> = None;
     let mut retiring: Option<SourceWorker> = None;
@@ -748,7 +779,7 @@ pub(crate) fn run(
                 stats
                     .follow_prepare_requests
                     .fetch_add(1, Ordering::Relaxed);
-                match SourceWorker::spawn(settings.clone(), desired, output_device.clone()) {
+                match SourceWorker::spawn(settings.clone(), desired, output_device.clone(), None) {
                     Ok(worker) => {
                         pending = Some(worker);
                         stats.follow_peak_sources.fetch_max(2, Ordering::Relaxed);
@@ -830,6 +861,7 @@ impl NativeSource {
         backend: CaptureBackendKind,
         output: Option<SharedDevice>,
         point: &CursorSnapshot,
+        acquisition: &Acquisition,
     ) -> CaptureResult<Self> {
         let region = crop(
             settings.nominal,
@@ -886,6 +918,7 @@ impl NativeSource {
                     height: monitor.bounds.height,
                 },
             },
+            acquisition,
         )?);
         let cross_adapter = output
             .as_ref()
@@ -905,6 +938,7 @@ impl NativeSource {
         point: CursorSnapshot,
         projector: &mut CursorProjector,
         shape: &mut Option<CursorShape>,
+        acquisition: &Acquisition,
     ) -> CaptureResult<Option<FollowFrame>> {
         let started = Instant::now();
         match self {
@@ -915,7 +949,7 @@ impl NativeSource {
                 completed,
             } => {
                 capture.set_follow_region(region)?;
-                let mut frame = capture.capture_follow()?;
+                let mut frame = capture.capture_follow(acquisition)?;
                 annotate(
                     Arc::make_mut(&mut frame.metadata),
                     region,
@@ -968,6 +1002,7 @@ impl NativeSource {
                 }
             }
             Self::Cpu { capture, upload } => {
+                capture.set_acquisition(acquisition.clone());
                 capture.set_follow_region(region);
                 let reuse = settings
                     .recycled
@@ -995,6 +1030,7 @@ impl NativeSource {
                 canonical,
                 upload,
             } => {
+                capture.set_acquisition(acquisition.clone());
                 *canonical =
                     capture.capture_frame(Some(std::mem::replace(canonical, Frame::empty())))?;
                 let bounds = capture.target_info()?;
@@ -1086,6 +1122,7 @@ fn source_loop(
     control: &SourceControl,
     send: &Sender<CaptureResult<FollowFrame>>,
     discard: &Receiver<CaptureResult<FollowFrame>>,
+    startup_deadline: Option<FirstFrameDeadline>,
 ) -> CaptureResult<()> {
     let mut cursor = CursorSampler::new().map_err(CaptureError::platform)?;
     let mut projector = CursorProjector::new();
@@ -1100,19 +1137,31 @@ fn source_loop(
         }
         let point = sample_cursor(&mut cursor, settings).unwrap_or_else(|_| last_cursor.clone());
         last_cursor = point.clone();
-        let mut candidate =
-            match NativeSource::open(settings, monitor, backend, output.clone(), &point) {
-                Ok(candidate) => candidate,
-                Err(error @ (CaptureError::ResolutionChanged(..) | CaptureError::MonitorLost)) => {
-                    return Err(error);
-                }
-                Err(error) if error.allows_backend_fallback() => {
-                    last_error = error;
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-        let deadline = Instant::now() + BACKEND_TIMEOUT;
+        let acquisition = Acquisition::new(startup_deadline.clone()).source(backend)?;
+        let opened = NativeSource::open(
+            settings,
+            monitor,
+            backend,
+            output.clone(),
+            &point,
+            &acquisition,
+        )
+        .map_err(|error| acquisition.after_error(error));
+        let mut candidate = match opened {
+            Ok(candidate) => candidate,
+            Err(error @ (CaptureError::ResolutionChanged(..) | CaptureError::MonitorLost)) => {
+                return Err(error);
+            }
+            Err(error) if error.allows_backend_fallback() => {
+                last_error = error;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        let deadline = startup_deadline.as_ref().map_or_else(
+            || Instant::now() + BACKEND_TIMEOUT,
+            FirstFrameDeadline::expires_at,
+        );
         loop {
             if control.is_canceled() {
                 return Ok(());
@@ -1126,8 +1175,22 @@ fn source_loop(
                 point.absolute_x,
                 point.absolute_y,
             );
-            match candidate.capture(settings, region, point, &mut projector, &mut shape) {
+            acquisition.check()?;
+            let next = candidate
+                .capture(
+                    settings,
+                    region,
+                    point,
+                    &mut projector,
+                    &mut shape,
+                    &acquisition,
+                )
+                .map_err(|error| acquisition.after_error(error));
+            match next {
                 Ok(Some(frame)) => {
+                    if let Some(deadline) = &startup_deadline {
+                        deadline.check()?;
+                    }
                     let initial_region = frame.region();
                     publish_source_frame(frame, &mut unversioned_content, send, discard);
                     source = Some((candidate, initial_region));
@@ -1139,7 +1202,11 @@ fn source_loop(
                 Ok(None) | Err(CaptureError::Timeout | CaptureError::AccessLost)
                     if Instant::now() < deadline =>
                 {
-                    control.wait(Duration::from_millis(2));
+                    control.wait(
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(2)),
+                    );
                 }
                 Ok(None) => {
                     last_error = CaptureError::Timeout;
@@ -1209,7 +1276,14 @@ fn source_loop(
             y: view.y as i32,
             ..initial_region
         };
-        match source.capture(settings, region, point, &mut projector, &mut shape) {
+        match source.capture(
+            settings,
+            region,
+            point,
+            &mut projector,
+            &mut shape,
+            &Acquisition::default(),
+        ) {
             Ok(Some(frame)) => {
                 failures = 0;
                 publish_source_frame(frame, &mut unversioned_content, send, discard);

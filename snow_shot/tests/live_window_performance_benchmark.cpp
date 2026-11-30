@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
         auto source = createLiveWindowSource(*target, crop);
         bool done = false;
         bool ok = false;
-        source->initialize([&](bool success, const QString&) {
+        source->initialize([&](bool success, const snow_shot::CaptureFailure&) {
             ok = success;
             done = true;
         });
@@ -141,8 +141,8 @@ int main(int argc, char** argv) {
         timer.start();
         bool done = false;
         bool valid = false;
-        source->requestFrame([&](const QImage& frame, const QString& error) {
-            valid = error.isEmpty() && frame.size() == selection.size();
+        source->requestFrame([&](const QImage& frame, const snow_shot::CaptureFailure& error) {
+            valid = !error.failed() && frame.size() == selection.size();
             done = true;
         });
         require(waitFor([&] { return done; }) && valid, "Fresh exports remain valid under load.");

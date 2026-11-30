@@ -333,7 +333,7 @@ void failedReplacementDoesNotCaptureWithOldBackend() {
     failCreation = true;
     const auto failed = capture(worker);
     failCreation = false;
-    require(!failed.succeeded && !failed.errorMessage.isEmpty() && failed.displays.isEmpty(),
+    require(!failed.succeeded && !failed.failure.detail.isEmpty() && failed.displays.isEmpty(),
             "failed backend replacement was not reported");
     require(captured == previousCaptured, "failed replacement captured with the stale backend");
     requireBackend(worker, backendFor("gdi"));
@@ -356,7 +356,7 @@ void displayRecoveryMovesPreparationOffTheHotkey() {
     before = layoutRefreshes;
     const int beforeCapturing = preparations;
     require(capture(worker, false, false, {}, {}, 10).succeeded && layoutRefreshes == before + 1 &&
-                preparations == beforeCapturing + 1,
+                preparations == beforeCapturing,
             "a newer display change must force another layout snapshot");
     require(capture(worker, false, false, {}, {}, 10).succeeded && layoutRefreshes == before + 1,
             "successive captures of an applied revision must reuse the session layout");
@@ -440,7 +440,7 @@ void failedResetRebuildsSessionForNextCapture() {
     failCapture = false;
     failReset = false;
     require(!failed.succeeded &&
-                failed.errorMessage == QStringLiteral("injected native capture failure") &&
+                failed.failure.detail == QStringLiteral("injected native capture failure") &&
                 created == before && captured == beforeCapture + 1,
             "failed capture must report its original error and finish the request");
     require(capture(worker).succeeded && created == before + 1,
@@ -472,7 +472,7 @@ void failedCaptureIsReportedBeforeSessionTeardownCompletes() {
 
     require(result.requestId == request.requestId && result.purpose == request.purpose &&
                 !result.succeeded &&
-                result.errorMessage == QStringLiteral("injected native capture failure"),
+                result.failure.detail == QStringLiteral("injected native capture failure"),
             "the original capture failure must reach the coordinator while teardown is blocked");
 }
 
@@ -675,6 +675,13 @@ uint8_t snow_capture_desktop_session_refresh_layout(SnowCaptureDesktopSession* s
     return !failLayoutRefresh;
 }
 
+#ifdef Q_OS_WIN
+uint8_t
+snow_capture_desktop_session_refresh_layout_for_capture(SnowCaptureDesktopSession* session) {
+    return snow_capture_desktop_session_refresh_layout(session);
+}
+#endif
+
 uint8_t snow_capture_desktop_session_recover(SnowCaptureDesktopSession* session) {
     return snow_capture_desktop_session_refresh_layout(session) &&
            snow_capture_desktop_session_prepare(session);
@@ -802,6 +809,10 @@ void snow_capture_screenshot_result_destroy(SnowCaptureScreenshotResult* result)
 
 const char* snow_capture_last_error_message() {
     return lastError;
+}
+
+SnowCaptureErrorStatus snow_capture_last_error_status() {
+    return SNOW_CAPTURE_ERROR_OTHER;
 }
 
 SnowCaptureCancellationToken* snow_capture_cancellation_token_create() {

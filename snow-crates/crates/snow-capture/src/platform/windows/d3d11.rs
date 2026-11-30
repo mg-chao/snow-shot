@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Context;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0,
@@ -23,21 +23,21 @@ use crate::error::{CaptureError, CaptureResult};
 pub(crate) fn create_d3d11_device_for_adapter(
     adapter: &IDXGIAdapter,
     single_threaded: bool,
-) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+) -> CaptureResult<(ID3D11Device, ID3D11DeviceContext)> {
     create_d3d11_device(Some(adapter), single_threaded)
 }
 
 /// Create a D3D11 device on the default hardware adapter.
 pub(crate) fn create_d3d11_device_default(
     single_threaded: bool,
-) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+) -> CaptureResult<(ID3D11Device, ID3D11DeviceContext)> {
     create_d3d11_device(None, single_threaded)
 }
 
 fn create_d3d11_device(
     adapter: Option<&IDXGIAdapter>,
     single_threaded: bool,
-) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+) -> CaptureResult<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
     let feature_levels = [D3D_FEATURE_LEVEL_11_0];
@@ -64,10 +64,15 @@ fn create_d3d11_device(
             Some(&mut context),
         )
     }
-    .context("D3D11CreateDevice failed")?;
+    .context("D3D11CreateDevice failed")
+    .map_err(CaptureError::platform)?;
 
-    let device = device.context("D3D11CreateDevice did not return a device")?;
-    let context = context.context("D3D11CreateDevice did not return a device context")?;
+    let device = device
+        .context("D3D11CreateDevice did not return a device")
+        .map_err(CaptureError::platform)?;
+    let context = context
+        .context("D3D11CreateDevice did not return a device context")
+        .map_err(CaptureError::platform)?;
     Ok((device, context))
 }
 

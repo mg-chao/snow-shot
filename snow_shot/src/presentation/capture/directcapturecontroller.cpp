@@ -41,7 +41,7 @@ namespace snow_shot::presentation {
 namespace {
 
 struct OutputResult {
-    QString error;
+    QString failure;
 };
 } // namespace
 
@@ -94,7 +94,7 @@ class DirectCaptureController::Impl {
                                                                      : result.storage.error};
                                          },
                                          [completion](OutputResult result) {
-                                             (*completion)(result.error);
+                                             (*completion)(result.failure);
                                          })) {
                                      (*completion)(DirectCaptureController::tr(
                                          "The history write operation could not be queued"));
@@ -126,29 +126,29 @@ class DirectCaptureController::Impl {
             return false;
         return QMetaObject::invokeMethod(
             worker,
-            snow_shot::runtime::trackRuntimeWork(
-                [this, work = std::move(work), done = std::move(done)]() mutable {
-                    if (stopped.load())
-                        return;
-                    Result result;
-                    try {
-                        result = work();
-                    } catch (const std::exception& error) {
-                        result.error = QString::fromUtf8(error.what());
-                    } catch (...) {
-                        result.error = DirectCaptureController::tr("The capture operation failed");
-                    }
-                    if (stopped.load())
-                        return;
-                    QMetaObject::invokeMethod(
-                        &owner,
-                        snow_shot::runtime::trackRuntimeWork(
-                            [this, result = std::move(result), done = std::move(done)]() mutable {
-                                if (!stopped.load())
-                                    done(std::move(result));
-                            }),
-                        Qt::QueuedConnection);
-                }),
+            snow_shot::runtime::trackRuntimeWork([this, work = std::move(work),
+                                                  done = std::move(done)]() mutable {
+                if (stopped.load())
+                    return;
+                Result result;
+                try {
+                    result = work();
+                } catch (const std::exception& error) {
+                    result.failure = QString::fromUtf8(error.what());
+                } catch (...) {
+                    result.failure = DirectCaptureController::tr("The capture operation failed");
+                }
+                if (stopped.load())
+                    return;
+                QMetaObject::invokeMethod(
+                    &owner,
+                    snow_shot::runtime::trackRuntimeWork(
+                        [this, result = std::move(result), done = std::move(done)]() mutable {
+                            if (!stopped.load())
+                                done(std::move(result));
+                        }),
+                    Qt::QueuedConnection);
+            }),
             Qt::QueuedConnection);
     }
 
@@ -436,7 +436,7 @@ bool DirectCaptureController::mcpCapture(
                 {QStringLiteral("logical_bounds"),
                  QJsonArray{frame.logicalBounds.x(), frame.logicalBounds.y(),
                             frame.logicalBounds.width(), frame.logicalBounds.height()}}};
-            completion(std::move(frame.image), metadata, frame.error);
+            completion(std::move(frame.image), metadata, frame.failure.detail);
         });
     if (!started) {
         emit captureActivityChanged(QStringLiteral("direct-mcp"), false);

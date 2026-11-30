@@ -476,6 +476,7 @@ int main(int argc, char* argv[]) {
                 return;
 #ifdef Q_OS_WIN
             snow_capture_set_backend_attempt_callback(nullptr);
+            snow_capture_set_first_frame_timeout_callback(nullptr);
 #endif
             snow_shot::diagnostics::stopFfmpegDiagnostics();
             snow_shot::diagnostics::DiagnosticsService::instance().shutdown();
@@ -603,6 +604,8 @@ int main(int argc, char* argv[]) {
 #ifdef Q_OS_WIN
     snow_capture_set_backend_attempt_callback(
         snow_shot::diagnostics::captureBackendAttemptCallback);
+    snow_capture_set_first_frame_timeout_callback(
+        snow_shot::diagnostics::captureFirstFrameTimeoutCallback);
 #endif
 #ifdef Q_OS_MACOS
     snow_recording_macos_set_microphone_diagnostic_callback(

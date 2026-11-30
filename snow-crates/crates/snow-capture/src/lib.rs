@@ -9,6 +9,8 @@ pub mod cursor_snapshot;
 pub mod error;
 pub mod exclusions;
 #[cfg(windows)]
+pub mod first_frame;
+#[cfg(windows)]
 mod follow_mouse;
 pub mod frame;
 #[cfg(all(windows, feature = "bench-follow-mouse"))]

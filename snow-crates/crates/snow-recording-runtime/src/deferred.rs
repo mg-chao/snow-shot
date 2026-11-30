@@ -491,10 +491,11 @@ fn retain_source_failure(
     error: ScreenRecorderError,
 ) -> ScreenRecorderError {
     let path = directory.keep();
-    ScreenRecorderError::Export(format!(
+    let detail = format!(
         "{error}; recorded source files are retained in {}",
         path.display()
-    ))
+    );
+    error.with_recovery(ScreenRecorderError::Export(detail))
 }
 
 fn finalize_source(
@@ -713,11 +714,18 @@ fn run_capture(
         if let Some((capture, canvas, encoder)) = native {
             (encoder, DirectCapture::Gpu(capture), Some(canvas))
         } else {
+            let capture = negotiation
+                .take_capture_deadline()
+                .map(|deadline| DirectCapture::cpu_with_deadline(config, true, Some(deadline)))
+                .transpose()?;
             (
                 StreamingEncoder::builder(source)
                     .recording_source()
                     .create()?,
-                DirectCapture::cpu(config, true)?,
+                match capture {
+                    Some(capture) => capture,
+                    None => DirectCapture::cpu(config, true)?,
+                },
                 None,
             )
         };

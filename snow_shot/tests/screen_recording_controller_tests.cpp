@@ -226,6 +226,7 @@ std::atomic<int> exports = 0;
 std::shared_future<void> exportGate;
 std::promise<void>* exportEntered = nullptr;
 std::atomic<bool> failExport = false;
+std::atomic<SnowRecordingErrorStatus> recordingErrorStatus{SNOW_RECORDING_ERROR_OTHER};
 std::atomic<bool> failStart = false;
 std::atomic<bool> failStartOperation = false;
 std::atomic<int> destroyedSessions = 0;
@@ -2732,6 +2733,50 @@ void recordingStartupFailureAllowsRetry() {
             "restore recording defaults");
 }
 
+void blockingFirstFrameTimeoutRestoresRecordingControls() {
+    const snow_shot::storage::RecordingSettings settings;
+    const auto previousDelay = settings.startDelaySeconds();
+    const auto previousPost = settings.postProcessingEnabled();
+    const auto restore = qScopeGuard([&] {
+        recordingErrorStatus = SNOW_RECORDING_ERROR_OTHER;
+        failStartOperation = false;
+        failExport = false;
+        require(settings.setStartDelaySeconds(previousDelay) &&
+                    settings.setPostProcessingEnabled(previousPost),
+                "restore first-frame fixture settings");
+    });
+    require(settings.setStartDelaySeconds(0), "start immediately");
+    for (bool deferred : {false, true}) {
+        require(settings.setPostProcessingEnabled(deferred), "select recording path");
+        ScreenRecordingController controller(testEffectsSource);
+        ErrorObserver errors(&controller);
+        qApp->installEventFilter(&errors);
+        controller.open(QRect(40, 40, 320, 240));
+        auto* controls = palette();
+        recordingErrorStatus = SNOW_RECORDING_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT;
+        failStartOperation = true;
+        controller.startRecording();
+        QElapsedTimer wait;
+        wait.start();
+        while (controls->recordingBusy() && wait.elapsed() < 3000)
+            QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents,
+                                            50);
+        require(!controls->recordingBusy() && !controller.isRecording() && errors.shown == 0,
+                "late startup returns to idle without opening a dialog");
+        failStartOperation = false;
+        controller.startRecording();
+        waitForRecording(controller);
+        failExport = true;
+        controls->recordingStopRequested();
+        waitForIdle(controller);
+        require(errors.shown == 0, "late finalization restores controls without a dialog");
+        failExport = false;
+        controls->recordingCloseRequested();
+        qApp->removeEventFilter(&errors);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+}
+
 void recordingToolbarAutoHideFollowsSession() {
     const snow_shot::storage::RecordingSettings settings;
     const bool savedAutoHide = settings.autoHideToolbar();
@@ -4067,6 +4112,9 @@ const char* snow_recording_last_error_message() {
                "D:/recordings/recovery";
     }
     return "test backend";
+}
+SnowRecordingErrorStatus snow_recording_last_error_status() {
+    return recordingErrorStatus.load();
 }
 }
 
@@ -9978,6 +10026,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
     if (app.arguments().contains(QStringLiteral("--startup-retry-only"))) {
         recordingStartupFailureAllowsRetry();
+        blockingFirstFrameTimeoutRestoresRecordingControls();
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--entry-placement-only"))) {

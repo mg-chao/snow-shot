@@ -54,7 +54,7 @@ class CaptureRuntime final : public ScreenshotCaptureRuntimePort {
             ScreenshotCaptureResult result;
             result.requestId = request.requestId;
             result.purpose = request.purpose;
-            result.errorMessage = QStringLiteral("Synchronous capture setup failure");
+            result.failure = QStringLiteral("Synchronous capture setup failure");
             eventSink->handleCaptureFinished(result);
         }
     }
@@ -2230,7 +2230,7 @@ void recapturePreservesEditingStateAndRollsBackFailures() {
     ScreenshotCaptureResult failed;
     failed.requestId = runtime.lastCaptureRequest.requestId;
     failed.purpose = ScreenshotCapturePurpose::Recapture;
-    failed.errorMessage = QStringLiteral("capture failed");
+    failed.failure = QStringLiteral("capture failed");
     runtime.deliverResult(failed);
     require(completions == 2 && !lastSucceeded &&
                 displays.displayAt(0).image.pixelColor(0, 0) == QColor(Qt::blue) &&

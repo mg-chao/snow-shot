@@ -65,7 +65,7 @@ int runPerformance() {
                 pin->show();
                 auto source = createLiveWindowSource(target, bounds);
                 bool initialized = false;
-                source->initialize([&](bool ok, const QString&) {
+                source->initialize([&](bool ok, const snow_shot::CaptureFailure&) {
                     require(ok, "Benchmark live source initializes.");
                     initialized = true;
                 });

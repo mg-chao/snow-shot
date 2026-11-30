@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use snow_core::error::{RecvTimeoutError, TryRecvError};
+use snow_core::error::{RecvError, RecvTimeoutError, TryRecvError};
 use snow_core::event::{DeliveryLane, StreamEvent};
 use snow_core::stream_queue::StreamQueue;
 use snow_d3d11::SharedDevice;
@@ -12,6 +12,7 @@ use snow_media::follow_mouse::FollowMouseOptions;
 use super::{GpuCaptureSession, GpuCapturedFrame};
 use crate::backend::CaptureBackendKind;
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::{self, Acquisition, FirstFrameDeadline};
 use crate::streaming::AlignedCaptureCadence;
 use crate::{CaptureRegion, CaptureStreamConfig, CaptureStreamStats};
 
@@ -52,6 +53,38 @@ impl StreamEvent for GpuCaptureEvent {
     }
 }
 
+/// A single producer owns the first result. Unwinding disconnects this channel
+/// even when the ordinary frame queue still has a consumer reference.
+fn open_with_first_delivery<S, T>(
+    open: impl FnOnce(crossbeam_channel::Sender<CaptureResult<T>>) -> CaptureResult<S>,
+) -> CaptureResult<(S, T)> {
+    let (sender, receiver) = crossbeam_channel::bounded(1);
+    let stream = open(sender)?;
+    let first = receiver.recv().map_err(|_| CaptureError::WorkerDead)??;
+    Ok((stream, first))
+}
+
+type FirstDelivery = crossbeam_channel::Sender<CaptureResult<GpuCapturedFrame>>;
+
+fn publish_frame(
+    first_delivery: &mut Option<FirstDelivery>,
+    queue: &StreamQueue<GpuCaptureEvent>,
+    stats: &CaptureStreamStats,
+    frame: GpuCapturedFrame,
+) {
+    if let Some(probe) = first_delivery.take() {
+        let _ = probe.send(Ok(frame));
+        return;
+    }
+    let outcome = queue.push(GpuCaptureEvent::Frame(frame));
+    stats
+        .buffer_fill
+        .store(outcome.data_len as u64, Ordering::Relaxed);
+    if outcome.dropped.is_some() {
+        stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 pub struct GpuCaptureStream {
     queue: Arc<StreamQueue<GpuCaptureEvent>>,
     stopped: Arc<AtomicBool>,
@@ -84,6 +117,29 @@ impl GpuCaptureStream {
         backend: CaptureBackendKind,
         config: CaptureStreamConfig,
         motion: FollowMouseOptions,
+    ) -> CaptureResult<Self> {
+        let deadline =
+            FirstFrameDeadline::continuous(&crate::CaptureTarget::Region(nominal_region));
+        Self::spawn_follow_mouse_with_deadline(nominal_region, backend, config, motion, deadline)
+    }
+
+    pub fn spawn_follow_mouse_with_deadline(
+        nominal_region: CaptureRegion,
+        backend: CaptureBackendKind,
+        config: CaptureStreamConfig,
+        motion: FollowMouseOptions,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<Self> {
+        Self::spawn_follow(nominal_region, backend, config, motion, deadline, None)
+    }
+
+    fn spawn_follow(
+        nominal_region: CaptureRegion,
+        backend: CaptureBackendKind,
+        config: CaptureStreamConfig,
+        motion: FollowMouseOptions,
+        deadline: FirstFrameDeadline,
+        mut first_delivery: Option<FirstDelivery>,
     ) -> CaptureResult<Self> {
         if config.target_fps == 0 || nominal_region.width == 0 || nominal_region.height == 0 {
             return Err(CaptureError::InvalidConfig(
@@ -130,20 +186,19 @@ impl GpuCaptureStream {
                     &commands,
                     &worker_stats,
                     ready_tx.clone(),
+                    deadline,
                     |frame| {
                         if let crate::follow_mouse::FollowFrame::Gpu(frame) = frame {
-                            let outcome = worker_queue.push(GpuCaptureEvent::Frame(frame));
-                            worker_stats
-                                .buffer_fill
-                                .store(outcome.data_len as u64, Ordering::Relaxed);
-                            if outcome.dropped.is_some() {
-                                worker_stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
-                            }
+                            publish_frame(&mut first_delivery, &worker_queue, &worker_stats, frame);
                         }
                     },
                 );
                 if let Err(error) = result {
+                    first_frame::report_timeout(&error);
                     let _ = ready_tx.try_send(Err(error.clone()));
+                    if let Some(probe) = first_delivery.take() {
+                        let _ = probe.send(Err(error.clone()));
+                    }
                     worker_queue.push(GpuCaptureEvent::Error(error));
                 }
                 worker_queue.push(GpuCaptureEvent::StreamEnded);
@@ -178,6 +233,42 @@ impl GpuCaptureStream {
         backend: CaptureBackendKind,
         config: CaptureStreamConfig,
     ) -> CaptureResult<Self> {
+        let deadline = FirstFrameDeadline::continuous(&crate::CaptureTarget::Region(region));
+        Self::spawn_with_deadline(region, backend, config, deadline)
+    }
+
+    pub fn spawn_with_deadline(
+        region: CaptureRegion,
+        backend: CaptureBackendKind,
+        config: CaptureStreamConfig,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<Self> {
+        Self::spawn_fixed(region, backend, config, deadline, None)
+    }
+
+    /// Opens a recording stream and consumes its first frame as the encoder probe.
+    pub fn start_with_first_frame(
+        region: CaptureRegion,
+        backend: CaptureBackendKind,
+        config: CaptureStreamConfig,
+        motion: Option<FollowMouseOptions>,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<(Self, GpuCapturedFrame)> {
+        open_with_first_delivery(|sender| match motion {
+            Some(motion) => {
+                Self::spawn_follow(region, backend, config, motion, deadline, Some(sender))
+            }
+            None => Self::spawn_fixed(region, backend, config, deadline, Some(sender)),
+        })
+    }
+
+    fn spawn_fixed(
+        region: CaptureRegion,
+        backend: CaptureBackendKind,
+        config: CaptureStreamConfig,
+        deadline: FirstFrameDeadline,
+        mut first_delivery: Option<FirstDelivery>,
+    ) -> CaptureResult<Self> {
         if config.target_fps == 0 {
             return Err(CaptureError::InvalidConfig(
                 "GPU recording requires a positive capture FPS".into(),
@@ -202,9 +293,15 @@ impl GpuCaptureStream {
             .name("snow-gpu-capture".into())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
-                let mut session = match GpuCaptureSession::open(region, backend) {
+                let mut acquisition = Acquisition::new(Some(deadline.clone()));
+                let opened =
+                    GpuCaptureSession::open_impl(region, backend, None, None, &acquisition)
+                        .and_then(|session| deadline.check().map(|()| session))
+                        .map_err(|error| acquisition.after_error(error));
+                let mut session = match opened {
                     Ok(session) => session,
                     Err(error) => {
+                        first_frame::report_timeout(&error);
                         let _ = ready_tx.send(Err(error));
                         worker_queue.close();
                         return;
@@ -223,7 +320,21 @@ impl GpuCaptureStream {
                 let mut failures = 0;
                 let mut epoch = Instant::now();
                 let mut frames = 0u64;
-                while !worker_stopped.load(Ordering::Acquire) {
+                let mut first_frame = Some(deadline.clone());
+                let error = loop {
+                    if worker_stopped.load(Ordering::Acquire) {
+                        break None;
+                    }
+                    if let Some(deadline) = &first_frame
+                        && let Err(error) = deadline.check()
+                    {
+                        break Some(error);
+                    }
+                    let limit = |wait: Duration| {
+                        first_frame
+                            .as_ref()
+                            .map_or(wait, |deadline| wait.min(deadline.remaining()))
+                    };
                     let paused = worker_paused.load(Ordering::Acquire);
                     if paused != was_paused {
                         worker_queue.push(if paused {
@@ -234,7 +345,7 @@ impl GpuCaptureStream {
                         was_paused = paused;
                     }
                     if paused {
-                        let _ = commands.recv_timeout(Duration::from_millis(10));
+                        let _ = commands.recv_timeout(limit(Duration::from_millis(10)));
                         continue;
                     }
                     let requested_origin = *worker_origin
@@ -245,7 +356,7 @@ impl GpuCaptureStream {
                         cadence.next = 0;
                         previous_origin = requested_origin;
                     }
-                    let wait = cadence.wait(Instant::now());
+                    let wait = limit(cadence.wait(Instant::now()));
                     if !wait.is_zero() {
                         let _ = commands.recv_timeout(wait);
                     }
@@ -256,7 +367,10 @@ impl GpuCaptureStream {
                     }
                     let started = Instant::now();
                     let pressure = session.pool_pressure();
-                    match session.capture() {
+                    let captured = session
+                        .capture_impl(true, &acquisition)
+                        .map_err(|error| acquisition.after_error(error));
+                    match captured {
                         Ok(mut frame) => {
                             if !config.include_cursor {
                                 Arc::make_mut(&mut frame.metadata).cursor = None;
@@ -264,14 +378,23 @@ impl GpuCaptureStream {
                             if worker_paused.load(Ordering::Acquire) {
                                 continue;
                             }
-                            failures = 0;
-                            let outcome = worker_queue.push(GpuCaptureEvent::Frame(frame));
-                            if outcome.dropped.is_some() {
-                                worker_stats.frames_dropped.fetch_add(1, Ordering::Relaxed);
+                            let publish = || {
+                                publish_frame(
+                                    &mut first_delivery,
+                                    &worker_queue,
+                                    &worker_stats,
+                                    frame,
+                                )
+                            };
+                            if let Some(deadline) = first_frame.take() {
+                                if let Err(error) = deadline.publish(publish) {
+                                    break Some(error);
+                                }
+                                acquisition = Acquisition::default();
+                            } else {
+                                publish();
                             }
-                            worker_stats
-                                .buffer_fill
-                                .store(outcome.data_len as u64, Ordering::Relaxed);
+                            failures = 0;
                             worker_stats.frames_captured.fetch_add(1, Ordering::Relaxed);
                             worker_stats.capture_latency_avg_ns.store(
                                 (started.elapsed().as_nanos() as f64).to_bits(),
@@ -293,10 +416,7 @@ impl GpuCaptureStream {
                                 .errors_recovered
                                 .fetch_add(1, Ordering::Relaxed);
                         }
-                        Err(error) => {
-                            worker_queue.push(GpuCaptureEvent::Error(error));
-                            break;
-                        }
+                        Err(error) => break Some(error),
                     }
                     if epoch.elapsed() >= Duration::from_secs(1) {
                         worker_stats.current_fps.store(
@@ -306,6 +426,17 @@ impl GpuCaptureStream {
                         epoch = Instant::now();
                         frames = 0;
                     }
+                };
+                drop(session);
+                if let Some(error) = error
+                    && !worker_stopped.load(Ordering::Acquire)
+                {
+                    let error = deadline.settle_error(error);
+                    first_frame::report_timeout(&error);
+                    if let Some(probe) = first_delivery.take() {
+                        let _ = probe.send(Err(error.clone()));
+                    }
+                    worker_queue.push(GpuCaptureEvent::Error(error));
                 }
                 worker_queue.push(GpuCaptureEvent::StreamEnded);
                 worker_queue.close();
@@ -374,6 +505,13 @@ impl GpuCaptureStream {
             event
         })
     }
+
+    pub fn recv(&self) -> Result<GpuCaptureEvent, RecvError> {
+        self.queue.recv().map(|(event, len)| {
+            self.stats.buffer_fill.store(len as u64, Ordering::Relaxed);
+            event
+        })
+    }
     pub fn stop_and_drain(mut self) -> Vec<GpuCaptureEvent> {
         self.stop();
         if let Some(worker) = self.worker.take() {
@@ -389,5 +527,34 @@ impl Drop for GpuCaptureStream {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod first_delivery_tests {
+    use super::*;
+
+    #[test]
+    fn first_frame_probe_wakes_on_producer_exit_and_preserves_its_result() {
+        let abandoned = open_with_first_delivery::<_, ()>(|sender| {
+            Ok(std::thread::spawn(move || {
+                let _owner = sender;
+                panic!("native worker exited");
+            }))
+        });
+        assert!(matches!(abandoned, Err(CaptureError::WorkerDead)));
+        let failed = open_with_first_delivery::<_, ()>(|sender| {
+            sender.send(Err(CaptureError::PermissionDenied)).unwrap();
+            Ok(())
+        });
+        assert!(matches!(failed, Err(CaptureError::PermissionDenied)));
+        assert_eq!(
+            open_with_first_delivery(|sender| {
+                sender.send(Ok(17)).unwrap();
+                Ok("stream")
+            })
+            .unwrap(),
+            ("stream", 17)
+        );
     }
 }

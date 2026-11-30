@@ -62,10 +62,11 @@ fn stage_prefix(kind: CaptureBackendKind) -> &'static str {
     }
 }
 
-/// Some backend stages (shared `readback.*`) intentionally carry no backend
-/// prefix; everything else must.
+/// All Windows backends use the shared readback and frame-buffer instrumentation.
 fn has_expected_prefix(kind: CaptureBackendKind, name: &str) -> bool {
-    name.starts_with(stage_prefix(kind)) || name.starts_with("readback.")
+    name.starts_with(stage_prefix(kind))
+        || name.starts_with("readback.")
+        || matches!(name, "buffer.allocate" | "buffer.writable_reuse")
 }
 
 fn primary_sum(kind: CaptureBackendKind, timings: &[StageTiming]) -> Duration {
@@ -138,8 +139,10 @@ fn capture_with_backend(kind: CaptureBackendKind) {
 
     let timings = metadata.stage_timings();
     assert!(
-        !timings.is_empty(),
-        "{context}: stage timings missing on captured frame"
+        timings
+            .iter()
+            .any(|stage| stage.name.starts_with(stage_prefix(kind))),
+        "{context}: backend stage timings missing on captured frame"
     );
     for timing in timings {
         assert!(

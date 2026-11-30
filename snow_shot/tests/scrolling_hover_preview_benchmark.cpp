@@ -213,7 +213,8 @@ QJsonObject cursorBurstMeasurement(bool horizontal) {
             latestChangedAt = now();
             hover->setHoverRect(desired);
         },
-        [&](quint64, QString value) {
+        [&](quint64, const snow_shot::CaptureFailure& failure) {
+            const auto& value = failure.detail;
             error = std::move(value);
             loop.quit();
         });

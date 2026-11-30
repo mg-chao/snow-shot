@@ -58,6 +58,7 @@ uint8_t capturedBackend = SNOW_CAPTURE_BACKEND_AUTO;
 bool failCapture = false;
 bool failSecondDisplay = false;
 bool failWindow = false;
+SnowCaptureErrorStatus errorStatus = SNOW_CAPTURE_ERROR_OTHER;
 bool growTarget = false;
 bool fallbackAfterDenial = false;
 
@@ -91,6 +92,9 @@ SnowCaptureScreenshotResult* makeSnapshot() {
 extern "C" {
 const char* snow_capture_last_error_message() {
     return "fixture capture failure";
+}
+SnowCaptureErrorStatus snow_capture_last_error_status() {
+    return errorStatus;
 }
 SnowCaptureDesktopSession*
 snow_capture_desktop_session_create(const SnowCaptureDesktopSessionConfig* config) {
@@ -361,6 +365,21 @@ int main() {
                     "failed direct capture leaked native resources");
         }
     }
+    {
+        DirectCaptureRequest request;
+        request.target = DirectCaptureTarget::FocusedWindow;
+        request.window = 123;
+        failWindow = true;
+        errorStatus = SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT;
+        const auto timedOut = captureDirectTarget(request);
+        require(!timedOut.isValid() && timedOut.failure.silent(),
+                "blocking timeout status must survive native focused-window acquisition");
+        errorStatus = SNOW_CAPTURE_ERROR_FIRST_FRAME_TIMEOUT;
+        require(!captureDirectTarget(request).failure.silent(),
+                "ordinary timeout must preserve normal direct-capture error reporting");
+        errorStatus = SNOW_CAPTURE_ERROR_OTHER;
+        failWindow = false;
+    }
     for (const auto target :
          {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor}) {
         DirectCaptureRequest request;
@@ -415,16 +434,16 @@ int main() {
     growTarget = fallbackAfterDenial = true;
     admissionCalls = 0;
     const auto rejected = captureDirectTarget(budgeted);
-    require(!rejected.isValid() && rejected.error == QStringLiteral("resource_limit") &&
+    require(!rejected.isValid() && rejected.failure.detail == QStringLiteral("resource_limit") &&
                 admissionCalls == 2 && leases == 0 && snapshots == 0,
             "native size drift must reject before allocation and remain sticky for fallback");
     growTarget = fallbackAfterDenial = false;
     budgeted.admitRaster = [](QSize) -> bool { throw 1; };
     const auto exception = captureDirectTarget(budgeted);
-    require(!exception.isValid() && exception.error == QStringLiteral("resource_limit"),
+    require(!exception.isValid() && exception.failure.detail == QStringLiteral("resource_limit"),
             "admission exceptions must reject capture without crossing the C ABI");
     budgeted.admitRaster = [](QSize) { return false; };
-    require(captureDirectTarget(budgeted).error == QStringLiteral("resource_limit") &&
+    require(captureDirectTarget(budgeted).failure.detail == QStringLiteral("resource_limit") &&
                 leases == 0 && sessions == 0 && snapshots == 0,
             "initial admission rejection must release all native resources");
     DirectCaptureRequest missingMonitor;

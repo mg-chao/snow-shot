@@ -1,3 +1,4 @@
+#include "snow_shot/capturefailure.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/platform/screenshotwindownames.h"
 #include "widgets/detail/window_modality.h"
@@ -222,14 +223,14 @@ using RecordingSessionHandle = std::unique_ptr<SnowRecordingSession, RecordingSe
 
 struct FinalizationResult {
     bool ok = false;
-    QString error;
+    snow_shot::CaptureFailure failure;
     SnowRecordingSource* source = nullptr;
 };
 
 struct StartAttemptResult {
     RecordingSessionHandle session;
     QString outputPath;
-    QString error;
+    snow_shot::CaptureFailure failure;
 };
 
 // The start worker only publishes success and queues a GUI-thread commit. Keeping
@@ -268,6 +269,19 @@ QString captureError() {
     return message.isEmpty()
                ? QCoreApplication::translate("ScreenRecordingController", "Unknown recording error")
                : message;
+}
+
+snow_shot::CaptureFailure recordingFailure() {
+    using Kind = snow_shot::CaptureFailure::Kind;
+    const QString detail = captureError();
+    switch (snow_recording_last_error_status()) {
+    case SNOW_RECORDING_ERROR_FIRST_FRAME_TIMEOUT:
+        return {detail, Kind::FirstFrameTimeout};
+    case SNOW_RECORDING_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT:
+        return {detail, Kind::BlockingFirstFrameTimeout};
+    default:
+        return {detail};
+    }
 }
 
 uint32_t packedRgba(const QColor& color) {
@@ -1709,7 +1723,7 @@ struct ScreenRecordingController::Impl {
                         // publishes only after finalization. Reserving the destination
                         // here would make that publication reject our own empty file.
                         if (result.outputPath.isEmpty()) {
-                            result.error = QCoreApplication::translate(
+                            result.failure = QCoreApplication::translate(
                                 "ScreenRecordingController",
                                 "Unable to create the recording directory");
                             return result;
@@ -1736,7 +1750,7 @@ struct ScreenRecordingController::Impl {
                         result.session.reset(created);
                         if (createResult != SNOW_RECORDING_RESULT_OK || result.session == nullptr ||
                             snow_recording_session_start(result.session.get()) == 0) {
-                            result.error = captureError();
+                            result.failure = recordingFailure();
                             return result;
                         }
                         areaHistory->started.store(true);
@@ -1779,7 +1793,7 @@ struct ScreenRecordingController::Impl {
             // The UI was retired while the backend was starting. A session that
             // did start is shut down through the regular finalization path; any
             // other attempt is destroyed when this result is dropped.
-            if (result.session != nullptr && result.error.isEmpty()) {
+            if (result.session != nullptr && !result.failure.failed()) {
                 recordingSession = std::move(result.session);
                 pendingOutputPath = result.outputPath;
                 sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::recording();
@@ -1791,12 +1805,12 @@ struct ScreenRecordingController::Impl {
             restoreRecordingCaptureVisibility();
             sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
             automationRevision = snow_shot::presentation::nextAutomationRevision();
-            if (!result.error.isEmpty()) {
-                report(QStringLiteral("recording.failed"), QtWarningMsg, result.error);
+            if (!result.failure.silent() && result.failure.failed()) {
+                report(QStringLiteral("recording.failed"), QtWarningMsg, result.failure.detail);
             }
             return;
         }
-        if (result.session == nullptr || !result.error.isEmpty()) {
+        if (result.session == nullptr || result.failure.failed()) {
             result.session.reset();
             restoreRecordingCaptureVisibility();
             sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
@@ -1807,7 +1821,8 @@ struct ScreenRecordingController::Impl {
                 toolbarWindow->show();
                 toolbarWindow->raise();
             }
-            showError(result.error);
+            if (!result.failure.silent())
+                showError(result.failure.detail);
             return;
         }
 
@@ -1930,8 +1945,9 @@ struct ScreenRecordingController::Impl {
                 result.ok =
                     (deferred ? snow_recording_session_finalize_deferred(session, &result.source)
                               : snow_recording_session_stop(session)) == SNOW_RECORDING_RESULT_OK;
-                if (!result.ok)
-                    result.error = captureError();
+                if (!result.ok) {
+                    result.failure = recordingFailure();
+                }
                 return result;
             }));
         finalizationPollTimer.start();
@@ -1964,7 +1980,8 @@ struct ScreenRecordingController::Impl {
                 if (trimSession)
                     trimSession->detach();
                 trimSession = nullptr;
-                showError(result.error);
+                if (!result.failure.silent())
+                    showError(result.failure.detail);
                 return;
             }
             if (trimSession) {
@@ -2029,7 +2046,7 @@ struct ScreenRecordingController::Impl {
         }
         if (result.source)
             snow_recording_source_destroy(result.source);
-        finishExport(result.ok, result.error, 0, true);
+        finishExport(result.ok, result.failure.detail, 0, !result.failure.silent());
     }
 
     void finishExport(bool ok, const QString& error, qint64 renderedDuration, bool notifyError) {

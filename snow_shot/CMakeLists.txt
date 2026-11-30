@@ -4514,6 +4514,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_capture_desktop_session_destroy
         snow_capture_frame_lease_release
         snow_capture_last_error_message
+        snow_capture_last_error_status
         snow_capture_screenshot_result_destroy
         snow_capture_screenshot_result_display_count
         snow_capture_screenshot_result_display_geometry
@@ -4573,10 +4574,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_capture_desktop_session_prepare
         snow_capture_desktop_session_recover
         snow_capture_desktop_session_refresh_layout
+        snow_capture_desktop_session_refresh_layout_for_capture
         snow_capture_desktop_session_reset_to_prepared
         snow_capture_desktop_session_state
         snow_capture_frame_lease_release
         snow_capture_last_error_message
+        snow_capture_last_error_status
         snow_capture_screenshot_result_composite_cursor
         snow_capture_screenshot_result_cursor_patch
         snow_capture_screenshot_result_destroy
@@ -9202,6 +9205,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_recording_render_task_error=test_recording_render_task_error
         snow_recording_render_task_destroy=test_recording_render_task_destroy
         snow_recording_last_error_message=test_recording_last_error_message
+        snow_recording_last_error_status=test_recording_last_error_status
         snow_recording_region_output_dimensions=test_recording_region_output_dimensions)
     if(WIN32)
         target_link_libraries(snow-shot-screen-recording-controller-tests PRIVATE user32 dwmapi gdi32)

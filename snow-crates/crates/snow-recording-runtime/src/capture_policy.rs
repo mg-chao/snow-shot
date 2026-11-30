@@ -2,6 +2,8 @@
 #[cfg(windows)]
 use snow_capture::backend::AutoBackendPolicy;
 use snow_capture::backend::CaptureBackendKind;
+#[cfg(windows)]
+use snow_capture::first_frame::FirstFrameDeadline;
 use snow_capture::{CaptureSystem, error::CaptureResult};
 
 #[derive(Clone, Copy)]
@@ -75,10 +77,12 @@ pub(crate) fn recording_gpu_backends(preferred: CaptureBackendKind) -> Vec<Captu
 #[cfg(windows)]
 pub(crate) fn try_recording_gpu_capture<T>(
     preferred: CaptureBackendKind,
+    deadline: &FirstFrameDeadline,
     mut attempt: impl FnMut(CaptureBackendKind) -> CaptureResult<T>,
 ) -> CaptureResult<Option<T>> {
     let mut last_error = None;
     for backend in recording_gpu_backends(preferred) {
+        deadline.check()?;
         match attempt(backend) {
             Ok(capture) => return Ok(Some(capture)),
             Err(error) if error.allows_backend_fallback() => last_error = Some(error),
@@ -86,7 +90,10 @@ pub(crate) fn try_recording_gpu_capture<T>(
         }
     }
     match last_error {
-        Some(error) => Err(error),
+        Some(error) => {
+            deadline.check()?;
+            Err(error)
+        }
         None => Ok(None),
     }
 }
@@ -94,6 +101,10 @@ pub(crate) fn try_recording_gpu_capture<T>(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    fn deadline() -> FirstFrameDeadline {
+        FirstFrameDeadline::continuous(&snow_capture::CaptureTarget::PrimaryMonitor)
+    }
 
     #[test]
     fn recording_preferences_retain_every_fallback_in_both_pipelines() {
@@ -140,7 +151,7 @@ mod tests {
         use snow_capture::error::CaptureError;
         for preferred in [Dxgi, Wgc] {
             let mut attempted = Vec::new();
-            let selected = try_recording_gpu_capture(preferred, |backend| {
+            let selected = try_recording_gpu_capture(preferred, &deadline(), |backend| {
                 attempted.push(backend);
                 if backend == preferred {
                     Err(CaptureError::Timeout)
@@ -159,13 +170,17 @@ mod tests {
     fn recording_gpu_terminal_errors_do_not_try_another_backend() {
         use snow_capture::error::CaptureError;
         let mut attempts = 0;
-        let result = try_recording_gpu_capture::<()>(CaptureBackendKind::DxgiDuplication, |_| {
-            attempts += 1;
-            Err(CaptureError::PermissionDenied)
-        });
+        let result = try_recording_gpu_capture::<()>(
+            CaptureBackendKind::DxgiDuplication,
+            &deadline(),
+            |_| {
+                attempts += 1;
+                Err(CaptureError::PermissionDenied)
+            },
+        );
         assert!(matches!(result, Err(CaptureError::PermissionDenied)));
         assert_eq!(attempts, 1);
-        let result = try_recording_gpu_capture::<()>(CaptureBackendKind::Gdi, |_| {
+        let result = try_recording_gpu_capture::<()>(CaptureBackendKind::Gdi, &deadline(), |_| {
             panic!("GDI must use CPU capture")
         });
         assert!(matches!(result, Ok(None)));
@@ -177,6 +192,7 @@ mod tests {
         let mut attempted = Vec::new();
         let result = try_recording_gpu_capture::<()>(
             CaptureBackendKind::WindowsGraphicsCapture,
+            &deadline(),
             |backend| {
                 attempted.push(backend);
                 Err(CaptureError::BackendUnavailable(format!("{backend:?}")))

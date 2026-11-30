@@ -64,7 +64,7 @@ void ScreenshotCaptureCoordinator::captureAsync(const ScreenshotCaptureRequest& 
         ScreenshotCaptureResult result;
         result.requestId = request.requestId;
         result.purpose = request.purpose;
-        result.errorMessage = QStringLiteral("Failed to create capture cancellation token");
+        result.failure = QStringLiteral("Failed to create capture cancellation token");
         emit captureFinished(std::move(result));
         return;
     }
@@ -85,7 +85,7 @@ void ScreenshotCaptureCoordinator::captureAsync(const ScreenshotCaptureRequest& 
         ScreenshotCaptureResult result;
         result.requestId = request.requestId;
         result.purpose = request.purpose;
-        result.errorMessage = QStringLiteral("Capture worker is unavailable");
+        result.failure = QStringLiteral("Capture worker is unavailable");
         emit captureFinished(std::move(result));
     }
 }

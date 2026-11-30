@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_LIVEWINDOWSOURCE_H
 #define SNOW_SHOT_PRESENTATION_LIVEWINDOWSOURCE_H
 
+#include "snow_shot/capturefailure.h"
 #include <QObject>
 #include <QColor>
 #include <QImage>
@@ -48,8 +49,8 @@ struct LiveWindowPresentation {
 class LiveWindowSource : public QObject {
     Q_OBJECT
   public:
-    using InitializationCompletion = std::function<void(bool, const QString&)>;
-    using FrameCompletion = std::function<void(const QImage&, const QString&)>;
+    using InitializationCompletion = std::function<void(bool, const CaptureFailure&)>;
+    using FrameCompletion = std::function<void(const QImage&, const CaptureFailure&)>;
 
     using QObject::QObject;
     ~LiveWindowSource() override = default;
