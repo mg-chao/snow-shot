@@ -84,6 +84,7 @@ std::atomic<int> liveSources = 0;
 std::mutex exclusionMutex;
 QHash<std::uint32_t, int> excludedSourceCounts;
 QHash<QWidget*, std::uint32_t> nativeWindowIds;
+std::uint32_t nextNativeWindowId = 11;
 class ManualSource final : public ScrollingFrameSource {
   public:
     ManualSource(std::shared_ptr<SourceState> state, QVector<std::uint32_t> excludedIds)
@@ -290,8 +291,11 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     until([&] { return capture.state().value(QStringLiteral("ready")).toBool(); });
     require(capture.setTrimRange(8, 40), "seed a trimmed result before recapture");
     const auto previousSnapshot = snapshot(capture);
-    require(previousSnapshot.materialize().pixelColor(0, 0) == QColor(Qt::red),
-            "initial exported result must use the original frame");
+    const QSize trimmedSize =
+        mode == ScreenshotScrollingRecognitionMode::Horizontal ? QSize(32, 64) : QSize(64, 32);
+    const QImage trimmed = previousSnapshot.materialize();
+    require(trimmed.size() == trimmedSize && trimmed.pixelColor(0, 0) == QColor(Qt::red),
+            "initial export must use the same trim range and the original pixels");
 
     for (const bool captureInterface : {true, false}) {
         const auto previousGeneration = requests.back().generation;
@@ -390,7 +394,7 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     coordinator.attachToolbarToOverlay(&overlay);
     ScreenshotScrollingCaptureController capture(
         {displays, geometry, coordinator, [] { return false; }, [] { return false; },
-         [] { require(false, "split capture must not fail"); }, [] { return true; }});
+         [] { require(false, "split capture must not fail"); }});
     require(!capture.requestTrimmedSnapshot([](auto) {}),
             "inactive scrolling capture must not produce a split source");
     const QRect selection(40, 30, 400, 400);
@@ -416,12 +420,29 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
             }
         }
     }
-    requests.back().source->push(original.copy(QRect(QPoint(), selection.size())));
+    const QPoint first = horizontal ? QPoint(50, 0) : QPoint();
+    const QPoint second = horizontal ? QPoint() : QPoint(0, 50);
+    requests.back().source->push(original.copy(QRect(first, selection.size())));
     until([&] { return capture.state().value(QStringLiteral("ready")).toBool(); });
-    requests.back().source->push(
-        original.copy(QRect(horizontal ? QPoint(50, 0) : QPoint(0, 50), selection.size())));
-    until([&] { return capture.trimmedSize() == original.size(); },
-          "the split source must contain both stitched frames");
+    const auto revision = [&] {
+        return capture.state().value(QStringLiteral("content_revision")).toInteger();
+    };
+    const auto initialRevision = revision();
+    emit overlay.scrollingThumbnailTrimBoundaryMoved(ScreenshotScrollingTrimEdge::Head, 12);
+    require(revision() == initialRevision + 1 &&
+                overlay.scrollingThumbnailTrim() == ScreenshotScrollingTrimRange{12, 400},
+            "a thumbnail trim must update the session and the displayed range");
+    require(capture.setTrimRange(12, 388) &&
+                overlay.scrollingThumbnailTrim() == ScreenshotScrollingTrimRange{12, 388},
+            "a programmatic trim must update the same displayed range");
+    const auto trimmedRevision = revision();
+    require(capture.setTrimRange(12, 388) && revision() == trimmedRevision,
+            "repeating an existing trim must not change the session revision");
+    requests.back().source->push(original.copy(QRect(second, selection.size())));
+    const ScreenshotScrollingTrimRange grown =
+        horizontal ? ScreenshotScrollingTrimRange{0, 438} : ScreenshotScrollingTrimRange{12, 450};
+    until([&] { return overlay.scrollingThumbnailTrim() == grown; },
+          "the session must publish both the appended and prepended trim adjustments");
     require(capture.setTrimRange(12, 438), "trim the stitched image before splitting");
     const QImage expected =
         original.copy(horizontal ? QRect(12, 0, 426, 400) : QRect(0, 12, 400, 426));
@@ -500,9 +521,14 @@ bool snowTestSetWindowExcludedFromCapture(QWidget* window, bool excluded) {
 }
 std::optional<std::uint32_t> snowTestCaptureWindowId(QWidget* window) {
     auto id = nativeWindowIds.find(window);
-    if (id == nativeWindowIds.end())
-        id =
-            nativeWindowIds.insert(window, static_cast<std::uint32_t>(nativeWindowIds.size() + 11));
+    if (id == nativeWindowIds.end()) {
+        id = nativeWindowIds.insert(window, nextNativeWindowId++);
+        // A destroyed native window no longer has a sharing policy to restore.
+        QObject::connect(window, &QObject::destroyed, [window] {
+            excludedWindows.removeAll(window);
+            nativeWindowIds.remove(window);
+        });
+    }
     return id.value();
 }
 #ifdef Q_OS_MACOS

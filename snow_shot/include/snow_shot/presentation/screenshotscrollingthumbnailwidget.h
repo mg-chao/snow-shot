@@ -8,7 +8,6 @@
 #include <QWidget>
 
 #include <deque>
-#include <memory>
 #include <optional>
 
 class QMouseEvent;
@@ -31,13 +30,13 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     void reset();
     void clearHover();
     void releaseNativeSurface();
-    void setTrimModel(std::shared_ptr<ScreenshotScrollingTrimRange> trim);
+    void setTrimRange(ScreenshotScrollingTrimRange trim);
     void setRecognitionMode(ScreenshotScrollingRecognitionMode mode);
     void setMaximumPreviewHeight(int height);
     void setMaximumPreviewExtent(int extent);
     void setCaptureViewportSize(const QSize& size);
     void setStitchedImage(const QImage& previewImage, const QSize& sourceSize,
-                          ScreenshotScrollingStitchChange change, int addedRows,
+                          ScreenshotScrollingStitchChange change, ScreenshotScrollingTrimRange trim,
                           bool replacePreview = false, int replacedPreviewRows = 0);
     [[nodiscard]] bool hasPreview() const;
     [[nodiscard]] int trimTop() const;
@@ -52,7 +51,8 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
 #endif
 
   signals:
-    void hoverSourceRectChanged(const QRect& sourceRect, bool cropping);
+    void hoverSourceRectChanged(const QRect& sourceRect, std::optional<int> draggedBoundary);
+    void trimBoundaryMoved(ScreenshotScrollingTrimEdge edge, int position);
 
   protected:
     bool event(QEvent* event) override;
@@ -66,12 +66,6 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     void wheelEvent(QWheelEvent* event) override;
 
   private:
-    enum class DragHandle {
-        None,
-        Head,
-        Tail,
-    };
-
     enum class TileDirection {
         None,
         Append,
@@ -101,7 +95,8 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     void updateTrimFromPosition(int position);
     void cancelDrag();
     void updateHover();
-    void setHoverRect(const QRectF& preview, const QRect& source, bool cropping = false);
+    void setHoverRect(const QRectF& preview, const QRect& source,
+                      std::optional<int> draggedBoundary = std::nullopt);
     void drawTrimHandle(QPainter& painter, int position, bool head) const;
     void replacePreview(const QImage& image);
     void discardPreviewBack(int rows);
@@ -125,13 +120,12 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
     int m_captureImageExtent = 0;
     adqt::widgets::AdScrollBar* m_scrollBar = nullptr;
     int m_maximumPreviewExtent = 640;
-    std::shared_ptr<ScreenshotScrollingTrimRange> m_trim =
-        std::make_shared<ScreenshotScrollingTrimRange>();
-    DragHandle m_dragHandle = DragHandle::None;
+    ScreenshotScrollingTrimRange m_trim;
+    std::optional<ScreenshotScrollingTrimEdge> m_dragHandle;
     std::optional<QPointF> m_hoverPosition;
     QRectF m_hoverPreviewRect;
     QRect m_hoverSourceRect;
-    bool m_cropPreviewActive = false;
+    std::optional<int> m_hoverDraggedBoundary;
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTSCROLLINGTHUMBNAILWIDGET_H

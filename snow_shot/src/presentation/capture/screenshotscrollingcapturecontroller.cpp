@@ -83,15 +83,11 @@ struct ScreenshotScrollingCaptureController::Impl {
                   return pipeline->requestViewportPreview(start, start + extent, &owner,
                                                           std::move(completed));
               },
-              [this](const QImage& image, bool cropping) {
-                  const std::optional<Qt::Orientation> cropGuide =
-                      cropping
-                          ? std::optional(mode == ScreenshotScrollingRecognitionMode::Horizontal
-                                              ? Qt::Vertical
-                                              : Qt::Horizontal)
-                          : std::nullopt;
+              [this](const QImage& image, const QRect& rect, std::optional<int> draggedBoundary) {
                   context.overlayCoordinator.setScrollingResultPreview(
-                      context.displaySession, image, QRectF(canvasSelection), cropGuide);
+                      context.displaySession, image, QRectF(canvasSelection),
+                      ScreenshotScrollingCropGuides::forPreview(mode, rect, latestOutputSize,
+                                                                trimRange, draggedBoundary));
                   hoverPreviewVisible = true;
               },
               [this] { clearHoverPresentation(); },
@@ -197,13 +193,16 @@ struct ScreenshotScrollingCaptureController::Impl {
         restoreOriginalColors = context.restoreOriginalScreenColors();
         mode = requestedMode;
         thumbnailHost = anchorOverlay;
-        QObject::disconnect(hoverConnection);
-        hoverConnection = QObject::connect(thumbnailHost,
-                                           &ScreenshotOverlayWindow::scrollingThumbnailHoverChanged,
-                                           &owner, [this](const QRect& rect, bool cropping) {
-                                               hoverPreview.setHoverRect(rect, cropping);
-                                           });
-        thumbnailHost->setScrollingTrimModel(trimRange);
+        hoverConnection = QObject::connect(
+            thumbnailHost, &ScreenshotOverlayWindow::scrollingThumbnailHoverChanged, &owner,
+            [this](const QRect& rect, std::optional<int> draggedBoundary) {
+                hoverPreview.setHoverRect(rect, draggedBoundary);
+            });
+        trimConnection = QObject::connect(
+            thumbnailHost, &ScreenshotOverlayWindow::scrollingThumbnailTrimBoundaryMoved, &owner,
+            [this](ScreenshotScrollingTrimEdge edge, int position) {
+                setTrimRange(trimRange.withBoundary(edge, position, sourceExtent()));
+            });
         active = true;
         emit owner.stateChanged();
         ++generation;
@@ -269,8 +268,8 @@ struct ScreenshotScrollingCaptureController::Impl {
         capturePaused = false;
         pipelineInitialized = false;
         latestOutputSize = {};
+        trimRange = {};
         emit owner.stateChanged();
-        *trimRange = {};
         cachedSnapshot = {};
         cachedSnapshotTop = -1;
         cachedSnapshotBottom = -1;
@@ -306,6 +305,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         }
         active = false;
         QObject::disconnect(hoverConnection);
+        QObject::disconnect(trimConnection);
         hoverPreview.reset();
         clearHoverPresentation();
         ++pauseTransition;
@@ -319,7 +319,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         if (pipeline)
             pipeline->reset(generation);
         latestOutputSize = {};
-        *trimRange = {};
+        trimRange = {};
         cachedSnapshot = {};
         cachedSnapshotTop = -1;
         cachedSnapshotBottom = -1;
@@ -449,26 +449,13 @@ struct ScreenshotScrollingCaptureController::Impl {
         if (!result.changed || result.sourceSize.isEmpty())
             return;
         ++contentRevision;
+        trimRange = trimRange.afterStitch(mode, latestOutputSize, result.sourceSize, result.change,
+                                          result.addedRows);
         latestOutputSize = result.sourceSize;
-        hoverPreview.contentChanged();
-        const int extent = mode == ScreenshotScrollingRecognitionMode::Horizontal
-                               ? result.sourceSize.width()
-                               : result.sourceSize.height();
-        if (context.presentationSuppressed()) {
-            if (!trimRange->isValid() ||
-                result.change == ScreenshotScrollingStitchChange::Replaced ||
-                result.change == ScreenshotScrollingStitchChange::Initial)
-                *trimRange = {0, extent};
-            else if (result.change == ScreenshotScrollingStitchChange::PrependedUp ||
-                     result.change == ScreenshotScrollingStitchChange::PrependedLeft)
-                *trimRange = {0,
-                              std::min(extent, trimRange->bottom + std::max(0, result.addedRows))};
-            else
-                trimRange->bottom = extent;
-        }
+        hoverPreview.sourceChanged();
         if (thumbnailHost && !context.presentationSuppressed())
             thumbnailHost->updateScrollingThumbnail(
-                result.previewImage, result.sourceSize, result.change, result.addedRows,
+                result.previewImage, result.sourceSize, result.change, trimRange,
                 result.previewReplaced, result.replacedPreviewRows);
         if (!previewReceived) {
             previewReceived = true;
@@ -487,25 +474,35 @@ struct ScreenshotScrollingCaptureController::Impl {
         cachedSnapshotGeneration = 0;
     }
 
-    ScreenshotScrollingTrimRange currentTrim() const {
-        return *trimRange;
+    int sourceExtent() const {
+        return mode == ScreenshotScrollingRecognitionMode::Horizontal ? latestOutputSize.width()
+                                                                      : latestOutputSize.height();
     }
+
+    bool setTrimRange(ScreenshotScrollingTrimRange trim) {
+        if (!active || exportPaused || !trim.isValid() || trim.bottom > sourceExtent())
+            return false;
+        if (trim == trimRange)
+            return true;
+
+        trimRange = trim;
+        ++contentRevision;
+        if (thumbnailHost)
+            thumbnailHost->setScrollingTrimRange(trimRange);
+        hoverPreview.refreshPresentation();
+        emit owner.stateChanged();
+        return true;
+    }
+
     QSize trimmedSize() const {
-        if (!active || thumbnailHost == nullptr || latestOutputSize.isEmpty()) {
+        if (!active || thumbnailHost == nullptr || latestOutputSize.isEmpty() ||
+            !trimRange.isValid()) {
             return {};
         }
-        const ScreenshotScrollingTrimRange trim = currentTrim();
-        if (!trim.isValid()) {
-            return {};
-        }
-        const int extent = mode == ScreenshotScrollingRecognitionMode::Horizontal
-                               ? latestOutputSize.width()
-                               : latestOutputSize.height();
-        const int top = std::clamp(trim.top, 0, extent - 1);
-        const int bottom = std::clamp(trim.bottom, top + 1, extent);
+        const int extent = trimRange.bottom - trimRange.top;
         return mode == ScreenshotScrollingRecognitionMode::Horizontal
-                   ? QSize(bottom - top, latestOutputSize.height())
-                   : QSize(latestOutputSize.width(), bottom - top);
+                   ? QSize(extent, latestOutputSize.height())
+                   : QSize(latestOutputSize.width(), extent);
     }
 
     bool requestTrimmedSnapshot(
@@ -515,7 +512,7 @@ struct ScreenshotScrollingCaptureController::Impl {
             latestOutputSize.isEmpty() || !callback || snapshotRequest.pending()) {
             return false;
         }
-        const ScreenshotScrollingTrimRange trim = currentTrim();
+        const ScreenshotScrollingTrimRange trim = trimRange;
         if (!trim.isValid()) {
             return false;
         }
@@ -738,8 +735,8 @@ struct ScreenshotScrollingCaptureController::Impl {
     bool presentationFlushPending = false;
     quint64 pauseTransition = 0;
     QMetaObject::Connection hoverConnection;
-    std::shared_ptr<ScreenshotScrollingTrimRange> trimRange =
-        std::make_shared<ScreenshotScrollingTrimRange>();
+    QMetaObject::Connection trimConnection;
+    ScreenshotScrollingTrimRange trimRange;
     quint64 contentRevision = 0;
     ScreenshotScrollingCaptureControllerContext context;
     AdaptiveScrollCadence::Config cadenceConfig;
@@ -783,10 +780,10 @@ void ScreenshotControllerTestAccess::prepareScrollingSnapshot(
     state.canvasSelection = selection;
     state.thumbnailHost = overlay;
     state.latestOutputSize = snapshot.rowSource().size;
-    *state.trimRange = {0, state.latestOutputSize.height()};
+    state.trimRange = {0, state.latestOutputSize.height()};
     state.cachedSnapshot = std::move(snapshot);
-    state.cachedSnapshotTop = state.trimRange->top;
-    state.cachedSnapshotBottom = state.trimRange->bottom;
+    state.cachedSnapshotTop = state.trimRange.top;
+    state.cachedSnapshotBottom = state.trimRange.bottom;
     state.cachedSnapshotGeneration = state.generation;
 }
 #endif
@@ -895,7 +892,7 @@ bool ScreenshotScrollingCaptureController::movingSelection() const {
 
 QJsonObject ScreenshotScrollingCaptureController::state() const {
     const auto& s = *m_impl;
-    const auto trim = s.currentTrim();
+    const auto trim = s.trimRange;
     return {{QStringLiteral("active"), s.active},
             {QStringLiteral("axis"), s.mode == ScreenshotScrollingRecognitionMode::Horizontal
                                          ? QStringLiteral("horizontal")
@@ -908,17 +905,7 @@ QJsonObject ScreenshotScrollingCaptureController::state() const {
             {QStringLiteral("trim"), QJsonArray{trim.top, trim.bottom}}};
 }
 bool ScreenshotScrollingCaptureController::setTrimRange(int start, int end) {
-    auto& s = *m_impl;
-    const int extent = s.mode == ScreenshotScrollingRecognitionMode::Horizontal
-                           ? s.latestOutputSize.width()
-                           : s.latestOutputSize.height();
-    if (!s.active || s.exportPaused || start < 0 || end <= start || end > extent)
-        return false;
-    *s.trimRange = {start, end};
-    ++s.contentRevision;
-    if (s.thumbnailHost)
-        s.thumbnailHost->setScrollingTrimModel(s.trimRange);
-    return true;
+    return m_impl->setTrimRange({start, end});
 }
 bool ScreenshotScrollingCaptureController::moveSelection(QPoint offset) {
     auto& s = *m_impl;

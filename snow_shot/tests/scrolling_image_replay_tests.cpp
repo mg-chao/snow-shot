@@ -560,8 +560,9 @@ void pipelineTest(ScreenshotScrollingRecognitionMode mode) {
                 painter.end();
                 expectedTiles = std::move(joined);
             }
+            const int extent = horizontal ? result.sourceSize.width() : result.sourceSize.height();
             thumbnail.setStitchedImage(result.previewImage, result.sourceSize, result.change,
-                                       result.addedRows, result.previewReplaced,
+                                       {0, extent}, result.previewReplaced,
                                        result.replacedPreviewRows);
             require(thumbnail.previewImageForTesting() == expectedTiles,
                     "preview tiles differ from the accepted edge patches");
@@ -635,7 +636,7 @@ void pauseWithDispatchedFramePreservesPreview() {
         [&](ScrollingPipelineFrame result) {
             ++delivered;
             thumbnail.setStitchedImage(result.previewImage, result.sourceSize, result.change,
-                                       result.addedRows, result.previewReplaced,
+                                       {0, result.sourceSize.height()}, result.previewReplaced,
                                        result.replacedPreviewRows);
         },
         [&](quint64, const snow_shot::CaptureFailure& failure) {
@@ -1201,7 +1202,16 @@ void interruptedThumbnailDragTest() {
             const QSize size = horizontal ? QSize(256, 128) : QSize(128, 256);
             QImage image(size, QImage::Format_RGBA8888);
             image.fill(Qt::white);
-            thumbnail.setStitchedImage(image, size, ScreenshotScrollingStitchChange::Initial, 0);
+            constexpr int extent = 256;
+            thumbnail.setStitchedImage(image, size, ScreenshotScrollingStitchChange::Initial,
+                                       {0, extent});
+            QObject::connect(&thumbnail, &ScreenshotScrollingThumbnailWidget::trimBoundaryMoved,
+                             &thumbnail,
+                             [&thumbnail](ScreenshotScrollingTrimEdge edge, int position) {
+                                 const ScreenshotScrollingTrimRange trim{thumbnail.trimTop(),
+                                                                         thumbnail.trimBottom()};
+                                 thumbnail.setTrimRange(trim.withBoundary(edge, position, extent));
+                             });
             parent.show();
             QApplication::processEvents();
             const auto sendMouse = [&](QEvent::Type type, int position, Qt::MouseButton button,

@@ -111,8 +111,7 @@ void ScreenshotScrollingThumbnailWidget::reset() {
     }
     m_highlightedRows = {};
     m_captureImageExtent = 0;
-    m_trim->top = 0;
-    m_trim->bottom = 0;
+    m_trim = {};
     if (m_scrollBar != nullptr) {
         m_scrollBar->setRange(0, 0);
         m_scrollBar->setValue(0);
@@ -123,8 +122,8 @@ void ScreenshotScrollingThumbnailWidget::reset() {
 }
 
 void ScreenshotScrollingThumbnailWidget::cancelDrag() {
-    if (m_dragHandle != DragHandle::None) {
-        m_dragHandle = DragHandle::None;
+    if (m_dragHandle) {
+        m_dragHandle.reset();
         if (QWidget::mouseGrabber() == this) {
             releaseMouse();
         }
@@ -144,8 +143,7 @@ bool ScreenshotScrollingThumbnailWidget::event(QEvent* event) {
 }
 
 bool ScreenshotScrollingThumbnailWidget::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == m_scrollBar && event->type() == QEvent::Enter &&
-        m_dragHandle == DragHandle::None) {
+    if (watched == m_scrollBar && event->type() == QEvent::Enter && !m_dragHandle) {
         clearHover();
     }
     return QWidget::eventFilter(watched, event);
@@ -189,11 +187,9 @@ void ScreenshotScrollingThumbnailWidget::setCaptureViewportSize(const QSize& siz
     updateWidgetMetrics();
 }
 
-void ScreenshotScrollingThumbnailWidget::setStitchedImage(const QImage& previewImage,
-                                                          const QSize& sourceSize,
-                                                          ScreenshotScrollingStitchChange change,
-                                                          int addedRows, bool replacePreviewImage,
-                                                          int replacedPreviewRows) {
+void ScreenshotScrollingThumbnailWidget::setStitchedImage(
+    const QImage& previewImage, const QSize& sourceSize, ScreenshotScrollingStitchChange change,
+    ScreenshotScrollingTrimRange trim, bool replacePreviewImage, int replacedPreviewRows) {
     if (sourceSize.isEmpty() ||
         (previewImage.isNull() &&
          (replacePreviewImage || change == ScreenshotScrollingStitchChange::Initial ||
@@ -201,9 +197,6 @@ void ScreenshotScrollingThumbnailWidget::setStitchedImage(const QImage& previewI
         return;
     }
 
-    const int oldExtent = sourceExtent();
-    const int oldCross = horizontal(m_mode) ? m_sourceSize.height() : m_sourceSize.width();
-    const int oldTrimEnd = m_trim->bottom;
     if (!previewImage.isNull()) {
         if (replacePreviewImage || change == ScreenshotScrollingStitchChange::Initial ||
             change == ScreenshotScrollingStitchChange::Replaced) {
@@ -220,7 +213,7 @@ void ScreenshotScrollingThumbnailWidget::setStitchedImage(const QImage& previewI
     }
     m_sourceSize = sourceSize;
     const int currentExtent = sourceExtent();
-    const int currentCross = horizontal(m_mode) ? sourceSize.height() : sourceSize.width();
+    m_trim = trim;
     if (m_captureViewportSize.isEmpty()) {
         m_captureViewportSize = sourceSize;
     }
@@ -248,22 +241,6 @@ void ScreenshotScrollingThumbnailWidget::setStitchedImage(const QImage& previewI
                         change == ScreenshotScrollingStitchChange::AppendedRight;
     const bool prepend = change == ScreenshotScrollingStitchChange::PrependedUp ||
                          change == ScreenshotScrollingStitchChange::PrependedLeft;
-    const bool canPreserveTrim = oldExtent > 0 && oldCross == currentCross;
-    if (canPreserveTrim && append) {
-        m_trim->top = std::clamp(m_trim->top, 0, std::max(0, currentExtent - 1));
-        m_trim->bottom = currentExtent;
-    } else if (canPreserveTrim && prepend) {
-        m_trim->top = 0;
-        m_trim->bottom = std::clamp(oldTrimEnd + std::max(0, addedRows), 1, currentExtent);
-    } else {
-        m_trim->top = 0;
-        m_trim->bottom = currentExtent;
-    }
-    if (m_trim->bottom <= m_trim->top) {
-        m_trim->top = 0;
-        m_trim->bottom = currentExtent;
-    }
-
     const QSignalBlocker blocker(m_scrollBar);
     updateWidgetMetrics(false);
     if (m_scrollBar != nullptr) {
@@ -541,11 +518,11 @@ QRect ScreenshotScrollingThumbnailWidget::hoverSourceRectForTesting() const {
 #endif
 
 int ScreenshotScrollingThumbnailWidget::trimTop() const {
-    return m_trim->top;
+    return m_trim.top;
 }
 
 int ScreenshotScrollingThumbnailWidget::trimBottom() const {
-    return m_trim->bottom;
+    return m_trim.bottom;
 }
 
 QRect ScreenshotScrollingThumbnailWidget::previewRect() const {
@@ -613,9 +590,8 @@ int ScreenshotScrollingThumbnailWidget::sourcePositionForPreviewPosition(int pos
 }
 
 bool ScreenshotScrollingThumbnailWidget::isTrimHandleAtPosition(int position) const {
-    return hasPreview() &&
-           (std::abs(position - handlePosition(m_trim->top)) <= kHandleHitRadius ||
-            std::abs(position - handlePosition(m_trim->bottom)) <= kHandleHitRadius);
+    return hasPreview() && (std::abs(position - handlePosition(m_trim.top)) <= kHandleHitRadius ||
+                            std::abs(position - handlePosition(m_trim.bottom)) <= kHandleHitRadius);
 }
 
 void ScreenshotScrollingThumbnailWidget::updateWidgetMetrics(bool refreshHover) {
@@ -675,27 +651,27 @@ void ScreenshotScrollingThumbnailWidget::paintEvent(QPaintEvent* event) {
         painter.restore();
     }
 
-    if (m_trim->top > 0) {
+    if (m_trim.top > 0) {
         const QRectF mask = horizontal(m_mode) ? QRectF(imageTarget.left(), imageTarget.top(),
-                                                        m_trim->top * scale, imageTarget.height())
+                                                        m_trim.top * scale, imageTarget.height())
                                                : QRectF(imageTarget.left(), imageTarget.top(),
-                                                        imageTarget.width(), m_trim->top * scale);
+                                                        imageTarget.width(), m_trim.top * scale);
         painter.fillRect(mask, QColor(0, 0, 0, 178));
     }
-    if (m_trim->bottom < sourceExtent()) {
+    if (m_trim.bottom < sourceExtent()) {
         const QRectF mask =
             horizontal(m_mode)
-                ? QRectF(imageTarget.left() + m_trim->bottom * scale, imageTarget.top(),
-                         (sourceExtent() - m_trim->bottom) * scale, imageTarget.height())
-                : QRectF(imageTarget.left(), imageTarget.top() + m_trim->bottom * scale,
-                         imageTarget.width(), (sourceExtent() - m_trim->bottom) * scale);
+                ? QRectF(imageTarget.left() + m_trim.bottom * scale, imageTarget.top(),
+                         (sourceExtent() - m_trim.bottom) * scale, imageTarget.height())
+                : QRectF(imageTarget.left(), imageTarget.top() + m_trim.bottom * scale,
+                         imageTarget.width(), (sourceExtent() - m_trim.bottom) * scale);
         painter.fillRect(mask, QColor(0, 0, 0, 178));
     }
     if (!m_hoverPreviewRect.isEmpty()) {
         painter.fillRect(m_hoverPreviewRect, QColor(22, 119, 255, 64));
     }
-    drawTrimHandle(painter, handlePosition(m_trim->top), true);
-    drawTrimHandle(painter, handlePosition(m_trim->bottom), false);
+    drawTrimHandle(painter, handlePosition(m_trim.top), true);
+    drawTrimHandle(painter, handlePosition(m_trim.bottom), false);
     painter.restore();
 }
 
@@ -708,7 +684,7 @@ void ScreenshotScrollingThumbnailWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void ScreenshotScrollingThumbnailWidget::leaveEvent(QEvent* event) {
-    if (m_dragHandle == DragHandle::None) {
+    if (!m_dragHandle) {
         clearHover();
         unsetCursor();
     }
@@ -721,10 +697,11 @@ void ScreenshotScrollingThumbnailWidget::mousePressEvent(QMouseEvent* event) {
         return;
     }
     const int position = previewPosition(event->position());
-    const int headDistance = std::abs(position - handlePosition(m_trim->top));
-    const int tailDistance = std::abs(position - handlePosition(m_trim->bottom));
+    const int headDistance = std::abs(position - handlePosition(m_trim.top));
+    const int tailDistance = std::abs(position - handlePosition(m_trim.bottom));
     if (isTrimHandleAtPosition(position)) {
-        m_dragHandle = headDistance <= tailDistance ? DragHandle::Head : DragHandle::Tail;
+        m_dragHandle = headDistance <= tailDistance ? ScreenshotScrollingTrimEdge::Head
+                                                    : ScreenshotScrollingTrimEdge::Tail;
         m_hoverPosition = event->position();
         setCursor(horizontal(m_mode) ? Qt::SizeHorCursor : Qt::SizeVerCursor);
         grabMouse();
@@ -741,11 +718,11 @@ void ScreenshotScrollingThumbnailWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     const int position = previewPosition(event->position());
-    if (m_dragHandle != DragHandle::None && !event->buttons().testFlag(Qt::LeftButton)) {
+    if (m_dragHandle && !event->buttons().testFlag(Qt::LeftButton)) {
         cancelDrag();
     }
     updateCursorForPosition(position);
-    if (m_dragHandle == DragHandle::None) {
+    if (!m_dragHandle) {
         if (event->buttons() == Qt::NoButton) {
             m_hoverPosition = event->position();
             updateHover();
@@ -761,10 +738,10 @@ void ScreenshotScrollingThumbnailWidget::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void ScreenshotScrollingThumbnailWidget::mouseReleaseEvent(QMouseEvent* event) {
-    if (event != nullptr && event->button() == Qt::LeftButton && m_dragHandle != DragHandle::None) {
+    if (event != nullptr && event->button() == Qt::LeftButton && m_dragHandle) {
         const int position = previewPosition(event->position());
         updateTrimFromPosition(position);
-        m_dragHandle = DragHandle::None;
+        m_dragHandle.reset();
         releaseMouse();
         updateCursorForPosition(position);
         m_hoverPosition = event->position();
@@ -796,7 +773,7 @@ void ScreenshotScrollingThumbnailWidget::wheelEvent(QWheelEvent* event) {
 }
 
 void ScreenshotScrollingThumbnailWidget::updateCursorForPosition(int position) {
-    if (m_dragHandle != DragHandle::None || isTrimHandleAtPosition(position)) {
+    if (m_dragHandle || isTrimHandleAtPosition(position)) {
         setCursor(horizontal(m_mode) ? Qt::SizeHorCursor : Qt::SizeVerCursor);
     } else {
         unsetCursor();
@@ -809,30 +786,30 @@ void ScreenshotScrollingThumbnailWidget::clearHover() {
 }
 
 void ScreenshotScrollingThumbnailWidget::setHoverRect(const QRectF& preview, const QRect& source,
-                                                      bool cropping) {
+                                                      std::optional<int> draggedBoundary) {
     if (m_hoverPreviewRect != preview) {
         const QRectF dirty = m_hoverPreviewRect.united(preview).adjusted(-1.0, -1.0, 1.0, 1.0);
         m_hoverPreviewRect = preview;
         update(dirty.toAlignedRect());
     }
-    if (m_hoverSourceRect != source || m_cropPreviewActive != cropping) {
+    if (m_hoverSourceRect != source || m_hoverDraggedBoundary != draggedBoundary) {
         m_hoverSourceRect = source;
-        m_cropPreviewActive = cropping;
-        emit hoverSourceRectChanged(source, cropping);
+        m_hoverDraggedBoundary = draggedBoundary;
+        emit hoverSourceRectChanged(source, draggedBoundary);
     }
 }
 
 void ScreenshotScrollingThumbnailWidget::updateHover() {
-    const bool cropping = m_dragHandle != DragHandle::None;
-    if ((!m_hoverPosition && !cropping) || !hasPreview() || m_captureViewportSize.isEmpty() ||
+    if ((!m_hoverPosition && !m_dragHandle) || !hasPreview() || m_captureViewportSize.isEmpty() ||
         m_sourceSize.isEmpty()) {
         setHoverRect({}, {});
         return;
     }
     const QRectF imageTarget = imageTargetRect();
     const qreal scale = imageScale();
-    if (cropping) {
-        const int boundary = m_dragHandle == DragHandle::Head ? m_trim->top : m_trim->bottom;
+    if (m_dragHandle) {
+        const int boundary =
+            m_dragHandle == ScreenshotScrollingTrimEdge::Head ? m_trim.top : m_trim.bottom;
         const int captureExtent =
             horizontal(m_mode) ? m_captureViewportSize.width() : m_captureViewportSize.height();
         const int start = boundary - captureExtent / 2;
@@ -840,7 +817,7 @@ void ScreenshotScrollingThumbnailWidget::updateHover() {
         const QRect source(sourceOrigin, m_captureViewportSize);
         setHoverRect(QRectF(imageTarget.topLeft() + QPointF(sourceOrigin) * scale,
                             QSizeF(m_captureViewportSize) * scale),
-                     source, true);
+                     source, boundary);
         return;
     }
     const QPointF position = *m_hoverPosition;
@@ -867,7 +844,7 @@ void ScreenshotScrollingThumbnailWidget::updateHover() {
 }
 
 void ScreenshotScrollingThumbnailWidget::updateTrimFromPosition(int position) {
-    if (!hasPreview() || m_dragHandle == DragHandle::None) {
+    if (!hasPreview() || !m_dragHandle) {
         return;
     }
     const QRect viewport = previewRect();
@@ -880,15 +857,7 @@ void ScreenshotScrollingThumbnailWidget::updateTrimFromPosition(int position) {
             m_scrollBar->setValue(m_scrollBar->value() + kAutoScrollStep);
         }
     }
-    const int sourcePosition = sourcePositionForPreviewPosition(position);
-    if (m_dragHandle == DragHandle::Head) {
-        m_trim->top = std::clamp(sourcePosition, 0, std::max(0, m_trim->bottom - 1));
-    } else {
-        m_trim->bottom =
-            std::clamp(sourcePosition, std::min(sourceExtent(), m_trim->top + 1), sourceExtent());
-    }
-    updateHover();
-    update();
+    emit trimBoundaryMoved(*m_dragHandle, sourcePositionForPreviewPosition(position));
 }
 
 void ScreenshotScrollingThumbnailWidget::drawTrimHandle(QPainter& painter, int position,
@@ -929,8 +898,11 @@ void ScreenshotScrollingThumbnailWidget::drawTrimHandle(QPainter& painter, int p
         2.0, 2.0);
 }
 
-void ScreenshotScrollingThumbnailWidget::setTrimModel(
-    std::shared_ptr<ScreenshotScrollingTrimRange> trim) {
-    m_trim = std::move(trim);
+void ScreenshotScrollingThumbnailWidget::setTrimRange(ScreenshotScrollingTrimRange trim) {
+    if (m_trim == trim) {
+        return;
+    }
+    m_trim = trim;
+    updateHover();
     update();
 }

@@ -35,6 +35,15 @@ void mouse(ScreenshotScrollingThumbnailWidget& thumbnail, QEvent::Type type,
     QApplication::sendEvent(&thumbnail, &event);
 }
 
+void applyTrimRequests(ScreenshotScrollingThumbnailWidget& thumbnail, int extent) {
+    QObject::connect(&thumbnail, &ScreenshotScrollingThumbnailWidget::trimBoundaryMoved, &thumbnail,
+                     [&thumbnail, extent](ScreenshotScrollingTrimEdge edge, int position) {
+                         const ScreenshotScrollingTrimRange trim{thumbnail.trimTop(),
+                                                                 thumbnail.trimBottom()};
+                         thumbnail.setTrimRange(trim.withBoundary(edge, position, extent));
+                     });
+}
+
 void hoverGeometryAndNavigation(ScreenshotScrollingRecognitionMode mode) {
     const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
     QWidget parent;
@@ -47,7 +56,8 @@ void hoverGeometryAndNavigation(ScreenshotScrollingRecognitionMode mode) {
     thumbnail.setMaximumPreviewExtent(260);
     QImage preview(horizontal ? QSize(480, 128) : QSize(128, 480), QImage::Format_RGBA8888);
     preview.fill(QColor(80, 100, 120));
-    thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial, 0);
+    thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial,
+                               {0, 2400});
     parent.show();
     thumbnail.show();
     QApplication::processEvents();
@@ -115,7 +125,8 @@ void constrainedViewportPreservesAspectAndSourceBounds(ScreenshotScrollingRecogn
     thumbnail.setMaximumPreviewExtent(127);
     QImage preview(horizontal ? QSize(4834, 128) : QSize(128, 4834), QImage::Format_RGBA8888);
     preview.fill(Qt::white);
-    thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial, 0);
+    thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial,
+                               {0, 2417});
     parent.show();
     thumbnail.show();
     QApplication::processEvents();
@@ -144,25 +155,28 @@ void lifecycleAndTrimPriority() {
     QImage preview(128, 400, QImage::Format_RGBA8888);
     preview.fill(Qt::white);
     thumbnail.setStitchedImage(preview, preview.size(), ScreenshotScrollingStitchChange::Initial,
-                               0);
+                               {0, preview.height()});
     parent.show();
     thumbnail.show();
     QApplication::processEvents();
-    bool cropping = false;
-    QObject::connect(&thumbnail, &ScreenshotScrollingThumbnailWidget::hoverSourceRectChanged,
-                     &thumbnail, [&](const QRect&, bool value) { cropping = value; });
+    applyTrimRequests(thumbnail, preview.height());
+    std::optional<int> draggedBoundary;
+    QObject::connect(
+        &thumbnail, &ScreenshotScrollingThumbnailWidget::hoverSourceRectChanged, &thumbnail,
+        [&](const QRect&, std::optional<int> boundary) { draggedBoundary = boundary; });
     mouse(thumbnail, QEvent::MouseMove, QPointF(64, 100));
     require(!thumbnail.hoverSourceRectForTesting().isEmpty(), "hover should start before trimming");
     mouse(thumbnail, QEvent::MouseButtonPress, QPointF(64, 0), Qt::LeftButton, Qt::LeftButton);
-    require(cropping && thumbnail.hoverSourceRectForTesting() == QRect(0, -50, 128, 100),
+    require(draggedBoundary == 0 &&
+                thumbnail.hoverSourceRectForTesting() == QRect(0, -50, 128, 100),
             "trim press must preview the viewport centered on the crop boundary");
     mouse(thumbnail, QEvent::MouseMove, QPointF(64, 20), Qt::NoButton, Qt::LeftButton);
-    require(thumbnail.trimTop() == 20 && cropping &&
+    require(thumbnail.trimTop() == 20 && draggedBoundary == 20 &&
                 thumbnail.hoverSourceRectForTesting() == QRect(0, -30, 128, 100),
             "active trim drag must update the crop and its boundary-centered preview");
     mouse(thumbnail, QEvent::MouseButtonRelease, QPointF(64, 20), Qt::LeftButton);
-    require(!cropping && !thumbnail.hoverSourceRectForTesting().isEmpty(),
-            "trim release must restore ordinary hover without the crop guide");
+    require(!draggedBoundary && !thumbnail.hoverSourceRectForTesting().isEmpty(),
+            "trim release must restore ordinary hover and clear the dragged boundary");
     for (const auto type : {QEvent::Hide, QEvent::WindowDeactivate, QEvent::UngrabMouse}) {
         mouse(thumbnail, QEvent::MouseMove, QPointF(64, 100));
         QEvent interruption(type);
@@ -182,7 +196,7 @@ void lifecycleAndTrimPriority() {
     thumbnail.reset();
     require(thumbnail.hoverSourceRectForTesting().isEmpty(), "reset must clear hover");
     thumbnail.setStitchedImage(preview, preview.size(), ScreenshotScrollingStitchChange::Initial,
-                               0);
+                               {0, preview.height()});
     mouse(thumbnail, QEvent::MouseMove, QPointF(64, 100));
     require(thumbnail.hoverSourceRectForTesting().height() == 80,
             "reset must preserve an explicitly configured capture viewport");
@@ -204,16 +218,19 @@ void cropPreviewTracksBothHandlesAndThumbnailScrolling(ScreenshotScrollingRecogn
         thumbnail.setMaximumPreviewExtent(260);
         QImage preview(horizontal ? QSize(476, 128) : QSize(128, 476), QImage::Format_RGBA8888);
         preview.fill(Qt::white);
-        thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial, 0);
+        thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial,
+                                   {0, 2417});
         parent.show();
         thumbnail.show();
         QApplication::processEvents();
         auto* scrollBar = thumbnail.findChild<QScrollBar*>();
         require(scrollBar != nullptr, "crop navigation requires a scrollbar");
         scrollBar->setValue(head ? 0 : scrollBar->maximum());
-        bool cropping = false;
-        QObject::connect(&thumbnail, &ScreenshotScrollingThumbnailWidget::hoverSourceRectChanged,
-                         &thumbnail, [&](const QRect&, bool value) { cropping = value; });
+        applyTrimRequests(thumbnail, horizontal ? source.width() : source.height());
+        std::optional<int> draggedBoundary;
+        QObject::connect(
+            &thumbnail, &ScreenshotScrollingThumbnailWidget::hoverSourceRectChanged, &thumbnail,
+            [&](const QRect&, std::optional<int> boundary) { draggedBoundary = boundary; });
         const auto position = [horizontal](qreal axis, qreal cross = 64) {
             return horizontal ? QPointF(axis, cross) : QPointF(cross, axis);
         };
@@ -221,7 +238,8 @@ void cropPreviewTracksBothHandlesAndThumbnailScrolling(ScreenshotScrollingRecogn
             const int boundary = head ? thumbnail.trimTop() : thumbnail.trimBottom();
             const QRect expected = horizontal ? QRect(boundary - 200, 0, 400, 650)
                                               : QRect(0, boundary - 200, 650, 400);
-            require(cropping && thumbnail.hoverSourceRectForTesting() == expected,
+            require(draggedBoundary == boundary &&
+                        thumbnail.hoverSourceRectForTesting() == expected,
                     "crop preview must follow the actual trim boundary at full capture size");
             const QRectF box = thumbnail.hoverPreviewRectForTesting();
             const qreal offset =
@@ -252,7 +270,7 @@ void cropPreviewTracksBothHandlesAndThumbnailScrolling(ScreenshotScrollingRecogn
         QApplication::sendEvent(scrollBar, &enterScrollBar);
         checkBoundary();
         mouse(thumbnail, QEvent::MouseButtonRelease, position(head ? -40 : 300), Qt::LeftButton);
-        require(!cropping && thumbnail.hoverSourceRectForTesting().isEmpty(),
+        require(!draggedBoundary && thumbnail.hoverSourceRectForTesting().isEmpty(),
                 "releasing outside the thumbnail must remove crop preview and its guide");
 
         scrollBar->setValue(head ? 0 : scrollBar->maximum());
@@ -260,10 +278,11 @@ void cropPreviewTracksBothHandlesAndThumbnailScrolling(ScreenshotScrollingRecogn
         const qreal offset = std::min(static_cast<qreal>(scrollBar->value()), 2417 * scale - 260);
         mouse(thumbnail, QEvent::MouseButtonPress, position(boundary * scale - offset),
               Qt::LeftButton, Qt::LeftButton);
-        require(cropping, "a second trim press must activate crop preview again");
+        require(draggedBoundary == boundary,
+                "a second trim press must activate crop preview again");
         QEvent interruption(QEvent::WindowDeactivate);
         QApplication::sendEvent(&thumbnail, &interruption);
-        require(!cropping && thumbnail.hoverSourceRectForTesting().isEmpty(),
+        require(!draggedBoundary && thumbnail.hoverSourceRectForTesting().isEmpty(),
                 "interrupting a crop drag must remove its transient preview");
     }
 }
@@ -275,7 +294,8 @@ void cropPreviewUsesClampedTrimAndFullCaptureSize() {
     QImage preview(128, 50, QImage::Format_RGBA8888);
     preview.fill(Qt::white);
     thumbnail.setStitchedImage(preview, preview.size(), ScreenshotScrollingStitchChange::Initial,
-                               0);
+                               {0, 50});
+    applyTrimRequests(thumbnail, preview.height());
     mouse(thumbnail, QEvent::MouseButtonPress, QPointF(64, 0), Qt::LeftButton, Qt::LeftButton);
     mouse(thumbnail, QEvent::MouseMove, QPointF(64, 100), Qt::NoButton, Qt::LeftButton);
     require(thumbnail.trimTop() == 49 &&
@@ -291,7 +311,7 @@ void blueHoverFillKeepsTrimHandlesVisible() {
     QImage preview(128, 200, QImage::Format_RGBA8888);
     preview.fill(QColor(80, 100, 120));
     thumbnail.setStitchedImage(preview, preview.size(), ScreenshotScrollingStitchChange::Initial,
-                               0);
+                               {0, 200});
     QImage before(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);
     before.fill(Qt::transparent);
     thumbnail.render(&before);
@@ -319,7 +339,8 @@ void terminalTrimHandleReachesRasterEdge(ScreenshotScrollingRecognitionMode mode
         QImage preview(horizontal ? QSize(previewExtent, 128) : QSize(128, previewExtent),
                        QImage::Format_RGBA8888);
         preview.fill(Qt::white);
-        thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial, 0);
+        thumbnail.setStitchedImage(preview, source, ScreenshotScrollingStitchChange::Initial,
+                                   {0, sourceExtent});
         for (const qreal dpr : {1.0, 1.5, 2.0}) {
             QImage rendered(
                 QSize(qRound(thumbnail.width() * dpr), qRound(thumbnail.height() * dpr)),
@@ -355,17 +376,17 @@ void tilePaintingPreservesOffsetsAfterEdgePatches(ScreenshotScrollingRecognition
     const QColor prependedColor(140, 160, 180);
     const QImage initial = image(520, initialColor);
     thumbnail.setStitchedImage(initial, initial.size(), ScreenshotScrollingStitchChange::Initial,
-                               0);
+                               {0, 520});
     thumbnail.setStitchedImage(image(180, appendedColor),
                                horizontal ? QSize(600, 128) : QSize(128, 600),
                                horizontal ? ScreenshotScrollingStitchChange::AppendedRight
                                           : ScreenshotScrollingStitchChange::AppendedDown,
-                               80, false, 100);
+                               {0, 600}, false, 100);
     thumbnail.setStitchedImage(image(150, prependedColor),
                                horizontal ? QSize(660, 128) : QSize(128, 660),
                                horizontal ? ScreenshotScrollingStitchChange::PrependedLeft
                                           : ScreenshotScrollingStitchChange::PrependedUp,
-                               60, false, 90);
+                               {0, 660}, false, 90);
     parent.show();
     thumbnail.show();
     QApplication::processEvents();
@@ -433,7 +454,7 @@ void thumbnailNativeCaptureComposition(ScreenshotScrollingRecognitionMode mode, 
                    QImage::Format_RGBA8888);
     preview.fill(QColor(80, 100, 120));
     thumbnail.setStitchedImage(preview, preview.size(), ScreenshotScrollingStitchChange::Initial,
-                               0);
+                               {0, 256});
     // The overlay anchors the thumbnail before exclusion; otherwise Qt chooses
     // the initial native position when the first HWND is created.
     thumbnail.move(80, 80);

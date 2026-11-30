@@ -2591,7 +2591,7 @@ void ScreenshotCanvasRenderer::setRenderMode(RenderMode mode) {
     if (mode != RenderMode::ScrollingCapture) {
         m_scrollingResultPreviewImage = {};
         m_scrollingResultPreviewCanvasRect = {};
-        m_scrollingCropGuide.reset();
+        m_scrollingCropGuides = {};
     }
     refreshBaseImageSources();
     invalidateCachedContent();
@@ -2605,31 +2605,32 @@ void ScreenshotCanvasRenderer::setImage(QImage image, const QRectF& canvasRect) 
     setImageSource(ScreenshotImageSource::fromImage(std::move(image), canvasRect));
 }
 
-void ScreenshotCanvasRenderer::setScrollingResultPreview(QImage image, const QRectF& canvasRect,
-                                                         std::optional<Qt::Orientation> cropGuide) {
+void ScreenshotCanvasRenderer::setScrollingResultPreview(
+    QImage image, const QRectF& canvasRect, const ScreenshotScrollingCropGuides& cropGuides) {
     const QRectF target = canvasRect.normalized();
     if (m_renderMode != RenderMode::ScrollingCapture || image.isNull() || !finiteRect(target) ||
         !target.isValid() || target.isEmpty()) {
         clearScrollingResultPreview();
         return;
     }
-    if (m_scrollingResultPreviewImage.cacheKey() == image.cacheKey() &&
-        m_scrollingResultPreviewCanvasRect == target && m_scrollingCropGuide == cropGuide) {
+    const bool originalChanged = m_scrollingResultPreviewImage.cacheKey() != image.cacheKey() ||
+                                 m_scrollingResultPreviewCanvasRect != target;
+    if (!originalChanged && m_scrollingCropGuides == cropGuides) {
         return;
     }
     const QRegion damage = canvasImageDamageRegion(m_scrollingResultPreviewCanvasRect) +
                            canvasImageDamageRegion(target);
-    const bool originalChanged = m_scrollingResultPreviewImage.cacheKey() != image.cacheKey() ||
-                                 m_scrollingResultPreviewCanvasRect != target;
-    if (image.devicePixelRatio() != 1.0) {
-        if (!snowCanvasDetachImage(image))
-            return;
-        image.setDevicePixelRatio(1.0);
+    if (originalChanged) {
+        if (image.devicePixelRatio() != 1.0) {
+            if (!snowCanvasDetachImage(image))
+                return;
+            image.setDevicePixelRatio(1.0);
+        }
+        m_scrollingResultPreviewImage = std::move(image);
+        m_scrollingResultPreviewCanvasRect = target;
+        refreshBaseImageSources();
     }
-    m_scrollingResultPreviewImage = std::move(image);
-    m_scrollingResultPreviewCanvasRect = target;
-    m_scrollingCropGuide = cropGuide;
-    refreshBaseImageSources();
+    m_scrollingCropGuides = cropGuides;
     invalidateCachedContent(originalChanged);
     if (originalChanged)
         m_canvas.updateBaseImageContent(damage);
@@ -2644,7 +2645,7 @@ void ScreenshotCanvasRenderer::clearScrollingResultPreview() {
     const QRegion damage = canvasImageDamageRegion(m_scrollingResultPreviewCanvasRect);
     m_scrollingResultPreviewImage = {};
     m_scrollingResultPreviewCanvasRect = {};
-    m_scrollingCropGuide.reset();
+    m_scrollingCropGuides = {};
     refreshBaseImageSources();
     invalidateCachedContent();
     m_canvas.updateBaseImageContent(damage);
@@ -3306,7 +3307,7 @@ void ScreenshotCanvasRenderer::reset() {
     m_opaqueCoverageValid = false;
     m_scrollingResultPreviewImage = {};
     m_scrollingResultPreviewCanvasRect = {};
-    m_scrollingCropGuide.reset();
+    m_scrollingCropGuides = {};
     m_canvas.setBaseImageSources({});
     m_imageViewportPhysicalSize = QSize();
     m_pinnedViewportRect.reset();
@@ -3905,19 +3906,32 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
                     paintExposedScreenshotImage(painter, targetRect, m_scrollingResultPreviewImage,
                                                 QRectF(m_scrollingResultPreviewImage.rect()),
                                                 context.exposedRegion);
-                    if (!originalOnly && m_scrollingCropGuide) {
+                    const auto& guides = m_scrollingCropGuides;
+                    if (!originalOnly && (guides.positions[0] || guides.positions[1])) {
                         painter.setClipRegion(context.exposedRegion, Qt::IntersectClip);
                         painter.setClipRect(targetRect, Qt::IntersectClip);
                         painter.setRenderHint(QPainter::Antialiasing, false);
                         QPen pen(Qt::red, 1.0);
                         pen.setCosmetic(true);
                         painter.setPen(pen);
-                        if (*m_scrollingCropGuide == Qt::Horizontal) {
-                            painter.drawLine(QPointF(targetRect.left(), targetRect.center().y()),
-                                             QPointF(targetRect.right(), targetRect.center().y()));
-                        } else {
-                            painter.drawLine(QPointF(targetRect.center().x(), targetRect.top()),
-                                             QPointF(targetRect.center().x(), targetRect.bottom()));
+                        const bool horizontal = guides.orientation == Qt::Horizontal;
+                        const qreal start = horizontal ? targetRect.top() : targetRect.left();
+                        const qreal extent = horizontal ? targetRect.height() : targetRect.width();
+                        const qreal halfPixel = 0.5 / context.devicePixelRatio;
+                        const qreal lastPixelCenter = std::max(0.0, extent - halfPixel);
+                        for (const auto position : guides.positions) {
+                            if (!position) {
+                                continue;
+                            }
+                            const qreal coordinate =
+                                start + std::min(*position * extent + halfPixel, lastPixelCenter);
+                            if (horizontal) {
+                                painter.drawLine(QPointF(targetRect.left(), coordinate),
+                                                 QPointF(targetRect.right(), coordinate));
+                            } else {
+                                painter.drawLine(QPointF(coordinate, targetRect.top()),
+                                                 QPointF(coordinate, targetRect.bottom()));
+                            }
                         }
                     }
                     painter.restore();

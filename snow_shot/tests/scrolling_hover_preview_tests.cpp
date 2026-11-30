@@ -7,6 +7,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,7 +41,9 @@ struct Harness {
     std::deque<Request> requests;
     std::vector<std::string> events;
     int presented = 0;
-    bool cropping = false;
+    QRect presentedRect;
+    qint64 presentedImageKey = 0;
+    std::optional<int> draggedBoundary;
     bool accept = true;
     ScrollingHoverPreview preview{
         {[this](std::function<void()> acknowledged) {
@@ -53,9 +56,11 @@ struct Harness {
              requests.push_back({rect, std::move(completed)});
              return true;
          },
-         [this](const QImage&, bool value) {
+         [this](const QImage& image, const QRect& rect, std::optional<int> boundary) {
              ++presented;
-             cropping = value;
+             presentedRect = rect;
+             presentedImageKey = image.cacheKey();
+             draggedBoundary = boundary;
              events.emplace_back("present");
          },
          [this] { events.emplace_back("clear"); }, [this] { events.emplace_back("resume"); }}};
@@ -89,7 +94,7 @@ void burstRequestsStayBoundedAndDeduplicated() {
             "only the newest pending viewport should follow the in-flight request");
     h.requests[1].complete(image(2));
     h.preview.setHoverRect(viewport(10000));
-    require(h.requests.size() == 2 && h.presented == 1,
+    require(h.requests.size() == 2 && h.presented == 1 && h.presentedRect == viewport(10000),
             "only the latest source range may present and duplicate ranges must not re-extract");
 }
 
@@ -98,14 +103,15 @@ void croppingPausesAutoScrollAndRefreshesPresentation() {
     h.preview.setEnabled(true, false);
     h.preview.setHoverRect(viewport(0));
     require(h.pauses.empty(), "auto-scroll must suppress ordinary hover previews");
-    h.preview.setHoverRect(viewport(-150), true);
+    h.preview.setHoverRect(viewport(-150), 0);
     require(h.pauses.size() == 1 && h.requests.empty(),
             "cropping must pause auto-scroll before extracting an out-of-bounds viewport");
     h.pauses[0]();
     require(h.requests.size() == 1 && h.requests[0].rect == viewport(-150),
             "crop preview must retain the boundary-centered source range");
     h.requests[0].complete(image());
-    require(h.cropping && h.presented == 1, "crop presentation must carry its center guide state");
+    require(h.draggedBoundary == 0 && h.presented == 1,
+            "crop presentation must carry the exact source boundary");
     h.preview.setHoverRect(viewport(-150));
     require(!h.preview.paused() && h.events.back() == "resume",
             "releasing the crop must clear the preview before auto-scroll resumes");
@@ -113,14 +119,26 @@ void croppingPausesAutoScrollAndRefreshesPresentation() {
     h.preview.setEnabled(true);
     h.pauses[1]();
     h.requests[1].complete(image());
-    require(!h.cropping, "ordinary hover must remove the crop guide");
-    h.preview.setHoverRect(viewport(-150), true);
-    require(h.requests.size() == 3,
-            "a crop-state change at the same source range must refresh presentation");
+    require(!h.draggedBoundary, "ordinary hover must remove the dragged boundary");
+    const auto key = h.presentedImageKey;
+    h.preview.setHoverRect(viewport(-150), 0);
+    require(h.draggedBoundary == 0 && h.presented == 3 && h.requests.size() == 2 &&
+                h.presentedImageKey == key,
+            "changing the drag state must present the same image without extracting it");
     h.preview.setHoverRect(viewport(-150));
+    h.preview.refreshPresentation();
+    require(!h.draggedBoundary && h.presented == 5 && h.requests.size() == 2 &&
+                h.presentedImageKey == key,
+            "changing ordinary trim guides must repaint the same cached image");
+
+    h.preview.setHoverRect(viewport(30), 180);
+    h.preview.setHoverRect(viewport(30));
+    h.preview.refreshPresentation();
+    require(h.presented == 5 && h.requests.size() == 3,
+            "guide changes must wait for the requested viewport's pixels");
     h.requests[2].complete(image());
-    require(!h.cropping && h.presented == 3 && h.requests.size() == 3,
-            "in-flight completion must use the latest guide state without another extraction");
+    require(!h.draggedBoundary && h.presented == 6 && h.requests.size() == 3,
+            "in-flight completion must use the latest guide state");
 }
 
 void leaveAndReenterInvalidatePauseAndImageCallbacks() {
@@ -176,7 +194,7 @@ void revisionChangesAndSessionResetDiscardStaleImages() {
     h.preview.setEnabled(true);
     h.preview.setHoverRect(viewport(0));
     h.pauses[0]();
-    h.preview.contentChanged();
+    h.preview.sourceChanged();
     h.requests[0].complete(image());
     require(h.presented == 0 && h.requests.size() == 2,
             "committed content change must discard and refresh an in-flight viewport");
@@ -189,6 +207,12 @@ void revisionChangesAndSessionResetDiscardStaleImages() {
             "previous session callback must not free or replace the new session request");
     h.requests[2].complete(image());
     require(h.presented == 1, "new session must remain usable after a stale callback");
+    h.preview.sourceChanged();
+    h.preview.refreshPresentation();
+    require(h.presented == 1 && h.requests.size() == 4,
+            "fresh stitch pixels must invalidate the cached image");
+    h.requests[3].complete(image());
+    require(h.presented == 2, "the refreshed viewport must present the new image");
 }
 
 void failedExtractionKeepsCapturePausedUntilLeave() {
@@ -203,10 +227,36 @@ void failedExtractionKeepsCapturePausedUntilLeave() {
     h.preview.setHoverRect({});
     require(h.events.back() == "resume", "leaving after failure must still resume capture");
     h.accept = false;
-    h.preview.setHoverRect(viewport(40));
+    h.preview.setHoverRect(viewport(40), 190);
     h.pauses[1]();
     require(h.preview.paused() && h.events.back() == "clear",
-            "rejected extraction must leave a recoverable paused hover");
+            "rejected extraction must leave a recoverable paused drag preview");
+    h.accept = true;
+    h.preview.setHoverRect(viewport(40));
+    require(h.requests.size() == 2 && h.requests[1].rect == viewport(40),
+            "releasing the handle must retry a rejected extraction for the same viewport");
+    h.requests[1].complete(image());
+    require(h.presented == 1 && !h.draggedBoundary,
+            "the retry after release must present the ordinary hover preview");
+}
+
+void startingTrimDragRetriesFailedHoverExtraction() {
+    Harness h;
+    const QRect rect = viewport(100);
+    constexpr int boundary = 250;
+    h.preview.setEnabled(true);
+    h.preview.setHoverRect(rect);
+    h.pauses[0]();
+    h.requests[0].complete({});
+
+    h.preview.setHoverRect(rect, boundary);
+    require(h.requests.size() == 2 && h.requests[1].rect == rect && h.pauses.size() == 1,
+            "starting a trim drag must retry the failed viewport during the same pause");
+    h.requests[1].complete(image());
+    h.preview.setHoverRect(rect, boundary);
+    require(h.presented == 1 && h.presentedRect == rect && h.draggedBoundary == boundary &&
+                h.requests.size() == 2,
+            "the retry must present the dragged boundary and deduplicate repeated requests");
 }
 
 void deliveryAfterOwnerDestructionIsHarmless() {
@@ -219,7 +269,7 @@ void deliveryAfterOwnerDestructionIsHarmless() {
             completed = std::move(value);
             return true;
         },
-        [&](const QImage&, bool) { ++presented; }, [] {}, [] {}});
+        [&](const QImage&, const QRect&, std::optional<int>) { ++presented; }, [] {}, [] {}});
     preview->setEnabled(true);
     preview->setHoverRect(viewport(0));
     acknowledged();
@@ -238,6 +288,7 @@ int main(int argc, char** argv) {
     leaveAndReenterInvalidatePauseAndImageCallbacks();
     supersededPauseAcknowledgmentsCannotUnlockNewHover();
     revisionChangesAndSessionResetDiscardStaleImages();
+    startingTrimDragRetriesFailedHoverExtraction();
     failedExtractionKeepsCapturePausedUntilLeave();
     deliveryAfterOwnerDestructionIsHarmless();
     std::cout << "scrolling hover preview tests passed\n";
