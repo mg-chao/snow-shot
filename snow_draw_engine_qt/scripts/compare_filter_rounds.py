@@ -5,6 +5,7 @@
 import argparse
 import csv
 import fnmatch
+import hashlib
 import os
 from pathlib import Path
 import statistics
@@ -55,13 +56,14 @@ def one_sample(binary, scenario, options, scratch, image):
 
 def summarize(scenario, samples):
     row = {"scenario": scenario}
-    checksums = set()
+    checksums = {"checksum": set(), "alternate_checksum": set()}
     for variant, runs in samples.items():
-        checksums.update((run["checksum"], run["alternate_checksum"]) for run in runs)
+        for field, values in checksums.items():
+            values.update(run[field] for run in runs)
         for metric in METRICS:
             value_type = float if metric.endswith("_ms") else int
             row[f"{variant}_{metric}"] = statistics.median(value_type(run[metric]) for run in runs)
-    row["exact_output"] = len(checksums) == 1
+    row["exact_output"] = all(len(values) == 1 for values in checksums.values())
     if "after" in samples:
         before = [float(run["p50_ms"]) for run in samples["before"]]
         after = [float(run["p50_ms"]) for run in samples["after"]]
@@ -118,6 +120,10 @@ def main():
                     samples[variant].append(row)
                     raw.append({"variant": variant, "repetition": repetition + 1, **row})
             result = summarize(scenario, samples)
+            if options.images and options.candidate:
+                images = (options.output / variant / f"{scenario}.png" for variant in binaries)
+                result["exact_png"] = len({hashlib.sha256(image.read_bytes()).digest()
+                                           for image in images}) == 1
             summary.append(result)
             if options.candidate:
                 print(f"{scenario:58} {result['p50_improvement_pct']:+7.2f}%  "
@@ -127,7 +133,7 @@ def main():
                 print(f"{scenario:58} {result['before_p50_ms']:8.3f} ms", flush=True)
     write_rows(options.output / "samples.csv", raw)
     write_rows(options.output / "summary.csv", summary)
-    return 0 if all(row["exact_output"] for row in summary) else 1
+    return 0 if all(row["exact_output"] and row.get("exact_png", True) for row in summary) else 1
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -466,6 +467,10 @@ struct EmbossRow {
     int lastX;
     int radius;
 
+    EmbossRow(const QRgb* negativeRow, const QRgb* positiveRow, const QRgb* centerRow, int width)
+        : negative(negativeRow), positive(positiveRow), center(centerRow), lastX(width - 1),
+          radius(1) {}
+
     EmbossRow(ConstImageView source, int y, int samplingRadius)
         : lastX(source.width - 1), radius(samplingRadius) {
         const auto line = [source](int row) {
@@ -494,6 +499,62 @@ struct EmbossRow {
             paint(x, negative[qMax(0, x - radius)], positive[qMin(lastX, x + radius)]);
     }
 };
+
+std::optional<std::size_t> embossAdjacentRows(QImage& image, const Parameters& parameters,
+                                              bool singleThreaded) {
+    constexpr int bandHeight = 64;
+    const int width = image.width();
+    const int height = image.height();
+    if (height <= bandHeight || width > std::numeric_limits<int>::max() / bandHeight ||
+        embossSamplingRadius(parameters) != 1) {
+        return std::nullopt;
+    }
+    const int bandCount = 1 + (height - 1) / bandHeight;
+    const auto rowSize = static_cast<std::size_t>(width);
+    const auto rowBytes = rowSize * sizeof(QRgb);
+    snow::memory::PixelArray<QRgb> storage;
+    try {
+        storage.resize((static_cast<std::size_t>(bandCount) * 4 - 2) * rowSize);
+    } catch (const std::bad_alloc&) {
+        return std::nullopt;
+    }
+    const ImageView pixels = view(image);
+    const auto imageRow = [pixels](int y) {
+        return reinterpret_cast<QRgb*>(pixels.data + static_cast<qsizetype>(y) * pixels.stride);
+    };
+    const auto scratchRow = [&](std::size_t y) { return storage.data() + y * rowSize; };
+    const std::size_t historyOffset = static_cast<std::size_t>(bandCount - 1) * 2;
+    // Save both sides of every band boundary before any worker can overwrite them.
+    for (int band = 1; band < bandCount; ++band) {
+        const auto seam = static_cast<std::size_t>(band - 1) * 2;
+        std::memcpy(scratchRow(seam), imageRow(band * bandHeight - 1), rowBytes);
+        std::memcpy(scratchRow(seam + 1), imageRow(band * bandHeight), rowBytes);
+    }
+    const EmbossResponse response(normalizedStrength(parameters.strength) * kEmbossStrengthScale);
+    return parallelRows(bandCount, width * bandHeight, singleThreaded, [&](int begin, int end) {
+        for (int band = begin; band < end; ++band) {
+            const auto index = static_cast<std::size_t>(band);
+            const int first = band * bandHeight;
+            const int last = first + std::min(bandHeight, height - first) - 1;
+            auto* current = scratchRow(historyOffset + index * 2);
+            auto* previous = scratchRow(historyOffset + index * 2 + 1);
+            for (int y = first; y <= last; ++y) {
+                auto* destination = imageRow(y);
+                std::memcpy(current, destination, rowBytes);
+                const auto* negative =
+                    y == first ? (band == 0 ? current : scratchRow((index - 1) * 2)) : previous;
+                const auto* positive = y < last          ? imageRow(y + 1)
+                                       : y == height - 1 ? current
+                                                         : scratchRow(index * 2 + 1);
+                const EmbossRow row(negative, positive, current, width);
+                row.forEachPixel(0, width, [&](int x, QRgb from, QRgb to) {
+                    destination[x] = response.pixel(from, to, qAlpha(current[x]));
+                });
+                std::swap(current, previous);
+            }
+        }
+    });
+}
 
 std::size_t embossRect(const QImage& source, QImage& destination, const QRect& pixels,
                        const Parameters& parameters, int constantMix, bool singleThreaded) {
@@ -984,10 +1045,62 @@ std::size_t upsampleBilinearComposited(const QImage& source, QImage& destination
                                        const QRect& sourcePixels, int factor, int constantMix,
                                        bool singleThreaded, bool useSimd, bool* simdExecuted) {
     switch (factor) {
-    case 1:
-        return upsampleBilinearCompositedImpl<1>(source, destination, mask, maskOrigin,
-                                                 destinationPixels, sourcePixels, constantMix,
-                                                 singleThreaded, useSimd, simdExecuted);
+    case 1: {
+        // A factor of one has zero interpolation weight. Rectangles entirely inside
+        // the samples can read the blur directly without expanding two rows per job.
+        if (!sourcePixels.contains(destinationPixels)) {
+            return upsampleBilinearCompositedImpl<1>(source, destination, mask, maskOrigin,
+                                                     destinationPixels, sourcePixels, constantMix,
+                                                     singleThreaded, useSimd, simdExecuted);
+        }
+        const auto from = view(source);
+        const auto to = view(destination);
+        const int left = destinationPixels.left();
+        const int width = destinationPixels.width();
+        std::atomic_bool executed = false;
+        const auto jobs = parallelRows(
+            destinationPixels.height(), width, singleThreaded, [&](int begin, int end) {
+                bool usedSimd = false;
+                for (int row = begin; row < end; ++row) {
+                    const int y = destinationPixels.top() + row;
+                    const auto* input =
+                        reinterpret_cast<const QRgb*>(
+                            from.data + qsizetype(y - sourcePixels.top()) * from.stride) +
+                        (left - sourcePixels.left());
+                    auto* output =
+                        reinterpret_cast<QRgb*>(to.data + qsizetype(y) * to.stride) + left;
+                    if (mask.data == nullptr && constantMix == 255) {
+                        std::memcpy(output, input, static_cast<std::size_t>(width) * sizeof(QRgb));
+                        continue;
+                    }
+                    const auto* alpha = mask.data == nullptr
+                                            ? nullptr
+                                            : mask.data +
+                                                  qsizetype(y - maskOrigin.y()) * mask.stride +
+                                                  (left - maskOrigin.x());
+                    int x = 0;
+                    if (useSimd) {
+                        x = alpha == nullptr
+                                ? detail::interpolateAndBlendConstantSimd(input, input, output,
+                                                                          width, 0, constantMix)
+                                : detail::interpolateAndBlendMaskedSimd(input, input, output, alpha,
+                                                                        width, 0);
+                        usedSimd = usedSimd || x > 0;
+                    }
+                    for (; x < width; ++x) {
+                        const int mix = alpha == nullptr ? constantMix : alpha[x];
+                        if (mix != 0)
+                            output[x] = mix == 255 ? input[x]
+                                                   : blendPremultiplied(output[x], input[x], mix);
+                    }
+                }
+                if (usedSimd)
+                    executed.store(true, std::memory_order_relaxed);
+            });
+        if (simdExecuted != nullptr && executed.load(std::memory_order_relaxed))
+            *simdExecuted = true;
+        return jobs;
+    }
     case 2:
         return upsampleBilinearCompositedImpl<2>(source, destination, mask, maskOrigin,
                                                  destinationPixels, sourcePixels, constantMix,
@@ -1263,9 +1376,14 @@ std::size_t mosaic(QImage& image, const Parameters& parameters, RenderWorkspace&
         static_cast<std::size_t>(grid.columnCount) * static_cast<std::size_t>(grid.rowCount));
     collectMosaicSamples(view(static_cast<const QImage&>(image)), grid, 0, grid.columnCount, 0,
                          grid.rowCount, samples);
+    const ImageView output = view(image);
+    const auto rowBytes = static_cast<std::size_t>(image.width()) * sizeof(QRgb);
+    const auto lineAt = [output](int y) {
+        return reinterpret_cast<QRgb*>(output.data + static_cast<qsizetype>(y) * output.stride);
+    };
     return parallelRows(image.height(), image.width(), singleThreaded, [&](int begin, int end) {
-        for (int py = begin; py < end; ++py) {
-            auto* line = reinterpret_cast<QRgb*>(image.scanLine(py));
+        for (int py = begin; py < end;) {
+            auto* line = lineAt(py);
             const int row = (py - grid.firstY) / grid.block;
             const std::size_t sampleOffset =
                 static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.columnCount);
@@ -1275,6 +1393,12 @@ std::size_t mosaic(QImage& image, const Parameters& parameters, RenderWorkspace&
                 std::fill(line + left, line + right,
                           samples[sampleOffset + static_cast<std::size_t>(column)]);
             }
+            // Every row within the same block band has identical colors. Jobs
+            // build their own first row so no worker reads another worker's output.
+            const int bandEnd = static_cast<int>(
+                qMin<qint64>(end, grid.firstY + (static_cast<qint64>(row) + 1) * grid.block));
+            for (++py; py < bandEnd; ++py)
+                std::memcpy(lineAt(py), line, rowBytes);
         }
     });
 }
@@ -1451,7 +1575,9 @@ void RenderWorkspace::releaseLease(PoolEntry*& entry, QImage& image) {
 }
 
 QImage& RenderWorkspace::ensureImage(QImage& image, PoolEntry*& entry, int lease, const QSize& size,
-                                     QImage::Format format, qreal dpr) {
+                                     QImage::Format format, qreal dpr, bool* initiallyTransparent) {
+    if (initiallyTransparent != nullptr)
+        *initiallyTransparent = false;
     if (size.isEmpty() || m_failAllocationsForTests) {
         releaseLease(entry, image);
         return image;
@@ -1472,6 +1598,11 @@ QImage& RenderWorkspace::ensureImage(QImage& image, PoolEntry*& entry, int lease
             if (storage.isNull()) {
                 return image;
             }
+            // Large owned rasters start as zeroed VM pages. Small Qt heap images and
+            // recycled entries must still be initialized by the renderer.
+            if (initiallyTransparent != nullptr)
+                *initiallyTransparent =
+                    storage.sizeInBytes() >= qsizetype(snow::memory::kMappedPixelBufferMinimum);
             m_diagnostics.allocatedBytes += static_cast<std::size_t>(storage.sizeInBytes());
             m_pool.push_back(PoolEntry{std::move(storage), format, ++m_poolClock, lease});
             m_diagnostics.peakPoolBytes = std::max(m_diagnostics.peakPoolBytes, retainedBytes());
@@ -1501,9 +1632,10 @@ QImage& RenderWorkspace::argbScratchB(const QSize& size, qreal devicePixelRatio)
                        devicePixelRatio);
 }
 
-QImage& RenderWorkspace::sceneScratch(const QSize& size, qreal devicePixelRatio) {
+QImage& RenderWorkspace::sceneScratch(const QSize& size, qreal devicePixelRatio,
+                                      bool* initiallyTransparent) {
     return ensureImage(m_scene, m_sceneEntry, 3, size, QImage::Format_ARGB32_Premultiplied,
-                       devicePixelRatio);
+                       devicePixelRatio, initiallyTransparent);
 }
 
 QImage& RenderWorkspace::preLayerScratch(const QSize& size, qreal devicePixelRatio) {
@@ -1697,8 +1829,8 @@ void apply(QImage& image, const Parameters& parameters, RenderWorkspace* workspa
         }
         image = std::move(converted);
     }
-    if (!snowCanvasDetachImage(image,
-                               workspace != nullptr && workspace->ownsWritablePixels(image))) {
+    const bool borrowedPixels = workspace != nullptr && workspace->ownsWritablePixels(image);
+    if (!snowCanvasDetachImage(image, borrowedPixels)) {
         return;
     }
     RenderWorkspace localWorkspace(0);
@@ -1728,6 +1860,14 @@ void apply(QImage& image, const Parameters& parameters, RenderWorkspace* workspa
         break;
     }
     case 4: {
+        // A published result must own its pixels independently of a workspace lease.
+        const auto jobs = borrowedPixels
+                              ? std::nullopt
+                              : embossAdjacentRows(image, parameters, options.singleThreaded);
+        if (jobs) {
+            diagnostics.parallelJobs += *jobs;
+            break;
+        }
         const QImage source = image;
         if (!snowCanvasDetachImage(image)) {
             return;

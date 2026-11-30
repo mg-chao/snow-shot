@@ -831,7 +831,16 @@ Runner makePenAppendRunner(std::uint32_t type) {
     };
 }
 
-enum class Workflow { Live, PinnedRebuild, PinnedZoom, Export, ExportScaled, LiveDrag, PinnedDrag };
+enum class Workflow {
+    Live,
+    PinnedRebuild,
+    PinnedZoom,
+    Export,
+    ExportScaled,
+    ExportLayered,
+    LiveDrag,
+    PinnedDrag,
+};
 
 Runner makeWorkflowRunner(std::string scenario, Workflow workflow, std::uint32_t type) {
     return [scenario = std::move(scenario), workflow,
@@ -879,11 +888,16 @@ Runner makeWorkflowRunner(std::string scenario, Workflow workflow, std::uint32_t
                 mouse(QEvent::MouseButtonPress, {30, 40}, Qt::LeftButton, Qt::LeftButton);
             } else {
                 fixture.filter(filterType);
-                if (workflow == Workflow::PinnedZoom || workflow == Workflow::ExportScaled)
+                if (workflow == Workflow::PinnedZoom || workflow == Workflow::ExportScaled ||
+                    workflow == Workflow::ExportLayered)
                     fixture.filter(SnowCanvasFilterType::Mosaic, true);
             }
         }
-        const QList<CanvasExportSource> sources{{fixture.renderer.image, bounds}};
+        QList<CanvasExportSource> sources{{fixture.renderer.image, bounds}};
+        if (workflow == Workflow::ExportLayered) {
+            sources.append({makePatternedImage(512, 320, 1.0, 13), QRectF(245.5, 157.25, 540, 320),
+                            QRectF(280.125, 170.875, 460, 285)});
+        }
         if (type == 5) {
             QElapsedTimer timeout;
             timeout.start();
@@ -918,6 +932,7 @@ Runner makeWorkflowRunner(std::string scenario, Workflow workflow, std::uint32_t
             case Workflow::Export:
                 return fixture.runtime.renderToImage(bounds, size, sources);
             case Workflow::ExportScaled:
+            case Workflow::ExportLayered:
                 return fixture.runtime.renderToImage(bounds, size * 1.5, sources);
             }
             return QImage();
@@ -1102,6 +1117,16 @@ std::vector<Scenario> makeScenarios() {
         addRenderer(full, "full-frame " + std::string(effectName(type)) + " at 1080p");
     }
 
+    RendererConfig fullLowGaussian;
+    fullLowGaussian.scenario = "renderer_full_gaussian_very_low_1080p";
+    fullLowGaussian.workload = "full_1080p_unscaled_gaussian";
+    fullLowGaussian.type = 1;
+    fullLowGaussian.filterWidth = 1920;
+    fullLowGaussian.filterHeight = 1080;
+    fullLowGaussian.strength = 0.2;
+    fullLowGaussian.exposed = QRegion(0, 0, 1920, 1080);
+    addRenderer(fullLowGaussian, "full-frame Gaussian without reduction at 1080p");
+
     for (std::uint32_t type : {0u, 1u}) {
         RendererConfig dirty;
         dirty.scenario = "renderer_dirty64_" + std::string(effectName(type)) + "_1080p";
@@ -1205,6 +1230,7 @@ std::vector<Scenario> makeScenarios() {
     addWorkflow("pinned_drag_gaussian", Workflow::PinnedDrag, 1);
     addWorkflow("pinned_zoom_mixed", Workflow::PinnedZoom, 1);
     addWorkflow("export_scaled_mixed", Workflow::ExportScaled, 1);
+    addWorkflow("export_scaled_layered", Workflow::ExportLayered, 1);
 
     return scenarios;
 }

@@ -103,7 +103,8 @@ class RenderWorkspace {
 
     QImage& argbScratchA(const QSize& size, qreal devicePixelRatio = 1.0);
     QImage& argbScratchB(const QSize& size, qreal devicePixelRatio = 1.0);
-    QImage& sceneScratch(const QSize& size, qreal devicePixelRatio = 1.0);
+    QImage& sceneScratch(const QSize& size, qreal devicePixelRatio = 1.0,
+                         bool* initiallyTransparent = nullptr);
     QImage& preLayerScratch(const QSize& size, qreal devicePixelRatio = 1.0);
     QImage& originalBackgroundScratch(const QSize& size, qreal devicePixelRatio = 1.0);
     QImage& alphaScratch(const QSize& size, qreal devicePixelRatio = 1.0);
@@ -120,7 +121,7 @@ class RenderWorkspace {
   private:
     struct PoolEntry;
     QImage& ensureImage(QImage& image, PoolEntry*& entry, int lease, const QSize& size,
-                        QImage::Format format, qreal dpr);
+                        QImage::Format format, qreal dpr, bool* initiallyTransparent = nullptr);
     void releaseLease(PoolEntry*& entry, QImage& image);
 
     std::size_t m_retainedByteLimit;
