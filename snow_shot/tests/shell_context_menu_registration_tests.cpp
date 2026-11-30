@@ -12,6 +12,11 @@
 namespace {
 using namespace shell_context_menu_tests;
 
+QString fileVerb(const QString& extension, const QString& action) {
+    return Registry::path(extension, snow_shot::app::edition::registryName() +
+                                         QStringLiteral(".File.") + action);
+}
+
 void require(bool condition, const char* message) {
     if (!condition) {
         std::cerr << message << '\n';
@@ -22,7 +27,7 @@ void require(bool condition, const char* message) {
 void actionsAndRollback() {
     Registry registry;
     auto options = registry.options();
-    options.useLocalCommandServer = false;
+    const auto executable = QDir::toNativeSeparators(options.executablePath);
     options.fileExtensions.append(QStringLiteral("md"));
     windows::ShellContextMenuRegistration registration(options);
     windows::ShellMenuPreferences prefs;
@@ -31,10 +36,6 @@ void actionsAndRollback() {
     legacy.values.insert(QStringLiteral("ProductId"),
                          stringValue(snow_shot::app::edition::productId()));
     registry.keys.insert(Registry::path(QStringLiteral("obsolete")), legacy);
-    const auto fileVerb = [](const QString& extension, const QString& action) {
-        return Registry::path(extension, snow_shot::app::edition::registryName() +
-                                             QStringLiteral(".File.") + action);
-    };
     registry.keys.insert(fileVerb(QStringLiteral("obsolete"), QStringLiteral("pin_to_screen")),
                          legacy);
     const auto oldWildcard = QStringLiteral("software\\snowshottests\\*\\shell\\") +
@@ -42,7 +43,7 @@ void actionsAndRollback() {
                              QStringLiteral(".pin_to_screen");
     registry.keys.insert(oldWildcard, legacy);
     prefs.actions = {'P', 'A', '.', '-', 'E', '-'};
-    require(registration.change(prefs).success && registry.keys.size() == 14 &&
+    require(registration.change(prefs).success && registry.keys.size() == 10 &&
                 !registry.keys.contains(oldWildcard),
             "four actions register on both images, two on documents, and stale wildcard verbs are "
             "removed");
@@ -56,7 +57,7 @@ void actionsAndRollback() {
     require(stringText(verb.values.value({})) == QStringLiteral("Pin to screen (&P)") &&
                 stringText(verb.values.value(QStringLiteral("MultiSelectModel"))) ==
                     QStringLiteral("Player"),
-            "pin uses the assigned menu key and receives whole Explorer selections");
+            "pin uses the assigned menu key and is offered for multi-selection");
     require(registry.keys.value(mdPin) == verb &&
                 !registry.keys.contains(
                     fileVerb(QStringLiteral("md"), QStringLiteral("edit_images"))) &&
@@ -64,30 +65,36 @@ void actionsAndRollback() {
                     fileVerb(QStringLiteral("obsolete"), QStringLiteral("pin_to_screen"))),
             "per-extension verbs use the same command and title, and only pinning is registered on "
             "documents");
-    const auto clsid = stringText(verb.values.value(QStringLiteral("ExplorerCommandHandler")));
-    const auto classPath = QStringLiteral("software\\snowshottests\\clsid\\") + clsid.toLower();
-    require(registry.keys.value(classPath).exists &&
-                stringText(registry.keys.value(classPath).values.value(QStringLiteral("Scope"))) ==
-                    QStringLiteral("image_files"),
-            "the verb resolves to its class and broad scope");
+    prefs.actions = {'P', 'A', '.', '.', 'E', '.'};
+    require(registration.change(prefs).success && registry.keys.size() == 14,
+            "all six actions register for images");
+    for (const auto* id : windows::shellActionIds) {
+        const auto action = QString::fromLatin1(id);
+        const auto key = registry.keys.value(fileVerb(QStringLiteral("png"), action));
+        const auto command = key.children.value(QStringLiteral("command"));
+        require(command.exists && stringText(command.values.value({})) ==
+                                      QStringLiteral("\"%1\" --explorer-file=%2 \"%3\"")
+                                          .arg(executable, action, QStringLiteral("%1")),
+                "each classic action passes one quoted path to the edition executable");
+    }
+    prefs.actions = {'P', 'A', '.', '-', 'E', '-'};
+    require(registration.change(prefs).success && registry.keys == broad,
+            "unchecked actions remove their classic commands");
     prefs.mode = windows::ShellContextMenuMode::ImageFiles;
     registry.writesBeforeFailure = 1;
     require(!registration.change(prefs).success && registry.keys == broad,
             "partial native writes roll back");
     require(!registration.change(prefs, [] { return false; }).success && registry.keys == broad,
-            "a failed preference commit restores every class and verb");
-    require(registration.change(prefs).success && registry.keys.size() == 12 &&
-                !registry.keys.contains(mdPin) && registry.keys.contains(pngPin) &&
-                stringText(registry.keys.value(classPath).values.value(QStringLiteral("Scope"))) ==
-                    QStringLiteral("images_only"),
+            "a failed preference commit restores every verb");
+    require(registration.change(prefs).success && registry.keys.size() == 8 &&
+                !registry.keys.contains(mdPin) && registry.keys.contains(pngPin),
             "scope updates reach Explorer");
     prefs.actions[0] = 'Q';
     require(registration.refreshLabels(prefs).success &&
                 stringText(registry.keys.value(pngPin).values.value({})) ==
                     QStringLiteral("Pin to screen (&Q)") &&
-                registry.keys.value(pngPin).values.value({}) ==
-                    registry.keys.value(classPath).values.value({}),
-            "label refresh updates the extension verb and its command class");
+                registry.keys.value(pngPin).children == verb.children,
+            "label refresh updates the extension verb and preserves its command");
     auto foreign = verb;
     foreign.values.insert(QStringLiteral("ProductId"), stringValue(QStringLiteral("foreign")));
     registry.keys.insert(pngPin, foreign);
@@ -99,63 +106,67 @@ void actionsAndRollback() {
             "disable removes only owned registrations");
 }
 
-void nativeAndEmulatedServers() {
+void migratesOwnedComVerbs() {
     Registry registry;
     auto options = registry.options();
-    options.useLocalCommandServer = true;
-    windows::ShellContextMenuRegistration emulated(options);
+    windows::ShellContextMenuRegistration registration(options);
     const windows::ShellMenuPreferences prefs;
-    require(emulated.change(prefs).success, "register an ARM64 host for the x64 installation");
-    const auto verbPath =
-        Registry::path(QStringLiteral("png"), snow_shot::app::edition::registryName() +
-                                                  QStringLiteral(".File.pin_to_screen"));
-    auto& verb = registry.keys[verbPath];
-    const auto clsid = stringText(verb.children.value(QStringLiteral("command"))
-                                      .values.value(QStringLiteral("DelegateExecute")));
-    const auto classPath = QStringLiteral("software\\snowshottests\\clsid\\") + clsid.toLower();
-    const auto server =
-        registry.keys.value(classPath).children.value(QStringLiteral("LocalServer32"));
-    const auto executable = QDir::toNativeSeparators(options.executablePath);
-    require(
-        !clsid.isEmpty() && !verb.values.contains(QStringLiteral("ExplorerCommandHandler")) &&
-            stringText(verb.values.value(QStringLiteral("MultiSelectModel"))) ==
-                QStringLiteral("Player") &&
-            !registry.keys.value(classPath).children.contains(QStringLiteral("InprocServer32")) &&
-            stringText(server.values.value(QStringLiteral("ServerExecutable"))) == executable &&
-            stringText(server.values.value({})) ==
-                QStringLiteral("\"%1\" --explorer-command-server 0").arg(executable),
-        "ARM64 Explorer activates the x64 verb out of process with one multi-selection");
-    verb.values.insert(QStringLiteral("Extended"), stringValue({}));
-    auto& custom = verb.children[QStringLiteral("custom")];
+    const auto pin = QStringLiteral("pin_to_screen");
+    const auto jpeg = fileVerb(QStringLiteral("jpg"), pin);
+    const auto png = fileVerb(QStringLiteral("png"), pin);
+    const QChar edition(snow_shot::app::edition::isMini ? u'C' : u'B');
+    const auto clsid =
+        QStringLiteral("{3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70%1%2}").arg(edition).arg(0);
+    const auto classPath =
+        options.classesRoot.toLower() + QStringLiteral("\\clsid\\") + clsid.toLower();
+    const auto foreignClass =
+        (options.classesRoot +
+         QStringLiteral("\\clsid\\{3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70%1%2}").arg(edition).arg(1))
+            .toLower();
+    windows::ShellContextMenuRegistryKey owned;
+    owned.exists = true;
+    owned.values.insert(QStringLiteral("ProductId"),
+                        stringValue(snow_shot::app::edition::productId()));
+    auto inprocVerb = owned;
+    inprocVerb.values.insert(QStringLiteral("ExplorerCommandHandler"), stringValue(clsid));
+    inprocVerb.values.insert(QStringLiteral("Extended"), stringValue({}));
+    auto& custom = inprocVerb.children[QStringLiteral("custom")];
     custom.exists = true;
     custom.values.insert(QStringLiteral("Opaque"), {3, QByteArray("\0\1\2", 3)});
-    const auto originalCustom = custom;
-    registry.keys[classPath].values.insert(QStringLiteral("OtherValue"),
-                                           stringValue(QStringLiteral("keep")));
-    require(emulated.change(prefs).success &&
-                registry.keys.value(verbPath).children.value(QStringLiteral("custom")) ==
-                    originalCustom &&
-                registry.keys.value(verbPath).values.contains(QStringLiteral("Extended")) &&
-                registry.keys.value(classPath).values.contains(QStringLiteral("OtherValue")),
-            "startup reconciliation preserves custom registry values and subkeys");
-    options.useLocalCommandServer = false;
-    windows::ShellContextMenuRegistration native(options);
+    auto delegateVerb = owned;
+    auto& previousCommand = delegateVerb.children[QStringLiteral("command")];
+    previousCommand.exists = true;
+    previousCommand.values.insert(QStringLiteral("DelegateExecute"), stringValue(clsid));
+    previousCommand.values.insert(QStringLiteral("OtherValue"),
+                                  stringValue(QStringLiteral("keep")));
+    auto shellClass = owned;
+    shellClass.children[QStringLiteral("InprocServer32")].exists = true;
+    shellClass.children[QStringLiteral("LocalServer32")].exists = true;
+    registry.keys.insert(png, inprocVerb);
+    registry.keys.insert(jpeg, delegateVerb);
+    registry.keys.insert(classPath, shellClass);
+    auto& foreign = registry.keys[foreignClass];
+    foreign.exists = true;
+    foreign.values.insert(QStringLiteral("ProductId"), stringValue(QStringLiteral("foreign")));
+    const auto before = registry.keys;
+    require(!registration.change(prefs, [] { return false; }).success && registry.keys == before,
+            "a failed migration restores both legacy activation paths");
+    require(registration.change(prefs).success && !registry.keys.contains(classPath) &&
+                registry.keys.value(foreignClass) == before.value(foreignClass),
+            "migration removes only the owned legacy class");
+    const auto migratedPng = registry.keys.value(png);
+    const auto pngCommand = migratedPng.children.value(QStringLiteral("command"));
+    const auto jpegCommand = registry.keys.value(jpeg).children.value(QStringLiteral("command"));
     require(
-        native.change(prefs).success &&
-            registry.keys.value(classPath).children.contains(QStringLiteral("InprocServer32")) &&
-            !registry.keys.value(classPath).children.contains(QStringLiteral("LocalServer32")) &&
-            stringText(registry.keys.value(verbPath).values.value(
-                QStringLiteral("ExplorerCommandHandler"))) == clsid &&
-            !registry.keys.value(verbPath).children.contains(QStringLiteral("command")) &&
-            registry.keys.value(verbPath).children.value(QStringLiteral("custom")) ==
-                originalCustom,
-        "installing the native edition removes the obsolete delegate and retains custom data");
-    require(
-        emulated.change(prefs).success &&
-            !registry.keys.value(classPath).children.contains(QStringLiteral("InprocServer32")) &&
-            !registry.keys.value(verbPath).values.contains(
-                QStringLiteral("ExplorerCommandHandler")),
-        "reverting to emulation removes the old in-process activation path");
+        !migratedPng.values.contains(QStringLiteral("ExplorerCommandHandler")) &&
+            migratedPng.values.contains(QStringLiteral("Extended")) &&
+            migratedPng.children.value(QStringLiteral("custom")) ==
+                before.value(png).children.value(QStringLiteral("custom")) &&
+            !jpegCommand.values.contains(QStringLiteral("DelegateExecute")) &&
+            jpegCommand.values.value({}) == pngCommand.values.value({}) &&
+            stringText(jpegCommand.values.value(QStringLiteral("OtherValue"))) ==
+                QStringLiteral("keep"),
+        "migration replaces both COM handlers with the classic command and preserves custom data");
 }
 
 #ifdef Q_OS_WIN
@@ -179,8 +190,8 @@ void isolatedNativeRegistry() {
     require(registration.change(prefs).success, "enable an isolated native verb");
     const auto before = registration.snapshot();
     require(before.valid && std::count_if(before.keys.cbegin(), before.keys.cend(),
-                                          [](const auto& key) { return key.exists; }) == 4,
-            "only three extension verbs and their COM server are registered");
+                                          [](const auto& key) { return key.exists; }) == 3,
+            "only the three classic extension verbs are registered");
     prefs.mode = windows::ShellContextMenuMode::Disabled;
     require(!registration.change(prefs, [] { return false; }).success &&
                 registration.snapshot().keys == before.keys,
@@ -208,7 +219,7 @@ void isolatedNativeRegistry() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     actionsAndRollback();
-    nativeAndEmulatedServers();
+    migratesOwnedComVerbs();
 #ifdef Q_OS_WIN
     isolatedNativeRegistry();
 #endif

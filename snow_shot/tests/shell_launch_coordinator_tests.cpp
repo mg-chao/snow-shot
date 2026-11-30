@@ -100,6 +100,33 @@ void prospectiveAdmissionAndReplayOwnDifferentStates() {
             "normal replay preserves supported paths and activation without private update flags");
 }
 
+void classicActionsSurviveDeferredReplay() {
+    const auto image = QDir::temp().filePath(QStringLiteral("图片 one.PNG"));
+    const auto document = QDir::temp().filePath(QStringLiteral("notes.MD"));
+    const auto stitch = QStringLiteral("--explorer-file=stitch_images");
+    const auto annotate = QStringLiteral("--explorer-file=pin_to_screen_and_annotate");
+    const auto first = Coordinator::parse({stitch, image, stitch, document});
+    const auto second = Coordinator::parse({annotate, document});
+    require(first.valid && first.paths == QStringList{image} &&
+                first.unsupportedPaths == QStringList{document} &&
+                second.paths == QStringList{document},
+            "only pin actions accept document paths");
+
+    Coordinator coordinator;
+    coordinator.retainStorage(first);
+    coordinator.retainStorage(second);
+    coordinator.retainStorage(first);
+    const QStringList ordered{stitch, image, annotate, document, stitch, image};
+    require(coordinator.takeStorage().replayArguments() == ordered,
+            "storage replay preserves the arrival order and repeated actions");
+
+    static_cast<void>(coordinator.retainUpdate(first));
+    static_cast<void>(coordinator.retainUpdate(second));
+    require(coordinator.retainUpdate(first).replayArguments() == ordered &&
+                coordinator.takeUpdate().replayArguments() == ordered,
+            "updater replay preserves classic action IDs and operands exactly");
+}
+
 void cumulativeAdmissionUsesSerializedTransferBudget() {
     Coordinator coordinator;
     const QString prefix = QDir::temp().filePath(QString());
@@ -144,6 +171,7 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     classificationPreservesLaunchPolicy();
     prospectiveAdmissionAndReplayOwnDifferentStates();
+    classicActionsSurviveDeferredReplay();
     cumulativeAdmissionUsesSerializedTransferBudget();
     firstFileCompletionFollowsPresentationOwnership();
     return EXIT_SUCCESS;

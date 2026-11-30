@@ -10,7 +10,6 @@
 #include <QStringList>
 #include <QtTypes>
 #include <functional>
-#include <optional>
 
 namespace snow_shot::platform::windows {
 
@@ -60,7 +59,6 @@ class ShellContextMenuRegistration final {
         QStringList fileExtensions;
         ShellContextMenuRegistryAccess registry;
         QString packagedPreferencePath;
-        std::optional<bool> useLocalCommandServer;
     };
 
     ShellContextMenuRegistration();
@@ -86,9 +84,8 @@ class ShellContextMenuRegistration final {
     [[nodiscard]] bool apply(const ShellMenuPreferences& preferences,
                              const ShellContextMenuRegistrationSnapshot& previous,
                              QString* error) const;
-    QString classPath(size_t index) const;
+    QString legacyClassPath(size_t index) const;
     QString actionPath(size_t index, const QString& extension) const;
-    QString classId(size_t index) const;
     QString m_classesRoot;
     QString m_associationsRoot;
     QString m_executable;
@@ -97,7 +94,6 @@ class ShellContextMenuRegistration final {
     QStringList m_extensions;
     ShellContextMenuRegistryAccess m_registry;
     QString m_packagedPreferencePath;
-    bool m_useLocalCommandServer;
 };
 
 } // namespace snow_shot::platform::windows

@@ -62,10 +62,14 @@ fn set(key: HKEY, name: &str, value: &str) {
 }
 
 fn read(key: HKEY, name: &str) -> String {
+    read_optional(key, name).unwrap()
+}
+
+fn read_optional(key: HKEY, name: &str) -> Option<String> {
     let name = wide(name);
     let mut value = [0_u16; 4096];
     let mut bytes = (value.len() * 2) as u32;
-    unsafe {
+    let status = unsafe {
         RegGetValueW(
             key,
             PCWSTR::null(),
@@ -75,10 +79,12 @@ fn read(key: HKEY, name: &str) -> String {
             Some(value.as_mut_ptr().cast()),
             Some(&mut bytes),
         )
-        .ok()
-        .unwrap();
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return None;
     }
-    String::from_utf16(&value[..bytes as usize / 2 - 1]).unwrap()
+    status.ok().unwrap();
+    Some(String::from_utf16(&value[..bytes as usize / 2 - 1]).unwrap())
 }
 
 fn deny_writes(key: HKEY, denied: bool) {
@@ -340,8 +346,6 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
             edition::PRODUCT,
         );
     }
-    unsafe { RegFlushKey(offline.0).ok().unwrap() };
-    drop(offline);
     let profile_key = create(
         HKEY_LOCAL_MACHINE,
         "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\S-1-5-21-200",
@@ -357,52 +361,80 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
         .display()
         .to_string()
         .replace('/', "\\");
-    let register_owner = |path: &str| {
-        let key = create(current.0, path);
+    let register_profile_owner = |classes, path: &str| {
+        let key = create(classes, path);
         set(key.0, "ProductId", edition::PRODUCT);
         set(key.0, "InstallationExecutable", &previous_path);
         key
     };
-    let old_wildcard = format!(r"*\shell\{}.stitch_images", edition::REGISTRY_NAME);
-    let scoped_verb = verb_path(
-        ".obsolete-format",
-        &format!("{}.File.stitch_images", edition::REGISTRY_NAME),
-    );
-    let modern_class = format!(r"CLSID\{id}");
-    for path in [&old_wildcard, &scoped_verb, &modern_class] {
-        let key = register_owner(path);
-        if path != &modern_class {
-            set(key.0, "ExplorerCommandHandler", &id);
-        } else {
-            let server = create(key.0, "InprocServer32");
-            set(
-                server.0,
-                "",
-                &previous_executable
-                    .with_file_name("SnowShotExplorerCommand.dll")
-                    .display()
-                    .to_string(),
-            );
-        }
+    let register_owner = |path: &str| register_profile_owner(current.0, path);
+    let classic_verb = format!("{}.File.edit_images", edition::REGISTRY_NAME);
+    let classic = verb_path(".classic", &classic_verb);
+    let interrupted_classic = verb_path(".interrupted-classic", &classic_verb);
+    let foreign_classic = verb_path(".foreign-classic", &classic_verb);
+    for (key_path, executable, action) in [
+        (&classic, &previous_path, "edit_images"),
+        (&interrupted_classic, &destination_path, "edit_images"),
+        (&foreign_classic, &previous_path, "split_images"),
+    ] {
+        let verb = register_owner(key_path);
+        set(
+            create(verb.0, "command").0,
+            "",
+            &format!("\"{executable}\" --explorer-file={action} \"%1\""),
+        );
     }
+    let old_wildcard = format!(r"*\shell\{}.stitch_images", edition::REGISTRY_NAME);
+    let stitch_verb = format!("{}.File.stitch_images", edition::REGISTRY_NAME);
+    let scoped_verb = verb_path(".png", &stitch_verb);
+    let denied_com_path = verb_path(".jpg", &stitch_verb);
+    let foreign_com_path = verb_path(".webp", &stitch_verb);
+    let legacy_class = format!(r"CLSID\{id}");
+    set(
+        register_owner(&old_wildcard).0,
+        "ExplorerCommandHandler",
+        &id,
+    );
+    let denied_com = register_owner(&denied_com_path);
+    set(denied_com.0, "ExplorerCommandHandler", &id);
+    let denied_com_command = create(denied_com.0, "command");
+    let foreign_com = register_owner(&foreign_com_path);
+    set(foreign_com.0, "ExplorerCommandHandler", &class_id(0));
     let blocked_path = verb_path(
         ".protected",
         &format!("{}.File.pin_to_screen", edition::REGISTRY_NAME),
     );
     let blocked = register_owner(&blocked_path);
-    set(blocked.0, "ExplorerCommandHandler", &class_id(0));
+    set(
+        create(blocked.0, "command").0,
+        "",
+        &format!("\"{previous_path}\" --explorer-file=pin_to_screen \"%1\""),
+    );
 
     let delegate_path = verb_path(
         ".png",
         &format!("{}.File.compress_images", edition::REGISTRY_NAME),
     );
-    let delegate = register_owner(&delegate_path);
-    set(
-        create(delegate.0, "command").0,
-        "DelegateExecute",
-        &class_id(5),
-    );
-    drop(delegate);
+    let dll = previous_executable.with_file_name("SnowShotExplorerCommand.dll");
+    for classes in [current.0, loaded.0, offline.0] {
+        let stitch = register_profile_owner(classes, &scoped_verb);
+        set(stitch.0, "", "Stitch images (&S)");
+        set(stitch.0, "MultiSelectModel", "Player");
+        set(stitch.0, "ExplorerCommandHandler", &id);
+        let legacy = register_profile_owner(classes, &legacy_class);
+        set(
+            create(legacy.0, "InprocServer32").0,
+            "",
+            dll.to_str().unwrap(),
+        );
+        let delegate = register_profile_owner(classes, &delegate_path);
+        set(delegate.0, "", "Compress images (&C)");
+        let command = create(delegate.0, "command");
+        set(command.0, "DelegateExecute", &class_id(5));
+        set(command.0, "CustomValue", "preserve");
+    }
+    unsafe { RegFlushKey(offline.0).ok().unwrap() };
+    drop(offline);
     let local_class = format!(r"CLSID\{}", class_id(5));
     let local_server = format!(r"{local_class}\LocalServer32");
     drop(register_owner(&local_class));
@@ -434,41 +466,29 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
     let denied = create(current.0, &verb_path(".png", edition::SHELL_VERB));
     deny_writes(denied.0, true);
     deny_writes(blocked.0, true);
+    deny_writes(denied_com_command.0, true);
     let failed = platform::migrate_installation_shell_verbs(&previous, &destination).unwrap_err();
+    assert!(exists(current.0, &denied_com_path));
+    deny_writes(denied_com_command.0, false);
     deny_writes(blocked.0, false);
     deny_writes(denied.0, false);
     assert_eq!(failed.code, "shell_registration_failed");
     assert_eq!(read(blocked.0, "InstallationExecutable"), previous_path);
-    // A denied modern key must not strand later actions or legacy verbs in the same profile.
-    assert_eq!(
-        read(create(current.0, &scoped_verb).0, "InstallationExecutable"),
-        destination_path
-    );
-    assert_eq!(
-        read(
-            create(current.0, &delegate_path).0,
-            "InstallationExecutable"
-        ),
-        destination_path
-    );
-    let server = create(current.0, &local_server);
-    assert_eq!(
-        read(server.0, ""),
-        format!("\"{destination_path}\" --explorer-command-server 5")
-    );
-    assert_eq!(read(server.0, "ServerExecutable"), destination_path);
-    drop(server);
-    assert_eq!(
-        read(
-            create(current.0, &interrupted_class).0,
-            "InstallationExecutable"
-        ),
-        destination_path
-    );
-    assert_eq!(
-        read(create(current.0, &interrupted_server).0, "ServerExecutable"),
-        destination_path
-    );
+    for key_path in [&classic, &interrupted_classic] {
+        let verb = create(current.0, key_path);
+        assert_eq!(read(verb.0, "InstallationExecutable"), destination_path);
+        assert_eq!(read(verb.0, "Icon"), format!("\"{destination_path}\",0"));
+        assert_eq!(
+            read(create(verb.0, "command").0, ""),
+            format!("\"{destination_path}\" --explorer-file=edit_images \"%1\"")
+        );
+    }
+    // Leave the class available to the verb that could not be converted. Other actions proceed.
+    assert_eq!(read(denied_com.0, "ExplorerCommandHandler"), id);
+    assert!(exists(current.0, &legacy_class));
+    for obsolete in [&old_wildcard, &local_class, &interrupted_class] {
+        assert!(!exists(current.0, obsolete), "{obsolete}");
+    }
     assert_eq!(
         read(
             create(current.0, &foreign_class).0,
@@ -503,6 +523,31 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
     platform::migrate_installation_shell_verbs(&previous, &destination).unwrap();
     let offline = load_hive(&hive_path);
     for classes in [current.0, loaded.0, offline.0] {
+        assert!(!exists(classes, &legacy_class));
+        for (path, action, label) in [
+            (&scoped_verb, "stitch_images", "Stitch images (&S)"),
+            (&delegate_path, "compress_images", "Compress images (&C)"),
+        ] {
+            assert!(exists(classes, path));
+            let migrated = create(classes, path);
+            assert_eq!(read(migrated.0, ""), label);
+            assert_eq!(read(migrated.0, "InstallationExecutable"), destination_path);
+            assert_eq!(
+                read(migrated.0, "Icon"),
+                format!("\"{destination_path}\",0")
+            );
+            assert_eq!(read_optional(migrated.0, "ExplorerCommandHandler"), None);
+            let command = create(migrated.0, "command");
+            assert_eq!(read_optional(command.0, "DelegateExecute"), None);
+            assert_eq!(
+                read(command.0, ""),
+                format!("\"{destination_path}\" --explorer-file={action} \"%1\"")
+            );
+        }
+        let stitch = create(classes, &scoped_verb);
+        assert_eq!(read(stitch.0, "MultiSelectModel"), "Player");
+        let command = create(classes, &format!(r"{delegate_path}\command"));
+        assert_eq!(read(command.0, "CustomValue"), "preserve");
         let migrated = create(classes, &verb_path(".png", edition::SHELL_VERB));
         assert_eq!(
             read(migrated.0, "InstallationExecutable"),
@@ -534,25 +579,22 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
         );
     }
     drop(offline);
-    assert!(!exists(current.0, &old_wildcard));
-    let scoped = create(current.0, &scoped_verb);
     assert_eq!(
-        read(scoped.0, "Icon"),
-        format!(
-            "\"{}\",0",
-            destination_executable
-                .display()
-                .to_string()
-                .replace('/', "\\")
-        )
+        read(denied_com.0, "InstallationExecutable"),
+        destination_path
     );
-    drop(scoped);
+    assert_eq!(read_optional(denied_com.0, "ExplorerCommandHandler"), None);
     // Old-root uninstall cannot remove registrations migrated to the new root.
     platform::remove_installation_shell_verbs(&previous).unwrap();
     assert!(exists(current.0, &verb_path(".png", edition::SHELL_VERB)));
     assert!(exists(current.0, &foreign_class));
+    assert!(exists(current.0, &classic));
+    assert!(exists(current.0, &interrupted_classic));
+    assert!(exists(current.0, &scoped_verb));
     assert!(exists(current.0, &delegate_path));
-    assert!(exists(current.0, &local_class));
+    assert_eq!(read(foreign_com.0, "ExplorerCommandHandler"), class_id(0));
+    assert_eq!(read(foreign_com.0, "InstallationExecutable"), previous_path);
+    assert!(!exists(foreign_com.0, "command"));
     std::fs::create_dir_all(&destination).unwrap();
     transaction::uninstall(&destination, false).unwrap();
     assert!(exists(current.0, &verb_path(".png", edition::SHELL_VERB)));
@@ -564,16 +606,15 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
     assert_eq!(cleanup.unwrap_err().code, "shell_registration_failed");
     assert!(exists(current.0, &blocked_path));
     assert!(!exists(current.0, &verb_path(".png", edition::SHELL_VERB)));
-    assert!(!exists(current.0, &old_wildcard));
-    assert!(!exists(current.0, &scoped_verb));
-    assert!(!exists(current.0, &modern_class));
-    assert!(!exists(current.0, &delegate_path));
-    assert!(!exists(current.0, &local_class));
-    assert!(!exists(current.0, &interrupted_class));
+    assert!(!exists(current.0, &classic));
+    assert!(!exists(current.0, &interrupted_classic));
+    assert!(exists(current.0, &foreign_classic));
     transaction::uninstall(&destination, true).unwrap();
     assert!(!exists(current.0, &blocked_path));
     let offline = load_hive(&hive_path);
     for classes in [current.0, loaded.0, offline.0] {
+        assert!(!exists(classes, &scoped_verb));
+        assert!(!exists(classes, &delegate_path));
         for extension in [".png", ".obsolete-format"] {
             assert!(!exists(classes, &verb_path(extension, edition::SHELL_VERB)));
         }

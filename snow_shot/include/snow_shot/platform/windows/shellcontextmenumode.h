@@ -2,7 +2,7 @@
 #define SNOW_SHOT_PLATFORM_WINDOWS_SHELLCONTEXTMENUMODE_H
 
 #include <array>
-#include <string_view>
+#include <cstddef>
 
 namespace snow_shot::platform::windows {
 
@@ -14,6 +14,7 @@ enum class ShellAction { Pin, Annotate, Stitch, Split, Edit, Compress };
 inline constexpr std::array<const char*, 6> shellActionIds{
     "pin_to_screen",  "pin_to_screen_and_annotate", "stitch_images", "split_images", "edit_images",
     "compress_images"};
+inline constexpr char shellFileArgumentPrefix[] = "--explorer-file=";
 inline constexpr size_t actionIndex(ShellAction action) {
     return static_cast<size_t>(action);
 }

@@ -4084,41 +4084,6 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
             require(maintenance == 1, "startup maintenance runs only once");
             closePins();
         }
-#ifdef Q_OS_WIN
-        {
-            const auto previousLocal = qgetenv("LOCALAPPDATA");
-            qputenv("LOCALAPPDATA", directory.path().toUtf8());
-            const auto restoreLocal = qScopeGuard([&] { qputenv("LOCALAPPDATA", previousLocal); });
-            const QDir batches(directory.filePath(QStringLiteral("SnowShot/ExplorerSelections")));
-            require(batches.mkpath(QStringLiteral(".")), "create an isolated Explorer inbox");
-            snow_shot::app::ApplicationController controller(application);
-            const auto submitStitch = [&](const QStringList& paths) {
-                const auto token = QUuid::createUuid().toString();
-                QFile batch(batches.filePath(token));
-                require(batch.open(QIODevice::WriteOnly), "write Explorer selection");
-                QTextStream stream(&batch);
-                stream.setEncoding(QStringConverter::Utf16LE);
-                stream << "2\n";
-                for (const auto& item : paths)
-                    stream << item << '\n';
-                stream.flush();
-                batch.close();
-                controller.handleLaunchRequest({QStringLiteral("--explorer-selection"), token});
-                require(!batch.exists(), "consume the batch exactly once");
-            };
-            submitStitch({path, directory.filePath(QStringLiteral("notes.md")),
-                          directory.filePath(QStringLiteral("missing.png")), path});
-            auto* stitching =
-                controller.findChild<snow_shot::presentation::ImageStitchingWindowCoordinator*>();
-            require(stitching && stitching->window(), "Explorer dispatch opens stitching");
-            auto* window = stitching->window();
-            waitUntil([&] { return window->document()->items().size() == 2; },
-                      "mixed Explorer batch loads all readable images into one document");
-            submitStitch({path});
-            waitUntil([&] { return window->document()->items().size() == 3; },
-                      "another Explorer selection appends to the same open document");
-        }
-#endif
         {
             ScreenshotController controller;
             int completed = 0;
@@ -4133,6 +4098,63 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
             require(completed == 3, "empty launches also finish");
             closePins();
         }
+#ifdef Q_OS_WIN
+        {
+            const auto previousLocal = qgetenv("LOCALAPPDATA");
+            qputenv("LOCALAPPDATA", directory.path().toUtf8());
+            const auto restoreLocal = qScopeGuard([&] { qputenv("LOCALAPPDATA", previousLocal); });
+            const QDir batches(directory.filePath(QStringLiteral("SnowShot/ExplorerSelections")));
+            require(batches.mkpath(QStringLiteral(".")), "create an isolated Explorer inbox");
+            snow_shot::app::ApplicationController controller(application);
+            const auto stitch = QStringLiteral("--explorer-file=stitch_images");
+            const auto first = directory.filePath(QStringLiteral("first 图片.png"));
+            const auto second = directory.filePath(QStringLiteral("second image.png"));
+            auto firstImage = fixture();
+            auto secondImage = fixture();
+            firstImage.fill(Qt::red);
+            secondImage.fill(Qt::blue);
+            require(firstImage.save(first, "PNG") && secondImage.save(second, "PNG"),
+                    "write distinct classic Stitch images fixtures");
+            controller.start({stitch, first});
+            auto* stitching =
+                controller.findChild<snow_shot::presentation::ImageStitchingWindowCoordinator*>();
+            require(stitching && stitching->window(), "classic Stitch opens a stitching session");
+            auto* window = stitching->window();
+            controller.handleLaunchRequest({stitch, second});
+            controller.handleLaunchRequest(
+                {stitch, directory.filePath(QStringLiteral("notes.md"))});
+            waitUntil([&] { return window->document()->items().size() == 2; },
+                      "separate classic invocations finish in one document");
+            const auto& items = window->document()->items();
+            require(stitching->window() == window &&
+                        items[0].image.pixelColor(0, 0) == firstImage.pixelColor(0, 0) &&
+                        items[1].image.pixelColor(0, 0) == secondImage.pixelColor(0, 0),
+                    "cold and forwarded launches append to the same window in arrival order");
+
+            const auto submitStitchBatch = [&](const QStringList& paths) {
+                const auto token = QUuid::createUuid().toString();
+                QFile batch(batches.filePath(token));
+                require(batch.open(QIODevice::WriteOnly), "write Explorer selection");
+                QTextStream stream(&batch);
+                stream.setEncoding(QStringConverter::Utf16LE);
+                stream << "2\n";
+                for (const auto& item : paths)
+                    stream << item << '\n';
+                stream.flush();
+                batch.close();
+                controller.handleLaunchRequest({QStringLiteral("--explorer-selection"), token});
+                require(!batch.exists(), "consume the batch exactly once");
+            };
+            submitStitchBatch({path, directory.filePath(QStringLiteral("notes.md")),
+                               directory.filePath(QStringLiteral("missing.png")), path});
+            waitUntil([&] { return window->document()->items().size() == 4; },
+                      "a legacy selection token adds its readable images");
+            controller.handleLaunchRequest({stitch, path});
+            waitUntil([&] { return window->document()->items().size() == 5; },
+                      "another classic invocation appends to the open document");
+            closePins();
+        }
+#endif
         return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--image-editor-pin-tests"))) {

@@ -26,14 +26,11 @@ isSupportedPath(std::wstring_view path,
 [[nodiscard]] HRESULT createEditCommand(HMODULE module, ProcessLauncher launcher,
                                         IExplorerCommand** command,
                                         PreferenceReader preferenceReader = nullptr,
-                                        ShellAction action = ShellAction::Pin,
-                                        char edition = 'A') noexcept;
-[[nodiscard]] HRESULT serveExplorerCommand(REFCLSID registration, ShellAction action, bool mini);
+                                        ShellAction action = ShellAction::Pin) noexcept;
 
 } // namespace snow_shot::platform::windows::explorer
 
 extern "C" HRESULT __stdcall DllGetClassObject(REFCLSID clsid, REFIID iid, void** object);
 extern "C" HRESULT __stdcall DllCanUnloadNow();
-extern "C" HRESULT __stdcall SnowShotRunExplorerCommandServer(ULONG index, BOOL mini);
 
 #endif
