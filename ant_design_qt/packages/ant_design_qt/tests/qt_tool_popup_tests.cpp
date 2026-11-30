@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QHelpEvent>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QListView>
 #include <QMouseEvent>
@@ -165,6 +166,7 @@ class QtToolPopupTest final : public QObject {
   void releasePopoverResourcesBetweenSessions();
   void popoverFactoryContentEventsCanReleaseSurface();
   void releaseSelectResourcesBetweenSessions();
+  void selectCurrentRowChangeCanReleaseSurface();
   void selectPopupFactoryCanReleaseSurface();
   void selectPopupContentEventsCanReleaseSurface();
   void selectEmptyContentEventsCanReleaseSurface();
@@ -2058,6 +2060,35 @@ void QtToolPopupTest::releaseSelectResourcesBetweenSessions() {
           Qt::SingleShotConnection);
   select.showPopup();
   QVERIFY(!select.popupVisible());
+}
+
+void QtToolPopupTest::selectCurrentRowChangeCanReleaseSurface() {
+  QWidget host;
+  AdSelect select(&host);
+  select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+  select.setOptions({makeOption(QStringLiteral("one"), QStringLiteral("One")),
+                     makeOption(QStringLiteral("two"), QStringLiteral("Two"))});
+  select.setCurrentValue(QStringLiteral("two"));
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  for (bool reopen : {false, true}) {
+    QPointer<QListView> retired = select.view();
+    connect(
+        retired->selectionModel(), &QItemSelectionModel::currentChanged, &select,
+        [&] {
+          select.releasePopupResources();
+          if (reopen) select.showPopup();
+        },
+        Qt::SingleShotConnection);
+    select.showPopup();
+    QCOMPARE(select.popupVisible(), reopen);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!retired);
+    if (reopen) {
+      QCOMPARE(select.view()->currentIndex().data().toString(), QStringLiteral("Two"));
+    }
+  }
 }
 
 void QtToolPopupTest::selectPopupFactoryCanReleaseSurface() {

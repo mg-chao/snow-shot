@@ -2334,6 +2334,22 @@ void destroyedPickerOwnersAndPopupEntryCancelPendingInput() {
                 fixture.coordinator.colorPicker()->isHidden(),
             "screenshot UI entry must cancel queued samples even while the picker is hidden");
 }
+
+void terminalOverlayHideReusesMoveControls() {
+    Fixture fixture;
+    fixture.coordinator.showToolbar();
+    auto* toolbar = fixture.coordinator.toolbar();
+    toolbar->setActiveTool(ScreenshotToolPalette::Tool::Move);
+    const auto name = QStringLiteral("screenshotMoveActionControls");
+    const QPointer<QWidget> moveRow = toolbar->findChild<QWidget*>(name);
+    require(moveRow && moveRow->isVisible(), "the Move options must be visible before capture end");
+
+    fixture.coordinator.hideOverlayWindows(fixture.displays);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!toolbar->isVisible() && moveRow && toolbar->findChild<QWidget*>(name) == moveRow,
+            "resetting the hidden toolbar must reuse the existing Move row");
+}
+
 void terminalOverlayHideReleasesCapturePopupResources() {
     Fixture fixture;
     fixture.coordinator.showToolbar();
@@ -2490,6 +2506,7 @@ int main(int argc, char* argv[]) {
     application.setQuitOnLastWindowClosed(false);
     selection_presentation_test::IsolatedStorage storage;
     if (application.arguments().contains(QStringLiteral("--capture-popup-cleanup-only"))) {
+        terminalOverlayHideReusesMoveControls();
         terminalOverlayHideReleasesCapturePopupResources();
         return 0;
     }

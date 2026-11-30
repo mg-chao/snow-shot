@@ -1360,13 +1360,18 @@ void OverlayPopupController::applySurfaceVisibility(QWidget* popup, bool shouldS
                                                     bool raiseWhenShowing) {
   const QPointer<OverlayPopupController> lifetime(this);
   const QPointer<QWidget> guardedPopup(popup);
-  if (shouldShow && delegate_) {
+  if (shouldShow) {
+    const auto surfaceCanStillOpen = [&]() {
+      return lifetime && guardedPopup && popupVisible_ && pendingPopupVisible_ != false &&
+             delegate_ && delegate_->popupSurfaceWidget() == guardedPopup;
+    };
+    if (!surfaceCanStillOpen()) return;
     shouldShow = delegate_->popupSurfaceCanShow();
-    if (!lifetime || !guardedPopup || !popupVisible_) return;
+    if (!surfaceCanStillOpen()) return;
     if (shouldShow && popupUsesTopLevelToolLayer()) {
       if (auto* guard = AdPopupSurfaceGuard::forScope(popupScopeWindow())) {
         shouldShow = guard->canShow(popup);
-        if (!lifetime || !guardedPopup || !popupVisible_) return;
+        if (!surfaceCanStillOpen()) return;
       }
     }
   }

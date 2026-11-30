@@ -5127,16 +5127,28 @@ void AdSelect::refreshRows() {
   }
 
   rows_ = nextRows;
+  const QPointer<AdSelect> lifetime(this);
+  const quint64 generation = popupReleaseGeneration_;
+  const auto refreshIsCurrent = [&]() { return lifetime && popupReleaseGeneration_ == generation; };
   if (listModel_) {
     listModel_->setRows(rows_);
   }
+  if (!refreshIsCurrent()) {
+    return;
+  }
   syncCurrentListRow(preservedCurrentValue, preserveScrollPosition);
+  if (!refreshIsCurrent()) {
+    return;
+  }
   syncPopupSelectionState();
   if (listView_ && listView_->viewport()) {
     syncPopupOptionCursor(listView_->viewport()->mapFromGlobal(QCursor::pos()));
   }
   if (popupIsVisible()) {
     syncPopupGeometry();
+    if (!refreshIsCurrent()) {
+      return;
+    }
   }
   if (preserveScrollPosition && preservedScrollValue >= 0 && popupScrollArea_) {
     if (QScrollBar* scrollBar = popupScrollArea_->verticalScrollBar()) {
@@ -5233,13 +5245,22 @@ void AdSelect::syncCurrentListRow(const QVariant& preferredValue, bool preserveS
 
   if (targetRow >= 0) {
     const QModelIndex targetIndex = listModel_->index(targetRow, 0);
-    listView_->setCurrentIndex(targetIndex);
-    if (mode_ == Mode::Single && listView_->selectionModel()) {
-      listView_->selectionModel()->select(targetIndex, QItemSelectionModel::ClearAndSelect);
+    const QPointer<AdSelect> lifetime(this);
+    const QPointer<QListView> view = listView_;
+    const auto viewIsCurrent = [&]() { return lifetime && view && listView_ == view; };
+    view->setCurrentIndex(targetIndex);
+    if (!viewIsCurrent()) {
+      return;
+    }
+    if (mode_ == Mode::Single && view->selectionModel()) {
+      view->selectionModel()->select(targetIndex, QItemSelectionModel::ClearAndSelect);
+      if (!viewIsCurrent()) {
+        return;
+      }
     }
     if (!preserveScrollPosition && popupScrollArea_) {
-      const QRect targetRect = listView_->visualRect(targetIndex);
-      if (targetRect.isValid()) {
+      const QRect targetRect = view->visualRect(targetIndex);
+      if (viewIsCurrent() && targetRect.isValid()) {
         const int margin = visualStyle_ ? std::max(2, visualStyle_->metrics.optionHeight / 2) : 8;
         popupScrollArea_->ensureVisible(targetRect.center().x(), targetRect.center().y(), 0,
                                         margin);

@@ -8732,10 +8732,6 @@ bool ScreenshotToolPalette::evictSecondaryToolbarContents(SecondaryToolbarEvicti
     }
 
     m_releasingSecondaryResources = true;
-    m_styleReconcilePending = false;
-    m_styleReconcileSource.reset();
-    m_actionToolbarTargetVisible = false;
-    m_styleToolbarTargetVisible = false;
 
     QVector<QWidget*> widgets;
     const auto takeLayoutWidgets = [&widgets](QBoxLayout* layout) {
@@ -8759,12 +8755,24 @@ bool ScreenshotToolPalette::evictSecondaryToolbarContents(SecondaryToolbarEvicti
         takeLayoutItems(takeLayoutItems, layout);
         layout->invalidate();
     };
-    takeLayoutWidgets(m_selectActionLayout);
-    takeLayoutWidgets(m_rectangleStyleLayout);
+    const bool endingCapture = reason == SecondaryToolbarEviction::CaptureEnd;
+    // The idle toolbar reuses Move. Keep its row when it is the only materialized family.
+    const bool keepMoveRow = endingCapture && m_activeTool == Tool::Move &&
+                             m_moveOptionsToolbarVisible && m_moveActionControls != nullptr &&
+                             m_actionFamilyStates.size() == 1 && m_styleFamilyStates.isEmpty();
+    if (keepMoveRow) {
+        widgets.push_back(m_moveActionControls);
+    } else {
+        m_styleReconcilePending = false;
+        m_styleReconcileSource.reset();
+        m_actionToolbarTargetVisible = false;
+        m_styleToolbarTargetVisible = false;
+        takeLayoutWidgets(m_selectActionLayout);
+        takeLayoutWidgets(m_rectangleStyleLayout);
+    }
 
     // Close popups while their editor components and callbacks are still valid. This also
     // balances text-edit popup interactions before any owner subtree is detached or destroyed.
-    const bool endingCapture = reason == SecondaryToolbarEviction::CaptureEnd;
     if (endingCapture) {
         // Close editors with deferred commits before dismissing dialogs that can move focus.
         for (QWidget* widget : std::as_const(widgets)) {
@@ -8811,6 +8819,11 @@ bool ScreenshotToolPalette::evictSecondaryToolbarContents(SecondaryToolbarEvicti
         }
     }
     m_styleControls->clearTextStylePopupInteractions();
+
+    if (keepMoveRow) {
+        m_releasingSecondaryResources = false;
+        return false;
+    }
 
     // Publish null palette bindings before destroying the child widget subtrees. Destruction can
     // synchronously invoke focus, popup, or layout callbacks. The style-component bindings stay

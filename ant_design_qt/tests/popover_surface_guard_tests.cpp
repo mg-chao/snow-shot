@@ -225,6 +225,44 @@ void showGuardGatesInitialAndVisibleNativeTransitions() {
   require(surface->isVisible(), "default guard preserves existing popup behavior");
 }
 
+void releaseDuringShowGuardKeepsRetiredSurfaceHidden() {
+  for (bool scoped : {false, true}) {
+    QWidget host;
+    QPushButton trigger(&host);
+    host.show();
+    flush();
+    QPointer<QWidget> retired;
+    bool released = false;
+    AdPopover popup(&trigger);
+    popup.setSourceWidget(&trigger);
+    popup.setPopupLayerMode(AdPopover::PopupLayerMode::QtTool);
+    popup.setTriggers({});
+    popup.setText(QStringLiteral("Content"));
+    const auto releaseVisibleSurface = [&](QWidget* surface) {
+      if (!released && surface->isVisible()) {
+        released = true;
+        retired = surface;
+        popup.releasePopupResources();
+      }
+      return true;
+    };
+    std::unique_ptr<adqt::widgets::AdPopupSurfaceGuard> scopeGuard;
+    if (scoped) {
+      scopeGuard =
+          std::make_unique<adqt::widgets::AdPopupSurfaceGuard>(&host, releaseVisibleSurface);
+    } else {
+      popup.setSurfaceShowGuard(releaseVisibleSurface);
+    }
+    popup.show();
+    require(retired && !retired->isVisible() && !popup.surfaceWidget() && !popup.isVisible(),
+            "releasing the visible surface during the guard must hide it immediately");
+    popup.show();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!retired && popup.surfaceWidget() && popup.surfaceWidget()->isVisible(),
+            "deleting the retired surface must preserve the reopened popup");
+  }
+}
+
 void scopedGuardCoversLazyNestedAndReplacementSurfaces() {
   QWidget host;
   QPushButton trigger(&host);
@@ -318,6 +356,7 @@ int main(int argc, char** argv) {
   globalPlacementOverrideHasOneGeometryAuthority();
   hiddenPreparationAndNativeRetention();
   showGuardGatesInitialAndVisibleNativeTransitions();
+  releaseDuringShowGuardKeepsRetiredSurfaceHidden();
   scopedGuardCoversLazyNestedAndReplacementSurfaces();
   return 0;
 }

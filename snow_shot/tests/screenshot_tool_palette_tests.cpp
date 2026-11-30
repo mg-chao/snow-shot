@@ -16693,11 +16693,14 @@ void endingCaptureDiscardsAnActiveNumericPopupPreview() {
     require(!preview && commits == 0 && surface && !surface->isVisible(),
             "capture cleanup must cancel the drag and hide the popup immediately");
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    require(!surface && !slider && !popup, "cleanup must release numeric popup resources");
+    require(!surface && !slider && popup && !popup->surfaceWidget() && !popup->contentWidget(),
+            "the reusable Move trigger must release its popup surface and slider");
 
     palette.setActiveTool(Tool::Move);
     QApplication::processEvents();
-    popup = hoverNumericTrigger(numericControlWithLabel(palette, "Selection background opacity"));
+    require(numericControlWithLabel(palette, "Selection background opacity") == trigger &&
+                hoverNumericTrigger(trigger) == popup,
+            "the next capture must reuse the Move trigger and its popup binding");
     slider = numericSlider(popup->contentWidget());
     require(slider && slider->value() == 20 && commits == 0,
             "the next capture must open at the last committed slider value");

@@ -668,6 +668,7 @@ if(ADQT_BUILD_TESTS)
     add_test(NAME adqt-select-popup-lifetime-tests
         COMMAND adqt-qt-tool-popup-tests selectSurvivesPopupContainerDestructionOrder
                 releaseSelectResourcesBetweenSessions
+                selectCurrentRowChangeCanReleaseSurface
                 selectPopupFactoryCanReleaseSurface
                 selectPopupContentEventsCanReleaseSurface
                 selectEmptyContentEventsCanReleaseSurface
