@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/capture/nativecapturefailure.h"
 #include "directcapturenative.h"
 #include "captureframeimage.h"
 #include "captureframegeometry.h"
@@ -9,12 +10,6 @@
 #include <utility>
 
 namespace snow_shot::presentation {
-namespace {
-QString nativeError() {
-    return QString::fromUtf8(snow_capture_last_error_message());
-}
-
-} // namespace
 
 DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
     DirectCaptureFrame result;
@@ -81,7 +76,8 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         targetSnapshot.reset(snow_capture_target_screenshot(&targetRequest));
         const bool rejected = admission.rejected.load(std::memory_order_acquire);
         if (!targetSnapshot || rejected) {
-            result.error = rejected ? QStringLiteral("resource_limit") : nativeError();
+            result.failure =
+                rejected ? CaptureFailure(QStringLiteral("resource_limit")) : lastCaptureFailure();
             return result;
         }
     }
@@ -95,7 +91,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
             desktopSnapshot.reset(
                 snow_capture_desktop_session_capture(session.get(), &nativeRequest));
         if (!desktopSnapshot) {
-            result.error = nativeError();
+            result.failure = lastCaptureFailure();
             return result;
         }
     }
@@ -105,7 +101,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         SnowCaptureFrameInfo info{};
         if (!snow_capture_screenshot_result_display_info(displaySnapshot, index, &info) ||
             !capture::validFrameInfo(info)) {
-            result.error = nativeError();
+            result.failure = lastCaptureFailure();
             break;
         }
         DirectCaptureDisplay display;
@@ -120,13 +116,13 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         geometry.version = SNOW_CAPTURE_FRAME_GEOMETRY_VERSION;
         geometry.struct_size = sizeof(geometry);
         if (!snow_capture_screenshot_result_display_geometry(displaySnapshot, index, &geometry)) {
-            result.error = nativeError();
+            result.failure = lastCaptureFailure();
             break;
         }
         const auto logicalBounds = capture::logicalFrameRect(geometry);
         if (!logicalBounds) {
-            result.error = QCoreApplication::translate("DirectCaptureController",
-                                                       "The captured display geometry is invalid");
+            result.failure = QCoreApplication::translate(
+                "DirectCaptureController", "The captured display geometry is invalid");
             break;
         }
         display.logicalBounds = *logicalBounds;
@@ -163,7 +159,7 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         info.version = SNOW_CAPTURE_WINDOW_FRAME_INFO_VERSION;
         info.struct_size = sizeof(info);
         if (!snow_capture_screenshot_result_focused_window_info(targetSnapshot.get(), &info)) {
-            result.error = nativeError();
+            result.failure = lastCaptureFailure();
             return result;
         }
         result.image = capture::imageFromFrameLease(
@@ -181,13 +177,13 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
         geometry.struct_size = sizeof(geometry);
         if (!snow_capture_screenshot_result_focused_window_geometry(targetSnapshot.get(),
                                                                     &geometry)) {
-            result.error = nativeError();
+            result.failure = lastCaptureFailure();
             return result;
         }
         const auto logicalBounds = capture::logicalFrameRect(geometry);
         if (!logicalBounds) {
-            result.error = QCoreApplication::translate("DirectCaptureController",
-                                                       "The captured window geometry is invalid");
+            result.failure = QCoreApplication::translate("DirectCaptureController",
+                                                         "The captured window geometry is invalid");
             return result;
         }
         result.logicalBounds = *logicalBounds;

@@ -2,6 +2,12 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFrameTimeoutKind {
+    Exhausted,
+    BlockingCall,
+}
+
 /// One failed display enumeration and its automatic retry deadline.
 /// Cloned errors share this record so cached reads are not new failed attempts.
 /// A new display notification or explicit refresh may supersede the deadline.
@@ -39,6 +45,9 @@ pub enum CaptureError {
     AccessLost,
 
     Timeout,
+
+    #[cfg(windows)]
+    FirstFrameTimeout(Arc<crate::first_frame::FirstFrameTimeout>),
 
     UnsupportedFormat(String),
 
@@ -94,6 +103,8 @@ impl CaptureError {
             | Self::MonitorLost
             | Self::DisplayRefreshPending(_)
             | Self::ResolutionChanged(_, _) => CaptureErrorClass::Transient,
+            #[cfg(windows)]
+            Self::FirstFrameTimeout(_) => CaptureErrorClass::Fatal,
             Self::Canceled | Self::PermissionDenied | Self::BufferOverflow | Self::Platform(_) => {
                 CaptureErrorClass::Fatal
             }
@@ -102,6 +113,14 @@ impl CaptureError {
 
     pub fn is_retryable(&self) -> bool {
         matches!(self.class(), CaptureErrorClass::Transient)
+    }
+
+    pub fn first_frame_timeout_kind(&self) -> Option<FirstFrameTimeoutKind> {
+        match self {
+            #[cfg(windows)]
+            Self::FirstFrameTimeout(timeout) => Some(timeout.kind),
+            _ => None,
+        }
     }
 
     /// Whether another capture backend can recover the same valid request.
@@ -138,6 +157,10 @@ impl fmt::Display for CaptureError {
             Self::NoPrimaryMonitor => write!(f, "no primary monitor found"),
             Self::AccessLost => write!(f, "capture access lost"),
             Self::Timeout => write!(f, "failed to acquire desktop frame within timeout"),
+            #[cfg(windows)]
+            Self::FirstFrameTimeout(_) => {
+                write!(f, "failed to acquire desktop frame within timeout")
+            }
             Self::UnsupportedFormat(fmt_name) => {
                 write!(f, "unsupported desktop texture format: {fmt_name}")
             }

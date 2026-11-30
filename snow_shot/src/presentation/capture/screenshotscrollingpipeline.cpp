@@ -66,7 +66,7 @@ struct ScrollCaptureResult {
     bool wakeConsumer = false;
     bool streamPressure = false;
     bool fatalError = false;
-    QString errorMessage;
+    CaptureFailure failure;
 };
 
 class OwnedScrollFrame {
@@ -566,7 +566,13 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
                            {QStringLiteral("height"), viewport.height()}});
         m_diagnostics = {};
         m_sourceActivity = snow_shot::runtime::RuntimeActivityTracker::shared().acquire();
-        m_source = factory();
+        auto opened = factory();
+        if (auto* failure = std::get_if<CaptureFailure>(&opened)) {
+            m_sourceActivity = {};
+            m_callback({generation, false, false, true, std::move(*failure)});
+            return;
+        }
+        m_source = std::get<std::unique_ptr<ScrollingFrameSource>>(std::move(opened));
         if (!m_source) {
             m_sourceActivity = {};
             m_callback({generation, false, false, true,
@@ -639,9 +645,10 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
             case ScrollingSourceEvent::Kind::Error:
             case ScrollingSourceEvent::Kind::Ended:
                 result.fatalError = true;
-                result.errorMessage = event.error.isEmpty()
-                                          ? QStringLiteral("scrolling source ended unexpectedly")
-                                          : event.error;
+                result.failure =
+                    event.failure.failed()
+                        ? std::move(event.failure)
+                        : CaptureFailure(QStringLiteral("scrolling source ended unexpectedly"));
                 break;
             case ScrollingSourceEvent::Kind::Timeout:
                 ++m_diagnostics.timeouts;
@@ -674,7 +681,7 @@ class ScreenshotScrollingCaptureProducer final : public QObject {
         // Never silently discard frames after a native display reconfiguration.
         if (!source.image.isNull() && source.image.size() != m_viewport) {
             result.fatalError = true;
-            result.errorMessage =
+            result.failure =
                 QStringLiteral("scrolling viewport changed after display reconfiguration");
             return;
         }
@@ -818,7 +825,7 @@ struct ScreenshotScrollingPipeline::Impl {
             return;
         if (result.fatalError) {
             if (errorCallback)
-                errorCallback(generation, std::move(result.errorMessage));
+                errorCallback(generation, std::move(result.failure));
             return;
         }
         if (result.streamPressure) {

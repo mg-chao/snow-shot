@@ -265,11 +265,12 @@ std::shared_ptr<Source> initializeSource(const snow_shot::presentation::LiveWind
         QString error;
     };
     const auto initialization = std::make_shared<Initialization>();
-    source->initialize([initialization](bool initialized, const QString& message) {
-        initialization->success = initialized;
-        initialization->error = message;
-        initialization->finished = true;
-    });
+    source->initialize(
+        [initialization](bool initialized, const snow_shot::CaptureFailure& message) {
+            initialization->success = initialized;
+            initialization->error = message.detail;
+            initialization->finished = true;
+        });
     live_pinned_tests::wait([&] { return initialization->finished; },
                             "native pinned source initializes");
     if (!initialization->success)

@@ -89,7 +89,7 @@ class ReplaySource final : public ScrollingFrameSource {
             std::lock_guard lock(m_state.mutex);
             ScrollingSourceEvent event;
             event.kind = ScrollingSourceEvent::Kind::Error;
-            event.error = QString::fromUtf8(error.what());
+            event.failure = QString::fromUtf8(error.what());
             m_state.queue.push_back(std::move(event));
             m_state.wake.notify_all();
         }

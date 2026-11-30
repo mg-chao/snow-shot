@@ -143,6 +143,25 @@ void shutterPreferenceAppliesToEachRequest() {
     }
 }
 
+void blockingFirstFrameTimeoutFinishesSilently() {
+    Fixture f;
+    DirectCaptureRequest request;
+    request.shutterSoundNotification = false;
+    f.workflow.enqueue(request);
+    f.workflow.enqueue(request);
+    DirectCaptureFrame timedOut;
+    timedOut.failure = QStringLiteral("capture timeout");
+    timedOut.failure.kind = snow_shot::CaptureFailure::Kind::BlockingFirstFrameTimeout;
+    f.acquired(timedOut);
+    QCoreApplication::processEvents();
+    require(f.events == QStringList({"acquire", "acquire"}) && f.completed == 1,
+            "a blocking first-frame timeout must finish silently and advance the queue");
+    timedOut.failure.kind = snow_shot::CaptureFailure::Kind::FirstFrameTimeout;
+    f.acquired(timedOut);
+    require(f.events.back() == "error" && f.completed == 2 && f.workflow.pendingCount() == 0,
+            "ordinary timeout must use the usual capture failure path");
+}
+
 void outputsKeepRawPixelsAndProcessEveryRequest() {
     Fixture f;
     DirectCaptureRequest first;
@@ -412,6 +431,7 @@ void shutdownDuringNotificationsStopsOutputs() {
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    blockingFirstFrameTimeoutFinishesSilently();
     shutterPlaysImmediatelyForEveryRequest();
     shutterPreferenceAppliesToEachRequest();
     outputsKeepRawPixelsAndProcessEveryRequest();

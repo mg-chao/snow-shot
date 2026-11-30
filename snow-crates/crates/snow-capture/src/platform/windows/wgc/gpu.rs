@@ -24,6 +24,7 @@ impl GpuWgcCapturer {
     pub(crate) fn new(
         monitor: &super::super::monitor::ResolvedMonitor,
         device: SharedDevice,
+        acquisition: &Acquisition,
     ) -> CaptureResult<Self> {
         validate_support()?;
         let target = WorkerTarget::Monitor {
@@ -31,7 +32,7 @@ impl GpuWgcCapturer {
             monitor: monitor.handle.0 as usize,
             hdr_metadata: monitor.hdr_metadata,
         };
-        let mut worker = WgcWorker::new_with_device(target, Some(&device))?;
+        let mut worker = WgcWorker::new_with_device(target, Some(&device), acquisition)?;
         worker.capture_mode = CaptureMode::Continuous;
         worker.resynchronize()?;
         Ok(Self {
@@ -51,11 +52,17 @@ impl GpuWgcCapturer {
         self.follow_size = Some(size);
     }
 
-    pub(crate) fn capture(&mut self, crop: Rect) -> CaptureResult<GpuMonitorFrame> {
+    pub(crate) fn capture(
+        &mut self,
+        crop: Rect,
+        acquisition: &Acquisition,
+    ) -> CaptureResult<GpuMonitorFrame> {
+        self.worker.acquisition = acquisition.clone();
         self.device.check().map_err(CaptureError::platform)?;
         let pumped = self.worker.pump_frames();
         if self.worker.closed || matches!(pumped, Err(CaptureError::AccessLost)) {
-            let mut worker = WgcWorker::new_with_device(self.target, Some(&self.device))?;
+            let mut worker =
+                WgcWorker::new_with_device(self.target, Some(&self.device), acquisition)?;
             worker.capture_mode = CaptureMode::Continuous;
             worker.resynchronize()?;
             self.worker = worker;
@@ -188,6 +195,7 @@ mod tests {
         unsafe { device.context().CopyResource(staging, texture) };
         let mut frame = Frame::empty();
         surface::map_staging_to_frame_blocking(
+            &Default::default(),
             device.context(),
             staging,
             None,

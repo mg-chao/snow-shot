@@ -191,6 +191,7 @@ fn update_adaptive_map_spin_polls(max_polls: usize, success_attempt: Option<usiz
 
 #[inline(always)]
 fn map_resource_read_with_spin(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     resource: &ID3D11Resource,
     map_context: &'static str,
@@ -232,25 +233,29 @@ fn map_resource_read_with_spin(
         update_adaptive_map_spin_polls(max_polls, None);
     }
 
-    mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe { context.Map(resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
-        .context(map_context)
-        .map_err(CaptureError::platform)?;
-    #[cfg(feature = "stage-timing")]
-    crate::pixel_counters::readback();
-    Ok(mapped)
+    map_resource_read_blocking(acquisition, context, resource, map_context)
 }
 
 #[inline(always)]
 fn map_resource_read_blocking(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     resource: &ID3D11Resource,
     map_context: &'static str,
 ) -> CaptureResult<D3D11_MAPPED_SUBRESOURCE> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    unsafe { context.Map(resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) }
-        .context(map_context)
-        .map_err(CaptureError::platform)?;
+    let mut needs_unmap = false;
+    let result = acquisition.blocking_call(|| {
+        let result = unsafe { context.Map(resource, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) };
+        needs_unmap = result.is_ok();
+        result.context(map_context).map_err(CaptureError::platform)
+    });
+    if let Err(error) = result {
+        if needs_unmap {
+            unsafe { context.Unmap(resource, 0) };
+        }
+        return Err(error);
+    }
     #[cfg(feature = "stage-timing")]
     crate::pixel_counters::readback();
     Ok(mapped)
@@ -760,6 +765,7 @@ pub(crate) fn copy_mapped_surface_to_frame(
 /// When `staging_resource` is `Some`, the pre-cached `ID3D11Resource` is
 /// used directly, avoiding a COM `QueryInterface` (`cast()`) on every call.
 fn map_staging_to_frame_internal(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -784,9 +790,9 @@ fn map_staging_to_frame_internal(
 
     let map_begin = crate::timing::stage_checkpoint();
     let mapped = if use_spin_map {
-        map_resource_read_with_spin(context, resource, map_context)?
+        map_resource_read_with_spin(acquisition, context, resource, map_context)?
     } else {
-        map_resource_read_blocking(context, resource, map_context)?
+        map_resource_read_blocking(acquisition, context, resource, map_context)?
     };
     crate::timing::stage_record_since("readback.map", map_begin);
 
@@ -801,6 +807,7 @@ fn map_staging_to_frame_internal(
 }
 
 pub(crate) fn map_staging_to_frame(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -810,6 +817,7 @@ pub(crate) fn map_staging_to_frame(
     map_context: &'static str,
 ) -> CaptureResult<()> {
     map_staging_to_frame_internal(
+        acquisition,
         context,
         staging,
         staging_resource,
@@ -860,6 +868,7 @@ pub(crate) fn try_map_staging_to_frame(
 /// completes within a handful of polls; falling back to blocking `Map()` keeps
 /// worst-case behavior unchanged.
 pub(crate) fn map_staging_to_frame_blocking(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -869,6 +878,7 @@ pub(crate) fn map_staging_to_frame_blocking(
     map_context: &'static str,
 ) -> CaptureResult<()> {
     map_staging_to_frame_internal(
+        acquisition,
         context,
         staging,
         staging_resource,
@@ -883,6 +893,7 @@ pub(crate) fn map_staging_to_frame_blocking(
 /// Map a populated staging texture and convert a source sub-rectangle into
 /// the destination frame at `blit.dst_x`/`blit.dst_y`.
 fn map_staging_rect_to_frame_internal(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -945,9 +956,9 @@ fn map_staging_rect_to_frame_internal(
 
     let map_begin = crate::timing::stage_checkpoint();
     let mapped = if use_spin_map {
-        map_resource_read_with_spin(context, resource, map_context)?
+        map_resource_read_with_spin(acquisition, context, resource, map_context)?
     } else {
-        map_resource_read_blocking(context, resource, map_context)?
+        map_resource_read_blocking(acquisition, context, resource, map_context)?
     };
     crate::timing::stage_record_since("readback.map", map_begin);
 
@@ -1041,6 +1052,7 @@ fn map_staging_rect_to_frame_internal(
 }
 
 pub(crate) fn map_staging_rect_to_frame(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -1051,6 +1063,7 @@ pub(crate) fn map_staging_rect_to_frame(
     map_context: &'static str,
 ) -> CaptureResult<()> {
     map_staging_rect_to_frame_internal(
+        acquisition,
         context,
         staging,
         staging_resource,
@@ -1064,6 +1077,7 @@ pub(crate) fn map_staging_rect_to_frame(
 }
 
 pub(crate) fn map_staging_rect_to_frame_blocking(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -1074,6 +1088,7 @@ pub(crate) fn map_staging_rect_to_frame_blocking(
     map_context: &'static str,
 ) -> CaptureResult<()> {
     map_staging_rect_to_frame_internal(
+        acquisition,
         context,
         staging,
         staging_resource,
@@ -1091,6 +1106,7 @@ pub(crate) fn map_staging_rect_to_frame_blocking(
 ///
 /// Returns the number of dirty rectangles that were actually converted.
 pub(crate) fn map_staging_dirty_rects_to_frame(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -1105,6 +1121,7 @@ pub(crate) fn map_staging_dirty_rects_to_frame(
     frame.ensure_capacity(desc.Width, desc.Height, options.output_pixel_format)?;
     mark_frame_srgb(frame);
     map_staging_dirty_rects_to_frame_with_offset(
+        acquisition,
         context,
         staging,
         staging_resource,
@@ -1126,6 +1143,7 @@ pub(crate) fn map_staging_dirty_rects_to_frame(
 /// Dirty rectangles are in source texture coordinates. They are written to
 /// `frame` at `(dst_origin_x + rect.x, dst_origin_y + rect.y)`.
 pub(crate) fn map_staging_dirty_rects_to_frame_with_offset(
+    acquisition: &crate::first_frame::Acquisition,
     context: &ID3D11DeviceContext,
     staging: &ID3D11Texture2D,
     staging_resource: Option<&ID3D11Resource>,
@@ -1170,7 +1188,7 @@ pub(crate) fn map_staging_dirty_rects_to_frame_with_offset(
     };
 
     let map_begin = crate::timing::stage_checkpoint();
-    let mapped = map_resource_read_with_spin(context, resource, map_context)?;
+    let mapped = map_resource_read_with_spin(acquisition, context, resource, map_context)?;
     crate::timing::stage_record_since("readback.map", map_begin);
 
     let convert_begin = crate::timing::stage_checkpoint();

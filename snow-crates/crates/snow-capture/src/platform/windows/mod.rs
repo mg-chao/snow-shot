@@ -14,6 +14,7 @@ pub(crate) mod surface;
 pub(crate) mod wgc;
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
 use crate::backend::{
@@ -22,6 +23,7 @@ use crate::backend::{
 };
 use crate::capture_session::CaptureTargetInfo;
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::Acquisition;
 use crate::frame::{CapturePixelFormat, Frame};
 use crate::monitor::MonitorId;
 use crate::region::MonitorLayout;
@@ -66,7 +68,6 @@ fn window_rect(hwnd: HWND, kind: CaptureBackendKind) -> CaptureResult<RECT> {
 }
 
 const AUTO_KIND_ERROR: &str = "auto backend selection is handled separately";
-const SNAPSHOT_ACQUISITION_BUDGET: Duration = Duration::from_millis(750);
 const DEFAULT_WINDOW_AUTO_PRIORITY: [CaptureBackendKind; 3] = [
     CaptureBackendKind::WindowsGraphicsCapture,
     CaptureBackendKind::DxgiDuplication,
@@ -113,8 +114,7 @@ struct AutomaticWindowsCapturer {
     topology_generation: Option<u64>,
     desktop_screenshot_auto: bool,
     capture_mode: CaptureMode,
-    #[cfg(test)]
-    snapshot_budget: Duration,
+    acquisition: Acquisition,
     gpu_hdr_conversion_enabled: bool,
     hdr_tonemap_lut_enabled: bool,
     wgc_update_mode: WgcUpdateMode,
@@ -142,8 +142,7 @@ impl AutomaticWindowsCapturer {
             topology_generation,
             desktop_screenshot_auto: false,
             capture_mode: CaptureMode::Snapshot,
-            #[cfg(test)]
-            snapshot_budget: SNAPSHOT_ACQUISITION_BUDGET,
+            acquisition: Acquisition::default(),
             gpu_hdr_conversion_enabled: true,
             hdr_tonemap_lut_enabled: true,
             wgc_update_mode: WgcUpdateMode::Auto,
@@ -200,10 +199,15 @@ impl AutomaticWindowsCapturer {
         }
     }
 
-    fn ensure_candidate(&mut self, index: usize) -> CaptureResult<&mut Box<dyn MonitorCapturer>> {
+    fn ensure_candidate(
+        &mut self,
+        index: usize,
+        source: &Acquisition,
+    ) -> CaptureResult<&mut Box<dyn MonitorCapturer>> {
         if self.candidates[index].capturer.is_none() {
             let kind = self.candidates[index].kind;
-            let mut capturer = self.create_candidate(kind)?;
+            let mut capturer = source.blocking_call(|| self.create_candidate(kind))?;
+            capturer.set_acquisition(source.clone());
             capturer.set_wgc_update_mode(self.wgc_update_mode)?;
             capturer.set_gpu_hdr_conversion(self.gpu_hdr_conversion_enabled)?;
             capturer.set_hdr_tonemap_lut(self.hdr_tonemap_lut_enabled)?;
@@ -222,71 +226,66 @@ impl AutomaticWindowsCapturer {
             .ok_or(CaptureError::WorkerDead)
     }
 
-    fn attempt_order(&self) -> Vec<usize> {
-        let mut order = Vec::with_capacity(self.candidates.len());
-        if let Some(preferred) = self.preferred
-            && let Some(index) = self
-                .candidates
-                .iter()
-                .position(|candidate| candidate.kind == preferred)
-        {
-            order.push(index);
-        }
-        for index in 0..self.candidates.len() {
-            if !order.contains(&index) {
-                order.push(index);
-            }
-        }
-        order
+    fn attempt_order(&self) -> impl Iterator<Item = usize> + use<> {
+        let preferred = self
+            .candidates
+            .iter()
+            .position(|candidate| Some(candidate.kind) == self.preferred);
+        let remaining = (0..self.candidates.len()).filter(move |&i| Some(i) != preferred);
+        preferred.into_iter().chain(remaining)
     }
 
-    fn attempt_group(&self, operation: Operation) -> Option<AttemptGroup> {
-        if self.capture_mode != CaptureMode::Snapshot {
-            return None;
-        }
-        #[cfg(not(test))]
-        let budget = SNAPSHOT_ACQUISITION_BUDGET;
-        #[cfg(test)]
-        let budget = self.snapshot_budget;
-        Some(AttemptGroup::new(
-            operation,
-            (operation != Operation::Prepare).then_some(budget),
-        ))
-    }
-
-    fn skip_expired_candidate(
-        group: Option<AttemptGroup>,
-        kind: CaptureBackendKind,
-        errors: &mut Vec<(CaptureBackendKind, CaptureError)>,
-    ) -> bool {
-        if let Some(group) = group
-            && group.budget_expired()
-        {
-            group.skip_for_budget(kind);
-            errors.push((
-                kind,
-                CaptureError::BackendUnavailable("skipped: acquisition budget exhausted".into()),
-            ));
-            return true;
-        }
-        false
-    }
-
-    fn try_candidate<T>(
+    fn try_candidates<T>(
         &mut self,
-        group: Option<AttemptGroup>,
-        index: usize,
-        capture: impl FnOnce(&mut dyn MonitorCapturer) -> CaptureResult<T>,
-        handled: impl FnOnce(&T) -> bool,
+        operation: Operation,
+        mut capture: impl FnMut(&mut dyn MonitorCapturer, &Acquisition) -> CaptureResult<T>,
+        handled: impl Fn(&T) -> bool,
     ) -> CaptureResult<T> {
-        let attempt = group.map(|group| group.begin(self.candidates[index].kind));
-        let result = self.ensure_candidate(index).and_then(|capturer| {
-            if let Some(attempt) = &attempt {
-                attempt.initialized();
+        self.acquisition.check()?;
+        self.refresh_topology_state()
+            .map_err(|error| self.acquisition.after_error(error))?;
+        let group =
+            (self.capture_mode == CaptureMode::Snapshot).then(|| AttemptGroup::new(operation));
+        let mut errors = Vec::new();
+        for index in self.attempt_order() {
+            let kind = self.candidates[index].kind;
+            let attempt = group.map(|group| group.begin(kind));
+            let result = self.acquisition.source(kind).and_then(|source| {
+                let result = self.ensure_candidate(index, &source).and_then(|capturer| {
+                    capturer.set_acquisition(source.clone());
+                    source.check()?;
+                    if let Some(attempt) = &attempt {
+                        attempt.initialized();
+                    }
+                    capture(capturer.as_mut(), &source)
+                });
+                result.map_err(|error| source.after_error(error))
+            });
+            match snapshot_diagnostics::finish_attempt(attempt, result, &handled) {
+                Ok(value) => {
+                    if operation == Operation::Prepare {
+                        self.release_candidate_access(index);
+                        self.record_prepared(index);
+                    } else {
+                        self.record_success(index);
+                        if handled(&value) {
+                            self.last_successful = self.selected;
+                        }
+                    }
+                    return Ok(value);
+                }
+                Err(error) if error.allows_backend_fallback() => {
+                    self.discard_candidate(index);
+                    errors.push((kind, error));
+                }
+                Err(error) => {
+                    self.discard_all_candidates();
+                    return Err(error);
+                }
             }
-            capture(capturer.as_mut())
-        });
-        snapshot_diagnostics::finish_attempt(attempt, result, handled)
+        }
+        self.discard_all_candidates();
+        Err(all_backends_failed(&self.target, &errors))
     }
 
     fn record_success(&mut self, index: usize) {
@@ -343,181 +342,58 @@ impl AutomaticWindowsCapturer {
         reuse: Option<Frame>,
         destination_has_history: bool,
     ) -> CaptureResult<Frame> {
-        self.refresh_topology_state()?;
-        let group = self.attempt_group(Operation::Frame);
-        let continuous = self.capture_mode == CaptureMode::Continuous;
-        let mut valid_history = destination_has_history;
-        let mut reusable = reuse;
-        let mut errors = Vec::new();
-
-        for index in self.attempt_order() {
-            let kind = self.candidates[index].kind;
-            if Self::skip_expired_candidate(group, kind, &mut errors) {
-                continue;
-            }
-            let attempt_frame = reusable.take();
-            let rollback = (!continuous)
-                .then(|| attempt_frame.as_ref().cloned())
-                .flatten();
-            let result = self.try_candidate(
-                group,
-                index,
-                |capturer| capturer.capture_with_history_hint(attempt_frame, valid_history),
-                |_| true,
-            );
-            match result {
-                Ok(frame) => {
-                    self.record_success(index);
-                    self.last_successful = self.selected;
-                    return Ok(frame);
+        let snapshot = self.capture_mode == CaptureMode::Snapshot;
+        let mut history = destination_has_history;
+        let mut reuse = reuse;
+        self.try_candidates(
+            Operation::Frame,
+            |capturer, source| {
+                let frame = reuse.take();
+                if snapshot {
+                    reuse = frame.clone();
                 }
-                Err(error) if error.allows_backend_fallback() => {
-                    self.discard_candidate(index);
-                    reusable = rollback;
-                    if continuous {
-                        valid_history = false;
-                    }
-                    errors.push((kind, error));
+                let result = source.finish(capturer.capture_with_history_hint(frame, history));
+                if !snapshot {
+                    history = false;
                 }
-                Err(error) => {
-                    self.discard_all_candidates();
-                    return Err(error);
-                }
-            }
-        }
-
-        self.discard_all_candidates();
-        Err(all_backends_failed(&self.target, &errors))
+                result
+            },
+            |_| true,
+        )
     }
 
-    fn capture_region(
+    fn capture_blit(
         &mut self,
-        blit: CaptureBlitRegion,
+        operation: Operation,
         destination: &mut Frame,
-        destination_has_history: bool,
+        mut history: bool,
+        mut capture: impl FnMut(
+            &mut dyn MonitorCapturer,
+            &mut Frame,
+            bool,
+        ) -> CaptureResult<Option<CaptureSampleMetadata>>,
     ) -> CaptureResult<Option<CaptureSampleMetadata>> {
-        self.refresh_topology_state()?;
-        let group = self.attempt_group(Operation::Region);
-        let continuous = self.capture_mode == CaptureMode::Continuous;
-        let mut valid_history = destination_has_history;
-        let mut errors = Vec::new();
-        for index in self.attempt_order() {
-            let kind = self.candidates[index].kind;
-            if Self::skip_expired_candidate(group, kind, &mut errors) {
-                continue;
-            }
-            // Snapshot retains transactional pixels. Continuous outputs are unpublished
-            // until success, so a failed region only invalidates its incremental history.
-            let rollback = (!continuous).then(|| destination.clone());
-            let metadata = destination.metadata.clone();
-            let result = self.try_candidate(
-                group,
-                index,
-                |capturer| capturer.capture_region_into(blit, destination, valid_history),
-                Option::is_some,
-            );
-            match result {
-                Ok(sample) => {
-                    self.record_success(index);
-                    if sample.is_some() {
-                        self.last_successful = self.selected;
-                    }
-                    return Ok(sample);
-                }
-                Err(error) if error.allows_backend_fallback() => {
-                    if let Some(rollback) = rollback {
-                        *destination = rollback;
+        let snapshot = self.capture_mode == CaptureMode::Snapshot;
+        self.try_candidates(
+            operation,
+            |capturer, source| {
+                // Snapshot fallback restores the caller's pixels. A continuous destination
+                // stays unpublished until a candidate can reconstruct the complete region.
+                let rollback = snapshot.then(|| destination.clone());
+                let metadata = destination.metadata.clone();
+                let result = source.finish(capture(capturer, destination, history));
+                if result.is_err() {
+                    if let Some(frame) = rollback {
+                        *destination = frame;
                     } else {
                         destination.metadata = metadata;
-                        valid_history = false;
+                        history = false;
                     }
-                    self.discard_candidate(index);
-                    errors.push((kind, error));
                 }
-                Err(error) => {
-                    if let Some(rollback) = rollback {
-                        *destination = rollback;
-                    } else {
-                        destination.metadata = metadata;
-                    }
-                    self.discard_all_candidates();
-                    return Err(error);
-                }
-            }
-        }
-        self.discard_all_candidates();
-        Err(all_backends_failed(&self.target, &errors))
-    }
-
-    fn capture_desktop_region(
-        &mut self,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
-        destination: &mut Frame,
-        destination_has_history: bool,
-    ) -> CaptureResult<Option<CaptureSampleMetadata>> {
-        self.refresh_topology_state()?;
-        let group = self.attempt_group(Operation::DesktopRegion);
-        let continuous = self.capture_mode == CaptureMode::Continuous;
-        let mut valid_history = destination_has_history;
-        let mut errors = Vec::new();
-        for index in self.attempt_order() {
-            let kind = self.candidates[index].kind;
-            if Self::skip_expired_candidate(group, kind, &mut errors) {
-                continue;
-            }
-            // Snapshot retains transactional pixels. Continuous outputs are unpublished
-            // until success, so a failed region only invalidates its incremental history.
-            let rollback = (!continuous).then(|| destination.clone());
-            let metadata = destination.metadata.clone();
-            let result = self.try_candidate(
-                group,
-                index,
-                |capturer| {
-                    capturer.capture_desktop_region_into(
-                        x,
-                        y,
-                        width,
-                        height,
-                        destination,
-                        valid_history,
-                    )
-                },
-                Option::is_some,
-            );
-            match result {
-                Ok(sample) => {
-                    self.record_success(index);
-                    if sample.is_some() {
-                        self.last_successful = self.selected;
-                    }
-                    return Ok(sample);
-                }
-                Err(error) if error.allows_backend_fallback() => {
-                    if let Some(rollback) = rollback {
-                        *destination = rollback;
-                    } else {
-                        destination.metadata = metadata;
-                        valid_history = false;
-                    }
-                    self.discard_candidate(index);
-                    errors.push((kind, error));
-                }
-                Err(error) => {
-                    if let Some(rollback) = rollback {
-                        *destination = rollback;
-                    } else {
-                        destination.metadata = metadata;
-                    }
-                    self.discard_all_candidates();
-                    return Err(error);
-                }
-            }
-        }
-        self.discard_all_candidates();
-        Err(all_backends_failed(&self.target, &errors))
+                result
+            },
+            Option::is_some,
+        )
     }
 
     fn apply_to_prepared(
@@ -534,6 +410,10 @@ impl AutomaticWindowsCapturer {
 }
 
 impl MonitorCapturer for AutomaticWindowsCapturer {
+    fn set_acquisition(&mut self, acquisition: Acquisition) {
+        self.acquisition = acquisition;
+    }
+
     fn backend_kind(&self) -> CaptureBackendKind {
         self.selected.unwrap_or(CaptureBackendKind::Auto)
     }
@@ -558,35 +438,11 @@ impl MonitorCapturer for AutomaticWindowsCapturer {
     }
 
     fn prewarm_environment(&mut self) -> CaptureResult<()> {
-        self.refresh_topology_state()?;
-        let group = self.attempt_group(Operation::Prepare);
-        let mut errors = Vec::new();
-        for index in self.attempt_order() {
-            let kind = self.candidates[index].kind;
-            let result = self.try_candidate(
-                group,
-                index,
-                |capturer| capturer.prewarm_environment(),
-                |_| true,
-            );
-            match result {
-                Ok(()) => {
-                    self.release_candidate_access(index);
-                    self.record_prepared(index);
-                    return Ok(());
-                }
-                Err(error) if error.allows_backend_fallback() => {
-                    self.discard_candidate(index);
-                    errors.push((kind, error));
-                }
-                Err(error) => {
-                    self.discard_all_candidates();
-                    return Err(error);
-                }
-            }
-        }
-        self.discard_all_candidates();
-        Err(all_backends_failed(&self.target, &errors))
+        self.try_candidates(
+            Operation::Prepare,
+            |capturer, source| source.finish(capturer.prewarm_environment()),
+            |_| true,
+        )
     }
 
     fn capture(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame> {
@@ -607,7 +463,12 @@ impl MonitorCapturer for AutomaticWindowsCapturer {
         destination: &mut Frame,
         destination_has_history: bool,
     ) -> CaptureResult<Option<CaptureSampleMetadata>> {
-        self.capture_region(blit, destination, destination_has_history)
+        self.capture_blit(
+            Operation::Region,
+            destination,
+            destination_has_history,
+            |capturer, frame, history| capturer.capture_region_into(blit, frame, history),
+        )
     }
 
     fn capture_desktop_region_into(
@@ -619,7 +480,14 @@ impl MonitorCapturer for AutomaticWindowsCapturer {
         destination: &mut Frame,
         destination_has_history: bool,
     ) -> CaptureResult<Option<CaptureSampleMetadata>> {
-        self.capture_desktop_region(x, y, width, height, destination, destination_has_history)
+        self.capture_blit(
+            Operation::DesktopRegion,
+            destination,
+            destination_has_history,
+            |capturer, frame, history| {
+                capturer.capture_desktop_region_into(x, y, width, height, frame, history)
+            },
+        )
     }
 
     fn set_capture_mode(&mut self, mode: CaptureMode) -> CaptureResult<()> {
@@ -990,6 +858,7 @@ mod tests {
         outcomes: VecDeque<CaptureResult<()>>,
         prewarm_outcomes: VecDeque<CaptureResult<()>>,
         failure_stage: Option<Stage>,
+        advance_clock: Option<(Arc<Mutex<std::time::Instant>>, Duration)>,
     }
 
     struct ScriptedCapturer {
@@ -1020,6 +889,9 @@ mod tests {
                 let mut state = self.state.lock().unwrap();
                 state.calls += 1;
                 state.active = true;
+                if let Some((clock, delay)) = &state.advance_clock {
+                    *clock.lock().unwrap() += *delay;
+                }
                 (
                     state.outcomes.pop_front().unwrap_or(Ok(())),
                     state.failure_stage,
@@ -1093,6 +965,43 @@ mod tests {
     struct ScriptedAutoBackend {
         scripts: Vec<(CaptureBackendKind, Arc<Mutex<CandidateState>>)>,
         fixed: bool,
+    }
+
+    #[test]
+    fn first_frame_budget_gates_automatic_fallback() {
+        use CaptureBackendKind::{DxgiDuplication as Dxgi, WindowsGraphicsCapture as Wgc};
+        for elapsed in [Duration::from_millis(750), Duration::from_secs(1)] {
+            let (deadline, clock) = crate::first_frame::FirstFrameDeadline::test_clock(
+                &crate::CaptureTarget::PrimaryMonitor,
+                crate::CaptureWorkload::Snapshot,
+                Duration::from_secs(1),
+            );
+            let preferred = Arc::new(Mutex::new(CandidateState {
+                outcomes: VecDeque::from([Err(CaptureError::BackendUnavailable(
+                    "early error".into(),
+                ))]),
+                advance_clock: Some((clock.clone(), elapsed)),
+                ..Default::default()
+            }));
+            let fallback = Arc::new(Mutex::new(CandidateState::default()));
+            let mut auto = scripted_auto(&[(Dxgi, preferred.clone()), (Wgc, fallback.clone())]);
+            auto.set_acquisition(Acquisition::new(Some(deadline.clone())));
+            let result = auto.capture(None);
+            assert_eq!(preferred.lock().unwrap().calls, 1);
+            if elapsed < Duration::from_secs(1) {
+                assert!(result.is_ok());
+                assert_eq!(auto.backend_kind(), Wgc);
+                assert_eq!(deadline.remaining(), Duration::from_millis(250));
+                assert_eq!(fallback.lock().unwrap().calls, 1);
+            } else {
+                let Err(CaptureError::FirstFrameTimeout(timeout)) = result else {
+                    panic!("expired preferred API must end the attempt");
+                };
+                assert_eq!(timeout.backend, Dxgi);
+                assert_eq!(fallback.lock().unwrap().calls, 0);
+                assert!(!auto.capture_access_active());
+            }
+        }
     }
 
     #[test]
@@ -1194,31 +1103,24 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_attempt_log_marks_each_candidate_skipped_when_budget_is_exhausted() {
+    fn expired_first_frame_does_not_initialize_a_candidate() {
         let scripts = crate::backend::DEFAULT_AUTO_BACKEND_PRIORITY
             .map(|kind| (kind, Arc::new(Mutex::new(CandidateState::default()))));
         let mut auto = scripted_auto(&scripts);
-        auto.snapshot_budget = Duration::ZERO;
-
-        let (result, records) = record_test_attempts(|| auto.capture(None));
-        let Err(error) = result else {
-            panic!("expired capture must fail");
-        };
-        assert!(matches!(error, CaptureError::BackendUnavailable(_)));
-        assert_eq!(
-            error.to_string().matches("budget exhausted").count(),
-            scripts.len()
+        let (deadline, _) = crate::first_frame::FirstFrameDeadline::test_clock(
+            &crate::CaptureTarget::PrimaryMonitor,
+            crate::CaptureWorkload::Snapshot,
+            Duration::ZERO,
         );
-        assert_eq!(records.len(), scripts.len());
-        for (attempt, (kind, state)) in records.iter().zip(scripts) {
-            assert_eq!(state.lock().unwrap().calls, 0);
-            assert_eq!(attempt.backend, kind);
-            assert_eq!(attempt.outcome, Outcome::Skipped);
-            assert_eq!(attempt.stage, Some(Stage::Budget));
-            assert_eq!(attempt.reason, Some("budget_exhausted"));
-            assert_eq!(attempt.elapsed, Duration::ZERO);
-            assert_eq!(attempt.hresult, None);
-        }
+        auto.set_acquisition(Acquisition::new(Some(deadline)));
+        let (result, records) = record_test_attempts(|| auto.capture(None));
+        assert!(matches!(result, Err(CaptureError::FirstFrameTimeout(_))));
+        assert!(records.is_empty());
+        assert!(
+            scripts
+                .iter()
+                .all(|(_, state)| state.lock().unwrap().calls == 0)
+        );
     }
 
     #[test]
@@ -1442,7 +1344,7 @@ mod tests {
         ] {
             let mut restored = scripted_auto(&scripts);
             restored.restore_backend_selection(selection);
-            assert_eq!(restored.attempt_order(), [0, 1]);
+            assert_eq!(restored.attempt_order().collect::<Vec<_>>(), [0, 1]);
             assert_eq!(restored.backend_selection(), None);
         }
 
@@ -1959,7 +1861,7 @@ mod tests {
                 if path == 0 {
                     destination = auto.capture_frame(Some(destination), true).unwrap();
                 } else if path == 1 {
-                    auto.capture_region(
+                    auto.capture_region_into(
                         CaptureBlitRegion {
                             src_x: 2,
                             src_y: 3,
@@ -1973,7 +1875,7 @@ mod tests {
                     )
                     .unwrap();
                 } else {
-                    auto.capture_desktop_region(-10, 20, 2, 2, &mut destination, true)
+                    auto.capture_desktop_region_into(-10, 20, 2, 2, &mut destination, true)
                         .unwrap();
                 }
                 assert_eq!(*history.lock().unwrap(), vec![true, snapshot]);
@@ -2014,7 +1916,7 @@ mod tests {
         let mut destination = Frame::from_rgba8(4, 4, vec![7; 64]).unwrap();
         destination.metadata.sequence = 12;
         assert!(
-            auto.capture_region(
+            auto.capture_region_into(
                 CaptureBlitRegion {
                     src_x: 0,
                     src_y: 0,

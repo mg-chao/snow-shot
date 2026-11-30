@@ -10,6 +10,7 @@ use windows::core::Interface;
 use crate::backend::CaptureBlitRegion;
 use crate::convert::{HdrFrameContext, SurfaceConversionOptions};
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::Acquisition;
 use crate::frame::CapturePixelFormat;
 use crate::frame::{DirtyRect, Frame};
 use crate::timing::{stage_checkpoint, stage_record_since};
@@ -164,6 +165,7 @@ impl ReadbackPipeline {
 
     pub fn prefetch(
         &mut self,
+        acquisition: &Acquisition,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         source: &ID3D11Texture2D,
@@ -175,6 +177,7 @@ impl ReadbackPipeline {
             return Ok(false);
         };
         self.submit(
+            acquisition,
             device,
             context,
             source,
@@ -188,6 +191,7 @@ impl ReadbackPipeline {
 
     pub fn ensure_submitted(
         &mut self,
+        acquisition: &Acquisition,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         source: &ID3D11Texture2D,
@@ -201,6 +205,7 @@ impl ReadbackPipeline {
             return Ok(());
         }
         if !self.submit(
+            acquisition,
             device,
             context,
             source,
@@ -218,6 +223,7 @@ impl ReadbackPipeline {
     #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
+        acquisition: &Acquisition,
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         source: &ID3D11Texture2D,
@@ -259,7 +265,7 @@ impl ReadbackPipeline {
             index
         } else if force {
             let index = self.oldest_slot();
-            wait_for_slot(context, &self.slots[index])?;
+            wait_for_slot(acquisition, context, &self.slots[index])?;
             index
         } else {
             return Ok(false);
@@ -329,6 +335,7 @@ impl ReadbackPipeline {
 
     pub fn read_into(
         &mut self,
+        acquisition: &Acquisition,
         context: &ID3D11DeviceContext,
         epoch: u64,
         generation: u64,
@@ -349,7 +356,7 @@ impl ReadbackPipeline {
             })
             .ok_or(CaptureError::Timeout)?;
         let readback_wait_begin = stage_checkpoint();
-        wait_for_slot(context, &self.slots[slot_index])?;
+        wait_for_slot(acquisition, context, &self.slots[slot_index])?;
         stage_record_since("wgc.readback_wait", readback_wait_begin);
         self.slots[slot_index].query_pending = false;
 
@@ -372,9 +379,9 @@ impl ReadbackPipeline {
                 && history_matches_parent
                 && !metadata.dirty_rects.is_empty();
             if use_incremental_conversion {
-                self.map_dirty(context, slot_index, destination, &metadata)?;
+                self.map_dirty(acquisition, context, slot_index, destination, &metadata)?;
             } else {
-                self.map_complete(context, slot_index, destination, &metadata)?;
+                self.map_complete(acquisition, context, slot_index, destination, &metadata)?;
             }
         }
 
@@ -397,6 +404,7 @@ impl ReadbackPipeline {
 
     fn map_complete(
         &self,
+        acquisition: &Acquisition,
         context: &ID3D11DeviceContext,
         slot_index: usize,
         destination: &mut Frame,
@@ -413,6 +421,7 @@ impl ReadbackPipeline {
         };
         match metadata.target {
             ReadbackTarget::Full => surface::map_staging_to_frame(
+                acquisition,
                 context,
                 staging,
                 slot.resource.as_ref(),
@@ -428,6 +437,7 @@ impl ReadbackPipeline {
                     && destination.height() == blit.height =>
             {
                 surface::map_staging_to_frame(
+                    acquisition,
                     context,
                     staging,
                     slot.resource.as_ref(),
@@ -438,6 +448,7 @@ impl ReadbackPipeline {
                 )
             }
             ReadbackTarget::Region(blit) => surface::map_staging_rect_to_frame(
+                acquisition,
                 context,
                 staging,
                 slot.resource.as_ref(),
@@ -459,6 +470,7 @@ impl ReadbackPipeline {
 
     fn map_dirty(
         &self,
+        acquisition: &Acquisition,
         context: &ID3D11DeviceContext,
         slot_index: usize,
         destination: &mut Frame,
@@ -482,6 +494,7 @@ impl ReadbackPipeline {
         };
         let converted = match metadata.target {
             ReadbackTarget::Full => surface::map_staging_dirty_rects_to_frame(
+                acquisition,
                 context,
                 staging,
                 slot.resource.as_ref(),
@@ -494,6 +507,7 @@ impl ReadbackPipeline {
                 "failed to map WGC dirty full-frame readback",
             )?,
             ReadbackTarget::Region(blit) => surface::map_staging_dirty_rects_to_frame_with_offset(
+                acquisition,
                 context,
                 staging,
                 slot.resource.as_ref(),
@@ -509,7 +523,7 @@ impl ReadbackPipeline {
             )?,
         };
         if converted == 0 {
-            self.map_complete(context, slot_index, destination, metadata)?;
+            self.map_complete(acquisition, context, slot_index, destination, metadata)?;
         }
         Ok(())
     }
@@ -627,7 +641,11 @@ fn slot_ready(context: &ID3D11DeviceContext, slot: &ReadbackSlot) -> CaptureResu
     }
 }
 
-fn wait_for_slot(context: &ID3D11DeviceContext, slot: &ReadbackSlot) -> CaptureResult<()> {
+fn wait_for_slot(
+    acquisition: &Acquisition,
+    context: &ID3D11DeviceContext,
+    slot: &ReadbackSlot,
+) -> CaptureResult<()> {
     if !slot.query_pending {
         return Ok(());
     }
@@ -641,14 +659,15 @@ fn wait_for_slot(context: &ID3D11DeviceContext, slot: &ReadbackSlot) -> CaptureR
         std::hint::spin_loop();
     }
     unsafe { context.Flush() };
-    let deadline = Instant::now() + QUERY_WAIT_TIMEOUT;
+    let deadline = Instant::now() + acquisition.initial_wait(QUERY_WAIT_TIMEOUT);
     while Instant::now() < deadline {
+        acquisition.check()?;
         if query_ready(context, query)? {
             return Ok(());
         }
         std::thread::yield_now();
     }
-    Err(CaptureError::Timeout)
+    Err(acquisition.after_error(CaptureError::Timeout))
 }
 
 fn copy_complete_target(

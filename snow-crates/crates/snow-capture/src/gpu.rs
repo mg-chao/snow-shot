@@ -11,6 +11,7 @@ use windows::core::Interface;
 use crate::CaptureRegion;
 use crate::backend::CaptureBackendKind;
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::Acquisition;
 use crate::frame::FrameMetadata;
 use crate::monitor::MonitorKey;
 use crate::platform::windows::{duplication, monitor, wgc};
@@ -73,23 +74,42 @@ enum Source {
 }
 
 impl Source {
-    fn capture(&mut self, crop: Rect) -> CaptureResult<GpuMonitorFrame> {
+    fn capture(&mut self, crop: Rect, acquisition: &Acquisition) -> CaptureResult<GpuMonitorFrame> {
         match self {
-            Self::Dxgi(source) => source.capture(crop),
-            Self::Wgc(source) => source.capture(crop),
+            Self::Dxgi(source) => {
+                let scope = acquisition.source(CaptureBackendKind::DxgiDuplication)?;
+                source
+                    .capture(crop, &scope)
+                    .map_err(|error| scope.after_error(error))
+            }
+            Self::Wgc(source) => {
+                let scope = acquisition.source(CaptureBackendKind::WindowsGraphicsCapture)?;
+                source
+                    .capture(crop, &scope)
+                    .map_err(|error| scope.after_error(error))
+            }
         }
     }
 }
 
 fn create_gpu_source<T>(
     backend: CaptureBackendKind,
-    mut create: impl FnMut(CaptureBackendKind) -> CaptureResult<T>,
+    acquisition: &Acquisition,
+    mut create: impl FnMut(CaptureBackendKind, &Acquisition) -> CaptureResult<T>,
 ) -> CaptureResult<T> {
+    let mut attempt = |kind| {
+        let source = acquisition.source(kind)?;
+        create(kind, &source).map_err(|error| source.after_error(error))
+    };
     if backend == CaptureBackendKind::Auto {
-        create(CaptureBackendKind::WindowsGraphicsCapture)
-            .or_else(|_| create(CaptureBackendKind::DxgiDuplication))
+        match attempt(CaptureBackendKind::WindowsGraphicsCapture) {
+            Err(error) if error.allows_backend_fallback() => {
+                attempt(CaptureBackendKind::DxgiDuplication)
+            }
+            result => result,
+        }
     } else {
-        create(backend)
+        attempt(backend)
     }
 }
 
@@ -141,7 +161,7 @@ impl GpuCaptureSession {
             .sum()
     }
     pub fn open(region: CaptureRegion, backend: CaptureBackendKind) -> CaptureResult<Self> {
-        Self::open_impl(region, backend, None, None)
+        Self::open_impl(region, backend, None, None, &Acquisition::default())
     }
 
     pub(crate) fn open_follow(
@@ -149,8 +169,9 @@ impl GpuCaptureSession {
         backend: CaptureBackendKind,
         device: Option<SharedDevice>,
         monitor: PreparedMonitor,
+        acquisition: &Acquisition,
     ) -> CaptureResult<Self> {
-        Self::open_impl(region, backend, device, Some(monitor))
+        Self::open_impl(region, backend, device, Some(monitor), acquisition)
     }
 
     fn open_impl(
@@ -158,7 +179,13 @@ impl GpuCaptureSession {
         backend: CaptureBackendKind,
         device: Option<SharedDevice>,
         prepared: Option<PreparedMonitor>,
+        acquisition: &Acquisition,
     ) -> CaptureResult<Self> {
+        let acquisition = acquisition.source(if backend == CaptureBackendKind::Auto {
+            CaptureBackendKind::WindowsGraphicsCapture
+        } else {
+            backend
+        })?;
         let monitors = monitor::enumerate_resolved()?;
         let mut overlapping = Vec::new();
         for monitor in monitors {
@@ -206,20 +233,23 @@ impl GpuCaptureSession {
             {
                 device
             }
-            _ => SharedDevice::create(&first.0.adapter).map_err(CaptureError::platform)?,
+            _ => acquisition.blocking_call(|| {
+                SharedDevice::create(&first.0.adapter).map_err(CaptureError::platform)
+            })?,
         };
         let mut sources = Vec::new();
         for (monitor, desktop, intersection) in overlapping {
-            let source = create_gpu_source(backend, |kind| match kind {
+            let source = create_gpu_source(backend, &acquisition, |kind, source| match kind {
                 CaptureBackendKind::DxgiDuplication => {
-                    let mut source = duplication::GpuDxgiCapturer::new(&monitor, device.clone())?;
+                    let mut source =
+                        duplication::GpuDxgiCapturer::new(&monitor, device.clone(), source)?;
                     if prepared.is_some() {
                         source.enable_following((desktop.width, desktop.height));
                     }
                     Ok(Source::Dxgi(Box::new(source)))
                 }
                 CaptureBackendKind::WindowsGraphicsCapture => {
-                    let mut source = wgc::GpuWgcCapturer::new(&monitor, device.clone())?;
+                    let mut source = wgc::GpuWgcCapturer::new(&monitor, device.clone(), source)?;
                     if prepared.is_some() {
                         source.enable_following((desktop.width, desktop.height));
                     }
@@ -278,17 +308,24 @@ impl GpuCaptureSession {
     }
 
     pub fn capture(&mut self) -> CaptureResult<GpuCapturedFrame> {
-        self.capture_impl(true)
+        self.capture_impl(true, &Acquisition::default())
     }
 
-    pub(crate) fn capture_follow(&mut self) -> CaptureResult<GpuCapturedFrame> {
+    pub(crate) fn capture_follow(
+        &mut self,
+        acquisition: &Acquisition,
+    ) -> CaptureResult<GpuCapturedFrame> {
         // The follow owner has already sampled the exact pointer observation
         // used to choose this crop; decoding another shape here wastes GDI work
         // and could attach a pointer from a different observation.
-        self.capture_impl(false)
+        self.capture_impl(false, acquisition)
     }
 
-    fn capture_impl(&mut self, sample_cursor: bool) -> CaptureResult<GpuCapturedFrame> {
+    fn capture_impl(
+        &mut self,
+        sample_cursor: bool,
+        acquisition: &Acquisition,
+    ) -> CaptureResult<GpuCapturedFrame> {
         let started = Instant::now();
         let mut layers = Vec::with_capacity(self.sources.len());
         let mut generations = Vec::with_capacity(self.sources.len());
@@ -304,7 +341,7 @@ impl GpuCaptureSession {
                 width: source.intersection.width,
                 height: source.intersection.height,
             };
-            let frame = source.source.capture(crop)?;
+            let frame = source.source.capture(crop, acquisition)?;
             layers.push(VideoLayer {
                 texture: frame.texture,
                 source: frame.source,
@@ -620,7 +657,7 @@ mod tests {
         use CaptureBackendKind::{Auto, DxgiDuplication as Dxgi, WindowsGraphicsCapture as Wgc};
         for failures in 0..=2 {
             let mut attempted = Vec::new();
-            let result = create_gpu_source(Auto, |kind| {
+            let result = create_gpu_source(Auto, &Acquisition::default(), |kind, _| {
                 attempted.push(kind);
                 if attempted.len() <= failures {
                     Err(CaptureError::BackendUnavailable(
@@ -653,7 +690,7 @@ mod tests {
             CaptureBackendKind::WindowsGraphicsCapture,
         ] {
             let mut attempted = Vec::new();
-            let result = create_gpu_source::<()>(preferred, |kind| {
+            let result = create_gpu_source::<()>(preferred, &Acquisition::default(), |kind, _| {
                 attempted.push(kind);
                 Err(CaptureError::Timeout)
             });

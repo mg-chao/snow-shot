@@ -10,6 +10,8 @@ use crate::backend::{
     SnapshotOperation,
 };
 use crate::error::{CaptureError, CaptureResult};
+#[cfg(windows)]
+use crate::first_frame::{self, Acquisition, FirstFrameDeadline};
 use crate::frame::{CapturePixelFormat, DirtyRect, Frame};
 use crate::monitor::{MonitorId, MonitorKey};
 use crate::region::{CaptureRegion, MonitorLayout};
@@ -24,34 +26,53 @@ use snow_cursor::{CursorProjector, CursorSampler, CursorSnapshot, CursorTargetIn
 
 // Fixed Windows backends bypass automatic selection. Start their record
 // before creating/configuring the capturer so early errors are included.
-struct FixedBackendAttempt(#[cfg(windows)] Option<Attempt>);
+struct FixedBackendAttempt {
+    #[cfg(windows)]
+    diagnostics: Option<Attempt>,
+    #[cfg(windows)]
+    source: Acquisition,
+}
 
 impl FixedBackendAttempt {
-    fn begin(session: &CaptureSession, operation: SnapshotOperation) -> Self {
+    fn begin(session: &CaptureSession, operation: SnapshotOperation) -> CaptureResult<Self> {
         #[cfg(windows)]
-        {
-            Self(
-                (session.config.mode == CaptureMode::Snapshot)
-                    .then(|| session.backend.fixed_snapshot_backend())
-                    .flatten()
-                    .map(|kind| AttemptGroup::new(operation, None).begin(kind)),
-            )
-        }
+        let kind = session.backend.fixed_snapshot_backend();
         #[cfg(not(windows))]
-        {
-            let _ = (session, operation);
-            Self()
-        }
+        let _ = (session, operation);
+        Ok(Self {
+            #[cfg(windows)]
+            diagnostics: kind
+                .filter(|_| session.config.mode == CaptureMode::Snapshot)
+                .map(|kind| AttemptGroup::new(operation).begin(kind)),
+            #[cfg(windows)]
+            source: match kind {
+                Some(kind) => session.config.acquisition.source(kind)?,
+                None => Acquisition::default(),
+            },
+        })
     }
 
-    fn opened<T>(&mut self, result: CaptureResult<T>) -> CaptureResult<T> {
+    fn opened<'a>(
+        &mut self,
+        result: CaptureResult<&'a mut Box<dyn MonitorCapturer>>,
+    ) -> CaptureResult<&'a mut Box<dyn MonitorCapturer>> {
         #[cfg(windows)]
-        if result.is_err() {
-            if let Some(attempt) = self.0.take() {
-                attempt.finish(&result, |_| true);
+        let mut result = result.map_err(|error| self.source.after_error(error));
+        #[cfg(windows)]
+        match &mut result {
+            Ok(capturer) => {
+                if self.source.deadline().is_some() {
+                    capturer.set_acquisition(self.source.clone());
+                }
+                if let Some(attempt) = &self.diagnostics {
+                    attempt.initialized();
+                }
             }
-        } else if let Some(attempt) = &self.0 {
-            attempt.initialized();
+            Err(_) => {
+                if let Some(attempt) = self.diagnostics.take() {
+                    attempt.finish(&result, |_| true);
+                }
+            }
         }
         result
     }
@@ -62,7 +83,10 @@ impl FixedBackendAttempt {
         handled: impl FnOnce(&T) -> bool,
     ) -> CaptureResult<T> {
         #[cfg(windows)]
-        return snapshot_diagnostics::finish_attempt(self.0, result, handled);
+        {
+            let result = self.source.finish(result);
+            snapshot_diagnostics::finish_attempt(self.diagnostics, result, handled)
+        }
         #[cfg(not(windows))]
         {
             let _ = handled;
@@ -191,6 +215,8 @@ fn copy_region_rgba(src: &Frame, blit: CaptureBlitRegion, dst: &mut Frame) -> Ca
 
 #[derive(Clone, Debug)]
 pub(crate) struct CaptureSessionConfig {
+    #[cfg(windows)]
+    acquisition: Acquisition,
     backend_tuning: crate::tuning::BackendTuning,
     windows: crate::tuning::windows::WindowsCaptureOptions,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
@@ -210,6 +236,8 @@ pub(crate) struct CaptureSessionConfig {
 impl Default for CaptureSessionConfig {
     fn default() -> Self {
         Self {
+            #[cfg(windows)]
+            acquisition: Acquisition::default(),
             backend_tuning: Default::default(),
             windows: Default::default(),
             screen_color_transform: None,
@@ -227,6 +255,8 @@ impl Default for CaptureSessionConfig {
 impl From<CaptureOptions> for CaptureSessionConfig {
     fn from(value: CaptureOptions) -> Self {
         Self {
+            #[cfg(windows)]
+            acquisition: Acquisition::default(),
             backend_tuning: value.backend_tuning,
             windows: value.backend_tuning.windows_or_default(),
             screen_color_transform: None,
@@ -593,13 +623,20 @@ where
         match self.capturers.entry(key) {
             std::collections::hash_map::Entry::Occupied(entry) => {
                 let capturer = entry.into_mut();
+                #[cfg(windows)]
+                capturer.set_acquisition(config.acquisition.clone());
                 capturer.set_screen_color_transform(config.screen_color_transform)?;
                 capturer
                     .set_pending_screen_color_transform(config.pending_screen_color_transform)?;
                 Ok(capturer)
             }
             std::collections::hash_map::Entry::Vacant(entry) => {
+                #[cfg(windows)]
+                let mut capturer = config.acquisition.blocking_call(create_capturer)?;
+                #[cfg(not(windows))]
                 let mut capturer = create_capturer()?;
+                #[cfg(windows)]
+                capturer.set_acquisition(config.acquisition.clone());
                 if let Some(selection) = self.selections.get(&key) {
                     capturer.restore_backend_selection(*selection);
                 }
@@ -1005,6 +1042,8 @@ impl CaptureSession {
     }
 
     fn prepare_target_resources(&mut self) -> CaptureResult<CaptureTargetInfo> {
+        #[cfg(windows)]
+        self.config.acquisition.check()?;
         let target_info = self.inspect_target(&self.target)?;
         if let Some(native) = &mut self.native {
             native.prewarm_environment()?;
@@ -1015,7 +1054,7 @@ impl CaptureSession {
                 let monitor = self.resolve_monitor_target()?;
                 let backend = Arc::clone(&self.backend);
                 let config = self.config.clone();
-                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare);
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare)?;
                 let capturer = attempt.opened(
                     self.monitor_runtime_mut()
                         .get_or_create_capturer(backend, config, &monitor),
@@ -1025,7 +1064,7 @@ impl CaptureSession {
             CaptureTarget::Window(window) => {
                 let backend = Arc::clone(&self.backend);
                 let config = self.config.clone();
-                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare);
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare)?;
                 let capturer = attempt.opened(
                     self.window_runtime_mut()
                         .get_or_create_capturer(backend, config, &window),
@@ -1039,9 +1078,11 @@ impl CaptureSession {
                     Arc::clone(&plan.entries)
                 };
                 for entry in entries.iter() {
+                    #[cfg(windows)]
+                    self.config.acquisition.check()?;
                     let backend = Arc::clone(&self.backend);
                     let config = self.config.clone();
-                    let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare);
+                    let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare)?;
                     let capturer =
                         attempt.opened(self.region_runtime_mut().get_or_create_capturer(
                             backend,
@@ -1112,7 +1153,13 @@ impl CaptureSession {
         include_cursor: bool,
         cancellation: snow_core::cancellation::CancellationToken,
     ) -> CaptureResult<Frame> {
-        self.capture_snapshot_impl(include_cursor, cancellation, None)
+        self.capture_snapshot_impl(
+            include_cursor,
+            cancellation,
+            None,
+            #[cfg(windows)]
+            None,
+        )
     }
 
     /// Acquire pixels while a shared Magnifier query runs, waiting only before
@@ -1123,7 +1170,25 @@ impl CaptureSession {
         cancellation: snow_core::cancellation::CancellationToken,
         snapshot: crate::color_effect::PendingScreenColorTransform,
     ) -> CaptureResult<Frame> {
-        self.capture_snapshot_impl(include_cursor, cancellation, Some(snapshot))
+        self.capture_snapshot_impl(
+            include_cursor,
+            cancellation,
+            Some(snapshot),
+            #[cfg(windows)]
+            None,
+        )
+    }
+
+    /// Capture a snapshot against a deadline started by the target's request owner.
+    #[cfg(windows)]
+    pub fn capture_snapshot_with_deadline(
+        &mut self,
+        include_cursor: bool,
+        cancellation: snow_core::cancellation::CancellationToken,
+        correction: Option<crate::color_effect::PendingScreenColorTransform>,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<Frame> {
+        self.capture_snapshot_impl(include_cursor, cancellation, correction, Some(deadline))
     }
 
     fn capture_snapshot_impl(
@@ -1131,6 +1196,7 @@ impl CaptureSession {
         include_cursor: bool,
         cancellation: snow_core::cancellation::CancellationToken,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
+        #[cfg(windows)] deadline: Option<FirstFrameDeadline>,
     ) -> CaptureResult<Frame> {
         if cancellation.is_canceled() {
             self.release_idle_resources();
@@ -1140,16 +1206,28 @@ impl CaptureSession {
         if let Some(native) = &mut self.native {
             native.set_cancellation(cancellation.clone());
         }
-        let result = if include_cursor {
-            self.capture_with_cursor(None).map(|(frame, _)| frame)
-        } else {
-            self.capture_frame(None)
+        let capture = |session: &mut Self| {
+            if include_cursor {
+                session.capture_with_cursor(None).map(|(frame, _)| frame)
+            } else {
+                session.capture_frame(None)
+            }
         };
+        #[cfg(windows)]
+        let result = {
+            let deadline = deadline.unwrap_or_else(|| FirstFrameDeadline::snapshot(&self.target));
+            deadline.bind_cancellation(cancellation.clone());
+            self.with_first_frame_deadline(deadline, capture)
+        };
+        #[cfg(not(windows))]
+        let result = capture(self);
         self.config.pending_screen_color_transform = None;
         // Native snapshots are already prepared. Re-enumerating after releasing
         // them would delay cancellation and could reject a valid captured frame
         // after its target moves or disappears.
-        let reset = if self.native.is_some() {
+        let reset = if self.native.is_some()
+            || matches!(&result, Err(error) if error.first_frame_timeout_kind().is_some())
+        {
             self.release_idle_resources();
             Ok(())
         } else {
@@ -1175,7 +1253,13 @@ impl CaptureSession {
         let result = self
             .capture_with_cursor(Some(reused))
             .map(|(frame, _)| frame);
-        let reset_result = self.reset_to_prepared();
+        let reset_result = if matches!(&result, Err(error) if error.first_frame_timeout_kind().is_some())
+        {
+            self.release_idle_resources();
+            Ok(())
+        } else {
+            self.reset_to_prepared()
+        };
         debug_assert_eq!(self.active_capture_access_count(), 0);
         match (result, reset_result) {
             (Ok(captured), Ok(())) => {
@@ -1519,7 +1603,7 @@ impl CaptureSession {
         #[cfg(feature = "stage-timing")]
         let cap_start = std::time::Instant::now();
         let first_result = {
-            let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame);
+            let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame)?;
             let capturer = attempt.opened(get_capturer(self))?;
             let result = capturer.capture_with_history_hint(reuse, destination_has_history);
             let backend_kind = capturer.backend_kind();
@@ -1545,10 +1629,12 @@ impl CaptureSession {
         }
 
         for attempt in 0..max_retries {
+            #[cfg(windows)]
+            self.config.acquisition.check()?;
             #[cfg(feature = "stage-timing")]
             let retry_start = std::time::Instant::now();
             let result = {
-                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame);
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame)?;
                 let capturer = attempt.opened(get_capturer(self))?;
                 let result = capturer.capture_with_history_hint(None, false);
                 let backend_kind = capturer.backend_kind();
@@ -1578,6 +1664,61 @@ impl CaptureSession {
     }
 
     fn do_capture(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame> {
+        #[cfg(windows)]
+        if self.config.mode == CaptureMode::Snapshot {
+            let deadline = self
+                .config
+                .acquisition
+                .deadline()
+                .cloned()
+                .unwrap_or_else(|| FirstFrameDeadline::snapshot(&self.target));
+            let capture = |session: &mut Self| {
+                session.config.acquisition.check()?;
+                session.do_capture_inner(reuse)
+            };
+            let result = if self.config.acquisition.deadline().is_some() {
+                capture(self)
+            } else {
+                self.with_first_frame_deadline(deadline.clone(), capture)
+            };
+            return match result {
+                Err(error) if error.first_frame_timeout_kind().is_some() => {
+                    self.release_idle_resources();
+                    let error = deadline.settle_error(error);
+                    first_frame::report_timeout(&error);
+                    Err(error)
+                }
+                result => result,
+            };
+        }
+        self.do_capture_inner(reuse)
+    }
+
+    #[cfg(windows)]
+    fn with_first_frame_deadline<T>(
+        &mut self,
+        deadline: FirstFrameDeadline,
+        work: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let previous = std::mem::replace(
+            &mut self.config.acquisition,
+            Acquisition::new(Some(deadline)),
+        );
+        let result = work(self);
+        self.config.acquisition = previous;
+        result
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_acquisition(&mut self, acquisition: Acquisition) {
+        self.config.acquisition = acquisition;
+    }
+
+    fn do_capture_inner(&mut self, reuse: Option<Frame>) -> CaptureResult<Frame> {
+        #[cfg(windows)]
+        if self.config.mode == CaptureMode::Continuous {
+            self.config.acquisition.check()?;
+        }
         if let Some(native) = &mut self.native {
             if self.config.pending_screen_color_transform.is_some()
                 || !matches!(
@@ -1782,7 +1923,7 @@ impl CaptureSession {
                     let backend = Arc::clone(&self.backend);
                     let config = self.config.clone();
                     let mut attempt =
-                        FixedBackendAttempt::begin(self, SnapshotOperation::DesktopRegion);
+                        FixedBackendAttempt::begin(self, SnapshotOperation::DesktopRegion)?;
                     let capturer =
                         attempt.opened(self.region_runtime_mut().get_or_create_capturer(
                             backend,
@@ -1825,7 +1966,15 @@ impl CaptureSession {
                             .desktop_direct_support
                             .insert(first_entry.monitor_key, false);
                     }
-                    Err(_) => {}
+                    Err(_error) => {
+                        #[cfg(windows)]
+                        if self.config.acquisition.deadline().is_some()
+                            && (!_error.allows_backend_fallback()
+                                || self.config.acquisition.check().is_err())
+                        {
+                            return Err(self.config.acquisition.after_error(_error));
+                        }
+                    }
                 }
                 // A failed accelerated attempt may have written part of this region.
                 // General fallback must reconstruct it before publication.
@@ -1846,7 +1995,7 @@ impl CaptureSession {
             let sample = {
                 let backend = Arc::clone(&self.backend);
                 let config = self.config.clone();
-                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Region);
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Region)?;
                 let capturer = attempt.opened(self.region_runtime_mut().get_or_create_capturer(
                     backend,
                     config,
@@ -1873,7 +2022,7 @@ impl CaptureSession {
                 let monitor_frame = {
                     let backend = Arc::clone(&self.backend);
                     let config = self.config.clone();
-                    let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame);
+                    let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame)?;
                     let capturer =
                         attempt.opened(self.region_runtime_mut().get_or_create_capturer(
                             backend,

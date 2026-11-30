@@ -1,5 +1,6 @@
-﻿use std::io;
+use std::io;
 
+use snow_capture::error::FirstFrameTimeoutKind;
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -26,6 +27,13 @@ pub enum ScreenRecorderError {
     #[error("capture error: {0}")]
     Capture(#[from] snow_capture::error::CaptureError),
 
+    #[error("{recovery}")]
+    CaptureRecovery {
+        #[source]
+        cause: snow_capture::error::CaptureError,
+        recovery: Box<Self>,
+    },
+
     #[error("audio error: {0}")]
     Audio(#[from] snow_audio_recorder::error::AudioError),
 
@@ -46,6 +54,26 @@ pub enum ScreenRecorderError {
 }
 
 pub type Result<T> = std::result::Result<T, ScreenRecorderError>;
+
+impl ScreenRecorderError {
+    pub fn first_frame_timeout_kind(&self) -> Option<FirstFrameTimeoutKind> {
+        match self {
+            Self::Capture(error) => error.first_frame_timeout_kind(),
+            Self::CaptureRecovery { cause, .. } => cause.first_frame_timeout_kind(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_recovery(self, recovery: Self) -> Self {
+        match self {
+            Self::Capture(cause) | Self::CaptureRecovery { cause, .. } => Self::CaptureRecovery {
+                cause,
+                recovery: Box::new(recovery),
+            },
+            _ => recovery,
+        }
+    }
+}
 
 impl From<snow_recording_model::RecordingModelError> for ScreenRecorderError {
     fn from(value: snow_recording_model::RecordingModelError) -> Self {

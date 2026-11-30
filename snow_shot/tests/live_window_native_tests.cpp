@@ -143,11 +143,11 @@ int main(int argc, char** argv) {
     require(bool(source), "A valid source must create a live source object.");
     bool initialized = false;
     bool initializationDone = false;
-    source->initialize([&](bool success, const QString& error) {
+    source->initialize([&](bool success, const snow_shot::CaptureFailure& error) {
         initialized = success;
         initializationDone = true;
         if (!success)
-            std::cerr << error.toStdString() << '\n';
+            std::cerr << error.detail.toStdString() << '\n';
     });
     require(waitFor([&] { return initializationDone; }), "Initialization must complete.");
     require(initialized && source->initialDesktopRegion() == selection &&
@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
     const auto sample = [&] {
         bool done = false;
         QImage image;
-        source->requestFrame([&](const QImage& frame, const QString&) {
+        source->requestFrame([&](const QImage& frame, const snow_shot::CaptureFailure&) {
             image = frame;
             done = true;
         });
@@ -336,7 +336,7 @@ int main(int argc, char** argv) {
             "Leaving DWM mode restores the shell's prior native owner.");
     bool snapshotDone = false;
     QImage snapshot;
-    source->requestFrame([&](const QImage& image, const QString&) {
+    source->requestFrame([&](const QImage& image, const snow_shot::CaptureFailure&) {
         snapshot = image;
         snapshotDone = true;
     });
@@ -388,8 +388,8 @@ int main(int argc, char** argv) {
     require(waitFor([&] { return source->state() == LiveWindowState::Minimized; }),
             "Minimizing the source must keep the pin and publish its minimized state.");
     bool disabledDone = false;
-    source->requestFrame([&](const QImage& image, const QString& message) {
-        disabledDone = image.isNull() && !message.isEmpty();
+    source->requestFrame([&](const QImage& image, const snow_shot::CaptureFailure& message) {
+        disabledDone = image.isNull() && message.failed();
     });
     require(disabledDone,
             "Minimized image operations must fail instead of exporting a stale frame.");

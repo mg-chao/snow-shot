@@ -170,6 +170,9 @@ impl Default for CaptureSampleMetadata {
 }
 
 pub(crate) trait MonitorCapturer: Send {
+    #[cfg(windows)]
+    fn set_acquisition(&mut self, _acquisition: crate::first_frame::Acquisition) {}
+
     /// Persistent native windows may retain verified geometry while desktop
     /// discovery omits them (for example during minimization). The default
     /// keeps ordinary snapshot and recording inspection policies unchanged.

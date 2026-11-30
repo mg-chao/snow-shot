@@ -469,8 +469,8 @@ void ScreenshotCaptureWorkflow::finishCapturePreparation(const ScreenshotCapture
         return;
     }
     if (!result.succeeded || result.displays.isEmpty()) {
-        if (!result.errorMessage.isEmpty()) {
-            qWarning("Screenshot capture failed: %s", qPrintable(result.errorMessage));
+        if (!result.failure.silent() && !result.failure.detail.isEmpty()) {
+            qWarning("Screenshot capture failed: %s", qPrintable(result.failure.detail));
         }
         cancelCapture();
         return;
@@ -532,6 +532,10 @@ void ScreenshotCaptureWorkflow::finishRecapturePreparation(const ScreenshotCaptu
     if (!m_recaptureInProgress || result.requestId != m_recaptureRequestId) {
         return;
     }
+    if (result.failure.silent()) {
+        completeRecapture(false);
+        return;
+    }
 
     const bool validResult =
         result.succeeded && !result.displays.isEmpty() &&
@@ -541,9 +545,9 @@ void ScreenshotCaptureWorkflow::finishRecapturePreparation(const ScreenshotCaptu
     if (!validResult) {
         if (result.succeeded)
             ++m_layoutRevision;
-        completeRecapture(false, result.errorMessage.isEmpty()
+        completeRecapture(false, result.failure.detail.isEmpty()
                                      ? QStringLiteral("Screenshot recapture returned invalid data")
-                                     : result.errorMessage);
+                                     : result.failure.detail);
         return;
     }
 

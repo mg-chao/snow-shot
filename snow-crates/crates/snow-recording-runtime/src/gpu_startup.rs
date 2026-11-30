@@ -3,6 +3,8 @@ use snow_recording_export::{StreamingEncoder, StreamingEncoderReport, VideoStart
 use std::path::Path;
 
 use crate::error::{Result, ScreenRecorderError};
+#[cfg(windows)]
+use snow_capture::first_frame::{self, FirstFrameDeadline};
 
 #[derive(Default)]
 pub(crate) struct Negotiation {
@@ -10,16 +12,28 @@ pub(crate) struct Negotiation {
     pub encoder_attempts: Vec<String>,
     pub stage: Option<String>,
     reason: Option<String>,
+    #[cfg(windows)]
+    capture_deadline: Option<FirstFrameDeadline>,
 }
 
 impl Negotiation {
+    #[cfg(windows)]
+    pub fn take_capture_deadline(&mut self) -> Option<FirstFrameDeadline> {
+        self.capture_deadline.take()
+    }
+
     #[cfg(windows)]
     pub fn fallback_reason(&self) -> Option<String> {
         self.reason.clone()
     }
     /// Terminal capture, permission and cancellation errors must never become fallbacks.
     pub fn fallback<T>(&mut self, result: Result<Option<T>>) -> Result<Option<T>> {
+        #[cfg(windows)]
+        if matches!(&result, Err(error) if !matches!(error, ScreenRecorderError::Capture(_))) {
+            self.capture_deadline = None;
+        }
         match result {
+            Err(error) if error.first_frame_timeout_kind().is_some() => Err(error),
             Err(ScreenRecorderError::Capture(error)) if !error.allows_backend_fallback() => {
                 Err(error.into())
             }
@@ -127,41 +141,37 @@ pub(crate) fn prepare_capture(
         snow_capture::gpu::GpuCapturedFrame,
     )>,
 > {
-    use snow_capture::error::CaptureError;
-    use snow_capture::gpu::{GpuCaptureEvent, GpuCaptureStream};
-    use std::time::{Duration, Instant};
-    crate::capture_policy::try_recording_gpu_capture(config.capture_backend, |backend| {
-        diagnostics.stage = Some("capture_startup".into());
-        let region = snow_capture::CaptureRegion {
-            x: config.region.x,
-            y: config.region.y,
-            width: config.region.width,
-            height: config.region.height,
-        };
-        let stream_config = crate::direct::capture::stream_config(config, include_cursor);
-        let stream = if config.follow_mouse {
-            GpuCaptureStream::spawn_follow_mouse_with_motion(
+    use snow_capture::gpu::GpuCaptureStream;
+    let region = snow_capture::CaptureRegion {
+        x: config.region.x,
+        y: config.region.y,
+        width: config.region.width,
+        height: config.region.height,
+    };
+    let deadline = FirstFrameDeadline::continuous(&snow_capture::CaptureTarget::Region(region));
+    diagnostics.capture_deadline = Some(deadline.clone());
+    let captured = crate::capture_policy::try_recording_gpu_capture(
+        config.capture_backend,
+        &deadline,
+        |backend| {
+            diagnostics.stage = Some("capture_startup".into());
+            let stream_config = crate::direct::capture::stream_config(config, include_cursor);
+            let (stream, frame) = GpuCaptureStream::start_with_first_frame(
                 region,
                 backend,
                 stream_config,
-                config.follow_mouse_options,
-            )
-        } else {
-            GpuCaptureStream::spawn(region, backend, stream_config)
-        }?;
-        diagnostics.adapter = Some(stream.device().identity().description.clone());
-        diagnostics.stage = Some("capture_probe".into());
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match stream.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(GpuCaptureEvent::Frame(frame)) => return Ok((stream, frame)),
-                Ok(GpuCaptureEvent::Error(error)) => return Err(error),
-                Ok(GpuCaptureEvent::StreamEnded) => return Err(CaptureError::WorkerDead),
-                Err(_) => return Err(CaptureError::Timeout),
-                _ => {}
-            }
-        }
-    })
+                config.follow_mouse.then_some(config.follow_mouse_options),
+                deadline.clone(),
+            )?;
+            diagnostics.adapter = Some(stream.device().identity().description.clone());
+            Ok((stream, frame))
+        },
+    )
+    .inspect_err(first_frame::report_timeout);
+    if matches!(captured, Ok(Some(_))) {
+        diagnostics.capture_deadline = None;
+    }
+    captured
 }
 
 #[cfg(test)]
@@ -309,6 +319,40 @@ mod tests {
             assert!(diagnostics.fallback::<()>(Err(cause)).is_err());
             assert!(diagnostics.reason.is_none());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn first_frame_recording_fallback_inherits_only_pending_capture_deadline() {
+        let original = FirstFrameDeadline::continuous(&snow_capture::CaptureTarget::PrimaryMonitor);
+        let mut negotiation = Negotiation {
+            capture_deadline: Some(original.clone()),
+            ..Default::default()
+        };
+        assert!(
+            negotiation
+                .fallback::<()>(Err(snow_capture::error::CaptureError::AccessLost.into()))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            negotiation.take_capture_deadline().unwrap().expires_at(),
+            original.expires_at()
+        );
+        negotiation.capture_deadline = Some(original.clone());
+        assert!(negotiation.fallback::<()>(Ok(None)).unwrap().is_none());
+        assert_eq!(
+            negotiation.take_capture_deadline().unwrap().expires_at(),
+            original.expires_at()
+        );
+        negotiation.capture_deadline = Some(original);
+        assert!(
+            negotiation
+                .fallback::<()>(Err(probe_error("compositor failed")))
+                .unwrap()
+                .is_none()
+        );
+        assert!(negotiation.take_capture_deadline().is_none());
     }
 
     #[test]

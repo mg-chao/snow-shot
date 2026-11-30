@@ -182,7 +182,7 @@ pub unsafe extern "C" fn snow_recording_session_finalize_deferred(
         }
         Err(error) => {
             let result = direct_result_for_error(&error);
-            set_last_error(error);
+            set_recording_error(error);
             result
         }
     }

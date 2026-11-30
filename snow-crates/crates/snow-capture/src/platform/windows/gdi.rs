@@ -19,6 +19,7 @@ use windows::core::{PCWSTR, w};
 use crate::backend::{CaptureBackendKind, CaptureBlitRegion, CaptureMode, CaptureSampleMetadata};
 use crate::convert;
 use crate::error::{CaptureError, CaptureResult};
+use crate::first_frame::Acquisition;
 use crate::frame::CapturePixelFormat;
 use crate::frame::Frame;
 use crate::monitor::MonitorId;
@@ -1185,6 +1186,7 @@ fn build_window_capture_attempts(
 }
 
 struct GdiResources {
+    acquisition: Acquisition,
     screen_color_transform: Option<crate::color_effect::ScreenColorTransform>,
     pending_screen_color_transform: Option<crate::color_effect::PendingScreenColorTransform>,
     screen_dc: HDC,
@@ -1271,6 +1273,7 @@ impl GdiResources {
         }
 
         Ok(Self {
+            acquisition: Acquisition::default(),
             screen_color_transform: None,
             pending_screen_color_transform: None,
             screen_dc,
@@ -2157,26 +2160,31 @@ impl GdiResources {
     ) -> CaptureResult<Frame> {
         let surface_prepare_begin = stage_checkpoint();
         diagnostics::set_stage(Stage::Initialization);
-        self.ensure_surface(geometry.width, geometry.height)?;
+        self.acquisition
+            .clone()
+            .blocking_call(|| self.ensure_surface(geometry.width, geometry.height))?;
         stage_record_since("gdi.surface_prepare", surface_prepare_begin);
 
         diagnostics::set_stage(Stage::FirstFrame);
         let bitblt_begin = stage_checkpoint();
-        unsafe {
-            BitBlt(
-                self.mem_dc,
-                0,
-                0,
-                geometry.width,
-                geometry.height,
-                Some(self.screen_dc),
-                geometry.left,
-                geometry.top,
-                SRCCOPY,
-            )
-        }
-        .context("BitBlt failed during GDI monitor capture")
-        .map_err(CaptureError::platform)?;
+        self.acquisition.clone().blocking_call(|| {
+            unsafe {
+                BitBlt(
+                    self.mem_dc,
+                    0,
+                    0,
+                    geometry.width,
+                    geometry.height,
+                    Some(self.screen_dc),
+                    geometry.left,
+                    geometry.top,
+                    SRCCOPY,
+                )
+            }
+            .context("BitBlt failed during GDI monitor capture")
+            .map_err(CaptureError::platform)
+        })?;
+        self.acquisition.acquired_native_frame()?;
         stage_record_since("gdi.sys.bitblt", bitblt_begin);
         self.read_surface_to_rgba(
             geometry.width,
@@ -2220,24 +2228,29 @@ impl GdiResources {
         let copy_w_i32 = i32::try_from(copy_width).map_err(|_| CaptureError::BufferOverflow)?;
         let copy_h_i32 = i32::try_from(copy_height).map_err(|_| CaptureError::BufferOverflow)?;
         diagnostics::set_stage(Stage::Initialization);
-        self.ensure_surface(copy_w_i32, copy_h_i32)?;
+        self.acquisition
+            .clone()
+            .blocking_call(|| self.ensure_surface(copy_w_i32, copy_h_i32))?;
 
         diagnostics::set_stage(Stage::FirstFrame);
-        unsafe {
-            BitBlt(
-                self.mem_dc,
-                0,
-                0,
-                copy_w_i32,
-                copy_h_i32,
-                Some(self.screen_dc),
-                source_x,
-                source_y,
-                SRCCOPY,
-            )
-        }
-        .context("BitBlt failed during GDI region capture")
-        .map_err(CaptureError::platform)?;
+        self.acquisition.clone().blocking_call(|| {
+            unsafe {
+                BitBlt(
+                    self.mem_dc,
+                    0,
+                    0,
+                    copy_w_i32,
+                    copy_h_i32,
+                    Some(self.screen_dc),
+                    source_x,
+                    source_y,
+                    SRCCOPY,
+                )
+            }
+            .context("BitBlt failed during GDI region capture")
+            .map_err(CaptureError::platform)
+        })?;
+        self.acquisition.acquired_native_frame()?;
 
         diagnostics::set_stage(Stage::Conversion);
         self.resolve_pending_screen_color_transform();
@@ -2458,15 +2471,22 @@ impl GdiResources {
         destination_has_history: bool,
     ) -> CaptureResult<(Frame, WindowCapturePath)> {
         diagnostics::set_stage(Stage::Initialization);
-        self.ensure_surface(width, height)?;
+        self.acquisition
+            .clone()
+            .blocking_call(|| self.ensure_surface(width, height))?;
 
         let (attempts, attempt_count) = build_window_capture_attempts(mode, preferred_path);
 
         let mut last_error: Option<CaptureError> = None;
         for &path in &attempts[..attempt_count] {
             diagnostics::set_stage(Stage::FirstFrame);
-            match self.try_capture_window_path(hwnd, width, height, path) {
+            match self
+                .acquisition
+                .clone()
+                .blocking_call(|| self.try_capture_window_path(hwnd, width, height, path))
+            {
                 Ok(()) => {
+                    self.acquisition.acquired_native_frame()?;
                     let frame = self.read_surface_to_rgba(
                         width,
                         height,
@@ -2476,9 +2496,10 @@ impl GdiResources {
                     )?;
                     return Ok((frame, path));
                 }
-                Err(error) => {
+                Err(error) if error.allows_backend_fallback() => {
                     last_error = Some(error);
                 }
+                Err(error) => return Err(error),
             }
         }
 
@@ -2653,7 +2674,9 @@ impl WindowsMonitorCapturer {
             };
         let transform = self.resources.screen_color_transform;
         let pending = self.resources.pending_screen_color_transform.clone();
+        let acquisition = self.resources.acquisition.clone();
         self.resources = resources;
+        self.resources.acquisition = acquisition;
         self.resources.screen_color_transform = transform;
         self.resources.pending_screen_color_transform = pending;
         self.resources.output_pixel_format = self.output_pixel_format;
@@ -2679,6 +2702,10 @@ impl WindowsMonitorCapturer {
 }
 
 impl crate::backend::MonitorCapturer for WindowsMonitorCapturer {
+    fn set_acquisition(&mut self, acquisition: Acquisition) {
+        self.resources.acquisition = acquisition;
+    }
+
     fn set_pending_screen_color_transform(
         &mut self,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
@@ -2923,6 +2950,10 @@ impl WindowsWindowCapturer {
 }
 
 impl MonitorCapturer for WindowsWindowCapturer {
+    fn set_acquisition(&mut self, acquisition: Acquisition) {
+        self.resources.acquisition = acquisition;
+    }
+
     fn backend_kind(&self) -> CaptureBackendKind {
         CaptureBackendKind::Gdi
     }

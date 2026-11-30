@@ -170,9 +170,9 @@ int macLivePinnedWindowTests() {
     bool initialized = false;
     bool initializationSucceeded = false;
     QString initializationError;
-    source->initialize([&](bool ok, const QString& message) {
+    source->initialize([&](bool ok, const snow_shot::CaptureFailure& message) {
         initializationSucceeded = ok;
-        initializationError = message;
+        initializationError = message.detail;
         initialized = true;
     });
     waitFor([&] { return initialized; }, "Native capture initialization completes.");

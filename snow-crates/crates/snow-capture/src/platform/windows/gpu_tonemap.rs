@@ -915,6 +915,7 @@ mod tests {
                 context.CopySubresourceRegion(&self.texture, 0, 0, 0, 0, source, 0, Some(&bounds));
             }
             surface::map_staging_to_frame_blocking(
+                &Default::default(),
                 context,
                 &self.texture,
                 None,

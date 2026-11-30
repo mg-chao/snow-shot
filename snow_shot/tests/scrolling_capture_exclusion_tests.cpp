@@ -33,6 +33,7 @@ std::vector<QVector<std::uint32_t>> capturedIds;
 std::vector<QRect> capturedRegions;
 std::atomic<int> liveStreams = 0;
 std::atomic<bool> failCreate = false;
+std::atomic<SnowCaptureErrorStatus> errorStatus = SNOW_CAPTURE_ERROR_OTHER;
 std::shared_ptr<NativeDestroyGate> nextDestroyGate;
 void require(bool condition, const char* message) {
     if (!condition) {
@@ -78,7 +79,8 @@ void streamRecreationPreservesSuccessfulExclusions(bool overlaySucceeds, bool to
         temporary.fill(999);
         temporary.clear();
         int errors = 0;
-        ScreenshotScrollingPipeline pipeline({}, [&](quint64, QString) { ++errors; });
+        ScreenshotScrollingPipeline pipeline(
+            {}, [&](quint64, const snow_shot::CaptureFailure&) { ++errors; });
         pipeline.begin(1, QSize(64, 64), ScreenshotScrollingRecognitionMode::Vertical, source);
         until([&] { return creates() == baseline + 1 && liveStreams == 1; });
         pipeline.begin(2, QSize(64, 64), ScreenshotScrollingRecognitionMode::Horizontal,
@@ -195,6 +197,30 @@ void delayedRetirementPreservesRestartedCaptureExclusions() {
     require(overlay.isVisible() && toolbar.isVisible(),
             "deferred retirement must preserve both window surfaces");
 }
+void blockingFirstFrameTimeoutIsSilentOnScrollingResume() {
+    bool handled = false;
+    bool silent = false;
+    ScreenshotScrollingPipeline pipeline(
+        {}, [&](quint64 generation, const snow_shot::CaptureFailure& failure) {
+            require(generation == 1, "timeout must complete its own stream generation");
+            handled = true;
+            silent = failure.silent() && !failure.detail.isEmpty();
+        });
+    const QSize size(64, 64);
+    const auto source = nativeScrollingSource(QRect(QPoint(), size), false, {});
+    pipeline.begin(1, size, ScreenshotScrollingRecognitionMode::Vertical, source);
+    until([] { return liveStreams == 1; });
+    pipeline.pause(1);
+    until([] { return liveStreams == 0; });
+    failCreate = true;
+    errorStatus = SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT;
+    pipeline.resume(1, size, source);
+    until([&] { return handled; });
+    require(silent && liveStreams == 0,
+            "blocking startup timeout must finish silently after cleanup");
+    failCreate = false;
+    errorStatus = SNOW_CAPTURE_ERROR_OTHER;
+}
 } // namespace
 
 extern "C" {
@@ -261,6 +287,9 @@ void snow_capture_stream_frame_release(SnowCaptureStreamFrame*) {}
 const char* snow_capture_last_error_message() {
     return "injected stream creation failure";
 }
+SnowCaptureErrorStatus snow_capture_last_error_status() {
+    return errorStatus;
+}
 }
 
 int main(int argc, char** argv) {
@@ -269,5 +298,6 @@ int main(int argc, char** argv) {
         for (bool toolbar : {false, true})
             streamRecreationPreservesSuccessfulExclusions(overlay, toolbar);
     delayedRetirementPreservesRestartedCaptureExclusions();
+    blockingFirstFrameTimeoutIsSilentOnScrollingResume();
     return 0;
 }

@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/capture/nativecapturefailure.h"
 #include "screenshotscrollingpipeline.h"
 #include "screenshotscrollingdiagnostics.h"
 #include "snow_capture.h"
@@ -13,7 +14,8 @@ class NativeScrollingSource final : public ScrollingFrameSource {
         : m_stream(stream), m_generation(generation) {}
     ~NativeScrollingSource() override {
         stop();
-        snow_capture_stream_destroy(m_stream);
+        if (m_stream)
+            snow_capture_stream_destroy(m_stream);
     }
     ScrollingSourceEvent receive(int timeoutMilliseconds) override {
         SnowCaptureStreamEvent event{};
@@ -21,7 +23,7 @@ class NativeScrollingSource final : public ScrollingFrameSource {
         if (snow_capture_stream_receive(m_stream, static_cast<std::uint32_t>(timeoutMilliseconds),
                                         &event) == 0) {
             result.kind = ScrollingSourceEvent::Kind::Error;
-            result.error = QString::fromUtf8(snow_capture_last_error_message());
+            result.failure = lastCaptureFailure();
             return result;
         }
         switch (event.kind) {
@@ -36,7 +38,7 @@ class NativeScrollingSource final : public ScrollingFrameSource {
                 if (event.frame)
                     snow_capture_stream_frame_release(event.frame);
                 result.kind = ScrollingSourceEvent::Kind::Error;
-                result.error = QStringLiteral("capture stream returned an invalid frame");
+                result.failure = QStringLiteral("capture stream returned an invalid frame");
                 return result;
             }
             if (m_backend != info.backend_kind) {
@@ -61,7 +63,7 @@ class NativeScrollingSource final : public ScrollingFrameSource {
 #ifdef Q_OS_MACOS
         case SNOW_CAPTURE_STREAM_EVENT_RESOLUTION_CHANGED:
             result.kind = ScrollingSourceEvent::Kind::Error;
-            result.error =
+            result.failure =
                 QStringLiteral("display reconfiguration invalidated the scrolling viewport");
             break;
 #endif
@@ -70,7 +72,7 @@ class NativeScrollingSource final : public ScrollingFrameSource {
             break;
         case SNOW_CAPTURE_STREAM_EVENT_ERROR:
             result.kind = ScrollingSourceEvent::Kind::Error;
-            result.error = QString::fromUtf8(snow_capture_last_error_message());
+            result.failure = lastCaptureFailure();
             break;
         case SNOW_CAPTURE_STREAM_EVENT_ENDED:
             result.kind = ScrollingSourceEvent::Kind::Ended;
@@ -81,19 +83,20 @@ class NativeScrollingSource final : public ScrollingFrameSource {
         return result;
     }
     void setTargetFps(int fps) override {
-        if (fps != m_targetFps &&
+        if (m_stream && fps != m_targetFps &&
             snow_capture_stream_set_target_fps(m_stream, static_cast<std::uint32_t>(fps)) != 0) {
             m_targetFps = fps;
         }
     }
     ScrollingSourceStats stats() const override {
         SnowCaptureStreamStats stats{};
-        if (snow_capture_stream_stats(m_stream, &stats) == 0)
+        if (!m_stream || snow_capture_stream_stats(m_stream, &stats) == 0)
             return {};
         return {stats.capture_latency_ns, stats.buffer_fill, stats.frames_dropped};
     }
     void stop() override {
-        static_cast<void>(snow_capture_stream_stop(m_stream));
+        if (m_stream)
+            static_cast<void>(snow_capture_stream_stop(m_stream));
     }
 
   private:
@@ -108,9 +111,9 @@ ScrollingSourceFactory nativeScrollingSource(QRect selection, bool restoreOrigin
                                              const QVector<std::uint32_t>& excludedWindowIds,
                                              quint64 generation) {
     return [selection, restoreOriginalColors, excludedWindowIds,
-            generation]() -> std::unique_ptr<ScrollingFrameSource> {
+            generation]() -> ScrollingSourceOpen {
         if (selection.isEmpty())
-            return {};
+            return CaptureFailure(QStringLiteral("empty scrolling capture selection"));
         SnowCaptureStreamConfig config{};
         config.version = SNOW_CAPTURE_STREAM_CONFIG_VERSION;
         config.struct_size = sizeof(config);
@@ -137,11 +140,8 @@ ScrollingSourceFactory nativeScrollingSource(QRect selection, bool restoreOrigin
                            {QStringLiteral("backend"), static_cast<int>(config.capture_backend)},
                            {QStringLiteral("mode"), static_cast<int>(config.wgc_update_mode)}});
         auto* stream = snow_capture_stream_create_region(&config);
-        if (!stream) {
-            qWarning("Failed to create continuous scrolling stream: %s",
-                     snow_capture_last_error_message());
-            return {};
-        }
+        if (!stream)
+            return lastCaptureFailure("could not initialize scrolling frame source");
         return std::make_unique<NativeScrollingSource>(stream, generation);
     };
 }

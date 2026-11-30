@@ -1,5 +1,6 @@
 #![allow(clippy::missing_safety_doc)]
 use snow_audio_recorder::{AudioControlHandle, AudioLevelsSnapshot, AudioMonitor, AudioSourceKind};
+use snow_capture::error::FirstFrameTimeoutKind;
 mod clip;
 mod deferred;
 #[cfg(test)]
@@ -24,7 +25,15 @@ use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 thread_local! {
-    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::new("").expect("empty string is valid C string"));
+    static LAST_ERROR: RefCell<(CString, SnowRecordingErrorStatus)> = RefCell::new((CString::default(), SnowRecordingErrorStatus::Other));
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnowRecordingErrorStatus {
+    Other = 0,
+    FirstFrameTimeout = 1,
+    BlockingFirstFrameTimeout = 2,
 }
 
 fn sanitize_cstring(value: impl AsRef<str>) -> CString {
@@ -40,14 +49,31 @@ fn sanitize_cstring(value: impl AsRef<str>) -> CString {
 
 fn set_last_error(error: impl ToString) {
     LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = sanitize_cstring(error.to_string());
+        slot.replace((
+            sanitize_cstring(error.to_string()),
+            SnowRecordingErrorStatus::Other,
+        ))
     });
 }
 
+fn set_recording_error(error: ScreenRecorderError) {
+    let status = match error.first_frame_timeout_kind() {
+        Some(FirstFrameTimeoutKind::Exhausted) => SnowRecordingErrorStatus::FirstFrameTimeout,
+        Some(FirstFrameTimeoutKind::BlockingCall) => {
+            SnowRecordingErrorStatus::BlockingFirstFrameTimeout
+        }
+        None => SnowRecordingErrorStatus::Other,
+    };
+    LAST_ERROR.with(|slot| slot.replace((sanitize_cstring(error.to_string()), status)));
+}
+
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| {
-        *slot.borrow_mut() = CString::new("").expect("empty string is valid C string");
-    });
+    LAST_ERROR.with(|slot| slot.replace((CString::default(), SnowRecordingErrorStatus::Other)));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_recording_last_error_status() -> SnowRecordingErrorStatus {
+    LAST_ERROR.with(|slot| slot.borrow().1)
 }
 
 // Live meters and the current recording backend also use this entry point
@@ -873,7 +899,7 @@ pub extern "C" fn snow_recording_session_start(session: *mut SnowRecordingSessio
             1
         }
         Err(error) => {
-            set_last_error(error);
+            set_recording_error(error);
             0
         }
     }
@@ -971,7 +997,9 @@ fn direct_result_for_error(error: &ScreenRecorderError) -> SnowRecordingResult {
         ScreenRecorderError::Capture(snow_capture::error::CaptureError::MonitorLost) => {
             SnowRecordingResult::TargetUnavailable
         }
-        ScreenRecorderError::Capture(_) => SnowRecordingResult::CaptureError,
+        ScreenRecorderError::Capture(_) | ScreenRecorderError::CaptureRecovery { .. } => {
+            SnowRecordingResult::CaptureError
+        }
         ScreenRecorderError::Audio(_) | ScreenRecorderError::Encode(_) => {
             SnowRecordingResult::EncoderError
         }
@@ -1522,7 +1550,7 @@ pub extern "C" fn snow_recording_session_stop(
         }
         Err(error) => {
             let result = direct_result_for_error(&error);
-            set_last_error(error);
+            set_recording_error(error);
             result
         }
     }
@@ -1746,7 +1774,7 @@ fn stop_and_export_recording(
         Ok(artifact) => artifact,
         Err(error) => {
             session.state = RecordingState::Stopped;
-            set_last_error(error);
+            set_recording_error(error);
             return 0;
         }
     };
@@ -1807,12 +1835,38 @@ pub unsafe extern "C" fn snow_recording_session_stop_and_export(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_recording_last_error_message() -> *const c_char {
-    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
+    LAST_ERROR.with(|slot| slot.borrow().0.as_ptr())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_frame_timeout_keeps_recording_capture_status_through_finalization() {
+        #[cfg(windows)]
+        {
+            let deadline = snow_capture::first_frame::FirstFrameDeadline::snapshot_named(
+                "monitor",
+                std::time::Instant::now() - std::time::Duration::from_secs(2),
+            );
+            let error = ScreenRecorderError::CaptureRecovery {
+                cause: deadline.check().unwrap_err(),
+                recovery: Box::new(ScreenRecorderError::Export("retained capture".into())),
+            };
+            assert!(direct_result_for_error(&error) == SnowRecordingResult::CaptureError);
+            set_recording_error(error);
+            assert_eq!(
+                snow_recording_last_error_status(),
+                SnowRecordingErrorStatus::FirstFrameTimeout
+            );
+        }
+        clear_last_error();
+        assert_eq!(
+            snow_recording_last_error_status(),
+            SnowRecordingErrorStatus::Other
+        );
+    }
 
     fn read_config_from_exact_prefix(
         config: &SnowCaptureDirectRecordingConfig,
