@@ -108,6 +108,11 @@ struct ScreenshotToolPaletteStyleControlCallbacks {
     std::function<void(const SnowCanvasMagnifierStyle& style, quint32 properties)>
         magnifierStyleChanged;
     Qt::WindowModality dialogModality = Qt::WindowModal;
+    std::function<bool(const SnowCanvasStyleEdit&)> previewStyleEdit;
+    std::function<bool()> finishStylePreview;
+    std::function<void()> cancelStylePreview;
+    std::function<QWidget*()> mainToolbar;
+    std::function<bool(QWidget*, QWheelEvent*)> numericSliderWheel;
 };
 
 // Palette-owned row services used by the family builders. The palette supplies
@@ -275,6 +280,8 @@ class ScreenshotToolPaletteStyleControls final {
     // values.
     void releaseControlBindings();
     [[nodiscard]] bool stepStrokeWidth(int direction);
+    bool handleAngleStrokeWidthWheel(const ScreenshotToolPaletteWheelPosition& position,
+                                     int direction);
     void setLineControlsActive(bool active);
     void setSpeechBubbleControlsActive(bool active);
     void setBrushControlsActive(bool active);
@@ -341,6 +348,35 @@ class ScreenshotToolPaletteStyleControls final {
 #endif
 
   private:
+    enum class NumericProperty {
+        ShapeWidth,
+        ShapeRadius,
+        ArrowWidth,
+        ArrowScale,
+        MagnifierWidth,
+        MagnifierRadius,
+        MagnifierFactor,
+        MagnifierArrowScale,
+        BracketWidth,
+        AngleWidth,
+        DistanceWidth,
+        DistanceScale,
+        BrushHighlightWidth,
+        TextFontSize,
+        TextRadius,
+        SequenceFontSize,
+        BrushFilterWidth,
+        BrushEraserWidth,
+        WatermarkFontSize,
+        WatermarkAngle,
+        WatermarkSpacing
+    };
+    ScreenshotToolPaletteNumericSliderConfig numericSlider(NumericProperty property,
+                                                           const char* label, double minimum,
+                                                           double maximum, double step = 1,
+                                                           std::function<void(double)> commit = {});
+    SnowCanvasStyleEdit numericStyleEdit(NumericProperty property, double value);
+
     // Refresh-group bits mirror the SnowCanvasStyleToolbarState property
     // masks per style kind; every editor registers the bits that drive it.
     enum ShapeRefreshGroup : quint32 {

@@ -8,6 +8,7 @@
 #include <QColor>
 #include <QFont>
 #include <QList>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QtGlobal>
@@ -23,6 +24,7 @@ class QLabel;
 class QObject;
 class QStandardItem;
 class QWidget;
+class QWheelEvent;
 
 namespace adqt::widgets {
 class AdPopover;
@@ -195,6 +197,12 @@ class StrokeWidthPreviewButton final : public StylePreviewButton {
     explicit StrokeWidthPreviewButton(QWidget* parent = nullptr);
 
     void setStrokeWidth(double strokeWidth);
+    double strokeWidth() const {
+        return m_strokeWidth;
+    }
+    bool mixed() const {
+        return m_mixed;
+    }
     void setActiveStrokeWidth(bool active);
     void setMixed(bool mixed);
     void setTextFallbackEnabled(bool enabled);
@@ -217,6 +225,12 @@ class NumericValuePreviewButton final : public StylePreviewButton {
     explicit NumericValuePreviewButton(QWidget* parent = nullptr);
 
     void setValue(double value);
+    double value() const {
+        return m_value;
+    }
+    bool mixed() const {
+        return m_mixed;
+    }
     void setSuffix(const QString& suffix);
     void setMixed(bool mixed);
     void setStrokeWidthPreviewEnabled(bool enabled);
@@ -367,6 +381,9 @@ class IconNumericValuePreviewButton final : public adqt::widgets::AdButton {
     void setDecimalPlaces(int places);
     [[nodiscard]] QString valueText() const;
     [[nodiscard]] double value() const;
+    bool mixed() const {
+        return m_mixed;
+    }
     void setCornerRadius(int cornerRadius);
     void setMixed(bool mixed);
     void setIconRef(const adqt::icons::IconRef& iconRef);
@@ -390,6 +407,25 @@ class IconNumericValuePreviewButton final : public adqt::widgets::AdButton {
 };
 
 using CornerRadiusEditorButton = IconNumericValuePreviewButton;
+
+struct ScreenshotToolPaletteNumericSliderConfig {
+    const char* label = nullptr;
+    double minimum = 0;
+    double maximum = 0;
+    double step = 1;
+    QPointer<QWidget> mainToolbar;
+    std::function<bool(double)> preview;
+    std::function<bool()> finishPreview;
+    std::function<void()> cancelPreview;
+    std::function<void(double)> commit;
+    std::function<bool(QWidget*, QWheelEvent*)> wheel;
+    std::function<void(bool)> hoverChanged;
+    std::function<void(adqt::widgets::AdPopover*, bool)> popupInteractionChanged;
+};
+
+void bindScreenshotToolPaletteNumericSlider(QWidget* trigger,
+                                            const ScreenshotToolPaletteNumericSliderConfig& config);
+void cancelScreenshotToolPaletteNumericSliders(QWidget* scope);
 
 void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source);
 

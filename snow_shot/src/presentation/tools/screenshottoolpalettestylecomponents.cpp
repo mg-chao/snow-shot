@@ -1430,13 +1430,15 @@ void ScreenshotToolPaletteNumericPresetEditor::build(
     m_summary =
         config.strokePreview
             ? static_cast<adqt::widgets::AdButton*>(createScreenshotToolPaletteStrokeWidthButton(
-                  parent, config.summaryTooltip.toUtf8().constData(), initialValue, true, metrics))
+                  parent, nullptr, initialValue, true, metrics))
             : static_cast<adqt::widgets::AdButton*>(createScreenshotToolPaletteNumericValueButton(
-                  parent, config.summaryTooltip.toUtf8().constData(), initialValue, config.suffix,
-                  metrics));
+                  parent, nullptr, initialValue, config.suffix, metrics));
     if (!config.summaryObjectName.isEmpty()) {
         m_summary->setObjectName(config.summaryObjectName);
     }
+    auto slider = config.slider;
+    slider.commit = setValue;
+    bindScreenshotToolPaletteNumericSlider(m_summary, slider);
     layout->addWidget(m_summary);
     QObject::connect(m_summary, &adqt::widgets::AdButton::clicked, receiver,
                      [callback = m_cycleValue]() {
@@ -1505,8 +1507,9 @@ void ScreenshotToolPaletteNumericPresetEditor::rebind(
         *m_setValue = setValue;
     }
     if (m_summary != nullptr) {
-        configureScreenshotToolPaletteTooltip(
-            m_summary, ScreenshotToolPaletteTranslationText(config.summaryTooltip));
+        auto slider = config.slider;
+        slider.commit = setValue;
+        bindScreenshotToolPaletteNumericSlider(m_summary, slider);
         m_summary->setObjectName(config.summaryObjectName);
     }
     for (int index = 0; index < m_presets.size() && index < m_values.size(); ++index) {
@@ -1624,12 +1627,14 @@ void ScreenshotToolPaletteFontEditor::build(QBoxLayout* layout, QWidget* parent,
     m_setFamily = std::make_shared<std::function<void(const QString&)>>(setFamily);
 
     m_sizeValues = config.sizeValues;
-    m_sizeSummary = createScreenshotToolPaletteNumericValueButton(
-        parent, config.summaryTooltip.toUtf8().constData(), initialSize, QStringLiteral("px"),
-        metrics);
+    m_sizeSummary = createScreenshotToolPaletteNumericValueButton(parent, nullptr, initialSize,
+                                                                  QStringLiteral("px"), metrics);
     if (!config.summaryObjectName.isEmpty()) {
         m_sizeSummary->setObjectName(config.summaryObjectName);
     }
+    auto slider = config.slider;
+    slider.commit = setSize;
+    bindScreenshotToolPaletteNumericSlider(m_sizeSummary, slider);
     layout->addWidget(m_sizeSummary);
     QObject::connect(m_sizeSummary, &adqt::widgets::AdButton::clicked, receiver,
                      [callback = m_cycleSize]() {
@@ -1759,8 +1764,9 @@ void ScreenshotToolPaletteFontEditor::rebind(const ScreenshotToolPaletteFontEdit
         *m_setFamily = setFamily;
     }
     if (m_sizeSummary != nullptr) {
-        configureScreenshotToolPaletteTooltip(
-            m_sizeSummary, ScreenshotToolPaletteTranslationText(config.summaryTooltip));
+        auto slider = config.slider;
+        slider.commit = setSize;
+        bindScreenshotToolPaletteNumericSlider(m_sizeSummary, slider);
         m_sizeSummary->setObjectName(config.summaryObjectName);
     }
     for (int index = 0; index < m_sizePresets.size() && index < m_sizeValues.size(); ++index) {
@@ -2143,11 +2149,9 @@ void ScreenshotToolPaletteIconOptionEditor::release() {
 }
 
 ScreenshotToolPaletteNumericPresetEditorConfig
-screenshotToolPaletteSizePresetEditorConfig(const QString& summaryTooltip,
-                                            const QString& summaryObjectName,
+screenshotToolPaletteSizePresetEditorConfig(const QString& summaryObjectName,
                                             const char* presetTooltipPattern) {
     ScreenshotToolPaletteNumericPresetEditorConfig config;
-    config.summaryTooltip = summaryTooltip;
     config.summaryObjectName = summaryObjectName;
     config.suffix = QStringLiteral("px");
     config.values = style_presets::sizePresetValues();

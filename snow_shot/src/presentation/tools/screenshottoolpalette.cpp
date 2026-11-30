@@ -4,7 +4,6 @@
 #include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
-#include "snow_shot/presentation/components/pointerhoverevents.h"
 #include "snow_shot/ocrtextoptions.h"
 #include "snow_shot/translation/translationlanguagecatalog.h"
 #include "snow_shot/presentation/components/translationserviceoptions.h"
@@ -208,7 +207,6 @@ constexpr int TOOLBAR_ITEM_SPACING = 8;
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Show keystrokes in recording"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Follow mouse"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Record webcam"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Delay recording (scroll to adjust)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Copy recording"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Trim video"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Save to file"),
@@ -1098,6 +1096,18 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                             : SnowCanvasStyleEditTarget::Creation}));
                 },
                 options.dialogModality,
+                [this](const SnowCanvasStyleEdit& edit) {
+                    return !m_stylePreviewHandler || m_stylePreviewHandler(edit);
+                },
+                [this] { return !m_finishStylePreview || m_finishStylePreview(); },
+                [this] {
+                    if (m_cancelStylePreview)
+                        m_cancelStylePreview();
+                },
+                [this] { return m_mainPanel; },
+                [this](QWidget* trigger, QWheelEvent* event) {
+                    return routeNumericSliderWheel(trigger, event);
+                },
             },
             m_styleDefaults, options.watermarkTemplateClock);
     }
@@ -1198,6 +1208,7 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
 }
 
 ScreenshotToolPalette::~ScreenshotToolPalette() {
+    cancelNumericSliderEdits();
     closeScrollingSettings();
     finishScrollingSelectionMove();
     m_destroying = true;
@@ -1411,6 +1422,41 @@ void ScreenshotToolPalette::setSharedCreationColor(const std::optional<QColor>& 
 void ScreenshotToolPalette::setStyleEditHandler(
     std::function<bool(const SnowCanvasStyleEdit&)> handler) {
     m_styleEditHandler = std::move(handler);
+}
+
+void ScreenshotToolPalette::setStylePreviewHandlers(
+    std::function<bool(const SnowCanvasStyleEdit&)> preview, std::function<bool()> finish,
+    std::function<void()> cancel) {
+    m_stylePreviewHandler = std::move(preview);
+    m_finishStylePreview = std::move(finish);
+    m_cancelStylePreview = std::move(cancel);
+}
+
+void ScreenshotToolPalette::cancelNumericSliderEdits() {
+    cancelScreenshotToolPaletteNumericSliders(this);
+}
+
+ScreenshotToolPaletteNumericSliderConfig
+ScreenshotToolPalette::numericSliderConfig(const char* label, int minimum, int maximum,
+                                           std::function<void(int)> commit) {
+    ScreenshotToolPaletteNumericSliderConfig config;
+    config.label = label;
+    config.minimum = minimum;
+    config.maximum = maximum;
+    config.mainToolbar = m_mainPanel;
+    config.commit = [commit = std::move(commit)](double value) { commit(qRound(value)); };
+    config.wheel = [this](QWidget* trigger, QWheelEvent* event) {
+        return routeNumericSliderWheel(trigger, event);
+    };
+    return config;
+}
+
+bool ScreenshotToolPalette::routeNumericSliderWheel(QWidget* trigger, QWheelEvent* event) {
+    const QPointF position = trigger->rect().center();
+    QWheelEvent routed(position, trigger->mapToGlobal(position), event->pixelDelta(),
+                       event->angleDelta(), event->buttons(), event->modifiers(), event->phase(),
+                       event->inverted(), event->source(), event->pointingDevice());
+    return handleToolbarWheel(&routed, trigger);
 }
 
 bool ScreenshotToolPalette::submitStyleEdit(const SnowCanvasStyleEdit& edit) {
@@ -2952,13 +2998,21 @@ void ScreenshotToolPalette::setSelectionBackgroundOpacityState(int percent, bool
     m_backgroundOpacityAvailable = available;
     if (m_backgroundOpacityEditor) {
         m_backgroundOpacityEditor->setEnabled(available);
-        m_backgroundOpacityEditor->setValue(m_backgroundOpacityPercent);
+        m_backgroundOpacityEditor->setValue(
+            m_backgroundOpacityPreviewPercent.value_or(m_backgroundOpacityPercent));
         m_backgroundOpacityEditor->setValueSuffix(QStringLiteral("%"));
         m_backgroundOpacityEditor->setAccessibleName(tr("Selection background opacity"));
         m_backgroundOpacityEditor->setAccessibleDescription(m_backgroundOpacityEditor->valueText());
         if (!available)
             emit selectionBackgroundPreviewVisibleChanged(false);
     }
+}
+
+void ScreenshotToolPalette::setSelectionBackgroundOpacityPreview(std::optional<int> percent) {
+    if (m_backgroundOpacityPreviewPercent == percent)
+        return;
+    m_backgroundOpacityPreviewPercent = percent;
+    emit selectionBackgroundOpacityPreviewChanged(percent);
 }
 
 void ScreenshotToolPalette::setLayoutCompactionState(ScreenshotLayoutCompaction options,
@@ -4554,6 +4608,11 @@ bool ScreenshotToolPalette::handleToolbarWheel(QWheelEvent* event, const QWidget
     const bool angleTarget =
         m_activeTool == Tool::Angle || source == SnowCanvasStyleToolbarSource::SelectedAngle;
     const auto modifiers = event->modifiers();
+    if (angleTarget && m_styleControls->handleAngleStrokeWidthWheel(position, direction)) {
+        m_angleWheelSteps.reset();
+        event->accept();
+        return true;
+    }
     if (angleTarget && (modifiers == Qt::NoModifier || modifiers == Qt::ShiftModifier)) {
         const int steps = m_angleWheelSteps.consume(*event);
         if (steps != 0)
@@ -4748,15 +4807,6 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
             event->accept();
             return true;
         }
-    }
-    if (event && watched && watched == m_backgroundOpacityEditor) {
-        if (snow_shot::presentation::pointerHoverPositionWithin(m_backgroundOpacityEditor, event))
-            emit selectionBackgroundPreviewVisibleChanged(true);
-        else if (event->type() == QEvent::Leave || event->type() == QEvent::HoverLeave ||
-                 event->type() == QEvent::Hide ||
-                 (event->type() == QEvent::EnabledChange &&
-                  !m_backgroundOpacityEditor->isEnabled()))
-            emit selectionBackgroundPreviewVisibleChanged(false);
     }
     if (event && watched &&
         (watched == m_scrollingMoveHorizontalButton || watched == m_scrollingMoveVerticalButton)) {
@@ -7856,10 +7906,15 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
         adqt::widgets::AdPopover::FactoryContentLifetime::RecreateOnOpen);
     addSeparator(QStringLiteral("screenRecordingExportSettingsSeparator"));
     m_recordDelayButton = createScreenshotToolPaletteRecordingDelayEditor(
-        m_recordExportSettingsPanel, "Delay recording (scroll to adjust)",
-        custom_outlined_icons::RecorderDelay(), m_recordingStartDelaySeconds,
-        styleButtonMetrics(m_physicalScale));
+        m_recordExportSettingsPanel, nullptr, custom_outlined_icons::RecorderDelay(),
+        m_recordingStartDelaySeconds, styleButtonMetrics(m_physicalScale));
     m_recordDelayButton->setObjectName(QStringLiteral("screenRecordingStartDelaySeconds"));
+    bindScreenshotToolPaletteNumericSlider(
+        m_recordDelayButton,
+        numericSliderConfig(QT_TR_NOOP("Recording start delay"), 0, 10, [this](int seconds) {
+            setRecordingStartDelaySeconds(seconds);
+            emit recordingStartDelaySecondsChanged(m_recordingStartDelaySeconds);
+        }));
     layout->addWidget(m_recordDelayButton);
     // Text-style buttons do not derive their height from the shared metrics;
     // pin it so the export row stays a single control height (see the Settings
@@ -9902,24 +9957,48 @@ void ScreenshotToolPalette::createMoveActionFamily() {
     layout->addWidget(m_layoutCompactionButton);
     addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
     m_layoutSpacingEditor = createScreenshotToolPaletteIconNumericValueButton(
-        m_moveActionControls, QT_TR_NOOP("Layout spacing (scroll to adjust; click to reset to 0)"),
-        custom_outlined_icons::LayoutSpacing(), m_layoutCompaction.spacing, QStringLiteral("100dp"),
-        actionButtonMetrics(m_physicalScale));
+        m_moveActionControls, nullptr, custom_outlined_icons::LayoutSpacing(),
+        m_layoutCompaction.spacing, QStringLiteral("100dp"), actionButtonMetrics(m_physicalScale));
     m_layoutSpacingEditor->setObjectName(QStringLiteral("screenshotLayoutSpacingEditor"));
+    bindScreenshotToolPaletteNumericSlider(
+        m_layoutSpacingEditor,
+        numericSliderConfig(QT_TR_NOOP("Layout spacing"), 0,
+                            ScreenshotLayoutCompaction::maximumSpacing, [this](int spacing) {
+                                auto options = m_layoutCompaction;
+                                options.spacing = spacing;
+                                setLayoutCompactionState(options, m_layoutCompactionAvailable,
+                                                         m_layoutCompactionCanvasUsesPoints);
+                                emit layoutCompactionChanged(options.enabled, options.spacing);
+                            }));
     configureScreenshotToolPaletteScrollingIntervalEditor(m_layoutSpacingEditor,
                                                           actionButtonMetrics(m_physicalScale));
     layout->addWidget(m_layoutSpacingEditor);
     addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
     m_backgroundOpacityEditor = createScreenshotToolPaletteIconNumericValueButton(
-        m_moveActionControls,
-        QT_TR_NOOP("Selection background opacity (scroll to adjust; click to reset to 0%)"),
-        custom_outlined_icons::SelectionBackgroundOpacity(), m_backgroundOpacityPercent,
-        QStringLiteral("100%"), actionButtonMetrics(m_physicalScale));
+        m_moveActionControls, nullptr, custom_outlined_icons::SelectionBackgroundOpacity(),
+        m_backgroundOpacityPercent, QStringLiteral("100%"), actionButtonMetrics(m_physicalScale));
     m_backgroundOpacityEditor->setObjectName(
         QStringLiteral("screenshotSelectionBackgroundOpacityEditor"));
+    auto opacitySlider = numericSliderConfig(
+        QT_TR_NOOP("Selection background opacity"), 0, 100, [this](int percent) {
+            setSelectionBackgroundOpacityState(percent, m_backgroundOpacityAvailable);
+            emit selectionBackgroundOpacityChanged(percent);
+        });
+    opacitySlider.preview = [this](double value) {
+        setSelectionBackgroundOpacityPreview(qRound(value));
+        return true;
+    };
+    opacitySlider.finishPreview = [this] {
+        setSelectionBackgroundOpacityPreview(std::nullopt);
+        return true;
+    };
+    opacitySlider.cancelPreview = [this] { setSelectionBackgroundOpacityPreview(std::nullopt); };
+    opacitySlider.hoverChanged = [this](bool visible) {
+        emit selectionBackgroundPreviewVisibleChanged(visible);
+    };
+    bindScreenshotToolPaletteNumericSlider(m_backgroundOpacityEditor, opacitySlider);
     configureScreenshotToolPaletteScrollingIntervalEditor(m_backgroundOpacityEditor,
                                                           actionButtonMetrics(m_physicalScale));
-    m_backgroundOpacityEditor->installEventFilter(this);
     layout->addWidget(m_backgroundOpacityEditor);
     connect(m_backgroundOpacityEditor, &adqt::widgets::AdButton::clicked, this, [this] {
         if (m_backgroundOpacityPercent == 0)
@@ -10060,12 +10139,19 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
     layout->addWidget(m_scrollingAutoScrollButton);
     addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
     m_scrollingAutoScrollIntervalEditor = createScreenshotToolPaletteIconNumericValueButton(
-        m_scrollingRecognitionControls,
-        QT_TR_NOOP("Auto-scroll interval (scroll to adjust; click to reset to 200 ms)"),
-        custom_outlined_icons::AutoScrollInterval(), m_scrollingAutoScrollIntervalMs,
-        QStringLiteral("1000ms"), actionButtonMetrics(m_physicalScale));
+        m_scrollingRecognitionControls, nullptr, custom_outlined_icons::AutoScrollInterval(),
+        m_scrollingAutoScrollIntervalMs, QStringLiteral("1000ms"),
+        actionButtonMetrics(m_physicalScale));
     m_scrollingAutoScrollIntervalEditor->setObjectName(
         QStringLiteral("screenshotScrollingAutoScrollIntervalEditor"));
+    bindScreenshotToolPaletteNumericSlider(
+        m_scrollingAutoScrollIntervalEditor,
+        numericSliderConfig(
+            QT_TR_NOOP("Auto-scroll interval"), kScreenshotScrollingAutoScrollIntervalMinimum,
+            kScreenshotScrollingAutoScrollIntervalMaximum, [this](int milliseconds) {
+                setScrollingAutoScrollIntervalMs(milliseconds);
+                emit scrollingAutoScrollIntervalMsChanged(m_scrollingAutoScrollIntervalMs);
+            }));
     m_scrollingAutoScrollIntervalEditor->setValueSuffix(tr("ms", "Auto-scroll interval unit"));
     configureScreenshotToolPaletteScrollingIntervalEditor(m_scrollingAutoScrollIntervalEditor,
                                                           actionButtonMetrics(m_physicalScale));

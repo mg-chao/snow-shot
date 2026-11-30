@@ -66,6 +66,7 @@ class RecordingAudioGainPopover;
 class ScreenshotToolPaletteStyleControls;
 class ScreenshotToolbarMainPanel;
 class IconNumericValuePreviewButton;
+struct ScreenshotToolPaletteNumericSliderConfig;
 
 class ScreenshotToolPalette final : public QWidget,
                                     public adqt::widgets::AdControlScaleParticipant {
@@ -342,6 +343,9 @@ class ScreenshotToolPalette final : public QWidget,
     void rememberTextAndArrowCreationStyles(const SnowCanvasStyleDefaults& defaults);
     void rememberStyleEdit(const SnowCanvasStyleEdit& edit);
     void setStyleEditHandler(std::function<bool(const SnowCanvasStyleEdit&)> handler);
+    void setStylePreviewHandlers(std::function<bool(const SnowCanvasStyleEdit&)> preview,
+                                 std::function<bool()> finish, std::function<void()> cancel);
+    void cancelNumericSliderEdits();
     bool setShadowMargins(const QMargins& margins);
     bool setPhysicalScale(qreal scale);
     bool setScaleContext(const adqt::widgets::AdControlScaleContext& context);
@@ -556,6 +560,7 @@ class ScreenshotToolPalette final : public QWidget,
     void screenshotRegionTypeRequested(int type);
     void layoutCompactionChanged(bool enabled, int spacing);
     void selectionBackgroundOpacityChanged(int percent);
+    void selectionBackgroundOpacityPreviewChanged(std::optional<int> percent);
     void selectionBackgroundOpacityWheelAdjusted(int delta);
     void selectionBackgroundPreviewVisibleChanged(bool visible);
     void addScreenshotRegionRequested();
@@ -708,6 +713,14 @@ class ScreenshotToolPalette final : public QWidget,
 
   private:
     std::function<bool(const SnowCanvasStyleEdit&)> m_styleEditHandler;
+    std::function<bool(const SnowCanvasStyleEdit&)> m_stylePreviewHandler;
+    std::function<bool()> m_finishStylePreview;
+    std::function<void()> m_cancelStylePreview;
+    bool routeNumericSliderWheel(QWidget* trigger, QWheelEvent* event);
+    ScreenshotToolPaletteNumericSliderConfig numericSliderConfig(const char* label, int minimum,
+                                                                 int maximum,
+                                                                 std::function<void(int)> commit);
+    void setSelectionBackgroundOpacityPreview(std::optional<int> percent);
     [[nodiscard]] bool submitStyleEdit(const SnowCanvasStyleEdit& edit);
     void notifyFilterStyleChanged(const SnowCanvasFilterStyle& style, quint32 properties);
     void setFilterStrength(double strength);
@@ -1262,6 +1275,7 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_cursorVisible = false;
     bool m_cursorAvailable = true;
     int m_backgroundOpacityPercent = 0;
+    std::optional<int> m_backgroundOpacityPreviewPercent;
     bool m_backgroundOpacityAvailable = false;
     IconNumericValuePreviewButton* m_backgroundOpacityEditor = nullptr;
     ScreenshotLayoutCompaction m_layoutCompaction;

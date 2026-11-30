@@ -7290,6 +7290,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-eraser-source-tests
         COMMAND snow-shot-screenshot-canvas-renderer-tests --eraser-source-only -platform offscreen)
     set_tests_properties(snow-shot-eraser-source-tests PROPERTIES LABELS "unit" TIMEOUT 60)
+    add_test(NAME snow-shot-toolbar-numeric-slider-tests
+        COMMAND snow-shot-screenshot-tool-palette-tests --numeric-hover-sliders-only -platform offscreen)
+    set_tests_properties(snow-shot-toolbar-numeric-slider-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60 SNOW_TEST_CROSS_PLATFORM TRUE)
     add_test(NAME snow-shot-style-commit-tests
         COMMAND snow-shot-screenshot-tool-palette-tests --style-commit-only -platform offscreen)
     set_tests_properties(snow-shot-style-commit-tests PROPERTIES LABELS "unit" TIMEOUT 60)

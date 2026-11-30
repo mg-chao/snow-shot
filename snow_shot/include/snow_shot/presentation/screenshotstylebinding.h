@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/presentation/screenshotwheelinput.h"
 #include <QObject>
+#include <QPointer>
 #include <functional>
 #include <optional>
 
@@ -20,12 +21,15 @@ class ScreenshotStyleBinding final : public QObject {
     using Replicate = std::function<void(const SnowCanvasStyleEdit&)>;
     ScreenshotStyleBinding(ScreenshotToolPalette& palette, SnowCanvasWidget& canvas,
                            QObject* parent, Replicate replicate = {}, Save save = {});
+    ~ScreenshotStyleBinding() override;
     [[nodiscard]] std::optional<bool> lastSaveSucceeded() const {
         return m_lastSaveSucceeded;
     }
 
   private:
     std::optional<bool> m_lastSaveSucceeded;
+    QPointer<SnowCanvasWidget> m_previewCanvas;
+    bool m_previewInProgress = false;
 };
 
 void replicateScreenshotStyleEdit(SnowCanvasWidget& peer, const SnowCanvasStyleEdit& edit);

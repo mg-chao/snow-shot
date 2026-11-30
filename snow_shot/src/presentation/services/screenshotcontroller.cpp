@@ -398,6 +398,13 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void setSelectionBackgroundOpacityPercent(int percent) override {
         updateSelectionBackgroundOpacity(percent, false);
     }
+    void previewSelectionBackgroundOpacity(std::optional<int> percent) override {
+        if (percent && (!m_selection.hasPixelSelection() || m_interaction.dragging() ||
+                        m_selection.constructionActive() || m_selection.regionOperationActive()))
+            return;
+        if (m_interaction.setSelectionBackgroundPreviewOpacity(percent))
+            m_presentationServices->requestSelectionEffectPresentation();
+    }
     void adjustSelectionBackgroundOpacityFromWheel(int delta) override {
         updateSelectionBackgroundOpacity(
             m_selection.backgroundOpacityPercent() + std::clamp(delta, -100, 100), true);

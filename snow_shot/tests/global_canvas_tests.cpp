@@ -50,7 +50,11 @@
 #include <qt_windows.h>
 #endif
 
-using namespace snow_shot;
+#ifdef Q_OS_MACOS
+namespace platform = snow_shot::platform;
+#endif
+namespace presentation = snow_shot::presentation;
+namespace storage = snow_shot::storage;
 void canvasLaserPointer(QApplication& app);
 #ifdef Q_OS_WIN
 bool nativeCanvasLaserPointer(QApplication& app);

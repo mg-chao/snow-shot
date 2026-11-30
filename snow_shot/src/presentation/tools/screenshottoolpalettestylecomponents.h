@@ -318,7 +318,6 @@ class ScreenshotToolPaletteFillEditor final : public ScreenshotToolPaletteStyleE
 
 struct ScreenshotToolPaletteWidthColorEditorConfig {
     QString accessibleName;
-    QString triggerTooltip;
     QString popupObjectName;
     QString widthRowObjectName;
     QString colorRowObjectName;
@@ -376,7 +375,8 @@ class ScreenshotToolPaletteWidthColorEditor final
 };
 
 struct ScreenshotToolPaletteNumericPresetEditorConfig {
-    QString summaryTooltip;
+    ScreenshotToolPaletteNumericSliderConfig slider;
+
     QString summaryObjectName;
     QString suffix;
     QVector<double> values;
@@ -404,6 +404,10 @@ class ScreenshotToolPaletteNumericPresetEditor final
     void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics) override;
     void release() override;
 
+    [[nodiscard]] adqt::widgets::AdButton* summary() const {
+        return m_summary;
+    }
+
   private:
     adqt::widgets::AdButton* m_summary = nullptr;
     QVector<adqt::widgets::AdButton*> m_presets;
@@ -414,8 +418,9 @@ class ScreenshotToolPaletteNumericPresetEditor final
 };
 
 struct ScreenshotToolPaletteFontEditorConfig {
+    ScreenshotToolPaletteNumericSliderConfig slider;
     QString accessibleName;
-    QString summaryTooltip;
+
     QString summaryObjectName;
     QVector<double> sizeValues;
     std::function<ScreenshotToolPaletteTranslationText(int index, double value)> presetTooltip;
@@ -537,8 +542,7 @@ class ScreenshotToolPaletteIconOptionEditor final
 // Assembles the shared S/M/L/XL numeric preset config used by the
 // pen-highlight and pen-filter width editors.
 [[nodiscard]] ScreenshotToolPaletteNumericPresetEditorConfig
-screenshotToolPaletteSizePresetEditorConfig(const QString& summaryTooltip,
-                                            const QString& summaryObjectName,
+screenshotToolPaletteSizePresetEditorConfig(const QString& summaryObjectName,
                                             const char* presetTooltipPattern);
 
 // System font families offered by the font family editors: trimmed,

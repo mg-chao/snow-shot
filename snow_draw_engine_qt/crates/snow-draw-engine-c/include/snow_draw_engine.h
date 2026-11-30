@@ -1597,6 +1597,13 @@ void snow_runtime_destroy(SnowRuntime runtime);
  * Balance every successful begin, even after a failed mutation. This does not
  * group document history or roll back mutations. Destroy the returned list. */
 SnowError snow_runtime_begin_presentation_update(SnowRuntime runtime);
+// Preview frames are synchronous and require a presentation scope. Finish that scope
+// before ending the preview frame and delivering its changed viewports to clients.
+SnowError snow_viewport_begin_style_preview_frame(SnowRuntime runtime, SnowViewport viewport);
+SnowError snow_runtime_end_style_preview_frame(SnowRuntime runtime);
+SnowError snow_viewport_clear_style_preview_ex(SnowRuntime runtime, SnowViewport viewport,
+                                               uint8_t* out_target_current,
+                                               SnowChangedViewportList* out_changed_viewports);
 SnowError snow_runtime_end_presentation_update_ex(SnowRuntime runtime,
                                                   SnowChangedViewportList* out_changed_viewports);
 

@@ -228,6 +228,7 @@ class AdMultiSlider : public QWidget, public AdControlScaleParticipant {
 
   bool sliderDown() const;
   void setSliderDown(bool value);
+  void cancelPointerDrag();
 
   QList<double> handleValues() const;
   void setHandleValues(const QList<double>& values);
