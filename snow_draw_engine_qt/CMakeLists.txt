@@ -195,11 +195,15 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_BENCHMARKS)
         include
         ${SNOW_CANVAS_QT_PRIVATE_SOURCE_DIRS}
         "${CMAKE_CURRENT_SOURCE_DIR}/crates/snow-draw-engine-c/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test-support"
     )
     target_link_libraries(snow-canvas-smart-erase-benchmark PRIVATE
         snow_draw_engine_c snow_canvas_image $<BUILD_INTERFACE:snow_pixel_buffer>
         Qt6::Widgets opencv_core opencv_imgproc
     )
+    if(WIN32)
+        target_link_libraries(snow-canvas-smart-erase-benchmark PRIVATE psapi)
+    endif()
     add_executable(snow-canvas-rectangle-benchmark
         tests/snow_canvas_rectangle_benchmark.cpp
     )
@@ -225,10 +229,14 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_BENCHMARKS)
     target_include_directories(snow-canvas-filter-benchmark PRIVATE
         ${SNOW_CANVAS_QT_PRIVATE_SOURCE_DIRS}
         "${CMAKE_CURRENT_SOURCE_DIR}/crates/snow-draw-engine-c/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../test-support"
     )
     target_link_libraries(snow-canvas-filter-benchmark PRIVATE
         snow_draw_engine_qt_canvas
     )
+    if(WIN32)
+        target_link_libraries(snow-canvas-filter-benchmark PRIVATE psapi)
+    endif()
     snow_shot_import_offscreen_platform(snow-canvas-filter-benchmark)
 
     add_executable(snow-canvas-pen-filter-pipeline-benchmark

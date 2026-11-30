@@ -54,7 +54,7 @@ void measure(const std::string& scenario, int iterations) {
         QElapsedTimer timer;
         timer.start();
         const auto image = fixture.render(dpr, true, exposed, !appendCase);
-        times.push_back(timer.nsecsElapsed() / 1'000'000.0);
+        times.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         require(!image.isNull(), "benchmark output");
         diagnostics = snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread();
     }

@@ -1,4 +1,5 @@
 #include "snow_canvas_reference_scene_fixture.h"
+#include "snow_canvas_filter_tile_cache.h"
 #include "snow_canvas_ffi_handles.h"
 #include "snow_canvas_runtime_access.h"
 #include "snow_canvas_viewport.h"
@@ -242,6 +243,24 @@ void referenceSceneEditsReuseImmutableEraserMasks() {
         "explicit clearing rebuilds the reference masks and pristine source");
 }
 
+void replacingPristineBackgroundReleasesPreviousGenerations() {
+    Fixture fixture;
+    fixture.filter(SnowCanvasFilterType::Inversion, false, 1.0);
+    fixture.draw(SnowCanvasTool::RectangleEraser, {30, 25}, {120, 95});
+    fixture.render();
+    const auto retained = snow_canvas_filter_tile_cache::retainedBytes();
+    require(retained >= static_cast<std::size_t>(fixture.renderer.image.sizeInBytes()),
+            "first render retains one pristine image");
+    for (const QColor color : {QColor(Qt::red), QColor(Qt::green), QColor(Qt::blue)}) {
+        fixture.renderer.image.fill(color);
+        ++fixture.renderer.revision;
+        require(fixture.render().pixelColor(75, 60) == color,
+                "the eraser must reveal the current pristine image");
+        require(snow_canvas_filter_tile_cache::retainedBytes() == retained,
+                "superseded pristine images must be released");
+    }
+}
+
 void accumulatedEditsMatchFreshReferencePixels() {
     for (const auto type : {SnowCanvasFilterType::Mosaic, SnowCanvasFilterType::GaussianBlur,
                             SnowCanvasFilterType::Grayscale, SnowCanvasFilterType::Inversion,
@@ -391,6 +410,7 @@ int main(int argc, char** argv) {
     changingTheReferenceGridRebuildsOnce();
     erasersRetainOriginalReferencePixelsAndExportThem();
     referenceSceneEditsReuseImmutableEraserMasks();
+    replacingPristineBackgroundReleasesPreviousGenerations();
     accumulatedEditsMatchFreshReferencePixels();
     editsBeneathFiltersPreserveSamplingAtImageEdges();
     growingPenStrokesMatchFreshReferencePixels(

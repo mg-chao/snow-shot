@@ -1,14 +1,17 @@
+#include "memorysnapshot.h"
 #include "snow_canvas_display_item.h"
 #include "snow_canvas_filter_render.h"
 #include "snow_canvas_filter_tile_cache.h"
 #include "snow_canvas_render_diagnostics.h"
 #include "snow_canvas_renderer.h"
+#include "snow_canvas_reference_scene_fixture.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QImage>
 #include <QPainter>
 #include <QRegion>
+#include <QThread>
 
 #include <algorithm>
 #include <cmath>
@@ -36,6 +39,7 @@ enum class Suite {
     All,
     Kernel,
     Renderer,
+    Workflow,
 };
 
 struct Options {
@@ -44,6 +48,7 @@ struct Options {
     int warmupIterations = kDefaultWarmupIterations;
     int measuredIterations = kDefaultMeasuredIterations;
     std::string csvPath;
+    QString imagePath;
     bool list = false;
     bool help = false;
 };
@@ -75,7 +80,10 @@ struct Result {
     double framesPerSecond = 0.0;
     double megapixelsPerSecond = 0.0;
     std::uint64_t checksum = 0;
+    std::optional<std::uint64_t> alternateChecksum;
     snow_canvas_renderer::FilterRenderDiagnostics diagnostics;
+    snow::test_support::MemorySnapshot before;
+    snow::test_support::MemorySnapshot after;
 };
 
 using Runner = std::function<std::optional<Result>(const Options&, std::string&)>;
@@ -93,6 +101,8 @@ std::string_view suiteName(Suite suite) {
         return "kernel";
     case Suite::Renderer:
         return "renderer";
+    case Suite::Workflow:
+        return "workflow";
     case Suite::All:
         return "all";
     }
@@ -111,8 +121,12 @@ std::string_view effectName(std::uint32_t type) {
         return "inversion";
     case 4:
         return "emboss";
+    case 5:
+        return "smart_erase";
     case 6:
         return "brightness";
+    case 7:
+        return "restore_background";
     }
     return "unknown";
 }
@@ -142,7 +156,7 @@ std::optional<Options> parseOptions(int argc, char** argv, std::string& error) {
             options.list = true;
         } else if (argument == "--suite") {
             if (++index >= argc) {
-                error = "--suite requires all, kernel, or renderer";
+                error = "--suite requires all, kernel, renderer, or workflow";
                 return std::nullopt;
             }
             const std::string_view value(argv[index]);
@@ -152,6 +166,8 @@ std::optional<Options> parseOptions(int argc, char** argv, std::string& error) {
                 options.suite = Suite::Kernel;
             } else if (value == "renderer") {
                 options.suite = Suite::Renderer;
+            } else if (value == "workflow") {
+                options.suite = Suite::Workflow;
             } else {
                 error = "invalid --suite value: " + std::string(value);
                 return std::nullopt;
@@ -178,6 +194,12 @@ std::optional<Options> parseOptions(int argc, char** argv, std::string& error) {
                 return std::nullopt;
             }
             options.csvPath = argv[index];
+        } else if (argument == "--image") {
+            if (++index >= argc || std::string_view(argv[index]).empty()) {
+                error = "--image requires a path";
+                return std::nullopt;
+            }
+            options.imagePath = QString::fromLocal8Bit(argv[index]);
         } else {
             error = "unknown argument: " + std::string(argument);
             return std::nullopt;
@@ -189,11 +211,12 @@ std::optional<Options> parseOptions(int argc, char** argv, std::string& error) {
 void printUsage(std::ostream& out, const char* program) {
     out << "Detailed Snow Draw Engine filter benchmark\n\n"
         << "Usage: " << program << " [options]\n\n"
-        << "  --suite <all|kernel|renderer>  Select a benchmark suite (default: all)\n"
+        << "  --suite <all|kernel|renderer|workflow>  Select a benchmark suite (default: all)\n"
         << "  --scenario <exact-name>        Run one scenario\n"
         << "  --warmup <count>               Warmup iterations (default: 10)\n"
         << "  --iterations <count>           Measured iterations (default: 100)\n"
         << "  --csv <path>                   Write stable CSV results\n"
+        << "  --image <path>                 Save final output from one scenario as PNG\n"
         << "  --list                         List scenarios without running them\n"
         << "  --help, -h                     Show this help\n";
 }
@@ -272,6 +295,17 @@ bool hasNonTransparentPixel(const QImage& image) {
     return false;
 }
 
+bool captureOutput(Result& result, const Options& options, const QImage& image,
+                   std::string& error) {
+    result.after = snow::test_support::memorySnapshot();
+    result.checksum = imageChecksum(image);
+    if (!options.imagePath.isEmpty() && !image.save(options.imagePath, "PNG")) {
+        error = "could not write PNG: " + options.imagePath.toStdString();
+        return false;
+    }
+    return true;
+}
+
 void restoreImage(QImage& destination, const QImage& source) {
     std::memcpy(destination.bits(), source.constBits(),
                 static_cast<std::size_t>(source.sizeInBytes()));
@@ -311,6 +345,8 @@ Runner makeKernelRunner(std::string scenario, std::uint32_t type, int width, int
                 snow_canvas_filter_render::apply(working, parameters, nullptr, execution);
             }
         };
+        Result result;
+        result.before = snow::test_support::memorySnapshot();
         for (int iteration = 0; iteration < options.warmupIterations; ++iteration) {
             restoreImage(working, source);
             operation();
@@ -324,7 +360,6 @@ Runner makeKernelRunner(std::string scenario, std::uint32_t type, int width, int
             operation();
             samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         }
-        Result result;
         result.suite = "kernel";
         result.scenario = scenario;
         result.effect = blend ? "blend" : std::string(effectName(type));
@@ -332,7 +367,8 @@ Runner makeKernelRunner(std::string scenario, std::uint32_t type, int width, int
         result.width = width;
         result.height = height;
         result.strength = strength;
-        result.checksum = imageChecksum(working);
+        if (!captureOutput(result, options, working, error))
+            return std::nullopt;
         const bool neutralBrightness = !blend && type == 6 && strength == 0.5;
         const bool unchanged = result.checksum == imageChecksum(source);
         if (samples.empty() || unchanged != neutralBrightness) {
@@ -360,6 +396,8 @@ Runner makeMaskedMosaicRunner(std::string scenario, int width, int height, int m
             snow_canvas_filter_render::applyMasked(source, working, mask, working.rect(),
                                                    parameters, &workspace, execution);
         };
+        Result result;
+        result.before = snow::test_support::memorySnapshot();
         for (int iteration = 0; iteration < options.warmupIterations; ++iteration) {
             restoreImage(working, originalDestination);
             operation();
@@ -373,7 +411,6 @@ Runner makeMaskedMosaicRunner(std::string scenario, int width, int height, int m
             operation();
             samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         }
-        Result result;
         result.suite = "kernel";
         result.scenario = scenario;
         result.effect = "mosaic";
@@ -381,7 +418,9 @@ Runner makeMaskedMosaicRunner(std::string scenario, int width, int height, int m
         result.width = width;
         result.height = height;
         result.strength = 0.5;
-        result.checksum = imageChecksum(working);
+        result.diagnostics.retainedWorkspaceBytes = workspace.retainedBytes();
+        if (!captureOutput(result, options, working, error))
+            return std::nullopt;
         if (samples.empty() || result.checksum == imageChecksum(originalDestination)) {
             error = "masked mosaic scenario did not transform its input: " + scenario;
             return std::nullopt;
@@ -408,6 +447,8 @@ Runner makeMaskedColorRunner(std::string scenario, std::uint32_t type, int width
             snow_canvas_filter_render::applyMasked(source, working, mask, working.rect(),
                                                    parameters, &workspace, execution);
         };
+        Result result;
+        result.before = snow::test_support::memorySnapshot();
         for (int iteration = 0; iteration < options.warmupIterations; ++iteration) {
             restoreImage(working, originalDestination);
             operation();
@@ -421,7 +462,6 @@ Runner makeMaskedColorRunner(std::string scenario, std::uint32_t type, int width
             operation();
             samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         }
-        Result result;
         result.suite = "kernel";
         result.scenario = scenario;
         result.effect = effectName(type);
@@ -429,7 +469,9 @@ Runner makeMaskedColorRunner(std::string scenario, std::uint32_t type, int width
         result.width = width;
         result.height = height;
         result.strength = strength;
-        result.checksum = imageChecksum(working);
+        result.diagnostics.retainedWorkspaceBytes = workspace.retainedBytes();
+        if (!captureOutput(result, options, working, error))
+            return std::nullopt;
         if (samples.empty() || result.checksum == imageChecksum(originalDestination)) {
             error = "masked color scenario did not transform its input: " + scenario;
             return std::nullopt;
@@ -562,6 +604,8 @@ Runner makeRendererRunner(RendererConfig config) {
             }
             painter.end();
         };
+        Result result;
+        result.before = snow::test_support::memorySnapshot();
         for (int iteration = 0; iteration < options.warmupIterations; ++iteration) {
             render();
         }
@@ -574,7 +618,6 @@ Runner makeRendererRunner(RendererConfig config) {
             samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         }
 
-        Result result;
         result.suite = "renderer";
         result.scenario = config.scenario;
         result.effect =
@@ -587,7 +630,8 @@ Runner makeRendererRunner(RendererConfig config) {
         result.filterCount = config.filterCount;
         result.exposedWidth = config.exposed.boundingRect().width();
         result.exposedHeight = config.exposed.boundingRect().height();
-        result.checksum = imageChecksum(output);
+        if (!captureOutput(result, options, output, error))
+            return std::nullopt;
         result.diagnostics = snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread();
         if (config.retainPlan) {
             result.diagnostics.sourceTileHits = retainedSourceDiagnostics.hits;
@@ -617,7 +661,8 @@ Runner makeRendererRunner(RendererConfig config) {
             (config.varyStrength &&
              (result.diagnostics.effectDispatchCount == 0 ||
               result.diagnostics.effectDispatchCount > expectedDispatches * componentCount ||
-              result.diagnostics.batchedFilterCount == 0)) ||
+              result.diagnostics.effectDispatchCount + result.diagnostics.batchedFilterCount !=
+                  result.diagnostics.originalFilterCount)) ||
             result.diagnostics.filterLayerCount != expectedLayers * componentCount ||
             result.diagnostics.workingSurfacePixelCount == 0 ||
             (config.offscreenItemCount > 0 &&
@@ -726,6 +771,8 @@ Runner makePenAppendRunner(std::uint32_t type) {
             return true;
         };
 
+        Result result;
+        result.before = snow::test_support::memorySnapshot();
         for (int iteration = 0; iteration < options.warmupIterations; ++iteration) {
             prepareBase();
             if (!appendAndRender()) {
@@ -746,7 +793,6 @@ Runner makePenAppendRunner(std::uint32_t type) {
             samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
         }
 
-        Result result;
         result.suite = "renderer";
         result.scenario = "renderer_pen_append_" + std::string(effectName(type)) + "_dpr2_4k";
         result.effect = std::string(effectName(type));
@@ -758,7 +804,8 @@ Runner makePenAppendRunner(std::uint32_t type) {
         result.filterCount = 1;
         result.exposedWidth = exposed.boundingRect().width();
         result.exposedHeight = exposed.boundingRect().height();
-        result.checksum = imageChecksum(output);
+        if (!captureOutput(result, options, output, error))
+            return std::nullopt;
         result.diagnostics = snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread();
         if (!result.diagnostics.usedFilterPath || result.diagnostics.effectDispatchCount != 1 ||
             result.diagnostics.penGeometryChunkBuildCount > 2 ||
@@ -781,6 +828,141 @@ Runner makePenAppendRunner(std::uint32_t type) {
         }
         const std::size_t workingPixels = result.diagnostics.totalWorkingPixelCount;
         return finishResult(std::move(result), samples, workingPixels);
+    };
+}
+
+enum class Workflow { Live, PinnedRebuild, PinnedZoom, Export, ExportScaled, LiveDrag, PinnedDrag };
+
+Runner makeWorkflowRunner(std::string scenario, Workflow workflow, std::uint32_t type) {
+    return [scenario = std::move(scenario), workflow,
+            type](const Options& options, std::string& error) -> std::optional<Result> {
+        const QSize size =
+            type == 5 ? QSize(128, 128)
+                      : (workflow == Workflow::PinnedDrag ? QSize(2560, 1440) : QSize(1024, 640));
+        const QRectF bounds(QPointF(), size);
+        Fixture fixture(size, bounds);
+        fixture.renderer.enabled = workflow == Workflow::PinnedRebuild ||
+                                   workflow == Workflow::PinnedZoom ||
+                                   workflow == Workflow::PinnedDrag;
+        const auto filterType = static_cast<SnowCanvasFilterType>(type);
+        const bool drag = workflow == Workflow::LiveDrag || workflow == Workflow::PinnedDrag;
+        const auto mouse = [&](QEvent::Type eventType, const QPointF& point, Qt::MouseButton button,
+                               Qt::MouseButtons buttons) {
+            QMouseEvent event(eventType, point, point, point, button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(&fixture.canvas, &event);
+        };
+        if (type == 5) {
+            fixture.renderer.image.fill(Qt::white);
+            {
+                QPainter painter(&fixture.renderer.image);
+                painter.fillRect(QRect(56, 56, 16, 16), Qt::black);
+            }
+            fixture.canvas.setBaseImageSources({{fixture.renderer.image, bounds, {}}});
+            require(fixture.canvas.setCanvasFilterStyle({filterType, 0.5, 1.0, 24},
+                                                        SnowCanvasFilterStylePropertyType),
+                    "configure Smart Erase");
+            fixture.draw(SnowCanvasTool::RectangleFilter, {50, 50}, {78, 78});
+        } else if (type == 7) {
+            fixture.filter(SnowCanvasFilterType::Inversion, false, 1.0);
+            fixture.draw(SnowCanvasTool::RectangleEraser, {210, 185}, {470, 405});
+            fixture.draw(SnowCanvasTool::BrushEraser, {330, 260}, {710, 440});
+        } else {
+            fixture.renderer.image = makePatternedImage(size.width(), size.height());
+            if (drag) {
+                require(fixture.canvas.setCanvasFilterStyle(
+                            {filterType, 0.65, 0.7, 22}, SnowCanvasFilterStylePropertyType |
+                                                             SnowCanvasFilterStylePropertyStrength |
+                                                             SnowCanvasFilterStylePropertyOpacity),
+                        "configure the drag filter");
+                require(fixture.canvas.setCanvasTool(SnowCanvasTool::RectangleFilter),
+                        "activate the drag filter");
+                mouse(QEvent::MouseButtonPress, {30, 40}, Qt::LeftButton, Qt::LeftButton);
+            } else {
+                fixture.filter(filterType);
+                if (workflow == Workflow::PinnedZoom || workflow == Workflow::ExportScaled)
+                    fixture.filter(SnowCanvasFilterType::Mosaic, true);
+            }
+        }
+        const QList<CanvasExportSource> sources{{fixture.renderer.image, bounds}};
+        if (type == 5) {
+            QElapsedTimer timeout;
+            timeout.start();
+            while (fixture.runtime.renderToImage(bounds, size, sources).pixelColor(64, 64).green() <
+                   245) {
+                if (timeout.elapsed() >= 10000) {
+                    error = "Smart Erase did not finish reconstructing the fixture";
+                    return std::nullopt;
+                }
+                QApplication::processEvents();
+                QThread::msleep(1);
+            }
+        }
+
+        const QRegion damage(QRect(0, 0, 300, 270));
+        const auto render = [&](int frame) {
+            if (drag)
+                mouse(QEvent::MouseMove, {qreal(204 + (frame % 2) * 18), 225}, Qt::NoButton,
+                      Qt::LeftButton);
+            switch (workflow) {
+            case Workflow::Live:
+                return fixture.render();
+            case Workflow::LiveDrag:
+            case Workflow::PinnedDrag:
+                return fixture.render(1.0, damage);
+            case Workflow::PinnedRebuild:
+                ++fixture.renderer.revision;
+                return fixture.render();
+            case Workflow::PinnedZoom:
+                fixture.zoom(frame % 2 == 0 ? 0.7 : 1.3);
+                return fixture.render();
+            case Workflow::Export:
+                return fixture.runtime.renderToImage(bounds, size, sources);
+            case Workflow::ExportScaled:
+                return fixture.runtime.renderToImage(bounds, size * 1.5, sources);
+            }
+            return QImage();
+        };
+
+        Result result;
+        result.before = snow::test_support::memorySnapshot();
+        QImage output;
+        std::vector<double> samples;
+        samples.reserve(static_cast<std::size_t>(options.measuredIterations));
+        QElapsedTimer timer;
+        const int count = options.warmupIterations + options.measuredIterations;
+        for (int frame = 0; frame < count; ++frame) {
+            output = {};
+            timer.start();
+            output = render(frame);
+            if (frame >= options.warmupIterations)
+                samples.push_back(static_cast<double>(timer.nsecsElapsed()) / 1'000'000.0);
+        }
+        if (output.isNull() || !hasNonTransparentPixel(output) ||
+            (type == 5 && output.pixelColor(64, 64).green() < 245)) {
+            error = "invalid output in " + scenario;
+            return std::nullopt;
+        }
+        result.suite = "workflow";
+        result.scenario = scenario;
+        result.effect = effectName(type);
+        result.workload = "widget_and_runtime";
+        result.width = output.width();
+        result.height = output.height();
+        const auto pixels = static_cast<std::uint64_t>(output.width()) *
+                            static_cast<std::uint64_t>(output.height());
+        result.diagnostics = snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread();
+        if (!captureOutput(result, options, output, error))
+            return std::nullopt;
+        if (drag || workflow == Workflow::PinnedZoom) {
+            output = {};
+            const QImage alternate = render(count);
+            if (alternate.isNull() || !hasNonTransparentPixel(alternate)) {
+                error = "invalid alternate frame in " + scenario;
+                return std::nullopt;
+            }
+            result.alternateChecksum = imageChecksum(alternate);
+        }
+        return finishResult(std::move(result), samples, pixels);
     };
 }
 
@@ -1009,6 +1191,21 @@ std::vector<Scenario> makeScenarios() {
     fractionalDpi.devicePixelRatio = 1.25;
     addRenderer(fractionalDpi, "local 256x256 Gaussian filter at DPR 1.25");
 
+    const auto addWorkflow = [&](std::string name, Workflow workflow, std::uint32_t type) {
+        scenarios.push_back({name, Suite::Workflow, "widget and runtime render from pointer input",
+                             makeWorkflowRunner(name, workflow, type)});
+    };
+    for (std::uint32_t type = 0; type <= 7; ++type) {
+        const std::string effect(effectName(type));
+        addWorkflow("live_" + effect, Workflow::Live, type);
+        addWorkflow("pinned_" + effect, Workflow::PinnedRebuild, type);
+        addWorkflow("export_" + effect, Workflow::Export, type);
+    }
+    addWorkflow("live_drag_gaussian", Workflow::LiveDrag, 1);
+    addWorkflow("pinned_drag_gaussian", Workflow::PinnedDrag, 1);
+    addWorkflow("pinned_zoom_mixed", Workflow::PinnedZoom, 1);
+    addWorkflow("export_scaled_mixed", Workflow::ExportScaled, 1);
+
     return scenarios;
 }
 
@@ -1128,10 +1325,13 @@ bool writeCsv(const std::string& path, const std::vector<Result>& results, std::
               "scene_replay_ns,path_construction_ns,mask_construction_ns,mask_scan_ns,"
               "downsample_ns,reduced_blur_ns,"
               "reconstruction_ns,presentation_ns,simd_backend,execution_plan_builds,dependency_"
-              "item_visits,planning_ns,gaussian_downsample_neon,gaussian_reconstruction_neon\n";
+              "item_visits,planning_ns,gaussian_downsample_neon,gaussian_reconstruction_neon,"
+              "retained_reference_bytes,retained_source_bytes,rss_before_bytes,rss_after_bytes,"
+              "peak_rss_before_bytes,peak_rss_bytes,footprint_before_bytes,footprint_after_bytes,"
+              "alternate_checksum\n";
     stream << std::fixed << std::setprecision(6);
     for (const Result& result : results) {
-        stream << "1," << csvEscape(result.suite) << ',' << csvEscape(result.scenario) << ','
+        stream << "3," << csvEscape(result.suite) << ',' << csvEscape(result.scenario) << ','
                << csvEscape(result.effect) << ',' << csvEscape(result.workload) << ','
                << result.width << ',' << result.height << ',' << result.devicePixelRatio << ','
                << result.strength << ',' << result.filterCount << ',' << result.exposedWidth << ','
@@ -1189,7 +1389,15 @@ bool writeCsv(const std::string& path, const std::vector<Result>& results, std::
                << result.diagnostics.dependencyItemVisits << ','
                << result.diagnostics.planningNanoseconds << ','
                << result.diagnostics.gaussianDownsampleNeonExecutions << ','
-               << result.diagnostics.gaussianReconstructionNeonExecutions << '\n';
+               << result.diagnostics.gaussianReconstructionNeonExecutions << ','
+               << result.diagnostics.retainedReferenceSceneBytes << ','
+               << result.diagnostics.retainedSourceBytes << ',' << result.before.residentBytes
+               << ',' << result.after.residentBytes << ',' << result.before.peakResidentBytes << ','
+               << result.after.peakResidentBytes << ',' << result.before.footprintBytes << ','
+               << result.after.footprintBytes << ',';
+        if (result.alternateChecksum)
+            stream << *result.alternateChecksum;
+        stream << '\n';
     }
     if (!stream) {
         error = "failed while writing CSV output: " + path;
@@ -1239,6 +1447,10 @@ int main(int argc, char** argv) {
             std::cerr << " name=" << options.scenario;
         }
         std::cerr << "; use --list to see available scenarios\n";
+        return 2;
+    }
+    if (!options.imagePath.isEmpty() && selected.size() != 1) {
+        std::cerr << "error: --image requires one scenario\n";
         return 2;
     }
 

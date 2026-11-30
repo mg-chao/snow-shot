@@ -41,8 +41,9 @@ SnowInputEvent pointerEvent(SnowPointerEventType type, double x, double y) {
 }
 
 QPointF tracePoint(const Options& options, std::size_t index) {
-    const double progress =
-        options.samples <= 1 ? 0.0 : static_cast<double>(index) / (options.samples - 1);
+    const double progress = options.samples <= 1 ? 0.0
+                                                 : static_cast<double>(index) /
+                                                       static_cast<double>(options.samples - 1);
     const double x = 100.0 + progress * 1'700.0;
     if (options.trace == "serpentine") {
         return {x, 540.0 + std::sin(progress * 24.0 * 3.141592653589793) * 260.0};
@@ -197,15 +198,15 @@ int main(int argc, char** argv) {
             : cache.sceneItems()[cache.sceneItemCount() - 1].arrow_point_count;
     const std::size_t rawSamples = options.samples + options.iterations * 8;
     std::cout << "trace=" << options.trace << " raw_samples=" << rawSamples
-              << " simplified_points=" << simplifiedPoints
-              << " reduction=" << (1.0 - static_cast<double>(simplifiedPoints) / rawSamples)
+              << " simplified_points=" << simplifiedPoints << " reduction="
+              << (1.0 - static_cast<double>(simplifiedPoints) / static_cast<double>(rawSamples))
               << " input_p50_ms=" << percentile(inputTimes, 0.50)
               << " input_p95_ms=" << percentile(inputTimes, 0.95)
               << " cache_p50_ms=" << percentile(cacheTimes, 0.50)
               << " cache_p95_ms=" << percentile(cacheTimes, 0.95)
               << " render_p50_ms=" << percentile(renderTimes, 0.50)
               << " render_p95_ms=" << percentile(renderTimes, 0.95) << " mean_patch_points="
-              << static_cast<double>(transportedPoints) / options.iterations
+              << static_cast<double>(transportedPoints) / static_cast<double>(options.iterations)
               << " max_patch_points=" << maximumTransportedPoints
               << " pen_atlas_bytes=" << penMaskAtlas.retainedBytes()
               << " pen_atlas_entries=" << penMaskAtlas.entryCount()

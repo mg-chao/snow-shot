@@ -27,15 +27,19 @@ template <int Shift> uint32x4_t channel(uint32x4_t pixels) {
 }
 
 uint32x4_t blendPixels(uint32x4_t current, uint32x4_t effect, uint32x4_t mix) {
-    const uint32x4_t inverse = vsubq_u32(vdupq_n_u32(255), mix);
-    const auto blend = [&](uint32x4_t a, uint32x4_t b) {
-        return divide255(
-            vaddq_u32(vaddq_u32(vmulq_u32(a, inverse), vmulq_u32(b, mix)), vdupq_n_u32(127)));
+    const auto weights = vreinterpretq_u8_u32(vmulq_n_u32(mix, 0x01010101));
+    const auto inverse = vmvnq_u8(weights);
+    const auto blend = [](uint8x8_t a, uint8x8_t b, uint8x8_t weight, uint8x8_t complement) {
+        const auto sum = vmlal_u8(vmull_u8(a, complement), b, weight);
+        // Rounded division by 255 for a weighted sum in [0, 255*255].
+        const auto biased = vaddq_u16(sum, vdupq_n_u16(128));
+        return vaddhn_u16(biased, vshrq_n_u16(biased, 8));
     };
-    return vorrq_u32(vorrq_u32(blend(channel<0>(current), channel<0>(effect)),
-                               vshlq_n_u32(blend(channel<8>(current), channel<8>(effect)), 8)),
-                     vorrq_u32(vshlq_n_u32(blend(channel<16>(current), channel<16>(effect)), 16),
-                               vshlq_n_u32(blend(channel<24>(current), channel<24>(effect)), 24)));
+    const auto a = vreinterpretq_u8_u32(current);
+    const auto b = vreinterpretq_u8_u32(effect);
+    return vreinterpretq_u32_u8(vcombine_u8(
+        blend(vget_low_u8(a), vget_low_u8(b), vget_low_u8(weights), vget_low_u8(inverse)),
+        blend(vget_high_u8(a), vget_high_u8(b), vget_high_u8(weights), vget_high_u8(inverse))));
 }
 
 QRgb blendPixel(QRgb current, QRgb effect, int mix) {
@@ -116,18 +120,19 @@ bool colorRectNeon(ConstImageView source, ImageView destination, AlphaView mask,
 }
 
 uint32x4_t interpolatePixels(uint32x4_t first, uint32x4_t second, int weight) {
-    const auto interpolate = [weight](uint32x4_t a, uint32x4_t b) {
-        return vshrq_n_u32(
-            vaddq_u32(vaddq_u32(vmulq_n_u32(a, static_cast<std::uint32_t>(256 - weight)),
-                                vmulq_n_u32(b, static_cast<std::uint32_t>(weight))),
-                      vdupq_n_u32(128)),
-            8);
+    if (weight == 0)
+        return first;
+    if (weight == 256)
+        return second;
+    const auto firstWeight = vdup_n_u8(static_cast<std::uint8_t>(256 - weight));
+    const auto secondWeight = vdup_n_u8(static_cast<std::uint8_t>(weight));
+    const auto interpolate = [firstWeight, secondWeight](uint8x8_t a, uint8x8_t b) {
+        return vrshrn_n_u16(vmlal_u8(vmull_u8(a, firstWeight), b, secondWeight), 8);
     };
-    return vorrq_u32(
-        vorrq_u32(interpolate(channel<0>(first), channel<0>(second)),
-                  vshlq_n_u32(interpolate(channel<8>(first), channel<8>(second)), 8)),
-        vorrq_u32(vshlq_n_u32(interpolate(channel<16>(first), channel<16>(second)), 16),
-                  vshlq_n_u32(interpolate(channel<24>(first), channel<24>(second)), 24)));
+    const auto a = vreinterpretq_u8_u32(first);
+    const auto b = vreinterpretq_u8_u32(second);
+    return vreinterpretq_u32_u8(vcombine_u8(interpolate(vget_low_u8(a), vget_low_u8(b)),
+                                            interpolate(vget_high_u8(a), vget_high_u8(b))));
 }
 
 int interpolateAndBlend(const QRgb* first, const QRgb* second, QRgb* destination,
@@ -152,6 +157,89 @@ int interpolateAndBlend(const QRgb* first, const QRgb* second, QRgb* destination
 }
 
 } // namespace
+
+bool horizontalBoxBlurNeon(ConstImageView source, ImageView destination, int radius,
+                           std::uint32_t reciprocal, int beginRow, int endRow) {
+    if (source.width < 16 || radius > 128 || beginRow >= endRow)
+        return false;
+    const auto multiplier = vdupq_n_u32(reciprocal);
+    const auto channels = [](QRgb pixel) {
+        const auto bytes = vreinterpret_u8_u32(vdup_n_u32(pixel));
+        return vmovl_u16(vget_low_u16(vmovl_u8(bytes)));
+    };
+    for (int y = beginRow; y < endRow; ++y) {
+        const auto* input =
+            reinterpret_cast<const QRgb*>(source.data + qsizetype(y) * source.stride);
+        auto* output =
+            reinterpret_cast<QRgb*>(destination.data + qsizetype(y) * destination.stride);
+        const int last = source.width - 1;
+        auto sum = vdupq_n_u32(0);
+        for (int offset = -radius; offset <= radius; ++offset)
+            sum = vaddq_u32(sum, channels(input[std::clamp(offset, 0, last)]));
+        for (int x = 0; x < source.width; ++x) {
+            const auto rounded = vmovn_u32(vrshrq_n_u32(vmulq_u32(sum, multiplier), 24));
+            const auto pixel = vqmovn_u16(vcombine_u16(rounded, rounded));
+            output[x] = vget_lane_u32(vreinterpret_u32_u8(pixel), 0);
+            const auto removed = channels(input[std::max(0, x - radius)]);
+            const auto added = channels(input[std::min(last, x + radius + 1)]);
+            sum = vaddq_u32(vsubq_u32(sum, removed), added);
+        }
+    }
+    return true;
+}
+
+int verticalBoxBlurNeon(ConstImageView source, ImageView destination, int radius,
+                        std::uint32_t reciprocal, int beginRow, int endRow) {
+    // Each 16-bit lane can hold at most 257 samples of one 8-bit channel.
+    if (radius > 128 || beginRow >= endRow)
+        return 0;
+
+    constexpr int pixelsPerBand = 64;
+    constexpr int pixelsPerVector = 4;
+    const int vectorWidth = source.width - source.width % pixelsPerVector;
+    const auto multiplier = vdupq_n_u32(reciprocal);
+    const auto average = [multiplier](uint16x8_t sum) {
+        // Same fixed-point reciprocal and rounding as the scalar BoxAverage.
+        const auto first = vrshrq_n_u32(vmulq_u32(vmovl_u16(vget_low_u16(sum)), multiplier), 24);
+        const auto last = vrshrq_n_u32(vmulq_u32(vmovl_high_u16(sum), multiplier), 24);
+        return vqmovn_u16(vcombine_u16(vmovn_u32(first), vmovn_u32(last)));
+    };
+    const auto row = [source](int y) {
+        return source.data + qsizetype(std::clamp(y, 0, source.height - 1)) * source.stride;
+    };
+    for (int left = 0; left < vectorWidth; left += pixelsPerBand) {
+        const int vectors = std::min(pixelsPerBand, vectorWidth - left) / pixelsPerVector;
+        const qsizetype start = qsizetype(left) * 4;
+        struct Channels {
+            uint16x8_t low;
+            uint16x8_t high;
+        };
+        std::array<Channels, pixelsPerBand / pixelsPerVector> sums{};
+        for (int offset = -radius; offset <= radius; ++offset) {
+            const auto* input = row(beginRow + offset) + start;
+            for (int i = 0; i < vectors; ++i) {
+                const auto pixels = vld1q_u8(input + i * 16);
+                auto& sum = sums[static_cast<std::size_t>(i)];
+                sum.low = vaddw_u8(sum.low, vget_low_u8(pixels));
+                sum.high = vaddw_high_u8(sum.high, pixels);
+            }
+        }
+        for (int y = beginRow; y < endRow; ++y) {
+            auto* output = destination.data + qsizetype(y) * destination.stride + start;
+            const auto* remove = row(y - radius) + start;
+            const auto* add = row(y + radius + 1) + start;
+            for (int i = 0; i < vectors; ++i) {
+                auto& sum = sums[static_cast<std::size_t>(i)];
+                vst1q_u8(output + i * 16, vcombine_u8(average(sum.low), average(sum.high)));
+                const auto removed = vld1q_u8(remove + i * 16);
+                const auto added = vld1q_u8(add + i * 16);
+                sum.low = vaddw_u8(vsubw_u8(sum.low, vget_low_u8(removed)), vget_low_u8(added));
+                sum.high = vaddw_high_u8(vsubw_high_u8(sum.high, removed), added);
+            }
+        }
+    }
+    return vectorWidth;
+}
 
 bool brightnessRectNeon(ConstImageView source, ImageView destination, AlphaView mask,
                         QPoint maskOrigin, const QRect& pixels, int scale, int mix) {

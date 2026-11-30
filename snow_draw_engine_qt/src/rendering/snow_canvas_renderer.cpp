@@ -1607,8 +1607,8 @@ void drawSnapGuideStroke(QPainter& painter, QPen pen, QPointF start, QPointF end
     const QTransform device = painter.deviceTransform();
     const qreal scale = device.m11();
     const bool vertical = start.x() == end.x();
-    if ((vertical || start.y() == end.y()) && device.type() <= QTransform::TxScale &&
-        scale > 0.0 && scale == device.m22() && pen.widthF() > 0.0) {
+    if ((vertical || start.y() == end.y()) && device.type() <= QTransform::TxScale && scale > 0.0 &&
+        scale == device.m22() && pen.widthF() > 0.0) {
         // Align both edges of axis-aligned strokes to the physical pixel grid.
         const qreal scaledWidth = pen.widthF() * scale;
         const qreal pixelWidth = std::max(1.0, std::round(scaledWidth));
@@ -1849,11 +1849,48 @@ double colorFilterCoverage(const SnowCanvasSceneItem& item) {
     return qBound(0.0, item.opacity, 1.0);
 }
 
+double rasterMaskOpacity(double opacity) {
+    if (opacity >= 1.0)
+        return 1.0;
+    // Match the Alpha8 mask's opacity quantization using the same raster operation.
+    alignas(quint32) uchar pixel[4]{};
+    QImage mask(pixel, 1, 1, 4, QImage::Format_Alpha8);
+    QPainter painter(&mask);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setOpacity(opacity);
+    QPainterPath path;
+    path.addRect(QRectF(0, 0, 1, 1));
+    painter.fillPath(path, Qt::white);
+    painter.end();
+    return mask.constBits()[0] / 255.0;
+}
+
 struct SparseMaskScan {
     std::vector<snow_canvas_filter_render::MaskSpan> spans;
     std::vector<QRect> occupiedBlocks;
     std::size_t coveredPixels = 0;
 };
+
+template <bool Covered> int skipMaskRun(const uchar* alpha, int column, int width) {
+    // Most rectangle masks have long uniform coverage runs, even when opacity
+    // varies. Test all eight bytes together before looking for the boundary.
+    constexpr std::uint64_t lowBits = 0x0101010101010101ULL;
+    constexpr std::uint64_t highBits = 0x8080808080808080ULL;
+    while (width - column >= static_cast<int>(sizeof(std::uint64_t))) {
+        std::uint64_t bytes;
+        std::memcpy(&bytes, alpha + column, sizeof(bytes));
+        if constexpr (Covered) {
+            if (((bytes - lowBits) & ~bytes & highBits) != 0)
+                break;
+        } else if (bytes != 0) {
+            break;
+        }
+        column += static_cast<int>(sizeof(bytes));
+    }
+    while (column < width && (alpha[column] != 0) == Covered)
+        ++column;
+    return column;
+}
 
 SparseMaskScan scanSparseMask(const QImage& mask, const QPoint& origin) {
     SparseMaskScan result;
@@ -1870,16 +1907,12 @@ SparseMaskScan scanSparseMask(const QImage& mask, const QPoint& origin) {
         const auto* alpha = mask.constScanLine(localY);
         int localX = 0;
         while (localX < mask.width()) {
-            while (localX < mask.width() && alpha[localX] == 0) {
-                ++localX;
-            }
+            localX = skipMaskRun<false>(alpha, localX, mask.width());
             if (localX == mask.width()) {
                 break;
             }
             const int begin = localX;
-            while (localX < mask.width() && alpha[localX] != 0) {
-                ++localX;
-            }
+            localX = skipMaskRun<true>(alpha, localX, mask.width());
             result.coveredPixels += static_cast<std::size_t>(localX - begin);
             result.spans.push_back(snow_canvas_filter_render::MaskSpan{
                 origin.y() + localY,
@@ -2404,8 +2437,11 @@ void prepareExecutionPlan(SceneExecutionPlan& plan, const SnowCanvasSceneItem* i
             cached.logicalBounds = cached.clipPath.boundingRect();
             cached.effective = cached.logicalBounds.intersects(viewport);
             cached.axisAlignedRect = item.is_free_draw == 0 && std::abs(item.rotation) <= 1e-12;
-            const auto aligned = [dpr](double x) {
-                return nearlyEqual(x * dpr, std::round(x * dpr));
+            const auto aligned = [dpr, mosaic = item.filter.filter_type == 0](double x) {
+                const double pixel = x * dpr;
+                const double rounded = std::round(pixel);
+                // The mosaic mask can exclude the extra pixel added by floor or ceil.
+                return mosaic ? pixel == rounded : nearlyEqual(pixel, rounded);
             };
             cached.devicePixelAlignedRect =
                 cached.axisAlignedRect && aligned(cached.logicalBounds.left()) &&
@@ -2953,42 +2989,6 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
             if (scene.isNull()) {
                 continue;
             }
-            bool copiedBackgroundRows = false;
-            if (backgroundImage != nullptr && backgroundRenderer == nullptr &&
-                (plan.restorationIndices.empty() || !request.clearBackgroundEnabled ||
-                 displayInfo.clear_color.a == 0) &&
-                backgroundImage->format() == QImage::Format_ARGB32_Premultiplied &&
-                qFuzzyCompare(backgroundImage->devicePixelRatio(), devicePixelRatio) &&
-                backgroundImage->width() == qCeil(viewportRect.width() * devicePixelRatio) &&
-                backgroundImage->height() == qCeil(viewportRect.height() * devicePixelRatio)) {
-                const int sourceLeft = surfaceGeometry.pixelBounds.left();
-                const int sourceTop = surfaceGeometry.pixelBounds.top();
-                if (sourceLeft >= 0 && sourceTop >= 0 &&
-                    sourceLeft + scene.width() <= backgroundImage->width() &&
-                    sourceTop + scene.height() <= backgroundImage->height()) {
-                    const std::size_t rowBytes =
-                        static_cast<std::size_t>(scene.width()) * sizeof(QRgb);
-                    for (int y = 0; y < scene.height(); ++y) {
-                        std::memcpy(scene.scanLine(y),
-                                    backgroundImage->constScanLine(sourceTop + y) +
-                                        static_cast<qsizetype>(sourceLeft) *
-                                            static_cast<qsizetype>(sizeof(QRgb)),
-                                    rowBytes);
-                    }
-                    g_filterDiagnostics.copiedBytes +=
-                        rowBytes * static_cast<std::size_t>(scene.height());
-                    copiedBackgroundRows = true;
-                }
-            }
-            if (!copiedBackgroundRows) {
-                // Retained sources include the entering backdrop, but caching must not
-                // introduce a clear color when the host owns a transparent background.
-                const bool initializedBaseline = request.clearBackgroundEnabled &&
-                                                 (!plan.restorationIndices.empty() ||
-                                                  hasSpotlight || request.enableFilterTileCache);
-                scene.fill(initializedBaseline ? toQColor(displayInfo.clear_color)
-                                               : Qt::transparent);
-            }
             const std::size_t workingPixels =
                 static_cast<std::size_t>(scene.width()) * static_cast<std::size_t>(scene.height());
             g_filterDiagnostics.totalWorkingPixelCount += workingPixels;
@@ -3092,6 +3092,45 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                         reusedPreLayer = true;
                     }
                     break;
+                }
+            }
+            bool copiedBackgroundRows = false;
+            if (!reusedPreLayer) {
+                if (backgroundImage != nullptr && backgroundRenderer == nullptr &&
+                    (plan.restorationIndices.empty() || !request.clearBackgroundEnabled ||
+                     displayInfo.clear_color.a == 0) &&
+                    backgroundImage->format() == QImage::Format_ARGB32_Premultiplied &&
+                    qFuzzyCompare(backgroundImage->devicePixelRatio(), devicePixelRatio) &&
+                    backgroundImage->width() == qCeil(viewportRect.width() * devicePixelRatio) &&
+                    backgroundImage->height() == qCeil(viewportRect.height() * devicePixelRatio)) {
+                    const int sourceLeft = surfaceGeometry.pixelBounds.left();
+                    const int sourceTop = surfaceGeometry.pixelBounds.top();
+                    if (sourceLeft >= 0 && sourceTop >= 0 &&
+                        sourceLeft + scene.width() <= backgroundImage->width() &&
+                        sourceTop + scene.height() <= backgroundImage->height()) {
+                        const std::size_t rowBytes =
+                            static_cast<std::size_t>(scene.width()) * sizeof(QRgb);
+                        for (int y = 0; y < scene.height(); ++y) {
+                            std::memcpy(scene.scanLine(y),
+                                        backgroundImage->constScanLine(sourceTop + y) +
+                                            static_cast<qsizetype>(sourceLeft) *
+                                                static_cast<qsizetype>(sizeof(QRgb)),
+                                        rowBytes);
+                        }
+                        g_filterDiagnostics.copiedBytes +=
+                            rowBytes * static_cast<std::size_t>(scene.height());
+                        copiedBackgroundRows = true;
+                    }
+                }
+                if (!copiedBackgroundRows) {
+                    // Retained sources include the entering backdrop, but caching must not
+                    // introduce a clear color when the host owns a transparent background.
+                    const bool initializedBaseline =
+                        request.clearBackgroundEnabled &&
+                        (!plan.restorationIndices.empty() || hasSpotlight ||
+                         request.enableFilterTileCache);
+                    scene.fill(initializedBaseline ? toQColor(displayInfo.clear_color)
+                                                   : Qt::transparent);
                 }
             }
             // Restore retained pixels before opening the painter. Cache hits
@@ -3225,11 +3264,13 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                             : snow_canvas_filter_tile_cache::find(sourceKey);
                     if (retainedSource && retainedSource->image.size() == scene.size() &&
                         retainedSource->image.format() == scene.format()) {
-                        const std::size_t rowBytes =
-                            static_cast<std::size_t>(scene.width()) * sizeof(QRgb);
-                        for (int row = 0; row < scene.height(); ++row) {
-                            std::memcpy(scene.scanLine(row),
-                                        retainedSource->image.constScanLine(row), rowBytes);
+                        if (!(reusedPreLayer && preloadedLayerStart == layerStart)) {
+                            const std::size_t rowBytes =
+                                static_cast<std::size_t>(scene.width()) * sizeof(QRgb);
+                            for (int row = 0; row < scene.height(); ++row) {
+                                std::memcpy(scene.scanLine(row),
+                                            retainedSource->image.constScanLine(row), rowBytes);
+                            }
                         }
                     } else {
                         snow_canvas_filter_tile_cache::store(sourceKey, scene, physicalBounds);
@@ -3309,13 +3350,16 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                                 bounds, surfaceGeometry.pixelBounds, devicePixelRatio);
                         }
                     }
+                    const auto& firstFilterGeometry = cachedFilter(group.indices.front());
+                    const bool constantMosaic = group.type == 0 &&
+                                                firstFilterGeometry.devicePixelAlignedRect &&
+                                                std::floor(devicePixelRatio) == devicePixelRatio;
                     const bool constantRectangle =
                         group.indices.size() == 1 &&
                         (group.type == 1 || isColorEffect(group.type) ||
-                         isEmbossEffect(group.type)) &&
-                        cachedFilter(group.indices.front()).axisAlignedRect &&
-                        (group.type == 1 ||
-                         cachedFilter(group.indices.front()).devicePixelAlignedRect);
+                         isEmbossEffect(group.type) || constantMosaic) &&
+                        firstFilterGeometry.axisAlignedRect &&
+                        (group.type == 1 || firstFilterGeometry.devicePixelAlignedRect);
                     if (opaqueRectangles) {
                         applied = snow_canvas_filter_render::applyRegion(
                             source, scene, opaqueRegion, directParameters, &workspace, execution);
@@ -3324,9 +3368,11 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                             ++g_filterDiagnostics.denseDispatchCount;
                         }
                     } else if (constantRectangle) {
+                        const double opacity = colorFilterCoverage(onlyFilter);
                         applied = snow_canvas_filter_render::applyRect(
-                            source, scene, maskPixels, colorFilterCoverage(onlyFilter),
-                            directParameters, &workspace, execution);
+                            source, scene, maskPixels,
+                            constantMosaic ? rasterMaskOpacity(opacity) : opacity, directParameters,
+                            &workspace, execution);
                         if (applied) {
                             ++g_filterDiagnostics.constantOpacityRectDispatchCount;
                             ++g_filterDiagnostics.denseDispatchCount;
