@@ -1133,13 +1133,19 @@ QPoint ScreenshotGeometryMapper::selectionToolbarContentPosition(const QRectF& s
             return candidate;
         }
     }
-    return clampContentPositionToRect(topLeft, content, bounds);
+    const QPoint fallbackPosition = clampContentPositionToRect(topLeft, content, bounds);
+    if (content.isEmpty() || !bounds.isValid()) {
+        return fallbackPosition;
+    }
+    return QPoint(std::max(fallbackPosition.x(), bounds.left() + effectiveGap),
+                  std::max(fallbackPosition.y(), bounds.top() + effectiveGap));
 }
 
 ScreenshotAnchoredToolbarPlacement ScreenshotGeometryMapper::anchoredToolbarPlacement(
     const QPoint& bottomRightAnchor, const QPoint& topRightAnchor,
     const ScreenshotToolbarPlacementGeometry& bottomPlacement,
-    const ScreenshotToolbarPlacementGeometry& topPlacement, const QRect& bounds, int gap) {
+    const ScreenshotToolbarPlacementGeometry& topPlacement, const QRect& bounds, int gap,
+    int fallbackRightAndBottomMargin) {
     const bool bottomMainValid = !bottomPlacement.mainToolbarContentRect.isEmpty();
     const bool topMainValid = !topPlacement.mainToolbarContentRect.isEmpty();
     if (!bottomMainValid && !topMainValid) {
@@ -1209,10 +1215,16 @@ ScreenshotAnchoredToolbarPlacement ScreenshotGeometryMapper::anchoredToolbarPlac
     const QRect& selectedOccupied = useTopRightPlacement ? topOccupied : bottomOccupied;
     const QPoint& selectedPosition = useTopRightPlacement ? topPosition : bottomPosition;
 
-    return ScreenshotAnchoredToolbarPlacement{
-        clampContentPositionToRect(selectedPosition, selectedOccupied, bounds),
-        useTopRightPlacement,
-    };
+    QPoint fallbackPosition =
+        clampContentPositionToRect(selectedPosition, selectedOccupied, bounds);
+    if (fallbackRightAndBottomMargin > 0 && bounds.isValid()) {
+        const QPoint maxPosition =
+            bounds.bottomRight() - selectedOccupied.bottomRight() -
+            QPoint(fallbackRightAndBottomMargin, fallbackRightAndBottomMargin);
+        fallbackPosition.setX(std::min(fallbackPosition.x(), maxPosition.x()));
+        fallbackPosition.setY(std::min(fallbackPosition.y(), maxPosition.y()));
+    }
+    return ScreenshotAnchoredToolbarPlacement{fallbackPosition, useTopRightPlacement};
 }
 
 QPointF ScreenshotGeometryMapper::logicalDragPositionForPhysicalPoint(

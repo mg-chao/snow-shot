@@ -140,12 +140,30 @@ void selectionToolbarPrefersTopLeftThenSidesThenBottom() {
     require(below == QPoint(10, 212) && inside(below),
             "selection toolbar should use the bottom-left when both sides do not fit");
 
-    const QPoint clamped = place(QRectF(0, 0, 1920, 1080));
-    require(clamped == QPoint(0, 0) && inside(clamped),
-            "selection toolbar should clamp the top-left candidate inside the display");
-
     require(place(QRectF(400.6, 300.4, 100, 80)) == QPoint(401, 264),
             "selection toolbar anchors should round logical selection edges");
+}
+
+void selectionToolbarInsetsLeftAndTopOnlyInFallback() {
+    const QRect bounds(-1200, -900, 1200, 900);
+    const QSize toolbar(200, 32);
+    constexpr int gap = 4;
+    const auto place = [&](const QRect& selection) {
+        return ScreenshotGeometryMapper::selectionToolbarContentPosition(QRectF(selection), toolbar,
+                                                                         bounds, gap) -
+               bounds.topLeft();
+    };
+
+    require(place(bounds) == QPoint(gap, gap),
+            "a full-display selection must leave room for both selection edge handles");
+    require(place(bounds.adjusted(2, 38, 0, 0)) == QPoint(2, 2),
+            "a fitting top-left placement must keep its original anchor");
+    require(place(bounds.adjusted(10, 0, 0, 0)) == QPoint(10, gap),
+            "fallback must preserve sufficient left clearance while adjusting the top");
+    require(place(bounds.adjusted(-8, 46, 0, 0)) == QPoint(gap, 10),
+            "fallback must preserve sufficient top clearance while adjusting the left");
+    require(place(bounds.adjusted(2, 0, 0, 0)) == QPoint(gap, gap),
+            "fallback must move a toolbar with partial left clearance only as far as needed");
 }
 
 } // namespace
@@ -159,6 +177,7 @@ int main() {
         cursorPanelPlacementUsesEveryAvailableQuadrant();
         cursorPanelPlacementRespectsOffsetMonitorBounds();
         selectionToolbarPrefersTopLeftThenSidesThenBottom();
+        selectionToolbarInsetsLeftAndTopOnlyInFallback();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

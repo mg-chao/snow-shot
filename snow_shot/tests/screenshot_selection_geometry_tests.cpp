@@ -1488,6 +1488,48 @@ void toolbarAtDisplaySeamStaysOutsideTheSelection() {
     }
 }
 
+void screenshotToolbarInsetsRightAndBottomOnlyInFallback() {
+    constexpr int gap = 4;
+    const ScreenshotGeometryMapper geometry;
+    CapturedDisplayModel display;
+    display.active = true;
+    display.logicalRect = QRect(-1200, -900, 1200, 900);
+    display.canvasRect = QRect(0, 0, 1800, 1350);
+    const QRect& bounds = display.logicalRect;
+    ScreenshotToolbarPlacementSnapshot toolbar;
+    toolbar.bottom = {QRect(100, 0, 200, 40), QRect(0, 44, 300, 36), QRect(0, 0, 300, 80)};
+    toolbar.top = {QRect(100, 40, 200, 40), QRect(0, 0, 300, 36), QRect(0, 0, 300, 80)};
+
+    const auto place = [&](const QRect& selection) {
+        ScreenshotToolbarPresentationState state;
+        state.selectionPixels = selection;
+        state.selectionCanvas = selection;
+        return snow_shot::presentation::screenshotToolbarPlacement(state, geometry, &display,
+                                                                   toolbar, bounds, gap);
+    };
+
+    for (const auto& [selectionWidth, expectedRightGap] :
+         {std::pair{1800, gap}, std::pair{1794, gap}, std::pair{1785, 9}}) {
+        const auto placement = place(QRect(0, 0, selectionWidth, 1350));
+        const QRect occupied =
+            toolbar.bottom.occupiedContentRect.translated(placement.contentPosition);
+        require(!placement.usesTopRightPlacement && bounds.contains(occupied),
+                "fallback must use the bottom layout and keep both toolbar rows on the display");
+        require(bounds.right() - occupied.right() == expectedRightGap &&
+                    bounds.bottom() - occupied.bottom() == gap,
+                "fallback must apply the logical margin independently to both occupied edges");
+    }
+
+    const auto below = place(QRect(0, 150, 1800, 300));
+    const auto above = place(QRect(0, 1200, 1800, 150));
+    require(!below.usesTopRightPlacement && above.usesTopRightPlacement &&
+                toolbar.bottom.occupiedContentRect.translated(below.contentPosition).right() ==
+                    bounds.right() &&
+                toolbar.top.occupiedContentRect.translated(above.contentPosition).right() ==
+                    bounds.right(),
+            "fitting bottom and top anchors must keep their original display-edge positions");
+}
+
 void logicalPinSelectionUsesDesktopBounds() {
     ScreenshotDisplaySession displays;
     for (const auto& entry :
@@ -2050,6 +2092,7 @@ int main() {
     logicalPinSelectionUsesDesktopBounds();
     shadowWidthPreservesSelectionAndToolbarPlacement();
     toolbarAtDisplaySeamStaysOutsideTheSelection();
+    screenshotToolbarInsetsRightAndBottomOnlyInFallback();
     lockedAspectRatioAppliesToEveryResizeHandle();
     lockedResizeStaysInsideBoundsWithoutDistorting();
     lockedResizeAllowsFlippingAcrossOppositeEdges();
