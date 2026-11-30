@@ -652,6 +652,7 @@ void ScreenshotSelectionResizeModalContent::applyParamsToFields(
     m_fieldRegion = clamped.region;
     m_fieldLayoutCompaction = clamped.layoutCompaction;
     m_fieldBackgroundOpacityPercent = clamped.backgroundOpacityPercent;
+    m_fieldBackgroundBlurPercent = clamped.backgroundBlurPercent;
     m_radiusInput->setEnabled(!m_fieldRegion || !m_fieldRegion->custom());
     if (m_fieldRegion && m_fieldRegion->rectCount() == 1)
         m_fieldRegion.reset();
@@ -710,6 +711,7 @@ ScreenshotSelectionParams ScreenshotSelectionResizeModalContent::paramsFromField
     params.region = m_fieldRegion;
     params.layoutCompaction = m_fieldLayoutCompaction;
     params.backgroundOpacityPercent = m_fieldBackgroundOpacityPercent;
+    params.backgroundBlurPercent = m_fieldBackgroundBlurPercent;
     return clampScreenshotSelectionParams(params, m_selectionBounds);
 }
 

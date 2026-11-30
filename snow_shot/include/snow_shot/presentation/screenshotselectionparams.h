@@ -28,6 +28,7 @@ struct ScreenshotSelectionParams {
     ScreenshotSelectionBorderType borderType = ScreenshotSelectionBorderType::Shadow;
     int borderWidth = 0;
     QColor borderColor = QColor(Qt::white);
+    int backgroundBlurPercent = 0;
 
     // Selection geometry is absolute; result geometry is relative to the crop origin.
     [[nodiscard]] ScreenshotResultStyle resultStyle() const;
@@ -46,6 +47,7 @@ struct ScreenshotSelectionParams {
                lockDragAspectRatio == other.lockDragAspectRatio && region == other.region &&
                layoutCompaction == other.layoutCompaction &&
                backgroundOpacityPercent == other.backgroundOpacityPercent &&
+               backgroundBlurPercent == other.backgroundBlurPercent &&
                borderType == other.borderType && borderWidth == other.borderWidth &&
                borderColor == other.borderColor;
     }

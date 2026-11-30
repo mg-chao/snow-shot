@@ -224,6 +224,8 @@ class SnowCanvasWidget : public QWidget {
                              const QRegion& damage);
     // Repaint changed original pixels and magnifier destinations that sample them.
     void updateBaseImageContent(const QRegion& damage);
+    // Expand widget-coordinate backdrop damage through the scene's filters.
+    [[nodiscard]] QRegion repaintRegionForBackdropChange(const QRegion& damage);
     [[nodiscard]] QTransform canvasToViewTransform() const;
     // Paint the current viewport at physicalSize without editor overlays. Hosts receive
     // ContentSnapshot so they can omit presentation-only selection masks and borders.

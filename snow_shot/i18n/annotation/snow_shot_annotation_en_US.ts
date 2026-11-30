@@ -219,6 +219,10 @@
             <translation>Avatar</translation>
         </message>
         <message>
+            <source>Background Blur</source>
+            <translation>Background Blur</translation>
+        </message>
+        <message>
             <source>Barcode recognition</source>
             <translation>Barcode recognition</translation>
         </message>

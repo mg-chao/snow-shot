@@ -36,6 +36,8 @@ class ScreenshotToolbarCommandSink {
     virtual void setLayoutCompaction(bool, int) {}
     virtual void setSelectionBackgroundOpacityPercent(int) {}
     virtual void previewSelectionBackgroundOpacity(std::optional<int>) {}
+    virtual void setSelectionBackgroundBlurPercent(int) {}
+    virtual void previewSelectionBackgroundBlur(std::optional<int>) {}
     virtual void adjustSelectionBackgroundOpacityFromWheel(int) {}
     virtual void setSelectionBackgroundPreviewVisible(bool) {}
     virtual void addScreenshotRegion() {}

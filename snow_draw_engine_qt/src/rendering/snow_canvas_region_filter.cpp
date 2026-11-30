@@ -1,6 +1,7 @@
 #include "snow_draw_engine_qt/snow_canvas_region_filter.h"
 
 #include "snow_canvas_filter_render.h"
+#include "snow_draw_engine.h"
 
 #include <cmath>
 #include <cstdint>
@@ -18,6 +19,24 @@ internalParameters(const SnowCanvasRegionFilterParameters& parameters) {
     return internal;
 }
 } // namespace
+
+SnowCanvasRegionFilterParameters snowCanvasGaussianBlurParameters(double strength,
+                                                                  qreal devicePixelRatio) {
+    const auto spec = snow_filter_render_spec_resolve(
+        static_cast<std::uint32_t>(SnowCanvasFilterType::GaussianBlur), strength);
+    SnowCanvasRegionFilterParameters parameters;
+    parameters.strength = spec.strength;
+    parameters.logicalSigma = spec.blur_sigma;
+    parameters.logicalSamplingRadius = spec.sampling_radius;
+    parameters.devicePixelRatio = devicePixelRatio;
+    return parameters;
+}
+
+bool snowCanvasGaussianBlurKernelsMatch(const SnowCanvasRegionFilterParameters& first,
+                                        const SnowCanvasRegionFilterParameters& second) {
+    return snow_canvas_filter_render::gaussianBlurPlan(internalParameters(first)) ==
+           snow_canvas_filter_render::gaussianBlurPlan(internalParameters(second));
+}
 
 struct SnowCanvasRegionFilterScratch::Impl {
     explicit Impl(std::size_t retainedByteLimit) : workspace(retainedByteLimit) {}

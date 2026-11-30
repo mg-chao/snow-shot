@@ -52,6 +52,7 @@ historySelectionBorderAppearance(const snow_shot::storage::CaptureHistoryRecord&
     style.borderWidth = record.selection.borderWidth;
     style.borderColor = record.selection.borderColor;
     style.backgroundOpacityPercent = record.selection.backgroundOpacityPercent;
+    style.backgroundBlurPercent = record.selection.backgroundBlurPercent;
     if (record.selection.region)
         style.region = record.selection.region->translated(-record.selection.rectangle.topLeft());
     if (!record.selection.rectangle.size().isEmpty() && record.scrolling != true) {
@@ -115,6 +116,7 @@ historySelectionPinPlacement(const snow_shot::storage::CaptureHistoryRecord& rec
     style.borderWidth = record.selection.borderWidth;
     style.borderColor = record.selection.borderColor;
     style.backgroundOpacityPercent = record.selection.backgroundOpacityPercent;
+    style.backgroundBlurPercent = record.selection.backgroundBlurPercent;
     if (record.selection.region)
         style.region = record.selection.region->translated(-record.selection.rectangle.topLeft());
     return screenshotSelectionPinRequest(displays, geometry, selection, style,

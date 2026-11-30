@@ -15,6 +15,7 @@
 #include <QVector>
 
 #include <functional>
+#include <optional>
 
 class QAbstractButton;
 class QPaintEvent;
@@ -408,23 +409,31 @@ class IconNumericValuePreviewButton final : public adqt::widgets::AdButton {
 
 using CornerRadiusEditorButton = IconNumericValuePreviewButton;
 
-struct ScreenshotToolPaletteNumericSliderConfig {
+struct ScreenshotToolPaletteNumericSliderRowConfig {
     const char* label = nullptr;
     double minimum = 0;
     double maximum = 0;
     double step = 1;
-    QPointer<QWidget> mainToolbar;
+    QString objectName;
+    std::function<double()> readValue;
+    std::function<QString(double)> tooltipFormatter;
     std::function<bool(double)> preview;
     std::function<bool()> finishPreview;
     std::function<void()> cancelPreview;
     std::function<void(double)> commit;
     std::function<bool(QWidget*, QWheelEvent*)> wheel;
+};
+
+struct ScreenshotToolPaletteNumericSliderConfig : ScreenshotToolPaletteNumericSliderRowConfig {
+    QPointer<QWidget> mainToolbar;
+    std::optional<ScreenshotToolPaletteNumericSliderRowConfig> bottomRow;
     std::function<void(bool)> hoverChanged;
     std::function<void(adqt::widgets::AdPopover*, bool)> popupInteractionChanged;
 };
 
 void bindScreenshotToolPaletteNumericSlider(QWidget* trigger,
                                             const ScreenshotToolPaletteNumericSliderConfig& config);
+void syncScreenshotToolPaletteNumericSliders(QWidget* trigger);
 void cancelScreenshotToolPaletteNumericSliders(QWidget* scope);
 
 void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source);

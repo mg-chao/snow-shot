@@ -77,10 +77,19 @@ bool structurallyValidCanvasPayload(const QByteArray& payload) {
 snow_shot::storage::PersistedSelection
 persistedSelection(const ScreenshotSelectionParams& selection) {
     return {
-        selection.selection,   selection.radius,           selection.shadowWidth,
-        selection.shadowColor, selection.lockAspectRatio,  selection.lockDragAspectRatio,
-        selection.region,      selection.layoutCompaction, selection.backgroundOpacityPercent,
-        selection.borderType,  selection.borderWidth,      selection.borderColor,
+        selection.selection,
+        selection.radius,
+        selection.shadowWidth,
+        selection.shadowColor,
+        selection.lockAspectRatio,
+        selection.lockDragAspectRatio,
+        selection.region,
+        selection.layoutCompaction,
+        selection.backgroundOpacityPercent,
+        selection.borderType,
+        selection.borderWidth,
+        selection.borderColor,
+        selection.backgroundBlurPercent,
     };
 }
 
@@ -91,6 +100,7 @@ presentationSelection(const snow_shot::storage::PersistedSelection& selection) {
     result.region = selection.region;
     result.layoutCompaction = selection.layoutCompaction;
     result.backgroundOpacityPercent = selection.backgroundOpacityPercent;
+    result.backgroundBlurPercent = selection.backgroundBlurPercent;
     result.radius = selection.cornerRadius;
     result.borderType = selection.borderType;
     result.borderWidth = selection.borderWidth;

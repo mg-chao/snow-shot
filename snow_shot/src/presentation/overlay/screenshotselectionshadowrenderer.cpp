@@ -1501,6 +1501,7 @@ ScreenshotResultStyle
 ScreenshotResultCompositor::normalizedStyle(const ScreenshotResultStyle& style) {
     ScreenshotResultStyle normalized = style;
     normalized.backgroundOpacityPercent = std::clamp(normalized.backgroundOpacityPercent, 0, 100);
+    normalized.backgroundBlurPercent = std::clamp(normalized.backgroundBlurPercent, 0, 100);
     normalized.cornerRadius = std::max(normalized.cornerRadius, 0);
     if (normalized.region && normalized.region->custom())
         normalized.cornerRadius = 0;

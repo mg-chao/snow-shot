@@ -1576,6 +1576,12 @@ GaussianBlurPlan gaussianBlurPlan(const Parameters& parameters) {
     return makeGaussianBlurPlan(parameters);
 }
 
+bool GaussianBlurPlan::operator==(const GaussianBlurPlan& other) const {
+    return reductionFactor == other.reductionFactor && passCount == other.passCount &&
+           physicalSupportRadius == other.physicalSupportRadius &&
+           std::equal(std::begin(radii), std::end(radii), std::begin(other.radii));
+}
+
 void apply(QImage& image, const Parameters& parameters, RenderWorkspace* workspace,
            const ExecutionOptions& options) {
     if (image.isNull() ||

@@ -390,6 +390,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setCursorAvailable(bool available);
     void setScreenshotRegionType(ScreenshotRegionType type);
     void setSelectionBackgroundOpacityState(int percent, bool available);
+    void setSelectionBackgroundBlurPercent(int percent);
     void setLayoutCompactionState(ScreenshotLayoutCompaction options, bool available,
                                   bool canvasUsesPoints);
     [[nodiscard]] ScreenshotLayoutCompaction layoutCompaction() const {
@@ -561,6 +562,8 @@ class ScreenshotToolPalette final : public QWidget,
     void layoutCompactionChanged(bool enabled, int spacing);
     void selectionBackgroundOpacityChanged(int percent);
     void selectionBackgroundOpacityPreviewChanged(std::optional<int> percent);
+    void selectionBackgroundBlurChanged(int percent);
+    void selectionBackgroundBlurPreviewChanged(std::optional<int> percent);
     void selectionBackgroundOpacityWheelAdjusted(int delta);
     void selectionBackgroundPreviewVisibleChanged(bool visible);
     void addScreenshotRegionRequested();
@@ -1275,6 +1278,7 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_cursorVisible = false;
     bool m_cursorAvailable = true;
     int m_backgroundOpacityPercent = 0;
+    int m_backgroundBlurPercent = 0;
     std::optional<int> m_backgroundOpacityPreviewPercent;
     bool m_backgroundOpacityAvailable = false;
     IconNumericValuePreviewButton* m_backgroundOpacityEditor = nullptr;

@@ -86,6 +86,7 @@ void ScreenshotToolbarPresenter::updateSelectionToolbarState(
     if (auto* toolbar = m_overlayCoordinator.toolbar()) {
         toolbar->setSelectionBackgroundOpacityState(state.backgroundOpacityPercent,
                                                     state.backgroundOpacityAvailable);
+        toolbar->setSelectionBackgroundBlurPercent(state.backgroundBlurPercent);
         toolbar->setScreenshotRegionType(state.regionType);
         toolbar->setSelectionDisplayUnit(state.selectionDisplayUnit);
         const auto* display =

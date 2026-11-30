@@ -16658,6 +16658,79 @@ void numericSettingsSlidersPreviewAndCommit() {
     simpleSetting(recording, "Recording start delay", 0, 10, delayEdits);
 }
 
+void selectionBackgroundBlurSliderPreviewsAndCommits() {
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    ScreenshotToolPalette::Options options;
+    options.showMoveTool = true;
+    options.enableMoveOptionsToolbar = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Move);
+    palette.setSelectionBackgroundOpacityState(0, true);
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = QApplication::primaryScreen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    auto* trigger = dynamic_cast<IconNumericValuePreviewButton*>(
+        numericControlWithLabel(palette, "Selection background opacity"));
+    auto* popup = hoverNumericTrigger(trigger);
+    auto* opacity = numericSlider(popup->contentWidget());
+    auto* blur = popup->contentWidget()->findChild<adqt::widgets::AdSlider*>(
+        QStringLiteral("screenshotSelectionBackgroundBlurSlider"));
+    require(blur && opacity && blur->y() > opacity->y() &&
+                blur->accessibleName() == QStringLiteral("Background Blur") &&
+                blur->minimum() == 0 && blur->maximum() == 100 && blur->singleStep() == 1 &&
+                blur->isEnabled() && blur->value() == 0,
+            "the blur row follows opacity and is adjustable with opacity at zero");
+
+    std::optional<int> preview;
+    QList<int> commits;
+    int opacityEdits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundBlurPreviewChanged,
+                     &palette, [&](std::optional<int> value) { preview = value; });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundBlurChanged, &palette,
+                     [&](int value) { commits.append(value); });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityChanged, &palette,
+                     [&](int) { ++opacityEdits; });
+    const int y = blur->height() / 2;
+    numericSliderPointer(blur, QEvent::MouseButtonPress, blur->rect().center());
+    require(preview && *preview > 0 && *preview < 100 && commits.isEmpty() && blur->value() == 0,
+            "dragging previews intermediate values before committing");
+    numericSliderPointer(blur, QEvent::MouseMove, QPoint(blur->width() - 1, y));
+    require(preview == 100 && commits.isEmpty() && trigger->value() == 0,
+            "blur reaches 100 while the opacity trigger still reports opacity");
+    numericSliderPointer(blur, QEvent::MouseButtonRelease, QPoint(blur->width() - 1, y));
+    require(!preview && commits == QList<int>{100} && blur->value() == 100,
+            "releasing blur commits its final value once");
+
+    numericSliderPointer(blur, QEvent::MouseButtonPress, QPoint(1, y));
+    require(preview == 0, "the blur preview reaches the off position");
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(blur, &escape);
+    require(!preview && commits == QList<int>{100} && !popup->isVisible(),
+            "Escape cancels blur edits");
+    popup = hoverNumericTrigger(trigger);
+    require(blur->value() == 100, "reopening restores the committed blur thumb");
+    numericSliderPointer(blur, QEvent::MouseButtonPress, QPoint(1, y));
+    numericSliderPointer(blur, QEvent::MouseButtonRelease, QPoint(1, y));
+    require(!preview && commits == QList<int>{100, 0} && blur->value() == 0 && opacityEdits == 0 &&
+                trigger->value() == 0,
+            "releasing at zero turns blur off independently of opacity");
+
+    palette.setSelectionBackgroundBlurPercent(47);
+    require(blur->value() == 47 && commits.size() == 2,
+            "loading a saved blur updates the row without committing an edit");
+    RecordingOptionsTranslator translator;
+    require(QCoreApplication::installTranslator(&translator), "install fixture translator");
+    QApplication::processEvents();
+    require(blur->accessibleName() == QStringLiteral("Translated Background Blur"),
+            "the open blur row retranslates with its trigger");
+    QCoreApplication::removeTranslator(&translator);
+    popup->hide();
+}
+
 void numericSlidersCoverToolbarControls() {
     using Tool = ScreenshotToolPalette::Tool;
     ScreenshotToolPalette::Options options;
@@ -21985,6 +22058,7 @@ int main(int argc, char** argv) {
         numericPopoverMatchesToolbarColorPickerHover();
         fontSlidersShowOversizedValuesAtMaximum();
         numericSettingsSlidersPreviewAndCommit();
+        selectionBackgroundBlurSliderPreviewsAndCommits();
         numericSliderAppliesMixedStyleOnce();
         numericSliderPreservesAnActiveTextDraft();
         numericSliderPreviewsWatermarkWithoutSaving();

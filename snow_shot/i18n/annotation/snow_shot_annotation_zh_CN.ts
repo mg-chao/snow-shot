@@ -219,6 +219,10 @@
             <translation>头像</translation>
         </message>
         <message>
+            <source>Background Blur</source>
+            <translation>背景模糊</translation>
+        </message>
+        <message>
             <source>Barcode recognition</source>
             <translation>条码识别</translation>
         </message>

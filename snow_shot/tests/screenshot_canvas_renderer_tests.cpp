@@ -22,6 +22,7 @@
 #include "snow_shot/presentation/screenshotocrtextlayer.h"
 #include "snow_shot/presentation/screenshotocrtextlayout.h"
 #include "snow_shot/presentation/screenshotocrvisuals.h"
+#include "snow_shot/presentation/screenshotselectionbackground.h"
 #include "snow_shot/presentation/screenshotselectionmodel.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/presentation/screenshotoverlaycanvaspresenter.h"
@@ -9562,6 +9563,249 @@ void tiledBackgroundMatchesExportAtFractionalDpi() {
     canvas.setCustomRenderer(nullptr);
 }
 
+void tiledBlurPreviewMatchesExportAtFractionalDpi() {
+    SnowCanvasWidget canvas;
+    canvas.resize(640, 400);
+    canvas.setClearBackgroundEnabled(false);
+    require(canvas.setViewportCamera(320, 200, 1), "blur preview camera");
+    ScreenshotCanvasRenderer renderer(canvas);
+    canvas.setCustomRenderer(&renderer);
+    static_cast<void>(renderCanvas(canvas));
+    require(canvas.canvasToViewTransform().isIdentity(), "blur preview viewport");
+    for (const qreal dpr : {1.0, 1.25}) {
+        QImage capture(canvas.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        capture.setColorSpace(QColorSpace::SRgb);
+        for (int y = 0; y < capture.height(); ++y) {
+            for (int x = 0; x < capture.width(); ++x) {
+                const int alpha = x < capture.width() / 3 ? 128 : 255;
+                capture.setPixel(
+                    x, y,
+                    qPremultiply(qRgba((x * 5) % 256, (y * 7) % 256, (x + 2 * y) % 256, alpha)));
+            }
+        }
+        renderer.setImage(capture, QRectF(canvas.rect()));
+        const SnowCanvasRenderContext context{canvas.rect(), QRegion(canvas.rect()), {}, dpr};
+        const auto preview = [&] {
+            QImage result(capture.size(), QImage::Format_ARGB32_Premultiplied);
+            result.setDevicePixelRatio(dpr);
+            result.fill(Qt::transparent);
+            QPainter painter(&result);
+            renderer.renderBeforeCanvas(painter, context);
+            renderer.renderAfterCanvas(painter, context);
+            painter.end();
+            return result;
+        };
+        for (bool compound : {false, true}) {
+            ScreenshotSelectionVisualState state;
+            state.present = true;
+            state.bounds = QRectF(96, 64, 448, 272);
+            state.handlesVisible = false;
+            state.borderVisible = false;
+            state.effectPreviewVisible = true;
+            state.cornerRadius = 20;
+            state.effectWidth = compound ? 0 : 12;
+            if (compound)
+                state.region = QRegion(state.bounds.toRect()).subtracted(QRect(176, 124, 240, 152));
+            renderer.applySelectionState(state);
+            const auto hidden = preview();
+            const auto previous = state;
+            state.backgroundBlurPercent = 62;
+            renderer.applySelectionState(state);
+            resetSelectionRenderDiagnosticsForCurrentThread();
+            require(hidden == preview() &&
+                        selectionRenderDiagnosticsForCurrentThread().backgroundTileBuilds == 0 &&
+                        planScreenshotSelectionDamage(previous, state, canvas.rect(), {}, true)
+                            .isEmpty(),
+                    "blur at zero opacity causes no paint or filter work");
+            state.backgroundOpacityPercent = 76;
+            renderer.applySelectionState(state);
+            const auto blurred = preview();
+            require(blurred != hidden, "raising opacity reveals the configured blur");
+
+            ScreenshotResultStyle style{state.cornerRadius, state.effectWidth, state.effectColor};
+            style.backgroundBlurPercent = state.backgroundBlurPercent;
+            style.backgroundOpacityPercent = state.backgroundOpacityPercent;
+            if (state.region)
+                style.region = state.region->translated(-state.bounds.topLeft().toPoint());
+            const auto outputStyle = ScreenshotResultCompositor::scaledStyle(style, dpr);
+            const auto selected = QTransform::fromScale(dpr, dpr).mapRect(state.bounds).toRect();
+            const auto background = renderScreenshotSelectionBackground(
+                {{capture, QRectF(canvas.rect())}}, state.bounds, selected.size(), outputStyle);
+            auto result = ScreenshotResultCompositor::compose(capture.copy(selected), outputStyle,
+                                                              1.0, 1.0, background);
+            require(!result.isNull(), "reference export must have a blur result");
+            result.setDevicePixelRatio(dpr);
+            const int padding = state.effectWidth;
+            const auto previewBounds = state.bounds.adjusted(-padding, -padding, padding, padding);
+            QImage expected(capture.size(), blurred.format());
+            expected.setDevicePixelRatio(dpr);
+            expected.fill(Qt::transparent);
+            QPainter painter(&expected);
+            painter.fillRect(previewBounds, adqt::widgets::themedCheckerboardBrush(&canvas));
+            painter.drawImage(previewBounds.topLeft(), result);
+            painter.end();
+            const QRect output = QTransform::fromScale(dpr, dpr).mapRect(previewBounds).toRect();
+            int maximumDifference = 0;
+            QPoint mostDifferent;
+            for (int y = output.top(); y <= output.bottom(); ++y) {
+                for (int x = output.left(); x <= output.right(); ++x) {
+                    const QRgb actualPixel = blurred.pixel(x, y);
+                    const QRgb expectedPixel = expected.pixel(x, y);
+                    const int difference =
+                        std::max({std::abs(qRed(actualPixel) - qRed(expectedPixel)),
+                                  std::abs(qGreen(actualPixel) - qGreen(expectedPixel)),
+                                  std::abs(qBlue(actualPixel) - qBlue(expectedPixel))});
+                    if (difference > maximumDifference) {
+                        maximumDifference = difference;
+                        mostDifferent = QPoint(x, y);
+                    }
+                }
+            }
+            if (maximumDifference > 3)
+                std::cerr << "blur preview dpr=" << dpr << " compound=" << compound
+                          << " max pixel difference=" << maximumDifference << " at "
+                          << mostDifferent.x() << ',' << mostDifferent.y() << '\n';
+            require(maximumDifference <= 3,
+                    "preview blur must match export through corners, holes and tile joins");
+
+            state.backgroundBlurPercent = 63;
+            renderer.applySelectionState(state);
+            resetSelectionRenderDiagnosticsForCurrentThread();
+            require(preview() == blurred &&
+                        selectionRenderDiagnosticsForCurrentThread().backgroundTileBuilds == 0,
+                    "adjacent strengths with the same Gaussian kernel reuse preview tiles");
+
+            state.backgroundOpacityPercent -= 5;
+            renderer.applySelectionState(state);
+            resetSelectionRenderDiagnosticsForCurrentThread();
+            static_cast<void>(preview());
+            require(selectionRenderDiagnosticsForCurrentThread().backgroundTileBuilds == 0,
+                    "opacity-only changes reuse the blurred preview tiles");
+            const auto before = state;
+            const auto oldPreview = preview();
+            state.backgroundBlurPercent = 28;
+            renderer.applySelectionState(state);
+            const auto nextPreview = preview();
+            const QRegion damage =
+                planScreenshotSelectionDamage(before, state, canvas.rect(), {}, true);
+            require(nextPreview != oldPreview && !damage.contains(QPoint(132, 220)),
+                    "adjusting blur changes the exposed background and preserves sharp content");
+            requireChangedPixelsCoveredByDirtyRegion(oldPreview, nextPreview, damage,
+                                                     "blur damage must cover changed pixels");
+        }
+    }
+    canvas.setCustomRenderer(nullptr);
+}
+
+void blurRepaintsBeyondLocalCaptureChange() {
+    SnowCanvasWidget canvas;
+    canvas.resize(360, 260);
+    canvas.setClearBackgroundEnabled(false);
+    require(canvas.setViewportCamera(180, 130, 1), "blur damage viewport");
+    ScreenshotCanvasRenderer renderer(canvas);
+    canvas.setCustomRenderer(&renderer);
+    QImage capture(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+    capture.fill(QColor(40, 80, 120));
+    renderer.setImage(capture, QRectF(canvas.rect()));
+    ScreenshotSelectionVisualState state;
+    state.bounds = QRectF(30, 30, 300, 200);
+    state.present = true;
+    state.handlesVisible = false;
+    state.effectPreviewVisible = true;
+    state.region = QRegion(state.bounds.toRect()).subtracted(QRect(95, 55, 170, 150));
+    state.backgroundOpacityPercent = 100;
+    state.backgroundBlurPercent = 54;
+    renderer.applySelectionState(state);
+    canvas.show();
+    QApplication::processEvents();
+    const auto before = renderCanvas(canvas);
+    CanvasPaintRegionObserver observer;
+    canvas.installEventFilter(&observer);
+    observer.begin();
+    const QRect cursorRect(162, 122, 20, 20);
+    QImage cursor(cursorRect.size(), capture.format());
+    cursor.fill(Qt::red);
+    renderer.setImageSource(ScreenshotImageSource::fromLayers(
+                                {{capture, QRectF(capture.rect()), QRectF(capture.rect()), true},
+                                 {cursor, QRectF(cursorRect), QRectF(cursorRect), false}}),
+                            cursorRect);
+    QApplication::processEvents();
+    const auto damage = observer.region();
+    canvas.removeEventFilter(&observer);
+    const auto after = renderCanvas(canvas);
+    const QPoint haloPoint(190, 130);
+    require(before.pixel(haloPoint) != after.pixel(haloPoint) && damage.contains(haloPoint),
+            "cursor changes repaint the visible blur beyond the cursor footprint");
+    requireChangedPixelsCoveredByDirtyRegion(before, after, damage,
+                                             "capture damage includes the blur halo");
+    canvas.setCustomRenderer(nullptr);
+}
+
+void compoundBackgroundBlurRepaintsAnnotationFilters() {
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(360, 260);
+    canvas.setClearBackgroundEnabled(false);
+    canvas.show();
+    QApplication::processEvents();
+    require(canvas.setViewportCamera(180, 130, 1), "compound blur filter viewport");
+    ScreenshotCanvasRenderer renderer(canvas);
+    canvas.setCustomRenderer(&renderer);
+
+    QImage capture(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+    capture.fill(QColor(40, 80, 120));
+    QPainter capturePainter(&capture);
+    capturePainter.fillRect(QRect(130, 0, 230, 260), Qt::red);
+    capturePainter.end();
+    renderer.setImage(capture, QRectF(capture.rect()));
+
+    ScreenshotSelectionVisualState state;
+    state.bounds = QRectF(30, 30, 300, 200);
+    state.present = true;
+    state.handlesVisible = false;
+    state.borderVisible = false;
+    state.effectPreviewVisible = true;
+    state.region = QRegion(state.bounds.toRect()).subtracted(QRect(130, 55, 160, 150));
+    state.backgroundOpacityPercent = 100;
+    state.backgroundBlurPercent = 54;
+    renderer.applySelectionState(state);
+
+    canvas.setInteractionEnabled(true);
+    require(runtime.setQuickSelectionDisabledTools({SnowCanvasTool::RectangleFilter}),
+            "disable quick selection for the compound blur filter fixture");
+    require(canvas.setCanvasFilterStyle({SnowCanvasFilterType::GaussianBlur, 0.8, 1, 30},
+                                        SnowCanvasFilterStylePropertyType |
+                                            SnowCanvasFilterStylePropertyStrength |
+                                            SnowCanvasFilterStylePropertyOpacity),
+            "configure the annotation blur");
+    require(canvas.setCanvasTool(SnowCanvasTool::RectangleFilter), "activate the annotation blur");
+    using canvas_quick_selection_test::mouse;
+    require(mouse(canvas, QEvent::MouseButtonPress, {75, 65}, Qt::LeftButton, Qt::LeftButton),
+            "start an annotation blur inside the selection");
+    mouse(canvas, QEvent::MouseMove, {290, 194}, Qt::NoButton, Qt::LeftButton);
+    require(mouse(canvas, QEvent::MouseButtonRelease, {290, 194}, Qt::LeftButton, Qt::NoButton),
+            "finish the annotation blur across the gap");
+    require(canvas.resetEditingStatePreservingTool(), "clear the annotation editing state");
+    canvas.setInteractionEnabled(false);
+    QApplication::processEvents();
+
+    const auto before = renderCanvas(canvas);
+    CanvasPaintRegionObserver observer;
+    canvas.installEventFilter(&observer);
+    observer.begin();
+    state.backgroundBlurPercent = 100;
+    renderer.applySelectionState(state);
+    QApplication::processEvents();
+    const auto damage = observer.region();
+    canvas.removeEventFilter(&observer);
+    const auto after = renderCanvas(canvas);
+    require(before != after && !damage.contains(QPoint(10, 10)),
+            "background blur updates the annotation without repainting unrelated pixels");
+    requireChangedPixelsCoveredByDirtyRegion(before, after, damage,
+                                             "background blur damage reaches annotation filters");
+    canvas.setCustomRenderer(nullptr);
+}
+
 void largeOpacityPreviewRetainsExposedTiles() {
     SnowCanvasWidget canvas;
     canvas.resize(3840, 2160);
@@ -10407,6 +10651,9 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--background-opacity-only"))) {
         compoundSelectionPreviewPreservesGapAnnotations();
         tiledBackgroundMatchesExportAtFractionalDpi();
+        tiledBlurPreviewMatchesExportAtFractionalDpi();
+        blurRepaintsBeyondLocalCaptureChange();
+        compoundBackgroundBlurRepaintsAnnotationFilters();
         largeOpacityPreviewRetainsExposedTiles();
         largeCoveragePreviewRetainsOnlyBoundaryTiles();
         effectPreviewCachesPreservePixelsAcrossStyleChanges();

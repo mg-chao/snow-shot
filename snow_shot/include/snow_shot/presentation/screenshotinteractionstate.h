@@ -94,6 +94,15 @@ class ScreenshotInteractionState final {
         m_selectionBackgroundPreviewOpacity = percent;
         return true;
     }
+    std::optional<int> selectionBackgroundPreviewBlur() const {
+        return m_selectionBackgroundPreviewBlur;
+    }
+    bool setSelectionBackgroundPreviewBlur(std::optional<int> percent) {
+        if (m_selectionBackgroundPreviewBlur == percent)
+            return false;
+        m_selectionBackgroundPreviewBlur = percent;
+        return true;
+    }
     ScreenshotSelectionEffectHandle hoveredEffectHandle() const {
         return m_hoveredEffectHandle;
     }
@@ -154,6 +163,7 @@ class ScreenshotInteractionState final {
     std::optional<EffectGesture> m_effectGesture;
     bool m_selectionBackgroundPreviewVisible = false;
     std::optional<int> m_selectionBackgroundPreviewOpacity;
+    std::optional<int> m_selectionBackgroundPreviewBlur;
     ScreenshotSelectionEffectHandle m_hoveredEffectHandle = ScreenshotSelectionEffectHandle::None;
     bool m_effectEditorsSuppressed = false;
     ScreenshotActiveTool m_activeTool = ScreenshotActiveTool::Move;
