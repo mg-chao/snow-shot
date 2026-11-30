@@ -11657,6 +11657,12 @@ if(APPLE AND SNOW_APPS_BUILD_BENCHMARKS)
         "-framework CoreVideo"
         "-framework ScreenCaptureKit"
     )
+    if(SNOW_SHOT_BUILD_TESTS)
+        add_test(NAME snow-shot-macos-screenshot-clipboard-publication-tests
+            COMMAND snow-shot-capture-startup-performance-benchmark --test-clipboard)
+        set_tests_properties(snow-shot-macos-screenshot-clipboard-publication-tests
+            PROPERTIES LABELS "unit;macos" TIMEOUT 10)
+    endif()
 endif()
 
 snow_shot_add_translations(snow_shot)

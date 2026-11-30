@@ -330,7 +330,7 @@ int main(int argc, char** argv) {
             const auto direct = snow_shot::presentation::captureDirectTarget(request);
             if (!direct.isValid() || direct.displays.isEmpty() == historyEnabled) {
                 std::cerr << "direct focused capture failed (history=" << historyEnabled
-                          << "): " << direct.error.toStdString() << '\n';
+                          << "): " << direct.failure.detail.toStdString() << '\n';
                 return QImage();
             }
         }
