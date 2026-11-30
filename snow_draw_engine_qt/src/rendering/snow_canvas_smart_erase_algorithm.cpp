@@ -457,6 +457,9 @@ LevelResult fillLevel(const cv::Mat3f& source, const cv::Mat1b& hole, const cv::
                                                    : std::numeric_limits<float>::infinity();
         if (fixed > limit)
             return;
+        // Convert the rejection threshold to sum units once per candidate. The
+        // existing slack covers this rounding; final scoring keeps its division.
+        const float sumLimit = (limit - fixed) * target.normalization;
         float sum = 0;
         const auto accumulate = [&](auto interior) {
             for (int py = -radius; py <= radius; ++py) {
@@ -478,7 +481,7 @@ LevelResult fillLevel(const cv::Mat3f& source, const cv::Mat1b& hole, const cv::
                     const auto delta = targetRow[tx] - sourceRow[sx + px];
                     sum += delta.dot(delta) * (holeRow[tx] ? synthesizedWeight : 1.0F);
                 }
-                if (sum / target.normalization + fixed > limit)
+                if (sum > sumLimit)
                     return false;
             }
             return true;

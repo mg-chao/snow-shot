@@ -1,3 +1,4 @@
+#include "memorysnapshot.h"
 #include "snow_canvas_smart_erase.h"
 
 #include <opencv2/core.hpp>
@@ -12,10 +13,6 @@
 #include <cmath>
 #include <future>
 #include <iostream>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#include <psapi.h>
-#endif
 
 namespace {
 using namespace snow_canvas_smart_erase;
@@ -61,14 +58,6 @@ QImage fixture(QSize size, bool nonrepeating) {
         }
     }
     return image;
-}
-quint64 peakWorkingBytes() {
-#ifdef Q_OS_WIN
-    PROCESS_MEMORY_COUNTERS counters{};
-    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
-        return static_cast<quint64>(counters.PeakWorkingSetSize);
-#endif
-    return 0;
 }
 quint64 imageChecksum(const QImage& image) {
     quint64 hash = 1469598103934665603ULL;
@@ -207,6 +196,7 @@ bool run(const Scenario& scenario, const QString& directory, const QString& refe
             return false;
         if (iteration < 0)
             continue;
+        const auto memory = snow::test_support::memorySnapshot();
         times.push_back(elapsed);
         double search = 0, voting = 0;
         QStringList passCounts, sizes, searches, votes;
@@ -225,16 +215,19 @@ bool run(const Scenario& scenario, const QString& directory, const QString& refe
                   << d.maskedPixels << ',' << static_cast<int>(d.path) << ',' << d.levels.size()
                   << ',' << passCounts.join(QLatin1Char('/')).toStdString() << ',' << search << ','
                   << voting << ',' << d.preparationMs << ',' << d.fastPathsMs << ','
-                  << d.guidePyramidMs << ',' << peakWorkingBytes() << ',' << d.croppedSize.width()
-                  << ',' << d.croppedSize.height() << ',' << sizes.join('/').toStdString() << ','
-                  << searches.join('/').toStdString() << ',' << votes.join('/').toStdString() << ','
-                  << imageChecksum(last.result.filled) << '\n'
+                  << d.guidePyramidMs << ',' << memory.peakResidentBytes << ','
+                  << d.croppedSize.width() << ',' << d.croppedSize.height() << ','
+                  << sizes.join('/').toStdString() << ',' << searches.join('/').toStdString() << ','
+                  << votes.join('/').toStdString() << ',' << imageChecksum(last.result.filled)
+                  << ',' << memory.residentBytes << ',' << memory.footprintBytes << '\n'
                   << std::flush;
     }
     std::sort(times.begin(), times.end());
+    const auto memory = snow::test_support::memorySnapshot();
     std::cerr << "summary," << scenario.name << ",median_ms," << times[times.size() / 2]
               << ",p95_ms," << times[static_cast<std::size_t>(std::ceil(0.95 * repeats)) - 1]
-              << ",peak_working_bytes," << peakWorkingBytes() << '\n';
+              << ",peak_working_bytes," << memory.peakResidentBytes << ",retained_rss_bytes,"
+              << memory.residentBytes << '\n';
     if (directory.isEmpty() && reference.isEmpty())
         return true;
     QImage output = source.copy();
@@ -358,7 +351,7 @@ int main(int argc, char** argv) {
         << "record,scenario,iteration,jobs,elapsed_ms,working_width,working_height,masked_"
            "pixels,path,levels,passes,search_ms,vote_ms,preparation_ms,fast_paths_ms,guide_pyramid_"
            "ms,peak_working_bytes,cropped_width,cropped_height,level_sizes,level_search_ms,level_"
-           "vote_ms,checksum\n";
+           "vote_ms,checksum,retained_rss_bytes,retained_footprint_bytes\n";
     bool ok = true;
     for (const auto& scenario : scenarios) {
         if (!requested.empty() && !requested.contains(QLatin1String(scenario.name)))

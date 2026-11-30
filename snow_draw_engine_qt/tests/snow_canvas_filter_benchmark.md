@@ -4,6 +4,9 @@
 Qt scene-rendering path. The kernel suite separates effect and opacity-blending costs. The
 renderer suite includes sparse planning, spatial culling, working-surface allocation, effect
 batching, mask composition, filtering, retained filter-source tile behavior, and final composition.
+The workflow suite covers widget input and painting, pinned reference rebuilds and zoom, and
+runtime export for every canvas filter type. The
+[12-round performance report](snow_canvas_filter_optimization.md) records the measurements.
 
 `snow-canvas-pen-filter-pipeline-benchmark` measures the interactive path from batched pointer
 input through Rust composition, the incremental C ABI, the C++ display cache, mask generation,
@@ -44,11 +47,12 @@ candidates and replayed items, original filters and effect dispatches, batching,
 filter-source tile hits/misses/evictions, retained workspace bytes, Gaussian pass count, separate scene replay,
 mask construction, downsample, reduced blur, reconstruction, and presentation timings, parallel
 jobs, separate Gaussian downsample/reconstruction AVX2 execution counts, and the SIMD backend
-that actually executed. CSV format version 7 names filter-source cache statistics explicitly and
-removes the obsolete general scene diagnostics. It retains the version 6 queried/culled
-pen chunks, rasterized pen tiles/pixels, pen-atlas hits/misses/evictions, tiles reused after geometry
-patches, SIMD pen raster executions, and retained pen-atlas bytes. Pen rows no longer use the
-whole-mask path-build or scan counters. The scenario matrix
+that actually executed. CSV format version 3 reports process RSS and footprint before and after the
+workload, the peak process RSS, and retained reference and source-cache bytes. Its
+`alternate_checksum` column records the second frame state for alternating zoom and drag workloads.
+The CSV also reports
+queried and culled pen chunks, rasterized tiles and pixels, atlas activity and residency, and
+tiles reused after geometry patches. The scenario matrix
 includes DPR 1/1.25/2, cold/warm filter-source cache, overlay-only reuse, sparse distant dirty regions, 10K
 mostly offscreen items, very-low/low/high Gaussian strengths, mixed filter layers, mixed strengths,
 and forced execution backends.
@@ -58,6 +62,9 @@ a `format_version` column so results can be retained as tuning baselines.
 Run comparisons on the same machine, power profile, Qt version, compiler, build type, and
 platform backend. Timings are diagnostic and intentionally have no machine-dependent pass/fail
 threshold. Generated CSV files are build artifacts and should not be committed by default.
+For per-scenario memory comparisons, use `--scenario` in a fresh process.
+`--image <path>` saves that scenario's final timed frame outside the measured interval.
+`../scripts/compare_filter_rounds.py` interleaves two builds and records raw samples and checksums.
 
 For release decisions, compare medians from the same machine and use a weighted geometric mean:
 local and dirty Gaussian scenarios have weight 4, DPR2 scenarios have weight 2, and full-frame,

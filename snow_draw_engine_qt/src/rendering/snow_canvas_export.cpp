@@ -15,6 +15,7 @@
 #include <QPainter>
 #include <QtMath>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cmath>
@@ -136,6 +137,24 @@ bool requiresBackgroundRaster(const SnowCanvasDisplayCache& displayCache) {
     }
     return false;
 }
+
+// Draw the backdrop in export-pixel coordinates, with the same transform and
+// target rectangle used to build a prepared backdrop.
+class ScaledExportBackdrop final : public SnowCanvasCustomRenderer {
+  public:
+    ScaledExportBackdrop(const ExportProjection& projection,
+                         const QList<CanvasExportSource>& sources)
+        : m_projection(projection), m_sources(sources) {}
+
+    void renderBeforeCanvas(QPainter& painter, const SnowCanvasRenderContext& context) override {
+        configureExportPainter(painter, context.devicePixelRatio);
+        renderSources(painter, m_projection, m_sources);
+    }
+
+  private:
+    const ExportProjection& m_projection;
+    const QList<CanvasExportSource>& m_sources;
+};
 
 bool hasDocumentDrawing(const SnowCanvasDisplayCache& displayCache) {
     const WatermarkDisplayInfo& watermark = displayCache.watermarkInfo();
@@ -366,6 +385,37 @@ QImage renderToImage(SnowRuntime runtime, const QRectF& virtualSelectionRect,
         } else {
             ++g_renderDiagnostics.unsynchronizedFallbackCount;
         }
+        painter.end();
+        output.setDevicePixelRatio(1.0);
+        return output;
+    }
+
+    const QRect viewportRect(QPoint(), virtualSelectionRect.size().toSize());
+    // Bypass the prepared raster only when replaying it would map pixels 1:1.
+    // Even a subpixel rounding error can change coverage at the far edge.
+    const bool pixelExactRasterSize = viewportRect.width() * rasterScale == outputSize.width() &&
+                                      viewportRect.height() * rasterScale == outputSize.height();
+    if (!backgroundOverlay && preparedBackground.isNull() && sources.size() == 1 &&
+        sources.front().canvasRect == virtualSelectionRect && sources.front().coverage.isEmpty() &&
+        sources.front().image.format() == QImage::Format_ARGB32_Premultiplied &&
+        sources.front().image.devicePixelRatio() == 1.0 && rasterScale > 1.0 &&
+        projection.scaleX() == projection.scaleY() &&
+        QSizeF(viewportRect.size()) == virtualSelectionRect.size() && pixelExactRasterSize &&
+        !snow_canvas_smart_erase::hasItems(smartErase) &&
+        std::none_of(displayCache.sceneItems(),
+                     displayCache.sceneItems() + displayCache.sceneItemCount(),
+                     [](const auto& item) {
+                         return item.kind == SNOW_SCENE_DISPLAY_ITEM_FILTER &&
+                                (item.filter.filter_type == 5 || item.filter.filter_type == 7);
+                     })) {
+        ScaledExportBackdrop backdrop(projection, sources);
+        const SnowCanvasRenderContext context{
+            viewportRect, QRegion(viewportRect),
+            QTransform::fromTranslate(-virtualSelectionRect.x(), -virtualSelectionRect.y()),
+            rasterScale, SnowCanvasRenderContext::Purpose::ContentSnapshot};
+        ++g_renderDiagnostics.fullCompositorPathCount;
+        renderRuntimeScene(painter, projection, {}, displayCache, smartErase, baseImageSources,
+                           nullptr, &backdrop, &context);
         painter.end();
         output.setDevicePixelRatio(1.0);
         return output;

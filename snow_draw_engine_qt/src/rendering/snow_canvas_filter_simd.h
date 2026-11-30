@@ -22,6 +22,10 @@ bool invertMaskedNeon(ConstImageView source, ImageView destination, AlphaView ma
 bool downsampleFourTapNeon(ConstImageView source, int sourceLeft, int sourceTop, int sourceRight,
                            int sourceBottom, ImageView destination, int factor, int beginRow,
                            int endRow);
+int verticalBoxBlurNeon(ConstImageView source, ImageView destination, int radius,
+                        std::uint32_t reciprocal, int beginRow, int endRow);
+bool horizontalBoxBlurNeon(ConstImageView source, ImageView destination, int radius,
+                           std::uint32_t reciprocal, int beginRow, int endRow);
 int interpolateAndBlendConstantNeon(const QRgb* first, const QRgb* second, QRgb* destination,
                                     int count, int weight, int mix);
 int interpolateAndBlendMaskedNeon(const QRgb* first, const QRgb* second, QRgb* destination,
