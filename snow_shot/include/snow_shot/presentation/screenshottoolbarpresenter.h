@@ -35,6 +35,7 @@ struct ScreenshotToolbarPresentationState {
     bool cornerRadiusApplicable = true;
     bool layoutCompactionAvailable = false;
     int backgroundOpacityPercent = 0;
+    int backgroundBlurPercent = 0;
     bool backgroundOpacityAvailable = false;
     ScreenshotLayoutCompaction layoutCompaction = {};
     bool aspectRatioLocked = false;

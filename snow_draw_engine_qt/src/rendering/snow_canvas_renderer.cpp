@@ -2226,9 +2226,7 @@ bool sameResolvedEffect(const SnowCanvasSceneItem& a, const SnowCanvasSceneItem&
             snow_canvas_filter_render::gaussianBlurPlan(filterParameters(info, a, dpr, {}));
         const auto right =
             snow_canvas_filter_render::gaussianBlurPlan(filterParameters(info, b, dpr, {}));
-        return left.reductionFactor == right.reductionFactor && left.passCount == right.passCount &&
-               left.physicalSupportRadius == right.physicalSupportRadius &&
-               std::equal(std::begin(left.radii), std::end(left.radii), std::begin(right.radii));
+        return left == right;
     }
     if (a.filter.filter_type == 2 || a.filter.filter_type == 3) {
         return true;

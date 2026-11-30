@@ -281,7 +281,8 @@ void styleCompatibility() {
     style.backgroundOpacityPercent = 37;
     const auto bytes = encodeScreenshotResultStyle(style);
     const auto decoded = decodeScreenshotResultStyle(bytes);
-    require(decoded && decoded->backgroundOpacityPercent == 37 && decoded->cornerRadius == 9,
+    require(decoded && decoded->backgroundOpacityPercent == 37 && decoded->cornerRadius == 9 &&
+                decoded->backgroundBlurPercent == 0,
             "version-two result styles must round trip opacity");
     require(!decodeScreenshotResultStyle(bytes.left(bytes.size() - 1)),
             "truncated opacity must reject the style");
@@ -290,6 +291,99 @@ void styleCompatibility() {
             "persisted opacity outside its range must be rejected");
     require(ScreenshotResultCompositor::normalizedStyle(style).backgroundOpacityPercent == 100,
             "runtime opacity must clamp at 100 percent");
+    style.backgroundOpacityPercent = 0;
+    style.borderType = ScreenshotSelectionBorderType::Border;
+    style.borderWidth = 7;
+    style.borderColor = QColor(Qt::yellow);
+    const auto borderOnly = decodeScreenshotResultStyle(encodeScreenshotResultStyle(style));
+    require(borderOnly && borderOnly->backgroundBlurPercent == 0 && borderOnly->borderWidth == 7,
+            "version-three result styles default to zero blur");
+    style.backgroundBlurPercent = 71;
+    const auto withBlur = encodeScreenshotResultStyle(style);
+    const auto restored = decodeScreenshotResultStyle(withBlur);
+    require(restored && restored->backgroundOpacityPercent == 0 &&
+                restored->backgroundBlurPercent == 71 && restored->borderType == style.borderType &&
+                restored->borderColor == style.borderColor && restored->borderWidth == 7,
+            "version-four result styles retain blur and border fields at zero opacity");
+    require(!decodeScreenshotResultStyle(withBlur.chopped(1)),
+            "truncated blur must reject the style");
+    style.backgroundBlurPercent = 101;
+    require(!decodeScreenshotResultStyle(encodeScreenshotResultStyle(style)) &&
+                ScreenshotResultCompositor::normalizedStyle(style).backgroundBlurPercent == 100,
+            "runtime blur clamps and persisted blur requires a valid strength");
+}
+
+void tiledBlurMatchesFullCapture() {
+    const auto capture = pattern({1200, 950});
+    const QRect selectedPixels(331, 323, 541, 291);
+    const QRect outputPixels = selectedPixels.adjusted(-11, -11, 11, 11);
+    for (const qreal scale : {1.0, 1.25, 2.0}) {
+        const QRectF captureRect(0, 0, capture.width() / scale, capture.height() / scale);
+        const QRectF selection(selectedPixels.x() / scale, selectedPixels.y() / scale,
+                               selectedPixels.width() / scale, selectedPixels.height() / scale);
+        const QList<CanvasExportSource> sources{{capture, captureRect}};
+        ScreenshotResultStyle style{15, 11};
+        style.backgroundBlurPercent = 100;
+        require(
+            renderScreenshotSelectionBackground(sources, selection, selectedPixels.size(), style)
+                .isNull(),
+            "configured blur is invisible at zero opacity");
+        style.backgroundOpacityPercent = 67;
+        style.backgroundBlurPercent = 0;
+        const auto sharp =
+            renderScreenshotSelectionBackground(sources, selection, selectedPixels.size(), style);
+        require(sharp == capture.copy(outputPixels), "zero blur uses sharp capture pixels");
+        for (int percent : {25, 50, 100}) {
+            style.backgroundBlurPercent = percent;
+            const auto blurred = renderScreenshotSelectionBackground(sources, selection,
+                                                                     selectedPixels.size(), style);
+            QImage expected(outputPixels.size(), QImage::Format_ARGB32_Premultiplied);
+            expected.setColorSpace(capture.colorSpace());
+            const auto parameters = snowCanvasGaussianBlurParameters(percent / 100.0, scale);
+            require(applySnowCanvasGaussianBlurCrop(capture, expected, outputPixels, parameters) &&
+                        blurred == expected && blurred != sharp,
+                    "tiled export blur must match a single canvas blur crop across tile joins");
+        }
+    }
+}
+
+void compactedBlurUsesRemappedCapture() {
+    const auto capture = pattern({1500, 650});
+    const QRect selection(160, 145, 1140, 335);
+    const ScreenshotRegionGeometry region =
+        QRegion(QRect(0, 0, 258, 335)) + QRect(890, 0, 250, 335);
+    ScreenshotResultStyle style{7, 8, Qt::black, region};
+    style.backgroundBlurPercent = 63;
+    style.backgroundOpacityPercent = 79;
+    constexpr int spacing = 31;
+    const int inset = style.shadowWidth;
+    const auto plan =
+        makeScreenshotLayoutCompactionPlan(region, selection.size(), 1, {true, spacing}, inset);
+    require(plan.changed && plan.columns.size() == 2, "capture uses two compacted columns");
+    const auto blurred = renderScreenshotSelectionBackground({{capture, capture.rect()}}, selection,
+                                                             selection.size(), style, &plan);
+    const int shift = plan.columns[1].begin - plan.columns[1].destination;
+    const int seam = inset + plan.columns[0].end + spacing / 2;
+    auto parameters = snowCanvasGaussianBlurParameters(style.backgroundBlurPercent / 100.0, 1);
+    const int support = snowCanvasRegionFilterSupportPixels(parameters);
+    const QSize expectedSize = plan.outputSize + QSize(2 * inset, 2 * inset);
+    QImage remapped(expectedSize + QSize(2 * support, 2 * support),
+                    QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < remapped.height(); ++y) {
+        for (int x = 0; x < remapped.width(); ++x) {
+            const int localX = x - support;
+            const QPoint sample(selection.x() - inset + localX + (localX >= seam ? shift : 0),
+                                selection.y() - inset + y - support);
+            remapped.setPixel(x, y, capture.rect().contains(sample) ? capture.pixel(sample) : 0);
+        }
+    }
+    parameters.gridOriginInImage = QPoint(inset + support, inset + support) - selection.topLeft();
+    QImage expected(expectedSize, QImage::Format_ARGB32_Premultiplied);
+    expected.setColorSpace(capture.colorSpace());
+    require(applySnowCanvasGaussianBlurCrop(
+                remapped, expected, QRect(QPoint(support, support), expectedSize), parameters) &&
+                blurred == expected,
+            "compacted blur uses the remapped backdrop and samples through spacing seams");
 }
 } // namespace
 
@@ -303,6 +397,8 @@ int main(int argc, char** argv) {
         compressedDisplaySeamsAtFractionalScale();
         curvesHolesAndSparseComposition();
         selectedTransparencyIsNotFilledByTheBackground();
+        tiledBlurMatchesFullCapture();
+        compactedBlurUsesRemappedCapture();
         styleCompatibility();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

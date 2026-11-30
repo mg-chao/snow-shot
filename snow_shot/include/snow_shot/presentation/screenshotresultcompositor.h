@@ -34,6 +34,7 @@ struct ScreenshotResultStyle {
     ScreenshotSelectionBorderType borderType = ScreenshotSelectionBorderType::Shadow;
     int borderWidth = 0;
     QColor borderColor = QColor(Qt::white);
+    int backgroundBlurPercent = 0;
 
     [[nodiscard]] int effectWidth() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderWidth : shadowWidth;
@@ -52,17 +53,19 @@ inline QByteArray encodeScreenshotResultStyle(const ScreenshotResultStyle& style
     stream << style.cornerRadius << style.shadowWidth << style.shadowColor;
     const bool hasBorderSettings = style.borderType != ScreenshotSelectionBorderType::Shadow ||
                                    style.borderWidth != 0 || style.borderColor != QColor(Qt::white);
-    stream << quint32(0x53535247)
-           << quint8(hasBorderSettings                     ? 3
-                     : style.backgroundOpacityPercent == 0 ? 1
-                                                           : 2)
-           << style.regionScale
+    const quint8 version = style.backgroundBlurPercent != 0      ? 4
+                           : hasBorderSettings                   ? 3
+                           : style.backgroundOpacityPercent != 0 ? 2
+                                                                 : 1;
+    stream << quint32(0x53535247) << version << style.regionScale
            << (style.region ? QJsonDocument(style.region->toJson()).toJson(QJsonDocument::Compact)
                             : QByteArray());
-    if (hasBorderSettings || style.backgroundOpacityPercent != 0)
+    if (version >= 2)
         stream << style.backgroundOpacityPercent;
-    if (hasBorderSettings)
+    if (version >= 3)
         stream << quint8(style.borderType) << style.borderWidth << style.borderColor;
+    if (version >= 4)
+        stream << style.backgroundBlurPercent;
     return bytes;
 }
 
@@ -85,7 +88,7 @@ inline std::optional<ScreenshotResultStyle> decodeScreenshotResultStyle(const QB
     stream >> marker >> version >> style.regionScale >> geometry;
     if (version >= 2)
         stream >> style.backgroundOpacityPercent;
-    if (version == 3) {
+    if (version == 3 || version == 4) {
         quint8 type = 0;
         stream >> type >> style.borderWidth >> style.borderColor;
         if (type > 1 || style.borderWidth < 0 || style.borderWidth > 64 ||
@@ -94,9 +97,12 @@ inline std::optional<ScreenshotResultStyle> decodeScreenshotResultStyle(const QB
         style.borderType = static_cast<ScreenshotSelectionBorderType>(type);
         style.borderColor.setAlpha(255);
     }
+    if (version == 4)
+        stream >> style.backgroundBlurPercent;
     if (stream.status() != QDataStream::Ok || !stream.atEnd() || marker != 0x53535247 ||
-        (version != 1 && version != 2 && version != 3) || style.backgroundOpacityPercent < 0 ||
-        style.backgroundOpacityPercent > 100 || !std::isfinite(style.regionScale) ||
+        version < 1 || version > 4 || style.backgroundOpacityPercent < 0 ||
+        style.backgroundOpacityPercent > 100 || style.backgroundBlurPercent < 0 ||
+        style.backgroundBlurPercent > 100 || !std::isfinite(style.regionScale) ||
         style.regionScale <= 0 || style.regionScale > 256)
         return std::nullopt;
     if (!geometry.isEmpty()) {

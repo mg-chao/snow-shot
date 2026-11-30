@@ -3378,6 +3378,36 @@ void exportTaskErrorsSurviveCaptureTeardown() {
     }
 }
 
+void selectionBackgroundBlurUsesCommittedCapturePreferences() {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotController controller;
+    ScreenshotSelectionSettingsStore settings;
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 12, 80, 50);
+    Access::prepareSelection(controller, fixture(), params);
+    auto& commands = Access::commands(controller);
+    auto& interaction = Access::interaction(controller);
+    auto& selection = Access::selection(controller);
+    commands.previewSelectionBackgroundBlur(61);
+    require(interaction.selectionBackgroundPreviewBlur() == 61 &&
+                selection.backgroundBlurPercent() == 0 && settings.backgroundBlurPercent() == 0,
+            "a blur preview changes only transient interaction state");
+    commands.setSelectionBackgroundBlurPercent(61);
+    require(!interaction.selectionBackgroundPreviewBlur() &&
+                selection.resultStyle().backgroundBlurPercent == 61 &&
+                settings.backgroundBlurPercent() == 61 && selection.backgroundOpacityPercent() == 0,
+            "a blur commit updates the result style and preferences at zero opacity");
+
+    commands.previewSelectionBackgroundBlur(84);
+    selection.reset();
+    interaction.beginCapture();
+    Access::restoreSelectionPreferences(controller);
+    require(!interaction.selectionBackgroundPreviewBlur() &&
+                selection.backgroundBlurPercent() == 61 &&
+                selection.backgroundOpacityPercent() == 0,
+            "capture initialization restores the committed blur and clears the abandoned preview");
+}
+
 void scopedCopyTasksFollowTheCurrentExport() {
     using Access = ScreenshotControllerTestAccess;
     namespace storage = snow_shot::storage;
@@ -3782,6 +3812,12 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 settings.setShowBorderByDefault(true) && settings.setShowShadowByDefault(false),
             "clipboard controller settings must be isolated and deterministic");
     static_cast<void>(snow_shot::presentation::styles::ThemeManager::instance());
+    if (application.arguments().contains(
+            QStringLiteral("--selection-background-preferences-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        selectionBackgroundBlurUsesCommittedCapturePreferences();
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(QStringLiteral("--global-mouse-release-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         earlyGlobalReleaseUsesCapturedPixelsBeforeShowing();

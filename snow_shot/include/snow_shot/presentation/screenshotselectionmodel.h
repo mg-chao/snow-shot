@@ -148,6 +148,10 @@ class ScreenshotSelectionModel final {
         return m_backgroundOpacityPercent;
     }
     bool setBackgroundOpacityPercent(int percent);
+    [[nodiscard]] int backgroundBlurPercent() const {
+        return m_backgroundBlurPercent;
+    }
+    bool setBackgroundBlurPercent(int percent);
     [[nodiscard]] int cornerRadius() const;
     [[nodiscard]] int shadowWidth() const;
     [[nodiscard]] QColor shadowColor() const;
@@ -252,6 +256,7 @@ class ScreenshotSelectionModel final {
     mutable std::optional<ScreenshotRegionGeometry> m_componentGeometry;
     mutable bool m_multipleComponents = false;
     int m_backgroundOpacityPercent = 0;
+    int m_backgroundBlurPercent = 0;
     int m_cornerRadius = 0;
     ScreenshotSelectionBorderType m_borderType = ScreenshotSelectionBorderType::Shadow;
     int m_borderWidth = 0;

@@ -22,6 +22,15 @@ struct SnowCanvasRegionFilterParameters {
     QPointF gridOriginInImage;
 };
 
+// Resolve the same normalized strength curve used by canvas Gaussian blur objects.
+[[nodiscard]] SnowCanvasRegionFilterParameters
+snowCanvasGaussianBlurParameters(double strength, qreal devicePixelRatio);
+
+// Compare the resolved kernels for cache reuse. Raster sampling origins are independent.
+[[nodiscard]] bool
+snowCanvasGaussianBlurKernelsMatch(const SnowCanvasRegionFilterParameters& first,
+                                   const SnowCanvasRegionFilterParameters& second);
+
 // Opaque reusable scratch storage (pooled reduced-resolution buffers). Sharing one
 // instance across filter invocations avoids reallocating scratch per call. Not
 // thread-safe; each worker thread owns its own instance.

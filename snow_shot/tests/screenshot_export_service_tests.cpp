@@ -654,8 +654,11 @@ void compoundExportsPreserveAnnotationsInGaps() {
             require(pin && hasSamePixels(clipboard, result) &&
                         hasSamePixels(waitForPinnedResult(fixture.service(), *pin), result),
                     "copy and pin must preserve the same gap annotations");
-            for (int opacity : {0, 50, 100}) {
+            for (const auto& [opacity, blur] :
+                 {std::pair{0, 0}, std::pair{50, 0}, std::pair{100, 0}, std::pair{0, 65},
+                  std::pair{50, 65}, std::pair{100, 65}}) {
                 style.backgroundOpacityPercent = opacity;
+                style.backgroundBlurPercent = blur;
                 style.shadowWidth = 2;
                 style.cornerRadius = 3;
                 require(fixture.runtime().undo(), "hide annotations for capture reference");
@@ -678,6 +681,20 @@ void compoundExportsPreserveAnnotationsInGaps() {
                 require(
                     hasSamePixels(actual, expected),
                     "annotations must blend once over styled captures and stop at their bounds");
+                if (opacity == 50 && blur != 0) {
+                    const auto blurredClipboard = waitForResult(
+                        [&](QObject* receiver, auto callback) {
+                            return fixture.service().requestSelectionClipboard(
+                                selection, style, receiver, std::move(callback));
+                        },
+                        [](ScreenshotSelectionClipboardResult value) { return value.image; });
+                    const auto blurredPin =
+                        fixture.service().preparePinnedSelection(selection, style);
+                    require(blurredPin && hasSamePixels(blurredClipboard, actual) &&
+                                hasSamePixels(waitForPinnedResult(fixture.service(), *blurredPin),
+                                              actual),
+                            "copy, pin and export must preserve the same blurred background");
+                }
             }
         }
     }

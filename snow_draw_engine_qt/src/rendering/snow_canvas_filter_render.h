@@ -68,6 +68,8 @@ struct GaussianBlurPlan {
     int passCount = 0;
     int radii[3] = {0, 0, 0};
     int physicalSupportRadius = 0;
+
+    bool operator==(const GaussianBlurPlan& other) const;
 };
 
 struct KernelDiagnostics {

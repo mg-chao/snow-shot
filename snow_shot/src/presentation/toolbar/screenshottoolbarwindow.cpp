@@ -178,6 +178,11 @@ void ScreenshotToolbarWindow::initializePalette() {
             [this](std::optional<int> percent) {
                 m_commands.previewSelectionBackgroundOpacity(percent);
             });
+    connect(toolPalette, &ScreenshotToolPalette::selectionBackgroundBlurChanged, this,
+            [this](int percent) { m_commands.setSelectionBackgroundBlurPercent(percent); });
+    connect(
+        toolPalette, &ScreenshotToolPalette::selectionBackgroundBlurPreviewChanged, this,
+        [this](std::optional<int> percent) { m_commands.previewSelectionBackgroundBlur(percent); });
     connect(toolPalette, &ScreenshotToolPalette::selectionBackgroundOpacityWheelAdjusted, this,
             [this](int delta) { m_commands.adjustSelectionBackgroundOpacityFromWheel(delta); });
     connect(toolPalette, &ScreenshotToolPalette::selectionBackgroundPreviewVisibleChanged, this,
@@ -535,6 +540,11 @@ void ScreenshotToolbarWindow::setScreenshotRegionType(ScreenshotRegionType type)
 void ScreenshotToolbarWindow::setSelectionBackgroundOpacityState(int percent, bool available) {
     if (auto* toolPalette = palette())
         toolPalette->setSelectionBackgroundOpacityState(percent, available);
+}
+
+void ScreenshotToolbarWindow::setSelectionBackgroundBlurPercent(int percent) {
+    if (auto* toolPalette = palette())
+        toolPalette->setSelectionBackgroundBlurPercent(percent);
 }
 
 void ScreenshotToolbarWindow::setLayoutCompactionState(ScreenshotLayoutCompaction options,

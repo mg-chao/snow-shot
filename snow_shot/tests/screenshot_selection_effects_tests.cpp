@@ -137,10 +137,15 @@ void selectionEffectsPersistAcrossRestarts() {
             "configuration spacing outside the legacy range must be rejected");
     settings.setLayoutCompaction({true, 17});
     require(settings.backgroundOpacityPercent() == 0, "background opacity defaults to zero");
+    require(settings.backgroundBlurPercent() == 0, "background blur defaults to zero");
+    settings.setBackgroundBlurPercent(133);
+    require(settings.backgroundBlurPercent() == 100, "blur preferences clamp to 100");
+    settings.setBackgroundBlurPercent(52);
     settings.setBackgroundOpacityPercent(37);
     ScreenshotSelectionParams presetParams;
     presetParams.selection = QRect(10, 20, 80, 60);
     presetParams.backgroundOpacityPercent = 61;
+    presetParams.backgroundBlurPercent = 23;
     presetParams.borderType = ScreenshotSelectionBorderType::Border;
     presetParams.borderWidth = 7;
     presetParams.borderColor = QColor(Qt::yellow);
@@ -209,9 +214,11 @@ void selectionEffectsPersistAcrossRestarts() {
     ScreenshotSelectionSettingsStore restartedSettings;
     require(restartedSettings.backgroundOpacityPercent() == 37,
             "background opacity survives restart");
+    require(restartedSettings.backgroundBlurPercent() == 52, "background blur survives restart");
     require(restartedSettings.presets().size() == 1 &&
-                restartedSettings.presets().first().params.backgroundOpacityPercent == 61,
-            "named presets preserve their own background opacity across restarts");
+                restartedSettings.presets().first().params.backgroundOpacityPercent == 61 &&
+                restartedSettings.presets().first().params.backgroundBlurPercent == 23,
+            "named presets preserve their own background effects across restarts");
     require(restartedSettings.layoutCompaction() == ScreenshotLayoutCompaction{true, 17},
             "compaction settings must survive a restart");
     require(restartedSettings.cornerRadius() == 24 && restartedSettings.shadowWidth() == 12,
@@ -234,6 +241,7 @@ void selectionEffectsPersistAcrossRestarts() {
     params.radius = 32;
     params.shadowWidth = 16;
     params.shadowColor = QColor(12, 34, 56, 78);
+    params.backgroundBlurPercent = 66;
     applyResize(params);
     require(selection.shadowColor() == params.shadowColor,
             "confirmed resize parameters must apply the shadow color to the active selection");
@@ -243,6 +251,8 @@ void selectionEffectsPersistAcrossRestarts() {
             "confirmed resize parameters must persist the shadow color without exporting");
     require(settings.cornerRadius() == 32 && settings.shadowWidth() == 16,
             "confirmed resize parameters must update the persistent effects");
+    require(selection.backgroundBlurPercent() == 66 && settings.backgroundBlurPercent() == 52,
+            "applying a saved selection restores its blur while preserving the slider preference");
     require(storage.captureHistory().records().isEmpty(),
             "persisting the shadow color must not require a previous screenshot");
 
@@ -298,6 +308,8 @@ void selectionEffectsPersistAcrossRestarts() {
     settings.clear();
     require(settings.backgroundOpacityPercent() == 0,
             "clearing selection preferences resets background opacity");
+    require(settings.backgroundBlurPercent() == 0,
+            "clearing selection preferences resets background blur");
     require(settings.cornerRadius() == 0 && settings.shadowWidth() == 0,
             "clearing selection settings must reset the persistent effects");
     require(settings.shadowColor() == QColor(0x33, 0x33, 0x33),
@@ -557,6 +569,56 @@ void backgroundOpacitySelectionState() {
     require(copied.backgroundOpacityPercent() == 0, "selection reset clears opacity");
 }
 
+void backgroundBlurSelectionState() {
+    ScreenshotSelectionModel selection;
+    selection.setSelectionRect(QRectF(15, 24, 80, 60));
+    require(selection.backgroundBlurPercent() == 0, "selection blur defaults to zero");
+    const auto revision = selection.changeRevision();
+    require(selection.setBackgroundBlurPercent(72) && selection.changeRevision() == revision + 1 &&
+                selection.backgroundOpacityPercent() == 0,
+            "committing blur at zero opacity updates the selection once");
+    require(!selection.setBackgroundBlurPercent(72) && selection.changeRevision() == revision + 1,
+            "repeating a blur value leaves the selection revision intact");
+
+    ScreenshotInteractionState interaction;
+    interaction.beginCapture();
+    require(interaction.setSelectionBackgroundPreviewBlur(85) &&
+                interaction.selectionBackgroundPreviewBlur() == 85 &&
+                selection.resultStyle().backgroundBlurPercent == 72,
+            "preview updates are separate from the committed export style");
+    interaction.beginCapture();
+    require(!interaction.selectionBackgroundPreviewBlur(), "new captures clear a pending drag");
+
+    const QRect bounds(0, 0, 200, 200);
+    const auto params = selection.params(bounds);
+    ScreenshotSelectionModel restored = selection;
+    require(restored.backgroundBlurPercent() == 72, "copying selection preserves blur");
+    restored.reset();
+    require(restored.backgroundBlurPercent() == 0 && restored.applyParams(params, bounds) &&
+                restored.resultStyle().backgroundBlurPercent == 72,
+            "reset clears local blur and saved params restore its committed value");
+    require(restored.setBackgroundBlurPercent(-1) && restored.backgroundBlurPercent() == 0,
+            "selection blur clamps at the lower endpoint");
+
+    snow_shot::storage::PersistedSelection persisted;
+    persisted.rectangle = params.selection;
+    persisted.shadowColor = params.shadowColor;
+    persisted.backgroundBlurPercent = params.backgroundBlurPercent;
+    auto json = snow_shot::storage::persistedSelectionToJson(persisted);
+    const auto normalized = snow_shot::storage::normalizePersistedSelection(json);
+    require(normalized.valid && normalized.value == persisted,
+            "history retains blur even at zero opacity");
+    json.remove(QStringLiteral("background_blur_percent"));
+    const auto legacy = snow_shot::storage::normalizePersistedSelection(json);
+    require(legacy.valid && legacy.value.backgroundBlurPercent == 0,
+            "legacy selection records default to zero blur");
+    for (double invalid : {-1.0, .5, 101.0}) {
+        json.insert(QStringLiteral("background_blur_percent"), invalid);
+        require(!snow_shot::storage::normalizePersistedSelection(json).valid,
+                "persisted blur requires an integer from 0 to 100");
+    }
+}
+
 void compactionSelectionState() {
     ScreenshotSelectionModel selection;
     selection.setSelectionRect(QRectF(0, 0, 20, 20));
@@ -623,6 +685,7 @@ int main(int argc, char** argv) {
     selectionResultStylesUseTheCropOrigin();
     borderStateAndPersistence();
     backgroundOpacitySelectionState();
+    backgroundBlurSelectionState();
     compactionSelectionState();
     selectionEffectsPersistAcrossRestarts();
     selectionAspectRatioWorkflowPersistsOnlyUserPreferences();

@@ -34,6 +34,8 @@ class ScreenshotSelectionSettingsStore final {
 
     [[nodiscard]] int backgroundOpacityPercent() const;
     void setBackgroundOpacityPercent(int percent);
+    [[nodiscard]] int backgroundBlurPercent() const;
+    void setBackgroundBlurPercent(int percent);
 
     void clear();
 };

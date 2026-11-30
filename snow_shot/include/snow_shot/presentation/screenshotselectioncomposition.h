@@ -44,14 +44,22 @@ renderAnnotatedScreenshotSelection(SnowCanvasRuntime& runtime, const QRectF& sel
                                    const ScreenshotLayoutCompactionPlan* plan = nullptr) {
     auto captureStyle = outputStyle;
     captureStyle.backgroundOpacityPercent = 100;
-    const auto capture =
+    captureStyle.backgroundBlurPercent = 0;
+    auto background =
         renderScreenshotSelectionBackground(sources, selection, pixelSize, captureStyle, plan);
     const auto layout = ScreenshotResultCompositor::layoutForContent(
         plan ? plan->outputSize : pixelSize, outputStyle);
-    if (capture.isNull() || !layout.isValid())
+    if (background.isNull() || !layout.isValid())
         return {};
-    QImage result = ScreenshotResultCompositor::compose(capture.copy(layout.contentRect),
-                                                        outputStyle, 1.0, 1.0, capture);
+    const auto capture = background.copy(layout.contentRect);
+    if (outputStyle.backgroundOpacityPercent > 0 && outputStyle.backgroundBlurPercent > 0) {
+        background = {};
+        background =
+            renderScreenshotSelectionBackground(sources, selection, pixelSize, outputStyle, plan);
+        if (background.isNull())
+            return {};
+    }
+    QImage result = ScreenshotResultCompositor::compose(capture, outputStyle, 1.0, 1.0, background);
     return renderScreenshotSelectionAnnotations(runtime, selection, pixelSize, sources,
                                                 std::move(result), layout, plan);
 }

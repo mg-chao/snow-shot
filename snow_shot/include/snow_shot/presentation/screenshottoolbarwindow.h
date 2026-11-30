@@ -26,6 +26,7 @@ class ScreenshotToolbarWindow final : public ScreenshotFloatingToolPaletteWindow
     void setActiveTool(ScreenshotToolPalette::Tool tool);
     void setScreenshotRegionType(ScreenshotRegionType type);
     void setSelectionBackgroundOpacityState(int percent, bool available);
+    void setSelectionBackgroundBlurPercent(int percent);
     void setLayoutCompactionState(ScreenshotLayoutCompaction options, bool available,
                                   bool canvasUsesPoints);
     void setSelectionDisplayUnit(ScreenshotSelectionDisplayUnit unit);

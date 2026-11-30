@@ -72,6 +72,8 @@ QJsonObject persistedSelectionToJson(const PersistedSelection& selection) {
     result.insert(QStringLiteral("border_color"),
                   selection.borderColor.name(QColor::HexArgb).toUpper());
     result.insert(QStringLiteral("background_opacity_percent"), selection.backgroundOpacityPercent);
+    if (selection.backgroundBlurPercent != 0)
+        result.insert(QStringLiteral("background_blur_percent"), selection.backgroundBlurPercent);
     result.insert(QStringLiteral("layout_compaction_enabled"), selection.layoutCompaction.enabled);
     result.insert(QStringLiteral("layout_compaction_spacing"), selection.layoutCompaction.spacing);
     if (selection.region && selection.region->custom()) {
@@ -161,6 +163,9 @@ PersistedSelectionNormalization normalizePersistedSelection(const QJsonValue& va
     }
     const auto opacity = object.value(QStringLiteral("background_opacity_percent"));
     if (!opacity.isUndefined() && !integer(opacity, 0, 100, &selection.backgroundOpacityPercent))
+        return {};
+    const auto blur = object.value(QStringLiteral("background_blur_percent"));
+    if (!blur.isUndefined() && !integer(blur, 0, 100, &selection.backgroundBlurPercent))
         return {};
     const auto enabled = object.value(QStringLiteral("layout_compaction_enabled"));
     const auto spacing = object.value(QStringLiteral("layout_compaction_spacing"));

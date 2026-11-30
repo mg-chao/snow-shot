@@ -1694,6 +1694,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed53},
     {u"screenshot_selection/background_opacity_percent", integerDefault(0),
      ConfigurationValueKind::Integer, &kSchemaRange3},
+    {u"screenshot_selection/background_blur_percent", integerDefault(0),
+     ConfigurationValueKind::Integer, &kSchemaRange3},
     {u"screenshot_selection/layout_compaction_enabled", booleanDefault(false),
      ConfigurationValueKind::Boolean},
     {u"screenshot_selection/layout_compaction_spacing", integerDefault(0),

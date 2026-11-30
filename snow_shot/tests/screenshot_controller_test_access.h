@@ -44,6 +44,7 @@ class ScreenshotControllerTestAccess {
     static ScreenshotOverlayInputHandler& overlayInput(ScreenshotController& controller);
     static ScreenshotSelectionModel& selection(ScreenshotController& controller);
     static ScreenshotInteractionState& interaction(ScreenshotController& controller);
+    static void restoreSelectionPreferences(ScreenshotController& controller);
     static ScreenshotIntelligentSelectionModel&
     intelligentSelection(ScreenshotController& controller);
     static ScreenshotOverlayWindow* presentSelection(ScreenshotController& controller);

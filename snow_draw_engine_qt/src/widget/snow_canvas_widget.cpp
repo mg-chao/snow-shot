@@ -516,7 +516,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     QRegion spotlightViewRenderRegion() const;
     bool watermarkEffectivelyVisible() const;
     bool spotlightEffectivelyVisible() const;
-    QRegion spotlightRepaintRegion(const QRegion& damage);
+    QRegion repaintRegionForBackdropChange(const QRegion& damage);
     SnowCanvasCustomRenderer* customRenderer() const;
     void setCustomRenderer(SnowCanvasCustomRenderer* renderer);
     QTransform canvasToViewTransform() const;
@@ -1480,7 +1480,7 @@ bool SnowCanvasWidget::Impl::setCanvasSpotlightConfig(const SnowCanvasSpotlightC
             snow_canvas_types::toEngineSpotlightConfig(config));
     });
     if (applied && !previousPreviewRegion.isEmpty()) {
-        widget.update(spotlightRepaintRegion(previousPreviewRegion));
+        widget.update(repaintRegionForBackdropChange(previousPreviewRegion));
     }
     return applied;
 }
@@ -1526,7 +1526,7 @@ void SnowCanvasWidget::Impl::applyPendingSpotlightPreview() {
     pendingSpotlightPreview.reset();
     const QRegion changedRegion = previousRegion.united(spotlightViewRenderRegion());
     if (!changedRegion.isEmpty()) {
-        widget.update(spotlightRepaintRegion(changedRegion));
+        widget.update(repaintRegionForBackdropChange(changedRegion));
     }
     if (!notifyStateChange(&SnowCanvasWidget::spotlightPreviewApplied)) {
         return;
@@ -1957,7 +1957,11 @@ bool SnowCanvasWidget::Impl::spotlightEffectivelyVisible() const {
     return snow_canvas_spotlight_renderer::isVisible(spotlightPresentationInfo);
 }
 
-QRegion SnowCanvasWidget::Impl::spotlightRepaintRegion(const QRegion& damage) {
+QRegion SnowCanvasWidget::repaintRegionForBackdropChange(const QRegion& damage) {
+    return m_impl->repaintRegionForBackdropChange(damage);
+}
+
+QRegion SnowCanvasWidget::Impl::repaintRegionForBackdropChange(const QRegion& damage) {
     if (damage.isEmpty())
         return {};
     const auto& cache = displayState.displayCache();
@@ -2008,7 +2012,7 @@ void SnowCanvasWidget::Impl::setDecorationRenderAreas(
         const QRect unchangedInterior = previousSpotlight.boundingRect()
                                             .intersected(nextSpotlight.boundingRect())
                                             .adjusted(1, 1, -1, -1);
-        changed += spotlightRepaintRegion(
+        changed += repaintRegionForBackdropChange(
             previousSpotlight.united(nextSpotlight).subtracted(QRegion(unchangedInterior)));
     }
     if (!changed.isEmpty()) {
@@ -2492,8 +2496,8 @@ bool SnowCanvasWidget::Impl::resetEditingState(bool restoreSelectTool) {
         }
     }
 
-    const QRegion previewRegion =
-        watermarkViewRenderRegion().united(spotlightRepaintRegion(spotlightViewRenderRegion()));
+    const QRegion previewRegion = watermarkViewRenderRegion().united(
+        repaintRegionForBackdropChange(spotlightViewRenderRegion()));
     pendingWatermarkPreview.reset();
     watermarkPreview.reset();
     watermarkPreviewTimer.stop();

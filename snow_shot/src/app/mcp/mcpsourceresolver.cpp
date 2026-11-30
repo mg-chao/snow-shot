@@ -427,6 +427,7 @@ struct McpSourceResolver::Impl {
                         selected.region};
                     result.selection->layoutCompaction = selected.layoutCompaction;
                     result.selection->backgroundOpacityPercent = selected.backgroundOpacityPercent;
+                    result.selection->backgroundBlurPercent = selected.backgroundBlurPercent;
                     result.selection->borderType = selected.borderType;
                     result.selection->borderWidth = selected.borderWidth;
                     result.selection->borderColor = selected.borderColor;

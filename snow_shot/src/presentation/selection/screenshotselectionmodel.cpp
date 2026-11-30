@@ -47,6 +47,7 @@ bool ScreenshotSelectionModel::hasSameCreatedRegions(const ScreenshotSelectionMo
 
 bool ScreenshotSelectionModel::hasSameSelectionState(const ScreenshotSelectionModel& other) const {
     return m_backgroundOpacityPercent == other.m_backgroundOpacityPercent &&
+           m_backgroundBlurPercent == other.m_backgroundBlurPercent &&
            m_layoutCompaction == other.m_layoutCompaction &&
            m_multiRegionEditing == other.m_multiRegionEditing && hasSameCreatedRegions(other) &&
            m_moveSnapGuides == other.m_moveSnapGuides && m_regionType == other.m_regionType &&
@@ -93,6 +94,7 @@ ScreenshotSelectionModel::operator=(const ScreenshotSelectionModel& other) {
     m_moveOriginalSelection = other.m_moveOriginalSelection;
     m_layoutCompaction = other.m_layoutCompaction;
     m_backgroundOpacityPercent = other.m_backgroundOpacityPercent;
+    m_backgroundBlurPercent = other.m_backgroundBlurPercent;
     m_componentGeometry.reset();
     m_cornerRadius = other.m_cornerRadius;
     m_borderType = other.m_borderType;
@@ -140,6 +142,7 @@ void ScreenshotSelectionModel::reset() {
     m_moveOriginalSelection = QRectF();
     m_layoutCompaction = {};
     m_backgroundOpacityPercent = 0;
+    m_backgroundBlurPercent = 0;
     m_componentGeometry.reset();
     m_cornerRadius = 0;
     m_borderType = ScreenshotSelectionBorderType::Shadow;
@@ -459,6 +462,15 @@ bool ScreenshotSelectionModel::setBackgroundOpacityPercent(int percent) {
     return true;
 }
 
+bool ScreenshotSelectionModel::setBackgroundBlurPercent(int percent) {
+    percent = std::clamp(percent, 0, 100);
+    if (m_backgroundBlurPercent == percent)
+        return false;
+    m_backgroundBlurPercent = percent;
+    ++m_changeRevision;
+    return true;
+}
+
 int ScreenshotSelectionModel::cornerRadius() const {
     return m_cornerRadius;
 }
@@ -661,6 +673,7 @@ ScreenshotSelectionParams ScreenshotSelectionModel::currentParams() const {
     result.region = m_region;
     result.layoutCompaction = m_layoutCompaction;
     result.backgroundOpacityPercent = m_backgroundOpacityPercent;
+    result.backgroundBlurPercent = m_backgroundBlurPercent;
     result.radius = m_cornerRadius;
     result.borderType = m_borderType;
     result.borderWidth = m_borderWidth;
@@ -692,6 +705,7 @@ bool ScreenshotSelectionModel::applyParams(const ScreenshotSelectionParams& para
     }
     m_layoutCompaction = clamped.layoutCompaction;
     m_backgroundOpacityPercent = clamped.backgroundOpacityPercent;
+    m_backgroundBlurPercent = clamped.backgroundBlurPercent;
     m_cornerRadius = clamped.radius;
     m_borderType = clamped.borderType;
     m_borderWidth = clamped.borderWidth;

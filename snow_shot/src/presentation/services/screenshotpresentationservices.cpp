@@ -72,6 +72,11 @@ selectionVisualState(const ScreenshotPresentationServicesContext& context, bool 
     visualState.backgroundOpacityPercent =
         context.interaction.selectionBackgroundPreviewOpacity().value_or(
             context.selection.backgroundOpacityPercent());
+    if (visualState.backgroundOpacityPercent > 0) {
+        visualState.backgroundBlurPercent =
+            context.interaction.selectionBackgroundPreviewBlur().value_or(
+                context.selection.backgroundBlurPercent());
+    }
     visualState.cornerRadius = context.selection.cornerRadius();
     visualState.borderType = context.selection.borderType();
     visualState.effectWidth = context.selection.effectWidth();

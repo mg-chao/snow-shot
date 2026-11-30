@@ -33,6 +33,7 @@ bool ScreenshotInteractionState::cancelEffectDrag() {
 
 void ScreenshotInteractionState::resetEffectEditors() {
     m_selectionBackgroundPreviewVisible = false;
+    m_selectionBackgroundPreviewBlur.reset();
     static_cast<void>(cancelEffectDrag());
     m_hoveredEffectHandle = ScreenshotSelectionEffectHandle::None;
 }

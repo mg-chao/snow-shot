@@ -3,12 +3,17 @@
 #include "snow_shot/presentation/screenshotresultcompositor.h"
 #include "snow_draw_engine_qt/snow_canvas_export_types.h"
 #include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_engine_qt/snow_canvas_region_filter.h"
 
 #include <QColorSpace>
 #include <QPainter>
+#include <algorithm>
+#include <cmath>
 #include <functional>
 
 namespace screenshot_selection_background {
+inline constexpr qint64 kMaximumRasterPixels = 100000000;
+
 struct Span {
     qint64 sourceBegin;
     int destinationBegin;
@@ -20,69 +25,53 @@ struct Span {
 // Keep axes separate so sparse selections need no Cartesian tile list or
 // uncompressed source raster.
 inline QVector<Span> spans(const QVector<screenshot_layout_compaction::Band>& bands,
-                           int sourceExtent, int padding) {
+                           int sourceExtent, int padding, int samplingPadding) {
     if (bands.isEmpty())
-        return {{-padding, 0, sourceExtent + 2 * padding}};
+        return {{-qint64(padding) - samplingPadding, -samplingPadding,
+                 sourceExtent + 2 * padding + samplingPadding}};
     QVector<Span> result;
     result.reserve(bands.size());
-    int begin = -padding;
+    int begin = -padding - samplingPadding;
     for (qsizetype i = 0; i < bands.size(); ++i) {
         const auto& band = bands[i];
         const int bandEnd = band.destination + band.end - band.begin;
         const int end = i + 1 < bands.size() ? bandEnd + (bands[i + 1].destination - bandEnd) / 2
-                                             : bandEnd + padding;
+                                             : bandEnd + padding + samplingPadding;
         result.append(
             {qint64(band.begin) + begin - band.destination, begin + padding, end + padding});
         begin = end;
     }
     return result;
 }
-} // namespace screenshot_selection_background
 
-// Returns capture pixels aligned to the complete result, including its effect
-// insets. Annotations are deliberately absent; they belong to the selected layer.
-inline QImage renderScreenshotSelectionBackground(
-    const QList<CanvasExportSource>& sources, const QRectF& selection, const QSize& sourcePixelSize,
-    const ScreenshotResultStyle& outputStyle, const ScreenshotLayoutCompactionPlan* plan = nullptr,
-    const std::function<bool()>& cancelled = {}) {
-    if (outputStyle.backgroundOpacityPercent <= 0 || selection.isEmpty() ||
-        sourcePixelSize.isEmpty() || (plan && !plan->isValid()))
-        return {};
-    const QSize contentSize = plan ? plan->outputSize : sourcePixelSize;
-    if (!std::isfinite(selection.x()) || !std::isfinite(selection.y()) ||
-        !std::isfinite(selection.width()) || !std::isfinite(selection.height()) ||
-        (plan && plan->sourceSize != sourcePixelSize) || (cancelled && cancelled()))
-        return {};
-    const auto layout = ScreenshotResultCompositor::layoutForContent(contentSize, outputStyle);
-    if (!layout.isValid() ||
-        qint64(layout.outputRect.width()) * layout.outputRect.height() > 100000000)
-        return {};
-    QImage result = snowCanvasAllocateZeroedImage(layout.outputRect.size(),
-                                                  QImage::Format_ARGB32_Premultiplied);
-    if (result.isNull())
-        return {};
-    result.setColorSpace(QColorSpace::SRgb);
-    const int padding = layout.effectInsets.left();
-    using namespace screenshot_selection_background;
-    const auto columns =
-        spans(plan && plan->changed ? plan->columns : QVector<screenshot_layout_compaction::Band>{},
-              sourcePixelSize.width(), padding);
-    const auto rows =
-        spans(plan && plan->changed ? plan->rows : QVector<screenshot_layout_compaction::Band>{},
-              sourcePixelSize.height(), padding);
-    const qreal sx = selection.width() / sourcePixelSize.width();
-    const qreal sy = selection.height() / sourcePixelSize.height();
-    QPainter painter(&result);
+inline bool paintCapture(QImage& image, const QPoint& imageOrigin,
+                         const QList<CanvasExportSource>& sources, const QRectF& selection,
+                         const QSizeF& canvasUnitsPerPixel, const QVector<Span>& columns,
+                         const QVector<Span>& rows, const std::function<bool()>& cancelled) {
+    const QRect imageBounds(imageOrigin, image.size());
+    const auto firstSpan = [](const QVector<Span>& spans, int start) {
+        return std::lower_bound(
+            spans.cbegin(), spans.cend(), start,
+            [](const Span& span, int pixel) { return span.destinationEnd <= pixel; });
+    };
+    const auto firstColumn = firstSpan(columns, imageBounds.left());
+    const qreal sx = canvasUnitsPerPixel.width();
+    const qreal sy = canvasUnitsPerPixel.height();
+    QPainter painter(&image);
+    painter.translate(-QPointF(imageOrigin));
     painter.setRenderHint(QPainter::SmoothPixmapTransform);
-    for (const auto& row : rows) {
-        for (const auto& column : columns) {
+    for (auto row = firstSpan(rows, imageBounds.top());
+         row != rows.cend() && row->destinationBegin <= imageBounds.bottom(); ++row) {
+        for (auto column = firstColumn;
+             column != columns.cend() && column->destinationBegin <= imageBounds.right();
+             ++column) {
             if (cancelled && cancelled())
-                return {};
-            const QRectF destination(column.destinationBegin, row.destinationBegin,
-                                     column.destinationEnd - column.destinationBegin,
-                                     row.destinationEnd - row.destinationBegin);
-            const QRectF source(selection.x() + static_cast<qreal>(column.sourceBegin) * sx,
-                                selection.y() + static_cast<qreal>(row.sourceBegin) * sy,
+                return false;
+            const QRectF destination(column->destinationBegin, row->destinationBegin,
+                                     column->destinationEnd - column->destinationBegin,
+                                     row->destinationEnd - row->destinationBegin);
+            const QRectF source(selection.x() + static_cast<qreal>(column->sourceBegin) * sx,
+                                selection.y() + static_cast<qreal>(row->sourceBegin) * sy,
                                 destination.width() * sx, destination.height() * sy);
             painter.setClipRect(destination);
             for (const auto& layer : sources) {
@@ -105,5 +94,104 @@ inline QImage renderScreenshotSelectionBackground(
             }
         }
     }
+    return true;
+}
+
+// Keep the reduced sampling phase shared by every crop of the same raster.
+inline QImage blurTile(const QImage& source, const QRect& pixels, const QPoint& sourceOrigin,
+                       SnowCanvasRegionFilterParameters parameters,
+                       SnowCanvasRegionFilterScratch& scratch) {
+    auto result = snowCanvasAllocateImage(pixels.size(), QImage::Format_ARGB32_Premultiplied);
+    parameters.gridOriginInImage = QPointF(std::round(parameters.gridOriginInImage.x()),
+                                           std::round(parameters.gridOriginInImage.y())) -
+                                   QPointF(sourceOrigin);
+    if (result.isNull() ||
+        !applySnowCanvasGaussianBlurCrop(source, result, pixels.translated(-sourceOrigin),
+                                         parameters, &scratch))
+        return {};
+    result.setColorSpace(source.colorSpace());
+    return result;
+}
+} // namespace screenshot_selection_background
+
+// Returns capture pixels aligned to the complete result, including its effect
+// insets. Annotations are deliberately absent; they belong to the selected layer.
+inline QImage renderScreenshotSelectionBackground(
+    const QList<CanvasExportSource>& sources, const QRectF& selection, const QSize& sourcePixelSize,
+    const ScreenshotResultStyle& outputStyle, const ScreenshotLayoutCompactionPlan* plan = nullptr,
+    const std::function<bool()>& cancelled = {}) {
+    if (outputStyle.backgroundOpacityPercent <= 0 || selection.isEmpty() ||
+        sourcePixelSize.isEmpty() || (plan && !plan->isValid()))
+        return {};
+    const QSize contentSize = plan ? plan->outputSize : sourcePixelSize;
+    if (!std::isfinite(selection.x()) || !std::isfinite(selection.y()) ||
+        !std::isfinite(selection.width()) || !std::isfinite(selection.height()) ||
+        (plan && plan->sourceSize != sourcePixelSize) || (cancelled && cancelled()))
+        return {};
+    using namespace screenshot_selection_background;
+    const auto layout = ScreenshotResultCompositor::layoutForContent(contentSize, outputStyle);
+    if (!layout.isValid() ||
+        qint64(layout.outputRect.width()) * layout.outputRect.height() > kMaximumRasterPixels)
+        return {};
+    const QSizeF canvasUnitsPerPixel(selection.width() / sourcePixelSize.width(),
+                                     selection.height() / sourcePixelSize.height());
+    if (canvasUnitsPerPixel.isEmpty())
+        return {};
+    const int blurPercent = std::clamp(outputStyle.backgroundBlurPercent, 0, 100);
+    SnowCanvasRegionFilterParameters parameters;
+    int support = 0;
+    if (blurPercent > 0) {
+        parameters = snowCanvasGaussianBlurParameters(blurPercent / 100.0,
+                                                      1.0 / canvasUnitsPerPixel.width());
+        const qreal sigma = parameters.logicalSigma * parameters.devicePixelRatio;
+        // Even a one-pixel tile would exceed the raster budget with this much support.
+        if (!std::isfinite(sigma) || sigma * sigma > kMaximumRasterPixels)
+            return {};
+        support = snowCanvasRegionFilterSupportPixels(parameters);
+        parameters.gridOriginInImage = QPointF(layout.contentRect.topLeft()) -
+                                       QPointF(selection.x() / canvasUnitsPerPixel.width(),
+                                               selection.y() / canvasUnitsPerPixel.height());
+    }
+    const int padding = layout.effectInsets.left();
+    const bool compacted = plan && plan->changed;
+    const auto columns =
+        spans(compacted ? plan->columns : QVector<screenshot_layout_compaction::Band>{},
+              sourcePixelSize.width(), padding, support);
+    const auto rows = spans(compacted ? plan->rows : QVector<screenshot_layout_compaction::Band>{},
+                            sourcePixelSize.height(), padding, support);
+    QImage result = snowCanvasAllocateZeroedImage(layout.outputRect.size(),
+                                                  QImage::Format_ARGB32_Premultiplied);
+    if (result.isNull())
+        return {};
+    result.setColorSpace(QColorSpace::SRgb);
+    if (support == 0)
+        return paintCapture(result, {}, sources, selection, canvasUnitsPerPixel, columns, rows,
+                            cancelled)
+                   ? result
+                   : QImage{};
+
+    constexpr int tileSide = 512;
+    SnowCanvasRegionFilterScratch scratch;
+    QPainter painter(&result);
+    painter.setCompositionMode(QPainter::CompositionMode_Source);
+    for (int y = 0; y < result.height(); y += tileSide) {
+        for (int x = 0; x < result.width(); x += tileSide) {
+            if (cancelled && cancelled())
+                return {};
+            const QRect tile = QRect(x, y, tileSide, tileSide).intersected(result.rect());
+            const QRect samples = tile.adjusted(-support, -support, support, support);
+            if (qint64(samples.width()) * samples.height() > kMaximumRasterPixels)
+                return {};
+            auto source = snowCanvasAllocateZeroedImage(samples.size(), result.format());
+            if (source.isNull() || !paintCapture(source, samples.topLeft(), sources, selection,
+                                                 canvasUnitsPerPixel, columns, rows, cancelled))
+                return {};
+            const auto filtered = blurTile(source, tile, samples.topLeft(), parameters, scratch);
+            if (filtered.isNull() || (cancelled && cancelled()))
+                return {};
+            painter.drawImage(tile.topLeft(), filtered);
+        }
+    }
+    painter.end();
     return result;
 }

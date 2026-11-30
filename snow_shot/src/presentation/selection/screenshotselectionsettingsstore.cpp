@@ -20,10 +20,19 @@ snow_shot::storage::ConfigurationStore& configuration() {
 }
 
 storage::PersistedSelection persistedSelection(const ScreenshotSelectionParams& params) {
-    return {params.selection,   params.radius,           params.shadowWidth,
-            params.shadowColor, params.lockAspectRatio,  params.lockDragAspectRatio,
-            params.region,      params.layoutCompaction, params.backgroundOpacityPercent,
-            params.borderType,  params.borderWidth,      params.borderColor};
+    return {params.selection,
+            params.radius,
+            params.shadowWidth,
+            params.shadowColor,
+            params.lockAspectRatio,
+            params.lockDragAspectRatio,
+            params.region,
+            params.layoutCompaction,
+            params.backgroundOpacityPercent,
+            params.borderType,
+            params.borderWidth,
+            params.borderColor,
+            params.backgroundBlurPercent};
 }
 
 std::optional<ScreenshotSelectionParams> selectionFromJson(const QJsonValue& value) {
@@ -32,11 +41,19 @@ std::optional<ScreenshotSelectionParams> selectionFromJson(const QJsonValue& val
         return std::nullopt;
     }
     const storage::PersistedSelection& selection = normalized.value;
-    return ScreenshotSelectionParams{
-        selection.rectangle,   selection.cornerRadius,     selection.shadowWidth,
-        selection.shadowColor, selection.lockAspectRatio,  selection.lockDragAspectRatio,
-        selection.region,      selection.layoutCompaction, selection.backgroundOpacityPercent,
-        selection.borderType,  selection.borderWidth,      selection.borderColor};
+    return ScreenshotSelectionParams{selection.rectangle,
+                                     selection.cornerRadius,
+                                     selection.shadowWidth,
+                                     selection.shadowColor,
+                                     selection.lockAspectRatio,
+                                     selection.lockDragAspectRatio,
+                                     selection.region,
+                                     selection.layoutCompaction,
+                                     selection.backgroundOpacityPercent,
+                                     selection.borderType,
+                                     selection.borderWidth,
+                                     selection.borderColor,
+                                     selection.backgroundBlurPercent};
 }
 } // namespace
 
@@ -185,10 +202,23 @@ void ScreenshotSelectionSettingsStore::setBackgroundOpacityPercent(int percent) 
                                  std::clamp(percent, 0, 100)));
 }
 
+int ScreenshotSelectionSettingsStore::backgroundBlurPercent() const {
+    return configuration()
+        .value(QStringLiteral("screenshot_selection/background_blur_percent"))
+        .toInt();
+}
+
+void ScreenshotSelectionSettingsStore::setBackgroundBlurPercent(int percent) {
+    static_cast<void>(
+        configuration().setValue(QStringLiteral("screenshot_selection/background_blur_percent"),
+                                 std::clamp(percent, 0, 100)));
+}
+
 void ScreenshotSelectionSettingsStore::clear() {
     static_cast<void>(configuration().setValues({
         {QStringLiteral("screenshot_selection/selection_rect_presets"), QJsonArray()},
         {QStringLiteral("screenshot_selection/background_opacity_percent"), 0},
+        {QStringLiteral("screenshot_selection/background_blur_percent"), 0},
         {QStringLiteral("screenshot_selection/layout_compaction_enabled"), false},
         {QStringLiteral("screenshot_selection/layout_compaction_spacing"), 0},
         {QStringLiteral("screenshot_selection/corner_radius"), 0},

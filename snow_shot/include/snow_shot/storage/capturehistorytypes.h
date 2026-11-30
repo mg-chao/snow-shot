@@ -43,6 +43,7 @@ struct PersistedSelection {
     ScreenshotSelectionBorderType borderType = ScreenshotSelectionBorderType::Shadow;
     int borderWidth = 0;
     QColor borderColor = QColor(Qt::white);
+    int backgroundBlurPercent = 0;
 
     [[nodiscard]] int effectWidth() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderWidth : shadowWidth;
@@ -58,6 +59,7 @@ struct PersistedSelection {
                first.lockDragAspectRatio == second.lockDragAspectRatio &&
                first.region == second.region && first.layoutCompaction == second.layoutCompaction &&
                first.backgroundOpacityPercent == second.backgroundOpacityPercent &&
+               first.backgroundBlurPercent == second.backgroundBlurPercent &&
                first.borderType == second.borderType && first.borderWidth == second.borderWidth &&
                first.borderColor == second.borderColor;
     }

@@ -28,6 +28,7 @@ makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interac
     state.cornerRadius = selection.cornerRadius();
     state.cornerRadiusApplicable = selection.cornerRadiusApplicable();
     state.backgroundOpacityPercent = selection.backgroundOpacityPercent();
+    state.backgroundBlurPercent = selection.backgroundBlurPercent();
     state.backgroundOpacityAvailable = selection.hasPixelSelection() && !state.selectionDragging &&
                                        !selection.constructionActive() &&
                                        !selection.regionOperationActive();
