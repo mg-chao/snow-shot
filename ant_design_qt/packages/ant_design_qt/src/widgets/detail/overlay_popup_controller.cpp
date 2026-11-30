@@ -349,26 +349,26 @@ void OverlayPopupController::tracePopup(const char* event, int detail) const {
 void OverlayPopupController::setPopupVisible(bool value) {
   const QPointer<OverlayPopupController> lifetime(this);
   tracePopup("visibility.request", value);
+  if (!value) {
+    cancelPopupRelayout();
+    cancelTimingTask(this, QString::fromLatin1(kFocusRecheckTaskKey));
+  }
   if (visibilityMode_ == VisibilityMode::External) {
     clearAllOpenReasons();
     if (!value) {
       resetHoverInteraction();
     }
     setPopupVisibleInternal(value, true);
-    if (lifetime && value) {
-      reconcileHoverFromCursor();
-    }
-    return;
-  }
-
-  if (value) {
-    setReasonOpen(InternalOpenReason::Programmatic, true);
   } else {
-    resetHoverInteraction();
-    clearAllOpenReasons();
+    if (value) {
+      setReasonOpen(InternalOpenReason::Programmatic, true);
+    } else {
+      resetHoverInteraction();
+      clearAllOpenReasons();
+    }
+    updatePopupVisibility(true, VisibilityUpdateSource::InternalState);
   }
-  updatePopupVisibility(true, VisibilityUpdateSource::InternalState);
-  if (lifetime && value) {
+  if (lifetime && value && popupVisible_ && pendingPopupVisible_ != false) {
     reconcileHoverFromCursor();
   }
 }
@@ -437,7 +437,7 @@ void OverlayPopupController::popupContentChanged(bool emitSignal) {
 
 void OverlayPopupController::refreshVisiblePopup() {
   invalidatePopupGeometry();
-  if (!popupVisible_ || !delegate_) {
+  if (!popupVisible_ || pendingPopupVisible_ == false || !delegate_) {
     return;
   }
   noteGeometryActivity();
@@ -1234,7 +1234,15 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
     if (!lifetime) {
       return;
     }
+    if (pendingPopupVisible_ == false) {
+      finishPopupVisibilityUpdate();
+      return;
+    }
     if (!preparePopupSurface()) {
+      return;
+    }
+    if (pendingPopupVisible_ == false) {
+      finishPopupVisibilityUpdate();
       return;
     }
     if (auto* guard = AdPopupSurfaceGuard::forScope(popupScopeWindow())) {
@@ -1245,6 +1253,10 @@ void OverlayPopupController::setPopupVisibleInternal(bool visible, bool emitSign
     }
     syncPreparedPopupVisibility();
     if (!lifetime) {
+      return;
+    }
+    if (pendingPopupVisible_ == false) {
+      finishPopupVisibilityUpdate();
       return;
     }
   } else {
@@ -1293,19 +1305,24 @@ void OverlayPopupController::finishPopupVisibilityUpdate() {
 }
 
 bool OverlayPopupController::preparePopupSurface() {
+  if (pendingPopupVisible_ == false) {
+    return true;
+  }
   const QPointer<OverlayPopupController> lifetime(this);
   delegate_->popupEnsureSurface();
   if (!lifetime) {
     return false;
   }
-  delegate_->popupPrepareToShow();
+  if (pendingPopupVisible_ != false) {
+    delegate_->popupPrepareToShow();
+  }
   return !lifetime.isNull();
 }
 
 void OverlayPopupController::syncPreparedPopupVisibility() {
   const QPointer<OverlayPopupController> lifetime(this);
   const QPointer<QWidget> popup = delegate_ ? delegate_->popupSurfaceWidget() : nullptr;
-  if (!delegate_ || !popupVisible_ || !popup) {
+  if (!delegate_ || !popupVisible_ || pendingPopupVisible_ == false || !popup) {
     return;
   }
 

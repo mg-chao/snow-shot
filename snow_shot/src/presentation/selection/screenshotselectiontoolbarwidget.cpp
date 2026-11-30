@@ -337,10 +337,12 @@ ScreenshotSelectionToolbarWidget::ScreenshotSelectionToolbarWidget(
                     scheduleToolbarHoverSync();
                     const QPointer<QWidget> previousFocus = m_focusBeforeAspectRatioPopup;
                     m_focusBeforeAspectRatioPopup = nullptr;
-                    QTimer::singleShot(0, this, [this, previousFocus]() {
-                        if (isVisible() && pointerInteractionEnabled() &&
-                            previousFocus != nullptr && previousFocus->isVisible() &&
-                            window()->isActiveWindow() && !m_aspectRatioSelect->popupVisible()) {
+                    const quint64 generation = m_popupGeneration;
+                    QTimer::singleShot(0, this, [this, previousFocus, generation]() {
+                        if (generation == m_popupGeneration && isVisible() &&
+                            pointerInteractionEnabled() && previousFocus != nullptr &&
+                            previousFocus->isVisible() && window()->isActiveWindow() &&
+                            !m_aspectRatioSelect->popupVisible()) {
                             QWidget* currentFocus = QApplication::focusWidget();
                             const bool popupOwnsFocus =
                                 currentFocus != nullptr && m_aspectRatioPopupView != nullptr &&
@@ -415,6 +417,29 @@ void ScreenshotSelectionToolbarWidget::resetForNewCapture() {
     updateLockIconPixmap();
     updateDisplayMode();
     updateWindowSize();
+}
+
+void ScreenshotSelectionToolbarWidget::releaseCapturePopups() {
+    ++m_popupGeneration;
+    m_focusBeforeAspectRatioPopup.clear();
+    m_aspectRatioValueBeforePopupActivation.clear();
+    m_aspectRatioSelectHovered = false;
+    m_aspectRatioPopupHovered = false;
+    m_aspectRatioHoverCloseTimer->stop();
+    if (m_aspectRatioPopupWindow) {
+        m_aspectRatioPopupWindow->removeEventFilter(this);
+        m_aspectRatioPopupWindow.clear();
+    }
+    if (m_aspectRatioPopupView) {
+        m_aspectRatioPopupView->removeEventFilter(this);
+        disconnect(m_aspectRatioPopupView, nullptr, this, nullptr);
+        m_aspectRatioPopupView.clear();
+    }
+    m_aspectRatioSelect->releasePopupResources();
+    // Invalidate hover synchronization queued by the popup's close signal as well.
+    ++m_popupGeneration;
+    setToolbarHovered(false);
+    updateAspectRatioSelectStyle();
 }
 
 void ScreenshotSelectionToolbarWidget::prepareForDisplay() {
@@ -773,8 +798,9 @@ void ScreenshotSelectionToolbarWidget::setToolbarHovered(bool hovered) {
 }
 
 void ScreenshotSelectionToolbarWidget::scheduleToolbarHoverSync() {
-    QTimer::singleShot(0, this, [this]() {
-        if (isVisible()) {
+    const quint64 generation = m_popupGeneration;
+    QTimer::singleShot(0, this, [this, generation]() {
+        if (generation == m_popupGeneration && isVisible()) {
             if (auto* panel = qobject_cast<SelectionToolbarPanel*>(m_panel)) {
                 panel->synchronizePointerHover();
                 setToolbarHovered(panel->pointerHovered());

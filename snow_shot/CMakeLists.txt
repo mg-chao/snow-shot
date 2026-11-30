@@ -8340,6 +8340,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-selection-presentation-tests --adaptive-guides-only -platform offscreen)
     add_test(NAME snow-shot-toolbar-presenter-lifetime-tests
         COMMAND snow-shot-selection-presentation-tests --toolbar-presenter-lifetime-only -platform offscreen)
+    add_test(NAME snow-shot-capture-popup-cleanup-tests
+        COMMAND snow-shot-selection-presentation-tests --capture-popup-cleanup-only -platform offscreen)
+    set_tests_properties(snow-shot-capture-popup-cleanup-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60 SNOW_TEST_CROSS_PLATFORM TRUE
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_executable(snow-shot-selection-wheel-tests
         tests/screenshot_selection_wheel_tests.cpp)
     target_link_libraries(snow-shot-selection-wheel-tests PRIVATE

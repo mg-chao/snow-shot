@@ -21,14 +21,19 @@ ScreenshotSelectionResizeWorkflow::ScreenshotSelectionResizeWorkflow(
 
 bool ScreenshotSelectionResizeWorkflow::open(QObject* modalParent,
                                              const ScreenshotSelectionResizeRequest& request,
-                                             ApplySelectionCallback applySelection) const {
+                                             ApplySelectionCallback applySelection) {
     if (request.selectionBounds.isEmpty() || request.currentParams.selection.width() < 1 ||
         request.currentParams.selection.height() < 1 || !applySelection) {
         return false;
     }
+    if (m_modal && m_modal->isOpen()) {
+        m_modal->present();
+        return true;
+    }
 
     auto* modal = snow_shot::presentation::modal_window::create(
         modalParent, request.ownerWindow, {.windowModality = Qt::ApplicationModal});
+    m_modal = modal;
 
     const auto previousParams =
         request.previousParams ? clampScreenshotSelectionParamsForRestore(*request.previousParams,
@@ -110,4 +115,10 @@ bool ScreenshotSelectionResizeWorkflow::open(QObject* modalParent,
 
     modal->open();
     return true;
+}
+
+void ScreenshotSelectionResizeWorkflow::cancel() {
+    if (auto modal = std::exchange(m_modal, {})) {
+        modal->reject();
+    }
 }

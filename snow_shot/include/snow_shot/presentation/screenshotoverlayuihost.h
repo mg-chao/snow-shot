@@ -68,6 +68,7 @@ class ScreenshotOverlayUiHost final : public QObject {
     [[nodiscard]] bool stepToolbarBrushFilterStrokeWidth(int direction);
     [[nodiscard]] bool stepToolbarWatermarkFontSize(int direction);
     void resetToolbarForNewCapture();
+    void releaseCapturePopups();
     void hideToolbar();
     void releaseToolbarNativeSurface();
     void showToolbar();

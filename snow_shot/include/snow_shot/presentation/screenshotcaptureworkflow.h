@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 struct ScreenshotCaptureState;
 class ScreenshotDisplaySession;
@@ -30,6 +31,7 @@ struct ScreenshotCapturePresentationCallbacks {
     std::function<void()> capturePresented;
     std::function<void()> beforeCapturePresented = []() {};
     std::function<void()> resetPresentation = []() {};
+    std::function<void()> endInteractions = []() {};
 };
 
 struct ScreenshotCaptureWorkflowContext {
@@ -85,6 +87,8 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     // Explicit editing commands may replace a quick action's hidden toolbar policy.
     // Silent capture sessions retain their presentation policy.
     void enableCaptureToolbar();
+    // Conceal the session before controller-side cleanup when it changes visible state.
+    void prepareToEndCapture(ScreenshotCaptureFocusDisposition focus);
     void cancelCapture(ScreenshotCaptureFocusDisposition focus =
                            ScreenshotCaptureFocusDisposition::RestorePrevious);
     void cancelCaptureForExport();
@@ -98,6 +102,8 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     void handleDisplayRecovery();
 
   private:
+    void prepareToEndCapture(std::optional<ScreenshotCaptureFocusDisposition> focus);
+    void endActiveCapture();
     void clearCapturePresentationReadiness();
     void resetCaptureModels();
     void clearDisplays();
@@ -131,6 +137,7 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     quint64 m_visiblePresentationSessionId = 0;
     bool m_captureModelsClean = false;
     bool m_canvasRuntimeClean = false;
+    bool m_captureEndPrepared = false;
     bool m_deferredExportCleanup = false;
     bool m_recaptureInProgress = false;
     bool m_captureSuspended = false;

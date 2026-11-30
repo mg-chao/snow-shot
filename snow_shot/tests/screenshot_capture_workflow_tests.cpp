@@ -925,36 +925,54 @@ void captureEndResetsPresentationBeforeDeferredCleanup() {
         ScreenshotIntelligentSelectionModel intelligent;
         CaptureRuntime runtime;
         int resets = 0;
+        int interactionStops = 0;
         ScreenshotCaptureWorkflowContext context{state,       runtime,   geometry,    displays,
                                                  interaction, selection, intelligent, {}};
+        context.presentation.endInteractions = [&]() {
+            require(runtime.hideOverlayImmediatelyCalls == interactionStops,
+                    "interactions must stop before concealing each capture");
+            ++interactionStops;
+        };
         context.presentation.resetPresentation = [&]() {
             ++resets;
             require(state.sessionId != 41 && interaction.inactive() &&
                         !selection.hasPixelSelection(),
                     "presentation retirement must observe the ended epoch and cleared models");
-            require(runtime.releaseColorPickerCalls == 0,
+            require(runtime.releaseColorPickerCalls == resets - 1,
                     "presentation snapshots must be retired before session resource cleanup");
+        };
+        context.captureTerminated = [&]() {
+            require(interactionStops > 0 && runtime.hideOverlayImmediatelyCalls == interactionStops,
+                    "every terminal path must close popups before retiring capture features");
         };
         ScreenshotCaptureWorkflow workflow(std::move(context));
         switch (ending) {
         case Ending::Cancel:
+            workflow.prepareToEndCapture(ScreenshotCaptureFocusDisposition::RestorePrevious);
+            workflow.prepareToEndCapture(ScreenshotCaptureFocusDisposition::RestorePrevious);
             workflow.cancelCapture();
             break;
         case Ending::Export:
+            workflow.prepareToEndCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
             workflow.cancelCaptureForExport();
             break;
         case Ending::Restart:
             workflow.startCapture();
             break;
         }
-        require(resets == 1,
-                "cancel, export and active restart must each retire presentation immediately");
+        require(resets == 1 && interactionStops == 1 && runtime.hideOverlayImmediatelyCalls == 1,
+                "cancel, export and active restart must each retire presentation once");
         if (ending == Ending::Export) {
             require(runtime.resetForNewCaptureCalls == 0,
                     "export presentation retirement must not force deferred native cleanup");
             workflow.completeDeferredExportCleanup();
             require(resets == 1,
                     "completing deferred exports must not retire the same presentation twice");
+        }
+        if (ending == Ending::Restart) {
+            workflow.cancelCapture();
+            require(interactionStops == 2 && runtime.hideOverlayImmediatelyCalls == 2,
+                    "a restarted capture must own a fresh presentation");
         }
     }
 }

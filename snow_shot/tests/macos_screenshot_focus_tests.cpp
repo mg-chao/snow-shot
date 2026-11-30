@@ -48,8 +48,8 @@ struct Fixture {
         explicit Target(Fixture& fixture) : f(fixture), identity(f.source) {
             ++f.live;
         }
-        void captureDetails(bool asynchronous) override {
-            f.asynchronous = asynchronous;
+        void captureDetails(bool asyncDetails) override {
+            f.asynchronous = asyncDetails;
         }
         ~Target() override {
             --f.live;

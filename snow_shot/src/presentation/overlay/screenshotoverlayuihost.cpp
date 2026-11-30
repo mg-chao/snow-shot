@@ -768,6 +768,15 @@ void ScreenshotOverlayUiHost::resetToolbarForNewCapture() {
     }
 }
 
+void ScreenshotOverlayUiHost::releaseCapturePopups() {
+    if (auto* palette = m_toolbar ? m_toolbar->palette() : nullptr) {
+        palette->releaseCapturePopups();
+    }
+    if (m_selectionToolbar) {
+        m_selectionToolbar->releaseCapturePopups();
+    }
+}
+
 void ScreenshotOverlayUiHost::hideToolbar() {
     if (m_toolbar != nullptr) {
         m_toolbar->hide();

@@ -112,6 +112,8 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   void hide();
   void toggle();
   void preparePopup();
+  // Discard the surface and factory-created content while keeping its configuration.
+  void releasePopupResources();
 
   // Borrowed surface; null until preparation/opening. Does not create native resources.
   QWidget* surfaceWidget() const { return popupSurface_; }
@@ -388,6 +390,8 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   ContentFactory contentFactory_;
   FactoryContentLifetime factoryContentLifetime_ = FactoryContentLifetime::Retained;
   bool updatingFactoryContent_ = false;
+  bool releasingPopupResources_ = false;
+  quint64 popupReleaseGeneration_ = 0;
   bool contentCreatedByFactory_ = false;
 
   QPointer<QWidget> popupSurface_;

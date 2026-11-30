@@ -84,6 +84,7 @@ class SnowCanvasWidget : public QWidget {
     SnowCanvasSpotlightConfig canvasSpotlightConfig() const;
     bool setCanvasSpotlightConfig(const SnowCanvasSpotlightConfig& config);
     void previewCanvasSpotlightConfig(const SnowCanvasSpotlightConfig& config);
+    void discardEffectPreviews();
     SnowCanvasDistanceStyle canvasDistanceStyle() const;
     SnowCanvasAngleStyle canvasAngleStyle() const;
     SnowCanvasMagnifierStyle canvasMagnifierStyle() const;

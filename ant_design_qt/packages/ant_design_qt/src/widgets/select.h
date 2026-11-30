@@ -283,6 +283,8 @@ class AdSelect final : public QWidget,
   QListView* view() const;
   void showPopup();
   void hidePopup();
+  // Retire the popup view and generated content, retaining the selector's options and value.
+  void releasePopupResources();
 
   QVector<Option> options() const;
   void setOptions(const QVector<Option>& options);
@@ -546,6 +548,8 @@ class AdSelect final : public QWidget,
   bool allowClear_ = false;
   bool loading_ = false;
   bool open_ = false;
+  bool releasingPopup_ = false;
+  quint64 popupReleaseGeneration_ = 0;
   bool searchEnabled_ = false;
   bool searchEnabledExplicit_ = false;
   QString searchText_;

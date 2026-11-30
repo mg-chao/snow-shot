@@ -3989,12 +3989,15 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         return ScreenshotToolPaletteTranslationText("Watermark color %1").arg(color.name());
     };
     const auto previewWatermarkColor = [this](const QColor& color) {
-        if (m_state.m_watermarkConfig.color == color) {
+        if (m_state.m_watermarkConfig.color == color && !m_watermarkColorPreviewPending) {
             return;
         }
-        m_state.m_watermarkConfig.color = color;
         m_watermarkColorPreviewPending = true;
-        notifyWatermarkPreviewChanged();
+        if (m_callbacks.watermarkPreviewChanged) {
+            auto preview = m_state.m_watermarkConfig;
+            preview.color = color;
+            m_callbacks.watermarkPreviewChanged(preview);
+        }
     };
     if (auto reused =
             takeReusableEditor(kRoleForegroundColor, kSignatureForegroundColor, layout, controls)) {
@@ -5243,6 +5246,18 @@ void ScreenshotToolPaletteStyleControls::reset() {
     updateSequenceNumberStyleControls();
 }
 
+void ScreenshotToolPaletteStyleControls::cancelWatermarkEdits() {
+    if (std::exchange(m_watermarkColorPreviewPending, false) && m_watermarkColorEditor) {
+        m_watermarkColorEditor->update(m_state.m_watermarkConfig.color, false);
+    }
+    const auto dialogs = {m_createWatermarkTemplateModal, m_deleteWatermarkTemplateModal};
+    for (const auto& dialog : dialogs) {
+        if (dialog) {
+            dialog->reject();
+        }
+    }
+}
+
 void ScreenshotToolPaletteStyleControls::releaseControlBindings() {
     clearTextStylePopupInteractions();
     releaseControlCallbacksExcept(nullptr);
@@ -6342,12 +6357,6 @@ void ScreenshotToolPaletteStyleControls::refreshSpotlightOpacityMetrics(
 void ScreenshotToolPaletteStyleControls::notifyWatermarkConfigChanged(quint32 properties) const {
     if (m_callbacks.watermarkConfigChanged) {
         m_callbacks.watermarkConfigChanged(m_state.m_watermarkConfig, properties);
-    }
-}
-
-void ScreenshotToolPaletteStyleControls::notifyWatermarkPreviewChanged() const {
-    if (m_callbacks.watermarkPreviewChanged) {
-        m_callbacks.watermarkPreviewChanged(m_state.m_watermarkConfig);
     }
 }
 

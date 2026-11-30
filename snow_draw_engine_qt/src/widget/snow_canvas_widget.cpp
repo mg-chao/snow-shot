@@ -465,6 +465,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     bool setCanvasSpotlightConfig(const SnowCanvasSpotlightConfig& config);
     void previewCanvasSpotlightConfig(const SnowCanvasSpotlightConfig& config);
     void applyPendingSpotlightPreview();
+    void discardEffectPreviews();
     bool setCanvasShapeStylePatch(const SnowCanvasShapeStyle& style, quint32 properties,
                                   SnowCanvasShapeKind kind);
     bool setCanvasFilterStyle(const SnowCanvasFilterStyle& style, quint32 properties);
@@ -1535,6 +1536,33 @@ void SnowCanvasWidget::Impl::applyPendingSpotlightPreview() {
 
 void SnowCanvasWidget::previewCanvasSpotlightConfig(const SnowCanvasSpotlightConfig& config) {
     m_impl->previewCanvasSpotlightConfig(config);
+}
+
+void SnowCanvasWidget::Impl::discardEffectPreviews() {
+    const bool hadWatermarkPreview = watermarkPreview.has_value();
+    const bool hadSpotlightPreview = spotlightPreview.has_value();
+    const QRegion watermarkRegion = hadWatermarkPreview ? watermarkViewRenderRegion() : QRegion{};
+    const QRegion spotlightRegion = hadSpotlightPreview ? spotlightViewRenderRegion() : QRegion{};
+    pendingWatermarkPreview.reset();
+    watermarkPreview.reset();
+    watermarkPreviewTimer.stop();
+    watermarkPreviewScheduled = false;
+    pendingSpotlightPreview.reset();
+    spotlightPreview.reset();
+    spotlightPreviewTimer.stop();
+    spotlightPreviewScheduled = false;
+    if (hadWatermarkPreview) {
+        updateWatermarkPresentationInfo();
+        widget.update(watermarkRegion.united(watermarkViewRenderRegion()));
+    }
+    if (hadSpotlightPreview) {
+        widget.update(
+            repaintRegionForBackdropChange(spotlightRegion.united(spotlightViewRenderRegion())));
+    }
+}
+
+void SnowCanvasWidget::discardEffectPreviews() {
+    m_impl->discardEffectPreviews();
 }
 
 bool SnowCanvasWidget::setCanvasShapeStylePatch(const SnowCanvasShapeStyle& style,

@@ -51,9 +51,13 @@ void selectionResizeModalUsesApplicationModality(ScreenshotSelectionResizeWorkfl
     request.currentParams.selection = QRect(20, 30, 320, 180);
     request.selectionBounds = QRect(0, 0, 1920, 1080);
     request.ownerWindow = &owner;
+    int finished = 0;
+    int applied = 0;
+    request.onFinished = [&finished] { ++finished; };
 
-    require(workflow.open(&owner, request, [](const ScreenshotSelectionParams&) {}),
-            "valid resize request should open its modal");
+    require(
+        workflow.open(&owner, request, [&applied](const ScreenshotSelectionParams&) { ++applied; }),
+        "valid resize request should open its modal");
 
     auto* modal = owner.findChild<adqt::widgets::AdModal*>();
     require(modal != nullptr, "resize workflow should create its modal");
@@ -72,8 +76,13 @@ void selectionResizeModalUsesApplicationModality(ScreenshotSelectionResizeWorkfl
                 modal->contentWidget()->isVisible(),
             "resize modal must expose an opaque window and its content above a capture overlay");
 
-    modal->reject();
-    flushEvents();
+    const QPointer<QWidget> surface(overlay);
+    workflow.cancel();
+    require(finished == 1 && applied == 0 && !modal->isOpen() && !overlay->isVisible(),
+            "ending the capture must reject the modal and discard its draft");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!surface, "the rejected resize modal must release its surface");
 }
 
 void selectionResizeModalBlocksOwnerShortcuts(ScreenshotSelectionResizeWorkflow& workflow) {
