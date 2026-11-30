@@ -9186,7 +9186,7 @@ void pinnedDoubleClickActions() {
     const QString previousAction = settings.doubleClickAction();
     const auto restore = qScopeGuard([&] { settings.setDoubleClickAction(previousAction); });
     require(settings.setDoubleClickAction(QStringLiteral("thumbnail_mode")),
-            "configure pinned double-click default");
+            "bind pinned double-click to Thumbnail mode");
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "a primary screen is required");
     QImage image(600, 400, QImage::Format_ARGB32_Premultiplied);
@@ -9232,7 +9232,7 @@ void pinnedDoubleClickActions() {
     require(selection.isSelected(window), "select the regular pin before double-clicking it");
     send(window, window->rect().center());
     require(thumbnail->isChecked() && selection.selectedCount() == 0,
-            "default double-click must enter thumbnail mode and clear selection");
+            "the configured double-click must enter thumbnail mode and clear selection");
     // The second gesture during the transition cannot restart or reverse the animation.
     send(window, window->rect().center());
     require(thumbnail->isChecked(), "animation must block another double-click action");

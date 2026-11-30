@@ -4852,7 +4852,7 @@
       ],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,
-      "defaultValue": "thumbnail_mode",
+      "defaultValue": "close",
       "integerRange": null,
       "key": "pin_to_screen/double_click_action",
       "maximumListItems": -1,
@@ -6629,10 +6629,7 @@
       "allowedStringValues": [],
       "defaultJsonType": 5,
       "defaultStringIsNull": false,
-      "defaultValue": {
-        "modifiers": [],
-        "operation": "left_double_click"
-      },
+      "defaultValue": {},
       "integerRange": null,
       "key": "pin_to_screen_mouse/thumbnail_mode",
       "maximumListItems": -1,
@@ -6662,7 +6659,10 @@
       "allowedStringValues": [],
       "defaultJsonType": 5,
       "defaultStringIsNull": false,
-      "defaultValue": {},
+      "defaultValue": {
+        "modifiers": [],
+        "operation": "left_double_click"
+      },
       "integerRange": null,
       "key": "pin_to_screen_mouse/close",
       "maximumListItems": -1,

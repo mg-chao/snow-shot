@@ -116,7 +116,7 @@ constexpr Definition actions[] = {
      "thumbnail_mode",
      QT_TRANSLATE_NOOP("MouseOperations", "Thumbnail mode"),
      Kind::Click,
-     {Kind::DoubleClick, Qt::LeftButton, Qt::NoModifier}},
+     {}},
     {Action::HideAtTop,
      Category::Pinned,
      "hide_to_top",
@@ -134,7 +134,7 @@ constexpr Definition actions[] = {
      "close",
      QT_TRANSLATE_NOOP("MouseOperations", "Close"),
      Kind::Click,
-     {}},
+     {Kind::DoubleClick, Qt::LeftButton, Qt::NoModifier}},
     {Action::Destroy,
      Category::Pinned,
      "destroy",
@@ -467,15 +467,16 @@ void migrate(Values& values) {
                     return a.key();
             return definition(fallback).key();
         };
-        const auto first = shot ? Action::ShotCopy : Action::Thumbnail;
+        const auto leftDefault = shot ? Action::ShotCopy : Action::Close;
         const auto middle = shot ? Action::ShotPin : Action::ResetZoom;
-        const auto leftTarget = effective(doubleKey, first);
+        // Legacy pinned settings used Thumbnail when the double-click action was omitted.
+        const auto leftTarget = effective(doubleKey, shot ? Action::ShotCopy : Action::Thumbnail);
         const auto middleTarget = effective(middleKey, middle);
         values.insert(defaults);
-        values[definition(first).key()] = QJsonObject{};
+        values[definition(leftDefault).key()] = QJsonObject{};
         values[definition(middle).key()] = QJsonObject{};
         if (!leftTarget.isEmpty())
-            values[leftTarget] = encode(definition(first).factory);
+            values[leftTarget] = encode(definition(leftDefault).factory);
         if (!middleTarget.isEmpty() && middleTarget != leftTarget)
             values[middleTarget] = encode(definition(middle).factory);
     }
