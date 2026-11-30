@@ -210,6 +210,7 @@ impl Engine {
     ) -> Result<crate::MutationResult, ErrorCode> {
         let replacement =
             Self::from_serialized_document_history_with_config(bytes, self.config.clone())?;
+        self.style_preview = None;
         self.model = replacement.model;
         self.history = replacement.history;
         self.speech_bubble_layout_origin = None;

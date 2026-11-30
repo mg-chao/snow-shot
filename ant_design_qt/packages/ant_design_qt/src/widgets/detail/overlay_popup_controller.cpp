@@ -393,6 +393,19 @@ void OverlayPopupController::setMouseLeaveDelayMs(int value) {
   mouseLeaveDelayMs_ = std::max(0, value);
 }
 
+void OverlayPopupController::setHoverCloseHeld(bool held) {
+  if (hoverCloseHeld_ == held) return;
+  hoverCloseHeld_ = held;
+  if (held) {
+    cancelTimingTask(this, QString::fromLatin1(kHoverTransitionTaskKey));
+    ++hoverGeneration_;
+    hoverState_ = HoverState::Inside;
+    setReasonOpen(InternalOpenReason::Hover, true);
+  } else if (popupVisible_) {
+    scheduleHoverReconcile();
+  }
+}
+
 void OverlayPopupController::anchorWidgetChanged() {
   resetHoverInteraction();
   clearTriggerWatchers();
@@ -848,6 +861,7 @@ void OverlayPopupController::reconcileHoverFromCursor() {
 }
 
 void OverlayPopupController::transitionHover(bool inside) {
+  if (hoverCloseHeld_) return;
   if (inside) {
     if (hoverState_ == HoverState::Inside || hoverState_ == HoverState::WaitingToOpen) return;
     if (openByHover_) {
@@ -927,6 +941,7 @@ void OverlayPopupController::finishHoverClose(bool recheck) {
 }
 
 void OverlayPopupController::resetHoverInteraction() {
+  hoverCloseHeld_ = false;
   ++hoverGeneration_;
   hoverReconcileQueued_ = false;
   cancelTimingTask(this, QString::fromLatin1(kHoverTransitionTaskKey));
@@ -1485,10 +1500,14 @@ bool OverlayPopupController::syncPopupGeometry() {
   }
   geometryRejection_ = 0;
 
+  QRect avoidRect = delegate_->popupAvoidRectGlobal();
+  if (avoidRect.isValid() && !useTopLevelToolLayer) {
+    avoidRect.moveTopLeft(popupParent->mapFromGlobal(avoidRect.topLeft()));
+  }
   const bool inputsUnchanged =
       geometrySyncSnapshotValid_ && geometrySyncParent_ == geometrySnapshotParent &&
       geometrySyncAnchorRect_ == anchorRect && geometrySyncBounds_ == bounds &&
-      geometrySyncPopupSize_ == popupSize &&
+      geometrySyncAvoidRect_ == avoidRect && geometrySyncPopupSize_ == popupSize &&
       geometrySyncPlacement_ == delegate_->popupPlacement() &&
       geometrySyncLayerMode_ == delegate_->popupLayerMode() &&
       geometrySyncAutoAdjustOverflow_ == delegate_->popupAutoAdjustOverflow() &&
@@ -1512,6 +1531,7 @@ bool OverlayPopupController::syncPopupGeometry() {
   placementInput.anchorRect = anchorRect;
   placementInput.popupSize = popupSize;
   placementInput.bounds = bounds;
+  placementInput.avoidRect = avoidRect;
   placementInput.preferredPlacement = delegate_->popupPlacement();
   placementInput.popupOffset = popupOffset;
   placementInput.allowFallback = delegate_->popupAutoAdjustOverflow();
@@ -1537,6 +1557,7 @@ bool OverlayPopupController::syncPopupGeometry() {
   geometrySyncParent_ = geometrySnapshotParent;
   geometrySyncAnchorRect_ = anchorRect;
   geometrySyncBounds_ = bounds;
+  geometrySyncAvoidRect_ = avoidRect;
   geometrySyncPopupSize_ = popupSize;
   geometrySyncPlacement_ = delegate_->popupPlacement();
   geometrySyncLayerMode_ = delegate_->popupLayerMode();

@@ -76,6 +76,7 @@ constexpr int kWatermarkTemplateActionIconSize = 16;
 constexpr int kOpacitySliderWidth = 96;
 constexpr int kCompactSliderIconSize = 16;
 constexpr int kCompactSliderWidth = 96;
+constexpr double kFontSizeSliderMaximum = 83.0;
 constexpr double kMinWatermarkFontSize = snow_canvas_style_limits::minimumFontSize;
 constexpr double kMaxWatermarkFontSize = snow_canvas_style_limits::maximumWatermarkFontSize;
 
@@ -116,7 +117,6 @@ constexpr char kRoleSerialNumericType[] = "serial-numeric-type";
 constexpr char kRoleFilterMode[] = "filter-mode";
 constexpr char kRoleEraserMode[] = "eraser-mode";
 [[maybe_unused]] constexpr const char* kEraserTranslations[] = {
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current brush eraser width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush eraser width %1 (%2px)"),
 };
 [[maybe_unused]] constexpr const char* kBrushTranslations[] = {
@@ -169,7 +169,6 @@ constexpr char kSignatureGap[] = "numeric:gap";
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance annotation"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance stroke color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance stroke color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current distance stroke width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance stroke width %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Actual distance value"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance unit"),
@@ -178,7 +177,6 @@ constexpr char kSignatureGap[] = "numeric:gap";
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "1 decimal place"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "2 decimal places"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "3 decimal places"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Endpoint scale (scroll to adjust)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Endpoint style"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "cm"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "mm"),
@@ -212,9 +210,7 @@ constexpr char kSignatureMagnifierSourceOutline[] = "toggle:magnifier-source-out
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier shape"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier stroke color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier stroke color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current magnifier stroke width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier stroke width %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnification factor (scroll to adjust)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Connection type"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "None"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Leader line"),
@@ -243,12 +239,10 @@ constexpr quint32 bracketProperty(SnowCanvasBracketStyleProperty property) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket annotation"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current bracket stroke width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke width %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle annotation"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle stroke color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle stroke color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current angle stroke width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle stroke width %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle type"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "360° angle"),
@@ -583,9 +577,7 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number background color %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mask color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mask color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current brush filter width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush filter width %1 (%2px)"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current stroke width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Dashed stroke"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Dotted stroke"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid stroke"),
@@ -597,15 +589,12 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid fill"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "No fill"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Pick color from canvas"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current brush highlight width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush highlight width %1 (%2px)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Dashed arrow line"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Dotted arrow line"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid arrow line"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current arrow width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Start arrowhead"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "End arrowhead"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current text font size"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Align text left"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Align text center"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Align text right"),
@@ -613,11 +602,8 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Crosshatched text background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Hatched text background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid text background"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current watermark font size"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark font size %1 (%2px)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark angle"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark gap"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Current sequence number font size"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Crosshatched sequence number background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Hatched sequence number background"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid sequence number background"),
@@ -639,9 +625,6 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle filter"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush highlight"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle highlight"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrowhead scale (scroll to adjust)"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Corner radius (scroll to adjust)"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text background corner radius (scroll to adjust)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number (scroll to adjust)"),
 };
 
@@ -1751,7 +1734,9 @@ ScreenshotToolPaletteShapeFamilyResult ScreenshotToolPaletteStyleControls::build
     }
 
     ScreenshotToolPaletteNumericPresetEditorConfig strokeWidthConfig;
-    strokeWidthConfig.summaryTooltip = QStringLiteral("Current stroke width");
+    strokeWidthConfig.slider =
+        numericSlider(NumericProperty::ShapeWidth,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Stroke width"), 1, 72);
     strokeWidthConfig.values = style_presets::strokePresetWidths();
     strokeWidthConfig.strokePreview = true;
     strokeWidthConfig.presetTooltip = [](int, double value) {
@@ -1909,19 +1894,20 @@ void ScreenshotToolPaletteStyleControls::buildCornerRadiusEditor(
         takeReusableWidget(kRoleCornerRadius, kSignatureCornerRadius, layout, controls));
     if (m_cornerRadiusEditor == nullptr) {
         m_cornerRadiusEditor = createScreenshotToolPaletteCornerRadiusEditor(
-            controls, "Corner radius (scroll to adjust)", custom_outlined_icons::SelectionRadius(),
-            radius, metrics);
+            controls, nullptr, custom_outlined_icons::SelectionRadius(), radius, metrics);
         layout->addWidget(m_cornerRadiusEditor);
     } else {
-        configureScreenshotToolPaletteTooltip(
-            m_cornerRadiusEditor,
-            ScreenshotToolPaletteTranslationText("Corner radius (scroll to adjust)"));
         configureScreenshotToolPaletteCornerRadiusEditor(m_cornerRadiusEditor, metrics);
     }
     m_cornerRadiusEditor->setProperty("screenshotStyleEditorRoot", true);
     m_cornerRadiusEditor->setProperty("screenshotStyleEditorRole", kRoleCornerRadius);
     m_cornerRadiusEditor->setProperty("screenshotStyleEditorSignature", kSignatureCornerRadius);
     m_cornerRadiusEditor->setObjectName(QStringLiteral("screenshotSelectionCornerRadiusButton"));
+    bindScreenshotToolPaletteNumericSlider(
+        m_cornerRadiusEditor,
+        numericSlider(NumericProperty::ShapeRadius,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Corner radius"), 0, 83, 1,
+                      [this](double value) { setCornerRadius(qRound(value)); }));
     QObject::connect(m_cornerRadiusEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls),
                      [this]() { setCornerRadius(defaultCornerRadius()); });
@@ -1981,7 +1967,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildArrowFamily(
     }
 
     ScreenshotToolPaletteNumericPresetEditorConfig arrowStrokeWidthConfig;
-    arrowStrokeWidthConfig.summaryTooltip = QStringLiteral("Current arrow width");
+    arrowStrokeWidthConfig.slider =
+        numericSlider(NumericProperty::ArrowWidth,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrow stroke width"), 1, 72);
     arrowStrokeWidthConfig.values = style_presets::strokePresetWidths();
     arrowStrokeWidthConfig.strokePreview = true;
     arrowStrokeWidthConfig.presetTooltip = [](int, double value) {
@@ -2045,7 +2033,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildArrowFamily(
     }
     ScreenshotToolPaletteWidthColorEditorConfig arrowOutlineConfig;
     arrowOutlineConfig.accessibleName = QStringLiteral("Arrow outline width");
-    arrowOutlineConfig.triggerTooltip = QStringLiteral("Arrow outline width");
     arrowOutlineConfig.popupObjectName = QStringLiteral("screenshotArrowOutlineWidthOptions");
     arrowOutlineConfig.widthRowObjectName = QStringLiteral("screenshotArrowOutlineWidthPresets");
     arrowOutlineConfig.colorRowObjectName = QStringLiteral("screenshotArrowOutlineColorPresets");
@@ -2088,13 +2075,10 @@ QWidget* ScreenshotToolPaletteStyleControls::buildArrowFamily(
         takeReusableWidget(kRoleArrowRatio, kSignatureArrowRatio, layout, controls));
     if (m_arrowRatioEditor == nullptr) {
         m_arrowRatioEditor = createScreenshotToolPaletteIconNumericValueButton(
-            controls, "Arrowhead scale (scroll to adjust)", custom_outlined_icons::ArrowRatio(), 1,
-            QStringLiteral("3.0"), metrics);
+            controls, nullptr, custom_outlined_icons::ArrowRatio(), 1, QStringLiteral("3.0"),
+            metrics);
         layout->addWidget(m_arrowRatioEditor);
     } else {
-        configureScreenshotToolPaletteTooltip(
-            m_arrowRatioEditor,
-            ScreenshotToolPaletteTranslationText("Arrowhead scale (scroll to adjust)"));
         configureScreenshotToolPaletteIconNumericValueButton(m_arrowRatioEditor, metrics);
     }
     m_arrowRatioEditor->setDecimalPlaces(1);
@@ -2103,6 +2087,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildArrowFamily(
     m_arrowRatioEditor->setProperty("screenshotStyleEditorRoot", true);
     m_arrowRatioEditor->setProperty("screenshotStyleEditorRole", kRoleArrowRatio);
     m_arrowRatioEditor->setProperty("screenshotStyleEditorSignature", kSignatureArrowRatio);
+    bindScreenshotToolPaletteNumericSlider(
+        m_arrowRatioEditor,
+        numericSlider(NumericProperty::ArrowScale,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrowhead scale"), 0.5, 3.0, 0.1,
+                      [this](double value) { setArrowRatio(value); }));
     QObject::connect(m_arrowRatioEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setArrowRatio(1.0); });
 
@@ -2389,7 +2378,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
         host.addGroupSeparator(layout);
 
     ScreenshotToolPaletteNumericPresetEditorConfig widthConfig;
-    widthConfig.summaryTooltip = QStringLiteral("Current magnifier stroke width");
+    widthConfig.slider =
+        numericSlider(NumericProperty::MagnifierWidth,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier stroke width"), 1, 72);
     widthConfig.summaryObjectName = QStringLiteral("screenshotMagnifierStrokeWidthButton");
     widthConfig.values = style_presets::strokePresetWidths();
     widthConfig.strokePreview = true;
@@ -2429,8 +2420,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
         takeReusableWidget(kRoleMagnifierFactor, kSignatureMagnifierFactor, layout, controls));
     if (m_magnifierFactorEditor == nullptr) {
         m_magnifierFactorEditor = createScreenshotToolPaletteIconNumericValueButton(
-            controls, "Magnification factor (scroll to adjust)",
-            custom_outlined_icons::MagnificationFactor(), 2, QStringLiteral("10.0×"), metrics);
+            controls, nullptr, custom_outlined_icons::MagnificationFactor(), 2,
+            QStringLiteral("10.0×"), metrics);
         layout->addWidget(m_magnifierFactorEditor);
     }
     m_magnifierFactorEditor->setObjectName(QStringLiteral("screenshotMagnifierFactorButton"));
@@ -2439,6 +2430,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
     tagWidget(m_magnifierFactorEditor, kRoleMagnifierFactor, kSignatureMagnifierFactor);
     QObject::disconnect(m_magnifierFactorEditor, &adqt::widgets::AdButton::clicked, nullptr,
                         nullptr);
+    bindScreenshotToolPaletteNumericSlider(
+        m_magnifierFactorEditor,
+        numericSlider(NumericProperty::MagnifierFactor,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnification factor"), 1, 10,
+                      0.1, [this](double value) { setMagnifierFactor(value); }));
     QObject::connect(m_magnifierFactorEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setMagnifierFactor(2.0); });
 
@@ -2519,8 +2515,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
         takeReusableWidget(kRoleMagnifierArrowRatio, kSignatureArrowRatio, layout, controls));
     if (m_magnifierArrowRatioEditor == nullptr) {
         m_magnifierArrowRatioEditor = createScreenshotToolPaletteIconNumericValueButton(
-            controls, "Arrowhead scale (scroll to adjust)", custom_outlined_icons::ArrowRatio(), 1,
-            QStringLiteral("3.0"), metrics);
+            controls, nullptr, custom_outlined_icons::ArrowRatio(), 1, QStringLiteral("3.0"),
+            metrics);
         layout->addWidget(m_magnifierArrowRatioEditor);
     } else {
         configureScreenshotToolPaletteIconNumericValueButton(m_magnifierArrowRatioEditor, metrics);
@@ -2531,6 +2527,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
     tagWidget(m_magnifierArrowRatioEditor, kRoleMagnifierArrowRatio, kSignatureArrowRatio);
     QObject::disconnect(m_magnifierArrowRatioEditor, &adqt::widgets::AdButton::clicked, nullptr,
                         nullptr);
+    bindScreenshotToolPaletteNumericSlider(
+        m_magnifierArrowRatioEditor,
+        numericSlider(NumericProperty::MagnifierArrowScale,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Arrowhead scale"), 0.5, 3.0, 0.1,
+                      [this](double value) { setMagnifierArrowRatio(value); }));
     QObject::connect(m_magnifierArrowRatioEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setMagnifierArrowRatio(1.0); });
 
@@ -2586,7 +2587,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
         takeReusableWidget(kRoleMagnifierRadius, kSignatureCornerRadius, layout, controls));
     if (m_magnifierCornerRadiusEditor == nullptr) {
         m_magnifierCornerRadiusEditor = createScreenshotToolPaletteCornerRadiusEditor(
-            controls, "Corner radius (scroll to adjust)", custom_outlined_icons::SelectionRadius(),
+            controls, nullptr, custom_outlined_icons::SelectionRadius(),
             qRound(m_state.magnifierStyle.cornerRadii.topLeft), metrics);
         layout->addWidget(m_magnifierCornerRadiusEditor);
     } else {
@@ -2597,6 +2598,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
     tagWidget(m_magnifierCornerRadiusEditor, kRoleMagnifierRadius, kSignatureCornerRadius);
     QObject::disconnect(m_magnifierCornerRadiusEditor, &adqt::widgets::AdButton::clicked, nullptr,
                         nullptr);
+    bindScreenshotToolPaletteNumericSlider(
+        m_magnifierCornerRadiusEditor,
+        numericSlider(NumericProperty::MagnifierRadius,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Corner radius"), 0, 83, 1,
+                      [this](double value) { setMagnifierCornerRadius(qRound(value)); }));
     QObject::connect(m_magnifierCornerRadiusEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls),
                      [this]() { setMagnifierCornerRadius(defaultCornerRadius()); });
@@ -2676,7 +2682,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     if (host.addGroupSeparator)
         host.addGroupSeparator(layout);
     ScreenshotToolPaletteNumericPresetEditorConfig widthConfig;
-    widthConfig.summaryTooltip = QStringLiteral("Current bracket stroke width");
+    widthConfig.slider =
+        numericSlider(NumericProperty::BracketWidth,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke width"), 1, 72);
     widthConfig.values = style_presets::strokePresetWidths();
     widthConfig.strokePreview = true;
     widthConfig.presetTooltip = [](int, double value) {
@@ -2759,7 +2767,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildAngleFamily(
     if (host.addGroupSeparator)
         host.addGroupSeparator(layout);
     ScreenshotToolPaletteNumericPresetEditorConfig widthConfig;
-    widthConfig.summaryTooltip = QStringLiteral("Current angle stroke width");
+    widthConfig.slider =
+        numericSlider(NumericProperty::AngleWidth,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle stroke width"), 1, 72);
     widthConfig.values = style_presets::strokePresetWidths();
     widthConfig.strokePreview = true;
     widthConfig.presetTooltip = [](int, double value) {
@@ -2954,7 +2964,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildDistanceFamily(
     if (host.addGroupSeparator)
         host.addGroupSeparator(layout);
     ScreenshotToolPaletteNumericPresetEditorConfig widthConfig;
-    widthConfig.summaryTooltip = QStringLiteral("Current distance stroke width");
+    widthConfig.slider =
+        numericSlider(NumericProperty::DistanceWidth,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance stroke width"), 1, 72);
     widthConfig.values = style_presets::strokePresetWidths();
     widthConfig.strokePreview = true;
     widthConfig.presetTooltip = [](int, double value) {
@@ -3081,14 +3093,19 @@ QWidget* ScreenshotToolPaletteStyleControls::buildDistanceFamily(
         takeReusableWidget(kRoleDistanceScale, kSignatureArrowRatio, layout, controls));
     if (m_distanceScaleEditor == nullptr) {
         m_distanceScaleEditor = createScreenshotToolPaletteIconNumericValueButton(
-            controls, "Endpoint scale (scroll to adjust)", custom_outlined_icons::ArrowRatio(), 1,
-            QStringLiteral("3.0"), metrics);
+            controls, nullptr, custom_outlined_icons::ArrowRatio(), 1, QStringLiteral("3.0"),
+            metrics);
         layout->addWidget(m_distanceScaleEditor);
     }
     m_distanceScaleEditor->setObjectName(QStringLiteral("screenshotDistanceEndpointScaleButton"));
     m_distanceScaleEditor->setDecimalPlaces(1);
     tagWidget(m_distanceScaleEditor, kRoleDistanceScale, kSignatureArrowRatio);
     QObject::disconnect(m_distanceScaleEditor, &adqt::widgets::AdButton::clicked, nullptr, nullptr);
+    const auto scaleSlider =
+        numericSlider(NumericProperty::DistanceScale,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Endpoint scale"), 0.5, 3.0, 0.1,
+                      [this](double value) { setDistanceEndpointScale(value); });
+    bindScreenshotToolPaletteNumericSlider(m_distanceScaleEditor, scaleSlider);
     QObject::connect(m_distanceScaleEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setDistanceEndpointScale(1.0); });
 
@@ -3193,7 +3210,6 @@ ScreenshotToolPaletteHighlightFamilyResult ScreenshotToolPaletteStyleControls::b
 
         ScreenshotToolPaletteWidthColorEditorConfig highlightStrokeConfig;
         highlightStrokeConfig.accessibleName = QStringLiteral("Highlight outline width");
-        highlightStrokeConfig.triggerTooltip = QStringLiteral("Highlight outline width");
         highlightStrokeConfig.popupObjectName = QStringLiteral("screenshotHighlightStrokeOptions");
         highlightStrokeConfig.widthRowObjectName =
             QStringLiteral("screenshotHighlightStrokeWidthPresets");
@@ -3288,8 +3304,10 @@ ScreenshotToolPaletteHighlightFamilyResult ScreenshotToolPaletteStyleControls::b
         }
         ScreenshotToolPaletteNumericPresetEditorConfig brushHighlightWidthConfig =
             snow_shot::presentation::screenshotToolPaletteSizePresetEditorConfig(
-                QStringLiteral("Current brush highlight width"), QString(),
-                "Brush highlight width %1 (%2px)");
+                QString(), "Brush highlight width %1 (%2px)");
+        brushHighlightWidthConfig.slider = numericSlider(
+            NumericProperty::BrushHighlightWidth,
+            QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush highlight width"), 1, 72);
         if (auto reused =
                 takeReusableEditor(kRoleBrushWidth, kSignatureBrushWidth, penLayout, penControls)) {
             m_brushHighlightStrokeWidthEditor.reset(
@@ -3466,7 +3484,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
     }
     ScreenshotToolPaletteFontEditorConfig textFontConfig;
     textFontConfig.accessibleName = QStringLiteral("Text font family");
-    textFontConfig.summaryTooltip = QStringLiteral("Current text font size");
+    textFontConfig.slider = numericSlider(
+        NumericProperty::TextFontSize, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text font size"),
+        snow_canvas_style_limits::minimumFontSize, kFontSizeSliderMaximum);
     textFontConfig.sizeValues = m_state.m_textStyle.fontSizeValues();
     textFontConfig.observePopup = true;
     textFontConfig.presetTooltip = [](int index, double value) {
@@ -3547,7 +3567,6 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
     }
     ScreenshotToolPaletteWidthColorEditorConfig textStrokeConfig;
     textStrokeConfig.accessibleName = QStringLiteral("Text outline width");
-    textStrokeConfig.triggerTooltip = QStringLiteral("Text outline width");
     textStrokeConfig.popupObjectName = QStringLiteral("screenshotTextStrokeWidthOptions");
     textStrokeConfig.widthRowObjectName = QStringLiteral("screenshotTextStrokeWidthPresets");
     textStrokeConfig.colorRowObjectName = QStringLiteral("screenshotTextStrokeColorPresets");
@@ -3626,19 +3645,21 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
         takeReusableWidget(kRoleCornerRadius, kSignatureCornerRadius, layout, controls));
     if (m_textCornerRadiusEditor == nullptr) {
         m_textCornerRadiusEditor = createScreenshotToolPaletteCornerRadiusEditor(
-            controls, "Text background corner radius (scroll to adjust)",
-            custom_outlined_icons::SelectionRadius(), qRound(style.cornerRadii.topLeft), metrics);
+            controls, nullptr, custom_outlined_icons::SelectionRadius(),
+            qRound(style.cornerRadii.topLeft), metrics);
         layout->addWidget(m_textCornerRadiusEditor);
     } else {
-        configureScreenshotToolPaletteTooltip(
-            m_textCornerRadiusEditor, ScreenshotToolPaletteTranslationText(
-                                          "Text background corner radius (scroll to adjust)"));
         configureScreenshotToolPaletteCornerRadiusEditor(m_textCornerRadiusEditor, metrics);
     }
     m_textCornerRadiusEditor->setObjectName(QString());
     m_textCornerRadiusEditor->setProperty("screenshotStyleEditorRoot", true);
     m_textCornerRadiusEditor->setProperty("screenshotStyleEditorRole", kRoleCornerRadius);
     m_textCornerRadiusEditor->setProperty("screenshotStyleEditorSignature", kSignatureCornerRadius);
+    const auto radiusSlider =
+        numericSlider(NumericProperty::TextRadius,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text background corner radius"),
+                      0, 83, 1, [this](double value) { setTextCornerRadius(qRound(value)); });
+    bindScreenshotToolPaletteNumericSlider(m_textCornerRadiusEditor, radiusSlider);
     QObject::connect(m_textCornerRadiusEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls),
                      [this]() { setTextCornerRadius(defaultCornerRadius()); });
@@ -3862,7 +3883,10 @@ QWidget* ScreenshotToolPaletteStyleControls::buildSequenceNumberFamily(
 
     ScreenshotToolPaletteFontEditorConfig sequenceNumberFontConfig;
     sequenceNumberFontConfig.accessibleName = QStringLiteral("Sequence number font family");
-    sequenceNumberFontConfig.summaryTooltip = QStringLiteral("Current sequence number font size");
+    sequenceNumberFontConfig.slider =
+        numericSlider(NumericProperty::SequenceFontSize,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number font size"),
+                      snow_canvas_style_limits::minimumFontSize, kFontSizeSliderMaximum);
     sequenceNumberFontConfig.sizeValues = m_state.m_textStyle.fontSizeValues();
     sequenceNumberFontConfig.observePopup = true;
     sequenceNumberFontConfig.presetTooltip = [](int, double value) {
@@ -4041,7 +4065,10 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
 
     ScreenshotToolPaletteFontEditorConfig watermarkFontConfig;
     watermarkFontConfig.accessibleName = QStringLiteral("Watermark font family");
-    watermarkFontConfig.summaryTooltip = QStringLiteral("Current watermark font size");
+    watermarkFontConfig.slider =
+        numericSlider(NumericProperty::WatermarkFontSize,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark font size"),
+                      kMinWatermarkFontSize, kFontSizeSliderMaximum);
     watermarkFontConfig.summaryObjectName =
         QStringLiteral("screenshotWatermarkFontSizeSummaryButton");
     watermarkFontConfig.sizeValues = style_presets::watermarkFontSizes();
@@ -4204,7 +4231,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         takeReusableWidget(kRoleAngle, kSignatureAngle, layout, controls));
     if (m_watermarkAngleEditor == nullptr) {
         m_watermarkAngleEditor = createScreenshotToolPaletteIconNumericValueButton(
-            controls, "Watermark angle", custom_outlined_icons::Angle(),
+            controls, nullptr, custom_outlined_icons::Angle(),
             qBound(-90, qRound(config.angle), 90), QStringLiteral("-90"), metrics);
         layout->addWidget(m_watermarkAngleEditor);
     }
@@ -4212,6 +4239,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     m_watermarkAngleEditor->setProperty("screenshotStyleEditorRoot", true);
     m_watermarkAngleEditor->setProperty("screenshotStyleEditorRole", kRoleAngle);
     m_watermarkAngleEditor->setProperty("screenshotStyleEditorSignature", kSignatureAngle);
+    bindScreenshotToolPaletteNumericSlider(
+        m_watermarkAngleEditor,
+        numericSlider(NumericProperty::WatermarkAngle,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark angle"), -90, 90, 1,
+                      [this](double value) { setWatermarkAngle(value); }));
     QObject::connect(m_watermarkAngleEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setWatermarkAngle(30.0); });
 
@@ -4219,7 +4251,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
         takeReusableWidget(kRoleGap, kSignatureGap, layout, controls));
     if (m_watermarkGapEditor == nullptr) {
         m_watermarkGapEditor = createScreenshotToolPaletteIconNumericValueButton(
-            controls, "Watermark gap", custom_outlined_icons::WatermarkGap(),
+            controls, nullptr, custom_outlined_icons::WatermarkGap(),
             qBound(10, qRound(config.gap), 200), QStringLiteral("200"), metrics);
         layout->addWidget(m_watermarkGapEditor);
     }
@@ -4227,6 +4259,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     m_watermarkGapEditor->setProperty("screenshotStyleEditorRoot", true);
     m_watermarkGapEditor->setProperty("screenshotStyleEditorRole", kRoleGap);
     m_watermarkGapEditor->setProperty("screenshotStyleEditorSignature", kSignatureGap);
+    bindScreenshotToolPaletteNumericSlider(
+        m_watermarkGapEditor,
+        numericSlider(NumericProperty::WatermarkSpacing,
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Watermark spacing"), 10, 200, 1,
+                      [this](double value) { setWatermarkGap(value); }));
     QObject::connect(m_watermarkGapEditor, &adqt::widgets::AdButton::clicked,
                      controlCallbackContext(controls), [this]() { setWatermarkGap(56.0); });
 
@@ -4312,9 +4349,12 @@ QWidget* ScreenshotToolPaletteStyleControls::buildEraserFamily(
         if (host.addGroupSeparator)
             host.addGroupSeparator(layout);
         auto config = snow_shot::presentation::screenshotToolPaletteSizePresetEditorConfig(
-            QStringLiteral("Current brush eraser width"),
+
             QStringLiteral("screenshotBrushEraserStrokeWidthSummary"),
             "Brush eraser width %1 (%2px)");
+        config.slider =
+            numericSlider(NumericProperty::BrushEraserWidth,
+                          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush eraser width"), 1, 72);
         config.presetObjectName = [](double width) {
             return QStringLiteral("screenshotBrushEraserStrokeWidth%1").arg(qRound(width));
         };
@@ -4434,9 +4474,12 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     if (config.includeStrokeWidth) {
         ScreenshotToolPaletteNumericPresetEditorConfig brushFilterWidthConfig =
             snow_shot::presentation::screenshotToolPaletteSizePresetEditorConfig(
-                QStringLiteral("Current brush filter width"),
+
                 QStringLiteral("screenshotPenFilterStrokeWidthSummary"),
                 "Brush filter width %1 (%2px)");
+        brushFilterWidthConfig.slider =
+            numericSlider(NumericProperty::BrushFilterWidth,
+                          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush filter width"), 1, 72);
         brushFilterWidthConfig.presetObjectName = [](double value) {
             return QStringLiteral("screenshotPenFilterStrokeWidth%1").arg(qRound(value));
         };
@@ -5642,6 +5685,167 @@ void ScreenshotToolPaletteStyleControls::clearTextStylePopupInteractions() {
     if (m_callbacks.textStylePopupInteractionEnded) {
         m_callbacks.textStylePopupInteractionEnded();
     }
+}
+
+ScreenshotToolPaletteNumericSliderConfig
+ScreenshotToolPaletteStyleControls::numericSlider(NumericProperty property, const char* label,
+                                                  double minimum, double maximum, double step,
+                                                  std::function<void(double)> commit) {
+    ScreenshotToolPaletteNumericSliderConfig config;
+    config.label = label;
+    config.minimum = minimum;
+    config.maximum = maximum;
+    config.step = step;
+    config.mainToolbar = m_callbacks.mainToolbar ? m_callbacks.mainToolbar() : nullptr;
+    config.preview = [this, property](double value) {
+        return !m_callbacks.previewStyleEdit ||
+               m_callbacks.previewStyleEdit(numericStyleEdit(property, value));
+    };
+    config.finishPreview = m_callbacks.finishStylePreview;
+    config.cancelPreview = m_callbacks.cancelStylePreview;
+    config.commit = std::move(commit);
+    config.wheel = m_callbacks.numericSliderWheel;
+    if (property == NumericProperty::TextFontSize || property == NumericProperty::TextRadius ||
+        property == NumericProperty::DistanceWidth || property == NumericProperty::DistanceScale) {
+        config.popupInteractionChanged = [this](adqt::widgets::AdPopover* popup, bool opening) {
+            if (opening)
+                beginTextStylePopupInteraction(popup);
+            else
+                endTextStylePopupInteraction(popup);
+        };
+    }
+    return config;
+}
+
+SnowCanvasStyleEdit ScreenshotToolPaletteStyleControls::numericStyleEdit(NumericProperty property,
+                                                                         double value) {
+    const auto target = [](bool selected) {
+        return selected ? SnowCanvasStyleEditTarget::Selection
+                        : SnowCanvasStyleEditTarget::Creation;
+    };
+    const SnowCanvasCornerRadii radii{value, value, value, value};
+    switch (property) {
+    case NumericProperty::ShapeWidth:
+    case NumericProperty::BrushHighlightWidth: {
+        const auto kind = property == NumericProperty::ShapeWidth
+                              ? activeShapeKind()
+                              : SnowCanvasShapeKind::PenHighlight;
+        auto style = property == NumericProperty::ShapeWidth ? activeShapeStyle().rectangleStyle()
+                                                             : m_state.m_brushHighlightStyle;
+        style.strokeWidth = value;
+        return SnowCanvasShapeEdit{style, SnowCanvasShapeStylePropertyStrokeWidth, kind};
+    }
+    case NumericProperty::ShapeRadius: {
+        const bool spotlight = m_spotlightShapeButtonGroup != nullptr;
+        auto style = activeShapeStyle().rectangleStyle();
+        style.cornerRadii = radii;
+        return SnowCanvasShapeEdit{style, SnowCanvasShapeStylePropertyCornerRadius,
+                                   spotlight ? SnowCanvasShapeKind::Spotlight : activeShapeKind()};
+    }
+    case NumericProperty::ArrowWidth:
+    case NumericProperty::ArrowScale: {
+        auto style = shapeStyleFromArrowStyle(m_state.m_arrowStyle);
+        if (property == NumericProperty::ArrowScale) {
+            style.arrowRatio = value;
+            return SnowCanvasShapeEdit{style, SnowCanvasShapeStylePropertyArrowRatio,
+                                       SnowCanvasShapeKind::Arrow};
+        }
+        style.strokeWidth = value;
+        return SnowCanvasShapeEdit{style, SnowCanvasShapeStylePropertyStrokeWidth,
+                                   SnowCanvasShapeKind::Arrow};
+    }
+    case NumericProperty::MagnifierWidth:
+    case NumericProperty::MagnifierRadius:
+    case NumericProperty::MagnifierFactor:
+    case NumericProperty::MagnifierArrowScale: {
+        auto style = m_state.magnifierStyle;
+        quint32 field = SnowCanvasMagnifierStylePropertyStrokeWidth;
+        if (property == NumericProperty::MagnifierRadius) {
+            style.cornerRadii = radii;
+            field = SnowCanvasMagnifierStylePropertyCornerRadius;
+        } else if (property == NumericProperty::MagnifierFactor) {
+            style.factor = value;
+            field = SnowCanvasMagnifierStylePropertyFactor;
+        } else if (property == NumericProperty::MagnifierArrowScale) {
+            style.arrowRatio = value;
+            field = SnowCanvasMagnifierStylePropertyArrowRatio;
+        } else {
+            style.strokeWidth = value;
+        }
+        return SnowCanvasMagnifierEdit{style, field, target(m_state.showingSelectedMagnifier)};
+    }
+    case NumericProperty::BracketWidth: {
+        auto style = m_state.bracketStyle;
+        style.strokeWidth = value;
+        return SnowCanvasBracketStyleEdit{
+            style, bracketProperty(SnowCanvasBracketStyleProperty::StrokeWidth),
+            target(m_state.showingSelectedBracket)};
+    }
+    case NumericProperty::AngleWidth: {
+        auto style = m_state.angleStyle;
+        style.strokeWidth = value;
+        return SnowCanvasAngleStyleEdit{style,
+                                        angleProperty(SnowCanvasAngleStyleProperty::StrokeWidth),
+                                        target(m_state.showingSelectedAngle)};
+    }
+    case NumericProperty::DistanceWidth:
+    case NumericProperty::DistanceScale: {
+        auto style = m_state.distanceStyle;
+        if (property == NumericProperty::DistanceScale) {
+            style.endpointScale = value;
+            return SnowCanvasDistanceEdit{style, SnowCanvasDistanceStylePropertyEndpointScale};
+        }
+        style.strokeWidth = value;
+        return SnowCanvasDistanceEdit{style, SnowCanvasDistanceStylePropertyStrokeWidth};
+    }
+    case NumericProperty::TextFontSize:
+    case NumericProperty::TextRadius: {
+        auto style = m_state.m_textStyle.textStyle();
+        if (property == NumericProperty::TextRadius) {
+            style.cornerRadii = radii;
+            return SnowCanvasTextEdit{style, SnowCanvasTextStyleMixedCornerRadii};
+        }
+        style.fontSize = value;
+        return SnowCanvasTextEdit{style, SnowCanvasTextStyleMixedFontSize};
+    }
+    case NumericProperty::SequenceFontSize: {
+        auto style = m_state.m_sequenceNumberStyle;
+        style.fontSize = value;
+        return SnowCanvasSerialNumberEdit{style, SnowCanvasSerialNumberStyleMixedFontSize};
+    }
+    case NumericProperty::BrushFilterWidth: {
+        auto style = m_state.brushFilterStyle;
+        style.strokeWidth = value;
+        return SnowCanvasFilterEdit{style, SnowCanvasFilterStylePropertyStrokeWidth, true};
+    }
+    case NumericProperty::BrushEraserWidth:
+        return SnowCanvasBrushEraserEdit{SnowCanvasBrushEraserStyle{value}};
+    case NumericProperty::WatermarkFontSize:
+    case NumericProperty::WatermarkAngle:
+    case NumericProperty::WatermarkSpacing: {
+        auto style = m_state.m_watermarkConfig;
+        quint32 field = SnowCanvasWatermarkFontSize;
+        if (property == NumericProperty::WatermarkAngle) {
+            style.angle = value;
+            field = SnowCanvasWatermarkAngle;
+        } else if (property == NumericProperty::WatermarkSpacing) {
+            style.gap = value;
+            field = SnowCanvasWatermarkGap;
+        } else {
+            style.fontSize = value;
+        }
+        return SnowCanvasWatermarkEdit{style, field};
+    }
+    }
+    Q_UNREACHABLE();
+}
+
+bool ScreenshotToolPaletteStyleControls::handleAngleStrokeWidthWheel(
+    const ScreenshotToolPaletteWheelPosition& position, int direction) {
+    if (direction == 0 || !m_angleWidthEditor || !position.isOver(m_angleWidthEditor->summary()))
+        return false;
+    setAngleStrokeWidth(m_state.angleStyle.strokeWidth + (direction > 0 ? 1.0 : -1.0));
+    return true;
 }
 
 bool ScreenshotToolPaletteStyleControls::stepStrokeWidth(int direction) {

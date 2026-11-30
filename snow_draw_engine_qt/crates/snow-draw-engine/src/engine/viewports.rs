@@ -100,6 +100,11 @@ impl Engine {
     }
 
     pub fn destroy_viewport(&mut self, id: ViewportId) -> Result<(), ErrorCode> {
+        if !self.in_style_preview_frame
+            && self.style_preview.as_ref().is_some_and(|p| p.owner == id)
+        {
+            self.clear_style_preview(id)?;
+        }
         self.pending_viewports.remove(&id);
         self.viewports
             .remove(&id)
@@ -193,11 +198,16 @@ impl Engine {
             return Err(ErrorCode::InvalidState);
         }
         let slot = self.viewports.get(&id).ok_or(ErrorCode::NotFound)?;
+        let (cache, model, editor) = self
+            .displayed_style_preview(id)
+            .map_or((&self.scene_cache, &self.model, &self.editor), |preview| {
+                (&preview.scene_cache, &preview.model, &preview.editor)
+            });
         slot.retained
             .as_ref()
             .ok_or(ErrorCode::InvalidState)?
             .borrow_mut()
-            .refresh(&self.scene_cache, &self.model, &self.editor, &slot.view);
+            .refresh(cache, model, editor, &slot.view);
         Ok(())
     }
 
@@ -223,12 +233,23 @@ impl Engine {
     }
 
     pub(super) fn refresh_viewport(&mut self, id: ViewportId) -> Result<(), ErrorCode> {
+        let use_preview = self.displayed_style_preview(id).is_some();
         let slot = self.viewports.get_mut(&id).ok_or(ErrorCode::NotFound)?;
         if slot.retained.is_some() {
             return Ok(());
         }
-        slot.composer
-            .refresh(&self.scene_cache, &self.model, &mut self.editor, &slot.view);
+        if use_preview {
+            let preview = self.style_preview.as_mut().expect("validated preview");
+            slot.composer.refresh(
+                &preview.scene_cache,
+                &preview.model,
+                &mut preview.editor,
+                &slot.view,
+            );
+        } else {
+            slot.composer
+                .refresh(&self.scene_cache, &self.model, &mut self.editor, &slot.view);
+        }
         Ok(())
     }
 

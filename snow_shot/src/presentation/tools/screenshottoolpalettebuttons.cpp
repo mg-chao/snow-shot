@@ -2,9 +2,11 @@
 
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
+#include "snow_shot/presentation/components/pointerhoverevents.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 
+#include "widgets/control_scale.h"
 #include "widgets/radio.h"
 #include "widgets/radio_button_group.h"
 #include "widgets/popover.h"
@@ -13,18 +15,24 @@
 #include "widgets/slider.h"
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QBoxLayout>
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGridLayout>
 #include <QLabel>
+#include <QKeyEvent>
+#include <QMouseEvent>
 #include <QLineEdit>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
+#include <QSignalBlocker>
 #include <QSize>
+#include <QTimer>
+#include <QWheelEvent>
 #include <QSizePolicy>
 #include <QStandardItemModel>
 #include <QVariant>
@@ -33,6 +41,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 ScreenshotToolPaletteTranslationText::ScreenshotToolPaletteTranslationText(const char* sourceText)
     : source(QString::fromUtf8(sourceText != nullptr ? sourceText : "")) {}
@@ -81,6 +90,343 @@ constexpr int kItemTranslationSourceRole = Qt::UserRole + 1001;
 constexpr int kItemTranslationContextRole = Qt::UserRole + 1002;
 constexpr int kItemTranslationArgumentsRole = Qt::UserRole + 1003;
 constexpr const char* kTranslationContext = "ScreenshotToolPalette";
+
+class NumericSliderBinding final : public QObject {
+  public:
+    explicit NumericSliderBinding(QWidget* trigger) : QObject(trigger), m_trigger(trigger) {
+        trigger->installEventFilter(this);
+        auto* popup = new adqt::widgets::AdPopover(this);
+        m_popup = popup;
+        popup->setSourceWidget(trigger);
+        popup->setPlacement(adqt::widgets::AdPopover::Placement::Bottom);
+        popup->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::QtTool);
+        popup->setArrowVisible(false);
+        popup->setTriggers(adqt::widgets::AdPopover::Trigger::Hover);
+        popup->setContentFactory([this] { return createContent(); });
+        connect(popup, &adqt::widgets::AdPopover::popupOpening, this, [this] { opening(); });
+        connect(popup, &adqt::widgets::AdPopover::visibleChanged, this,
+                [this](bool visible) { visibilityChanged(visible); });
+    }
+
+    void configure(const ScreenshotToolPaletteNumericSliderConfig& config) {
+        const QPointer<NumericSliderBinding> guard(this);
+        close();
+        if (!guard)
+            return;
+        m_config = config;
+        m_trigger->setProperty("screenshotNumericSliderTrigger", true);
+        m_trigger->setProperty(kTooltipSourceProperty, QVariant());
+        m_trigger->setProperty(kTooltipArgumentsProperty, QVariant());
+        m_trigger->setProperty(adqt::widgets::detail::kPopupTriggerTooltipEnabledProperty, false);
+        m_trigger->setToolTip({});
+        setScreenshotToolPaletteAccessibleNameSource(m_trigger, config.label);
+        m_popup->setPlacementAvoidanceWidget(config.mainToolbar);
+        refreshLabel();
+        sync();
+    }
+
+    void sync() {
+        if (!m_slider || m_dragging || m_finishing)
+            return;
+        const QSignalBlocker blocker(m_slider);
+        m_slider->setRange(m_config.minimum, m_config.maximum);
+        const double value = std::clamp(triggerValue(), m_config.minimum, m_config.maximum);
+        // Off-grid values can come from existing annotations. Preserve the
+        // starting thumb position and quantize only deliberate movement.
+        m_slider->setSingleStep(qFuzzyCompare(value + 1.0, normalize(value) + 1.0) ? m_config.step
+                                                                                   : 0.0);
+        m_slider->setValue(value);
+    }
+
+    void cancel() {
+        if (!m_dragging)
+            return;
+        m_dragging = false;
+        m_dragAccepted = false;
+        m_finishing = true;
+        const QPointer<NumericSliderBinding> guard(this);
+        if (m_slider) {
+            const QSignalBlocker blocker(m_slider);
+            m_slider->cancelPointerDrag();
+        }
+        const bool changed = std::exchange(m_changed, false);
+        if (changed)
+            render(m_start, m_startMixed);
+        if (changed && m_config.cancelPreview)
+            m_config.cancelPreview();
+        if (!guard)
+            return;
+        m_finishing = false;
+        setHoverHeld(false);
+        sync();
+    }
+
+    void close() {
+        const QPointer<NumericSliderBinding> guard(this);
+        cancel();
+        if (!guard)
+            return;
+        if (m_popup)
+            m_popup->hide();
+        if (guard)
+            setHover(false);
+    }
+
+  private:
+    QWidget* createContent() {
+        auto* content = new QWidget;
+        content->setObjectName(QStringLiteral("screenshotNumericSliderRow"));
+        auto* layout = new QHBoxLayout(content);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(12);
+        m_label = new QLabel(content);
+        m_label->setObjectName(QStringLiteral("screenshotNumericSliderLabel"));
+        layout->addWidget(m_label, 1);
+        m_slider = new adqt::widgets::AdSlider(content);
+        m_slider->setObjectName(QStringLiteral("screenshotNumericSlider"));
+        m_slider->setFixedWidth(180);
+        m_slider->setMinimumHeight(24);
+        m_slider->setFocusPolicy(Qt::NoFocus);
+        m_slider->setTracking(false);
+        m_slider->setWheelEnabled(false);
+        m_slider->setTooltipEnabled(false);
+        m_slider->installEventFilter(this);
+        layout->addWidget(m_slider);
+        connect(m_slider, &adqt::widgets::AdSlider::sliderPressed, this, [this] {
+            if (m_dragging) {
+                m_dragAccepted = true;
+                const double position = m_slider->sliderPosition();
+                if (!qFuzzyCompare(position + 1.0, m_thumbStart + 1.0))
+                    preview(position);
+            }
+        });
+        connect(m_slider, &adqt::widgets::AdSlider::sliderPositionChanged, this,
+                [this](double value) {
+                    if (m_dragAccepted)
+                        preview(value);
+                });
+        connect(m_slider, &adqt::widgets::AdSlider::sliderReleased, this, [this] { release(); });
+        connect(m_slider, &adqt::widgets::AdSlider::valueChanged, this, [this](double value) {
+            if (!m_dragging && !m_finishing && visible() && m_config.commit)
+                m_config.commit(normalize(value));
+        });
+        refreshLabel();
+        sync();
+        auto* scope = new adqt::widgets::AdControlScaleScope(content, content);
+        scope->applyCurrentScaleToSubtree(content);
+        return content;
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        const auto type = event->type();
+        if (watched == m_trigger) {
+            const QPointer<NumericSliderBinding> guard(this);
+            if (type == QEvent::LanguageChange)
+                refreshLabel();
+            if (m_config.hoverChanged) {
+                if (snow_shot::presentation::pointerHoverPositionWithin(m_trigger, event))
+                    setHover(true);
+                else if ((type == QEvent::Leave || type == QEvent::HoverLeave) && !visible())
+                    setHover(false);
+            }
+            if (!guard)
+                return true;
+            if (type == QEvent::Hide ||
+                (type == QEvent::EnabledChange && !m_trigger->isEnabled())) {
+                close();
+                return !guard;
+            }
+        }
+        if (m_dragging && (type == QEvent::KeyPress || type == QEvent::ShortcutOverride) &&
+            static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
+            if (type == QEvent::KeyPress)
+                close();
+            event->accept();
+            return true;
+        }
+        if (watched != m_slider)
+            return false;
+        if (type == QEvent::Wheel && m_config.wheel) {
+            auto* wheel = static_cast<QWheelEvent*>(event);
+            if (m_dragging || m_config.wheel(m_trigger, wheel)) {
+                wheel->accept();
+                return true;
+            }
+        } else if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
+            if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton &&
+                m_trigger->isEnabled() && !m_dragging) {
+                m_start = m_candidate = triggerValue();
+                m_thumbStart = m_slider->sliderPosition();
+                m_startMixed = triggerMixed();
+                m_dragging = true;
+                setHoverHeld(true);
+                qApp->installEventFilter(this);
+            }
+        } else if (type == QEvent::UngrabMouse || type == QEvent::Hide) {
+            if (m_dragging)
+                QTimer::singleShot(0, this, [this] { cancel(); });
+        }
+        return false;
+    }
+
+    void opening() {
+        sync();
+        if (m_config.popupInteractionChanged)
+            m_config.popupInteractionChanged(m_popup, true);
+    }
+
+    void visibilityChanged(bool visible) {
+        const QPointer<NumericSliderBinding> guard(this);
+        if (!visible)
+            cancel();
+        if (!guard)
+            return;
+        if (!visible && m_config.popupInteractionChanged)
+            m_config.popupInteractionChanged(m_popup, false);
+        if (guard)
+            setHover(visible);
+    }
+
+    void setHover(bool hover) {
+        if (m_hover != hover) {
+            m_hover = hover;
+            if (m_config.hoverChanged)
+                m_config.hoverChanged(hover);
+        }
+    }
+
+    void setHoverHeld(bool held) {
+        if (!held)
+            qApp->removeEventFilter(this);
+        if (m_popup)
+            m_popup->setHoverCloseHeld(held);
+    }
+
+    bool visible() const {
+        return m_popup && m_popup->isVisible();
+    }
+
+    void refreshLabel() {
+        const QString label = ScreenshotToolPaletteTranslationText(m_config.label).translated();
+        m_trigger->setAccessibleName(label);
+        if (m_label)
+            m_label->setText(label);
+        if (m_slider)
+            m_slider->setAccessibleName(label);
+    }
+
+    double normalize(double value) const {
+        return std::clamp(m_config.minimum +
+                              std::round((value - m_config.minimum) / m_config.step) *
+                                  m_config.step,
+                          m_config.minimum, m_config.maximum);
+    }
+
+    double triggerValue() const {
+        if (auto* button = dynamic_cast<StrokeWidthPreviewButton*>(m_trigger))
+            return button->strokeWidth();
+        if (auto* button = dynamic_cast<NumericValuePreviewButton*>(m_trigger))
+            return button->value();
+        if (auto* button = dynamic_cast<IconNumericValuePreviewButton*>(m_trigger))
+            return button->value();
+        return m_config.minimum;
+    }
+
+    bool triggerMixed() const {
+        if (auto* button = dynamic_cast<StrokeWidthPreviewButton*>(m_trigger))
+            return button->mixed();
+        if (auto* button = dynamic_cast<NumericValuePreviewButton*>(m_trigger))
+            return button->mixed();
+        if (auto* button = dynamic_cast<IconNumericValuePreviewButton*>(m_trigger))
+            return button->mixed();
+        return false;
+    }
+
+    void render(double value, bool mixed) {
+        if (auto* stroke = dynamic_cast<StrokeWidthPreviewButton*>(m_trigger)) {
+            stroke->setStrokeWidth(value);
+            stroke->setMixed(mixed);
+        } else if (auto* numeric = dynamic_cast<NumericValuePreviewButton*>(m_trigger)) {
+            numeric->setValue(value);
+            numeric->setMixed(mixed);
+        } else if (auto* icon = dynamic_cast<IconNumericValuePreviewButton*>(m_trigger)) {
+            icon->setValue(value);
+            icon->setMixed(mixed);
+        }
+    }
+
+    void preview(double raw) {
+        const double value = qFuzzyCompare(raw + 1.0, m_start + 1.0) ? m_start : normalize(raw);
+        if (qFuzzyCompare(value + 1.0, m_candidate + 1.0))
+            return;
+        m_candidate = value;
+        m_changed = true;
+        render(value, false);
+        if (m_config.preview) {
+            const QPointer<NumericSliderBinding> guard(this);
+            if (!m_config.preview(value) && guard)
+                cancel();
+        }
+    }
+
+    void release() {
+        if (!m_dragging)
+            return;
+        m_dragging = false;
+        m_dragAccepted = false;
+        m_finishing = true;
+        const QPointer<NumericSliderBinding> guard(this);
+        const bool changed = std::exchange(m_changed, false);
+        const double value = m_candidate;
+        const bool commit = changed && (m_startMixed || !qFuzzyCompare(value + 1.0, m_start + 1.0));
+        if (changed)
+            render(m_start, m_startMixed);
+        bool current = true;
+        if (commit && m_config.finishPreview)
+            current = m_config.finishPreview();
+        else if (changed && !commit && m_config.cancelPreview)
+            m_config.cancelPreview();
+        if (!guard)
+            return;
+        if (commit && current && m_config.commit)
+            m_config.commit(value);
+        if (!guard)
+            return;
+        m_finishing = false;
+        setHoverHeld(false);
+        sync();
+    }
+
+    QWidget* m_trigger;
+    QPointer<adqt::widgets::AdPopover> m_popup;
+    QPointer<QLabel> m_label;
+    QPointer<adqt::widgets::AdSlider> m_slider;
+    ScreenshotToolPaletteNumericSliderConfig m_config;
+    double m_start = 0;
+    double m_thumbStart = 0;
+    double m_candidate = 0;
+    bool m_startMixed = false;
+    bool m_changed = false;
+    bool m_dragging = false;
+    bool m_dragAccepted = false;
+    bool m_finishing = false;
+    bool m_hover = false;
+};
+
+NumericSliderBinding* numericSliderBinding(const QWidget* trigger) {
+    if (!trigger)
+        return nullptr;
+    for (QObject* child : trigger->children()) {
+        if (auto* binding = dynamic_cast<NumericSliderBinding*>(child))
+            return binding;
+    }
+    return nullptr;
+}
+
+void syncNumericSlider(QWidget* trigger) {
+    if (auto* binding = numericSliderBinding(trigger))
+        binding->sync();
+}
 
 QString translateSource(const QVariant& source, const QVariant& context,
                         const QVariant& arguments) {
@@ -652,6 +998,7 @@ void StrokeWidthPreviewButton::setStrokeWidth(double strokeWidth) {
     m_strokeWidth = strokeWidth;
     setAccessibleDescription(m_mixed ? QCoreApplication::translate("ScreenshotToolPalette", "Mixed")
                                      : strokeWidthText(m_strokeWidth));
+    syncNumericSlider(this);
     update();
 }
 
@@ -712,6 +1059,7 @@ void NumericValuePreviewButton::setValue(double value) {
     }
     m_value = value;
     updateAccessibleValue();
+    syncNumericSlider(this);
     update();
 }
 
@@ -1167,6 +1515,7 @@ void IconNumericValuePreviewButton::setValue(double value) {
         return;
     }
     m_value = value;
+    syncNumericSlider(this);
     update();
 }
 
@@ -1275,6 +1624,28 @@ void IconNumericValuePreviewButton::paintEvent(QPaintEvent* event) {
 
     const QRect valueRect(iconRect.right() + 1 + gap, 0, valueWidth, height());
     painter.drawText(valueRect, Qt::AlignHCenter | Qt::AlignVCenter, valueText);
+}
+
+void bindScreenshotToolPaletteNumericSlider(
+    QWidget* trigger, const ScreenshotToolPaletteNumericSliderConfig& config) {
+    if (!trigger || !config.label)
+        return;
+    auto* binding = numericSliderBinding(trigger);
+    if (!binding)
+        binding = new NumericSliderBinding(trigger);
+    binding->configure(config);
+}
+
+void cancelScreenshotToolPaletteNumericSliders(QWidget* scope) {
+    QList<QPointer<NumericSliderBinding>> bindings;
+    for (auto* child : scope->findChildren<QWidget*>()) {
+        if (auto* binding = numericSliderBinding(child))
+            bindings.append(binding);
+    }
+    for (const auto& binding : bindings) {
+        if (binding)
+            binding->close();
+    }
 }
 
 void configureScreenshotToolPaletteTooltip(QWidget* trigger, const char* source) {

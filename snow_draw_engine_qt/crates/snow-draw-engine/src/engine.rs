@@ -63,6 +63,7 @@ mod shape_text_tests;
 mod speech_bubble_tests;
 #[cfg(test)]
 mod spotlight_shape_tests;
+mod style_preview;
 mod text_commands;
 mod viewports;
 
@@ -128,6 +129,8 @@ pub struct Engine {
     presentation_update_depth: u32,
     pending_viewports: BTreeSet<ViewportId>,
     pub(crate) speech_bubble_layout_origin: Option<SpeechBubbleLayoutOrigin>,
+    pub(crate) style_preview: Option<style_preview::StylePreview>,
+    in_style_preview_frame: bool,
 }
 
 impl Default for Engine {
@@ -184,6 +187,8 @@ impl Engine {
             presentation_update_depth: 0,
             pending_viewports: BTreeSet::new(),
             speech_bubble_layout_origin: None,
+            style_preview: None,
+            in_style_preview_frame: false,
         };
         engine.scene_cache.sync(&engine.model, None);
         Ok(engine)
@@ -210,6 +215,7 @@ impl Engine {
         retained_styles.update_watermark(watermark);
         retained_styles.update_spotlight(spotlight);
         replacement.model.apply_transaction(retained_styles)?;
+        self.style_preview = None;
         self.model = replacement.model;
         self.history = HistoryStore::default();
         self.speech_bubble_layout_origin = None;
@@ -258,6 +264,8 @@ impl Engine {
             presentation_update_depth: 0,
             pending_viewports: BTreeSet::new(),
             speech_bubble_layout_origin: None,
+            style_preview: None,
+            in_style_preview_frame: false,
         };
         engine.editor.reset_magnifier_wheel_input();
         engine.editor.reset_pointer_capture_state();

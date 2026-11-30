@@ -68,6 +68,10 @@ class SnowCanvasWidget : public QWidget {
     bool applyStyleEdit(const SnowCanvasStyleEdit& edit);
     // Apply explicit user intent and publish it only on success.
     bool commitStyleEdit(const SnowCanvasStyleEdit& edit);
+    // Present an absolute style sample from the current gesture.
+    bool previewStyleEdit(const SnowCanvasStyleEdit& edit);
+    // Clear the presentation and report whether the gesture still owns its target.
+    bool clearStylePreview();
     // Applies preferences to future creations and reapplies them on document replacement.
     bool setTextAndArrowCreationStyles(const SnowCanvasStyleDefaults& defaults);
     bool setSharedCreationColor(const std::optional<QColor>& color);

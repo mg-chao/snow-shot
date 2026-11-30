@@ -2731,6 +2731,25 @@ void AdMultiSlider::mouseMoveEvent(QMouseEvent* event) {
   }
 }
 
+void AdMultiSlider::cancelPointerDrag() {
+  if (dragMode_ == DragMode::None) return;
+  const QPointer<AdMultiSlider> guard(this);
+  dragMode_ = DragMode::None;
+  dragging_ = false;
+  dragChanged_ = false;
+  dragStartValues_.clear();
+  pressedHandleIndex_ = -1;
+  setDragHandleIndex(-1);
+  if (!guard) return;
+  setSliderDownInternal(false);
+  if (!guard) return;
+  setHandlesInternal(committedHandles_, false, false);
+  if (!guard) return;
+  invalidateLayoutCache();
+  requestTooltipSync();
+  update();
+}
+
 void AdMultiSlider::mouseReleaseEvent(QMouseEvent* event) {
   const QPointer<AdMultiSlider> guard(this);
   QWidget::mouseReleaseEvent(event);

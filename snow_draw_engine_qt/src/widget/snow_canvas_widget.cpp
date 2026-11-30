@@ -416,7 +416,11 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     void refreshStateFromEngine(bool emitSignals) override;
     bool syncChangedViewports(SnowChangedViewportList changedViewports);
     bool measurePresentationText();
-    bool withPresentationUpdate(const std::function<bool()>& update);
+    bool withPresentationUpdate(const std::function<bool()>& update, bool previewFrame = false);
+    bool previewStyleEdit(const SnowCanvasStyleEdit& edit);
+    bool clearStylePreview();
+    bool stylePreviewFrame = false;
+    std::optional<SnowTextStyle> draftBeforeStylePreview;
     bool applyMutation(const std::function<snow_canvas_commands::MutationResult()>& mutate);
     bool
     applyPairedMutation(const std::function<snow_canvas_commands::PairedMutationResult()>& mutate);
@@ -1044,6 +1048,9 @@ bool SnowCanvasWidget::Impl::setCanvasTool(SnowCanvasTool tool) {
     const auto requestGeneration = ++canvasToolRequestGeneration;
     const SnowCanvasTool previousTool = canvasTool();
     if (previousTool != tool) {
+        clearStylePreview();
+        if (!lifetime)
+            return false;
         angleWheelSteps.reset();
         if (pendingLiveStrokePreservesEverySample) {
             flushLiveStrokeMoves();
@@ -1324,7 +1331,8 @@ bool SnowCanvasWidget::Impl::setCanvasDistanceStyle(const SnowCanvasDistanceStyl
     if (!snow_canvas_types::validDistanceStyle(style))
         return false;
     const QPointer<SnowCanvasWidget> lifetime(&widget);
-    if (textInteraction.session().isDistanceValue()) {
+    // Finish the inline value edit when the style is committed.
+    if (!stylePreviewFrame && textInteraction.session().isDistanceValue()) {
         commitText(false);
         if (!lifetime)
             return false;
@@ -1621,7 +1629,7 @@ bool SnowCanvasWidget::Impl::setCanvasTextStyle(const SnowCanvasTextStyle& style
         toolbarStateChanged = result.toolbarStateChanged;
         return true;
     });
-    if (applied && toolbarStateChanged) {
+    if (applied && toolbarStateChanged && !stylePreviewFrame) {
         if (!publishStateChange(StateNotification::StyleToolbar)) {
             return false;
         }
@@ -2173,6 +2181,7 @@ void SnowCanvasWidget::Impl::detachRuntimeOwner(SnowCanvasRuntime* owner) {
 void SnowCanvasWidget::Impl::attachRuntime(SnowRuntime runtime) {
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     retireStatePublication();
+    draftBeforeStylePreview.reset();
     distanceCreationPixelScale.reset();
     snapGuideTargets.reset();
     runtimeBinding.attachRuntime(runtime, displayState);
@@ -2656,6 +2665,12 @@ void SnowCanvasWidget::Impl::handleApplicationStateChanged(Qt::ApplicationState 
 
 SnowCanvasWidgetTextInteraction::CommitResult
 SnowCanvasWidget::Impl::commitText(bool refocusWidget, bool restoreExistingSelection) {
+    if (draftBeforeStylePreview && !stylePreviewFrame) {
+        const QPointer<SnowCanvasWidget> lifetime(&widget);
+        clearStylePreview();
+        if (!lifetime)
+            return {};
+    }
     SnowCanvasWidgetTextInteraction::CommitResult result =
         textInteraction.commit(runtimeBinding.engine(), runtimeBinding.viewportHandle(),
                                hasViewport(), displayState.displayCache(), refocusWidget);
@@ -2887,13 +2902,25 @@ bool SnowCanvasWidget::Impl::measurePresentationText() {
     return labels.success && serial.success && bubbles.success;
 }
 
-bool SnowCanvasWidget::Impl::withPresentationUpdate(const std::function<bool()>& update) {
+bool SnowCanvasWidget::Impl::withPresentationUpdate(const std::function<bool()>& update,
+                                                    bool previewFrame) {
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     const auto publicationEpoch = statePublicationEpoch;
     const auto engineLease = runtimeBinding.retainEngine();
+    bool finishPreviewFrame = false;
+    const auto finishPreview = qScopeGuard([&] {
+        if (finishPreviewFrame)
+            static_cast<void>(snow_runtime_end_style_preview_frame(engineLease.get()));
+    });
     ScopedPresentationUpdate scope(engineLease.get());
     if (!scope.isActive()) {
         return false;
+    }
+    if (previewFrame) {
+        if (snow_viewport_begin_style_preview_frame(engineLease.get(),
+                                                    runtimeBinding.viewportHandle()) != SNOW_OK)
+            return false;
+        finishPreviewFrame = true;
     }
     ScopedChangedViewportList changedViewports;
     bool succeeded = false;
@@ -2913,7 +2940,13 @@ bool SnowCanvasWidget::Impl::withPresentationUpdate(const std::function<bool()>&
         const bool published = scope.finish(changedViewports);
         succeeded = updated && measured && published;
     }
-    runtimeBinding.syncChangedViewports(changedViewports.get());
+    if (previewFrame) {
+        const bool restored = snow_runtime_end_style_preview_frame(engineLease.get()) == SNOW_OK;
+        finishPreviewFrame = false;
+        succeeded = succeeded && restored;
+    }
+    if (previewFrame || !stylePreviewFrame)
+        runtimeBinding.syncChangedViewports(changedViewports.get());
     return succeeded && lifetime && statePublicationEpoch == publicationEpoch &&
            runtimeBinding.engine() == engineLease.get();
 }
@@ -2922,7 +2955,7 @@ bool SnowCanvasWidget::Impl::applyMutation(
     const std::function<snow_canvas_commands::MutationResult()>& mutate) {
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     const bool applied = withPresentationUpdate([&]() { return mutate().success; });
-    if (applied) {
+    if (applied && !stylePreviewFrame) {
         refocusWidget();
         if (!lifetime) {
             return false;
@@ -4302,6 +4335,53 @@ bool SnowCanvasWidget::Impl::resolveCreationTargets(SnowCanvasStyleEdit& edit) c
                                                         &targets) == SNOW_OK;
     }
     return true;
+}
+
+bool SnowCanvasWidget::Impl::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
+    if (!interactionEnabled() || !hasViewport() || stylePreviewFrame ||
+        presentationUpdateDepth != 0)
+        return false;
+    if (std::holds_alternative<SnowCanvasTextEdit>(edit) && textInteraction.isActive() &&
+        !draftBeforeStylePreview) {
+        draftBeforeStylePreview = textInteraction.currentTextStyle();
+    }
+    const QPointer<SnowCanvasWidget> lifetime(&widget);
+    stylePreviewFrame = true;
+    const bool ok = withPresentationUpdate([&] { return applyStyleEdit(edit, false); }, true);
+    if (!lifetime)
+        return false;
+    stylePreviewFrame = false;
+    if (!ok)
+        clearStylePreview();
+    return ok;
+}
+
+bool SnowCanvasWidget::Impl::clearStylePreview() {
+    if (!hasViewport() || stylePreviewFrame)
+        return false;
+    if (const auto draft = std::exchange(draftBeforeStylePreview, {});
+        draft && textInteraction.isActive()) {
+        auto& session = textInteraction.session();
+        const auto& scene = displayState.displayCache().sceneInfo();
+        widget.update(session.applyTextStyle(*draft, widget.font(), scene));
+    }
+    ScopedChangedViewportList changed;
+    std::uint8_t targetCurrent = 0;
+    if (snow_viewport_clear_style_preview_ex(runtimeBinding.engine(),
+                                             runtimeBinding.viewportHandle(), &targetCurrent,
+                                             changed.outParam()) != SNOW_OK)
+        return false;
+    if (snow_changed_viewports_count(changed.get()) > 0)
+        runtimeBinding.syncChangedViewports(changed.get());
+    return targetCurrent != 0;
+}
+
+bool SnowCanvasWidget::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
+    return m_impl->previewStyleEdit(edit);
+}
+
+bool SnowCanvasWidget::clearStylePreview() {
+    return m_impl->clearStylePreview();
 }
 
 bool SnowCanvasWidget::commitStyleEdit(const SnowCanvasStyleEdit& edit) {

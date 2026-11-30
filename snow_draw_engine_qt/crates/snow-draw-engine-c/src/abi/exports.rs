@@ -423,6 +423,63 @@ pub unsafe extern "C" fn snow_runtime_end_presentation_update_ex(
 }
 
 /// # Safety
+/// The runtime and viewport handles must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_viewport_begin_style_preview_frame(
+    runtime: SnowRuntime,
+    viewport: SnowViewport,
+) -> SnowError {
+    ffi_error(|| {
+        ffi_status(with_runtime_impl_mut(runtime, |state| {
+            state
+                .runtime
+                .begin_style_preview_frame(viewport_id(viewport)?)
+                .map_err(SnowError::from)
+        }))
+    })
+}
+
+/// # Safety
+/// The runtime handle must be live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_end_style_preview_frame(runtime: SnowRuntime) -> SnowError {
+    ffi_error(|| {
+        ffi_status(with_runtime_impl_mut(runtime, |state| {
+            state
+                .runtime
+                .end_style_preview_frame()
+                .map_err(SnowError::from)
+        }))
+    })
+}
+
+/// # Safety
+/// Handles must be live and the output pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_viewport_clear_style_preview_ex(
+    runtime: SnowRuntime,
+    viewport: SnowViewport,
+    out_target_current: *mut u8,
+    out_changed_viewports: *mut SnowChangedViewportList,
+) -> SnowError {
+    ffi_error(|| {
+        if out_target_current.is_null() || out_changed_viewports.is_null() {
+            return SnowError::InvalidArgument;
+        }
+        write_out(out_changed_viewports, std::ptr::null_mut());
+        ffi_status(with_runtime_impl_mut(runtime, |state| {
+            let (current, result) = state
+                .runtime
+                .clear_style_preview(viewport_id(viewport)?)
+                .map_err(SnowError::from)?;
+            write_out(out_target_current, u8::from(current));
+            write_changed_viewports(out_changed_viewports, result.changed_viewports);
+            Ok(())
+        }))
+    })
+}
+
+/// # Safety
 /// If `runtime` is non-null, it must be a live handle returned by `snow_runtime_create`.
 /// `out_changed_viewports` must be valid for writes.
 #[unsafe(no_mangle)]
