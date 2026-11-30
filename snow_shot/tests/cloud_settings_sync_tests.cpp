@@ -1027,14 +1027,14 @@ void signedOutMouseEditMergesWithLegacyCloud(const QString& path) {
     const Binding wheel{Kind::Wheel, Qt::NoButton, Qt::ShiftModifier};
     const Binding doubleClick{Kind::DoubleClick, Qt::LeftButton};
     Service service;
-    service.set(u"A"_s, u"pin_to_screen/double_click_action"_s, u"close"_s);
+    service.set(u"A"_s, u"pin_to_screen/double_click_action"_s, u"thumbnail_mode"_s);
     Device device(path, service);
     require(device.store.setValue(fineOpacity, encode(wheel)), "customize the wheel before login");
     device.signIn(u"A"_s);
     device.check();
-    require(device.store.mouseAction(Category::Pinned, doubleClick) == Action::Close &&
+    require(device.store.mouseAction(Category::Pinned, doubleClick) == Action::Thumbnail &&
                 device.store.mouseAction(Category::Pinned, wheel) == Action::FineOpacity &&
-                service.operation(u"A"_s, definition(Action::Close).key()).value(u"value"_s) ==
+                service.operation(u"A"_s, definition(Action::Thumbnail).key()).value(u"value"_s) ==
                     encode(doubleClick) &&
                 service.operation(u"A"_s, fineOpacity).value(u"value"_s) == encode(wheel),
             "first login merges the legacy cloud click with the customized local wheel");

@@ -32,6 +32,16 @@ void wheel(QWidget& surface, QPoint angleDelta, Qt::KeyboardModifiers keys,
     QApplication::sendEvent(&surface, &event);
 }
 
+void defaultDoubleClickClosesPin() {
+    PinnedSelectionFixture fixture;
+    auto& pin = fixture.add({60, 80});
+    auto* canvas = pin.findChild<SnowCanvasWidget*>();
+    require(pin.isVisible() && canvas, "a fresh pin has a visible window and a canvas");
+    doubleClick(*canvas, Qt::LeftButton);
+    require(!pin.isVisible() && fixture.closed == 1,
+            "the default left double-click closes the pin");
+}
+
 void nativeMoveKeepsPressAnchor() {
     ScreenshotPinnedWindow window;
     auto* platform = Access::installObservedPlatform(window);
@@ -63,12 +73,11 @@ void nativeMoveKeepsPressAnchor() {
 void annotationOnFreshPin() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const auto annotation = definition(Action::Annotation).key();
-    const auto thumbnail = definition(Action::Thumbnail).key();
+    const auto close = definition(Action::Close).key();
     const auto restore = qScopeGuard([&, original = store.snapshot()] {
-        store.setValues(
-            {{annotation, original.value(annotation)}, {thumbnail, original.value(thumbnail)}});
+        store.setValues({{annotation, original.value(annotation)}, {close, original.value(close)}});
     });
-    require(store.setValues({{thumbnail, QJsonObject{}},
+    require(store.setValues({{close, QJsonObject{}},
                              {annotation, encode({Kind::DoubleClick, Qt::LeftButton})}}),
             "bind annotation mode to left-button double-click");
 
@@ -159,10 +168,10 @@ void textAndHandleBindings() {
             "unavailable text preserves clipboard contents");
     const auto copyText = definition(Action::CopyText).key();
     const auto menu = definition(Action::Menu).key();
-    const auto thumbnail = definition(Action::Thumbnail).key();
+    const auto close = definition(Action::Close).key();
     const auto original = store.snapshot();
     const auto leftDouble = encode({Kind::DoubleClick, Qt::LeftButton});
-    require(store.setValues({{thumbnail, QJsonObject{}}, {copyText, leftDouble}}),
+    require(store.setValues({{close, QJsonObject{}}, {copyText, leftDouble}}),
             "bind Copy text to an unmodified left double-click");
     doubleClick(a, Qt::LeftButton);
     require(QApplication::clipboard()->text() == QStringLiteral("Second\nFirst") &&
@@ -179,8 +188,8 @@ void textAndHandleBindings() {
     click(a, Qt::LeftButton);
     translation_tests::waitUntil([&] { return fixture.selection.selectedCount() == 0; },
                                  "a lone left click still clears the selection");
-    require(store.setValues({{menu, original.value(menu)}, {thumbnail, original.value(thumbnail)}}),
-            "restore the single-click menu and thumbnail bindings");
+    require(store.setValues({{menu, original.value(menu)}, {close, original.value(close)}}),
+            "restore the Menu and Close bindings");
     click(empty, Qt::RightButton);
     require(!Access::contextMenu(empty)->isPopupVisible(), "the old menu binding is released");
     click(empty, Qt::ForwardButton);
@@ -452,6 +461,7 @@ void windowManagementBindings() {
 }
 
 void run() {
+    defaultDoubleClickClosesPin();
     windowManagementBindings();
     annotationOnFreshPin();
     wheelCancelsCropGestures();

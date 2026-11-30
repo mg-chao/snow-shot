@@ -15,7 +15,7 @@ void report(const char* scenario, std::vector<qint64> samples) {
 
 void presentationAndFirstEdit() {
     auto& configStore = snow_shot::storage::ApplicationStorage::instance().configuration();
-    require(configStore.setValues({{definition(Action::Thumbnail).key(), QJsonObject{}},
+    require(configStore.setValues({{definition(Action::Close).key(), QJsonObject{}},
                                    {definition(Action::Annotation).key(),
                                     encode({Kind::DoubleClick, Qt::LeftButton})}}),
             "configure the measured annotation gesture");

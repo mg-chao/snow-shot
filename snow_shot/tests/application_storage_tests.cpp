@@ -2889,6 +2889,12 @@ void configurableMouseBindings() {
                 reopened.mouseAction(Category::Screenshot, leftDouble) == Action::ShotCopy &&
                 !reopened.mouseAction(Category::Pinned, leftDouble),
             "presence of new keys inhibits migration only for that category");
+    require(reopened.applySnapshot({{QStringLiteral("pin_to_screen/middle_mouse_button_action"),
+                                     QStringLiteral("hide_to_top")}},
+                                   9) &&
+                reopened.mouseAction(Category::Pinned, leftDouble) == Action::Thumbnail &&
+                reopened.mouseAction(Category::Pinned, middle) == Action::HideAtTop,
+            "legacy settings with only a middle-click action retain the old double-click default");
 }
 
 void screenshotMouseActionSettingsRoundTrip() {
@@ -2949,9 +2955,24 @@ void pinnedMouseActionSettingsRoundTrip() {
             "failed to create pinned mouse settings executable directory");
     auto& applicationStorage = initialize(executable, temporary.path());
     const storage::PinToScreenSettings pin;
-    require(pin.doubleClickAction() == QStringLiteral("thumbnail_mode") &&
+    require(pin.doubleClickAction() == QStringLiteral("close") &&
                 pin.middleMouseButtonAction() == QStringLiteral("reset_zoom"),
-            "pinned mouse actions must retain their defaults");
+            "pinned mouse settings default to Close and Reset zoom");
+    using namespace snow_shot::mouse;
+    const Binding leftDouble{Kind::DoubleClick, Qt::LeftButton};
+    require(applicationStorage.configuration().mouseAction(Category::Pinned, leftDouble) ==
+                    Action::Close &&
+                applicationStorage.configuration().mouseBindings().get(Action::Thumbnail) ==
+                    Binding{},
+            "left double-click defaults to Close and Thumbnail mode starts unbound");
+    require(pin.setDoubleClickAction(QStringLiteral("thumbnail_mode")) &&
+                applicationStorage.flushNow().success,
+            "save the previous pinned double-click binding");
+    applicationStorage.shutdown();
+    static_cast<void>(initialize(executable, temporary.path()));
+    require(applicationStorage.configuration().mouseAction(Category::Pinned, leftDouble) ==
+                Action::Thumbnail,
+            "a saved Thumbnail mode binding survives a storage restart");
     for (const QString& action :
          {QStringLiteral("none"), QStringLiteral("reset_zoom"), QStringLiteral("thumbnail_mode"),
           QStringLiteral("hide_to_top"), QStringLiteral("show_text_recognition_results"),

@@ -251,8 +251,11 @@ void annotationIntents() {
 void thumbnailSelection() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const auto key = definition(Action::Thumbnail).key();
-    const auto original = store.snapshot().value(key);
-    const auto restore = qScopeGuard([&] { store.setValue(key, original); });
+    const auto close = definition(Action::Close).key();
+    const auto restore = qScopeGuard([&, original = store.snapshot()] {
+        store.setValues({{key, original.value(key)}, {close, original.value(close)}});
+    });
+    require(store.setValue(close, QJsonObject{}), "release the default double-click gesture");
     PinnedSelectionFixture fixture;
     auto& a = fixture.add({60, 80}, {220, 160});
     auto& b = fixture.add({360, 90}, {160, 100});
