@@ -3241,7 +3241,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         )
         add_test(NAME snow-shot-window-chrome-tests
                  COMMAND snow-shot-window-chrome-tests)
-        set_tests_properties(snow-shot-window-chrome-tests PROPERTIES
+        add_test(NAME snow-shot-window-foreground-activation-tests
+                 COMMAND snow-shot-window-chrome-tests --foreground-activation-only)
+        set_tests_properties(snow-shot-window-chrome-tests
+                             snow-shot-window-foreground-activation-tests PROPERTIES
             ENVIRONMENT
                 "QT_QPA_PLATFORM=windows;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QWindowsIntegrationPlugin>"
             ENVIRONMENT_MODIFICATION

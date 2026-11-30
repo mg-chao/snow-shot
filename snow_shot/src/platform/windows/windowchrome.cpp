@@ -232,7 +232,9 @@ void bringWindowToForeground(QWidget* window) {
     }
 
     const HWND hwnd = toNativeHwnd(window->winId());
-    ShowWindow(hwnd, SW_RESTORE);
+    if (IsIconic(hwnd) != 0) {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
     SetForegroundWindow(hwnd);
 }
 
