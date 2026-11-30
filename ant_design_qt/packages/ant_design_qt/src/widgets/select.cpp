@@ -47,6 +47,7 @@
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSet>
 #include <QStandardItemModel>
@@ -1123,7 +1124,8 @@ class AdSelect::PopupFrame final : public QFrame, public detail::TopLevelToolRes
 
 class AdSelect::OptionListDelegate final : public QStyledItemDelegate {
  public:
-  explicit OptionListDelegate(AdSelect* owner) : QStyledItemDelegate(owner), owner_(owner) {}
+  OptionListDelegate(AdSelect* owner, QObject* parent)
+      : QStyledItemDelegate(parent), owner_(owner) {}
 
   QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
     const QVariant candidate = index.data(Qt::SizeHintRole);
@@ -2447,13 +2449,64 @@ QLineEdit* AdSelect::lineEdit() const { return lineEdit_; }
 
 QListView* AdSelect::view() const {
   auto* self = const_cast<AdSelect*>(this);
+  const QPointer<AdSelect> lifetime(self);
   self->ensurePopup();
-  return listView_;
+  return lifetime ? listView_ : nullptr;
 }
 
 void AdSelect::showPopup() { openPopup(); }
 
 void AdSelect::hidePopup() { closePopup(); }
+
+void AdSelect::releasePopupResources() {
+  if (releasingPopup_) {
+    return;
+  }
+  releasingPopup_ = true;
+  ++popupReleaseGeneration_;
+  const QPointer<AdSelect> lifetime(this);
+  closePopup();
+  if (!lifetime) {
+    return;
+  }
+  const QPointer<QWidget> retiredPopup(popup_);
+  if (retiredPopup) {
+    disconnect(retiredPopup, nullptr, this, nullptr);
+    retiredPopup->removeEventFilter(this);
+    if (listView_) {
+      disconnect(listView_, nullptr, this, nullptr);
+      listView_->removeEventFilter(this);
+      listView_->viewport()->removeEventFilter(this);
+    }
+    popup_.clear();
+    popupLayout_ = nullptr;
+    popupScrollArea_ = nullptr;
+    listView_ = nullptr;
+    popupExtraContent_ = nullptr;
+    const auto keepConfiguredWidget = [this, lifetime, retiredPopup](QPointer<QWidget> widget) {
+      if (lifetime && retiredPopup && widget && retiredPopup->isAncestorOf(widget)) {
+        widget->hide();
+        if (lifetime && widget) {
+          widget->setParent(this);
+        }
+      }
+    };
+    keepConfiguredWidget(popupFooterWidget_);
+    if (lifetime) {
+      keepConfiguredWidget(notFoundContentWidget_);
+    }
+    if (retiredPopup) {
+      retiredPopup->hide();
+    }
+    if (retiredPopup) {
+      detail::releaseTopLevelToolResourcesOnHide(retiredPopup);
+      retiredPopup->deleteLater();
+    }
+  }
+  if (lifetime) {
+    releasingPopup_ = false;
+  }
+}
 
 QVector<AdSelect::Option> AdSelect::options() const { return options_; }
 
@@ -2786,7 +2839,7 @@ void AdSelect::setItemDelegate(QAbstractItemDelegate* delegate) {
   itemDelegateOverride_ = delegate;
   if (listView_) {
     listView_->setItemDelegate(itemDelegateOverride_ ? itemDelegateOverride_.data()
-                                                     : new OptionListDelegate(this));
+                                                     : new OptionListDelegate(this, listView_));
   }
 }
 
@@ -2842,8 +2895,9 @@ void AdSelect::setPopupFooterWidget(QWidget* widget) {
   }
 
   if (popup_) {
+    const QPointer<AdSelect> lifetime(this);
     syncPopupExtraContentWidget();
-    if (open_) {
+    if (lifetime && open_) {
       syncPopupGeometry();
     }
   }
@@ -2914,8 +2968,9 @@ AdSelect::LabelFormatter AdSelect::labelFormatter() const { return labelFormatte
 void AdSelect::setPopupExtraContentFactory(PopupExtraContentFactory factory) {
   popupExtraContentFactory_ = std::move(factory);
   if (popup_) {
+    const QPointer<AdSelect> lifetime(this);
     rebuildPopupExtraContent();
-    if (popupIsVisible()) {
+    if (lifetime && popupIsVisible()) {
       syncPopupGeometry();
     }
   }
@@ -2942,9 +2997,12 @@ void AdSelect::resetComponentTokens() {
 AdSelect::SemanticStyles AdSelect::semanticStyles() const { return semanticStyles_; }
 
 void AdSelect::setSemanticStyles(const SemanticStyles& styles) {
+  const QPointer<AdSelect> lifetime(this);
   semanticStyles_ = styles;
   applyVisualStyle();
-  emit semanticStylesChanged();
+  if (lifetime) {
+    emit semanticStylesChanged();
+  }
 }
 
 void AdSelect::setSemanticStyleResolver(SemanticStyleResolver resolver) {
@@ -3652,33 +3710,43 @@ void AdSelect::syncPopupExtraContentWidget() {
     return;
   }
 
-  QWidget* nextContent = popupFooterWidget_;
-  if (!nextContent && popupExtraContentFactory_) {
-    nextContent = popupExtraContentFactory_(popup_);
-  }
-
-  if (popupExtraContent_ == nextContent) {
-    if (popupExtraContent_) {
-      if (popupExtraContent_->parentWidget() != popup_) {
-        popupExtraContent_->setParent(popup_);
-      }
-      if (popupLayout_->indexOf(popupExtraContent_) < 0) {
-        popupLayout_->addWidget(popupExtraContent_);
-      }
-      popupExtraContent_->show();
+  const QPointer<AdSelect> lifetime(this);
+  const QPointer<QWidget> surface(popup_);
+  const auto surfaceIsCurrent = [&]() { return lifetime && surface && popup_ == surface; };
+  const auto retireUnusedContent = [&](QWidget* content) {
+    if (content && (!lifetime || (content != popupExtraContent_ && content != popupFooterWidget_ &&
+                                  content != notFoundContentWidget_))) {
+      content->deleteLater();
     }
+  };
+
+  QPointer<QWidget> nextContent = popupFooterWidget_;
+  const bool fromFactory = !nextContent && popupExtraContentFactory_;
+  if (fromFactory) {
+    const PopupExtraContentFactory factory = popupExtraContentFactory_;
+    nextContent = factory(surface);
+  }
+  const auto retireUnusedFactoryContent = qScopeGuard([&]() {
+    if (fromFactory) {
+      retireUnusedContent(nextContent);
+    }
+  });
+  if (!surfaceIsCurrent()) {
     return;
   }
 
-  QWidget* previous = popupExtraContent_;
-  popupExtraContent_ = nullptr;
-
-  if (previous) {
-    previous->hide();
-    popupLayout_->removeWidget(previous);
-    previous->setParent(nullptr);
-    if (previous != popupFooterWidget_) {
-      previous->deleteLater();
+  if (popupExtraContent_ != nextContent) {
+    if (const auto previous = std::exchange(popupExtraContent_, {})) {
+      // Hiding or reparenting content can synchronously retire the popup.
+      previous->hide();
+      if (surfaceIsCurrent() && !popupExtraContent_ && previous) {
+        popupLayout_->removeWidget(previous);
+        previous->setParent(nullptr);
+      }
+      retireUnusedContent(previous);
+      if (!surfaceIsCurrent() || popupExtraContent_) {
+        return;
+      }
     }
   }
 
@@ -3687,9 +3755,18 @@ void AdSelect::syncPopupExtraContentWidget() {
   }
 
   popupExtraContent_ = nextContent;
-  popupExtraContent_->setParent(popup_);
-  popupLayout_->addWidget(popupExtraContent_);
-  popupExtraContent_->show();
+  if (nextContent->parentWidget() != surface) {
+    nextContent->setParent(surface);
+  }
+  if (!surfaceIsCurrent() || !nextContent || popupExtraContent_ != nextContent) {
+    return;
+  }
+  if (popupLayout_->indexOf(nextContent) < 0) {
+    popupLayout_->addWidget(nextContent);
+  }
+  if (surfaceIsCurrent() && nextContent && popupExtraContent_ == nextContent) {
+    nextContent->show();
+  }
 }
 
 bool AdSelect::isSearchEnabledForCurrentMode() const { return searchEnabled_; }
@@ -4753,7 +4830,13 @@ void AdSelect::applyVisualStyle() {
   if (!visualStyle_ || applyingVisualStyle_) {
     return;
   }
-  QScopedValueRollback<bool> styleGuard(applyingVisualStyle_, true);
+  applyingVisualStyle_ = true;
+  const QPointer<AdSelect> lifetime(this);
+  const auto resetApplyingVisualStyle = qScopeGuard([lifetime]() {
+    if (lifetime) {
+      lifetime->applyingVisualStyle_ = false;
+    }
+  });
 
   StyleContext context;
   context.mode = mode_;
@@ -4924,7 +5007,9 @@ void AdSelect::applyVisualStyle() {
   const bool clearPaletteChanged = applyToolButtonPalette(clearButton_, clearPaletteColor);
 
   bool popupStyleChanged = false;
-  if (popup_) {
+  if (const QPointer<QWidget> surface = popup_) {
+    // PaletteChange handlers can retire or replace the popup synchronously.
+    const auto surfaceIsCurrent = [&]() { return lifetime && surface && popup_ == surface; };
     if (popupLayout_) {
       const int popupPadding = visualStyle_->metrics.popupPadding;
       const QMargins visualPadding(popupPadding, popupPadding, popupPadding, popupPadding);
@@ -4933,22 +5018,27 @@ void AdSelect::applyVisualStyle() {
       popupStyleChanged |= setLayoutSpacingIfChanged(popupLayout_, 0);
     }
 
-    static_cast<PopupFrame*>(popup_.data())
-        ->setVisualStyle(visualStyle_->popupBg, visualStyle_->popupBorderColor,
-                         visualStyle_->metrics.popupBorderRadius);
+    if (surfaceIsCurrent()) {
+      static_cast<PopupFrame*>(surface.data())
+          ->setVisualStyle(visualStyle_->popupBg, visualStyle_->popupBorderColor,
+                           visualStyle_->metrics.popupBorderRadius);
+    }
 
-    if (popupScrollArea_) {
+    if (surfaceIsCurrent() && popupScrollArea_) {
       QPalette scrollPalette = popupScrollArea_->palette();
       scrollPalette.setColor(QPalette::Base, visualStyle_->popupBg);
       scrollPalette.setColor(QPalette::Window, visualStyle_->popupBg);
       popupStyleChanged |= setWidgetPaletteIfChanged(popupScrollArea_, scrollPalette);
-      if (QWidget* viewport = popupScrollArea_->viewport()) {
+      if (surfaceIsCurrent() && popupScrollArea_) {
+        const QPointer<QWidget> viewport = popupScrollArea_->viewport();
         popupStyleChanged |= setWidgetPaletteIfChanged(viewport, scrollPalette);
-        popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(viewport, true);
+        if (surfaceIsCurrent()) {
+          popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(viewport, true);
+        }
       }
     }
 
-    if (listView_) {
+    if (surfaceIsCurrent() && listView_) {
       QPalette listPalette = listView_->palette();
       listPalette.setColor(QPalette::Base, visualStyle_->popupBg);
       listPalette.setColor(QPalette::Window, visualStyle_->popupBg);
@@ -4957,10 +5047,13 @@ void AdSelect::applyVisualStyle() {
       listPalette.setColor(QPalette::Highlight, visualStyle_->optionSelectedBg);
       listPalette.setColor(QPalette::HighlightedText, visualStyle_->optionSelectedColor);
       popupStyleChanged |= setWidgetPaletteIfChanged(listView_, listPalette);
-      if (QWidget* viewport = listView_->viewport()) {
-        popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(viewport, true);
+      if (surfaceIsCurrent() && listView_) {
+        popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(listView_->viewport(), true);
       }
     }
+  }
+  if (!lifetime) {
+    return;
   }
 
   updateInteractionFocusOverlay();
@@ -5053,16 +5146,28 @@ void AdSelect::refreshRows() {
   }
 
   rows_ = nextRows;
+  const QPointer<AdSelect> lifetime(this);
+  const quint64 generation = popupReleaseGeneration_;
+  const auto refreshIsCurrent = [&]() { return lifetime && popupReleaseGeneration_ == generation; };
   if (listModel_) {
     listModel_->setRows(rows_);
   }
+  if (!refreshIsCurrent()) {
+    return;
+  }
   syncCurrentListRow(preservedCurrentValue, preserveScrollPosition);
+  if (!refreshIsCurrent()) {
+    return;
+  }
   syncPopupSelectionState();
   if (listView_ && listView_->viewport()) {
     syncPopupOptionCursor(listView_->viewport()->mapFromGlobal(QCursor::pos()));
   }
   if (popupIsVisible()) {
     syncPopupGeometry();
+    if (!refreshIsCurrent()) {
+      return;
+    }
   }
   if (preserveScrollPosition && preservedScrollValue >= 0 && popupScrollArea_) {
     if (QScrollBar* scrollBar = popupScrollArea_->verticalScrollBar()) {
@@ -5159,13 +5264,22 @@ void AdSelect::syncCurrentListRow(const QVariant& preferredValue, bool preserveS
 
   if (targetRow >= 0) {
     const QModelIndex targetIndex = listModel_->index(targetRow, 0);
-    listView_->setCurrentIndex(targetIndex);
-    if (mode_ == Mode::Single && listView_->selectionModel()) {
-      listView_->selectionModel()->select(targetIndex, QItemSelectionModel::ClearAndSelect);
+    const QPointer<AdSelect> lifetime(this);
+    const QPointer<QListView> view = listView_;
+    const auto viewIsCurrent = [&]() { return lifetime && view && listView_ == view; };
+    view->setCurrentIndex(targetIndex);
+    if (!viewIsCurrent()) {
+      return;
+    }
+    if (mode_ == Mode::Single && view->selectionModel()) {
+      view->selectionModel()->select(targetIndex, QItemSelectionModel::ClearAndSelect);
+      if (!viewIsCurrent()) {
+        return;
+      }
     }
     if (!preserveScrollPosition && popupScrollArea_) {
-      const QRect targetRect = listView_->visualRect(targetIndex);
-      if (targetRect.isValid()) {
+      const QRect targetRect = view->visualRect(targetIndex);
+      if (viewIsCurrent() && targetRect.isValid()) {
         const int margin = visualStyle_ ? std::max(2, visualStyle_->metrics.optionHeight / 2) : 8;
         popupScrollArea_->ensureVisible(targetRect.center().x(), targetRect.center().y(), 0,
                                         margin);
@@ -5364,7 +5478,7 @@ void AdSelect::toggleSelectionForOption(const Option& option) {
 }
 
 void AdSelect::ensurePopup() {
-  if (popup_) {
+  if (popup_ || releasingPopup_) {
     return;
   }
 
@@ -5401,7 +5515,7 @@ void AdSelect::ensurePopup() {
   listView_->setObjectName(QStringLiteral("adselect-list"));
   listView_->setModel(listModel_);
   listView_->setItemDelegate(itemDelegateOverride_ ? itemDelegateOverride_.data()
-                                                   : new OptionListDelegate(this));
+                                                   : new OptionListDelegate(this, listView_));
   listView_->setFrameShape(QFrame::NoFrame);
   listView_->setSelectionMode(mode_ == Mode::Single ? QAbstractItemView::SingleSelection
                                                     : QAbstractItemView::MultiSelection);
@@ -5437,7 +5551,12 @@ void AdSelect::ensurePopup() {
     toggleSelectionForOption(options_.at(modelRow.optionIndex));
   });
 
+  const QPointer<AdSelect> lifetime(this);
+  const QPointer<QWidget> surface(popup_);
   syncPopupExtraContentWidget();
+  if (!lifetime || !surface || popup_ != surface) {
+    return;
+  }
   applyVisualStyle();
   updateInputMode();
   updateAccessibility();
@@ -5548,22 +5667,42 @@ int AdSelect::popupContentWidthHint() const {
 }
 
 void AdSelect::syncPopupGeometry() {
-  if (!popup_ || !visualStyle_) {
+  if (!popup_ || !popupLayout_ || !visualStyle_) {
     return;
   }
 
-  const bool customEmpty = notFoundContentWidget_ && rows_.size() == 1 && rows_.first().empty;
-  if (notFoundContentWidget_) {
-    if (notFoundContentWidget_->parentWidget() != popup_) {
-      notFoundContentWidget_->setParent(popup_);
+  const QPointer<AdSelect> lifetime(this);
+  const QPointer<QWidget> surface(popup_);
+  // A synchronous widget event can release or replace the surface during layout.
+  const auto surfaceIsCurrent = [&]() { return lifetime && surface && popup_ == surface; };
+  const QPointer<QWidget> emptyContent(notFoundContentWidget_);
+  const bool customEmpty = emptyContent && rows_.size() == 1 && rows_.first().empty;
+  if (emptyContent) {
+    const auto emptyContentIsCurrent = [&]() {
+      return surfaceIsCurrent() && emptyContent && emptyContent == notFoundContentWidget_;
+    };
+    if (emptyContent->parentWidget() != surface) {
+      emptyContent->setParent(surface);
+      if (!emptyContentIsCurrent()) {
+        return;
+      }
     }
-    if (popupLayout_->indexOf(notFoundContentWidget_) < 0) {
-      popupLayout_->insertWidget(0, notFoundContentWidget_);
+    if (popupLayout_->indexOf(emptyContent) < 0) {
+      popupLayout_->insertWidget(0, emptyContent);
+      if (!emptyContentIsCurrent()) {
+        return;
+      }
     }
-    notFoundContentWidget_->setVisible(customEmpty);
+    emptyContent->setVisible(customEmpty);
+    if (!surfaceIsCurrent()) {
+      return;
+    }
   }
   if (popupScrollArea_) {
     popupScrollArea_->setVisible(!customEmpty);
+    if (!surfaceIsCurrent()) {
+      return;
+    }
   }
   int contentHeight = 0;
   if (rows_.isEmpty()) {
@@ -5580,20 +5719,30 @@ void AdSelect::syncPopupGeometry() {
   if (listView_) {
     const int listViewHeight = popupScrollArea_ ? targetListContentHeight : targetListHeight;
     setWidgetFixedHeightIfChanged(listView_, listViewHeight);
+    if (!surfaceIsCurrent()) {
+      return;
+    }
     listView_->updateGeometry();
   }
   if (popupScrollArea_) {
     setWidgetFixedHeightIfChanged(popupScrollArea_, targetListHeight);
+    if (!surfaceIsCurrent()) {
+      return;
+    }
     popupScrollArea_->updateGeometry();
   } else if (!listView_) {
     targetListHeight = 0;
   }
-  if (popupLayout_) {
-    popupLayout_->invalidate();
-    popupLayout_->activate();
+  popupLayout_->invalidate();
+  popupLayout_->activate();
+  if (!surfaceIsCurrent()) {
+    return;
   }
 
-  const QSize popupSizeHint = popup_->sizeHint();
+  const QSize popupSizeHint = surface->sizeHint();
+  if (!surfaceIsCurrent()) {
+    return;
+  }
   int popupW = detail::removeAntPopupShadowMargins(popupSizeHint).width();
   if (popupMatchSelectWidth_) {
     popupW = std::max(width(), popupWidth_ > 0 ? popupWidth_ : width());
@@ -5601,6 +5750,9 @@ void AdSelect::syncPopupGeometry() {
     popupW = popupWidth_;
   } else {
     popupW = std::max(popupW, popupContentWidthHint());
+    if (!surfaceIsCurrent()) {
+      return;
+    }
   }
   const int popupMinWidth = popupWidth_ > 0 ? 1 : 120;
   popupW = std::max(popupMinWidth, popupW);
@@ -5610,11 +5762,14 @@ void AdSelect::syncPopupGeometry() {
     const QMargins margins =
         detail::removeAntPopupShadowMarginsFromPadding(popupLayout_->contentsMargins());
     const int availableContentWidth = std::max(0, popupW - margins.left() - margins.right());
+    const int optionHeight = visualStyle_->metrics.optionHeight;
     const int bodyHeight =
         customEmpty
-            ? std::max(visualStyle_->metrics.optionHeight,
-                       boundedWidgetHeightHint(notFoundContentWidget_, availableContentWidth))
+            ? std::max(optionHeight, boundedWidgetHeightHint(emptyContent, availableContentWidth))
             : targetListHeight;
+    if (!surfaceIsCurrent()) {
+      return;
+    }
     popupH = margins.top() + bodyHeight + margins.bottom();
     // The popup is hidden while its opening geometry is calculated, so an
     // extra widget in the active layout is not yet visible through its parent.
@@ -5625,21 +5780,41 @@ void AdSelect::syncPopupGeometry() {
     }
   }
   const QSize visualPopupSize(popupW, std::max(1, popupH));
-  popup_->resize(detail::addAntPopupShadowMargins(visualPopupSize));
+  if (!surfaceIsCurrent()) {
+    return;
+  }
+  surface->resize(detail::addAntPopupShadowMargins(visualPopupSize));
+  if (!surfaceIsCurrent()) {
+    return;
+  }
 
   const bool useTopLevelToolLayer = popupLayerMode_ == PopupLayerMode::QtTool;
-  QWidget* popupParent = popup_->parentWidget();
+  QWidget* popupParent = surface->parentWidget();
   QWidget* scopeWindow = detail::resolvePopupScopeWindow(this);
   QWidget* expectedPopupParent = useTopLevelToolLayer ? nullptr : selectPopupContainer(this);
   if (popupParent != expectedPopupParent && scopeWindow) {
-    QScopedValueRollback<bool> hideGuard(suppressPopupHideClose_, true);
-    const bool wasVisible = popup_->isVisible();
-    popup_->setParent(expectedPopupParent,
-                      useTopLevelToolLayer ? adQtToolWindowFlags() : Qt::Widget);
+    const bool wasSuppressingHide = std::exchange(suppressPopupHideClose_, true);
+    const auto restoreHide = qScopeGuard([lifetime, wasSuppressingHide]() {
+      if (lifetime) {
+        lifetime->suppressPopupHideClose_ = wasSuppressingHide;
+      }
+    });
+    const bool wasVisible = surface->isVisible();
+    surface->setParent(expectedPopupParent,
+                       useTopLevelToolLayer ? adQtToolWindowFlags() : Qt::Widget);
+    if (!surfaceIsCurrent()) {
+      return;
+    }
     popupParent = expectedPopupParent;
     if (wasVisible) {
-      popup_->show();
-      popup_->raise();
+      surface->show();
+      if (!surfaceIsCurrent()) {
+        return;
+      }
+      surface->raise();
+      if (!surfaceIsCurrent()) {
+        return;
+      }
     }
   }
   if (!useTopLevelToolLayer && !popupParent) {
@@ -5657,10 +5832,16 @@ void AdSelect::syncPopupGeometry() {
   placementInput.popupSize = visualPopupSize;
   QScreen* toolScreen = screenAnchor.screen;
   if (useTopLevelToolLayer) {
-    if (toolScreen && popup_->isWindow() && popup_->screen() != toolScreen) {
-      popup_->setScreen(toolScreen);
+    if (toolScreen && surface->isWindow() && surface->screen() != toolScreen) {
+      surface->setScreen(toolScreen);
+      if (!surfaceIsCurrent()) {
+        return;
+      }
     }
-    detail::syncTopLevelToolTransientParent(popup_, scopeWindow);
+    detail::syncTopLevelToolTransientParent(surface, scopeWindow);
+    if (!surfaceIsCurrent()) {
+      return;
+    }
   }
   const QRect popupBounds = useTopLevelToolLayer
                                 ? (toolScreen ? toolScreen->availableGeometry()
@@ -5695,28 +5876,50 @@ void AdSelect::syncPopupGeometry() {
     popupTopLeft = detail::clampPopupTopLeft(popupTopLeft, visualPopupSize, placementInput.bounds);
   }
 
-  popup_->move(detail::antPopupShadowFrameTopLeftForVisualTopLeft(popupTopLeft));
+  surface->move(detail::antPopupShadowFrameTopLeftForVisualTopLeft(popupTopLeft));
 }
 
 void AdSelect::closePopup() { setOpenInternal(false, true); }
 
 void AdSelect::openPopup() {
-  if (disabled()) {
+  if (disabled() || releasingPopup_) {
     return;
   }
+  const QPointer<AdSelect> lifetime(this);
+  const quint64 generation = popupReleaseGeneration_;
+  const auto openingIsCurrent = [lifetime, generation]() {
+    return lifetime && lifetime->popupReleaseGeneration_ == generation;
+  };
   if (!open_) {
     emit popupOpening();
+  }
+  if (!openingIsCurrent()) {
+    return;
   }
   // Opening callbacks can refresh the selector and invalidate its containing layout. Settle that
   // layout before reading the anchor rectangle so the popup is never shown against stale geometry.
   if (QWidget* parent = parentWidget(); parent && parent->layout()) {
     parent->layout()->activate();
   }
+  if (!openingIsCurrent()) {
+    return;
+  }
   ensurePopup();
+  if (!openingIsCurrent() || !popup_) {
+    return;
+  }
   refreshRows();
+  if (!openingIsCurrent() || !popup_) {
+    return;
+  }
   rebuildPopupExtraContent();
+  if (!openingIsCurrent() || !popup_) {
+    return;
+  }
   syncPopupGeometry();
-  setOpenInternal(true, true);
+  if (openingIsCurrent() && popup_) {
+    setOpenInternal(true, true);
+  }
 }
 
 void AdSelect::setOpenInternal(bool value, bool emitSignal) {
@@ -5724,12 +5927,19 @@ void AdSelect::setOpenInternal(bool value, bool emitSignal) {
     return;
   }
 
+  const QPointer<AdSelect> lifetime(this);
   open_ = value;
 
   if (open_) {
     if (popup_) {
       popup_->show();
+      if (!lifetime || !open_ || !popup_) {
+        return;
+      }
       popup_->raise();
+      if (!lifetime || !open_) {
+        return;
+      }
     }
     detail::setPopupInteractionHostOpen(this, true);
     hasFocusWithin_ = true;
@@ -5745,6 +5955,9 @@ void AdSelect::setOpenInternal(bool value, bool emitSignal) {
     detail::setPopupInteractionHostOpen(this, false);
     if (popup_) {
       popup_->hide();
+      if (!lifetime) {
+        return;
+      }
     }
     if (popupLayerMode_ == PopupLayerMode::QtTool) {
       detail::releaseTopLevelToolResourcesOnHide(popup_);
@@ -5783,7 +5996,9 @@ void AdSelect::setOpenInternal(bool value, bool emitSignal) {
   if (emitSignal) {
     emit popupVisibleChanged(open_);
   }
-  syncTopLevelPopupTooltipRoute();
+  if (lifetime) {
+    syncTopLevelPopupTooltipRoute();
+  }
 }
 
 QObject* AdSelect::popupOwnerObject() const { return const_cast<AdSelect*>(this); }

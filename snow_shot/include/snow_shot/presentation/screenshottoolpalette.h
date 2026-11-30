@@ -348,6 +348,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setStylePreviewHandlers(std::function<bool(const SnowCanvasStyleEdit&)> preview,
                                  std::function<bool()> finish, std::function<void()> cancel);
     void cancelNumericSliderEdits();
+    void releaseCapturePopups();
     bool setShadowMargins(const QMargins& margins);
     bool setPhysicalScale(qreal scale);
     bool setScaleContext(const adqt::widgets::AdControlScaleContext& context);
@@ -766,7 +767,9 @@ class ScreenshotToolPalette final : public QWidget,
     void registerStyleFamily(QWidget* controls, std::initializer_list<Tool> tools);
     void replayMaterializedState(Tool tool);
     void clearSecondaryResourceBindings();
-    bool evictSecondaryToolbarContents();
+    enum class SecondaryToolbarEviction { ToolChange, CaptureEnd };
+    bool evictSecondaryToolbarContents(
+        SecondaryToolbarEviction reason = SecondaryToolbarEviction::ToolChange);
     bool evictStyleToolbarContentsExcept(QWidget* retainedControls, Tool retainedTool,
                                          bool finishReconcile = true);
     bool prepareStyleControlsForActivation(Tool destinationTool);
@@ -1329,6 +1332,7 @@ class ScreenshotToolPalette final : public QWidget,
     qint64 m_recordingDurationMilliseconds = 0;
     bool m_replayingMaterializedState = false;
     bool m_releasingSecondaryResources = false;
+    bool m_releasingCapturePopups = false;
     bool m_destroying = false;
     bool m_styleReconcilePending = false;
     std::optional<Tool> m_styleReconcileSource;

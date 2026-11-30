@@ -40,6 +40,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
 #include <QStackedLayout>
@@ -2566,20 +2567,44 @@ void AdColorPicker::setTriggerTextVisible(bool value) {
 bool AdColorPicker::popupVisible() const { return popover_ && popover_->isVisible(); }
 
 void AdColorPicker::setPopupVisible(bool value) {
+  if (closingPopupWithoutCommit_) {
+    return;
+  }
+  const QPointer<AdColorPicker> lifetime(this);
+  const quint64 generation = popupCloseGeneration_;
   if (value && !popupVisible()) {
     emit popupOpening();
+    if (!lifetime || generation != popupCloseGeneration_) {
+      return;
+    }
   }
   if (value) {
     ensurePopover();
+    if (!lifetime || generation != popupCloseGeneration_) {
+      return;
+    }
     ensureEditorUi();
-    attachPanelHostToPopover();
-  } else if (!popover_) {
+  }
+  if (lifetime && generation == popupCloseGeneration_ && popover_ && popupVisible() != value) {
+    popover_->setVisible(value);
+  }
+}
+
+void AdColorPicker::closePopupWithoutCommit() {
+  if (closingPopupWithoutCommit_) {
     return;
   }
-  if (popupVisible() == value) {
+  ++popupCloseGeneration_;
+  pendingEditingFinished_ = false;
+  if (!popover_) {
     return;
   }
-  popover_->setVisible(value);
+  closingPopupWithoutCommit_ = true;
+  const QPointer<AdColorPicker> lifetime(this);
+  popover_->hide();
+  if (lifetime && !popupVisible()) {
+    closingPopupWithoutCommit_ = false;
+  }
 }
 
 bool AdColorPicker::popupPrewarmEnabled() const { return popupPrewarmEnabled_; }
@@ -3402,25 +3427,10 @@ void AdColorPicker::ensurePopover() {
     popover_->setContentWidget(popoverContentStub_);
   }
 
-  connect(popover_, &AdPopover::visibilityRequested, this, [this](bool openValue) {
-    if (openValue && popover_ && !popover_->isVisible()) {
-      emit popupOpening();
-    }
-    if (openValue) {
-      if (!pickerPanel_) {
-        ensureEditorUi();
-      }
-      if (panelHost_) {
-        attachPanelHostToPopover();
-      }
-    }
-    if (!popover_ || popover_->isVisible() == openValue) {
-      return;
-    }
-    popover_->setVisible(openValue);
-  });
+  connect(popover_, &AdPopover::visibilityRequested, this, &AdColorPicker::setPopupVisible);
 
   connect(popover_, &AdPopover::visibleChanged, this, [this](bool openValue) {
+    const QPointer<AdColorPicker> lifetime(this);
     if (!openValue) {
       if (saturationPanel_) {
         saturationPanel_->clearBackgroundCache();
@@ -3431,8 +3441,15 @@ void AdColorPicker::ensurePopover() {
         emit editingFinished(toColorValue(pendingFinishedValue_));
       }
     }
-    emit popupVisibleChanged(openValue);
-    refreshTriggerInteractionStyle();
+    if (lifetime) {
+      emit popupVisibleChanged(openValue);
+    }
+    if (lifetime) {
+      refreshTriggerInteractionStyle();
+      if (!openValue) {
+        closingPopupWithoutCommit_ = false;
+      }
+    }
   });
 }
 
@@ -3851,7 +3868,7 @@ void AdColorPicker::ensureGradientUi() {
 }
 
 void AdColorPicker::commitFormatInputs() {
-  if (syncingControls_) {
+  if (syncingControls_ || closingPopupWithoutCommit_) {
     return;
   }
 
@@ -5775,7 +5792,7 @@ QColor AdColorPicker::currentEditableColor() const {
 
 void AdColorPicker::setCurrentEditableColor(const QColor& color, bool fromUser, bool emitCompleted,
                                             bool emitCssTextSignal) {
-  if (!color.isValid()) {
+  if (!color.isValid() || (fromUser && closingPopupWithoutCommit_)) {
     return;
   }
 
@@ -5829,7 +5846,7 @@ void AdColorPicker::setCurrentFromControls(bool emitCompleted, LivePanelSyncSour
 }
 
 void AdColorPicker::setGradientStopsFromSlider(const QList<double>& values, bool emitCompleted) {
-  if (syncingControls_ || values.isEmpty()) {
+  if (syncingControls_ || closingPopupWithoutCommit_ || values.isEmpty()) {
     return;
   }
 
@@ -6071,7 +6088,9 @@ ColorValue AdColorPicker::exportColorValue() const {
 
 void AdColorPicker::importColorValue(const ColorValue& value, bool fromUser, bool emitCompleted,
                                      bool emitCssTextSignal) {
-  Q_UNUSED(fromUser)
+  if (fromUser && closingPopupWithoutCommit_) {
+    return;
+  }
 
   const ColorValue previousValue = exportColorValue();
   const bool wasCleared = cleared_;
@@ -6089,14 +6108,19 @@ void AdColorPicker::importColorValue(const ColorValue& value, bool fromUser, boo
     return;
   }
 
+  const QPointer<AdColorPicker> lifetime(this);
+  const quint64 generation = popupCloseGeneration_;
   invalidateStyleCache();
   if (modeChangedByModel) {
     emit modeChanged(mode_);
+    if (!lifetime) {
+      return;
+    }
   }
   refreshPanelControlsFromState();
   refreshTriggerDisplay();
-  emitChangeSignals(emitCompleted, emitCssTextSignal);
-  if (!wasCleared && cleared_) {
+  emitChangeSignals(emitCompleted && generation == popupCloseGeneration_, emitCssTextSignal);
+  if (lifetime && !wasCleared && cleared_) {
     emit cleared();
   }
 }
@@ -6132,13 +6156,25 @@ void AdColorPicker::emitChangeSignals(bool emitCompleted, bool emitCssTextSignal
   const QString css = colorValueToCss(exported);
   const QString formatted = displayText();
 
+  const QPointer<AdColorPicker> lifetime(this);
+  const quint64 generation = popupCloseGeneration_;
   syncStateObject(exported, css, formatted);
+  if (!lifetime) {
+    return;
+  }
   emit valueChanged(toColorValue(exported));
+  if (!lifetime) {
+    return;
+  }
   if (emitCssTextSignal) {
     emit cssTextChanged(css);
+    if (!lifetime) {
+      return;
+    }
   }
   emit displayTextChanged(formatted);
-  if (emitCompleted) {
+  if (lifetime && emitCompleted && !closingPopupWithoutCommit_ &&
+      generation == popupCloseGeneration_) {
     if (popupVisible()) {
       pendingFinishedValue_ = exported;
       pendingEditingFinished_ = true;
@@ -6259,7 +6295,13 @@ void AdColorPicker::syncStateObject(const ColorValue& selection, const QString& 
     return;
   }
 
-  QScopedValueRollback<bool> guard(syncingStateObject_, true);
+  syncingStateObject_ = true;
+  const QPointer<AdColorPicker> lifetime(this);
+  const auto restoreSyncing = qScopeGuard([lifetime]() {
+    if (lifetime) {
+      lifetime->syncingStateObject_ = false;
+    }
+  });
   state_->applyNormalizedState(selection, mode_, modeOptions_, format_, allowClear_,
                                !disabledAlpha_, !disabledFormat_, activeStopIndex_, presets_,
                                cssText, displayText);

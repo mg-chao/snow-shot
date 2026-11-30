@@ -1705,6 +1705,9 @@ void syncScreenshotToolPaletteNumericSliders(QWidget* trigger) {
 }
 
 void cancelScreenshotToolPaletteNumericSliders(QWidget* scope) {
+    if (scope == nullptr) {
+        return;
+    }
     QList<QPointer<NumericSliderBinding>> bindings;
     for (auto* child : scope->findChildren<QWidget*>()) {
         if (auto* binding = numericSliderBinding(child))

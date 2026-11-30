@@ -16658,6 +16658,54 @@ void numericSettingsSlidersPreviewAndCommit() {
     simpleSetting(recording, "Recording start delay", 0, 10, delayEdits);
 }
 
+void endingCaptureDiscardsAnActiveNumericPopupPreview() {
+    using Tool = ScreenshotToolPalette::Tool;
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
+    ScreenshotToolPalette::Options options;
+    options.showMoveTool = true;
+    options.enableMoveOptionsToolbar = true;
+    ScreenshotToolPalette palette(options);
+    palette.setActiveTool(Tool::Move);
+    palette.setSelectionBackgroundOpacityState(20, true);
+    palette.resize(palette.contentSizeHint());
+    palette.move(QApplication::primaryScreen()->availableGeometry().center() -
+                 palette.rect().center());
+    palette.show();
+    QApplication::processEvents();
+
+    std::optional<int> preview;
+    int commits = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityPreviewChanged,
+                     &palette, [&](std::optional<int> value) { preview = value; });
+    QObject::connect(&palette, &ScreenshotToolPalette::selectionBackgroundOpacityChanged, &palette,
+                     [&](int) { ++commits; });
+    auto* trigger = numericControlWithLabel(palette, "Selection background opacity");
+    QPointer<adqt::widgets::AdPopover> popup = hoverNumericTrigger(trigger);
+    QPointer<QWidget> surface = popup->surfaceWidget();
+    QPointer<adqt::widgets::AdSlider> slider = numericSlider(popup->contentWidget());
+    require(slider && surface, "the preview fixture needs a numeric popup surface");
+    numericSliderPointer(slider, QEvent::MouseButtonPress, slider->rect().center());
+    numericSliderPointer(slider, QEvent::MouseMove, QPoint(slider->width(), slider->height() / 2));
+    require(preview == 100 && commits == 0, "the active slider must preview without committing");
+
+    palette.releaseCapturePopups();
+    require(!preview && commits == 0 && surface && !surface->isVisible(),
+            "capture cleanup must cancel the drag and hide the popup immediately");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!surface && !slider && popup && !popup->surfaceWidget() && !popup->contentWidget(),
+            "the reusable Move trigger must release its popup surface and slider");
+
+    palette.setActiveTool(Tool::Move);
+    QApplication::processEvents();
+    require(numericControlWithLabel(palette, "Selection background opacity") == trigger &&
+                hoverNumericTrigger(trigger) == popup,
+            "the next capture must reuse the Move trigger and its popup binding");
+    slider = numericSlider(popup->contentWidget());
+    require(slider && slider->value() == 20 && commits == 0,
+            "the next capture must open at the last committed slider value");
+}
+
 void selectionBackgroundBlurSliderPreviewsAndCommits() {
     const QPoint previousCursor = QCursor::pos();
     const auto restoreCursor = qScopeGuard([previousCursor] { QCursor::setPos(previousCursor); });
@@ -22176,6 +22224,7 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--popup-recovery-only"))) {
         tableBusyStatePreservesSiblingGroupPopovers();
         tableBusyStatePreservesSiblingGroupPopovers(true);
+        endingCaptureDiscardsAnActiveNumericPopupPreview();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--popover-lifecycle-only"))) {

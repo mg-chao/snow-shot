@@ -42,6 +42,7 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
     ~ScreenshotSelectionToolbarWidget() override;
 
     void resetForNewCapture();
+    void releaseCapturePopups();
     void prepareForDisplay();
     void prewarm();
     void setSelectionEditCapabilities(bool editable, bool resizable);
@@ -132,6 +133,7 @@ class ScreenshotSelectionToolbarWidget final : public QWidget {
     QPointer<QListView> m_aspectRatioPopupView;
     QPointer<QWidget> m_aspectRatioPopupWindow;
     QTimer* m_aspectRatioHoverCloseTimer = nullptr;
+    quint64 m_popupGeneration = 0;
     bool m_aspectRatioPopupHovered = false;
     QString m_aspectRatioValueBeforePopupActivation;
     std::optional<ScreenshotSelectionParams> m_previousQuickSet;

@@ -2,6 +2,7 @@
 
 #include "detail/overlay_accessibility.h"
 #include "detail/overlay_popup_surface.h"
+#include "detail/top_level_popup_window.h"
 #include "popover_style.h"
 #include "popup_placement.h"
 #include "theme/theme.h"
@@ -440,7 +441,7 @@ void AdPopover::setTriggers(Triggers value) {
 bool AdPopover::isVisible() const { return controller_ && controller_->popupVisible(); }
 
 void AdPopover::setVisible(bool value) {
-  if (!controller_) {
+  if (!controller_ || (releasingPopupResources_ && value)) {
     return;
   }
   explicitVisibleSet_ = true;
@@ -453,8 +454,36 @@ void AdPopover::hide() { setVisible(false); }
 
 void AdPopover::toggle() { setVisible(!isVisible()); }
 
+void AdPopover::releasePopupResources() {
+  if (releasingPopupResources_) {
+    return;
+  }
+  releasingPopupResources_ = true;
+  ++popupReleaseGeneration_;
+  const QPointer<AdPopover> lifetime(this);
+  const auto resetRelease = qScopeGuard([lifetime]() {
+    if (lifetime) {
+      lifetime->releasingPopupResources_ = false;
+    }
+  });
+  hide();
+  if (!lifetime) {
+    return;
+  }
+  releasePopupSurface();
+  if (!lifetime) {
+    return;
+  }
+  releaseFactoryContent();
+  if (lifetime && !contentWidget_ && !titleWidget_ && ownedWidgetParkingRoot_) {
+    auto* retiredRoot = ownedWidgetParkingRoot_.data();
+    ownedWidgetParkingRoot_.clear();
+    retiredRoot->deleteLater();
+  }
+}
+
 void AdPopover::preparePopup() {
-  if (!popupHasContent()) {
+  if (releasingPopupResources_ || !popupHasContent()) {
     return;
   }
   const QPointer<AdPopover> lifetime(this);
@@ -890,9 +919,20 @@ void AdPopover::setContentWidget(QWidget* widget) {
     return;
   }
   contentWidget_ = widget;
-  if (contentWidget_) {
-    contentWidget_->hide();
-    contentWidget_->setParent(ensureOwnedWidgetParkingRoot());
+  contentCreatedByFactory_ = updatingFactoryContent_ && contentWidget_;
+  if (const QPointer<QWidget> content = contentWidget_) {
+    const auto contentIsCurrent = [&]() {
+      return lifetime && content && contentWidget_ == content;
+    };
+    // A content event can retire the factory widget before installation completes.
+    content->hide();
+    if (!contentIsCurrent()) {
+      return;
+    }
+    content->setParent(ensureOwnedWidgetParkingRoot());
+    if (!contentIsCurrent()) {
+      return;
+    }
     bindOwnedWidgetDestroyed(contentWidget_, contentWidgetDestroyedConnection_, [this]() {
       contentCreatedByFactory_ = false;
       const QPointer<AdPopover> lifetime(this);
@@ -1675,8 +1715,19 @@ void AdPopover::ensurePopupSurface() {
 }
 
 void AdPopover::releasePopupSurface(bool surfaceBeingDestroyed) {
-  QPointer<AdPopover> lifetime(this);
-  QPointer<QWidget> surfaceToRelease = popupSurface_;
+  const QPointer<AdPopover> lifetime(this);
+  const QPointer<QWidget> surfaceToRelease = popupSurface_;
+  // Reparenting the content can destroy this popover after the surface is detached.
+  const auto retireSurface = qScopeGuard([surfaceToRelease, surfaceBeingDestroyed]() {
+    if (surfaceBeingDestroyed || !surfaceToRelease) {
+      return;
+    }
+    surfaceToRelease->hide();
+    if (surfaceToRelease) {
+      detail::releaseTopLevelToolResourcesOnHide(surfaceToRelease);
+      surfaceToRelease->deleteLater();
+    }
+  });
   if (surfaceToRelease) {
     // A retired surface must not release a replacement when deferred deletion runs.
     disconnect(surfaceToRelease.data(), nullptr, this, nullptr);
@@ -1718,15 +1769,6 @@ void AdPopover::releasePopupSurface(bool surfaceBeingDestroyed) {
     return;
   }
   reparentIfOwned(contentWidget_);
-  if (!lifetime) {
-    return;
-  }
-  if (surfaceToRelease && !surfaceBeingDestroyed) {
-    surfaceToRelease->hide();
-    if (surfaceToRelease) {
-      surfaceToRelease->deleteLater();
-    }
-  }
 }
 
 void AdPopover::syncPopupContent() {
@@ -1952,10 +1994,14 @@ void AdPopover::handleControllerPopupVisibleChanged(bool value) {
 }
 
 bool AdPopover::ensureFactoryContent() {
+  if (releasingPopupResources_) {
+    return false;
+  }
   if (contentWidget_ || !contentFactory_ || updatingFactoryContent_) {
     return true;
   }
   const QPointer<AdPopover> lifetime(this);
+  const quint64 generation = popupReleaseGeneration_;
   // Factories can replace the toolbar that owns this popover. Keep the callable
   // alive independently and never restore member state after owner deletion.
   const ContentFactory factory = contentFactory_;
@@ -1969,11 +2015,17 @@ bool AdPopover::ensureFactoryContent() {
   if (!lifetime) {
     return false;
   }
+  if (generation != popupReleaseGeneration_) {
+    if (content && contentWidget_ != content) {
+      content->deleteLater();
+    }
+    return false;
+  }
   if (!content) {
     return true;
   }
   setContentWidget(content);
-  if (!lifetime) {
+  if (!lifetime || generation != popupReleaseGeneration_) {
     return false;
   }
   contentCreatedByFactory_ = contentWidget_ == content;

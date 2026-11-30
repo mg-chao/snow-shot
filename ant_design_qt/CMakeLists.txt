@@ -667,6 +667,12 @@ if(ADQT_BUILD_TESTS)
                 customButtonHitAreaIgnoresNativeBevel -platform offscreen)
     add_test(NAME adqt-select-popup-lifetime-tests
         COMMAND adqt-qt-tool-popup-tests selectSurvivesPopupContainerDestructionOrder
+                releaseSelectResourcesBetweenSessions
+                selectCurrentRowChangeCanReleaseSurface
+                selectPaletteChangeCanReleaseSurface
+                selectPopupFactoryCanReleaseSurface
+                selectPopupContentEventsCanReleaseSurface
+                selectEmptyContentEventsCanReleaseSurface
                 -platform offscreen)
     add_test(NAME adqt-date-picker-popup-lifetime-tests
         COMMAND adqt-qt-tool-popup-tests --date-picker-popup-lifetime-only -platform offscreen)
@@ -689,6 +695,10 @@ if(ADQT_BUILD_TESTS)
                 popoverShowEventAllowsOwnerDeletion
                 popoverPropertyObserversAllowOwnerDeletion
                 recreateFactoryContentIsReleasedAfterHide
+                releasePopoverResourcesBetweenSessions
+                popoverContentReparentingCanDeleteOwnerDuringRelease
+                popoverFactoryContentEventsCanReleaseSurface
+                colorPickerCanSetValueAfterCancelingPopup
                 directContentRemainsCompatibleWithFactoryApi
                 colorPickerPrewarmCanBeDisabled -platform offscreen)
     set_tests_properties(adqt-popover-content-lifecycle-tests PROPERTIES LABELS "unit")

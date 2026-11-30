@@ -3,14 +3,20 @@
 #include "snow_shot/presentation/screenshotpresentationframescheduler.h"
 #include "snow_shot/presentation/screenshotoverlayinputhandler.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
+#include "widgets/button.h"
+#include "widgets/color_picker.h"
+#include "widgets/popover.h"
+#include "widgets/select.h"
 
 #include <QPainter>
 #include <QClipboard>
 #include <QMouseEvent>
 #include <QLabel>
+#include <QListView>
 #include <QEventLoop>
 #include <QPointer>
 #include <QTimer>
+#include <QWindow>
 
 #include <cmath>
 #include <cstdlib>
@@ -2328,6 +2334,111 @@ void destroyedPickerOwnersAndPopupEntryCancelPendingInput() {
                 fixture.coordinator.colorPicker()->isHidden(),
             "screenshot UI entry must cancel queued samples even while the picker is hidden");
 }
+
+void terminalOverlayHideReusesMoveControls() {
+    Fixture fixture;
+    fixture.coordinator.showToolbar();
+    auto* toolbar = fixture.coordinator.toolbar();
+    toolbar->setActiveTool(ScreenshotToolPalette::Tool::Move);
+    const auto name = QStringLiteral("screenshotMoveActionControls");
+    const QPointer<QWidget> moveRow = toolbar->findChild<QWidget*>(name);
+    require(moveRow && moveRow->isVisible(), "the Move options must be visible before capture end");
+
+    fixture.coordinator.hideOverlayWindows(fixture.displays);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!toolbar->isVisible() && moveRow && toolbar->findChild<QWidget*>(name) == moveRow,
+            "resetting the hidden toolbar must reuse the existing Move row");
+}
+
+void terminalOverlayHideReleasesCapturePopupResources() {
+    Fixture fixture;
+    fixture.coordinator.showToolbar();
+    auto* toolbar = fixture.coordinator.toolbar();
+    auto* selectionToolbar = fixture.coordinator.selectionToolbar();
+    auto* palette = toolbar->palette();
+    toolbar->setToolbarLayout(
+        {{{QStringLiteral("arrow"), QStringLiteral("line")}, {QStringLiteral("watermark")}}, {}});
+    auto* trigger =
+        palette->findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotArrowLineButton"));
+    require(trigger != nullptr, "the session fixture must have a drawing group");
+    auto* group = trigger->findChild<adqt::widgets::AdPopover*>();
+    require(group && !group->contentWidget() && !group->surfaceWidget(),
+            "a fresh group must begin without popup resources");
+    group->show();
+    QPointer<QWidget> groupSurface = group->surfaceWidget();
+    QPointer<QWindow> groupNative = groupSurface ? groupSurface->windowHandle() : nullptr;
+    require(groupSurface && groupSurface->isVisible() && groupNative,
+            "the group must create a native popup");
+    group->hide();
+
+    auto* select = selectionToolbar->findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotSelectionAspectRatioSelect"));
+    fixture.coordinator.setSelectionToolbarHidden(false);
+    selectionToolbar->setSelectionEditCapabilities(true, true);
+    selectionToolbar->setSelectionState(fixture.selection.pixelSelection(), false, 0, 0);
+    fixture.coordinator.showSelectionToolbar();
+    select->showPopup();
+    QPointer<QListView> ratioView = select->view();
+    require(select->popupVisible() && ratioView->isVisible(),
+            "the selection toolbar must open its aspect-ratio popup");
+
+    toolbar->setActiveTool(ScreenshotToolPalette::Tool::Watermark);
+    auto* picker = palette->findChild<adqt::widgets::AdColorPicker*>(
+        QStringLiteral("screenshotWatermarkColorPicker"));
+    require(picker != nullptr, "the session fixture must expose the watermark picker");
+    QPointer<adqt::widgets::AdColorPicker> retiredPicker(picker);
+    const auto originalColor = picker->value();
+    int completions = 0;
+    int effectPreviews = 0;
+    auto* canvas = fixture.overlay.canvas();
+    QObject::connect(palette, &ScreenshotToolPalette::watermarkPreviewChanged, canvas,
+                     &SnowCanvasWidget::previewCanvasWatermarkConfig);
+    QObject::connect(canvas, &SnowCanvasWidget::watermarkPreviewApplied, &fixture.overlay,
+                     [&effectPreviews] { ++effectPreviews; });
+    QObject::connect(picker, &adqt::widgets::AdColorPicker::editingFinished, &fixture.overlay,
+                     [&](const adqt::widgets::AdColorValue&) { ++completions; });
+    picker->setPopupVisible(true);
+    picker->commitValue(adqt::widgets::AdColorValue::solid(Qt::magenta));
+    picker->commitValue(adqt::widgets::AdColorValue::solid(Qt::cyan));
+    auto* colorPopup = picker->findChild<adqt::widgets::AdPopover*>();
+    QPointer<QWidget> colorSurface = colorPopup ? colorPopup->surfaceWidget() : nullptr;
+    require(picker->popupVisible() && colorSurface && colorSurface->isVisible() &&
+                picker->value() != originalColor && completions == 0,
+            "the open picker must be holding a preview pending popup completion");
+
+    require(effectPreviews == 1, "the second effect preview must be waiting for the next frame");
+
+    fixture.coordinator.hideOverlayWindowsImmediately(fixture.displays);
+    require(!toolbar->isVisible() && !select->popupVisible() && !picker->popupVisible() &&
+                !group->surfaceWidget() && completions == 0 && picker->value() == originalColor,
+            "terminal hide must retire popup surfaces and restore the committed watermark color");
+    for (int pass = 0; pass < 3; ++pass) {
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    require(!ratioView && !groupSurface && !groupNative && !colorSurface && !retiredPicker &&
+                completions == 0,
+            "popup content, containers, and native handles must be released before export ends");
+    QEventLoop frameLoop;
+    QTimer::singleShot(40, &frameLoop, &QEventLoop::quit);
+    frameLoop.exec();
+    require(effectPreviews == 1 &&
+                canvas->canvasWatermarkConfig().color == originalColor.solidColor,
+            "capture teardown must discard queued effect previews without changing settings");
+
+    fixture.coordinator.showOverlayWindows(fixture.displays,
+                                           ScreenshotOverlayShowMode::CapturedImage);
+    fixture.coordinator.showToolbar();
+    toolbar->setActiveTool(ScreenshotToolPalette::Tool::Watermark);
+    auto* freshPicker = palette->findChild<adqt::widgets::AdColorPicker*>(
+        QStringLiteral("screenshotWatermarkColorPicker"));
+    require(fixture.coordinator.toolbar() == toolbar && group->sourceWidget() == trigger &&
+                !group->surfaceWidget() && freshPicker && freshPicker->value() == originalColor,
+            "reusing the toolbar must restore lazy popups and the committed picker value");
+    group->show();
+    require(group->isVisible() && group->surfaceWidget() && group->contentWidget(),
+            "the group must recreate its surface and content when it first opens again");
+}
+
 void deferredToolbarRaiseEndsWithItsPresenter() {
     Fixture fixture;
     fixture.coordinator.showToolbar();
@@ -2394,6 +2505,11 @@ int main(int argc, char* argv[]) {
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
     selection_presentation_test::IsolatedStorage storage;
+    if (application.arguments().contains(QStringLiteral("--capture-popup-cleanup-only"))) {
+        terminalOverlayHideReusesMoveControls();
+        terminalOverlayHideReleasesCapturePopupResources();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--picker-drag-only"))) {
         selectionDragsKeepTheColorPickerOpaque();
         return 0;

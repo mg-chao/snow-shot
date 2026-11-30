@@ -1,6 +1,8 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QHelpEvent>
+#include <QItemSelectionModel>
+#include <QLabel>
 #include <QListView>
 #include <QMouseEvent>
 #include <QImage>
@@ -13,8 +15,11 @@
 #include <QStyleOption>
 #include <QTest>
 #include <QWidget>
+#include <QWindow>
 
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 #include "widgets/date_picker.h"
 #include "widgets/button.h"
@@ -94,6 +99,28 @@ void verifyNativeResourcesReleased(QWidget* surface) {
   QCOMPARE(surface->backingStore(), nullptr);
 }
 
+class ReleaseOnEvent final : public QObject {
+ public:
+  ReleaseOnEvent(QEvent::Type type, std::function<void()> release)
+      : type_(type), release_(std::move(release)) {}
+
+  bool released = false;
+
+ protected:
+  bool eventFilter(QObject* watched, QEvent* event) override {
+    if (event->type() == type_) {
+      watched->removeEventFilter(this);
+      released = true;
+      release_();
+    }
+    return false;
+  }
+
+ private:
+  QEvent::Type type_;
+  std::function<void()> release_;
+};
+
 }  // namespace
 
 class QtToolPopupTest final : public QObject {
@@ -136,6 +163,16 @@ class QtToolPopupTest final : public QObject {
   void retainedPopupCachesFollowVisibilityAndStayComponentLocal();
   void retainedFactoryContentIsLazyAndOwnerBound();
   void recreateFactoryContentIsReleasedAfterHide();
+  void releasePopoverResourcesBetweenSessions();
+  void popoverContentReparentingCanDeleteOwnerDuringRelease();
+  void popoverFactoryContentEventsCanReleaseSurface();
+  void releaseSelectResourcesBetweenSessions();
+  void selectCurrentRowChangeCanReleaseSurface();
+  void selectPaletteChangeCanReleaseSurface();
+  void selectPopupFactoryCanReleaseSurface();
+  void selectPopupContentEventsCanReleaseSurface();
+  void selectEmptyContentEventsCanReleaseSurface();
+  void colorPickerCanSetValueAfterCancelingPopup();
   void directContentRemainsCompatibleWithFactoryApi();
   void popoverDestructionAllowsUiEvents();
   void tooltipDestructionAllowsUiEvents();
@@ -1874,6 +1911,391 @@ void QtToolPopupTest::recreateFactoryContentIsReleasedAfterHide() {
   QVERIFY(popover.contentWidget());
   QCOMPARE(popover.contentWidget()->property("factoryGeneration").toInt(), 2);
   QVERIFY(popover.contentWidget()->findChild<QPushButton*>());
+}
+
+void QtToolPopupTest::releasePopoverResourcesBetweenSessions() {
+  QWidget host;
+  host.resize(640, 360);
+  QPushButton trigger(QStringLiteral("Open"), &host);
+  trigger.setGeometry(230, 90, 100, 32);
+  AdPopover popover(&trigger);
+  popover.setSourceWidget(&trigger);
+  popover.setPopupLayerMode(AdPopover::PopupLayerMode::QtTool);
+  popover.setHoverOpenDelayMs(50);
+  int creations = 0;
+  popover.setContentFactory([&creations]() {
+    auto* content = new QWidget;
+    content->setFixedSize(120, 48);
+    content->setProperty("creation", ++creations);
+    return content;
+  });
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (attempt == 0) {
+      popover.preparePopup();
+      QVERIFY(!popover.isVisible());
+    } else {
+      popover.show();
+      QTRY_VERIFY(popover.surfaceWidget() && popover.surfaceWidget()->isVisible());
+      QVERIFY(popover.surfaceWidget()->windowHandle());
+      if (attempt == 1) {
+        popover.hide();
+      }
+    }
+    QPointer<QWidget> content = popover.contentWidget();
+    QPointer<QWidget> surface = popover.surfaceWidget();
+    QPointer<QWindow> native = surface->windowHandle();
+    QVERIFY(content && surface);
+    popover.releasePopupResources();
+    QVERIFY(!popover.isVisible() && !popover.surfaceWidget() && !popover.contentWidget());
+    QVERIFY(!surface->isVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!content && !surface && !native);
+  }
+  QCOMPARE(creations, 3);
+
+  // Exercise hover deadlines with a synthetic pointer that cannot leave the test window.
+  if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+    QTest::mouseMove(&host, QPoint(10, 300));
+    QTest::mouseMove(&trigger, trigger.rect().center());
+    popover.releasePopupResources();
+    QTest::qWait(100);
+    QCOMPARE(creations, 3);
+    QVERIFY(!popover.isVisible());
+
+    QTest::mouseMove(&host, QPoint(10, 300));
+    QTest::mouseMove(&trigger, trigger.rect().center());
+  } else {
+    popover.show();
+  }
+  QTRY_VERIFY(popover.isVisible());
+  QCOMPARE(popover.contentWidget()->property("creation").toInt(), 4);
+
+  popover.releasePopupResources();
+  if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+    QTest::mouseMove(&host, QPoint(10, 300));
+    QTest::mouseMove(&trigger, trigger.rect().center());
+  }
+  connect(&popover, &AdPopover::popupOpening, &popover, &AdPopover::releasePopupResources,
+          Qt::SingleShotConnection);
+  popover.show();
+  QTest::qWait(2 * popover.hoverOpenDelayMs());
+  QVERIFY(!popover.isVisible() && !popover.surfaceWidget() && !popover.contentWidget());
+  QCOMPARE(creations, 4);
+
+  if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+    QTest::mouseMove(&host, QPoint(10, 300));
+    QTest::mouseMove(&trigger, trigger.rect().center());
+    QTRY_VERIFY(popover.isVisible());
+    QCOMPARE(creations, 5);
+  }
+}
+
+void QtToolPopupTest::popoverContentReparentingCanDeleteOwnerDuringRelease() {
+  QWidget host;
+  host.resize(640, 360);
+  QPushButton trigger(QStringLiteral("Open"), &host);
+  trigger.setGeometry(230, 90, 100, 32);
+  QPointer<AdPopover> popover = new AdPopover(&trigger);
+  popover->setSourceWidget(&trigger);
+  popover->setPopupLayerMode(AdPopover::PopupLayerMode::QtTool);
+  popover->setRetainNativeSurfaceOnHide(true);
+  auto* content = new QLabel(QStringLiteral("Content"));
+  popover->setContentWidget(content);
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+  popover->show();
+
+  QPointer<QWidget> surface = popover->surfaceWidget();
+  QVERIFY(surface && surface->isVisible());
+  QPointer<QWindow> native = surface->windowHandle();
+  QVERIFY(native);
+  ReleaseOnEvent filter(QEvent::ParentChange, [&] { delete popover.data(); });
+  content->installEventFilter(&filter);
+  popover->releasePopupResources();
+  QVERIFY(filter.released && !popover);
+
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QVERIFY(!surface && !native);
+}
+
+void QtToolPopupTest::popoverFactoryContentEventsCanReleaseSurface() {
+  for (const auto event : {QEvent::Hide, QEvent::ParentChange}) {
+    QWidget host;
+    host.resize(640, 360);
+    QPushButton trigger(QStringLiteral("Open"), &host);
+    trigger.setGeometry(230, 90, 100, 32);
+    AdPopover popover(&trigger);
+    popover.setSourceWidget(&trigger);
+    popover.setPopupLayerMode(AdPopover::PopupLayerMode::QtTool);
+
+    ReleaseOnEvent filter(event, [&] { popover.releasePopupResources(); });
+    QPointer<QLabel> content;
+    popover.setContentFactory([&]() {
+      content = new QLabel(QStringLiteral("Content"), &host);
+      content->show();
+      if (!filter.released) {
+        content->installEventFilter(&filter);
+      }
+      return content.data();
+    });
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+    popover.show();
+    QVERIFY(filter.released);
+    QVERIFY(!popover.isVisible() && !popover.surfaceWidget() && !popover.contentWidget());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!content);
+
+    popover.show();
+    QVERIFY(content && popover.contentWidget() == content && popover.isVisible());
+    QVERIFY(popover.surfaceWidget() && popover.surfaceWidget()->isVisible());
+  }
+}
+
+void QtToolPopupTest::releaseSelectResourcesBetweenSessions() {
+  QWidget host;
+  host.resize(640, 360);
+  AdSelect select(&host);
+  select.setGeometry(24, 24, 180, 32);
+  select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+  select.setOptions({makeOption(QStringLiteral("one"), QStringLiteral("One")),
+                     makeOption(QStringLiteral("two"), QStringLiteral("Two"))});
+  select.setCurrentValue(QStringLiteral("two"));
+  select.setPopupExtraContentFactory([](QWidget* parent) { return new QLabel(parent); });
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  select.showPopup();
+  QTRY_VERIFY(select.popupVisible());
+  QPointer<QWidget> oldSurface = selectPopupSurface(select);
+  QPointer<QListView> oldView = select.view();
+  QPointer<QWindow> oldNative = oldSurface->windowHandle();
+  QVERIFY(oldNative);
+  select.hidePopup();
+  select.releasePopupResources();
+  select.showPopup();
+  QTRY_VERIFY(select.popupVisible());
+  QVERIFY(select.view() != oldView);
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QVERIFY(!oldSurface && !oldView && !oldNative);
+  QVERIFY(select.popupVisible() && selectPopupSurface(select)->isVisible());
+  QCOMPARE(select.currentValue(), QVariant(QStringLiteral("two")));
+
+  select.releasePopupResources();
+  connect(&select, &AdSelect::popupOpening, &select, &AdSelect::releasePopupResources,
+          Qt::SingleShotConnection);
+  select.showPopup();
+  QVERIFY(!select.popupVisible());
+}
+
+void QtToolPopupTest::selectCurrentRowChangeCanReleaseSurface() {
+  QWidget host;
+  AdSelect select(&host);
+  select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+  select.setOptions({makeOption(QStringLiteral("one"), QStringLiteral("One")),
+                     makeOption(QStringLiteral("two"), QStringLiteral("Two"))});
+  select.setCurrentValue(QStringLiteral("two"));
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  for (bool reopen : {false, true}) {
+    QPointer<QListView> retired = select.view();
+    connect(
+        retired->selectionModel(), &QItemSelectionModel::currentChanged, &select,
+        [&] {
+          select.releasePopupResources();
+          if (reopen) select.showPopup();
+        },
+        Qt::SingleShotConnection);
+    select.showPopup();
+    QCOMPARE(select.popupVisible(), reopen);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!retired);
+    if (reopen) {
+      QCOMPARE(select.view()->currentIndex().data().toString(), QStringLiteral("Two"));
+    }
+  }
+}
+
+void QtToolPopupTest::selectPaletteChangeCanReleaseSurface() {
+  QWidget host;
+  host.resize(640, 360);
+  AdSelect select(&host);
+  select.setGeometry(24, 24, 180, 32);
+  select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+  select.setOptions({makeOption(QStringLiteral("one"), QStringLiteral("One"))});
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  select.showPopup();
+  AdSelect::SemanticStyles styles;
+  for (const QString& name :
+       {QStringLiteral("adselect-list-scroll"), QStringLiteral("adselect-list")}) {
+    QPointer<QWidget> surface = selectPopupSurface(select);
+    QVERIFY(surface && surface->isVisible());
+    auto* target = surface->findChild<QWidget*>(name);
+    QVERIFY(target);
+    ReleaseOnEvent filter(QEvent::PaletteChange, [&] { select.releasePopupResources(); });
+    target->installEventFilter(&filter);
+
+    const QColor background =
+        name == QStringLiteral("adselect-list-scroll") ? Qt::cyan : Qt::magenta;
+    styles.popup.backgroundColor = background;
+    select.setSemanticStyles(styles);
+    QVERIFY(filter.released && !select.popupVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!surface);
+
+    select.showPopup();
+    QVERIFY(select.popupVisible() && selectPopupSurface(select)->isVisible());
+    QCOMPARE(select.view()->palette().color(QPalette::Base), background);
+  }
+}
+
+void QtToolPopupTest::selectPopupFactoryCanReleaseSurface() {
+  QWidget host;
+  host.resize(640, 360);
+  AdSelect select(&host);
+  select.setGeometry(24, 24, 180, 32);
+  select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  QPointer<QWidget> retiredSurface;
+  QPointer<QLabel> retiredContent;
+  select.setPopupExtraContentFactory([&](QWidget* parent) {
+    retiredSurface = parent;
+    select.releasePopupResources();
+    retiredContent = new QLabel;
+    return retiredContent.data();
+  });
+  select.showPopup();
+  QVERIFY(!select.popupVisible());
+  QVERIFY(retiredSurface && !retiredSurface->isVisible() && retiredContent);
+
+  select.setPopupExtraContentFactory([](QWidget* parent) { return new QLabel(parent); });
+  select.showPopup();
+  QTRY_VERIFY(select.popupVisible());
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QVERIFY(!retiredSurface && !retiredContent && select.popupVisible());
+}
+
+void QtToolPopupTest::selectPopupContentEventsCanReleaseSurface() {
+  for (const auto event : {QEvent::Hide, QEvent::ParentChange}) {
+    QWidget host;
+    host.resize(640, 360);
+    AdSelect select(&host);
+    select.setGeometry(24, 24, 180, 32);
+    select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+    QPointer<QLabel> oldFooter;
+    select.setPopupExtraContentFactory([&](QWidget* parent) {
+      oldFooter = new QLabel(parent);
+      return oldFooter.data();
+    });
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    select.showPopup();
+    QVERIFY(select.popupVisible() && oldFooter && oldFooter->isVisible());
+    QPointer<QWidget> oldSurface = selectPopupSurface(select);
+
+    ReleaseOnEvent filter(event, [&] { select.releasePopupResources(); });
+    if (event == QEvent::Hide) {
+      oldFooter->installEventFilter(&filter);
+    }
+    QPointer<QLabel> replacement;
+    select.setPopupExtraContentFactory([&](QWidget*) {
+      replacement = new QLabel;
+      if (event == QEvent::ParentChange && !filter.released) {
+        replacement->installEventFilter(&filter);
+      }
+      return replacement.data();
+    });
+    QVERIFY(filter.released);
+    QVERIFY(!select.popupVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!oldSurface && !oldFooter && !replacement);
+
+    select.showPopup();
+    QVERIFY(select.popupVisible() && replacement && replacement->isVisible());
+  }
+}
+
+void QtToolPopupTest::selectEmptyContentEventsCanReleaseSurface() {
+  for (const auto event : {QEvent::ParentChange, QEvent::Hide}) {
+    QWidget host;
+    host.resize(640, 360);
+    AdSelect select(&host);
+    select.setGeometry(24, 24, 180, 32);
+    select.setPopupLayerMode(AdSelect::PopupLayerMode::QtTool);
+    auto* empty = new QLabel(QStringLiteral("Empty"), &select);
+    select.setNotFoundContentWidget(empty);
+    host.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&host));
+    QPointer<QWidget> oldSurface = selectPopupSurface(select);
+    QVERIFY(oldSurface);
+
+    if (event == QEvent::Hide) {
+      select.showPopup();
+      QVERIFY(select.popupVisible() && empty->isVisible());
+    }
+    ReleaseOnEvent filter(event, [&] { select.releasePopupResources(); });
+    empty->installEventFilter(&filter);
+    if (event == QEvent::ParentChange) {
+      select.showPopup();
+    } else {
+      select.setOptions({makeOption(QStringLiteral("one"), QStringLiteral("One"))});
+    }
+    QVERIFY(filter.released);
+    QVERIFY(!select.popupVisible() && !oldSurface->isVisible());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QVERIFY(!oldSurface);
+    QCOMPARE(select.notFoundContentWidget(), empty);
+
+    select.setOptions({});
+    select.showPopup();
+    QVERIFY(select.popupVisible() && empty->isVisible());
+  }
+}
+
+void QtToolPopupTest::colorPickerCanSetValueAfterCancelingPopup() {
+  using adqt::widgets::AdColorValue;
+  QWidget host;
+  host.resize(640, 360);
+  AdColorPicker picker(&host);
+  picker.setGeometry(24, 24, 90, 32);
+  picker.setValue(AdColorValue::solid(Qt::red));
+  host.show();
+  QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+  QSignalSpy changed(&picker, &AdColorPicker::valueChanged);
+  QSignalSpy finished(&picker, &AdColorPicker::editingFinished);
+  picker.setPopupVisible(true);
+  QTRY_VERIFY(picker.popupVisible());
+  picker.commitValue(AdColorValue::solid(Qt::magenta));
+  picker.closePopupWithoutCommit();
+  QVERIFY(!picker.popupVisible());
+  QCOMPARE(finished.size(), 0);
+
+  const auto nextValue = AdColorValue::solid(Qt::blue);
+  picker.setValue(nextValue);
+  QVERIFY(picker.value() == nextValue && picker.state()->value() == nextValue);
+  QCOMPARE(changed.size(), 2);
+  QCOMPARE(finished.size(), 0);
+
+  picker.setPopupVisible(true);
+  QTRY_VERIFY(picker.popupVisible());
+  picker.commitValue(AdColorValue::solid(Qt::green));
+  picker.setPopupVisible(false);
+  QCOMPARE(finished.size(), 1);
+
+  connect(&picker, &AdColorPicker::popupOpening, &picker, &AdColorPicker::closePopupWithoutCommit,
+          Qt::SingleShotConnection);
+  picker.setPopupVisible(true);
+  QVERIFY(!picker.popupVisible());
 }
 
 void QtToolPopupTest::directContentRemainsCompatibleWithFactoryApi() {

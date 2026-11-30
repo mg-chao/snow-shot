@@ -62,6 +62,7 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QSizePolicy>
 #include <QSignalBlocker>
 #include <QSpacerItem>
@@ -1453,6 +1454,57 @@ void ScreenshotToolPalette::setStylePreviewHandlers(
 
 void ScreenshotToolPalette::cancelNumericSliderEdits() {
     cancelScreenshotToolPaletteNumericSliders(this);
+}
+
+void ScreenshotToolPalette::releaseCapturePopups() {
+    if (m_releasingCapturePopups) {
+        return;
+    }
+    m_releasingCapturePopups = true;
+    const QPointer<ScreenshotToolPalette> lifetime(this);
+    const auto resetRelease = qScopeGuard([lifetime]() {
+        if (lifetime) {
+            lifetime->m_releasingCapturePopups = false;
+        }
+    });
+    evictSecondaryToolbarContents(SecondaryToolbarEviction::CaptureEnd);
+    if (!lifetime) {
+        return;
+    }
+    setSelectionBackgroundOpacityPreview(std::nullopt);
+    if (lifetime) {
+        emit selectionBackgroundBlurPreviewChanged(std::nullopt);
+    }
+    if (lifetime && m_cancelStylePreview) {
+        const auto cancel = m_cancelStylePreview;
+        cancel();
+    }
+    if (!lifetime) {
+        return;
+    }
+    // Group triggers live in the reusable main toolbar.
+    QList<QPointer<adqt::widgets::AdPopover>> groupPopovers;
+    if (m_tableQrPopover != nullptr) {
+        groupPopovers.append(m_tableQrPopover);
+    }
+    for (const auto& group : std::as_const(m_drawingToolGroups)) {
+        if (group.popover != nullptr) {
+            groupPopovers.append(group.popover);
+        }
+    }
+    for (const auto& group : std::as_const(m_actionToolGroups)) {
+        if (group.popover != nullptr && group.popover != m_tableQrPopover) {
+            groupPopovers.append(group.popover);
+        }
+    }
+    for (const auto& popover : std::as_const(groupPopovers)) {
+        if (!lifetime) {
+            return;
+        }
+        if (popover) {
+            popover->releasePopupResources();
+        }
+    }
 }
 
 ScreenshotToolPaletteNumericSliderConfig
@@ -8664,7 +8716,7 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_styleFamilyStates.clear();
 }
 
-bool ScreenshotToolPalette::evictSecondaryToolbarContents() {
+bool ScreenshotToolPalette::evictSecondaryToolbarContents(SecondaryToolbarEviction reason) {
     SNOW_SHOT_TOOLBAR_PERF_SCOPE("palette.evict_secondary_contents");
     if (m_releasingSecondaryResources ||
         (m_selectActionPanel == nullptr && m_rectangleStylePanel == nullptr)) {
@@ -8679,12 +8731,7 @@ bool ScreenshotToolPalette::evictSecondaryToolbarContents() {
         return false;
     }
 
-    closeScrollingSettings();
     m_releasingSecondaryResources = true;
-    m_styleReconcilePending = false;
-    m_styleReconcileSource.reset();
-    m_actionToolbarTargetVisible = false;
-    m_styleToolbarTargetVisible = false;
 
     QVector<QWidget*> widgets;
     const auto takeLayoutWidgets = [&widgets](QBoxLayout* layout) {
@@ -8708,29 +8755,75 @@ bool ScreenshotToolPalette::evictSecondaryToolbarContents() {
         takeLayoutItems(takeLayoutItems, layout);
         layout->invalidate();
     };
-    takeLayoutWidgets(m_selectActionLayout);
-    takeLayoutWidgets(m_rectangleStyleLayout);
+    const bool endingCapture = reason == SecondaryToolbarEviction::CaptureEnd;
+    // The idle toolbar reuses Move. Keep its row when it is the only materialized family.
+    const bool keepMoveRow = endingCapture && m_activeTool == Tool::Move &&
+                             m_moveOptionsToolbarVisible && m_moveActionControls != nullptr &&
+                             m_actionFamilyStates.size() == 1 && m_styleFamilyStates.isEmpty();
+    if (keepMoveRow) {
+        widgets.push_back(m_moveActionControls);
+    } else {
+        m_styleReconcilePending = false;
+        m_styleReconcileSource.reset();
+        m_actionToolbarTargetVisible = false;
+        m_styleToolbarTargetVisible = false;
+        takeLayoutWidgets(m_selectActionLayout);
+        takeLayoutWidgets(m_rectangleStyleLayout);
+    }
 
     // Close popups while their editor components and callbacks are still valid. This also
     // balances text-edit popup interactions before any owner subtree is detached or destroyed.
+    if (endingCapture) {
+        // Close editors with deferred commits before dismissing dialogs that can move focus.
+        for (QWidget* widget : std::as_const(widgets)) {
+            for (auto* picker : widget->findChildren<adqt::widgets::AdColorPicker*>()) {
+                picker->closePopupWithoutCommit();
+            }
+        }
+        cancelScreenshotToolPaletteNumericSliders(m_selectActionPanel);
+        cancelScreenshotToolPaletteNumericSliders(m_rectangleStylePanel);
+        m_styleControls->cancelWatermarkEdits();
+        const auto templateDialogs = {m_createDrawTemplateModal, m_deleteDrawTemplateModal};
+        for (const auto& dialog : templateDialogs) {
+            if (dialog) {
+                dialog->reject();
+            }
+        }
+    }
+    closeScrollingSettings();
+    const auto closeSelect = [endingCapture](adqt::widgets::AdSelect* select) {
+        if (endingCapture) {
+            select->releasePopupResources();
+        } else {
+            select->hidePopup();
+        }
+    };
     for (QWidget* widget : std::as_const(widgets)) {
         if (auto* select = qobject_cast<adqt::widgets::AdSelect*>(widget)) {
-            select->setPopupVisible(false);
+            closeSelect(select);
         }
-        const auto colorPickers = widget->findChildren<adqt::widgets::AdColorPicker*>();
-        for (adqt::widgets::AdColorPicker* picker : colorPickers) {
-            picker->setPopupVisible(false);
+        if (!endingCapture) {
+            for (auto* picker : widget->findChildren<adqt::widgets::AdColorPicker*>()) {
+                picker->setPopupVisible(false);
+            }
         }
-        const auto selects = widget->findChildren<adqt::widgets::AdSelect*>();
-        for (adqt::widgets::AdSelect* select : selects) {
-            select->setPopupVisible(false);
+        for (auto* select : widget->findChildren<adqt::widgets::AdSelect*>()) {
+            closeSelect(select);
         }
-        const auto popovers = widget->findChildren<adqt::widgets::AdPopover*>();
-        for (adqt::widgets::AdPopover* popover : popovers) {
-            popover->hide();
+        for (auto* popover : widget->findChildren<adqt::widgets::AdPopover*>()) {
+            if (endingCapture) {
+                popover->releasePopupResources();
+            } else {
+                popover->hide();
+            }
         }
     }
     m_styleControls->clearTextStylePopupInteractions();
+
+    if (keepMoveRow) {
+        m_releasingSecondaryResources = false;
+        return false;
+    }
 
     // Publish null palette bindings before destroying the child widget subtrees. Destruction can
     // synchronously invoke focus, popup, or layout callbacks. The style-component bindings stay

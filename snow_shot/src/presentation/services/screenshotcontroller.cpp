@@ -363,7 +363,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     [[nodiscard]] bool imageExportCurrent(quint64 generation) const;
     [[nodiscard]] bool imageExportNotificationCurrent(quint64 generation) const;
     [[nodiscard]] bool finishImageExport(quint64 generation);
-    void hideCapturePresentationImmediately();
     void detachCaptureForExport(
         ExportDetachMode mode = ExportDetachMode::Immediate,
         ScreenshotCaptureFocusDisposition focus = ScreenshotCaptureFocusDisposition::KeepCurrent);
@@ -1905,8 +1904,37 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
                 [this]() { handleCapturePresented(); },
                 [this]() { prepareGlobalMouseSelection(); },
                 [this]() { m_presentationServices->resetPresentation(); },
+                [this]() {
+#if SNOW_SHOT_ENABLE_QR_RECOGNITION
+                    cancelScheduledAutomaticQrRecognition();
+#endif
+                    // A recapture may be hiding the same windows that this session is retiring.
+                    // Release the native exclusion without restoring those windows.
+                    if (m_recaptureBusy) {
+                        m_recaptureHiddenWindows.clear();
+#ifdef Q_OS_MACOS
+                        m_recaptureKeyboardOwner.clear();
+#endif
+                        if (!m_captureWorkflow->recaptureInProgress()) {
+                            finishRecapture(false, false);
+                        }
+                    }
+                    cancelNativeImageDialog();
+                    clearCanvasColorSampling();
+                    if (m_colorPickerController != nullptr) {
+                        hideColorPicker();
+                    }
+                    if (m_selectionResizeWorkflow != nullptr) {
+                        m_selectionResizeWorkflow->cancel();
+                    }
+                },
             },
             [this]() {
+                if (m_scrollingCaptureController != nullptr &&
+                    m_scrollingCaptureController->active()) {
+                    // The toolbar is already hidden. Its reset belongs to overlay maintenance.
+                    m_scrollingCaptureController->stop(false);
+                }
                 if (m_overlayInputHandler != nullptr) {
                     m_overlayInputHandler->endCaptureSession();
                 }
@@ -1962,22 +1990,10 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
             [](bool) {},
 #endif
             [this]([[maybe_unused]] ScreenshotCaptureFocusDisposition focus) {
-#if SNOW_SHOT_ENABLE_QR_RECOGNITION
-                cancelScheduledAutomaticQrRecognition();
-#endif
-                // The workflow owns a recapture only after native acquisition starts.
-                if (m_recaptureBusy && !m_captureWorkflow->recaptureInProgress()) {
-                    m_recaptureHiddenWindows.clear();
-#ifdef Q_OS_MACOS
-                    m_recaptureKeyboardOwner.clear();
-#endif
-                    finishRecapture(false, false);
-                }
 #ifdef Q_OS_MACOS
                 m_sessionFocus->beforeHide(focus ==
                                            ScreenshotCaptureFocusDisposition::RestorePrevious);
 #endif
-                cancelNativeImageDialog();
             },
 #ifdef Q_OS_MACOS
             [this]() { m_sessionFocus->afterHide(); },
@@ -3246,40 +3262,21 @@ bool ScreenshotController::Impl::imageExportNotificationCurrent(quint64 generati
     return epoch != m_imageExportCaptureEpochs.cend() && epoch.value() == m_captureEpoch;
 }
 
-void ScreenshotController::Impl::hideCapturePresentationImmediately() {
-    SNOW_SHOT_PIN_PERF_SCOPE("controller.hide_presentation");
-    SNOW_SHOT_PIN_PERF_MILESTONE("controller.hide_presentation.enter");
-#if SNOW_SHOT_ENABLE_QR_RECOGNITION
-    cancelScheduledAutomaticQrRecognition();
-#endif
-    cancelNativeImageDialog();
-    if (m_colorPickerController != nullptr) {
-        hideColorPicker();
-    }
-    if (m_toolbarPresenter != nullptr) {
-        m_toolbarPresenter->hideSelectionToolbar();
-    }
-    if (m_overlayCoordinator != nullptr) {
-        m_overlayCoordinator->hideOverlayWindowsImmediately(m_displaySession);
-    }
-    SNOW_SHOT_PIN_PERF_MILESTONE("controller.hide_presentation.exit");
-}
-
 void ScreenshotController::Impl::detachCaptureForExport(ExportDetachMode mode,
                                                         ScreenshotCaptureFocusDisposition focus) {
-#ifdef Q_OS_MACOS
-    m_sessionFocus->beforeHide(focus == ScreenshotCaptureFocusDisposition::RestorePrevious);
-#endif
     cancelLivePinInitialization();
     SNOW_SHOT_PIN_PERF_SCOPE("controller.detach_capture");
     SNOW_SHOT_PIN_PERF_MILESTONE("controller.detach_capture.enter");
-    if (mode == ExportDetachMode::Immediate) {
-        hideCapturePresentationImmediately();
+    if (m_captureWorkflow != nullptr) {
+        SNOW_SHOT_PIN_PERF_SCOPE("controller.hide_presentation");
+        SNOW_SHOT_PIN_PERF_MILESTONE("controller.hide_presentation.enter");
+        m_captureWorkflow->prepareToEndCapture(focus);
+        SNOW_SHOT_PIN_PERF_MILESTONE("controller.hide_presentation.exit");
+        SNOW_SHOT_PIN_PERF_MILESTONE("controller.presentation_hidden");
     }
     if (m_scrollingCaptureController != nullptr) {
         m_scrollingCaptureController->detachPendingResultRequest();
     }
-    static_cast<void>(stopScrollingCapture(false));
     if (m_autoFilterController)
         m_autoFilterController->resetSession();
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
@@ -3671,9 +3668,7 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             return;
         }
         SNOW_SHOT_PIN_PERF_MILESTONE("controller.snapshot_requested");
-        hideCapturePresentationImmediately();
         detachCaptureForExport(ExportDetachMode::DeferredPresentation);
-        SNOW_SHOT_PIN_PERF_MILESTONE("controller.presentation_hidden");
         return;
     }
     [[maybe_unused]] const QRect perfSelection = m_selection.pixelSelection();
@@ -3787,8 +3782,6 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
         return;
     }
     SNOW_SHOT_PIN_PERF_MILESTONE("controller.export_scheduled");
-    hideCapturePresentationImmediately();
-    SNOW_SHOT_PIN_PERF_MILESTONE("controller.presentation_hidden");
     detachCaptureForExport(ExportDetachMode::DeferredPresentation);
 }
 
@@ -5634,11 +5627,8 @@ void ScreenshotController::Impl::cancelCapture() {
 }
 
 void ScreenshotController::Impl::cancelCaptureWithFocus(ScreenshotCaptureFocusDisposition focus) {
-#ifdef Q_OS_MACOS
-    m_sessionFocus->beforeHide(focus == ScreenshotCaptureFocusDisposition::RestorePrevious);
-#endif
     cancelLivePinInitialization();
-    hideCapturePresentationImmediately();
+    m_captureWorkflow->prepareToEndCapture(focus);
     if (m_shortcutExitConfirmation != nullptr) {
         m_shortcutExitConfirmation->dismiss();
     }
@@ -5648,10 +5638,8 @@ void ScreenshotController::Impl::cancelCaptureWithFocus(ScreenshotCaptureFocusDi
         m_autoFilterController->resetSession();
     }
     ++m_captureEpoch;
-    clearCanvasColorSampling();
     resetPendingCaptureRequest();
     invalidateRecognitionSession();
-    static_cast<void>(stopScrollingCapture(false));
     if (m_historyService != nullptr) {
         m_historyService->resetCaptureNavigation();
     }

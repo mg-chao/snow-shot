@@ -279,6 +279,7 @@ class ScreenshotToolPaletteStyleControls final {
     // model. The next materialization recreates controls from the retained
     // values.
     void releaseControlBindings();
+    void cancelWatermarkEdits();
     [[nodiscard]] bool stepStrokeWidth(int direction);
     bool handleAngleStrokeWidthWheel(const ScreenshotToolPaletteWheelPosition& position,
                                      int direction);
@@ -555,7 +556,6 @@ class ScreenshotToolPaletteStyleControls final {
     void refreshWatermarkOpacityMetrics(const ScreenshotToolPaletteButtonMetrics& metrics);
     void refreshSpotlightOpacityMetrics(const ScreenshotToolPaletteButtonMetrics& metrics);
     void notifyWatermarkConfigChanged(quint32 properties) const;
-    void notifyWatermarkPreviewChanged() const;
     void updateSequenceNumberStyleControls(quint32 groups = 0xffffffffu);
     void notifySequenceNumberStyleChanged(quint32 properties) const;
     void beginTextStylePopupInteraction(QObject* popup);
