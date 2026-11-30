@@ -27,11 +27,11 @@ QVector<QRectF> boundedPath(const QVector<QRectF>& canvasHitRects, const QRectF&
 void ScreenshotIntelligentSelectionModel::beginCaptureSession(SmartSelectionMode mode) {
     clearTransientState();
     m_mode = mode;
+    m_smartSelectionSuppressed = false;
 }
 
 void ScreenshotIntelligentSelectionModel::reset() {
-    clearTransientState();
-    m_mode = SmartSelectionMode::Disabled;
+    beginCaptureSession(SmartSelectionMode::Disabled);
 }
 
 void ScreenshotIntelligentSelectionModel::clearTransientState() {
@@ -49,6 +49,12 @@ void ScreenshotIntelligentSelectionModel::clearPress() {
     m_pressActive = false;
     m_pressPosition = QPointF();
     m_pressSelection = QRectF();
+}
+
+void ScreenshotIntelligentSelectionModel::setSmartSelectionSuppressed(bool suppressed) {
+    m_smartSelectionSuppressed = suppressed;
+    if (suppressed)
+        clearTransientState();
 }
 
 bool ScreenshotIntelligentSelectionModel::updateSmartSelectionMode(SmartSelectionMode mode) {
@@ -116,11 +122,11 @@ bool ScreenshotIntelligentSelectionModel::toggleSelectionTarget() {
 }
 
 bool ScreenshotIntelligentSelectionModel::smartSelectionEnabled() const {
-    return m_mode != SmartSelectionMode::Disabled;
+    return smartSelectionMode() != SmartSelectionMode::Disabled;
 }
 
 SmartSelectionMode ScreenshotIntelligentSelectionModel::smartSelectionMode() const {
-    return m_mode;
+    return m_smartSelectionSuppressed ? SmartSelectionMode::Disabled : m_mode;
 }
 
 ScreenshotIntelligentSelectionTarget ScreenshotIntelligentSelectionModel::selectionTarget() const {

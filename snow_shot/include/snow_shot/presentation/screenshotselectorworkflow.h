@@ -61,6 +61,7 @@ class ScreenshotSelectorWorkflow final {
     bool applyHitPath(const QVector<QRectF>& hitRects, quint32 displayId = 0);
     void clearSelection();
     [[nodiscard]] bool returnToSelection(const QPoint& physicalPoint);
+    void returnToManualSelection();
 
   private:
     ScreenshotSelectorWorkflowContext m_context;

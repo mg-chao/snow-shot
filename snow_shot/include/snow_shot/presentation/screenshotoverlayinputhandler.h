@@ -70,7 +70,7 @@ struct ScreenshotOverlayInputActions {
     };
     std::function<bool()> navigateHistoryPrevious = []() { return false; };
     std::function<bool()> navigateHistoryNext = []() { return false; };
-    std::function<bool()> returnToCurrentScreenshot = []() { return false; };
+    std::function<bool()> reselectHistoricalScreenshot = []() { return false; };
 
     std::function<void(ScreenshotOverlayWindow* overlay, const QPointF& localPosition)>
         updateColorPickerForOverlay = [](ScreenshotOverlayWindow*, const QPointF&) {};

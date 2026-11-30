@@ -570,6 +570,7 @@ void removedHistoryRecordRemainsADetachedSnapshot() {
         QThread::msleep(1);
     }
     require(ScreenshotHistoryServiceTestAccess::records(history).size() == 2 &&
+                history.viewingHistoricalScreenshot() &&
                 equalPixels(fixture.displays.displayAt(0).image, images[1]),
             "external removal changed the displayed snapshot or retained its metadata");
     // A removed snapshot uses the existing virtual position beyond retained history.
@@ -1414,8 +1415,8 @@ void multipleValidEntriesCanBeTraversed(const QString& root) {
     waitForNavigation(history, "newer entry navigation timed out");
     require(displays.displayAt(0).image.pixel(0, 0) == newerPixel,
             "newer traversal entry was not applied after direct navigation");
-    require(history.returnToCurrentScreenshot() && displays.displayAt(0).image == liveImage,
-            "direct return did not restore the live endpoint");
+    require(history.navigateNext() && displays.displayAt(0).image == liveImage,
+            "forward navigation did not restore the live endpoint");
 }
 
 void transientMcpDocumentPreservesUndoAndSources(const QString& root) {
@@ -1489,7 +1490,7 @@ void committedSelectionFollowsHistory(const QString& root) {
             "uncommitted exports and invalid history must not replace the previous selection");
     require(history.navigatePrevious(), "history navigation should start");
     waitForNavigation(history, "history navigation timed out");
-    require(history.returnToCurrentScreenshot(), "live screenshot should be restored");
+    require(history.navigateNext(), "live screenshot should be restored");
     require(history.latestSelectionParams(target) == lastExported,
             "browsing history must not replace the previous exported selection");
 }
@@ -1916,9 +1917,9 @@ void historyKeysOnlyWorkDuringSelectionStates() {
     int pauseCount = 0;
     int showToolbarCount = 0;
     int selectionConfirmedCount = 0;
-    int returnToCurrentCount = 0;
+    int historyReselectionChecks = 0;
     int returnToIntelligentCount = 0;
-    bool hasCurrentScreenshot = false;
+    bool viewingHistory = false;
     ScreenshotOverlayInputActions actions;
     actions.navigateHistoryPrevious = [&previousCount]() {
         ++previousCount;
@@ -1928,9 +1929,13 @@ void historyKeysOnlyWorkDuringSelectionStates() {
         ++nextCount;
         return true;
     };
-    actions.returnToCurrentScreenshot = [&returnToCurrentCount, &hasCurrentScreenshot]() {
-        ++returnToCurrentCount;
-        return hasCurrentScreenshot;
+    actions.reselectHistoricalScreenshot = [&]() {
+        ++historyReselectionChecks;
+        if (!viewingHistory)
+            return false;
+        selection.clearSelection();
+        interaction.returnToSelectionMode(false);
+        return true;
     };
     actions.returnToIntelligentSelection = [&returnToIntelligentCount](const QPoint&) {
         ++returnToIntelligentCount;
@@ -1982,20 +1987,25 @@ void historyKeysOnlyWorkDuringSelectionStates() {
     require((handler.handleRightClick(nullptr, QPointF(4, 4)) ==
              ScreenshotOverlayRightClickResult::Handled),
             "right-click did not handle manual selection");
-    require(returnToCurrentCount == 1,
+    require(historyReselectionChecks == 1,
             "right-click did not check for an active historical screenshot");
     require(returnToIntelligentCount == 1,
             "ordinary right-click did not return to intelligent selection");
 
-    hasCurrentScreenshot = true;
+    viewingHistory = true;
     require((handler.handleRightClick(nullptr, QPointF(4, 4)) ==
-             ScreenshotOverlayRightClickResult::Handled),
+             ScreenshotOverlayRightClickResult::ReselectingHistory),
             "right-click did not handle historical selection");
-    require(returnToCurrentCount == 2,
-            "historical right-click did not return to the current screenshot");
+    require(historyReselectionChecks == 2 && interaction.manualSelecting() &&
+                !selection.hasPixelSelection(),
+            "historical right-click did not clear the selection for manual reselection");
     require(returnToIntelligentCount == 1,
             "historical right-click incorrectly returned to intelligent selection");
 
+    require(dispatchShortcut(shortcutWindow, Qt::Key_Period) && nextCount == 2,
+            "forward history must remain available from an empty historical selection");
+
+    selection.setSelectionRect(QRectF(1, 2, 20, 21));
     static_cast<void>(interaction.enterSelectionDrag(ScreenshotSelectionDragMode::Marquee));
     require(dispatchShortcut(shortcutWindow, Qt::Key_Comma),
             "comma key was not handled during manual box selection");
@@ -2008,8 +2018,8 @@ void historyKeysOnlyWorkDuringSelectionStates() {
     interaction.confirmSelection();
     require(dispatchShortcut(shortcutWindow, Qt::Key_Period),
             "period key was not handled after confirming the selection");
-    require(nextCount == 2, "period key did not navigate history after selection confirmation");
-    require(pauseCount == 4,
+    require(nextCount == 3, "period key did not navigate history after selection confirmation");
+    require(pauseCount == 5,
             "history navigation did not consistently cancel smart selection requests");
 
     interaction.setCanvasTool(ScreenshotActiveTool::Shape);
@@ -4888,9 +4898,7 @@ struct RightClickReselectionFixture {
     ScreenshotIntelligentSelectionModel intelligent;
     ScreenshotInteractionState interaction;
     bool smart = false;
-    bool returningFromHistory = false;
-    bool historyConfirmed = true;
-    bool historyHasSelection = true;
+    bool viewingHistory = false;
     int reselections = 0;
     int historyChecks = 0;
     int confirmations = 0;
@@ -4931,16 +4939,14 @@ struct RightClickReselectionFixture {
             capture.sessionState = ScreenshotSessionState::OverlayVisible;
             return true;
         };
-        result.returnToCurrentScreenshot = [this] {
+        result.reselectHistoricalScreenshot = [this] {
             ++historyChecks;
-            if (!returningFromHistory)
+            if (!viewingHistory)
                 return false;
             selection.clearSelection();
-            if (historyHasSelection)
-                selection.setSelectionRect(QRectF(60, 50, 100, 80));
+            intelligent.setSmartSelectionSuppressed(true);
             interaction.returnToSelectionMode(false);
-            if (historyConfirmed)
-                interaction.confirmSelection();
+            capture.sessionState = ScreenshotSessionState::OverlayVisible;
             return true;
         };
         result.selectionConfirmed = [this] { ++confirmations; };
@@ -5197,29 +5203,64 @@ void explicitReselectionShortcutSupersedesPreviousTool() {
             "an explicit Move command must discard pending restoration before confirmation");
 }
 
-void historyReturnRestoresToolOnlyForConfirmedSelection() {
-    for (const bool confirmed : {false, true}) {
-        for (const bool hasSelection : {false, true}) {
-            RightClickReselectionFixture fixture(ScreenshotActiveTool::Angle);
-            fixture.returningFromHistory = true;
-            fixture.historyConfirmed = confirmed;
-            fixture.historyHasSelection = hasSelection;
-            require(fixture.input.handleRightClick(nullptr, QPointF(250, 220)) ==
-                            ScreenshotOverlayRightClickResult::Handled &&
-                        fixture.historyChecks == 1 && fixture.reselections == 0,
-                    "outside right click must preserve the existing history return path");
-            if (confirmed && hasSelection) {
-                fixture.requireRestored(ScreenshotActiveTool::Angle);
-            } else {
-                require(fixture.interaction.moveToolActive() && fixture.activatedTools.size() == 1,
-                        "empty or unconfirmed history return must defer tool restoration");
-                fixture.interaction.returnToSelectionMode(false);
-                fixture.selection.setSelectionRect(QRectF(70, 60, 160, 140));
-                fixture.input.confirmSelection();
-                fixture.requireRestored(ScreenshotActiveTool::Angle);
-            }
+void historicalReselectionRestoresToolAfterManualConfirmation() {
+    RightClickReselectionFixture fixture(ScreenshotActiveTool::Angle);
+    fixture.viewingHistory = true;
+    require(fixture.input.handleRightClick(nullptr, QPointF(80, 80)) ==
+                    ScreenshotOverlayRightClickResult::Ignored &&
+                fixture.historyChecks == 0 &&
+                fixture.interaction.activeTool() == ScreenshotActiveTool::Angle,
+            "inside right click must preserve the drawing tool when viewing history");
+    require(fixture.input.handleRightClick(nullptr, QPointF(250, 220)) ==
+                    ScreenshotOverlayRightClickResult::ReselectingHistory &&
+                fixture.historyChecks == 1 && fixture.reselections == 0 &&
+                fixture.interaction.manualSelecting() && !fixture.selection.hasPixelSelection() &&
+                fixture.activatedTools == QVector<ScreenshotActiveTool>{ScreenshotActiveTool::Move},
+            "outside right click must enter manual history reselection with Move");
+
+    class ReadySelector final : public ScreenshotSelectorServicePort {
+      public:
+        bool ready() const override {
+            return true;
         }
-    }
+        bool refreshInFlight() const override {
+            return false;
+        }
+        bool startRefresh(const QVector<std::uintptr_t>&) override {
+            return true;
+        }
+        bool requestHitTest(const QPoint&, ScreenshotSelectorHitTestMode) override {
+            ++requests;
+            return true;
+        }
+        int requests = 0;
+    } selector;
+    class NoExclusions final : public ScreenshotOverlayExclusionPort {
+      public:
+        QVector<std::uintptr_t> excludedHwnds(const ScreenshotDisplaySession&) const override {
+            return {};
+        }
+    } exclusions;
+    ScreenshotSelectorWorkflow workflow({fixture.capture,
+                                         selector,
+                                         exclusions,
+                                         fixture.displays,
+                                         fixture.geometry,
+                                         fixture.interaction,
+                                         fixture.selection,
+                                         fixture.intelligent,
+                                         {}});
+    workflow.updateSmartSelectionMode(snow_shot::SmartSelectionMode::Window);
+    workflow.handleRefreshFinished(true);
+    workflow.handleInitialResult(true, {QRectF(70, 60, 160, 140)});
+    require(fixture.interaction.manualSelecting() && !fixture.selection.hasPixelSelection() &&
+                !fixture.intelligent.smartSelectionEnabled() && selector.requests == 0,
+            "smart settings and late selector results must keep history reselection empty");
+
+    fixture.input.handleMousePress(nullptr, QPointF(70, 60));
+    fixture.input.handleMouseMove(nullptr, QPointF(229, 199));
+    fixture.input.handleMouseRelease(nullptr, QPointF(229, 199));
+    fixture.requireRestored(ScreenshotActiveTool::Angle);
 }
 
 void rightClickReselectionTests() {
@@ -5229,7 +5270,7 @@ void rightClickReselectionTests() {
     selectionShortcutsRestorePendingReselectionTool();
     rightClickReselectionCancellationAndSessionEndDiscardRestoration();
     explicitReselectionShortcutSupersedesPreviousTool();
-    historyReturnRestoresToolOnlyForConfirmedSelection();
+    historicalReselectionRestoresToolAfterManualConfirmation();
 }
 
 void scrollingCaptureRoutesEveryToolbarShortcut() {
@@ -8568,6 +8609,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (QCoreApplication::arguments().contains(QStringLiteral("--shortcut-input-only"))) {
+        historyKeysOnlyWorkDuringSelectionStates();
         selectAllShortcutSelectsCurrentScreenThenDesktop();
         selectAllShortcutWithSingleScreen();
         selectAllShortcutHandsConfirmedRegionToPendingRecording();

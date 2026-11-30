@@ -53,7 +53,7 @@ class ScreenshotHistoryService final : public QObject {
     [[nodiscard]] bool canNavigatePrevious();
     [[nodiscard]] bool navigatePrevious();
     [[nodiscard]] bool navigateNext();
-    [[nodiscard]] bool returnToCurrentScreenshot();
+    [[nodiscard]] bool viewingHistoricalScreenshot() const;
     [[nodiscard]] bool navigationInProgress() const;
     void resetCaptureNavigation();
     void drainPendingWrites();

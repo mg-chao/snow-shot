@@ -19,6 +19,7 @@ class ScreenshotIntelligentSelectionModel final {
     void clearTransientState();
     void clearHitPath();
     void clearPress();
+    void setSmartSelectionSuppressed(bool suppressed);
     [[nodiscard]] bool updateSmartSelectionMode(snow_shot::SmartSelectionMode mode);
 
     [[nodiscard]] bool applyCanvasHitPath(const QVector<QRectF>& canvasHitRects,
@@ -49,6 +50,7 @@ class ScreenshotIntelligentSelectionModel final {
     QVector<QRectF> m_hitRects;
     int m_index = -1;
     snow_shot::SmartSelectionMode m_mode = snow_shot::SmartSelectionMode::Disabled;
+    bool m_smartSelectionSuppressed = false;
     bool m_explicitSelection = false;
     bool m_pressActive = false;
     QPointF m_pressPosition;
