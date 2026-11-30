@@ -5,6 +5,7 @@ use crate::{
 };
 use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_video::*;
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, thiserror::Error)]
@@ -36,6 +37,33 @@ pub struct PixelBuffer {
     size: PixelSize,
     format: PixelFormat,
     color: ColorDescription,
+}
+
+/// An exclusively owned CoreVideo buffer mapped for immutable packed access.
+pub struct MappedPackedPixels {
+    storage: Arc<Storage>,
+    bytes: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: The retained buffer is locked read-only for the complete lifetime
+// of this view, and no other lease can access the buffer through this owner.
+unsafe impl Send for MappedPackedPixels {}
+unsafe impl Sync for MappedPackedPixels {}
+
+impl AsRef<[u8]> for MappedPackedPixels {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: The byte layout was validated while acquiring the read lock.
+        unsafe { std::slice::from_raw_parts(self.bytes.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for MappedPackedPixels {
+    fn drop(&mut self) {
+        unsafe {
+            CVPixelBufferUnlockBaseAddress(&self.storage.buffer, CVPixelBufferLockFlags::ReadOnly);
+        }
+    }
 }
 
 impl PixelBuffer {
@@ -99,6 +127,39 @@ impl PixelBuffer {
     /// Do not mutate the buffer. Retain this lease until asynchronous native reads complete.
     pub unsafe fn native_buffer(&self) -> &CVPixelBuffer {
         &self.storage.buffer
+    }
+
+    /// Borrow packed BGRA in place when the buffer has no other leases or row padding.
+    /// Return the original lease on unsupported layouts so callers can still copy it.
+    pub fn try_into_mapped_bgra(mut self) -> Result<MappedPackedPixels, Self> {
+        let Some(storage) = Arc::get_mut(&mut self.storage) else {
+            return Err(self);
+        };
+        let buffer = &storage.buffer;
+        let row_bytes = self.size.width as usize * 4;
+        let Some(len) = self.size.byte_len(4).ok() else {
+            return Err(self);
+        };
+        if self.format != PixelFormat::Bgra8
+            || CVPixelBufferIsPlanar(buffer)
+            || CVPixelBufferGetBytesPerRow(buffer) != row_bytes
+            || unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) }
+                != 0
+        {
+            return Err(self);
+        }
+        let bytes = NonNull::new(CVPixelBufferGetBaseAddress(buffer).cast::<u8>());
+        if let Some(bytes) = bytes.filter(|bytes| bytes.as_ptr().cast::<u32>().is_aligned())
+            && len <= isize::MAX as usize
+        {
+            return Ok(MappedPackedPixels {
+                storage: self.storage,
+                bytes,
+                len,
+            });
+        }
+        unsafe { CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) };
+        Err(self)
     }
 
     /// Copy packed planes into owned CPU memory, omitting native row padding.
@@ -348,7 +409,7 @@ mod tests {
     use objc2_core_foundation::{CFDictionary, CFNumber, CFType};
     use std::ptr::NonNull;
 
-    fn padded_bgra(width: usize, height: usize) -> PixelBuffer {
+    fn bgra_with_row_alignment(width: usize, height: usize) -> PixelBuffer {
         let alignment = CFNumber::new_i64(64);
         let attrs = CFDictionary::<CFType, CFType>::from_slices(
             &[unsafe { kCVPixelBufferBytesPerRowAlignmentKey }.as_ref()],
@@ -369,7 +430,6 @@ mod tests {
         let buffer = unsafe { CFRetained::from_raw(NonNull::new(out).unwrap()) };
         let image = unsafe { PixelBuffer::from_retained(buffer, ColorDescription::SRGB).unwrap() };
         let stride = unsafe { CVPixelBufferGetBytesPerRow(image.native_buffer()) };
-        assert!(stride > width * 4, "expected row padding, stride {stride}");
         unsafe {
             assert_eq!(
                 CVPixelBufferLockBaseAddress(
@@ -395,7 +455,11 @@ mod tests {
 
     #[test]
     fn packed_copy_drops_padding_and_swaps_in_one_pass() {
-        let image = padded_bgra(3, 2);
+        let image = bgra_with_row_alignment(3, 2);
+        assert_ne!(
+            unsafe { CVPixelBufferGetBytesPerRow(image.native_buffer()) },
+            3 * 4
+        );
         let mut packed = vec![0; 3 * 2 * 4];
         image.copy_packed(&mut packed, false).unwrap();
         assert_eq!(packed, image.to_cpu().unwrap().bytes.as_slice());
@@ -405,5 +469,18 @@ mod tests {
         crate::convert::swap_red_blue(&mut reference);
         assert_eq!(swapped, reference);
         assert!(image.copy_packed(&mut [0; 4], false).is_err());
+    }
+
+    #[test]
+    fn mapping_requires_unique_tightly_packed_storage() {
+        let padded = bgra_with_row_alignment(3, 2);
+        assert!(padded.try_into_mapped_bgra().is_err());
+
+        let packed = bgra_with_row_alignment(16, 2);
+        let mut expected = vec![0; 16 * 2 * 4];
+        packed.copy_packed(&mut expected, false).unwrap();
+        assert!(packed.clone().try_into_mapped_bgra().is_err());
+        let mapped = packed.try_into_mapped_bgra().ok().unwrap();
+        assert_eq!(mapped.as_ref(), expected);
     }
 }
