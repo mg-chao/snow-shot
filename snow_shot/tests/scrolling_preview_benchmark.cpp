@@ -110,7 +110,8 @@ int main(int argc, char** argv) {
                                          (update + 1) * kSourceRowsPerPreviewRow),
                                    update == 0 ? ScreenshotScrollingStitchChange::Initial
                                                : ScreenshotScrollingStitchChange::AppendedDown,
-                                   kSourceRowsPerPreviewRow, false, update == 0 ? 0 : 1);
+                                   {0, (update + 1) * kSourceRowsPerPreviewRow}, false,
+                                   update == 0 ? 0 : 1);
     }
     const double tiledMilliseconds = static_cast<double>(tiledTimer.nsecsElapsed()) / 1'000'000.0;
     const QImage tiled = thumbnail.previewImageForTesting();

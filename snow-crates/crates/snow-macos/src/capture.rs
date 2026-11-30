@@ -145,17 +145,21 @@ pub(crate) struct Prepared {
     color: ColorDescription,
 }
 
-pub(crate) struct DisplaySnapshotFilter(Retained<SCContentFilter>);
-// SAFETY: This wrapper exposes only the exclusion-free filter constructed below.
+pub(crate) struct SnapshotFilter(Retained<SCContentFilter>);
+// SAFETY: These filters are constructed once for one-shot capture.
 // Rust never mutates it or exposes it to a stream update. ScreenCaptureKit accepts
 // the filter for asynchronous screenshot capture, so native work can outlive the
 // caller's reference. Moving the wrapper transfers ownership of an immutable
 // NSObject reference, including its final release, without moving an active stream.
-unsafe impl Send for DisplaySnapshotFilter {}
+unsafe impl Send for SnapshotFilter {}
 
-impl DisplaySnapshotFilter {
-    pub(crate) fn new(content: &SCShareableContent, display_id: u32) -> MacResult<Self> {
+impl SnapshotFilter {
+    pub(crate) fn for_display(content: &SCShareableContent, display_id: u32) -> MacResult<Self> {
         display_filter(content, display_id, &[], &[]).map(Self)
+    }
+
+    pub(crate) fn for_window(content: &SCShareableContent, window_id: u32) -> MacResult<Self> {
+        window_filter(content, window_id, false).map(Self)
     }
 
     pub(crate) fn capture(
@@ -257,16 +261,27 @@ pub(crate) fn prepare_with(
             &options.excluded_windows,
             &options.excluded_processes,
         )?,
-        Target::Window(id) => unsafe {
-            let window = content
-                .windows()
-                .iter()
-                .find(|v| v.windowID() == id && (options.persistent_window || v.isOnScreen()))
-                .ok_or(MacError::TargetUnavailable)?;
-            SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window)
-        },
+        Target::Window(id) => window_filter(content, id, options.persistent_window)?,
     };
     prepare_configuration(options, filter)
+}
+
+fn window_filter(
+    content: &SCShareableContent,
+    id: u32,
+    persistent: bool,
+) -> MacResult<Retained<SCContentFilter>> {
+    unsafe {
+        let window = content
+            .windows()
+            .iter()
+            .find(|window| window.windowID() == id && (persistent || window.isOnScreen()))
+            .ok_or(MacError::TargetUnavailable)?;
+        Ok(SCContentFilter::initWithDesktopIndependentWindow(
+            SCContentFilter::alloc(),
+            &window,
+        ))
+    }
 }
 
 fn validate_stream_options(options: &CaptureConfig) -> MacResult<()> {

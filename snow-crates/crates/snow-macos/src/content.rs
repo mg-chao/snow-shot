@@ -242,6 +242,12 @@ pub(crate) fn fetch_shareable_content(
 pub fn displays(timeout: Duration) -> MacResult<Vec<DisplayInfo>> {
     displays_cancelable(timeout, &crate::CancellationToken::default())
 }
+
+/// The current primary Quartz display ID, without ScreenCaptureKit discovery.
+pub fn main_display_id() -> u32 {
+    CGMainDisplayID()
+}
+
 pub(crate) fn displays_cancelable(
     timeout: Duration,
     cancellation: &crate::CancellationToken,
@@ -250,7 +256,7 @@ pub(crate) fn displays_cancelable(
     displays_from(&content)
 }
 pub(crate) fn displays_from(content: &SCShareableContent) -> MacResult<Vec<DisplayInfo>> {
-    let primary = CGMainDisplayID();
+    let primary = main_display_id();
     unsafe {
         content
             .displays()

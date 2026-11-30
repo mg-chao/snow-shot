@@ -469,7 +469,7 @@ SnowCanvasRuntime::commitHostStripEdit(quint64 state, const SnowCanvasImageStrip
     const auto& bounds = edit.imageBoundsAfter;
     const auto axis = edit.axis == SnowCanvasImageStripEdit::Axis::Rows ? SNOW_IMAGE_STRIP_ROWS
                                                                         : SNOW_IMAGE_STRIP_COLUMNS;
-    const SnowImageStripEdit input{static_cast<std::uint32_t>(axis),
+    const SnowImageStripEdit input{static_cast<uint32_t>(axis),
                                    edit.dividingLine,
                                    edit.offset,
                                    bounds.left(),

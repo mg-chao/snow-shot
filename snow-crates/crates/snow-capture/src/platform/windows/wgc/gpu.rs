@@ -32,7 +32,13 @@ impl GpuWgcCapturer {
             monitor: monitor.handle.0 as usize,
             hdr_metadata: monitor.hdr_metadata,
         };
-        let mut worker = WgcWorker::new_with_device(target, Some(&device), acquisition)?;
+        let mut worker = WgcWorker::new_with_device(
+            target,
+            Some(&device),
+            WgcUpdateMode::default(),
+            WGC_FRAME_POOL_BUFFERS,
+            acquisition,
+        )?;
         worker.capture_mode = CaptureMode::Continuous;
         worker.resynchronize()?;
         Ok(Self {
@@ -61,8 +67,13 @@ impl GpuWgcCapturer {
         self.device.check().map_err(CaptureError::platform)?;
         let pumped = self.worker.pump_frames();
         if self.worker.closed || matches!(pumped, Err(CaptureError::AccessLost)) {
-            let mut worker =
-                WgcWorker::new_with_device(self.target, Some(&self.device), acquisition)?;
+            let mut worker = WgcWorker::new_with_device(
+                self.target,
+                Some(&self.device),
+                WgcUpdateMode::default(),
+                WGC_FRAME_POOL_BUFFERS,
+                acquisition,
+            )?;
             worker.capture_mode = CaptureMode::Continuous;
             worker.resynchronize()?;
             self.worker = worker;

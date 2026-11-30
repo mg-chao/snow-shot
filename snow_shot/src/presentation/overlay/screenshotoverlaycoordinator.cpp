@@ -241,7 +241,7 @@ void ScreenshotOverlayCoordinator::setScrollingCaptureMode(
 
 void ScreenshotOverlayCoordinator::setScrollingResultPreview(
     const ScreenshotDisplaySession& displaySession, const QImage& image, const QRectF& canvasRect,
-    std::optional<Qt::Orientation> cropGuide) {
+    const ScreenshotScrollingCropGuides& cropGuides) {
     const QRectF selection = canvasRect.normalized();
     if (image.isNull() || !selection.isValid() || selection.isEmpty()) {
         clearScrollingResultPreview(displaySession);
@@ -271,7 +271,8 @@ void ScreenshotOverlayCoordinator::setScrollingResultPreview(
             return;
         }
         if (selection.intersects(ScreenshotGeometryMapper::displayCanvasRect(display))) {
-            overlay->setScrollingResultPreview(image, selection, overlay == statusOwner, cropGuide);
+            overlay->setScrollingResultPreview(image, selection, overlay == statusOwner,
+                                               cropGuides);
         } else {
             overlay->clearScrollingResultPreview();
         }

@@ -2,7 +2,7 @@
 //! desktop points; native surfaces and per-source timestamps remain explicit.
 use crate::{
     MacError, MacResult,
-    capture::{CaptureConfig, DisplaySnapshotFilter, NativeFrame, Target, VideoStream},
+    capture::{CaptureConfig, NativeFrame, SnapshotFilter, Target, VideoStream},
     compositor::{Compositor, Layer},
     content::{self, DisplayInfo, SharedSnapshot, WindowProbe},
     deadline::Deadline,
@@ -427,7 +427,7 @@ struct DisplaySnapshotKey {
     topology: u64,
 }
 
-struct DisplaySnapshotCache<F = DisplaySnapshotFilter> {
+struct DisplaySnapshotCache<F = SnapshotFilter> {
     entry: Option<(DisplaySnapshotKey, F)>,
 }
 
@@ -522,6 +522,23 @@ fn topology() -> MacResult<u64> {
     Ok(TOPOLOGY.load(Ordering::Acquire))
 }
 
+struct WindowSnapshot {
+    filter: SnapshotFilter,
+    probe: WindowProbe,
+    topology: u64,
+    inspected_at: Instant,
+}
+
+const WINDOW_REINSPECTION_INTERVAL: Duration = Duration::from_millis(250);
+
+fn probe_matches_plan(probe: WindowProbe, plan: &Plan) -> bool {
+    let source = plan.transform.source;
+    probe.on_screen
+        && plan.sources.first().and_then(|source| source.process_id) == Some(probe.process_id)
+        && (probe.x, probe.y, probe.width, probe.height)
+            == (source.x, source.y, source.width, source.height)
+}
+
 pub struct DesktopSession {
     config: DesktopConfig,
     plan: Plan,
@@ -537,6 +554,7 @@ pub struct DesktopSession {
     window_probe: Option<WindowProbe>,
     pending_content: Option<SharedSnapshot>,
     display_snapshot: Option<DisplaySnapshotCache>,
+    window_snapshot: Option<WindowSnapshot>,
     exclusion_control: Option<ExclusionControl>,
     exclusion_flight: Option<ExclusionFlight>,
     required_excluded_windows: Vec<u32>,
@@ -547,7 +565,7 @@ impl DesktopSession {
         Self::new_internal(config, false)
     }
 
-    /// Prepare an exclusion-free display filter alongside the initial layout.
+    /// Prepare an exclusion-free native filter alongside the initial layout.
     /// The filter does not hold an open stream or retain any captured pixels.
     pub fn new_for_snapshots(config: DesktopConfig) -> MacResult<Self> {
         Self::new_internal(config, true)
@@ -567,7 +585,7 @@ impl DesktopSession {
         let mut plan = Plan::resolve_with(&config, &layout_content)?;
         let display_snapshot = if prepare_snapshot_filter {
             complete_display_snapshot(&config, &plan).map(|display_id| DisplaySnapshotCache {
-                entry: DisplaySnapshotFilter::new(&layout_content, display_id)
+                entry: SnapshotFilter::for_display(&layout_content, display_id)
                     .ok()
                     .map(|filter| {
                         (
@@ -616,6 +634,22 @@ impl DesktopSession {
             DesktopTarget::Window(WindowId(id)) => content::probe_window(id),
             _ => None,
         };
+        let inspected_at = Instant::now();
+        let window_snapshot = match (prepare_snapshot_filter, config.target, window_probe) {
+            (true, DesktopTarget::Window(WindowId(id)), Some(probe))
+                if !config.persistent_window && probe_matches_plan(probe, &plan) =>
+            {
+                SnapshotFilter::for_window(&layout_content, id)
+                    .ok()
+                    .map(|filter| WindowSnapshot {
+                        filter,
+                        probe,
+                        topology,
+                        inspected_at,
+                    })
+            }
+            _ => None,
+        };
         Ok(Self {
             latest: vec![None; plan.sources.len()],
             config,
@@ -627,10 +661,11 @@ impl DesktopSession {
             generation: 1,
             configuration_pending: true,
             failure: None,
-            inspected_at: Instant::now(),
+            inspected_at,
             window_probe,
             pending_content,
             display_snapshot,
+            window_snapshot,
             exclusion_control: None,
             exclusion_flight: None,
             required_excluded_windows: Vec::new(),
@@ -858,7 +893,7 @@ impl DesktopSession {
         }
         let current = topology()?;
         let window_check = matches!(self.config.target, DesktopTarget::Window(_))
-            && self.inspected_at.elapsed() >= Duration::from_millis(250);
+            && self.inspected_at.elapsed() >= WINDOW_REINSPECTION_INTERVAL;
         if current == self.topology && !window_check {
             return Ok(());
         }
@@ -1187,11 +1222,30 @@ impl DesktopSession {
                 |filter| filter.capture(&options, deadline),
                 || {
                     let content = snapshot_content(pending, config, deadline)?;
-                    DisplaySnapshotFilter::new(&content, display_id)
+                    SnapshotFilter::for_display(&content, display_id)
                 },
             )?;
             self.latest[0] = Some(frame);
             return Ok(());
+        }
+        // A direct window request plans and captures back to back. The
+        // retained filter carries no raster and is consumed on the first
+        // attempt. Check the window identity and bounds before using it.
+        if let Some(window) = self.window_snapshot.take()
+            && let DesktopTarget::Window(WindowId(id)) = self.config.target
+            && window.topology == self.topology
+            && window.inspected_at.elapsed() < WINDOW_REINSPECTION_INTERVAL
+            && content::probe_window(id) == Some(window.probe)
+        {
+            match window.filter.capture(&self.capture_config(0), deadline) {
+                Ok(frame) => {
+                    self.latest[0] = Some(frame);
+                    return Ok(());
+                }
+                // A rejected prepared filter can fall back within this deadline.
+                Err(MacError::Inactive | MacError::TargetUnavailable) => {}
+                Err(error) => return Err(error),
+            }
         }
         let content = snapshot_content(&mut self.pending_content, &self.config, deadline)?;
         for i in 0..self.plan.sources.len() {
@@ -1308,6 +1362,7 @@ impl DesktopSession {
         self.streams.clear();
         self.latest.fill(None);
         self.previous = None;
+        self.window_snapshot = None;
     }
     pub fn active_sources(&self) -> usize {
         self.streams.len()
@@ -1377,6 +1432,34 @@ mod tests {
             }],
         }
     }
+    #[test]
+    fn a_prepared_window_must_match_the_planned_process_visibility_and_geometry() {
+        let plan = live_window_plan();
+        let probe = live_window_probe();
+        assert!(probe_matches_plan(probe, &plan));
+        assert!(!probe_matches_plan(
+            WindowProbe {
+                process_id: 8,
+                ..probe
+            },
+            &plan
+        ));
+        assert!(!probe_matches_plan(
+            WindowProbe {
+                on_screen: false,
+                ..probe
+            },
+            &plan
+        ));
+        assert!(!probe_matches_plan(
+            WindowProbe {
+                width: 101.0,
+                ..probe
+            },
+            &plan
+        ));
+    }
+
     fn live_window_probe() -> WindowProbe {
         WindowProbe {
             process_id: 7,
@@ -1509,6 +1592,7 @@ mod tests {
             window_probe: None,
             pending_content: None,
             display_snapshot: None,
+            window_snapshot: None,
             exclusion_control: None,
             exclusion_flight: None,
             required_excluded_windows: Vec::new(),

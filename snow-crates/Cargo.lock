@@ -2142,6 +2142,8 @@ dependencies = [
  "image",
  "nalgebra",
  "num_cpus",
+ "objc2-core-foundation",
+ "objc2-core-video",
  "proptest",
  "rayon",
  "rustc-hash",

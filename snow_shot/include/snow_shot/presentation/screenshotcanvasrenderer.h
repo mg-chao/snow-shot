@@ -5,6 +5,7 @@
 #include "snow_draw_engine_qt/snow_canvas_snapping.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
+#include "snow_shot/presentation/screenshotscrollingtypes.h"
 #include "snow_shot/presentation/screenshotselectioneffectgeometry.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/presentation/screenshottextannotationrenderer.h"
@@ -153,7 +154,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
         return m_imageSource;
     }
     void setScrollingResultPreview(QImage image, const QRectF& canvasRect,
-                                   std::optional<Qt::Orientation> cropGuide = std::nullopt);
+                                   const ScreenshotScrollingCropGuides& cropGuides = {});
     void clearScrollingResultPreview();
     [[nodiscard]] bool hasScrollingResultPreview() const;
     void setImageViewportPhysicalSize(const QSize& size);
@@ -340,7 +341,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     mutable bool m_opaqueCoverageValid = false;
     QImage m_scrollingResultPreviewImage;
     QRectF m_scrollingResultPreviewCanvasRect;
-    std::optional<Qt::Orientation> m_scrollingCropGuide;
+    ScreenshotScrollingCropGuides m_scrollingCropGuides;
     QSize m_imageViewportPhysicalSize;
     std::optional<QRectF> m_pinnedViewportRect;
     std::optional<QRectF> m_pinnedContentClip;

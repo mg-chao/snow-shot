@@ -676,6 +676,20 @@ where
         }
     }
 
+    #[cfg(windows)]
+    fn park_snapshot(&mut self, output: &mut OutputHistoryCache<K>) -> bool {
+        if self.capturers.len() != 1
+            || !self
+                .capturers
+                .values_mut()
+                .all(|capturer| capturer.park_after_snapshot())
+        {
+            return false;
+        }
+        output.clear();
+        true
+    }
+
     fn active_capture_access_count(&self) -> usize {
         self.capturers
             .values()
@@ -935,6 +949,15 @@ impl CaptureSessionRuntime {
             Self::Region(runtime) => runtime.release_idle_resources(),
         }
     }
+
+    #[cfg(windows)]
+    fn park_snapshot(&mut self) -> bool {
+        match self {
+            Self::Monitor(runtime) => runtime.capturers.park_snapshot(&mut runtime.output),
+            Self::Window(runtime) => runtime.capturers.park_snapshot(&mut runtime.output),
+            Self::Region(_) => false,
+        }
+    }
 }
 
 impl CaptureSession {
@@ -1021,6 +1044,10 @@ impl CaptureSession {
         }
         self.release_capture_access();
         self.runtime.release_idle_resources();
+        self.clear_snapshot_cursor_state();
+    }
+
+    fn clear_snapshot_cursor_state(&mut self) {
         self.cursor_fallback_sampler = None;
         self.cursor_projector = CursorProjector::new();
         self.latest_cursor_shape = None;
@@ -1217,15 +1244,24 @@ impl CaptureSession {
         let result = {
             let deadline = deadline.unwrap_or_else(|| FirstFrameDeadline::snapshot(&self.target));
             deadline.bind_cancellation(cancellation.clone());
-            self.with_first_frame_deadline(deadline, capture)
+            self.with_acquisition(Acquisition::one_shot(deadline), capture)
         };
         #[cfg(not(windows))]
         let result = capture(self);
         self.config.pending_screen_color_transform = None;
+        #[cfg(windows)]
+        let parked = result.is_ok()
+            && self.config.mode == CaptureMode::Snapshot
+            && self.runtime.park_snapshot();
+        #[cfg(not(windows))]
+        let parked = false;
         // Native snapshots are already prepared. Re-enumerating after releasing
         // them would delay cancellation and could reject a valid captured frame
         // after its target moves or disappears.
-        let reset = if self.native.is_some()
+        let reset = if parked {
+            self.clear_snapshot_cursor_state();
+            Ok(())
+        } else if self.native.is_some()
             || matches!(&result, Err(error) if error.first_frame_timeout_kind().is_some())
         {
             self.release_idle_resources();
@@ -1679,7 +1715,7 @@ impl CaptureSession {
             let result = if self.config.acquisition.deadline().is_some() {
                 capture(self)
             } else {
-                self.with_first_frame_deadline(deadline.clone(), capture)
+                self.with_acquisition(Acquisition::new(Some(deadline.clone())), capture)
             };
             return match result {
                 Err(error) if error.first_frame_timeout_kind().is_some() => {
@@ -1695,15 +1731,12 @@ impl CaptureSession {
     }
 
     #[cfg(windows)]
-    fn with_first_frame_deadline<T>(
+    fn with_acquisition<T>(
         &mut self,
-        deadline: FirstFrameDeadline,
+        acquisition: Acquisition,
         work: impl FnOnce(&mut Self) -> T,
     ) -> T {
-        let previous = std::mem::replace(
-            &mut self.config.acquisition,
-            Acquisition::new(Some(deadline)),
-        );
+        let previous = std::mem::replace(&mut self.config.acquisition, acquisition);
         let result = work(self);
         self.config.acquisition = previous;
         result
@@ -2345,6 +2378,8 @@ mod tests {
         capture_calls: usize,
         release_calls: usize,
         fail_capture: bool,
+        #[cfg(windows)]
+        can_park: bool,
         cursor_visibility: Vec<bool>,
         live_profiles: Vec<Option<u32>>,
     }
@@ -2431,6 +2466,15 @@ mod tests {
             let mut state = self.state.lock().unwrap();
             state.active = false;
             state.release_calls += 1;
+        }
+
+        #[cfg(windows)]
+        fn park_after_snapshot(&mut self) -> bool {
+            if !self.state.lock().unwrap().can_park {
+                return false;
+            }
+            self.release_capture_access();
+            true
         }
 
         fn capture_access_active(&self) -> bool {
@@ -3395,6 +3439,28 @@ mod tests {
         assert_eq!(session.active_capture_access_count(), 0);
         state.lock().unwrap().fail_capture = false;
         assert!(session.capture_snapshot(false, Default::default()).is_ok());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_parks_prepared_capturer_with_no_access_or_frame_history() -> CaptureResult<()> {
+        let state = Arc::new(Mutex::new(LifecycleState {
+            can_park: true,
+            ..Default::default()
+        }));
+        let mut session = lifecycle_session(Arc::clone(&state))?;
+        session.prewarm_environment()?;
+        for _ in 0..2 {
+            let frame = session.capture_snapshot(false, Default::default())?;
+            assert_eq!(frame.dimensions(), (4, 4));
+            assert_eq!(session.active_capture_access_count(), 0);
+            assert!(session.monitor_output_cache_is_empty());
+        }
+        let state = state.lock().unwrap();
+        assert_eq!(state.prewarm_calls, 1);
+        assert_eq!(state.capture_calls, 2);
+        assert!(!state.active);
         Ok(())
     }
 

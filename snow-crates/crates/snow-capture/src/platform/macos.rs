@@ -311,26 +311,39 @@ impl MonitorCapturer for MacCapturer {
             // Frame clones share immutable storage and detach on future writes.
             frame = cached;
         } else {
-            frame = reuse.unwrap_or_else(Frame::empty);
-            frame.prepare_for_overwrite(
-                size.width,
-                size.height,
-                self.options.output_pixel_format,
-            )?;
-            match native.image.copy_packed(frame.as_mut_bytes(), swap) {
-                Ok(()) => {}
-                Err(snow_media::macos::PixelBufferError::Conversion(_)) => {
-                    let cpu = native
-                        .image
-                        .to_cpu()
-                        .map_err(|error| CaptureError::platform(anyhow::anyhow!(error)))?;
-                    copy_cpu_pixels(&cpu, &mut frame)?;
-                    if swap {
-                        snow_media::convert::swap_red_blue(frame.as_mut_bytes());
+            let pixels = if !swap && self.options.workload == CaptureWorkload::Snapshot {
+                // The result owns the snapshot. Release the session's copy of
+                // its lease before attempting to map the immutable native pixels.
+                self.session.release_capture_access();
+                native.image.try_into_mapped_bgra()
+            } else {
+                Err(native.image)
+            };
+            frame = match pixels {
+                Ok(mapped) => Frame::from_mapped_bgra(size.width, size.height, mapped)?,
+                Err(image) => {
+                    let mut frame = reuse.unwrap_or_else(Frame::empty);
+                    frame.prepare_for_overwrite(
+                        size.width,
+                        size.height,
+                        self.options.output_pixel_format,
+                    )?;
+                    match image.copy_packed(frame.as_mut_bytes(), swap) {
+                        Ok(()) => {}
+                        Err(snow_media::macos::PixelBufferError::Conversion(_)) => {
+                            let cpu = image
+                                .to_cpu()
+                                .map_err(|error| CaptureError::platform(anyhow::anyhow!(error)))?;
+                            copy_cpu_pixels(&cpu, &mut frame)?;
+                            if swap {
+                                snow_media::convert::swap_red_blue(frame.as_mut_bytes());
+                            }
+                        }
+                        Err(error) => return Err(CaptureError::platform(anyhow::anyhow!(error))),
                     }
+                    frame
                 }
-                Err(error) => return Err(CaptureError::platform(anyhow::anyhow!(error))),
-            }
+            };
         }
         frame.metadata = Default::default();
         if let Some(time) = native.source_times.iter().max_by(|a, b| {
