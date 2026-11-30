@@ -187,10 +187,7 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_BENCHMARKS)
         OUTPUT_NAME snow-scene-order-benchmark
     )
     add_executable(snow-canvas-smart-erase-benchmark
-        tests/snow_canvas_smart_erase_benchmark.cpp
-        src/rendering/snow_canvas_smart_erase_algorithm.cpp
-        src/rendering/snow_canvas_display_item.cpp
-        src/rendering/snow_canvas_render_geometry.cpp)
+        tests/snow_canvas_smart_erase_benchmark.cpp)
     target_include_directories(snow-canvas-smart-erase-benchmark PRIVATE
         include
         ${SNOW_CANVAS_QT_PRIVATE_SOURCE_DIRS}
@@ -198,8 +195,7 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_BENCHMARKS)
         "${CMAKE_CURRENT_SOURCE_DIR}/../test-support"
     )
     target_link_libraries(snow-canvas-smart-erase-benchmark PRIVATE
-        snow_draw_engine_c snow_canvas_image $<BUILD_INTERFACE:snow_pixel_buffer>
-        Qt6::Widgets opencv_core opencv_imgproc
+        snow_draw_engine_qt_canvas opencv_core opencv_imgproc
     )
     if(WIN32)
         target_link_libraries(snow-canvas-smart-erase-benchmark PRIVATE psapi)
@@ -810,18 +806,12 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:opencv_core>")
 
     add_executable(snow-canvas-smart-erase-quality-tests
-        tests/snow_canvas_smart_erase_quality_tests.cpp
-        src/rendering/snow_canvas_smart_erase_algorithm.cpp
-        src/rendering/snow_canvas_display_item.cpp
-        src/rendering/snow_canvas_render_geometry.cpp)
+        tests/snow_canvas_smart_erase_quality_tests.cpp)
     target_include_directories(snow-canvas-smart-erase-quality-tests PRIVATE
         include ${SNOW_CANVAS_QT_PRIVATE_SOURCE_DIRS}
         "${CMAKE_CURRENT_SOURCE_DIR}/crates/snow-draw-engine-c/include")
     target_link_libraries(snow-canvas-smart-erase-quality-tests PRIVATE
-        # snow_canvas_render_geometry resolves text paint bounds through the
-        # engine's C ABI, so the Rust static library must be linked in.
-        snow_draw_engine_c snow_canvas_image $<BUILD_INTERFACE:snow_pixel_buffer>
-        Qt6::Widgets opencv_core opencv_imgproc)
+        snow_draw_engine_qt_canvas)
     add_test(NAME snow-canvas-smart-erase-quality-tests COMMAND snow-canvas-smart-erase-quality-tests)
     set_tests_properties(snow-canvas-smart-erase-quality-tests PROPERTIES TIMEOUT 180 LABELS unit
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:opencv_core>")

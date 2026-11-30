@@ -467,9 +467,9 @@ SnowCanvasRuntime::commitHostStripEdit(quint64 state, const SnowCanvasImageStrip
     if (!isOwnerThread() || !installRaster)
         return SnowCanvasStripResult::Failed;
     const auto& bounds = edit.imageBoundsAfter;
-    const SnowImageStripEdit input{edit.axis == SnowCanvasImageStripEdit::Axis::Rows
-                                       ? SNOW_IMAGE_STRIP_ROWS
-                                       : SNOW_IMAGE_STRIP_COLUMNS,
+    const auto axis = edit.axis == SnowCanvasImageStripEdit::Axis::Rows ? SNOW_IMAGE_STRIP_ROWS
+                                                                        : SNOW_IMAGE_STRIP_COLUMNS;
+    const SnowImageStripEdit input{static_cast<std::uint32_t>(axis),
                                    edit.dividingLine,
                                    edit.offset,
                                    bounds.left(),

@@ -31,6 +31,15 @@ bool grayscaleMaskedAvx2(ConstImageView source, ImageView destination, AlphaView
 bool invertMaskedAvx2(ConstImageView source, ImageView destination, AlphaView mask, int maskOriginX,
                       int maskOriginY, int left, int top, int right, int bottom, int strengthMix);
 bool copyRowsAvx2(ConstImageView source, ImageView destination, int beginRow, int endRow);
+void blendMosaicRowAvx2(QRgb* destination, const QRgb* samples, const uchar* mask, int count,
+                        int mix);
+int embossSpanAvx2(const QRgb* negative, const QRgb* positive, const QRgb* center,
+                   QRgb* destination, const uchar* mask, int count, const double* response,
+                   int mix);
+bool horizontalSmallBoxBlurAvx2(ConstImageView source, ImageView destination, int radius,
+                                int beginRow, int endRow);
+int verticalBoxBlurAvx2(ConstImageView source, ImageView destination, int radius,
+                        std::uint32_t reciprocal, int beginRow, int endRow);
 bool downsampleFourTapAvx2(ConstImageView source, int sourceLeft, int sourceTop, int sourceRight,
                            int sourceBottom, ImageView destination, int factor, int beginRow,
                            int endRow);

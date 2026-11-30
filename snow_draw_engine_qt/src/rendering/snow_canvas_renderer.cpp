@@ -3229,8 +3229,7 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                 }
             }
             bool renderedContent = reusedPreLayer || hasBackgroundContent;
-            std::shared_ptr<const snow_canvas_filter_tile_cache::Entry> pristineEntry;
-            const QImage* pristineBackground = nullptr;
+            QImage pristineBackground;
             bool pristineLookupAttempted = false;
             for (std::size_t position = replayStartPosition; position < expandedStream.size();) {
                 const std::uint32_t index = expandedStream[position];
@@ -3251,11 +3250,11 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                             pristineLookupAttempted = true;
                             pristineBackground = snow_canvas_background_restore::originalBackground(
                                 request, surfaceGeometry.pixelBounds, devicePixelRatio, workspace,
-                                pristineEntry, g_filterDiagnostics);
+                                g_filterDiagnostics);
                         }
-                        if (pristineBackground != nullptr) {
+                        if (!pristineBackground.isNull()) {
                             snow_canvas_background_restore::apply(
-                                *pristineBackground, scene, item, geometry, displayInfo,
+                                pristineBackground, scene, item, geometry, displayInfo,
                                 surfaceGeometry.pixelBounds, devicePixelRatio, penMaskAtlas,
                                 workspace, execution, g_filterDiagnostics);
                         }

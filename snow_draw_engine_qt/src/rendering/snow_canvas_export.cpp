@@ -242,7 +242,9 @@ void renderRuntimeScene(QPainter& painter, const ExportProjection& projection,
     request.forceBackgroundRaster = backgroundRenderer && requiresBackgroundRaster(displayCache);
     request.replaceTargetPixels =
         exposed == nullptr && (backgroundRenderer != nullptr || !background.isNull());
-    request.eagerlyClearTransparentScratch = request.replaceTargetPixels;
+    // Direct source replay can start from zeroed pages supplied by the scratch allocator.
+    request.eagerlyClearTransparentScratch =
+        request.replaceTargetPixels && backgroundRenderer == nullptr;
     request.backgroundRenderer = backgroundRenderer;
     request.backgroundContext = backgroundContext;
     request.smartErase = smartErase;

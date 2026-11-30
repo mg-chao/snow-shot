@@ -39,6 +39,7 @@ inline constexpr auto invertRectSimd = invertRectNeon;
 inline constexpr auto grayscaleMaskedSimd = grayscaleMaskedNeon;
 inline constexpr auto invertMaskedSimd = invertMaskedNeon;
 inline constexpr auto downsampleFourTapSimd = downsampleFourTapNeon;
+inline constexpr auto verticalBoxBlurSimd = verticalBoxBlurNeon;
 inline constexpr auto interpolateAndBlendConstantSimd = interpolateAndBlendConstantNeon;
 inline constexpr auto interpolateAndBlendMaskedSimd = interpolateAndBlendMaskedNeon;
 #else
@@ -50,6 +51,7 @@ inline constexpr auto invertRectSimd = invertRectAvx2;
 inline constexpr auto grayscaleMaskedSimd = grayscaleMaskedAvx2;
 inline constexpr auto invertMaskedSimd = invertMaskedAvx2;
 inline constexpr auto downsampleFourTapSimd = downsampleFourTapAvx2;
+inline constexpr auto verticalBoxBlurSimd = verticalBoxBlurAvx2;
 inline constexpr auto interpolateAndBlendConstantSimd = interpolateAndBlendConstantAvx2;
 inline constexpr auto interpolateAndBlendMaskedSimd = interpolateAndBlendMaskedAvx2;
 #endif

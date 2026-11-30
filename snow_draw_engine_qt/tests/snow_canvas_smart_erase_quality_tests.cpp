@@ -301,7 +301,7 @@ void optimizedSearchAndVoting() {
         options.parallelVoting = true;
         const auto parallel = reconstructWithOptions(item, sources, cancelled, options);
         require(parallel.success && parallel.filled == bounded.filled,
-                "two-stripe voting must be byte-identical to serial voting");
+                "parallel voting must be byte-identical to serial voting");
         if (bounded.filled.isNull())
             continue;
         QImage mask(bounded.filled.size(), QImage::Format_Grayscale8);
@@ -360,16 +360,17 @@ void optimizedSearchAndVoting() {
     }
     // A small nonperiodic source cannot form another pyramid level. Its only
     // level must keep the coarsest budget even when fine passes are reduced.
-    auto small = bandedBackground(false).copy(20, 20, 48, 40);
+    auto smallImage = bandedBackground(false).copy(20, 20, 48, 40);
     const auto smallItem = rectangle(QRect(20, 16, 8, 8));
     {
-        QPainter painter(&small);
+        QPainter painter(&smallImage);
         painter.fillPath(path(smallItem), Qt::black);
     }
     std::atomic_bool cancelled{false};
     ReconstructionDiagnostics diagnostics;
-    const auto result = reconstructWithOptions(smallItem, {{small, QRectF(small.rect()), {}}},
-                                               cancelled, testOptions, &diagnostics);
+    const auto result =
+        reconstructWithOptions(smallItem, {{smallImage, QRectF(smallImage.rect()), {}}}, cancelled,
+                               testOptions, &diagnostics);
     require(result.success && diagnostics.path == ReconstructionDiagnostics::Path::Patches &&
                 diagnostics.levels.size() == 1,
             "small textured source must exercise single-level patch reconstruction");
@@ -377,6 +378,46 @@ void optimizedSearchAndVoting() {
         require(diagnostics.levels.front().passes == testOptions.coarsePasses,
                 "single-level patch reconstruction must retain the coarsest pass budget");
 }
+
+void eightStripeVotingMatchesSerial() {
+    using namespace snow_canvas_smart_erase;
+    constexpr int eightStripeThreshold = 131072;
+    const QRect hole(32, 32, 384, 352);
+    QImage source(448, 416, QImage::Format_ARGB32);
+    for (int y = 0; y < source.height(); ++y) {
+        for (int x = 0; x < source.width(); ++x) {
+            const unsigned hash =
+                static_cast<unsigned>(x) * 73856093U ^ static_cast<unsigned>(y) * 19349663U;
+            const unsigned texture = hash ^ (hash >> 13);
+            source.setPixel(x, y,
+                            qRgb(static_cast<int>(texture & 255U),
+                                 static_cast<int>((texture >> 8) & 255U),
+                                 static_cast<int>((texture >> 16) & 255U)));
+        }
+    }
+    {
+        QPainter painter(&source);
+        painter.fillRect(hole, Qt::black);
+    }
+    const QList<SnowCanvasBaseImageSource> sources{{source, QRectF(source.rect()), {}}};
+    const auto item = rectangle(hole);
+    const std::atomic_bool cancelled{false};
+    auto options = testOptions;
+    options.parallelVoting = false;
+    const auto serial = reconstructWithOptions(item, sources, cancelled, options);
+    options.parallelVoting = true;
+    ReconstructionDiagnostics diagnostics;
+    const auto parallel = reconstructWithOptions(item, sources, cancelled, options, &diagnostics);
+
+    require(diagnostics.path == ReconstructionDiagnostics::Path::Patches &&
+                !diagnostics.levels.empty() &&
+                diagnostics.levels.back().maskedPixels >= eightStripeThreshold,
+            "the large Smart Erase fixture must reach the eight-stripe voting threshold");
+    require(serial.success && !serial.filled.isNull() && serial.filled != serial.original &&
+                parallel.success && parallel.filled == serial.filled,
+            "eight-stripe voting must reconstruct the same pixels as serial voting");
+}
+
 void croppedReconstruction() {
     using namespace snow_canvas_smart_erase;
     bool sawCrop = false, sawOddLevel = false;
@@ -552,6 +593,7 @@ int main(int argc, char** argv) {
     verifiedRepetitionAndSourceEdges();
     textureDiversity();
     optimizedSearchAndVoting();
+    eightStripeVotingMatchesSerial();
     croppedReconstruction();
     std::cout << "Smart Erase quality failures: " << failures << '\n';
     return failures ? 1 : 0;

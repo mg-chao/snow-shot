@@ -622,7 +622,7 @@ LevelResult fillLevel(const cv::Mat3f& source, const cv::Mat1b& hole, const cv::
         };
         const cv::Range range(0, static_cast<int>(spans.size()));
         if (options.parallelVoting && patches.size() >= 32768)
-            cv::parallel_for_(range, vote, 2);
+            cv::parallel_for_(range, vote, patches.size() >= 131072 ? 8 : 4);
         else
             vote(range);
         std::swap(output, next);

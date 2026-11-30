@@ -1,8 +1,10 @@
 #include "snow_canvas_background_restore.h"
+#include "snow_canvas_filter_tile_cache.h"
 
 #include "snow_canvas_pen_mask_atlas.h"
 #include "snow_canvas_renderer.h"
 #include "snow_draw_engine_qt/snow_canvas_custom_renderer.h"
+#include "snow_draw_engine_qt/snow_canvas_image.h"
 
 #include <QPainter>
 #include <QFont>
@@ -136,12 +138,10 @@ bool hasCoverage(const SnowCanvasSceneItem& item,
     return false;
 }
 
-const QImage*
-originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
-                   const QRect& physicalBounds, qreal dpr,
-                   snow_canvas_filter_render::RenderWorkspace& workspace,
-                   std::shared_ptr<const snow_canvas_filter_tile_cache::Entry>& retained,
-                   snow_canvas_renderer::FilterRenderDiagnostics& diagnostics) {
+QImage originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
+                          const QRect& physicalBounds, qreal dpr,
+                          snow_canvas_filter_render::RenderWorkspace& workspace,
+                          snow_canvas_renderer::FilterRenderDiagnostics& diagnostics) {
     const auto& info = *request.displayInfo;
     if (request.backgroundRenderer == nullptr && request.backgroundImage != nullptr &&
         request.backgroundImage->format() == QImage::Format_ARGB32_Premultiplied &&
@@ -150,7 +150,7 @@ originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
         request.backgroundImage->size() == physicalBounds.size() &&
         physicalBounds.size() ==
             QSize(qCeil(info.surface_width * dpr), qCeil(info.surface_height * dpr))) {
-        return request.backgroundImage;
+        return *request.backgroundImage;
     }
     snow_canvas_filter_tile_cache::Key key;
     key.canvasNamespace = request.cacheNamespace;
@@ -167,16 +167,24 @@ originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
         (request.enableFilterTileCache || request.enableOriginalBackgroundCache) &&
         key.canvasNamespace != nullptr;
     if (cacheEnabled) {
-        retained = snow_canvas_filter_tile_cache::find(key);
-        if (retained) {
+        if (const auto retained = snow_canvas_filter_tile_cache::find(key)) {
             ++diagnostics.pristineTileHits;
-            return &retained->image;
+            return retained->image;
         }
         ++diagnostics.pristineTileMisses;
     }
-    QImage& image = workspace.originalBackgroundScratch(physicalBounds.size(), dpr);
+    QImage owned = cacheEnabled ? snowCanvasAllocateImage(physicalBounds.size(),
+                                                          QImage::Format_ARGB32_Premultiplied)
+                                : QImage{};
+    const bool cacheOwned = !owned.isNull();
+    QImage& image =
+        cacheOwned ? owned : workspace.originalBackgroundScratch(physicalBounds.size(), dpr);
     if (image.isNull()) {
-        return nullptr;
+        return {};
+    }
+    if (cacheOwned) {
+        image.setDevicePixelRatio(dpr);
+        diagnostics.allocatedBytes += static_cast<std::size_t>(image.sizeInBytes());
     }
     image.fill(request.clearBackgroundEnabled ? snow_canvas_renderer::toQColor(info.clear_color)
                                               : QColor(Qt::transparent));
@@ -199,10 +207,12 @@ originalBackground(const snow_canvas_renderer::SceneRenderRequest& request,
         painter.restore();
     }
     painter.end();
-    if (cacheEnabled) {
+    if (cacheOwned) {
+        snow_canvas_filter_tile_cache::storeOwned(key, image, physicalBounds);
+    } else if (cacheEnabled) {
         snow_canvas_filter_tile_cache::store(key, image, physicalBounds);
     }
-    return &image;
+    return image;
 }
 
 bool apply(const QImage& original, QImage& destination, const SnowCanvasSceneItem& item,
