@@ -45,6 +45,8 @@ pub use magnifier::*;
 mod serial_number_format;
 mod speech_bubble;
 pub use speech_bubble::*;
+mod strip_edit;
+pub use strip_edit::{AppliedImageStrip, ImageStripAxis, ImageStripEdit, ImageStripTransaction};
 mod transaction;
 pub use serial_number_format::{SerialNumberNumericType, format_serial_number};
 

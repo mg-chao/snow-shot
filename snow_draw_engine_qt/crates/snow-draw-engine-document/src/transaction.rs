@@ -8,6 +8,12 @@ use crate::document::{
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Operation {
+    /// Runtime-only geometry operation. Stroke vertices stay in local coordinates.
+    #[serde(skip)]
+    SetStripStrokeOrigin {
+        id: ElementId,
+        origin: snow_draw_engine_core::Point<f64>,
+    },
     UpdateAutoFilterRegions {
         record: Option<crate::AutoFilterRegionRecord>,
     },

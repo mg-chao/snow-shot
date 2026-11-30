@@ -49,6 +49,7 @@
 #include <QPainter>
 #include "widgets/button.h"
 #include "widgets/color_picker.h"
+#include "icon_renderer.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "recognition_attachment_test_access.h"
@@ -1282,8 +1283,10 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     require(window.document()->crop(snow_shot::presentation::ImageEditingDocument::CropAxis::Rows,
                                     1, 2),
             "standalone toolbar shortcut fixture");
-    QKeyEvent undo(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier);
-    QApplication::sendEvent(toolbar, &undo);
+    for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent undo(type, Qt::Key_Z, Qt::ControlModifier);
+        QApplication::sendEvent(toolbar, &undo);
+    }
     awaitCondition([&] { return !window.dirty(); },
                    "keyboard undo works with the standalone toolbar focused");
     editor->setMinimumSize(minimum);
@@ -1624,6 +1627,112 @@ void runImageEditingTextPreferencesTests();
 void runImageEditingDocumentTests();
 void runImageEditingTranslationTests();
 void runImageEditingBranchTests();
+namespace {
+void verifyExpansionToolbarAndHistory() {
+    using namespace snow_shot::presentation;
+    ImageEditingWindow window;
+    const auto original = source();
+    window.present(original);
+    QApplication::processEvents();
+    auto* panel = window.palette()->mainPanel();
+    const auto button = [panel](const QString& name) {
+        return panel->findChild<adqt::widgets::AdButton*>(name);
+    };
+    auto* crop = button(QStringLiteral("imageEditingCropColumns"));
+    auto* rows = button(QStringLiteral("imageEditingExpandRows"));
+    auto* columns = button(QStringLiteral("imageEditingExpandColumns"));
+    require(crop && rows && columns && crop->isVisible() && rows->isVisible() &&
+                columns->isVisible(),
+            "both expansions are separate, visible main toolbar buttons");
+    const auto geometry = [panel](const auto* item) {
+        return QRect(item->mapTo(panel, QPoint{}), item->size());
+    };
+    const auto gap = geometry(rows).left() - geometry(crop).right();
+    require(gap > 0 && geometry(columns).left() - geometry(rows).right() == gap &&
+                geometry(rows).y() == geometry(crop).y() &&
+                geometry(columns).y() == geometry(crop).y(),
+            "vertical and horizontal expansion follow horizontal crop with standard spacing");
+    adqt::icons::IconRenderRequest iconRequest;
+    iconRequest.logicalSize = QSize(16, 16);
+    const auto rowIcon = adqt::icons::renderIconPixmap(rows->iconRef(), iconRequest).toImage();
+    const auto columnIcon =
+        adqt::icons::renderIconPixmap(columns->iconRef(), iconRequest).toImage();
+    require(rows->text().isEmpty() && columns->text().isEmpty() && !rowIcon.isNull() &&
+                !columnIcon.isNull() && rowIcon != columnIcon,
+            "the outlined row and column icons render distinctly at toolbar size");
+
+    EditorTranslator translator;
+    QApplication::installTranslator(&translator);
+    QApplication::processEvents();
+    require(rows->accessibleName() == QStringLiteral("[translated] Vertical expansion") &&
+                columns->accessibleName() == QStringLiteral("[translated] Horizontal expansion"),
+            "expansion accessible names update on a live language change");
+    QApplication::removeTranslator(&translator);
+    QApplication::processEvents();
+
+    auto* canvas = window.canvas();
+    auto* document = window.document();
+    const auto dragPoint = [&](QPointF pixel) {
+        return canvas->canvasToViewTransform().map(original.canvasRect.topLeft() +
+                                                   QPointF(pixel.x() / 2, pixel.y() / 2));
+    };
+    rows->click();
+    require(canvas->mode() == ImageEditingMode::ExpandRows && rows->isChecked() &&
+                !columns->isChecked(),
+            "vertical expansion selects its own exclusive mode");
+    for (const bool vertical : {true, false}) {
+        if (!vertical)
+            columns->click();
+        require(canvas->mode() == (vertical ? ImageEditingMode::ExpandRows
+                                            : ImageEditingMode::ExpandColumns) &&
+                    rows->isChecked() == vertical && columns->isChecked() != vertical,
+                "switching axes clears the previous checked button");
+        const QPointF start = dragPoint(vertical ? QPointF(7.8, 7.8) : QPointF(4.8, 4.8));
+        const QPointF end = dragPoint(vertical ? QPointF(7.8, -50) : QPointF(50, 4.8));
+        const auto pointAt = [vertical](int axis) {
+            return vertical ? QPoint(2, axis) : QPoint(axis, 2);
+        };
+        const int anchor = vertical ? 8 : 5;
+        const int length = vertical ? 8 : 7;
+        const auto topLeft = dragPoint({0, 0});
+        mouse(canvas, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+        mouse(canvas, QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+        require(document->image() == original.image && !document->runtime().canUndo(),
+                "expansion preview does not modify the image");
+        mouse(canvas, QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+        const QSize expandedSize =
+            original.image.size() + (vertical ? QSize(0, length) : QSize(length, 0));
+        awaitCondition([&] { return document->image().size() == expandedSize; },
+                       "expansion release commits the clamped selection");
+        require(dragPoint({0, 0}) == topLeft &&
+                    document->bounds().topLeft() == original.canvasRect.topLeft() &&
+                    document->image().pixel(pointAt(anchor - 1)) ==
+                        original.image.pixel(pointAt(anchor - 1)) &&
+                    document->image().pixel(pointAt(anchor)) ==
+                        original.image.pixel(vertical ? QPoint(7, 7) : QPoint(4, 4)) &&
+                    document->image().pixel(pointAt(anchor + length)) ==
+                        original.image.pixel(pointAt(anchor)),
+                "expansion starts at the mouse-down boundary and preserves the sampled alpha");
+        const auto edited = document->image();
+        QKeyEvent undo(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier);
+        QApplication::sendEvent(canvas, &undo);
+        awaitCondition([&] { return document->image() == original.image; },
+                       "one keyboard undo restores the original raster");
+        SnowCanvasWidget& sharedCanvas = *canvas;
+        if (vertical)
+            window.palette()->redoRequested();
+        else
+            require(sharedCanvas.redo(), "shared canvas redo uses the strip history path");
+        awaitCondition([&] { return document->image() == edited; },
+                       "redo restores the inserted band");
+        require(sharedCanvas.undo(), "shared canvas undo uses the same strip history path");
+        awaitCondition([&] { return document->image() == original.image; },
+                       "canvas undo restores the original raster");
+    }
+    window.shutdown();
+}
+} // namespace
+
 void runImageEditingTests() {
     using namespace snow_shot::presentation;
     using Axis = ImageEditingDocument::CropAxis;
@@ -1631,6 +1740,10 @@ void runImageEditingTests() {
         QStringLiteral(":/recording-test-fonts/SnowRecordingTestSans-Regular.ttf"));
     require(font >= 0, "editor fixtures load the bundled font");
     QApplication::setFont(QFont(QFontDatabase::applicationFontFamilies(font).first(), 12));
+    if (QApplication::arguments().contains(QStringLiteral("--image-editing-strip-tools-only"))) {
+        verifyExpansionToolbarAndHistory();
+        return;
+    }
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-style-only"))) {
         verifySharedAnnotationStyles();
         return;
@@ -2235,10 +2348,11 @@ void runImageEditingTests() {
     awaitCondition([&] { return window.document()->image().height() == 6; },
                    "crop maps zoomed and panned drag to rounded source pixels");
     require(window.document()->undo() && window.document()->image() == original.image,
-            "gesture crop undoes without moving annotations");
-    const auto cancelledCrop =
-        ImageEditingDocument::prepareCrop(original.image, Axis::Rows, 1, 5, [] { return true; });
-    require(!window.document()->applyCrop(cancelledCrop) && !window.dirty(),
+            "one undo restores the raster after the crop gesture");
+    const auto cancelledCrop = ImageEditingDocument::prepareStrip(
+        window.document()->stripRequest({ImageStripAxis::Rows, 1, -4}), [] { return true; });
+    require(window.document()->applyStrip(cancelledCrop) != SnowCanvasStripResult::Applied &&
+                !window.dirty(),
             "cancelled crop preserves pixels history and checkpoint");
     window.canvas()->fit();
     if (!qEnvironmentVariableIsEmpty("SNOW_IMAGE_EDITING_SCREENSHOT")) {
@@ -2288,8 +2402,9 @@ void runImageEditingTests() {
     editable.canvasHistory = saved.serializeDocumentHistory();
     require(mixed.load(editable) && mixed.runtime().canUndo(), "import annotation history");
     const auto annotations = annotationData(mixed.runtime());
-    require(mixed.crop(Axis::Rows, 2, 8), "crop clips annotation below image");
-    require(annotationData(mixed.runtime()) == annotations, "crop preserves all annotation data");
+    require(mixed.crop(Axis::Rows, 2, 8), "crop moves an annotation outside the image");
+    const auto croppedAnnotations = annotationData(mixed.runtime());
+    require(croppedAnnotations != annotations, "crop translates the preserved annotation");
     auto snap = mixed.snapshot();
     auto artifact = std::make_shared<
         ScreenshotExportArtifact>(ScreenshotExportSource::fromPinnedViewport(
@@ -2301,10 +2416,13 @@ void runImageEditingTests() {
     require(output.size() == QSize(12, 4), "export uses image pixels, not viewport");
     require(output.pixelColor(5, 2).alpha() < 255,
             "clipped annotation and checkerboard absent from export");
-    require(mixed.undo() && mixed.image() == editable.image, "crop undo reveals old bounds");
+    require(mixed.undo() && mixed.image() == editable.image &&
+                annotationData(mixed.runtime()) == annotations,
+            "crop undo restores the original bounds and annotation geometry");
     require(mixed.undo(), "imported drawing undo follows crop");
     require(mixed.redo() && mixed.redo(), "mixed redo order preserved");
-    require(annotationData(mixed.runtime()) == annotations, "redo preserves annotations");
+    require(annotationData(mixed.runtime()) == croppedAnnotations,
+            "redo restores translated annotations");
 
     auto recognized = source();
     auto presentation = std::make_shared<ScreenshotOcrPresentation>();

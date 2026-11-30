@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use snow_draw_engine_document::{
-    ElementData, ElementId, FilterData, Operation, SerialNumberData, SpotlightConfig, Transaction,
-    WatermarkConfig,
+    DocumentDelta, ElementData, ElementId, FilterData, ImageStripTransaction, Operation,
+    SerialNumberData, SpotlightConfig, Transaction, WatermarkConfig,
 };
 use snow_draw_engine_editor::DocumentSyncSnapshot;
 use snow_draw_engine_model::{ApplyResult, DocumentModel};
@@ -22,13 +22,27 @@ pub struct HistoryEntry {
     pub undo_snapshot: DocumentSyncSnapshot,
     pub redo_snapshot: DocumentSyncSnapshot,
     #[serde(skip)]
-    pub host_transition: Option<(u64, u64)>,
+    host_transition: Option<HostHistoryTransition>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct HostHistoryTransition {
+    before: u64,
+    after: u64,
+    strip: Option<ImageStripTransaction>,
+}
+
+impl HostHistoryTransition {
+    fn destination(&self, redo: bool) -> u64 {
+        if redo { self.after } else { self.before }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryApplyResult {
     pub restore_selection: bool,
-    pub apply_result: ApplyResult,
+    pub changes: DocumentDelta,
+    pub serial_population_changed: bool,
     pub snapshot: DocumentSyncSnapshot,
 }
 
@@ -59,7 +73,18 @@ fn serialize_annotation_entries<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeSeq;
     let mut sequence = serializer.serialize_seq(None)?;
-    for entry in entries
+    // Earlier annotation operations refer to geometry on the other side of a
+    // raster edit. A standalone session has no pixels with which to replay it.
+    let first = entries
+        .iter()
+        .rposition(|entry| {
+            entry
+                .host_transition
+                .as_ref()
+                .is_some_and(|transition| transition.strip.is_some())
+        })
+        .map_or(0, |boundary| boundary + 1);
+    for entry in entries[first..]
         .iter()
         .filter(|entry| entry.host_transition.is_none())
     {
@@ -93,8 +118,8 @@ impl HistoryStore {
             .iter()
             .chain(self.redo_stack.iter().filter(|_| include_redo))
         {
-            if let Some((before, after)) = entry.host_transition {
-                states.extend([before, after]);
+            if let Some(transition) = &entry.host_transition {
+                states.extend([transition.before, transition.after]);
             }
         }
         states.sort_unstable();
@@ -109,27 +134,45 @@ impl HistoryStore {
             self.undo_stack.last()
         };
         entry
-            .and_then(|entry| entry.host_transition)
-            .map_or(
-                self.host_state,
-                |(before, after)| if redo { after } else { before },
-            )
+            .and_then(|entry| entry.host_transition.as_ref())
+            .map_or(self.host_state, |transition| transition.destination(redo))
     }
 
     pub(crate) fn push_host_state(&mut self, state: u64, snapshot: DocumentSyncSnapshot) {
-        let before = self.host_state;
-        self.push_committed(
-            "host image edit",
-            Transaction::new("host image edit"),
-            Transaction::new("host image edit"),
-            snapshot.clone(),
-            snapshot,
-        );
-        self.undo_stack
-            .last_mut()
-            .expect("new host entry")
-            .host_transition = Some((before, state));
+        self.push_host_entry(state, snapshot, None);
+    }
+
+    pub(crate) fn push_host_strip(
+        &mut self,
+        state: u64,
+        snapshot: DocumentSyncSnapshot,
+        inverse: ImageStripTransaction,
+    ) {
+        self.push_host_entry(state, snapshot, Some(inverse));
+    }
+
+    fn push_host_entry(
+        &mut self,
+        state: u64,
+        snapshot: DocumentSyncSnapshot,
+        strip: Option<ImageStripTransaction>,
+    ) {
+        self.break_coalescing();
+        self.undo_stack.push(HistoryEntry {
+            label: "host image edit".into(),
+            undo: Transaction::default(),
+            redo: Transaction::default(),
+            undo_snapshot: snapshot.clone(),
+            redo_snapshot: snapshot,
+            host_transition: Some(HostHistoryTransition {
+                before: self.host_state,
+                after: state,
+                strip,
+            }),
+        });
         self.host_state = state;
+        self.redo_stack.clear();
+        self.mutation_generation = NEXT_HISTORY_GENERATION.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn mutation_generation(&self) -> u64 {
@@ -139,7 +182,10 @@ impl HistoryStore {
     pub(crate) fn can_amend_latest(&self, generation: u64) -> bool {
         self.mutation_generation == generation
             && self.redo_stack.is_empty()
-            && !self.undo_stack.is_empty()
+            && self
+                .undo_stack
+                .last()
+                .is_some_and(|entry| entry.host_transition.is_none())
     }
 
     /// Attach host-measured geometry to its originating edit, preserving its undo boundary.
@@ -439,6 +485,7 @@ impl HistoryStore {
             let last_key_matches = self
                 .undo_stack
                 .last()
+                .filter(|entry| entry.host_transition.is_none())
                 .and_then(|last| serial_number_step_coalesce_key(&last.undo, &last.redo))
                 .is_some_and(|last_key| last_key == key);
             if last_key_matches {
@@ -481,85 +528,107 @@ impl HistoryStore {
         &mut self,
         model: &mut DocumentModel,
     ) -> Result<Option<HistoryApplyResult>, ErrorCode> {
-        let Some(entry) = self.undo_stack.pop() else {
-            return Ok(None);
-        };
-        self.last_watermark_text_commit = None;
-        self.last_spotlight_commit = None;
-        self.last_filter_commit = None;
-        self.last_angle_commit = None;
-
-        let apply_result = match if entry.host_transition.is_some() {
-            Ok(ApplyResult {
-                document_revision: model.document().document_revision(),
-                inverse: Transaction::default(),
-                changes: Default::default(),
-            })
-        } else {
-            model.apply_history_transaction(&entry.undo)
-        } {
-            Ok(result) => result,
-            Err(error) => {
-                self.undo_stack.push(entry);
-                return Err(error);
-            }
-        };
-
-        let restore_selection = entry.label == "duplicate selection";
-        let snapshot = entry.undo_snapshot.clone();
-        if let Some((before, _)) = entry.host_transition {
-            self.host_state = before;
-        }
-        self.redo_stack.push(entry);
-        self.mutation_generation = NEXT_HISTORY_GENERATION.fetch_add(1, Ordering::Relaxed);
-        Ok(Some(HistoryApplyResult {
-            restore_selection,
-            apply_result,
-            snapshot,
-        }))
+        self.travel(model, false, None)
     }
 
     pub fn redo(
         &mut self,
         model: &mut DocumentModel,
     ) -> Result<Option<HistoryApplyResult>, ErrorCode> {
-        let Some(entry) = self.redo_stack.pop() else {
-            return Ok(None);
-        };
+        self.travel(model, true, None)
+    }
+
+    fn break_coalescing(&mut self) {
         self.last_watermark_text_commit = None;
         self.last_spotlight_commit = None;
         self.last_filter_commit = None;
         self.last_angle_commit = None;
+    }
 
-        let apply_result = match if entry.host_transition.is_some() {
-            Ok(ApplyResult {
-                document_revision: model.document().document_revision(),
-                inverse: Transaction::default(),
-                changes: Default::default(),
-            })
+    pub(crate) fn travel(
+        &mut self,
+        model: &mut DocumentModel,
+        redo: bool,
+        prepared_host_state: Option<u64>,
+    ) -> Result<Option<HistoryApplyResult>, ErrorCode> {
+        let stack = if redo {
+            &self.redo_stack
         } else {
-            model.apply_history_transaction(&entry.redo)
-        } {
-            Ok(result) => result,
-            Err(error) => {
-                self.redo_stack.push(entry);
-                return Err(error);
-            }
+            &self.undo_stack
         };
-
-        let restore_selection = entry.label == "duplicate selection";
-        let snapshot = entry.redo_snapshot.clone();
-        if let Some((_, after)) = entry.host_transition {
-            self.host_state = after;
+        let required_state = stack
+            .last()
+            .and_then(|entry| entry.host_transition.as_ref())
+            .filter(|transition| transition.strip.is_some())
+            .map(|transition| transition.destination(redo));
+        if required_state != prepared_host_state {
+            return Err(ErrorCode::InvalidState);
         }
-        self.undo_stack.push(entry);
+        if stack.is_empty() {
+            return Ok(None);
+        }
+
+        self.break_coalescing();
+        let (from, to) = if redo {
+            (&mut self.redo_stack, &mut self.undo_stack)
+        } else {
+            (&mut self.undo_stack, &mut self.redo_stack)
+        };
+        // Keep the entry on its stack until the complete operation succeeds.
+        let entry = from.last_mut().expect("checked history entry");
+        let (changes, serial_population_changed) = if let Some(host) = &mut entry.host_transition {
+            if let Some(strip) = &mut host.strip {
+                let applied = model.apply_host_strip_transaction(strip)?;
+                *strip = applied.inverse;
+                (applied.changes, false)
+            } else {
+                (DocumentDelta::default(), false)
+            }
+        } else {
+            let applied =
+                model.apply_history_transaction(if redo { &entry.redo } else { &entry.undo })?;
+            let serials_changed = serial_number_population_changed(model, &applied);
+            (applied.changes, serials_changed)
+        };
+        let entry = from.pop().expect("applied history entry");
+        let restore_selection = entry.label == "duplicate selection";
+        let snapshot = if redo {
+            &entry.redo_snapshot
+        } else {
+            &entry.undo_snapshot
+        }
+        .clone();
+        if let Some(transition) = &entry.host_transition {
+            self.host_state = transition.destination(redo);
+        }
+        to.push(entry);
         self.mutation_generation = NEXT_HISTORY_GENERATION.fetch_add(1, Ordering::Relaxed);
         Ok(Some(HistoryApplyResult {
             restore_selection,
-            apply_result,
+            changes,
+            serial_population_changed,
             snapshot,
         }))
     }
+}
+
+fn serial_number_population_changed(model: &DocumentModel, result: &ApplyResult) -> bool {
+    use snow_draw_engine_document::{ElementData, Operation};
+
+    // History of edits to existing badges must not turn their values into
+    // creation counters. The inverse retains removed data and identifies
+    // inserted/restored badges even when the transaction also updates them.
+    result
+        .inverse
+        .operations()
+        .iter()
+        .any(|operation| match operation {
+            Operation::RestoreElement { element, .. } => {
+                matches!(element.data, ElementData::SerialNumber(_))
+            }
+            Operation::RemoveElement { id } => model.serial_number(*id).is_ok(),
+            _ => false,
+        })
 }
 
 fn angle_updates(

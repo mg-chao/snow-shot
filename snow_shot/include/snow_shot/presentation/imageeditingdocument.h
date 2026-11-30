@@ -2,6 +2,7 @@
 #pragma once
 
 #include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_shot/presentation/imageeditingstrip.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
@@ -53,14 +54,22 @@ void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visibl
 class ImageEditingDocument final : public QObject {
     Q_OBJECT
   public:
-    enum class CropAxis { Rows, Columns };
-    struct Crop {
-        CropAxis axis = CropAxis::Rows;
-        int start = 0;
-        int length = 0;
-        QSize beforeSize;
+    using CropAxis = ImageStripAxis;
+    struct StripRequest {
+        QImage image;
+        ImageEditingStrip strip;
+        QPoint sample;
+        quint64 generation = 0;
+    };
+    struct StripDelta {
+        ImageEditingStrip strip;
         QImage removed;
+        QByteArray sample;
+    };
+    struct PreparedStrip {
+        StripDelta delta;
         QImage result;
+        quint64 generation = 0;
         qint64 sourceKey = 0;
     };
     explicit ImageEditingDocument(QObject* parent = nullptr);
@@ -72,26 +81,30 @@ class ImageEditingDocument final : public QObject {
         return m_image;
     }
     QRectF bounds() const;
+    QRectF stripBounds(const ImageEditingStrip& strip) const;
     QPointF imagePixelAt(QPointF canvasPoint) const;
     quint64 baseState() const {
         return m_runtime.hostHistoryState();
     }
     bool retainsBaseHistoryState(quint64 state) const {
-        return state == 0 || state == baseState() || m_crops.contains(state);
+        return state == 0 || state == baseState() || m_stripEdits.contains(state);
     }
     QList<SnowCanvasBaseImageSource> baseImageSources() const;
-    static Crop prepareCrop(const QImage& image, CropAxis axis, int first, int last,
-                            const std::function<bool()>& cancelled = {});
-    bool applyCrop(Crop crop);
+    StripRequest stripRequest(ImageEditingStrip strip, QPoint sample = {}) const;
+    static PreparedStrip prepareStrip(const StripRequest& request,
+                                      const std::function<bool()>& cancelled = {});
+    SnowCanvasStripResult applyStrip(PreparedStrip edit);
     bool crop(CropAxis axis, int first, int last);
     struct HistoryTransition {
         bool redo = false;
         quint64 state = 0;
         quint64 nextState = 0;
         quint64 revision = 0;
+        quint64 generation = 0;
         qint64 sourceKey = 0;
-        QImage image;
-        Crop crop;
+        QImage sourceImage;
+        QImage result;
+        StripDelta delta;
     };
     HistoryTransition historyTransition(bool redo) const;
     static void prepareHistoryTransition(HistoryTransition& transition,
@@ -110,21 +123,27 @@ class ImageEditingDocument final : public QObject {
     void baseImageChanged();
 
   private:
-    struct CropEntry {
+    struct StripEntry {
         quint64 before = 0;
-        Crop crop;
+        StripDelta delta;
     };
     bool travel(bool redo);
+    QRectF boundsForPixelSize(QSize size) const;
+    QList<SnowCanvasBaseImageSource> baseImageSources(const QImage& image) const;
     void updateSources();
-    void pruneCrops();
+    void pruneStripEdits();
+    void notifyBaseImageChanged();
     SnowCanvasRuntime m_runtime;
     QImage m_image;
     QList<SnowCanvasBaseImageSource> m_samplingSources;
+    QList<SnowCanvasBaseImageSource> m_baseSources;
     QString m_originalFileName;
     QPointF m_origin;
     QSizeF m_unitsPerPixel;
-    QHash<quint64, CropEntry> m_crops;
+    QHash<quint64, StripEntry> m_stripEdits;
     quint64 m_serial = 0;
+    quint64 m_baseGeneration = 0;
+    bool m_publishingStrip = false;
     QByteArray m_saved;
     mutable QByteArray m_checkpointContent;
     mutable QByteArray m_checkpoint;

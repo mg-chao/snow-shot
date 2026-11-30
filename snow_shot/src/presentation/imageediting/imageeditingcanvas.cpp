@@ -6,6 +6,7 @@
 #include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
 #include <QPainter>
 #include <QCoreApplication>
+#include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QEnterEvent>
 #include <QWheelEvent>
@@ -15,6 +16,15 @@
 #include <cmath>
 
 namespace snow_shot::presentation {
+namespace {
+QString stripDistance(int pixels) {
+    return QCoreApplication::translate("ImageEditingWindow", "%1 px").arg(pixels);
+}
+
+// Matches the drawing engine's Auto Filter success fill.
+constexpr QColor kExpansionFill(0x52, 0xc4, 0x1a, 0x33);
+} // namespace
+
 ImageEditingCanvas::ImageEditingCanvas(ImageEditingDocument& document, QWidget* parent)
     : SnowCanvasWidget(document.runtime(), parent), m_document(document),
       m_zoomReadout(new CanvasStatusReadout(this)) {
@@ -35,17 +45,18 @@ ImageEditingCanvas::~ImageEditingCanvas() {
     setCustomRenderer(nullptr);
 }
 void ImageEditingCanvas::setMode(Mode mode) {
-    m_cropping = m_panning = false;
+    m_stripDrag.reset();
+    m_panning = false;
     m_mode = mode;
     setInteractionEnabled(mode == Mode::Draw);
     setCursor(mode == Mode::Pan ? Qt::OpenHandCursor : Qt::CrossCursor);
     update();
 }
 void ImageEditingCanvas::syncImage() {
+    m_stripDrag.reset();
     m_zoomReadout->dismiss();
     setContentClip(m_document.bounds());
     setDecorationRenderAreas({m_document.bounds(), m_document.bounds()});
-    setBaseImageSources(baseImageSources());
     if (!m_fitted)
         fit();
     else
@@ -100,11 +111,29 @@ void ImageEditingCanvas::setRecognitionBackground(QImage image, const QRectF& ca
 QPointF ImageEditingCanvas::pixelAt(QPointF view) const {
     return m_document.imagePixelAt(canvasToViewTransform().inverted().map(view));
 }
+bool ImageEditingCanvas::event(QEvent* event) {
+    switch (event->type()) {
+    case QEvent::FocusOut:
+    case QEvent::UngrabMouse:
+    case QEvent::Hide:
+        cancelStripDrag();
+        break;
+    case QEvent::LanguageChange:
+    case QEvent::FontChange:
+        if (m_stripDrag)
+            update();
+        break;
+    default:
+        break;
+    }
+    return SnowCanvasWidget::event(event);
+}
 void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
-    const auto previous = cropPreviewDamage();
+    const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     if (event->button() == Qt::MiddleButton ||
         (m_mode == Mode::Pan && event->button() == Qt::LeftButton)) {
+        m_stripDrag.reset();
         m_panning = true;
         m_last = event->position();
         setCursor(Qt::ClosedHandCursor);
@@ -112,24 +141,25 @@ void ImageEditingCanvas::mousePressEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
-    if (event->button() == Qt::LeftButton &&
-        (m_mode == Mode::CropRows || m_mode == Mode::CropColumns)) {
-        if (!m_document.bounds().contains(
-                canvasToViewTransform().inverted().map(event->position()))) {
+    if (event->button() == Qt::LeftButton && isStripMode(m_mode)) {
+        const auto pixel = pixelAt(event->position());
+        const auto size = m_document.image().size();
+        if (size.isEmpty() || !QRectF(QPointF(), QSizeF(size)).contains(pixel)) {
             update(previous);
             event->accept();
             return;
         }
-        m_cropping = true;
-        m_firstPixel = m_lastPixel = pixelAt(event->position());
+        const QPoint sample(std::min(qFloor(pixel.x()), size.width() - 1),
+                            std::min(qFloor(pixel.y()), size.height() - 1));
+        m_stripDrag = StripDrag{pixel, pixel, size, sample};
         event->accept();
-        update(QRegion(previous) | cropPreviewDamage());
+        update(QRegion(previous) | stripPreviewDamage());
         return;
     }
     SnowCanvasWidget::mousePressEvent(event);
 }
 void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
-    const auto previous = cropPreviewDamage();
+    const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     if (m_panning) {
         m_center -= (event->position() - m_last) / m_zoom;
@@ -138,55 +168,53 @@ void ImageEditingCanvas::mouseMoveEvent(QMouseEvent* event) {
         event->accept();
         return;
     }
-    if (m_cropping) {
-        m_lastPixel = pixelAt(event->position());
-        update(QRegion(previous) | cropPreviewDamage());
+    if (m_stripDrag) {
+        m_stripDrag->last = pixelAt(event->position());
+        update(QRegion(previous) | stripPreviewDamage());
         event->accept();
         return;
     }
-    if (m_mode == Mode::CropRows || m_mode == Mode::CropColumns) {
-        update(QRegion(previous) | cropPreviewDamage());
+    if (isStripMode(m_mode)) {
+        update(QRegion(previous) | stripPreviewDamage());
         event->accept();
         return;
     }
     SnowCanvasWidget::mouseMoveEvent(event);
 }
 void ImageEditingCanvas::mouseReleaseEvent(QMouseEvent* event) {
-    const auto previous = cropPreviewDamage();
+    const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     if (m_panning) {
         m_panning = false;
         setCursor(m_mode == Mode::Pan ? Qt::OpenHandCursor : Qt::CrossCursor);
-        update(QRegion(previous) | cropPreviewDamage());
+        update(QRegion(previous) | stripPreviewDamage());
         event->accept();
         return;
     }
-    if (m_cropping && event->button() == Qt::LeftButton) {
-        m_cropping = false;
-        m_lastPixel = pixelAt(event->position());
-        const bool rows = m_mode == Mode::CropRows;
-        if (cropRequested)
-            cropRequested(rows ? ImageEditingDocument::CropAxis::Rows
-                               : ImageEditingDocument::CropAxis::Columns,
-                          qRound(rows ? m_firstPixel.y() : m_firstPixel.x()),
-                          qRound(rows ? m_lastPixel.y() : m_lastPixel.x()));
-        update(QRegion(previous) | cropPreviewDamage());
+    if (m_stripDrag && event->button() == Qt::LeftButton) {
+        auto drag = *m_stripDrag;
+        m_stripDrag.reset();
+        drag.last = pixelAt(event->position());
+        const auto strip = dragSelection(drag).edit();
+        update(QRegion(previous) | stripPreviewDamage());
         event->accept();
+        if (strip.canApply(drag.imageSize) && stripRequested)
+            stripRequested(strip, drag.sample);
         return;
     }
     SnowCanvasWidget::mouseReleaseEvent(event);
 }
 void ImageEditingCanvas::enterEvent(QEnterEvent* event) {
-    const auto previous = cropPreviewDamage();
+    const auto previous = stripPreviewDamage();
     m_pointerView = event->position();
     SnowCanvasWidget::enterEvent(event);
-    update(QRegion(previous) | cropPreviewDamage());
+    update(QRegion(previous) | stripPreviewDamage());
 }
 void ImageEditingCanvas::leaveEvent(QEvent* event) {
-    const auto previous = cropPreviewDamage();
+    const auto previous = stripPreviewDamage();
     m_pointerView.reset();
     SnowCanvasWidget::leaveEvent(event);
-    update(QRegion(previous) | cropPreviewDamage());
+    update(QRegion(previous) | stripPreviewDamage());
 }
 void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
     if (hasActiveTextEditing()) {
@@ -205,26 +233,36 @@ void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
     event->accept();
 }
 void ImageEditingCanvas::keyPressEvent(QKeyEvent* event) {
-    if (event->key() == Qt::Key_Escape && m_cropping) {
-        const auto previous = cropPreviewDamage();
-        m_cropping = false;
-        update(QRegion(previous) | cropPreviewDamage());
+    if (event->key() == Qt::Key_Escape && cancelStripDrag()) {
         event->accept();
         return;
     }
     if (!hasActiveTextEditing() &&
         (event->matches(QKeySequence::Undo) || event->matches(QKeySequence::Redo))) {
-        const bool redo = event->matches(QKeySequence::Redo);
-        if (historyRequested)
-            historyRequested(redo);
-        else if (redo)
-            m_document.redo();
-        else
-            m_document.undo();
         event->accept();
+        if (event->matches(QKeySequence::Redo))
+            redo();
+        else
+            undo();
         return;
     }
     SnowCanvasWidget::keyPressEvent(event);
+}
+bool ImageEditingCanvas::cancelStripDrag() {
+    if (!m_stripDrag)
+        return false;
+    const auto previous = stripPreviewDamage();
+    m_stripDrag.reset();
+    update(QRegion(previous) | stripPreviewDamage());
+    return true;
+}
+bool ImageEditingCanvas::undo() {
+    cancelStripDrag();
+    return historyRequested ? historyRequested(false) : m_document.undo();
+}
+bool ImageEditingCanvas::redo() {
+    cancelStripDrag();
+    return historyRequested ? historyRequested(true) : m_document.redo();
 }
 void ImageEditingCanvas::resizeEvent(QResizeEvent* event) {
     SnowCanvasWidget::resizeEvent(event);
@@ -275,63 +313,76 @@ void ImageEditingCanvas::renderOriginalBackground(QPainter& painter,
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
     painter.drawImage(m_document.bounds(), m_document.image());
 }
-QRectF ImageEditingCanvas::cropStrip(int* pixelCount) const {
-    if ((m_mode != Mode::CropRows && m_mode != Mode::CropColumns) || m_panning)
-        return {};
-    const auto bounds = m_document.bounds();
-    const bool rows = m_mode == Mode::CropRows;
-    const int extent = rows ? m_document.image().height() : m_document.image().width();
-    if (extent == 0 || bounds.isEmpty())
-        return {};
-    QPointF firstPixel = m_firstPixel;
-    QPointF lastPixel = m_lastPixel;
-    if (!m_cropping) {
-        if (!m_pointerView || !QRectF(rect()).contains(*m_pointerView) ||
-            !bounds.contains(canvasToViewTransform().inverted().map(*m_pointerView)))
-            return {};
-        firstPixel = lastPixel = pixelAt(*m_pointerView);
-    }
-    const int first = std::clamp(qRound(rows ? firstPixel.y() : firstPixel.x()), 0, extent);
-    const int last = std::clamp(qRound(rows ? lastPixel.y() : lastPixel.x()), 0, extent);
-    const double scale = (rows ? bounds.height() : bounds.width()) / extent;
-    if (pixelCount)
-        *pixelCount = std::abs(first - last);
-    return rows ? QRectF(bounds.x(), bounds.y() + std::min(first, last) * scale, bounds.width(),
-                         std::abs(first - last) * scale)
-                : QRectF(bounds.x() + std::min(first, last) * scale, bounds.y(),
-                         std::abs(first - last) * scale, bounds.height());
+ImageEditingStripSelection ImageEditingCanvas::dragSelection(const StripDrag& drag) const {
+    const bool rows = stripAxis(m_mode) == ImageStripAxis::Rows;
+    return ImageEditingStripSelection::fromDrag(m_mode, drag.imageSize,
+                                                rows ? drag.first.y() : drag.first.x(),
+                                                rows ? drag.last.y() : drag.last.x());
 }
-QRect ImageEditingCanvas::cropPreviewDamage() const {
-    const auto strip = cropStrip();
-    // A zero-width/height strip still contains the hover or initial drag guide.
-    if (strip.isNull())
+
+std::optional<ImageEditingStrip> ImageEditingCanvas::previewStrip() const {
+    if (!isStripMode(m_mode) || m_panning || m_document.image().isNull())
         return {};
-    return canvasToViewTransform()
-        .mapRect(strip)
-        .toAlignedRect()
-        .adjusted(-2, -2, 2, 2)
-        .intersected(rect());
+    if (m_stripDrag)
+        return dragSelection(*m_stripDrag).selectedStrip();
+    if (!m_pointerView || !QRectF(rect()).contains(*m_pointerView))
+        return {};
+    const auto pixel = pixelAt(*m_pointerView);
+    const auto size = m_document.image().size();
+    if (!QRectF(QPointF(), QSizeF(size)).contains(pixel))
+        return {};
+    return dragSelection({pixel, pixel, size, {}}).selectedStrip();
 }
+
+QRectF ImageEditingCanvas::expansionLabelRect(const QRectF& view, const QString& text) const {
+    const QRectF available = QRectF(rect()).adjusted(2, 2, -2, -2);
+    if (available.isEmpty())
+        return {};
+    const QFontMetricsF metrics(font(), this);
+    const qreal width = std::min(metrics.horizontalAdvance(text) + 12, available.width());
+    const qreal height = std::min(metrics.height() + 6, available.height());
+    const QPointF center = view.center();
+    return {std::clamp(center.x() - width / 2, available.left(), available.right() - width),
+            std::clamp(center.y() - height / 2, available.top(), available.bottom() - height),
+            width, height};
+}
+
+QRegion ImageEditingCanvas::stripPreviewDamage() const {
+    const auto strip = previewStrip();
+    if (!strip)
+        return {};
+    const auto view = canvasToViewTransform().mapRect(m_document.stripBounds(*strip));
+    // Widen a zero-width/height guide before clipping it to the view.
+    QRegion damage(view.adjusted(-2, -2, 2, 2).intersected(rect()).toAlignedRect());
+    if (strip->expands() && strip->length() > 0)
+        damage |= expansionLabelRect(view, stripDistance(strip->length())).toAlignedRect();
+    return damage;
+}
+
 void ImageEditingCanvas::renderAfterCanvas(QPainter& painter,
                                            const SnowCanvasRenderContext& context) {
-    int pixels = 0;
-    const auto strip = cropStrip(&pixels);
-    if (strip.isNull())
+    if (context.purpose != SnowCanvasRenderContext::Purpose::Widget)
         return;
-    const QRectF view = context.canvasToViewTransform.mapRect(strip);
+    const auto strip = previewStrip();
+    if (!strip)
+        return;
+    const int pixels = strip->length();
+    const bool expansion = strip->expands();
+    const QRectF view = context.canvasToViewTransform.mapRect(m_document.stripBounds(*strip));
     const QRectF imageView = context.canvasToViewTransform.mapRect(m_document.bounds());
     painter.save();
     painter.setClipRect(imageView, Qt::IntersectClip);
     if (pixels > 0) {
-        painter.fillRect(view, QColor(240, 65, 65, 95));
-        painter.setPen(Qt::white);
-        painter.drawText(view, Qt::AlignCenter,
-                         QCoreApplication::translate("ImageEditingWindow", "%1 px").arg(pixels));
+        painter.fillRect(view, expansion ? kExpansionFill : QColor(240, 65, 65, 95));
+        if (!expansion) {
+            painter.setPen(Qt::white);
+            painter.drawText(view, Qt::AlignCenter, stripDistance(pixels));
+        }
     }
-    const bool rows = m_mode == Mode::CropRows;
+    const bool rows = strip->rows();
     const qreal minimum = rows ? imageView.top() : imageView.left();
     const qreal maximum = rows ? imageView.bottom() : imageView.right();
-    // Keep the guide stroke inside the image clip even at the final pixel boundary.
+    // Keep the guide stroke visible even at the edge of the image.
     const qreal inset =
         std::min((maximum - minimum) / 2, 0.5 / painter.device()->devicePixelRatioF());
     const auto guideAt = [&](qreal position) {
@@ -341,12 +392,17 @@ void ImageEditingCanvas::renderAfterCanvas(QPainter& painter,
     };
     const QLineF guides[] = {guideAt(rows ? view.top() : view.left()),
                              guideAt(rows ? view.bottom() : view.right())};
-    // Match image splitting's selection-blue, one-logical-pixel dashed dividers.
     painter.setRenderHint(QPainter::Antialiasing, true);
     QPen pen(QColor(0x40, 0x96, 0xff), 1.0);
     snowCanvasApplySelectionDashStyle(pen);
     painter.setPen(pen);
     painter.drawLines(guides, pixels > 0 ? 2 : 1);
     painter.restore();
+
+    if (expansion && pixels > 0) {
+        const auto text = stripDistance(pixels);
+        painter.setPen(Qt::white);
+        painter.drawText(expansionLabelRect(view, text), Qt::AlignCenter, text);
+    }
 }
 } // namespace snow_shot::presentation

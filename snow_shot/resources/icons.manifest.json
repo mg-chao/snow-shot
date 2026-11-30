@@ -695,6 +695,22 @@
     },
     {
       "variant": "outlined",
+      "symbol": "ExpandHorizontal",
+      "name": "expand-horizontal",
+      "source": "../src/presentation/components/icons/resources/expand-horizontal.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "ExpandVertical",
+      "name": "expand-vertical",
+      "source": "../src/presentation/components/icons/resources/expand-vertical.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "ExportConfiguration",
       "name": "export-configuration",
       "source": "../src/presentation/components/icons/resources/export-configuration.svg",

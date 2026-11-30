@@ -63,6 +63,8 @@ mod shape_text_tests;
 mod speech_bubble_tests;
 #[cfg(test)]
 mod spotlight_shape_tests;
+#[cfg(test)]
+mod strip_edit_tests;
 mod style_preview;
 mod text_commands;
 mod viewports;

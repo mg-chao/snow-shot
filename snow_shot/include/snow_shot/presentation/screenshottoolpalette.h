@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTE_H
 
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
+#include "snow_shot/presentation/imageeditingmode.h"
 #include "snow_shot/presentation/screenshotrecognitionmodel.h"
 #include "icon_core.h"
 #include "widgets/control_scale.h"
@@ -27,6 +28,7 @@
 #include <QVector>
 #include <QWidget>
 
+#include <array>
 #include <memory>
 #include <functional>
 #include <initializer_list>
@@ -265,7 +267,7 @@ class ScreenshotToolPalette final : public QWidget,
         bool enableMoveOptionsToolbar = false;
         MoveToolPresentation moveToolPresentation = MoveToolPresentation::EditSelection;
         bool showSelectTool = true;
-        bool showCropTools = false;
+        bool showImageEditingStripTools = false;
         bool showShapeTool = true;
         bool showSpeechBubbleTool = true;
         bool showArrowTool = true;
@@ -407,7 +409,7 @@ class ScreenshotToolPalette final : public QWidget,
     void clearActiveTool();
     [[nodiscard]] std::optional<Tool> activeTool() const;
     void setHistoryState(const SnowCanvasHistoryState& state);
-    void setCropToolsState(bool rowsActive, bool columnsActive);
+    void setImageEditingMode(snow_shot::presentation::ImageEditingMode mode);
     void setScrollingScreenshotMode(bool enabled);
     [[nodiscard]] bool scrollingScreenshotMode() const;
     void setScrollingRecognitionMode(ScreenshotScrollingRecognitionMode mode);
@@ -553,8 +555,7 @@ class ScreenshotToolPalette final : public QWidget,
     void undoRequested();
     void redoRequested();
     void moveRequested();
-    void cropRowsRequested();
-    void cropColumnsRequested();
+    void imageEditingStripToolRequested(snow_shot::presentation::ImageEditingMode mode);
     void cursorVisibilityToggled(bool enabled);
     void recaptureRequested();
     void qrCodeVisibilityRequested(bool visible);
@@ -1021,8 +1022,7 @@ class ScreenshotToolPalette final : public QWidget,
     QSpacerItem* m_shapeStyleGroupSeparatorLeadingSpacing = nullptr;
     QSpacerItem* m_shapeStyleGroupSeparatorTrailingSpacing = nullptr;
     adqt::widgets::AdButton* m_moveButton = nullptr;
-    adqt::widgets::AdButton* m_cropRowsButton = nullptr;
-    adqt::widgets::AdButton* m_cropColumnsButton = nullptr;
+    std::array<adqt::widgets::AdButton*, 4> m_imageEditingStripButtons{};
     adqt::widgets::AdButton* m_cursorButton = nullptr;
     adqt::widgets::AdButton* m_hideSelectionToolbarButton = nullptr;
     adqt::widgets::AdButton* m_recaptureButton = nullptr;

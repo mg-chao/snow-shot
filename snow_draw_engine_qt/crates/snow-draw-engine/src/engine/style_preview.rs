@@ -82,7 +82,7 @@ impl Engine {
                     return Err(error);
                 }
             };
-            let delta = &change.apply_result.changes;
+            let delta = &change.changes;
             preview.scene_cache.sync(&preview.model, Some(delta));
             for slot in self.viewports.values_mut() {
                 if let Some(retained) = &mut slot.retained {

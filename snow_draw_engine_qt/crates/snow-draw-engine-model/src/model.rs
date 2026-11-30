@@ -121,17 +121,10 @@ impl DocumentModel {
         &mut self,
         transaction: Transaction,
     ) -> Result<ApplyResult, ErrorCode> {
-        self.apply_transaction_ref(&transaction)
+        self.apply_history_transaction(&transaction)
     }
 
     pub fn apply_history_transaction(
-        &mut self,
-        transaction: &Transaction,
-    ) -> Result<ApplyResult, ErrorCode> {
-        self.apply_transaction_ref(transaction)
-    }
-
-    fn apply_transaction_ref(
         &mut self,
         transaction: &Transaction,
     ) -> Result<ApplyResult, ErrorCode> {
@@ -146,6 +139,18 @@ impl DocumentModel {
         }
         self.queries.refresh(&self.document, &apply_result.changes);
         Ok(apply_result)
+    }
+
+    pub fn apply_host_strip_transaction(
+        &mut self,
+        transaction: &snow_draw_engine_document::ImageStripTransaction,
+    ) -> Result<snow_draw_engine_document::AppliedImageStrip, ErrorCode> {
+        let result = self.document.apply_host_strip_transaction(transaction)?;
+        if transaction.changes_regions() {
+            self.auto_filter_generation = next_region_generation();
+        }
+        self.queries.refresh(&self.document, &result.changes);
+        Ok(result)
     }
 
     pub fn visible_scene_item_count(&self, query: ViewportQuery) -> u32 {

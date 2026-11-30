@@ -1404,6 +1404,7 @@ impl Document {
         &mut self,
         inverse: &mut Vec<Operation>,
         changes: &mut DocumentDelta,
+        host_strip: bool,
     ) -> Result<(), ErrorCode> {
         // Direct document deletion (including annotation batches) may remove a
         // label without going through the editor's dependency expansion. Detach
@@ -1431,14 +1432,15 @@ impl Document {
                         data: ElementData::Rectangle(shape),
                     },
                     changes,
+                    host_strip,
                 )?);
             }
         }
         self.validate_arrow_text_bindings()?;
         let bindings = self.arrow_text_bindings();
-        self.synchronize_arrow_text_pairs(&bindings, inverse, changes)?;
+        self.synchronize_arrow_text_pairs(&bindings, inverse, changes, host_strip)?;
         let bubble_bindings = self.speech_bubble_text_bindings();
-        self.synchronize_bubble_text_pairs(&bubble_bindings, inverse, changes)?;
+        self.synchronize_bubble_text_pairs(&bubble_bindings, inverse, changes, host_strip)?;
         let bindings: Vec<_> = bindings.into_iter().chain(bubble_bindings).collect();
         if !bindings.is_empty() {
             let labels: HashSet<_> = bindings.iter().map(|(_, text)| *text).collect();
@@ -1460,6 +1462,7 @@ impl Document {
                         paint_index: 0,
                     },
                     changes,
+                    host_strip,
                 )?);
             }
         }
@@ -1475,6 +1478,7 @@ impl Document {
         bindings: &[(ElementId, ElementId)],
         inverse: &mut Vec<Operation>,
         changes: &mut DocumentDelta,
+        host_strip: bool,
     ) -> Result<(), ErrorCode> {
         for (bubble_id, text_id) in bindings {
             let bubble = self.speech_bubble(*bubble_id)?;
@@ -1489,12 +1493,14 @@ impl Document {
                         data: ElementData::Text(text),
                     },
                     changes,
+                    host_strip,
                 )?);
             }
             if self.element(*text_id)?.meta != meta {
                 inverse.push(self.apply_operation(
                     &Operation::UpdateElementMeta { id: *text_id, meta },
                     changes,
+                    host_strip,
                 )?);
             }
         }
@@ -1506,6 +1512,7 @@ impl Document {
         bindings: &[(ElementId, ElementId)],
         inverse: &mut Vec<Operation>,
         changes: &mut DocumentDelta,
+        host_strip: bool,
     ) -> Result<(), ErrorCode> {
         for (arrow_id, text_id) in bindings {
             let arrow = self.arrow(*arrow_id)?;
@@ -1522,6 +1529,7 @@ impl Document {
                 inverse.push(self.apply_operation(
                     &Operation::UpdateElementMeta { id: *text_id, meta },
                     changes,
+                    host_strip,
                 )?);
             }
             if self.text(*text_id)? != &text {
@@ -1531,6 +1539,7 @@ impl Document {
                         data: ElementData::Text(text),
                     },
                     changes,
+                    host_strip,
                 )?);
             }
         }
@@ -1569,7 +1578,10 @@ impl Document {
                     }
                     (*id, previous)
                 }
-                Operation::UpdateElementMeta { id, .. } => (*id, &self.element(*id).ok()?.data),
+                Operation::UpdateElementMeta { id, .. }
+                | Operation::SetStripStrokeOrigin { id, .. } => {
+                    (*id, &self.element(*id).ok()?.data)
+                }
                 Operation::UpdateWatermark { .. } | Operation::UpdateSpotlight { .. } => continue,
                 _ => return None,
             };
@@ -1870,6 +1882,33 @@ impl Document {
     }
 
     pub fn apply(&mut self, transaction: &Transaction) -> Result<ApplyResult, ErrorCode> {
+        self.apply_transaction(transaction, false)
+    }
+
+    /// Applies an engine-generated strip edit or its inverse. Moving the image underneath
+    /// an object also moves locked annotations and background restoration strokes.
+    pub fn apply_host_strip_transaction(
+        &mut self,
+        transaction: &crate::ImageStripTransaction,
+    ) -> Result<crate::AppliedImageStrip, ErrorCode> {
+        if transaction.0.is_empty() {
+            return Ok(crate::AppliedImageStrip {
+                changes: Default::default(),
+                inverse: Default::default(),
+            });
+        }
+        let result = self.apply_transaction(&transaction.0, true)?;
+        Ok(crate::AppliedImageStrip {
+            changes: result.changes,
+            inverse: crate::ImageStripTransaction(result.inverse),
+        })
+    }
+
+    fn apply_transaction(
+        &mut self,
+        transaction: &Transaction,
+        host_strip: bool,
+    ) -> Result<ApplyResult, ErrorCode> {
         if transaction.is_empty() {
             return Err(ErrorCode::InvalidArgument);
         }
@@ -1898,12 +1937,16 @@ impl Document {
         let start_slots_len = self.slots.len();
 
         for operation in &transaction.operations {
-            match self.apply_operation(operation, &mut changes) {
+            match self.apply_operation(operation, &mut changes, host_strip) {
                 Ok(inverse_operation) => inverse.push(inverse_operation),
                 Err(error) => {
                     for rollback_operation in inverse.iter().rev() {
-                        self.apply_operation(rollback_operation, &mut DocumentDelta::default())
-                            .expect("document rollback must succeed");
+                        self.apply_operation(
+                            rollback_operation,
+                            &mut DocumentDelta::default(),
+                            host_strip,
+                        )
+                        .expect("document rollback must succeed");
                     }
                     self.revision = start_revision;
                     self.next_index = start_next_index;
@@ -1919,9 +1962,14 @@ impl Document {
             {
                 self.synchronization_work.1 += (plan.arrows.len() + plan.bubbles.len()) as u64;
             }
-            self.synchronize_arrow_text_pairs(&plan.arrows, &mut inverse, &mut changes)
+            self.synchronize_arrow_text_pairs(&plan.arrows, &mut inverse, &mut changes, host_strip)
                 .and_then(|()| {
-                    self.synchronize_bubble_text_pairs(&plan.bubbles, &mut inverse, &mut changes)
+                    self.synchronize_bubble_text_pairs(
+                        &plan.bubbles,
+                        &mut inverse,
+                        &mut changes,
+                        host_strip,
+                    )
                 })
         } else {
             #[cfg(test)]
@@ -1929,11 +1977,11 @@ impl Document {
                 self.synchronization_work.0 += self.paint_order.len() as u64;
             }
             self.validate_auto_filters()
-                .and_then(|()| self.synchronize_arrow_text(&mut inverse, &mut changes))
+                .and_then(|()| self.synchronize_arrow_text(&mut inverse, &mut changes, host_strip))
         };
         if let Err(error) = synchronized {
             for operation in inverse.iter().rev() {
-                self.apply_operation(operation, &mut DocumentDelta::default())
+                self.apply_operation(operation, &mut DocumentDelta::default(), host_strip)
                     .expect("document rollback must succeed");
             }
             self.revision = start_revision;
@@ -2095,6 +2143,7 @@ impl Document {
         &mut self,
         operation: &Operation,
         changes: &mut ChangeSet,
+        host_strip: bool,
     ) -> Result<Operation, ErrorCode> {
         let mut normalized;
         let operation = match operation {
@@ -2119,6 +2168,28 @@ impl Document {
             _ => operation,
         };
         match operation {
+            Operation::SetStripStrokeOrigin { id, origin } => {
+                if !host_strip || !origin.x.is_finite() || !origin.y.is_finite() {
+                    return Err(ErrorCode::InvalidArgument);
+                }
+                let old = self.element_change_snapshot(*id);
+                changes.note_existing_bounds(self, *id);
+                let element = self.lookup_mut(*id)?;
+                let (x, y) = match &mut element.data {
+                    ElementData::FreeDraw(stroke) => (&mut stroke.x, &mut stroke.y),
+                    ElementData::PenFilter(stroke) => (&mut stroke.x, &mut stroke.y),
+                    _ => return Err(ErrorCode::InvalidArgument),
+                };
+                let previous = Point::new(*x, *y);
+                (*x, *y) = (origin.x, origin.y);
+                changes.touch(*id);
+                changes.note_element_bounds(&element.data);
+                changes.note_element_transition(*id, old, self.element_change_snapshot(*id));
+                Ok(Operation::SetStripStrokeOrigin {
+                    id: *id,
+                    origin: previous,
+                })
+            }
             Operation::UpdateAutoFilterRegions { record } => {
                 if let Some(record) = record {
                     record.validate()?;
@@ -2176,9 +2247,10 @@ impl Document {
                 let old_snapshot = self.element_change_snapshot(*id);
                 changes.note_existing_bounds(self, *id);
                 let element = self.lookup_mut(*id)?;
-                if element.meta.locked
-                    || element.data.is_background_restore()
-                    || data.is_background_restore()
+                if !host_strip
+                    && (element.meta.locked
+                        || element.data.is_background_restore()
+                        || data.is_background_restore())
                 {
                     return Err(ErrorCode::InvalidState);
                 }
