@@ -89,6 +89,96 @@ fn monitor_matches(entry: &MonitorEntry, identity: &str) -> bool {
             .is_some_and(|id| identity == format!("display:{id}"))
 }
 
+#[cfg(target_os = "macos")]
+fn direct_display_id(name: &str) -> Option<u32> {
+    let id: u32 = name.strip_prefix("display:")?.parse().ok()?;
+    (id > 0 && name == format!("display:{id}")).then_some(id)
+}
+
+#[cfg(target_os = "macos")]
+fn capture_display_id(
+    identity: String,
+    display_id: u32,
+    options: CaptureOptions,
+    preferred: ScreenshotBackendPreference,
+    snapshot: TargetSnapshot,
+) -> Result<SnapshotFrame, CaptureFailure> {
+    let primary = snow_macos::content::main_display_id() == display_id;
+    let id = MonitorId::from_parts(
+        0,
+        u64::from(display_id),
+        display_id as isize,
+        identity,
+        primary,
+    );
+    let mut session = snapshot.open(|| {
+        let system = screenshot_capture_system(preferred)?;
+        system
+            .open_session(CaptureTarget::Monitor(id.clone()), options)
+            .map_err(|error| match error {
+                CaptureError::MonitorLost => {
+                    format!("capture monitor is unavailable: {}", id.name()).into()
+                }
+                other => other.into(),
+            })
+    })?;
+    let frame = snapshot.capture(&mut session)?;
+    let source = frame
+        .metadata()
+        .capture_transform()
+        .ok_or("missing display geometry")?
+        .source;
+    let id = id.with_desktop_geometry(snow_capture::monitor::MonitorDesktopGeometry {
+        x: source.x,
+        y: source.y,
+        width: source.width,
+        height: source.height,
+        pixel_width: frame.width(),
+        pixel_height: frame.height(),
+    });
+    Ok(SnapshotFrame {
+        entry: MonitorEntry {
+            stable_id: sanitize_cstring(id.stable_id()),
+            name: sanitize_cstring(id.name()),
+            id,
+            x: source.x.round() as i32,
+            y: source.y.round() as i32,
+            expected_width: source.width.round() as u32,
+            expected_height: source.height.round() as u32,
+            is_primary: primary,
+        },
+        frame: Arc::new(frame),
+    })
+}
+
+fn capture_monitor_snapshot(
+    identity: String,
+    options: CaptureOptions,
+    preferred: ScreenshotBackendPreference,
+    snapshot: TargetSnapshot,
+) -> Result<SnapshotFrame, CaptureFailure> {
+    #[cfg(target_os = "macos")]
+    if let Some(display_id) = direct_display_id(&identity) {
+        return capture_display_id(identity, display_id, options, preferred, snapshot);
+    }
+    let (entry, mut session) = snapshot.open(|| {
+        let system = screenshot_capture_system(preferred)?;
+        let entry = build_monitor_entries(&system)?
+            .into_iter()
+            .find(|entry| monitor_matches(entry, &identity))
+            .ok_or_else(|| format!("capture monitor is unavailable: {identity}"))?;
+        let session = system.open_session(CaptureTarget::Monitor(entry.id.clone()), options)?;
+        Ok((entry, session))
+    })?;
+    let frame = snapshot.capture(&mut session)?;
+    // Preserve the layout paired with acquisition. Re-inspecting a target
+    // after snapshot release can reject valid pixels after unplug/movement.
+    Ok(SnapshotFrame {
+        entry,
+        frame: Arc::new(frame),
+    })
+}
+
 fn capture_target(
     request: SnowCaptureScreenshotRequest,
     target: Target,
@@ -141,28 +231,12 @@ fn capture_target(
                 window, options, preferred, snapshot,
             )?),
         },
-        Target::Monitor(identity) => {
-            let (entry, mut session) = snapshot.open(|| {
-                let system = screenshot_capture_system(preferred)?;
-                let entry = build_monitor_entries(&system)?
-                    .into_iter()
-                    .find(|entry| monitor_matches(entry, &identity))
-                    .ok_or_else(|| format!("capture monitor is unavailable: {identity}"))?;
-                let session =
-                    system.open_session(CaptureTarget::Monitor(entry.id.clone()), options)?;
-                Ok((entry, session))
-            })?;
-            let frame = snapshot.capture(&mut session)?;
-            // Preserve the layout paired with acquisition. Re-inspecting a target
-            // after snapshot release can reject valid pixels after unplug/movement.
-            SnowCaptureScreenshotResultImpl {
-                frames: vec![SnapshotFrame {
-                    entry,
-                    frame: Arc::new(frame),
-                }],
-                focused_window: None,
-            }
-        }
+        Target::Monitor(identity) => SnowCaptureScreenshotResultImpl {
+            frames: vec![capture_monitor_snapshot(
+                identity, options, preferred, snapshot,
+            )?],
+            focused_window: None,
+        },
     };
     if cancellation.is_canceled() {
         return Err("screenshot capture canceled".into());
@@ -230,6 +304,23 @@ pub unsafe extern "C" fn snow_capture_target_screenshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_canonical_native_display_name_uses_direct_resolution() {
+        assert_eq!(direct_display_id("display:7"), Some(7));
+        assert_eq!(direct_display_id("display:4294967295"), Some(u32::MAX));
+        for alias in [
+            "display:07",
+            "display:+7",
+            "display:0",
+            "display:4294967296",
+            "0000000000000000-0000000000000007",
+            "display:7 ",
+        ] {
+            assert_eq!(direct_display_id(alias), None, "{alias}");
+        }
+    }
 
     fn request() -> SnowCaptureTargetScreenshotRequest {
         SnowCaptureTargetScreenshotRequest {

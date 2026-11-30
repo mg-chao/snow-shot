@@ -29,6 +29,10 @@ cc = "1.4.2"
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_UI_HiDpi"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-foundation = "0.3.2"
+objc2-core-video = "0.3.2"
+
 [features]
 # Compile-time switch for capture performance instrumentation.
 #

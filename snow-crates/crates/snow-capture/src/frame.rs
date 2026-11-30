@@ -223,11 +223,19 @@ impl Clone for Frame {
     }
 }
 
-/// Reference-counted CPU pixels. Large allocations own OS pages, while active
-/// captures recycle the same capacity. Writes detach only while pixels are shared.
+/// Reference-counted CPU pixels. Writable buffers recycle their capacity.
+/// Writes detach from shared or read-only storage.
 #[derive(Clone)]
-struct FrameBuffer {
-    storage: Arc<RasterBuffer>,
+enum FrameBuffer {
+    Owned(Arc<RasterBuffer>),
+    #[cfg(target_os = "macos")]
+    Mapped(Arc<MappedFrame>),
+}
+
+#[cfg(target_os = "macos")]
+struct MappedFrame {
+    pixels: snow_media::macos::MappedPackedPixels,
+    owned: std::sync::OnceLock<Arc<RasterBuffer>>,
 }
 
 fn allocate_frame_buffer_storage(len: usize) -> RasterBuffer {
@@ -239,17 +247,20 @@ fn allocate_frame_buffer_storage(len: usize) -> RasterBuffer {
 
 impl FrameBuffer {
     fn new() -> Self {
-        Self {
-            storage: Arc::new(RasterBuffer::new()),
-        }
+        Self::Owned(Arc::new(RasterBuffer::new()))
     }
 
     fn len(&self) -> usize {
-        self.storage.len()
+        self.as_slice().len()
     }
 
     fn make_unique_with_len(&mut self, len: usize, preserve_pixels: bool) {
-        if let Some(storage) = Arc::get_mut(&mut self.storage) {
+        let unique = match self {
+            Self::Owned(storage) => Arc::get_mut(storage),
+            #[cfg(target_os = "macos")]
+            Self::Mapped(_) => None,
+        };
+        if let Some(storage) = unique {
             if storage.len() == len {
                 #[cfg(feature = "stage-timing")]
                 crate::timing::stage_record("buffer.writable_reuse", Duration::ZERO);
@@ -264,11 +275,24 @@ impl FrameBuffer {
         let allocation_started = crate::timing::stage_checkpoint();
         let mut storage = allocate_frame_buffer_storage(len);
         if preserve_pixels {
-            let copy_len = self.storage.len().min(len);
-            storage[..copy_len].copy_from_slice(&self.storage[..copy_len]);
+            let copy_len = self.len().min(len);
+            storage[..copy_len].copy_from_slice(&self.as_slice()[..copy_len]);
         }
-        self.storage = Arc::new(storage);
+        *self = Self::Owned(Arc::new(storage));
         crate::timing::stage_record_since("buffer.allocate", allocation_started);
+    }
+
+    fn shared_bytes(&self) -> Arc<RasterBuffer> {
+        match self {
+            Self::Owned(storage) => Arc::clone(storage),
+            #[cfg(target_os = "macos")]
+            Self::Mapped(mapped) => Arc::clone(mapped.owned.get_or_init(|| {
+                let source = mapped.pixels.as_ref();
+                let mut storage = allocate_frame_buffer_storage(source.len());
+                storage.copy_from_slice(source);
+                Arc::new(storage)
+            })),
+        }
     }
 
     fn ensure_len(&mut self, len: usize) {
@@ -281,21 +305,26 @@ impl FrameBuffer {
 
     #[cfg(windows)]
     fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.make_unique_with_len(self.len(), true);
-        Arc::get_mut(&mut self.storage)
-            .expect("frame buffer must be unique after make_unique_with_len")
-            .as_mut_ptr()
+        self.as_mut_slice().as_mut_ptr()
     }
 
     fn as_slice(&self) -> &[u8] {
-        self.storage.as_slice()
+        match self {
+            Self::Owned(storage) => storage.as_slice(),
+            #[cfg(target_os = "macos")]
+            Self::Mapped(mapped) => mapped.pixels.as_ref(),
+        }
     }
 
     fn as_mut_slice(&mut self) -> &mut [u8] {
         self.make_unique_with_len(self.len(), true);
-        Arc::get_mut(&mut self.storage)
-            .expect("frame buffer must be unique after make_unique_with_len")
-            .as_mut_slice()
+        match self {
+            Self::Owned(storage) => Arc::get_mut(storage)
+                .expect("writable frame buffer is unique")
+                .as_mut_slice(),
+            #[cfg(target_os = "macos")]
+            Self::Mapped(_) => unreachable!("writable frame buffer owns its pixels"),
+        }
     }
 }
 
@@ -323,9 +352,7 @@ impl Frame {
         }
 
         Ok(Self {
-            data: FrameBuffer {
-                storage: Arc::new(RasterBuffer::from(data)),
-            },
+            data: FrameBuffer::Owned(Arc::new(RasterBuffer::from(data))),
             width,
             height,
             pixel_format: CapturePixelFormat::Rgba8,
@@ -346,9 +373,7 @@ impl Frame {
         }
 
         Ok(Self {
-            data: FrameBuffer {
-                storage: Arc::new(RasterBuffer::from(data)),
-            },
+            data: FrameBuffer::Owned(Arc::new(RasterBuffer::from(data))),
             width,
             height,
             pixel_format: CapturePixelFormat::Bgra8,
@@ -374,12 +399,32 @@ impl Frame {
             )));
         }
         Ok(Self {
-            data: FrameBuffer {
-                storage: Arc::new(data),
-            },
+            data: FrameBuffer::Owned(Arc::new(data)),
             width,
             height,
             pixel_format,
+            metadata: FrameMetadata::default(),
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn from_mapped_bgra(
+        width: u32,
+        height: u32,
+        pixels: snow_media::macos::MappedPackedPixels,
+    ) -> CaptureResult<Self> {
+        crate::admit_raster(width, height)?;
+        if pixels.as_ref().len() != packed_8bit_len(width, height)? {
+            return Err(CaptureError::BufferOverflow);
+        }
+        Ok(Self {
+            data: FrameBuffer::Mapped(Arc::new(MappedFrame {
+                pixels,
+                owned: std::sync::OnceLock::new(),
+            })),
+            width,
+            height,
+            pixel_format: CapturePixelFormat::Bgra8,
             metadata: FrameMetadata::default(),
         })
     }
@@ -404,10 +449,10 @@ impl Frame {
         self.data.as_slice()
     }
 
-    /// Lease the pixels without a copy. Writes through either frame detach
-    /// while this lease remains alive, preserving the captured contents.
+    /// Lease the pixels as an owned raster. A mapped snapshot materializes that
+    /// raster on the first call. Frame writes preserve any existing leases.
     pub fn shared_bytes(&self) -> Arc<RasterBuffer> {
-        Arc::clone(&self.data.storage)
+        self.data.shared_bytes()
     }
 
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
@@ -822,6 +867,53 @@ mod tests {
         assert_eq!(frame.pixel_format(), CapturePixelFormat::Rgba8);
         assert_eq!(frame.as_bytes().as_ptr(), pointer);
         assert_eq!(frame.as_bytes(), pixels);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mapped_frame_detaches_on_write_and_its_shared_lease_outlives_the_mapping() {
+        use objc2_core_foundation::CFRetained;
+        use objc2_core_video::{CVPixelBufferCreateWithBytes, kCVPixelFormatType_32BGRA};
+        use snow_media::{ColorDescription, macos::PixelBuffer};
+        use std::ptr::{NonNull, null_mut};
+
+        let pixel = [0x56, 0x34, 0x12, 0xff];
+        let mut source = [u32::from_ne_bytes(pixel); 4];
+        let source_ptr = NonNull::from(&mut source).cast();
+        let mut native = null_mut();
+        // The stack pixels remain initialized and untouched until all native leases are dropped.
+        let status = unsafe {
+            CVPixelBufferCreateWithBytes(
+                None,
+                2,
+                2,
+                kCVPixelFormatType_32BGRA,
+                source_ptr,
+                8,
+                None,
+                null_mut(),
+                None,
+                NonNull::from(&mut native),
+            )
+        };
+        assert_eq!(status, 0);
+        let native = unsafe { CFRetained::from_raw(NonNull::new(native).unwrap()) };
+        let buffer = unsafe { PixelBuffer::from_retained(native, ColorDescription::SRGB) }.unwrap();
+        let pixels = buffer.try_into_mapped_bgra().ok().expect("packed mapping");
+        let mut frame = Frame::from_mapped_bgra(2, 2, pixels).unwrap();
+        let clone = frame.clone();
+        assert_eq!(frame.as_bytes().as_ptr(), source_ptr.as_ptr().cast::<u8>());
+        assert_eq!(frame.as_bytes().as_ptr(), clone.as_bytes().as_ptr());
+        let lease = clone.shared_bytes();
+        assert!(Arc::ptr_eq(&lease, &frame.shared_bytes()));
+
+        let expected = pixel.repeat(4);
+        frame.as_mut_bytes()[0] = 0x7f;
+        assert_eq!(frame.as_bytes()[0], 0x7f);
+        assert_eq!(&frame.as_bytes()[1..], &expected[1..]);
+        assert_eq!(clone.as_bytes(), expected);
+        drop(clone);
+        assert_eq!(lease.as_slice(), expected);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
