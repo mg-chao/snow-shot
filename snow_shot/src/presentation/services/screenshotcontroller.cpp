@@ -2330,6 +2330,7 @@ void ScreenshotController::Impl::createOverlayInputPipeline() {
         m_selectionEditWorkflow->adjustSelectionFromToolbar(minDx, minDy, maxDx, maxDy);
     };
     actions.selectNextPreviousSelection = [this] { return selectPreviousSelection(false); };
+    actions.regionOperationAvailable = [this] { return !m_recaptureBusy; };
     m_overlayInputHandler =
         std::make_unique<ScreenshotOverlayInputHandler>(ScreenshotOverlayInputHandlerContext{
             m_captureState,

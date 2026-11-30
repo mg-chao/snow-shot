@@ -1826,6 +1826,10 @@
             <translation>Добавлять маску для подсветки результатов распознавания текста</translation>
         </message>
         <message>
+            <source>Add screenshot region</source>
+            <translation>Добавить область скриншота</translation>
+        </message>
+        <message>
             <source>Adjust MP4 quality and file size</source>
             <translation>Настройка качества и размера файла MP4</translation>
         </message>
@@ -5296,6 +5300,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>Пресеты цвета обводки</translation>
+        </message>
+        <message>
+            <source>Subtract screenshot region</source>
+            <translation>Вычесть область скриншота</translation>
         </message>
         <message>
             <source>Switch window group</source>

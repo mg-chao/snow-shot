@@ -148,6 +148,7 @@ struct ScreenshotOverlayInputActions {
         [](int, int, int, int) {};
     std::function<bool()> selectNextPreviousSelection = [] { return false; };
     std::function<bool()> canNavigateHistoryPrevious = [] { return true; };
+    std::function<bool()> regionOperationAvailable = [] { return true; };
 };
 
 struct ScreenshotOverlayInputHandlerContext {
@@ -276,6 +277,7 @@ class ScreenshotOverlayInputHandler final {
     // Commit the region, activate the command, then present its resulting tool.
     [[nodiscard]] bool activateToolbarShortcutForSelection(const std::function<bool()>& activate);
     void discardReselectionTool();
+    [[nodiscard]] bool canActivateRegionOperationShortcut() const;
     void beginRegionOperation(bool subtract);
     bool cancelRegionOperation();
     [[nodiscard]] bool regionOperationActive() const;

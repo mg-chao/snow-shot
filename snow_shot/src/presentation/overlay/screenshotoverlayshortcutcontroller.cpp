@@ -262,6 +262,21 @@ struct ScreenshotOverlayShortcutController::Impl {
                 [this, reverse] { return inputHandler.cycleRegionType(reverse); });
             screenshotBindings.insert(actionId, shortcutManager.addBinding(&q, std::move(binding)));
         }
+        for (bool subtract : {false, true}) {
+            const QString actionId = subtract ? QStringLiteral("subtract_screenshot_region")
+                                              : QStringLiteral("add_screenshot_region");
+            auto binding = fixedBinding(
+                QStringLiteral("screenshot.configured.") + actionId, {},
+                ShortcutManager::StandardPriority::ScreenshotShortcut,
+                [this] { return inputHandler.canActivateRegionOperationShortcut(); },
+                [this, subtract] {
+                    if (!inputHandler.acceptInput())
+                        return false;
+                    inputHandler.beginRegionOperation(subtract);
+                    return true;
+                });
+            screenshotBindings.insert(actionId, shortcutManager.addBinding(&q, std::move(binding)));
+        }
         const QStringList screenshotIds = {
             QStringLiteral("move_tool"),
             QStringLiteral("move_cursor_up"),

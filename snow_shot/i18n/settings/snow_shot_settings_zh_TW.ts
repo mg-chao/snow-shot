@@ -1826,6 +1826,10 @@
             <translation>加入遮罩以醒目顯示文字辨識結果</translation>
         </message>
         <message>
+            <source>Add screenshot region</source>
+            <translation>新增截圖區域</translation>
+        </message>
+        <message>
             <source>Adjust MP4 quality and file size</source>
             <translation>調整 MP4 畫質與檔案大小</translation>
         </message>
@@ -5296,6 +5300,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>描邊顏色預設</translation>
+        </message>
+        <message>
+            <source>Subtract screenshot region</source>
+            <translation>減去截圖區域</translation>
         </message>
         <message>
             <source>Switch window group</source>

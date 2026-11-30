@@ -1719,6 +1719,14 @@ void ScreenshotOverlayInputHandler::cancelCanvasColorSampling() {
     m_context.actions.cancelCanvasColorSampling();
 }
 
+bool ScreenshotOverlayInputHandler::canActivateRegionOperationShortcut() const {
+    return m_context.interaction.moveToolActive() && m_context.interaction.movingSelection() &&
+           !selectionTransactionActive() && !m_canvasColorSamplingArmed &&
+           !m_context.captureState.captureInProgress && m_context.selection.hasPixelSelection() &&
+           m_context.actions.localShortcutInputAllowed() &&
+           m_context.actions.regionOperationAvailable();
+}
+
 void ScreenshotOverlayInputHandler::beginRegionOperation(bool subtract) {
     if (m_context.interaction.dragging() || !m_context.selection.hasPixelSelection())
         return;

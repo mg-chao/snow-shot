@@ -1772,25 +1772,29 @@ void builtInCatalogIsCompleteAndValid() {
          "screenshot_shortcuts/select_next_previously_selected_area"},
         {15, "screenshot-shortcut.duplicate_latest_region",
          "screenshot_shortcuts/duplicate_latest_region"},
-        {16, "screenshot-shortcut.toggle_cursor_visibility",
+        {16, "screenshot-shortcut.add_screenshot_region",
+         "screenshot_shortcuts/add_screenshot_region"},
+        {17, "screenshot-shortcut.subtract_screenshot_region",
+         "screenshot_shortcuts/subtract_screenshot_region"},
+        {18, "screenshot-shortcut.toggle_cursor_visibility",
          "screenshot_shortcuts/toggle_cursor_visibility"},
-        {17, "screenshot-shortcut.recapture", "screenshot_shortcuts/recapture"},
-        {18, "screenshot-shortcut.copy_color", "screenshot_shortcuts/copy_color"},
-        {19, "screenshot-shortcut.toggle_coordinate_mode",
+        {19, "screenshot-shortcut.recapture", "screenshot_shortcuts/recapture"},
+        {20, "screenshot-shortcut.copy_color", "screenshot_shortcuts/copy_color"},
+        {21, "screenshot-shortcut.toggle_coordinate_mode",
          "screenshot_shortcuts/toggle_coordinate_mode"},
-        {20, "screenshot-shortcut.toggle_guides", "screenshot_shortcuts/toggle_guides"},
-        {21, "screenshot-shortcut.pin_to_screen", "screenshot_shortcuts/pin_to_screen"},
-        {22, "screenshot-shortcut.pin_window_to_screen",
+        {22, "screenshot-shortcut.toggle_guides", "screenshot_shortcuts/toggle_guides"},
+        {23, "screenshot-shortcut.pin_to_screen", "screenshot_shortcuts/pin_to_screen"},
+        {24, "screenshot-shortcut.pin_window_to_screen",
          "screenshot_shortcuts/pin_window_to_screen"},
-        {23, "screenshot-shortcut.video_recording", "screenshot_shortcuts/video_recording"},
-        {24, "screenshot-shortcut.scrolling_screenshot",
+        {25, "screenshot-shortcut.video_recording", "screenshot_shortcuts/video_recording"},
+        {26, "screenshot-shortcut.scrolling_screenshot",
          "screenshot_shortcuts/scrolling_screenshot"},
-        {25, "screenshot-shortcut.quick_save", "screenshot_shortcuts/quick_save"},
-        {26, "screenshot-shortcut.print", "screenshot_shortcuts/print"},
-        {27, "screenshot-shortcut.upload_to_cloud", "screenshot_shortcuts/upload_to_cloud"},
-        {28, "screenshot-shortcut.save_as_file", "screenshot_shortcuts/save_as_file"},
-        {29, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
-        {30, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
+        {27, "screenshot-shortcut.quick_save", "screenshot_shortcuts/quick_save"},
+        {28, "screenshot-shortcut.print", "screenshot_shortcuts/print"},
+        {29, "screenshot-shortcut.upload_to_cloud", "screenshot_shortcuts/upload_to_cloud"},
+        {30, "screenshot-shortcut.save_as_file", "screenshot_shortcuts/save_as_file"},
+        {31, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
+        {32, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
     };
     bool newScreenshotShortcutContractsMatch = screenshotShortcuts != nullptr;
     for (const ScreenshotShortcutContract& contract : newScreenshotShortcutContracts) {
@@ -1831,7 +1835,7 @@ void builtInCatalogIsCompleteAndValid() {
                 5 &&
 #endif
             everyShortcutSectionUsesTwoColumns && screenshotShortcuts != nullptr &&
-            screenshotShortcuts->items.size() == 31 &&
+            screenshotShortcuts->items.size() == 33 &&
             screenshotShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
             screenshotShortcuts->items.constFirst().id ==
                 QStringLiteral("screenshot-shortcut.move_tool") &&
@@ -1860,30 +1864,34 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(15).title.translated() ==
                 QStringLiteral("Duplicate latest region") &&
             screenshotShortcuts->items.at(16).title.translated() ==
+                QStringLiteral("Add screenshot region") &&
+            screenshotShortcuts->items.at(17).title.translated() ==
+                QStringLiteral("Subtract screenshot region") &&
+            screenshotShortcuts->items.at(18).title.translated() ==
                 QStringLiteral("Toggle cursor visibility") &&
-            screenshotShortcuts->items.at(17).title.translated() == QStringLiteral("Recapture") &&
-            screenshotShortcuts->items.at(18).title.translated() == QStringLiteral("Copy color") &&
-            screenshotShortcuts->items.at(19).title.translated() ==
-                QStringLiteral("Toggle global/relative coordinates") &&
-            screenshotShortcuts->items.at(20).title.translated() ==
-                QStringLiteral("Toggle guides") &&
+            screenshotShortcuts->items.at(19).title.translated() == QStringLiteral("Recapture") &&
+            screenshotShortcuts->items.at(20).title.translated() == QStringLiteral("Copy color") &&
             screenshotShortcuts->items.at(21).title.translated() ==
-                QStringLiteral("Pin to screen") &&
+                QStringLiteral("Toggle global/relative coordinates") &&
             screenshotShortcuts->items.at(22).title.translated() ==
-                QStringLiteral("Pin window to screen") &&
+                QStringLiteral("Toggle guides") &&
             screenshotShortcuts->items.at(23).title.translated() ==
-                QStringLiteral("Video recording") &&
+                QStringLiteral("Pin to screen") &&
             screenshotShortcuts->items.at(24).title.translated() ==
+                QStringLiteral("Pin window to screen") &&
+            screenshotShortcuts->items.at(25).title.translated() ==
+                QStringLiteral("Video recording") &&
+            screenshotShortcuts->items.at(26).title.translated() ==
                 QStringLiteral("Scrolling screenshot") &&
-            screenshotShortcuts->items.at(25).title.translated() == QStringLiteral("Quick save") &&
-            screenshotShortcuts->items.at(26).title.translated() == QStringLiteral("Print") &&
-            screenshotShortcuts->items.at(27).title.translated() ==
-                QStringLiteral("Upload to cloud") &&
-            screenshotShortcuts->items.at(28).title.translated() ==
-                QStringLiteral("Save as file") &&
+            screenshotShortcuts->items.at(27).title.translated() == QStringLiteral("Quick save") &&
+            screenshotShortcuts->items.at(28).title.translated() == QStringLiteral("Print") &&
             screenshotShortcuts->items.at(29).title.translated() ==
-                QStringLiteral("Cancel screenshot") &&
+                QStringLiteral("Upload to cloud") &&
             screenshotShortcuts->items.at(30).title.translated() ==
+                QStringLiteral("Save as file") &&
+            screenshotShortcuts->items.at(31).title.translated() ==
+                QStringLiteral("Cancel screenshot") &&
+            screenshotShortcuts->items.at(32).title.translated() ==
                 QStringLiteral("Copy to clipboard") &&
             newScreenshotShortcutContractsMatch &&
             std::get<settings::SettingsLocalShortcutDefinition>(
