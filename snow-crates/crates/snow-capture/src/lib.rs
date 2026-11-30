@@ -21,6 +21,8 @@ pub mod monitor;
 pub mod packed_pixels;
 mod platform;
 pub mod region;
+#[cfg(windows)]
+pub mod snapshot_diagnostics;
 pub mod streaming;
 pub mod system;
 pub mod timing;

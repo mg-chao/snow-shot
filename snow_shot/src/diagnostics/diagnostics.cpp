@@ -365,6 +365,8 @@ struct DiagnosticsService::Impl {
                                            QStringLiteral("shared_memory_bytes"),
                                            QStringLiteral("request_kind"),
                                            QStringLiteral("duration_ms"),
+                                           QStringLiteral("attempt_group_id"),
+                                           QStringLiteral("hresult"),
                                            QStringLiteral("code"),
                                            QStringLiteral("status"),
                                            QStringLiteral("backend"),

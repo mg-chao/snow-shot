@@ -80,6 +80,7 @@ int runMcpSourceResolverTests(int argc, char** argv);
 #endif
 
 #ifdef Q_OS_WIN
+#include "snow_shot/diagnostics/capturediagnostics.h"
 #include <Windows.h>
 #endif
 
@@ -473,6 +474,9 @@ int main(int argc, char* argv[]) {
         ~DiagnosticsLifetime() {
             if (!started)
                 return;
+#ifdef Q_OS_WIN
+            snow_capture_set_backend_attempt_callback(nullptr);
+#endif
             snow_shot::diagnostics::stopFfmpegDiagnostics();
             snow_shot::diagnostics::DiagnosticsService::instance().shutdown();
         }
@@ -596,6 +600,10 @@ int main(int argc, char* argv[]) {
     static_cast<void>(diagnostics.initialize(std::move(diagnosticsOptions)));
     snow_diagnostics_install_panic_hook(snow_diag_panic);
     snow_shot::diagnostics::installFfmpegDiagnostics();
+#ifdef Q_OS_WIN
+    snow_capture_set_backend_attempt_callback(
+        snow_shot::diagnostics::captureBackendAttemptCallback);
+#endif
 #ifdef Q_OS_MACOS
     snow_recording_macos_set_microphone_diagnostic_callback(
         snow_shot::diagnostics::recordMicrophoneFailure);

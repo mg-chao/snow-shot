@@ -22,6 +22,14 @@ pub enum CaptureWorkload {
 
 pub(crate) type CaptureMode = CaptureWorkload;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotOperation {
+    Prepare,
+    Frame,
+    Region,
+    DesktopRegion,
+}
+
 /// WGC surface update strategy.
 ///
 /// WGC's `ReportOnly` mode supplies complete surfaces and therefore permits
@@ -324,6 +332,11 @@ pub(crate) trait MonitorCapturer: Send {
 }
 
 pub(crate) trait CaptureBackend: Send + Sync {
+    #[cfg(windows)]
+    fn fixed_snapshot_backend(&self) -> Option<CaptureBackendKind> {
+        None
+    }
+
     /// Native target composition bypasses the legacy physical-pixel region planner.
     fn create_target_capturer(
         &self,

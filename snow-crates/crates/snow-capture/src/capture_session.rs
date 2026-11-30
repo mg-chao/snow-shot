@@ -7,17 +7,69 @@ use rustc_hash::FxHashMap;
 use crate::CaptureTarget;
 use crate::backend::{
     self, CaptureBackend, CaptureBlitRegion, CaptureMode, CaptureSampleMetadata, MonitorCapturer,
+    SnapshotOperation,
 };
 use crate::error::{CaptureError, CaptureResult};
 use crate::frame::{CapturePixelFormat, DirtyRect, Frame};
 use crate::monitor::{MonitorId, MonitorKey};
 use crate::region::{CaptureRegion, MonitorLayout};
+#[cfg(windows)]
+use crate::snapshot_diagnostics::{self, Attempt, AttemptGroup};
 use crate::system::CaptureOptions;
 use crate::window::{WindowId, WindowKey};
 use snow_core::timestamp::TickFormat;
 #[cfg(feature = "stage-timing")]
 use snow_cursor::CursorShapeState;
 use snow_cursor::{CursorProjector, CursorSampler, CursorSnapshot, CursorTargetInfo};
+
+// Fixed Windows backends bypass automatic selection. Start their record
+// before creating/configuring the capturer so early errors are included.
+struct FixedBackendAttempt(#[cfg(windows)] Option<Attempt>);
+
+impl FixedBackendAttempt {
+    fn begin(session: &CaptureSession, operation: SnapshotOperation) -> Self {
+        #[cfg(windows)]
+        {
+            Self(
+                (session.config.mode == CaptureMode::Snapshot)
+                    .then(|| session.backend.fixed_snapshot_backend())
+                    .flatten()
+                    .map(|kind| AttemptGroup::new(operation, None).begin(kind)),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (session, operation);
+            Self()
+        }
+    }
+
+    fn opened<T>(&mut self, result: CaptureResult<T>) -> CaptureResult<T> {
+        #[cfg(windows)]
+        if result.is_err() {
+            if let Some(attempt) = self.0.take() {
+                attempt.finish(&result, |_| true);
+            }
+        } else if let Some(attempt) = &self.0 {
+            attempt.initialized();
+        }
+        result
+    }
+
+    fn finish<T>(
+        self,
+        result: CaptureResult<T>,
+        handled: impl FnOnce(&T) -> bool,
+    ) -> CaptureResult<T> {
+        #[cfg(windows)]
+        return snapshot_diagnostics::finish_attempt(self.0, result, handled);
+        #[cfg(not(windows))]
+        {
+            let _ = handled;
+            result
+        }
+    }
+}
 
 // Lossy stream queues cannot require that a consumer saw the first shape packet.
 // Keep one authentic shape and attach its Arc-backed pixels to every observation.
@@ -963,16 +1015,22 @@ impl CaptureSession {
                 let monitor = self.resolve_monitor_target()?;
                 let backend = Arc::clone(&self.backend);
                 let config = self.config.clone();
-                self.monitor_runtime_mut()
-                    .get_or_create_capturer(backend, config, &monitor)?
-                    .prewarm_environment()?;
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare);
+                let capturer = attempt.opened(
+                    self.monitor_runtime_mut()
+                        .get_or_create_capturer(backend, config, &monitor),
+                )?;
+                attempt.finish(capturer.prewarm_environment(), |_| true)?;
             }
             CaptureTarget::Window(window) => {
                 let backend = Arc::clone(&self.backend);
                 let config = self.config.clone();
-                self.window_runtime_mut()
-                    .get_or_create_capturer(backend, config, &window)?
-                    .prewarm_environment()?;
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare);
+                let capturer = attempt.opened(
+                    self.window_runtime_mut()
+                        .get_or_create_capturer(backend, config, &window),
+                )?;
+                attempt.finish(capturer.prewarm_environment(), |_| true)?;
             }
             CaptureTarget::Region(region) => {
                 let entries = {
@@ -983,9 +1041,14 @@ impl CaptureSession {
                 for entry in entries.iter() {
                     let backend = Arc::clone(&self.backend);
                     let config = self.config.clone();
-                    self.region_runtime_mut()
-                        .get_or_create_capturer(backend, config, &entry.monitor)?
-                        .prewarm_environment()?;
+                    let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Prepare);
+                    let capturer =
+                        attempt.opened(self.region_runtime_mut().get_or_create_capturer(
+                            backend,
+                            config,
+                            &entry.monitor,
+                        ))?;
+                    attempt.finish(capturer.prewarm_environment(), |_| true)?;
                 }
             }
         }
@@ -1456,10 +1519,11 @@ impl CaptureSession {
         #[cfg(feature = "stage-timing")]
         let cap_start = std::time::Instant::now();
         let first_result = {
-            let capturer = get_capturer(self)?;
+            let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame);
+            let capturer = attempt.opened(get_capturer(self))?;
             let result = capturer.capture_with_history_hint(reuse, destination_has_history);
             let backend_kind = capturer.backend_kind();
-            result.map(|mut frame| {
+            attempt.finish(result, |_| true).map(|mut frame| {
                 frame.metadata.backend_kind = backend_kind;
                 frame
             })
@@ -1484,10 +1548,11 @@ impl CaptureSession {
             #[cfg(feature = "stage-timing")]
             let retry_start = std::time::Instant::now();
             let result = {
-                let capturer = get_capturer(self)?;
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame);
+                let capturer = attempt.opened(get_capturer(self))?;
                 let result = capturer.capture_with_history_hint(None, false);
                 let backend_kind = capturer.backend_kind();
-                result.map(|mut frame| {
+                attempt.finish(result, |_| true).map(|mut frame| {
                     frame.metadata.backend_kind = backend_kind;
                     frame
                 })
@@ -1716,11 +1781,14 @@ impl CaptureSession {
                 let direct_sample = {
                     let backend = Arc::clone(&self.backend);
                     let config = self.config.clone();
-                    let capturer = self.region_runtime_mut().get_or_create_capturer(
-                        backend,
-                        config,
-                        &first_entry.monitor,
-                    )?;
+                    let mut attempt =
+                        FixedBackendAttempt::begin(self, SnapshotOperation::DesktopRegion);
+                    let capturer =
+                        attempt.opened(self.region_runtime_mut().get_or_create_capturer(
+                            backend,
+                            config,
+                            &first_entry.monitor,
+                        ))?;
                     let result = capturer.capture_desktop_region_into(
                         region.x,
                         region.y,
@@ -1730,7 +1798,7 @@ impl CaptureSession {
                         destination_has_history,
                     );
                     out_frame.metadata.backend_kind = capturer.backend_kind();
-                    result
+                    attempt.finish(result, Option::is_some)
                 };
                 match direct_sample {
                     Ok(Some(sample)) => {
@@ -1778,16 +1846,18 @@ impl CaptureSession {
             let sample = {
                 let backend = Arc::clone(&self.backend);
                 let config = self.config.clone();
-                let capturer = self.region_runtime_mut().get_or_create_capturer(
+                let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Region);
+                let capturer = attempt.opened(self.region_runtime_mut().get_or_create_capturer(
                     backend,
                     config,
                     &entry.monitor,
-                )?;
+                ))?;
                 let result = capturer.capture_region_into(
                     entry.blit,
                     &mut out_frame,
                     destination_has_history,
-                )?;
+                );
+                let result = attempt.finish(result, Option::is_some)?;
                 out_frame.metadata.backend_kind = capturer.backend_kind();
                 result
             };
@@ -1803,12 +1873,17 @@ impl CaptureSession {
                 let monitor_frame = {
                     let backend = Arc::clone(&self.backend);
                     let config = self.config.clone();
-                    let capturer = self.region_runtime_mut().get_or_create_capturer(
-                        backend,
-                        config,
-                        &entry.monitor,
-                    )?;
-                    capturer.capture_with_history_hint(reuse_frame, reuse_has_history)?
+                    let mut attempt = FixedBackendAttempt::begin(self, SnapshotOperation::Frame);
+                    let capturer =
+                        attempt.opened(self.region_runtime_mut().get_or_create_capturer(
+                            backend,
+                            config,
+                            &entry.monitor,
+                        ))?;
+                    attempt.finish(
+                        capturer.capture_with_history_hint(reuse_frame, reuse_has_history),
+                        |_| true,
+                    )?
                 };
 
                 copy_region_rgba(&monitor_frame, entry.blit, &mut out_frame)?;

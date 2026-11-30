@@ -57,6 +57,34 @@ typedef enum SnowCaptureBackendKind {
     SNOW_CAPTURE_BACKEND_SCREEN_CAPTURE_KIT = 4,
 } SnowCaptureBackendKind;
 
+#ifdef _WIN32
+typedef struct SnowCaptureDiagnosticText {
+    const uint8_t* data;
+    size_t size;
+} SnowCaptureDiagnosticText;
+
+typedef struct SnowCaptureBackendAttempt {
+    uint64_t group_id;
+    uint64_t elapsed_us;
+    SnowCaptureDiagnosticText backend;
+    SnowCaptureDiagnosticText operation;
+    SnowCaptureDiagnosticText outcome;
+    SnowCaptureDiagnosticText stage;
+    SnowCaptureDiagnosticText reason;
+    SnowCaptureDiagnosticText error;
+    int32_t hresult;
+    uint8_t has_hresult;
+} SnowCaptureBackendAttempt;
+
+/* Records from the same fallback chain share a group ID. Optional text fields
+ * are empty and has_hresult indicates whether hresult is present.
+ * The process-wide Windows callback may be called
+ * concurrently on capture threads. The record and its UTF-8 views are borrowed
+ * for the duration of the call. Pass NULL to disable subsequent callbacks. */
+typedef void (*SnowCaptureBackendAttemptCallback)(const SnowCaptureBackendAttempt* attempt);
+void snow_capture_set_backend_attempt_callback(SnowCaptureBackendAttemptCallback callback);
+#endif
+
 /* Desktop and monitor screenshot preference. On Windows, prefer WGC when any
  * active display uses HDR, otherwise prefer GDI. An inconclusive query keeps
  * the process's last confirmed preference, initially GDI. Other platforms use Auto. */

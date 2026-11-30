@@ -8,6 +8,7 @@ use windows::Win32::Foundation::E_POINTER;
 use windows::core::HRESULT;
 
 use crate::error::{CaptureError, CaptureResult};
+use crate::snapshot_diagnostics::{self as diagnostics, FailureContext, Stage};
 
 fn is_empty_pool_result(error: &windows::core::Error) -> bool {
     error.code() == HRESULT(0) || error.code() == E_POINTER
@@ -25,7 +26,7 @@ struct BoundedFrameQueue<T> {
     overflowed: bool,
     paused: bool,
     closed: bool,
-    failure: Option<CaptureError>,
+    failure: Option<(CaptureError, Option<FailureContext>)>,
     pool_busy: bool,
     drain_requested: bool,
 }
@@ -87,8 +88,8 @@ impl<T> BoundedFrameQueue<T> {
     }
 
     #[must_use = "release failed frames after unlocking the queue"]
-    fn record_failure(&mut self, error: CaptureError) -> Vec<T> {
-        self.failure = Some(error);
+    fn record_failure(&mut self, error: CaptureError, context: Option<FailureContext>) -> Vec<T> {
+        self.failure = Some((error, context));
         self.clear()
     }
 }
@@ -123,6 +124,7 @@ struct SharedTransport<T> {
     queue: Mutex<BoundedFrameQueue<T>>,
     pool_idle: Condvar,
     notification: Sender<()>,
+    report_attempt: bool,
 }
 
 pub(super) struct FrameTransport<T = FramePacket> {
@@ -144,6 +146,7 @@ impl<T> FrameTransport<T> {
                 queue: Mutex::new(BoundedFrameQueue::new(capacity)),
                 pool_idle: Condvar::new(),
                 notification,
+                report_attempt: diagnostics::is_active(),
             }),
         }
     }
@@ -161,8 +164,8 @@ impl<T> FrameTransport<T> {
             let error = queue.failure.take();
             (queue.drain(), error)
         };
-        if let Some(error) = error {
-            return Err(error);
+        if let Some((error, context)) = error {
+            return diagnostics::restore_failure_context((Err(error), context));
         }
         let discarded = if policy == DrainPolicy::CompleteLatest {
             let latest = drained.entries.pop();
@@ -294,14 +297,14 @@ impl<T> FramePoolAccess<'_, T> {
         Ok(())
     }
 
-    fn record_failure(&self, error: CaptureError) {
+    fn record_failure(&self, error: CaptureError, context: Option<FailureContext>) {
         let frames = self
             .transport
             .shared
             .queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .record_failure(error);
+            .record_failure(error, context);
         drop(frames);
     }
 
@@ -361,10 +364,15 @@ impl FrameTransport {
         let Some(mut access) = self.try_acquire_pool() else {
             return;
         };
-        let notify = match access.drain(|| next_frame_packet(frame_pool)) {
+        let (result, context) = diagnostics::with_failure_context(
+            self.shared.report_attempt,
+            Stage::FirstFrame,
+            || access.drain(|| next_frame_packet(frame_pool)),
+        );
+        let notify = match result {
             Ok(queued) => queued,
             Err(error) => {
-                access.record_failure(error);
+                access.record_failure(error, context);
                 true
             }
         };
@@ -595,7 +603,7 @@ mod tests {
         fixture.assert_released(4);
         access.resume().unwrap();
         assert!(access.admit(fixture.frame()).unwrap());
-        access.record_failure(CaptureError::Timeout);
+        access.record_failure(CaptureError::Timeout, None);
         fixture.assert_released(5);
         // A late admission after failure must also be retired outside the lock
         // when the consumer observes that error.
@@ -903,10 +911,10 @@ mod tests {
     fn recorded_failure_discards_queued_frames() {
         let mut queue = BoundedFrameQueue::new(4);
         assert_eq!(queue.push(1), (true, None));
-        drop(queue.record_failure(CaptureError::Timeout));
+        drop(queue.record_failure(CaptureError::Timeout, None));
 
         assert!(queue.entries.is_empty());
-        assert!(matches!(queue.failure, Some(CaptureError::Timeout)));
+        assert!(matches!(queue.failure, Some((CaptureError::Timeout, None))));
     }
 
     #[test]

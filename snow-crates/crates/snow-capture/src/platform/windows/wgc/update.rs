@@ -455,6 +455,7 @@ fn extract_exact_dirty_rects(
 
 fn classify_dirty_region_error(error: windows::core::Error) -> DirtyRegionFailure {
     if super::is_device_lost_hresult(error.code()) {
+        super::diagnostics::note_hresult(error.code());
         DirtyRegionFailure::DeviceLost
     } else {
         DirtyRegionFailure::Invalid

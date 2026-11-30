@@ -1,3 +1,4 @@
+use crate::snapshot_diagnostics::{self as diagnostics, Stage};
 use anyhow::Context;
 use std::cell::{Cell, RefCell};
 use windows::Win32::Graphics::Direct3D11::{
@@ -768,6 +769,7 @@ fn map_staging_to_frame_internal(
     map_context: &'static str,
     use_spin_map: bool,
 ) -> CaptureResult<()> {
+    diagnostics::set_stage(Stage::Readback);
     let owned_resource;
     let resource = match staging_resource {
         Some(r) => r,
@@ -788,6 +790,7 @@ fn map_staging_to_frame_internal(
     };
     crate::timing::stage_record_since("readback.map", map_begin);
 
+    diagnostics::set_stage(Stage::Conversion);
     let convert_begin = crate::timing::stage_checkpoint();
     let result = copy_mapped_surface_to_frame(frame, desc, &mapped, options);
     unsafe {
@@ -826,6 +829,7 @@ pub(crate) fn try_map_staging_to_frame(
     frame: &mut Frame,
     options: SurfaceConversionOptions,
 ) -> CaptureResult<bool> {
+    diagnostics::set_stage(Stage::Readback);
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
     match unsafe {
         context.Map(
@@ -840,6 +844,7 @@ pub(crate) fn try_map_staging_to_frame(
         Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => return Ok(false),
         Err(error) => return Err(CaptureError::platform(error)),
     }
+    diagnostics::set_stage(Stage::Conversion);
     let result = copy_mapped_surface_to_frame(frame, desc, &mapped, options);
     unsafe {
         context.Unmap(staging, 0);
@@ -888,6 +893,7 @@ fn map_staging_rect_to_frame_internal(
     map_context: &'static str,
     use_spin_map: bool,
 ) -> CaptureResult<()> {
+    diagnostics::set_stage(Stage::Readback);
     if blit.width == 0 || blit.height == 0 {
         return Ok(());
     }
@@ -946,6 +952,7 @@ fn map_staging_rect_to_frame_internal(
     crate::timing::stage_record_since("readback.map", map_begin);
 
     let convert_begin = crate::timing::stage_checkpoint();
+    diagnostics::set_stage(Stage::Conversion);
     let convert_result = (|| -> CaptureResult<()> {
         let src_pitch = mapped.RowPitch as usize;
         let src_base = mapped.pData as *const u8;
@@ -1132,6 +1139,7 @@ pub(crate) fn map_staging_dirty_rects_to_frame_with_offset(
     options: SurfaceConversionOptions,
     map_context: &'static str,
 ) -> CaptureResult<usize> {
+    diagnostics::set_stage(Stage::Readback);
     if dirty_rects.is_empty() {
         return Ok(0);
     }
@@ -1166,6 +1174,7 @@ pub(crate) fn map_staging_dirty_rects_to_frame_with_offset(
     crate::timing::stage_record_since("readback.map", map_begin);
 
     let convert_begin = crate::timing::stage_checkpoint();
+    diagnostics::set_stage(Stage::Conversion);
     let convert_result = (|| -> CaptureResult<usize> {
         let src_pitch = mapped.RowPitch as usize;
         let src_base = mapped.pData as *const u8;

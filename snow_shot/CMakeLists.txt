@@ -2588,6 +2588,10 @@ if(SNOW_SHOT_BUILD_TESTS)
 
     add_executable(snow-shot-diagnostics-tests tests/diagnostics_tests.cpp)
     target_link_libraries(snow-shot-diagnostics-tests PRIVATE snow_shot_diagnostics)
+    if(WIN32)
+        target_include_directories(snow-shot-diagnostics-tests PRIVATE
+            "${SNOW_SHOT_CAPTURE_CRATES_DIR}/crates/snow-capture-c/include")
+    endif()
     add_test(NAME snow-shot-diagnostics-tests COMMAND snow-shot-diagnostics-tests)
     set_tests_properties(snow-shot-diagnostics-tests PROPERTIES LABELS "unit" TIMEOUT 60)
     add_executable(snow-shot-diagnostics-export-tests tests/diagnostics_export_tests.cpp)
