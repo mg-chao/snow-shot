@@ -169,7 +169,7 @@ QJsonObject replay(const std::vector<Slice>& slices, const QImage& expected,
                         frame.sourceSize == QSize(expected.width(), height),
                     "Pipeline displacement differs from steps.json.");
             thumbnail.setStitchedImage(frame.previewImage, frame.sourceSize, frame.change,
-                                       frame.addedRows, frame.previewReplaced,
+                                       {0, frame.sourceSize.height()}, frame.previewReplaced,
                                        frame.replacedPreviewRows);
             if (painted.size() != thumbnail.size())
                 painted = QImage(thumbnail.size(), QImage::Format_ARGB32_Premultiplied);

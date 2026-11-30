@@ -6,6 +6,7 @@
 #include <QRect>
 
 #include <functional>
+#include <optional>
 #include <utility>
 
 namespace snow_shot::capture_detail {
@@ -17,7 +18,7 @@ class ScrollingHoverPreview final : public QObject {
     struct Context {
         std::function<void(std::function<void()>)> pause;
         std::function<bool(const QRect&, std::function<void(QImage)>)> request;
-        std::function<void(const QImage&, bool)> present;
+        std::function<void(const QImage&, const QRect&, std::optional<int>)> present;
         std::function<void()> clear;
         std::function<void()> resume;
     };
@@ -30,30 +31,41 @@ class ScrollingHoverPreview final : public QObject {
         reconcile();
     }
 
-    void setHoverRect(const QRect& rect, bool cropping = false) {
-        if (m_cropping != cropping)
+    void setHoverRect(const QRect& rect, std::optional<int> draggedBoundary = std::nullopt) {
+        const bool dragStateChanged = m_draggedBoundary.has_value() != draggedBoundary.has_value();
+        // A drag transition gives a failed extraction another chance.
+        if (dragStateChanged && m_completedImage.isNull())
             m_completed = {};
-        m_cropping = cropping;
+        const bool canReuseImage = rect == m_completed && !m_completedImage.isNull() &&
+                                   (m_desired != rect || m_draggedBoundary != draggedBoundary);
+        m_draggedBoundary = draggedBoundary;
         m_desired = rect;
         reconcile();
+        if (canReuseImage)
+            refreshPresentation();
     }
 
-    void contentChanged() {
-        ++m_contentRevision;
+    void sourceChanged() {
+        ++m_sourceRevision;
         m_completed = {};
+        m_completedImage = {};
         dispatch();
+    }
+
+    void refreshPresentation() {
+        if (m_paused && m_ready && m_desired == m_completed && !m_completedImage.isNull())
+            m_context.present(m_completedImage, m_completed, m_draggedBoundary);
     }
 
     // Session teardown cancels even a request whose pipeline will no longer deliver a callback.
     void reset() {
         m_enabled = false;
         m_desired = {};
-        m_cropping = false;
+        m_draggedBoundary.reset();
         reconcile();
         ++m_requestSerial;
         m_pending = false;
-        m_completed = {};
-        ++m_contentRevision;
+        ++m_sourceRevision;
     }
 
     [[nodiscard]] bool paused() const {
@@ -62,7 +74,8 @@ class ScrollingHoverPreview final : public QObject {
 
   private:
     void reconcile() {
-        const bool wanted = m_enabled && (m_hoverEnabled || m_cropping) && !m_desired.isEmpty();
+        const bool wanted =
+            m_enabled && (m_hoverEnabled || m_draggedBoundary) && !m_desired.isEmpty();
         if (!wanted) {
             if (!m_paused)
                 return;
@@ -70,6 +83,7 @@ class ScrollingHoverPreview final : public QObject {
             m_paused = false;
             m_ready = false;
             m_completed = {};
+            m_completedImage = {};
             m_context.clear();
             m_context.resume();
             return;
@@ -95,28 +109,30 @@ class ScrollingHoverPreview final : public QObject {
             return;
         const QRect rect = m_desired;
         const quint64 epoch = m_epoch;
-        const quint64 contentRevision = m_contentRevision;
+        const quint64 sourceRevision = m_sourceRevision;
         const quint64 serial = ++m_requestSerial;
         m_pending = true;
         const QPointer<ScrollingHoverPreview> receiver(this);
         const bool accepted =
-            m_context.request(rect, [receiver, rect, epoch, contentRevision, serial](QImage image) {
+            m_context.request(rect, [receiver, rect, epoch, sourceRevision, serial](QImage image) {
                 if (!receiver || serial != receiver->m_requestSerial)
                     return;
                 receiver->m_pending = false;
                 if (receiver->m_paused && receiver->m_ready && epoch == receiver->m_epoch &&
-                    contentRevision == receiver->m_contentRevision && rect == receiver->m_desired) {
+                    sourceRevision == receiver->m_sourceRevision && rect == receiver->m_desired) {
                     receiver->m_completed = rect;
-                    if (image.isNull())
+                    receiver->m_completedImage = std::move(image);
+                    if (receiver->m_completedImage.isNull())
                         receiver->m_context.clear();
                     else
-                        receiver->m_context.present(image, receiver->m_cropping);
+                        receiver->refreshPresentation();
                 }
                 receiver->dispatch();
             });
         if (!accepted && serial == m_requestSerial) {
             m_pending = false;
             m_completed = rect;
+            m_completedImage = {};
             m_context.clear();
         }
     }
@@ -124,15 +140,16 @@ class ScrollingHoverPreview final : public QObject {
     Context m_context;
     QRect m_desired;
     QRect m_completed;
+    QImage m_completedImage;
+    std::optional<int> m_draggedBoundary;
     quint64 m_epoch = 0;
-    quint64 m_contentRevision = 0;
+    quint64 m_sourceRevision = 0;
     quint64 m_requestSerial = 0;
     bool m_enabled = false;
     bool m_hoverEnabled = true;
     bool m_paused = false;
     bool m_ready = false;
     bool m_pending = false;
-    bool m_cropping = false;
 };
 
 } // namespace snow_shot::capture_detail
