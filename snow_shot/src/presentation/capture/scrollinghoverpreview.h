@@ -17,7 +17,7 @@ class ScrollingHoverPreview final : public QObject {
     struct Context {
         std::function<void(std::function<void()>)> pause;
         std::function<bool(const QRect&, std::function<void(QImage)>)> request;
-        std::function<void(const QImage&, bool)> present;
+        std::function<void(const QImage&, const QRect&, bool)> present;
         std::function<void()> clear;
         std::function<void()> resume;
     };
@@ -110,7 +110,7 @@ class ScrollingHoverPreview final : public QObject {
                     if (image.isNull())
                         receiver->m_context.clear();
                     else
-                        receiver->m_context.present(image, receiver->m_cropping);
+                        receiver->m_context.present(image, rect, receiver->m_cropping);
                 }
                 receiver->dispatch();
             });

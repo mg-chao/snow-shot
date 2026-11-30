@@ -120,7 +120,7 @@ class ScreenshotOverlayWindow final : public QWidget {
     void setScrollingTrimModel(std::shared_ptr<ScreenshotScrollingTrimRange> trim);
     void setScrollingResultPreview(const QImage& image, const QRectF& canvasRect,
                                    bool showStatus = true,
-                                   std::optional<Qt::Orientation> cropGuide = std::nullopt);
+                                   const ScreenshotScrollingCropGuides& cropGuides = {});
     // Repaint the cleared surface before the controller resumes capture.
     void clearScrollingResultPreview();
 #if defined(SNOW_SHOT_BENCH_INTERNALS)

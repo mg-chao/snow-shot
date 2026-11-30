@@ -83,15 +83,11 @@ struct ScreenshotScrollingCaptureController::Impl {
                   return pipeline->requestViewportPreview(start, start + extent, &owner,
                                                           std::move(completed));
               },
-              [this](const QImage& image, bool cropping) {
-                  const std::optional<Qt::Orientation> cropGuide =
-                      cropping
-                          ? std::optional(mode == ScreenshotScrollingRecognitionMode::Horizontal
-                                              ? Qt::Vertical
-                                              : Qt::Horizontal)
-                          : std::nullopt;
+              [this](const QImage& image, const QRect& rect, bool cropping) {
                   context.overlayCoordinator.setScrollingResultPreview(
-                      context.displaySession, image, QRectF(canvasSelection), cropGuide);
+                      context.displaySession, image, QRectF(canvasSelection),
+                      ScreenshotScrollingCropGuides::forPreview(mode, rect, latestOutputSize,
+                                                                *trimRange, cropping));
                   hoverPreviewVisible = true;
               },
               [this] { clearHoverPresentation(); },
@@ -918,6 +914,7 @@ bool ScreenshotScrollingCaptureController::setTrimRange(int start, int end) {
     ++s.contentRevision;
     if (s.thumbnailHost)
         s.thumbnailHost->setScrollingTrimModel(s.trimRange);
+    s.hoverPreview.contentChanged();
     return true;
 }
 bool ScreenshotScrollingCaptureController::moveSelection(QPoint offset) {

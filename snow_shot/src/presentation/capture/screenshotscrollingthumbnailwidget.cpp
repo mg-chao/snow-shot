@@ -932,5 +932,6 @@ void ScreenshotScrollingThumbnailWidget::drawTrimHandle(QPainter& painter, int p
 void ScreenshotScrollingThumbnailWidget::setTrimModel(
     std::shared_ptr<ScreenshotScrollingTrimRange> trim) {
     m_trim = std::move(trim);
+    updateHover();
     update();
 }

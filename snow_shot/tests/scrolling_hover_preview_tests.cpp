@@ -40,6 +40,7 @@ struct Harness {
     std::deque<Request> requests;
     std::vector<std::string> events;
     int presented = 0;
+    QRect presentedRect;
     bool cropping = false;
     bool accept = true;
     ScrollingHoverPreview preview{
@@ -53,8 +54,9 @@ struct Harness {
              requests.push_back({rect, std::move(completed)});
              return true;
          },
-         [this](const QImage&, bool value) {
+         [this](const QImage&, const QRect& rect, bool value) {
              ++presented;
+             presentedRect = rect;
              cropping = value;
              events.emplace_back("present");
          },
@@ -89,7 +91,7 @@ void burstRequestsStayBoundedAndDeduplicated() {
             "only the newest pending viewport should follow the in-flight request");
     h.requests[1].complete(image(2));
     h.preview.setHoverRect(viewport(10000));
-    require(h.requests.size() == 2 && h.presented == 1,
+    require(h.requests.size() == 2 && h.presented == 1 && h.presentedRect == viewport(10000),
             "only the latest source range may present and duplicate ranges must not re-extract");
 }
 
@@ -219,7 +221,7 @@ void deliveryAfterOwnerDestructionIsHarmless() {
             completed = std::move(value);
             return true;
         },
-        [&](const QImage&, bool) { ++presented; }, [] {}, [] {}});
+        [&](const QImage&, const QRect&, bool) { ++presented; }, [] {}, [] {}});
     preview->setEnabled(true);
     preview->setHoverRect(viewport(0));
     acknowledged();

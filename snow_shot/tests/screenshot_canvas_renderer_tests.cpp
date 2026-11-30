@@ -970,15 +970,15 @@ void originalEraserSourceExcludesPresentationOverlays() {
     require(paint(true) == original,
             "eraser source must use original image pixels while OCR preview is visible");
     renderer.setRenderMode(Renderer::RenderMode::ScrollingCapture);
-    renderer.setScrollingResultPreview(original, bounds, Qt::Horizontal);
+    renderer.setScrollingResultPreview(original, bounds, {Qt::Horizontal, {0.5}});
     require(paint(false) != original,
             "ordinary scrolling presentation must include its crop guide");
     require(paint(true) == original, "eraser source must exclude scrolling crop guides");
     const auto scrollingRevision = renderer.originalBackgroundRevision();
-    renderer.setScrollingResultPreview(original, bounds, Qt::Vertical);
+    renderer.setScrollingResultPreview(original, bounds, {Qt::Vertical, {0.25, 0.75}});
     require(renderer.originalBackgroundRevision() == scrollingRevision && paint(true) == original,
             "crop-guide changes must preserve pristine scrolling image tiles");
-    renderer.setScrollingResultPreview(filtered, bounds, Qt::Vertical);
+    renderer.setScrollingResultPreview(filtered, bounds, {Qt::Vertical, {0.25, 0.75}});
     require(renderer.originalBackgroundRevision() != scrollingRevision && paint(true) == filtered,
             "replacing the source image must invalidate pristine image tiles");
 }
@@ -1015,11 +1015,11 @@ void magnifierSourcesTrackOriginalImageLayersAndCaptureModes() {
     renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::ScrollingCapture);
     require(renderer.baseImageSources().isEmpty(),
             "scrolling mode must not sample the previous screenshot without a preview");
-    renderer.setScrollingResultPreview(replacement, bounds, Qt::Horizontal);
+    renderer.setScrollingResultPreview(replacement, bounds, {Qt::Horizontal, {0.5}});
     require(renderer.baseImageSources().size() == 1 &&
                 renderer.baseImageSources()[0].image.cacheKey() == replacement.cacheKey(),
             "scrolling magnifiers must sample the live preview excluding crop guides");
-    renderer.setScrollingResultPreview(replacement, bounds, Qt::Vertical);
+    renderer.setScrollingResultPreview(replacement, bounds, {Qt::Vertical, {0.5}});
     require(renderer.baseImageSources()[0].image.cacheKey() == replacement.cacheKey(),
             "changing a scrolling crop guide must keep original magnifier pixels shared");
     renderer.clearScrollingResultPreview();
@@ -3421,7 +3421,7 @@ void scrollingResultPreviewPreservesSourcePixelsAcrossDisplayDprs() {
     require(!renderer.hasScrollingResultPreview(), "reset must discard the scrolling preview");
 }
 
-void scrollingCropGuideCentersAndClearsAcrossDisplayDprs() {
+void scrollingCropGuidesTrackTrimAcrossDisplayDprs() {
     const QRectF selection(-40, -30, 80, 60);
     QImage source(80, 60, QImage::Format_RGBA8888);
     source.fill(QColor(13, 57, 91));
@@ -3433,7 +3433,18 @@ void scrollingCropGuideCentersAndClearsAcrossDisplayDprs() {
     SnowCanvasWidget canvas;
     ScreenshotCanvasRenderer renderer(canvas);
     renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::ScrollingCapture);
-    for (const auto orientation : {Qt::Horizontal, Qt::Vertical}) {
+    for (const auto mode : {ScreenshotScrollingRecognitionMode::Vertical,
+                            ScreenshotScrollingRecognitionMode::Horizontal}) {
+        const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
+        const int extent = horizontal ? source.width() : source.height();
+        const QRect sourceViewport =
+            source.rect().translated(horizontal ? QPoint(100, 0) : QPoint(0, 100));
+        const QSize resultSize =
+            horizontal ? QSize(400, source.height()) : QSize(source.width(), 400);
+        const auto cropGuides = [&](ScreenshotScrollingTrimRange trim, bool dragging = false) {
+            return ScreenshotScrollingCropGuides::forPreview(mode, sourceViewport, resultSize, trim,
+                                                             dragging);
+        };
         for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
             for (int display = 0; display < 2; ++display) {
                 const QRect viewport(0, 0, qCeil(40 / dpr), qCeil(60 / dpr));
@@ -3451,26 +3462,45 @@ void scrollingCropGuideCentersAndClearsAcrossDisplayDprs() {
                     output.setDevicePixelRatio(1.0);
                     return output;
                 };
-                renderer.setScrollingResultPreview(source, selection, orientation);
-                const QImage output = paint();
-                for (int y = 0; y < output.height(); ++y) {
-                    for (int x = 0; x < output.width(); ++x) {
-                        const int sourceX = x + display * 40;
-                        const bool onGuide =
-                            orientation == Qt::Horizontal ? y == 30 : sourceX == 40;
-                        require(output.pixelColor(x, y) ==
-                                    (onGuide ? QColor(Qt::red) : source.pixelColor(sourceX, y)),
-                                "crop guide must cross the selection center at one physical pixel");
+                const auto expectGuides = [&](const ScreenshotScrollingCropGuides& guides,
+                                              int first, int second = -1) {
+                    renderer.setScrollingResultPreview(source, selection, guides);
+                    const QImage output = paint();
+                    for (int y = 0; y < output.height(); ++y) {
+                        for (int x = 0; x < output.width(); ++x) {
+                            const int sourceX = x + display * 40;
+                            const int position = horizontal ? sourceX : y;
+                            const bool onGuide = position == first || position == second;
+                            const QColor expected =
+                                onGuide ? QColor(Qt::red) : source.pixelColor(sourceX, y);
+                            if (output.pixelColor(x, y) != expected) {
+                                std::cerr << "Crop guide mismatch at " << sourceX << ", " << y
+                                          << " with DPR " << dpr << " and axis " << horizontal
+                                          << " (expected guide positions " << first << ", "
+                                          << second << ")\n";
+                                require(
+                                    false,
+                                    "crop guides must mark visible trim boundaries at one pixel");
+                            }
+                        }
                     }
-                }
-                renderer.setScrollingResultPreview(source, selection);
-                require(paint() == source.copy(display * 40, 0, 40, 60),
-                        "changing to hover with the same image must remove the crop guide");
-                renderer.setScrollingResultPreview(source, selection, orientation);
+                };
+                const int head = extent / 4 - 1;
+                const int tail = 3 * extent / 4 + 1;
+                const ScreenshotScrollingTrimRange trim{100 + head, 100 + tail};
+                expectGuides(cropGuides(trim, true), extent / 2);
+                expectGuides(cropGuides(trim), head, tail);
+                expectGuides(cropGuides({0, 100}), 0);
+                expectGuides(cropGuides({100 + extent, 400}), extent - 1);
+                expectGuides(cropGuides({1, 99}), -1);
+                expectGuides(ScreenshotScrollingCropGuides::forPreview(
+                                 mode, source.rect(), source.size(), {0, extent}, false),
+                             -1);
+                renderer.setScrollingResultPreview(source, selection, cropGuides(trim));
                 renderer.clearScrollingResultPreview();
                 require(paint().pixelColor(0, 30).alpha() == 0,
-                        "clearing crop preview must remove the center guide and padded pixels");
-                renderer.setScrollingResultPreview(source, selection, orientation);
+                        "clearing crop preview must remove its image and guides");
+                renderer.setScrollingResultPreview(source, selection, cropGuides(trim));
                 renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::Standard);
                 renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::ScrollingCapture);
                 renderer.setScrollingResultPreview(source, selection);
@@ -7395,14 +7425,14 @@ void scrollingResultPreviewRestoresTransparencyAndReadout() {
             "result preview must paint the selected stitched image area");
     require(rendered.pixelColor(5, 5) == QColor(0, 0, 0, 128),
             "result preview must retain the mask outside the screenshot selection");
-    for (const auto orientation : {Qt::Horizontal, Qt::Vertical}) {
-        overlay.setScrollingResultPreview(preview, selection, true, orientation);
-        require(renderCanvas(*canvas).pixelColor(140, 110) == QColor(Qt::red),
-                "the overlay must forward the crop guide to the center of the selection");
-    }
+    overlay.setScrollingResultPreview(preview, selection, true, {Qt::Horizontal, {0.25, 0.75}});
+    const QImage withGuides = renderCanvas(*canvas);
+    require(withGuides.pixelColor(140, 65) == QColor(Qt::red) &&
+                withGuides.pixelColor(140, 155) == QColor(Qt::red),
+            "the overlay must forward both crop guides at their preview positions");
     overlay.setScrollingResultPreview(preview, selection);
-    require(renderCanvas(*canvas).pixelColor(140, 110) == QColor(90, 120, 180),
-            "ordinary result preview must remove the crop guide without changing the image");
+    require(renderCanvas(*canvas) == rendered,
+            "clearing the crop guides must restore the unmarked preview");
     qApp->installTranslator(&translator);
     QEvent language(QEvent::LanguageChange);
     QCoreApplication::sendEvent(label, &language);
@@ -10907,7 +10937,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--scrolling-overlay"))) {
         scrollingResultPreviewPreservesSourcePixelsAcrossDisplayDprs();
-        scrollingCropGuideCentersAndClearsAcrossDisplayDprs();
+        scrollingCropGuidesTrackTrimAcrossDisplayDprs();
         scrollingResultPreviewRestoresTransparencyAndReadout();
         scrollingThumbnailKeepsOwnerAcrossPopupAndSurfaceLifecycles();
         scrollingModeRendersTransparentSelectionWithoutWindowMask();

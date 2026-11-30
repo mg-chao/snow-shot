@@ -503,14 +503,14 @@ void ScreenshotOverlayWindow::clearScrollingThumbnail() {
     m_scrollingThumbnailMode = ScreenshotScrollingRecognitionMode::Vertical;
 }
 
-void ScreenshotOverlayWindow::setScrollingResultPreview(const QImage& image,
-                                                        const QRectF& canvasRect, bool showStatus,
-                                                        std::optional<Qt::Orientation> cropGuide) {
+void ScreenshotOverlayWindow::setScrollingResultPreview(
+    const QImage& image, const QRectF& canvasRect, bool showStatus,
+    const ScreenshotScrollingCropGuides& cropGuides) {
     if (!m_scrollingCaptureMode || m_screenshotRenderer == nullptr) {
         clearScrollingResultPreview();
         return;
     }
-    m_screenshotRenderer->setScrollingResultPreview(image, canvasRect, cropGuide);
+    m_screenshotRenderer->setScrollingResultPreview(image, canvasRect, cropGuides);
     if (!m_screenshotRenderer->hasScrollingResultPreview()) {
         clearScrollingResultPreview();
         return;

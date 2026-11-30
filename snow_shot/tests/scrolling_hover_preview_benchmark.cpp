@@ -250,9 +250,9 @@ QJsonObject cursorBurstMeasurement(bool horizontal) {
                     completed(std::move(image));
                 });
         },
-        [&](const QImage& image, bool) {
+        [&](const QImage& image, const QRect& rect, bool) {
             latestLatency = now() - latestChangedAt;
-            require(image.size() == desired.size(), "latest viewport dimensions changed");
+            require(rect == desired && image.size() == rect.size(), "latest viewport changed");
             for (int y = 0; y < image.height(); ++y) {
                 require(std::memcmp(image.constScanLine(y),
                                     source.constScanLine(y + desired.top()) + desired.left() * 4,
