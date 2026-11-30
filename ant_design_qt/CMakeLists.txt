@@ -669,6 +669,7 @@ if(ADQT_BUILD_TESTS)
         COMMAND adqt-qt-tool-popup-tests selectSurvivesPopupContainerDestructionOrder
                 releaseSelectResourcesBetweenSessions
                 selectCurrentRowChangeCanReleaseSurface
+                selectPaletteChangeCanReleaseSurface
                 selectPopupFactoryCanReleaseSurface
                 selectPopupContentEventsCanReleaseSurface
                 selectEmptyContentEventsCanReleaseSurface
@@ -695,6 +696,7 @@ if(ADQT_BUILD_TESTS)
                 popoverPropertyObserversAllowOwnerDeletion
                 recreateFactoryContentIsReleasedAfterHide
                 releasePopoverResourcesBetweenSessions
+                popoverContentReparentingCanDeleteOwnerDuringRelease
                 popoverFactoryContentEventsCanReleaseSurface
                 colorPickerCanSetValueAfterCancelingPopup
                 directContentRemainsCompatibleWithFactoryApi

@@ -2997,9 +2997,12 @@ void AdSelect::resetComponentTokens() {
 AdSelect::SemanticStyles AdSelect::semanticStyles() const { return semanticStyles_; }
 
 void AdSelect::setSemanticStyles(const SemanticStyles& styles) {
+  const QPointer<AdSelect> lifetime(this);
   semanticStyles_ = styles;
   applyVisualStyle();
-  emit semanticStylesChanged();
+  if (lifetime) {
+    emit semanticStylesChanged();
+  }
 }
 
 void AdSelect::setSemanticStyleResolver(SemanticStyleResolver resolver) {
@@ -4827,7 +4830,13 @@ void AdSelect::applyVisualStyle() {
   if (!visualStyle_ || applyingVisualStyle_) {
     return;
   }
-  QScopedValueRollback<bool> styleGuard(applyingVisualStyle_, true);
+  applyingVisualStyle_ = true;
+  const QPointer<AdSelect> lifetime(this);
+  const auto resetApplyingVisualStyle = qScopeGuard([lifetime]() {
+    if (lifetime) {
+      lifetime->applyingVisualStyle_ = false;
+    }
+  });
 
   StyleContext context;
   context.mode = mode_;
@@ -4998,7 +5007,9 @@ void AdSelect::applyVisualStyle() {
   const bool clearPaletteChanged = applyToolButtonPalette(clearButton_, clearPaletteColor);
 
   bool popupStyleChanged = false;
-  if (popup_) {
+  if (const QPointer<QWidget> surface = popup_) {
+    // PaletteChange handlers can retire or replace the popup synchronously.
+    const auto surfaceIsCurrent = [&]() { return lifetime && surface && popup_ == surface; };
     if (popupLayout_) {
       const int popupPadding = visualStyle_->metrics.popupPadding;
       const QMargins visualPadding(popupPadding, popupPadding, popupPadding, popupPadding);
@@ -5007,22 +5018,27 @@ void AdSelect::applyVisualStyle() {
       popupStyleChanged |= setLayoutSpacingIfChanged(popupLayout_, 0);
     }
 
-    static_cast<PopupFrame*>(popup_.data())
-        ->setVisualStyle(visualStyle_->popupBg, visualStyle_->popupBorderColor,
-                         visualStyle_->metrics.popupBorderRadius);
+    if (surfaceIsCurrent()) {
+      static_cast<PopupFrame*>(surface.data())
+          ->setVisualStyle(visualStyle_->popupBg, visualStyle_->popupBorderColor,
+                           visualStyle_->metrics.popupBorderRadius);
+    }
 
-    if (popupScrollArea_) {
+    if (surfaceIsCurrent() && popupScrollArea_) {
       QPalette scrollPalette = popupScrollArea_->palette();
       scrollPalette.setColor(QPalette::Base, visualStyle_->popupBg);
       scrollPalette.setColor(QPalette::Window, visualStyle_->popupBg);
       popupStyleChanged |= setWidgetPaletteIfChanged(popupScrollArea_, scrollPalette);
-      if (QWidget* viewport = popupScrollArea_->viewport()) {
+      if (surfaceIsCurrent() && popupScrollArea_) {
+        const QPointer<QWidget> viewport = popupScrollArea_->viewport();
         popupStyleChanged |= setWidgetPaletteIfChanged(viewport, scrollPalette);
-        popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(viewport, true);
+        if (surfaceIsCurrent()) {
+          popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(viewport, true);
+        }
       }
     }
 
-    if (listView_) {
+    if (surfaceIsCurrent() && listView_) {
       QPalette listPalette = listView_->palette();
       listPalette.setColor(QPalette::Base, visualStyle_->popupBg);
       listPalette.setColor(QPalette::Window, visualStyle_->popupBg);
@@ -5031,10 +5047,13 @@ void AdSelect::applyVisualStyle() {
       listPalette.setColor(QPalette::Highlight, visualStyle_->optionSelectedBg);
       listPalette.setColor(QPalette::HighlightedText, visualStyle_->optionSelectedColor);
       popupStyleChanged |= setWidgetPaletteIfChanged(listView_, listPalette);
-      if (QWidget* viewport = listView_->viewport()) {
-        popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(viewport, true);
+      if (surfaceIsCurrent() && listView_) {
+        popupStyleChanged |= setWidgetAutoFillBackgroundIfChanged(listView_->viewport(), true);
       }
     }
+  }
+  if (!lifetime) {
+    return;
   }
 
   updateInteractionFocusOverlay();

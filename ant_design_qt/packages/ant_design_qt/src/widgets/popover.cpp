@@ -1715,8 +1715,19 @@ void AdPopover::ensurePopupSurface() {
 }
 
 void AdPopover::releasePopupSurface(bool surfaceBeingDestroyed) {
-  QPointer<AdPopover> lifetime(this);
-  QPointer<QWidget> surfaceToRelease = popupSurface_;
+  const QPointer<AdPopover> lifetime(this);
+  const QPointer<QWidget> surfaceToRelease = popupSurface_;
+  // Reparenting the content can destroy this popover after the surface is detached.
+  const auto retireSurface = qScopeGuard([surfaceToRelease, surfaceBeingDestroyed]() {
+    if (surfaceBeingDestroyed || !surfaceToRelease) {
+      return;
+    }
+    surfaceToRelease->hide();
+    if (surfaceToRelease) {
+      detail::releaseTopLevelToolResourcesOnHide(surfaceToRelease);
+      surfaceToRelease->deleteLater();
+    }
+  });
   if (surfaceToRelease) {
     // A retired surface must not release a replacement when deferred deletion runs.
     disconnect(surfaceToRelease.data(), nullptr, this, nullptr);
@@ -1758,18 +1769,6 @@ void AdPopover::releasePopupSurface(bool surfaceBeingDestroyed) {
     return;
   }
   reparentIfOwned(contentWidget_);
-  if (!lifetime) {
-    return;
-  }
-  if (surfaceToRelease && !surfaceBeingDestroyed) {
-    surfaceToRelease->hide();
-    if (surfaceToRelease) {
-      if (popupLayerMode_ == PopupLayerMode::QtTool) {
-        detail::releaseTopLevelToolResourcesOnHide(surfaceToRelease);
-      }
-      surfaceToRelease->deleteLater();
-    }
-  }
 }
 
 void AdPopover::syncPopupContent() {
