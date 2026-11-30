@@ -279,10 +279,15 @@ void mainWindowRemembersMaximizedState() {
             "closing a maximized main window persists the maximized flag");
 
     MainWindow restored(harness.registry, harness.session);
-    restored.show();
+    restored.showAndActivate();
     flushEvents();
-    require(restored.windowState().testFlag(Qt::WindowMaximized),
-            "recreated main window restores the maximized state");
+    require(restored.isMaximized(), "opening the recreated main window keeps it maximized");
+
+    restored.showNormal();
+    flushEvents();
+    require(!restored.isMaximized() && restored.size() == saved->normalGeometry.size() &&
+                positionNear(restored.geometry().topLeft(), saved->normalGeometry.topLeft()),
+            "unmaximizing the recreated main window restores the remembered size and position");
     closeWithoutDeleting(restored);
 }
 
