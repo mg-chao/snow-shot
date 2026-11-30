@@ -201,6 +201,7 @@ impl FirstFrameDeadline {
 pub(crate) struct Acquisition {
     deadline: Option<FirstFrameDeadline>,
     has_pixels: Option<Arc<AtomicBool>>,
+    one_shot: bool,
 }
 
 impl Acquisition {
@@ -208,7 +209,19 @@ impl Acquisition {
         Self {
             deadline,
             has_pixels: None,
+            one_shot: false,
         }
+    }
+
+    pub(crate) fn one_shot(deadline: FirstFrameDeadline) -> Self {
+        Self {
+            one_shot: true,
+            ..Self::new(Some(deadline))
+        }
+    }
+
+    pub(crate) fn is_one_shot(&self) -> bool {
+        self.one_shot
     }
 
     pub(crate) fn deadline(&self) -> Option<&FirstFrameDeadline> {
@@ -225,6 +238,7 @@ impl Acquisition {
             deadline: Some(deadline.clone()),
             has_pixels: (deadline.0.workload == CaptureWorkload::Snapshot)
                 .then(|| Arc::new(AtomicBool::new(false))),
+            one_shot: self.one_shot,
         })
     }
 

@@ -456,17 +456,31 @@ impl DisplayInfoCache {
         + Sync
         + 'static,
     ) -> CaptureResult<Arc<Self>> {
+        // Arm the listener before the first enumeration. Otherwise discovery takes
+        // a second snapshot to cover the gap between enumeration and subscription.
+        let initial = (!shared.listening.load(Ordering::Acquire)).then(|| {
+            let started_at = (shared.clock)();
+            let listener = match start(Arc::clone(&shared)) {
+                Ok(listener) => Some(listener),
+                Err(error) => {
+                    eprintln!("Display listener startup failed; refreshing on demand: {error}");
+                    None
+                }
+            };
+            (started_at, listener)
+        });
         let refreshed = shared.read(true, |state| state.successful_refreshes)?;
-        let cache = Arc::new(Self {
+        let (listener, last_attempt) = initial.map_or((None, None), |(started_at, listener)| {
+            (listener, Some((refreshed, started_at)))
+        });
+        Ok(Arc::new(Self {
             shared,
             listener: Mutex::new(ListenerRecovery {
-                listener: None,
+                listener,
                 start: Box::new(start),
-                last_attempt: None,
+                last_attempt,
             }),
-        });
-        cache.restore_listener(refreshed);
-        Ok(cache)
+        }))
     }
 
     fn restore_listener(&self, refreshed: u64) {
@@ -485,7 +499,6 @@ impl DisplayInfoCache {
         {
             return;
         }
-        let first_attempt = recovery.last_attempt.is_none();
         recovery.last_attempt = Some((refreshed, now));
         // Join the retired worker before starting its replacement. Otherwise its exit
         // guard could mark the new listener as unavailable. No cache lock is held here.
@@ -498,9 +511,6 @@ impl DisplayInfoCache {
                 self.shared.invalidate();
             }
             Err(error) => {
-                if first_attempt {
-                    self.shared.invalidate();
-                }
                 // A failed restart must not dirty every successful fallback snapshot:
                 // capture remains usable, and the cooldown bounds repeated startup failures.
                 eprintln!("Display listener startup failed; refreshing on demand: {error}");
@@ -1928,35 +1938,63 @@ mod tests {
         assert!(cache.monitors().unwrap().is_empty());
         assert_eq!(
             fixture.calls(),
-            2,
-            "the first demand after failure revalidates the snapshot"
+            1,
+            "the snapshot was taken after the subscription attempt"
         );
         cache.resolved().unwrap();
         cache.checked_generation().unwrap();
         assert_eq!(
             fixture.calls(),
-            2,
-            "related lookups share the refreshed snapshot"
+            1,
+            "related lookups share the initial snapshot"
         );
         fixture.advance(FALLBACK_FRESHNESS);
-        assert_eq!(fixture.calls(), 2, "elapsed time alone performs no work");
+        assert_eq!(fixture.calls(), 1, "elapsed time alone performs no work");
         let before = cache.generation();
         assert_eq!(cache.checked_generation().unwrap(), before);
         assert_eq!(
             fixture.calls(),
-            3,
+            2,
             "generation-only consumers also trigger fallback refresh"
         );
     }
 
     #[test]
-    fn initial_enumeration_failure_is_not_hidden_by_listener_fallback() {
+    fn initial_enumeration_failure_stops_the_subscription() {
         let fixture = Fixture::new();
         fixture.fail.store(true, Ordering::SeqCst);
-        let result = DisplayInfoCache::with_listener(Arc::clone(&fixture.shared), |_| {
-            panic!("do not start a listener for a failed initial snapshot")
+        let result = DisplayInfoCache::with_listener(Arc::clone(&fixture.shared), |shared| {
+            DisplayListener::start(shared, run_message_loop)
         });
         access_lost_retry(result.err().expect("initial enumeration must fail"));
+        assert!(!fixture.shared.listening.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn initial_snapshot_reuses_the_subscribed_observation() {
+        let fixture = Fixture::new();
+        let calls = Arc::clone(&fixture.calls);
+        let cache = DisplayInfoCache::with_listener(Arc::clone(&fixture.shared), move |shared| {
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            DisplayListener::start(shared, run_message_loop)
+        })
+        .unwrap();
+
+        cache.monitors().unwrap();
+        cache.checked_generation().unwrap();
+        assert_eq!(fixture.calls(), 1);
+
+        let hwnd = cache
+            .listener
+            .lock()
+            .unwrap()
+            .listener
+            .as_ref()
+            .unwrap()
+            .hwnd;
+        send_display_change(HWND(hwnd as *mut std::ffi::c_void));
+        cache.checked_generation().unwrap();
+        assert_eq!(fixture.calls(), 2);
     }
 
     #[test]
@@ -2068,7 +2106,7 @@ mod tests {
             "readiness must not revive a dead listener"
         );
         cache.checked_generation().unwrap();
-        assert_eq!(fixture.calls(), 2);
+        assert_eq!(fixture.calls(), 1);
         drop(cache);
     }
 

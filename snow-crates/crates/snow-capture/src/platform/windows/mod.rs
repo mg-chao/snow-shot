@@ -567,6 +567,27 @@ impl MonitorCapturer for AutomaticWindowsCapturer {
         }
     }
 
+    fn park_after_snapshot(&mut self) -> bool {
+        if self.selected != Some(CaptureBackendKind::WindowsGraphicsCapture) {
+            return false;
+        }
+        let Some(capturer) = self
+            .candidates
+            .iter_mut()
+            .find(|candidate| candidate.kind == CaptureBackendKind::WindowsGraphicsCapture)
+            .and_then(|candidate| candidate.capturer.as_mut())
+        else {
+            return false;
+        };
+        // WGC closes the worker and all native access here. The retained
+        // target will be discarded if the display generation changes.
+        capturer.release_capture_access();
+        capturer.set_acquisition(Acquisition::default());
+        self.acquisition = Acquisition::default();
+        self.pending_screen_color_transform = None;
+        true
+    }
+
     fn capture_access_active(&self) -> bool {
         self.candidates.iter().any(|candidate| {
             candidate
@@ -1251,6 +1272,7 @@ mod tests {
             CaptureTarget::Window(WindowId::from_windows_handle(7)),
             CaptureTarget::Region(CaptureRegion::new(0, 0, 2, 2)?),
         ] {
+            let can_park = !matches!(target, CaptureTarget::Region(_));
             let wgc = Arc::new(Mutex::new(CandidateState {
                 outcomes: VecDeque::from([Err(CaptureError::Timeout)]),
                 ..Default::default()
@@ -1305,8 +1327,13 @@ mod tests {
                 .push_back(Err(CaptureError::Timeout));
             let frame = session.capture_snapshot(false, Default::default())?;
             assert_eq!(frame.metadata().backend_kind(), WindowsGraphicsCapture);
+            let wgc_creations = wgc.lock().unwrap().creations;
             let frame = session.capture_snapshot(false, Default::default())?;
             assert_eq!(frame.metadata().backend_kind(), WindowsGraphicsCapture);
+            if can_park {
+                assert_eq!(wgc.lock().unwrap().creations, wgc_creations);
+                assert_eq!(wgc.lock().unwrap().prewarm_calls, 0);
+            }
             assert_eq!(dxgi.lock().unwrap().calls, 3);
             assert_eq!(wgc.lock().unwrap().calls, 3);
             assert_eq!(gdi.lock().unwrap().calls, 0);
