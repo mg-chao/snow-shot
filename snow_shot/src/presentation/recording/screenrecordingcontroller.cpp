@@ -93,6 +93,7 @@
 namespace {
 constexpr int kDurationTickMilliseconds = 100;
 constexpr int kCountdownTickMilliseconds = 16;
+constexpr auto kFollowReturnDuration = std::chrono::milliseconds(144);
 
 QRectF desktopRect(const SnowRecordingDesktopRect& rect) {
     return {rect.x, rect.y, rect.width, rect.height};
@@ -553,6 +554,7 @@ struct ScreenRecordingController::Impl {
         }
         setCaptureActivity(true);
         cancelPendingStart();
+        finishFollowReturn();
         areaHistoryIndex = -1;
         refreshWebcamSettings();
         if (!automationOwned && !automationNextStart) {
@@ -685,11 +687,16 @@ struct ScreenRecordingController::Impl {
             }
             uiSession->followMouseSelected = following;
         }
-        areaWindow->setFollowCaptureActive(followCapture);
+        if (followCapture || !followMouse)
+            finishFollowReturn();
+        if (!followGuideReturn)
+            areaWindow->setFollowCaptureActive(followCapture);
         if (!areaWindow->isVisible()) {
             areaWindow->show();
             areaWindow->raise();
         }
+        if (followGuideReturn)
+            return;
         if (!tracksFollowCrop()) {
             stopFollowTracking();
         } else if (!captureViewportTimer.isActive()) {
@@ -714,7 +721,51 @@ struct ScreenRecordingController::Impl {
 #endif
     }
 
+    QScreen* recordingRegionScreen() const {
+#ifdef Q_OS_MACOS
+        return QGuiApplication::screenAt(recordingRegion.center());
+#else
+        return ScreenshotGeometryMapper::screenForPhysicalRect(recordingRegion);
+#endif
+    }
+
+    void finishFollowReturn() {
+        if (!followGuideReturn)
+            return;
+        followGuideReturn.reset();
+        captureViewportTimer.stop();
+        if (areaWindow)
+            areaWindow->setFollowCaptureActive(
+                false, ScreenRecordingAreaWindow::InputActivation::PreserveFocus);
+    }
+
+    void advanceFollowReturn() {
+        const auto& transition = *followGuideReturn;
+        if (!areaWindow || !transition.screen || transition.screen != recordingRegionScreen()) {
+            finishFollowReturn();
+            return;
+        }
+        const QRectF selection(recordingRegion);
+        const auto elapsed = followNow() - transition.started;
+        const qreal progress = std::chrono::duration<qreal>(elapsed) / kFollowReturnDuration;
+        if (progress >= 1.0) {
+            areaWindow->setCaptureViewport(selection, transition.screen.data());
+            finishFollowReturn();
+            return;
+        }
+        const qreal remaining = 1.0 - progress;
+        const qreal fraction = 1.0 - remaining * remaining * remaining;
+        const QPointF origin = transition.from.topLeft();
+        const QPointF offset = (selection.topLeft() - origin) * fraction;
+        areaWindow->setCaptureViewport(transition.from.translated(offset),
+                                       transition.screen.data());
+    }
+
     void pollCaptureViewport() {
+        if (followGuideReturn) {
+            advanceFollowReturn();
+            return;
+        }
         if (!tracksFollowCrop())
             return;
 
@@ -1890,7 +1941,10 @@ struct ScreenRecordingController::Impl {
         finalizationPollTimer.stop();
         const FinalizationResult result = finalizationFuture.get();
         recordingSession.reset();
-        restoreRecordingCaptureVisibility();
+        const bool returningToSelection =
+            result.ok && !trimRequested &&
+            (!sessionOutputSettings.autoExitAfterExport || result.source != nullptr);
+        restoreRecordingCaptureVisibility(returningToSelection && followMouseSmoothMovement);
         if (trimRequested) {
             sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
             QString sourcePath = pendingOutputPath;
@@ -1930,10 +1984,10 @@ struct ScreenRecordingController::Impl {
             return;
         }
         if (result.ok && result.source) {
-            QScreen* screen = ScreenshotGeometryMapper::screenForPhysicalRect(recordingRegion);
+            QScreen* screen = recordingRegionScreen();
             // Keep placement independent of the selection windows, which may already be closed.
             QRect anchorGeometry;
-            if (areaWindow) {
+            if (areaWindow && !followGuideReturn) {
                 anchorGeometry = areaWindow->frameGeometry();
             } else {
 #ifdef Q_OS_MACOS
@@ -2329,13 +2383,24 @@ struct ScreenRecordingController::Impl {
 #endif
     }
 
-    void restoreRecordingCaptureVisibility() {
+    void restoreRecordingCaptureVisibility(bool animateReturn = false) {
+        finishFollowReturn();
         stopFollowTracking();
+        if (areaWindow) {
+            const QRectF lastViewport = areaWindow->captureViewport();
+            const QRectF selection(recordingRegion);
+            if (animateReturn && areaWindow->isVisible() && followScreen &&
+                followScreen == recordingRegionScreen() && lastViewport != selection &&
+                lastViewport.size() == selection.size()) {
+                followGuideReturn = FollowGuideReturn{lastViewport, followNow(), followScreen};
+                captureViewportTimer.start();
+            } else {
+                areaWindow->setFollowCaptureActive(false);
+            }
+        }
         followSnapshot = {};
         followScreen.clear();
         followGuide.reset();
-        if (areaWindow)
-            areaWindow->setFollowCaptureActive(false);
         areaCaptureExcluded = false;
         areaCaptureExclusion.restore();
         restoreToolbarCaptureVisibility();
@@ -3001,6 +3066,12 @@ struct ScreenRecordingController::Impl {
     QPointer<QScreen> followScreen;
     std::optional<snow_shot::presentation::recording::ScreenRecordingFollowGuideMotion> followGuide;
     std::optional<std::chrono::steady_clock::time_point> followGuideTick;
+    struct FollowGuideReturn {
+        QRectF from;
+        std::chrono::steady_clock::time_point started;
+        QPointer<QScreen> screen;
+    };
+    std::optional<FollowGuideReturn> followGuideReturn;
 #ifdef SNOW_SHOT_TEST_HOOKS
     std::function<std::chrono::steady_clock::time_point()> followClock;
 #endif

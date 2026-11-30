@@ -373,6 +373,21 @@ void OverlayPopupController::setPopupVisible(bool value) {
   }
 }
 
+void OverlayPopupController::showForHover() {
+  if (visibilityMode_ != VisibilityMode::Automatic || !hasTrigger(Trigger::Hover) || disabled_ ||
+      !delegate_) {
+    return;
+  }
+  const QPointer<OverlayPopupController> lifetime(this);
+  cancelTimingTask(this, QString::fromLatin1(kHoverTransitionTaskKey));
+  ++hoverGeneration_;
+  setReasonOpen(InternalOpenReason::Programmatic, false);
+  finishHoverOpen(false);
+  if (lifetime) {
+    reconcileHoverFromCursor();
+  }
+}
+
 void OverlayPopupController::setDisabled(bool value) {
   if (disabled_ == value) {
     return;

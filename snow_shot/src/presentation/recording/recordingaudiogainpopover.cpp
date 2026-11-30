@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 RecordingAudioGainPopover::RecordingAudioGainPopover(adqt::widgets::AdButton* trigger,
                                                      Source source, QObject* parent)
@@ -137,6 +138,15 @@ void RecordingAudioGainPopover::setAudioEnabled(bool enabled) {
     refreshMeterStyle();
 }
 
+void RecordingAudioGainPopover::openFromTrigger() {
+    if (std::exchange(m_pointerReleaseOnTrigger, false)) {
+        m_focusWhenVisible = false;
+        m_popover->showForHover();
+    } else {
+        openAndFocus();
+    }
+}
+
 void RecordingAudioGainPopover::openAndFocus() {
     if (!m_available || !m_trigger || !m_trigger->isEnabled())
         return;
@@ -149,6 +159,7 @@ void RecordingAudioGainPopover::close() {
     if (m_closing)
         return;
     m_closing = true;
+    m_pointerReleaseOnTrigger = false;
     m_focusWhenVisible = false;
     QWidget* focus = QApplication::focusWidget();
     const bool restoreFocus =
@@ -200,6 +211,11 @@ QWidget* RecordingAudioGainPopover::createContent() {
             return;
         m_gainDb = gain;
         emit gainChanged(gain);
+    });
+    connect(m_slider, &adqt::widgets::AdSlider::sliderDownChanged, this, [this](bool down) {
+        const bool hoverEnabled =
+            m_popover->triggers().testFlag(adqt::widgets::AdPopover::Trigger::Hover);
+        m_popover->setHoverCloseHeld(down && hoverEnabled && m_popover->isVisible());
     });
     auto* scope = new adqt::widgets::AdControlScaleScope(content, content);
     scope->applyCurrentScaleToSubtree(content);
@@ -268,10 +284,20 @@ bool RecordingAudioGainPopover::eventFilter(QObject* watched, QEvent* event) {
         if (visible)
             QTimer::singleShot(0, this, [this]() { focusSliderWhenVisible(); });
     }
-    if (event->type() == QEvent::MouseButtonPress && watched == m_slider &&
-        m_popover->isVisible() && static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
-        // Pointer editing, like keyboard editing, stays open until explicitly dismissed.
-        m_popover->show();
+    if (watched == m_slider &&
+        (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide)) {
+        m_slider->cancelPointerDrag();
+    }
+    if (event->type() == QEvent::MouseButtonRelease && watched == m_trigger &&
+        m_trigger->isDown() &&
+        m_popover->triggers().testFlag(adqt::widgets::AdPopover::Trigger::Hover)) {
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->button() == Qt::LeftButton &&
+            m_trigger->rect().contains(mouse->position().toPoint()) && !m_pointerReleaseOnTrigger) {
+            // AdButton emits clicked synchronously while handling this release.
+            m_pointerReleaseOnTrigger = true;
+            QTimer::singleShot(0, this, [this] { m_pointerReleaseOnTrigger = false; });
+        }
     }
     if (event->type() != QEvent::KeyPress && event->type() != QEvent::ShortcutOverride)
         return false;

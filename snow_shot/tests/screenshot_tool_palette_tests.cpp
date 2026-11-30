@@ -856,6 +856,92 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
             "starting a recording disables and dismisses Follow mouse options");
 }
 
+void recordingExportOptionsCloseAfterPointerEditing() {
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    auto* exportSettings = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenRecordingExportSettings"));
+    require(exportSettings, "pointer editing requires the export settings row");
+    if (!palette.recordingExportSettingsVisible())
+        exportSettings->click();
+    palette.resize(palette.contentSizeHint());
+    const QRect screen = palette.screen()->availableGeometry();
+    palette.move(screen.center() - palette.rect().center());
+    palette.show();
+    palette.prepareForDisplay();
+    QCoreApplication::processEvents();
+
+    const QPoint previousCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(previousCursor); });
+    const QPoint outside = screen.bottomRight() - QPoint(10, 10);
+    QCursor::setPos(outside);
+    QCoreApplication::processEvents();
+    const auto waitForVisibility = [](adqt::widgets::AdPopover* popup, bool visible) {
+        if (popup->isVisible() != visible) {
+            QEventLoop loop;
+            QObject::connect(popup, &adqt::widgets::AdPopover::visibleChanged, &loop,
+                             [&loop, visible](bool current) {
+                                 if (current == visible)
+                                     loop.quit();
+                             });
+            QTimer::singleShot(1000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        return popup->isVisible() == visible;
+    };
+    const auto movePointer = [](QWidget* target, const QPoint& local) {
+        const QPoint global = target->mapToGlobal(local);
+        QCursor::setPos(global);
+        QMouseEvent move(QEvent::MouseMove, local, global, Qt::NoButton, Qt::NoButton,
+                         Qt::NoModifier);
+        QCoreApplication::sendEvent(target, &move);
+    };
+    const std::pair<const char*, const char*> popupOptions[] = {
+        {"screenRecordingFollowMousePopover", "screenRecordingFollowMouseSmoothMovement"},
+        {"screenRecordingKeyboardPopover", "screenRecordingRecordNumberKeys"},
+        {"screenRecordingCursorPopover", "screenRecordingMouseHighlight"},
+        {"screenRecordingPostProcessingPopover", "screenRecordingShowPlaybackTime"},
+    };
+    for (const auto& [popupName, optionName] : popupOptions) {
+        auto* popup = palette.findChild<adqt::widgets::AdPopover*>(QString::fromLatin1(popupName));
+        require(popup && popup->sourceWidget(), "export option needs a hover trigger");
+        auto* trigger = popup->sourceWidget();
+        movePointer(trigger, trigger->rect().center());
+        require(waitForVisibility(popup, true) && popup->surfaceWidget() &&
+                    popup->surfaceWidget()->isVisible() && popup->contentWidget(),
+                "hover must open the export options");
+
+        auto* option =
+            popup->contentWidget()->findChild<QAbstractButton*>(QString::fromLatin1(optionName));
+        require(option && option->isVisible(), "export option must accept a mouse click");
+        const bool checked = option->isChecked();
+        const QPoint local(10, option->rect().center().y());
+        const QPoint global = option->mapToGlobal(local);
+        movePointer(option, local);
+        // The offscreen press is sent directly to the widget, so deliver click focus as well.
+        QFocusEvent focus(QEvent::FocusIn, Qt::MouseFocusReason);
+        QCoreApplication::sendEvent(option, &focus);
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(option, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QCoreApplication::sendEvent(option, &release);
+        require(popup->isVisible() && option->isChecked() != checked,
+                "mouse editing must apply the option and keep it visible under the pointer");
+
+        QCursor::setPos(outside);
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(popup->surfaceWidget(), &leave);
+        if (!waitForVisibility(popup, false))
+            std::cerr << popupName << '\n';
+        require(!popup->isVisible() && !popup->contentWidget(),
+                "moving away after a click must dismiss the popover and release its options");
+    }
+}
+
 void recordingPostProcessingOptionsBindState() {
     ScreenshotToolPalette::Options options;
     options.showShapeTool = true;
@@ -22218,6 +22304,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--recording-controls-only"))) {
+        recordingExportOptionsCloseAfterPointerEditing();
         recordingSessionStatusMakesInvalidCombinationsUnrepresentable();
         recordingCursorOptionsAreIndependentAndLazy();
         recordingKeyboardOptionsAreIndependentAndLazy();

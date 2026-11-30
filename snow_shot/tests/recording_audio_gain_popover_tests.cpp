@@ -314,13 +314,48 @@ void switchingGainEditorsKeepsTheRequestedSourceOpen() {
             "rapid source switching keeps the latest editor visible and focused");
 }
 
-void hoverSliderDragKeepsTheEditorOpen() {
+void triggerActivationUsesPointerOrKeyboardDismissal() {
+    QWidget host;
+    host.resize(700, 500);
+    adqt::widgets::AdButton trigger(&host);
+    trigger.setGeometry(40, 100, 30, 30);
+    RecordingAudioGainPopover popup(&trigger, RecordingAudioGainPopover::Source::SystemAudio);
+    QObject::connect(&trigger, &adqt::widgets::AdButton::clicked, &popup,
+                     &RecordingAudioGainPopover::openFromTrigger);
+    host.show();
+    host.activateWindow();
+    trigger.setFocus();
+    QTest::mouseMove(&host, {650, 450});
+    flush();
+
+    QTest::mouseMove(&trigger, trigger.rect().center());
+    QTest::mouseClick(&trigger, Qt::LeftButton, Qt::NoModifier, trigger.rect().center());
+    require(popup.popover()->isVisible(), "clicking the source opens gain immediately");
+    QTest::mouseMove(&host, {650, 450});
+    require(QTest::qWaitFor([&] { return !popup.popover()->isVisible(); }, 1000),
+            "gain opened by a source click closes on pointer departure");
+
+    host.activateWindow();
+    trigger.setFocus();
+    QTest::keyClick(&trigger, Qt::Key_Space);
+    flush();
+    require(popup.popover()->isVisible() && popup.popover()->contentWidget(),
+            "keyboard activation opens gain editing");
+    auto* slider = popup.popover()->contentWidget()->findChild<adqt::widgets::AdSlider*>();
+    require(slider && slider->hasFocus(), "keyboard activation focuses the slider");
+    QTest::qWait(popup.popover()->hoverCloseDelayMs() + 70);
+    require(popup.popover()->isVisible(), "keyboard editing works with the pointer outside");
+    QTest::keyClick(slider, Qt::Key_Escape);
+    require(!popup.popover()->isVisible(), "Escape closes keyboard editing");
+}
+
+void hoverSliderEditingClosesAfterPointerDeparture(RecordingAudioGainPopover::Source source) {
     QWidget host;
     host.setFocusPolicy(Qt::StrongFocus);
     host.resize(700, 500);
     adqt::widgets::AdButton trigger(&host);
     trigger.setGeometry(40, 100, 30, 30);
-    RecordingAudioGainPopover popup(&trigger, RecordingAudioGainPopover::Source::Microphone);
+    RecordingAudioGainPopover popup(&trigger, source);
     host.show();
     host.activateWindow();
     host.setFocus();
@@ -333,18 +368,46 @@ void hoverSliderDragKeepsTheEditorOpen() {
     // Keep the offscreen hover fixture in its owner until the slider is pressed.
     host.activateWindow();
     host.setFocus();
+    QTest::mouseClick(slider, Qt::LeftButton, Qt::NoModifier, slider->rect().center());
+    require(popup.popover()->isVisible(), "a click keeps the editor open under the pointer");
+    QTest::mouseMove(&host, {650, 450});
+    require(QTest::qWaitFor([&] { return !popup.popover()->isVisible(); }, 1000),
+            "a slider click closes on pointer departure");
+
+    QTest::mouseMove(&trigger, trigger.rect().center());
+    require(QTest::qWaitFor([&] { return popup.popover()->isVisible(); }, 1000),
+            "the slider can reopen on hover after a click");
+    host.activateWindow();
+    host.setFocus();
     QTest::mousePress(slider, Qt::LeftButton, Qt::NoModifier, slider->rect().center());
-    QTest::mouseMove(slider, {slider->width() + 80, slider->height() / 2});
+    const QPoint dragOutside(slider->width() + 80, slider->height() / 2);
+    // Widget-level drag events do not move the offscreen platform cursor.
+    QCursor::setPos(slider->mapToGlobal(dragOutside));
+    QTest::mouseMove(slider, dragOutside);
     QTest::qWait(320);
     require(slider->sliderDown() && popup.popover()->isVisible() && popup.gainDb() == 24,
             "dragging out of a hover-opened editor preserves gain editing");
-    QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier,
-                        {slider->width() + 80, slider->height() / 2});
-    QTest::qWait(320);
-    require(popup.popover()->isVisible(), "pointer editing remains open after the drag ends");
-    QTest::mouseClick(&host, Qt::LeftButton, Qt::NoModifier, {650, 450});
-    flush();
-    require(!popup.popover()->isVisible(), "an outside press dismisses pointer editing");
+    QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier, dragOutside);
+    require(!slider->sliderDown() && popup.gainDb() == 24,
+            "releasing the slider keeps the selected gain");
+    require(QTest::qWaitFor([&] { return !popup.popover()->isVisible(); }, 1000),
+            "releasing the slider outside closes the editor");
+
+    QTest::mouseMove(&trigger, trigger.rect().center());
+    require(QTest::qWaitFor([&] { return popup.popover()->isVisible(); }, 1000),
+            "hover opens the editor again after a drag");
+    host.activateWindow();
+    host.setFocus();
+    QTest::mousePress(slider, Qt::LeftButton, Qt::NoModifier, slider->rect().center());
+    require(slider->sliderDown(), "a new pointer edit is active before grab loss");
+    QCursor::setPos(slider->mapToGlobal(dragOutside));
+    QTest::mouseMove(slider, dragOutside);
+    QEvent ungrab(QEvent::UngrabMouse);
+    QApplication::sendEvent(slider, &ungrab);
+    require(!slider->sliderDown(), "losing the mouse grab ends the pointer edit");
+    QTest::mouseRelease(slider, Qt::LeftButton, Qt::NoModifier, dragOutside);
+    require(QTest::qWaitFor([&] { return !popup.popover()->isVisible(); }, 1000),
+            "losing the mouse grab ends editing and releases the hover close hold");
 }
 
 void hoverDragAndDeactivateKeepInteractionSafe(QApplication& app) {
@@ -726,7 +789,9 @@ int main(int argc, char** argv) {
     gainAndMeterAreIndependent();
     hoveringBetweenGainEditorsWithVisibleTooltips();
     switchingGainEditorsKeepsTheRequestedSourceOpen();
-    hoverSliderDragKeepsTheEditorOpen();
+    triggerActivationUsesPointerOrKeyboardDismissal();
+    hoverSliderEditingClosesAfterPointerDeparture(RecordingAudioGainPopover::Source::SystemAudio);
+    hoverSliderEditingClosesAfterPointerDeparture(RecordingAudioGainPopover::Source::Microphone);
     pointerEditingClearsKeyboardFocusFeedback();
     keyboardAndDeferredShowAreSafe();
     hoverDragAndDeactivateKeepInteractionSafe(app);

@@ -139,14 +139,13 @@ ScreenRecordingObservedGeometry screenRecordingObservedGeometry(const QRect& phy
 }
 
 ScreenRecordingAreaFrameGeometry screenRecordingAreaFrameGeometry(const QRectF& logicalRegion,
-                                                                  qreal physicalScale,
-                                                                  qreal minimumWindowInset) {
+                                                                  qreal physicalScale) {
     if (!logicalRegion.isValid() || logicalRegion.isEmpty()) {
         return {};
     }
 
     const auto metrics = screenRecordingAreaFrameMetrics(physicalScale);
-    const qreal inset = qMax(metrics.borderWidth + metrics.paddingWidth, minimumWindowInset);
+    const qreal inset = metrics.borderWidth + metrics.paddingWidth;
     const QRect windowGeometry =
         logicalRegion.adjusted(-inset, -inset, inset, inset).toAlignedRect();
     const QRectF selectionRect = logicalRegion.translated(-windowGeometry.topLeft());
@@ -155,8 +154,8 @@ ScreenRecordingAreaFrameGeometry screenRecordingAreaFrameGeometry(const QRectF& 
             metrics.paddingWidth};
 }
 
-ScreenRecordingAreaFrameGeometry screenRecordingFollowFrameGeometry(const QRectF& logicalRegion,
-                                                                    qreal physicalScale) {
+ScreenRecordingAreaFrameGeometry screenRecordingAreaWindowGeometry(const QRectF& logicalRegion,
+                                                                   qreal physicalScale) {
     auto geometry = screenRecordingAreaFrameGeometry(logicalRegion, physicalScale);
     if (!logicalRegion.isValid() || logicalRegion.isEmpty())
         return geometry;
@@ -165,7 +164,10 @@ ScreenRecordingAreaFrameGeometry screenRecordingFollowFrameGeometry(const QRectF
     // the backing store as the viewport pans. The painted frame remains exact.
     const qreal guard = 1.0 / validScale(physicalScale);
     const QRectF frame = geometry.frameRect.translated(geometry.windowGeometry.topLeft());
-    const QRectF envelope = frame.adjusted(-guard, -guard, guard, guard);
+    const qreal inset = qMax(geometry.borderWidth + geometry.paddingWidth,
+                             static_cast<qreal>(kRecordingResizeHitWidth)) +
+                        guard;
+    const QRectF envelope = logicalRegion.adjusted(-inset, -inset, inset, inset);
     geometry.windowGeometry = QRect(QPoint(static_cast<int>(std::floor(envelope.left())),
                                            static_cast<int>(std::floor(envelope.top()))),
                                     QSize(static_cast<int>(std::ceil(envelope.width())) + 1,

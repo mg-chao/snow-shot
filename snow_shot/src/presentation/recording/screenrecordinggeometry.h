@@ -10,6 +10,8 @@
 #include <chrono>
 
 namespace snow_shot::presentation::recording {
+inline constexpr int kRecordingResizeHitWidth = 6;
+
 struct ScreenRecordingAreaFrameMetrics {
     qreal borderWidth;
     qreal paddingWidth;
@@ -72,12 +74,11 @@ screenRecordingObservedGeometry(const QRect& physicalClientRect, qreal physicalS
                                 const QMargins& physicalInsets);
 
 [[nodiscard]] ScreenRecordingAreaFrameGeometry
-screenRecordingAreaFrameGeometry(const QRectF& logicalRegion, qreal physicalScale,
-                                 qreal minimumWindowInset = 0.0);
+screenRecordingAreaFrameGeometry(const QRectF& logicalRegion, qreal physicalScale);
 
-// Position-independent backing-store size for a moving, presentation-only border.
+// Reserve the resize hit area in every mode and keep the backing size independent of position.
 [[nodiscard]] ScreenRecordingAreaFrameGeometry
-screenRecordingFollowFrameGeometry(const QRectF& logicalRegion, qreal physicalScale);
+screenRecordingAreaWindowGeometry(const QRectF& logicalRegion, qreal physicalScale);
 
 [[nodiscard]] ScreenRecordingAreaBorderGeometry
 screenRecordingAreaBorderGeometry(QRectF frameRect, QRectF selectionRect, qreal paddingWidth,

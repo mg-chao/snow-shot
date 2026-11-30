@@ -93,7 +93,7 @@ void recordingFrameStaysOutsideTheSelection(qreal scale, int physicalWidth) {
             "recording frame padding should remain one physical pixel on every side");
 }
 
-void followFramePansWithoutResizingOrClipping() {
+void areaWindowPansWithoutResizingOrClipping() {
     for (qreal scale : {1.0, 1.25, 1.5, 1.75, 2.0, 3.0}) {
         for (QSizeF extent :
              {QSizeF(8.25, 6.5), QSizeF(641.2, 359.6), QSizeF(1920, 1080), QSizeF(3840, 2160)}) {
@@ -103,7 +103,7 @@ void followFramePansWithoutResizingOrClipping() {
                     QPointF((-80 + step * 0.25) / scale, (40 + step * 0.125) / scale),
                     extent / scale);
                 const auto geometry =
-                    recording::screenRecordingFollowFrameGeometry(selection, scale);
+                    recording::screenRecordingAreaWindowGeometry(selection, scale);
                 if (step == 0)
                     windowSize = geometry.windowGeometry.size();
                 require(geometry.windowGeometry.size() == windowSize,
@@ -123,8 +123,8 @@ void followFramePansWithoutResizingOrClipping() {
             }
         }
     }
-    require(!recording::screenRecordingFollowFrameGeometry({}, 1.25).windowGeometry.isValid(),
-            "an invalid viewport must not produce a follow window");
+    require(!recording::screenRecordingAreaWindowGeometry({}, 1.25).windowGeometry.isValid(),
+            "an invalid viewport must not produce an area window");
 }
 
 void followGuidePlacesTheWholeBorderAtDisplayEdges() {
@@ -546,7 +546,7 @@ void minimumRegionsAndCrossingEdges() {
 int main(int argc, char** argv) {
     QGuiApplication application(argc, argv);
     minimumRegionsAndCrossingEdges();
-    followFramePansWithoutResizingOrClipping();
+    areaWindowPansWithoutResizingOrClipping();
     followGuidePlacesTheWholeBorderAtDisplayEdges();
     followGuideEasesFromItsDisplayedPosition();
     observedNativeGeometryFollowsDisplaysWithoutRescalingPhysicalCoordinates();

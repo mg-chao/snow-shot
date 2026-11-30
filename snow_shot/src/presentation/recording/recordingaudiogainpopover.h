@@ -37,6 +37,7 @@ class RecordingAudioGainPopover final : public QObject {
     void setLevel(double peak, bool clipping, LevelStatus status = LevelStatus::Live);
     void setAvailable(bool available);
     void setAudioEnabled(bool enabled);
+    void openFromTrigger();
     void openAndFocus();
     void close();
     QWidget* prepareSurface();
@@ -69,6 +70,7 @@ class RecordingAudioGainPopover final : public QObject {
     bool m_clipping = false;
     bool m_available = true;
     bool m_audioEnabled = true;
+    bool m_pointerReleaseOnTrigger = false;
     bool m_focusWhenVisible = false;
     bool m_closing = false;
 };

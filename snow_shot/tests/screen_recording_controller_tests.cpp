@@ -9012,7 +9012,8 @@ void recordingSmoothFollowGuide() {
     const RecordingSettings settings;
     require(settings.setFollowMouse(true) && settings.setFollowMouseSmoothMovement(true) &&
                 settings.setFollowMouseReduceJitter(false) && settings.setStartDelaySeconds(0) &&
-                settings.setWebcamEnabled(false) && settings.setAutoHideToolbar(false),
+                settings.setWebcamEnabled(false) && settings.setAutoHideToolbar(false) &&
+                settings.setPostProcessingEnabled(false),
             "prepare follow recording with smoothing only");
     using namespace std::chrono_literals;
     auto now = std::chrono::steady_clock::time_point{};
@@ -9060,6 +9061,33 @@ void recordingSmoothFollowGuide() {
     require(toolbar->isVisible() && toolbar->geometry() == toolbarGeometry &&
                 toolbar->windowHandle()->transientParent() == area->windowHandle(),
             "the toolbar keeps its position and Qt owner while the guide moves");
+    const QSize backingSize = area->size();
+    tools->recordingStopRequested();
+    waitForIdle(controller);
+    require(area->captureViewport() == reversed && area->recordingRegion() == initial &&
+                area->canvas()->isHidden(),
+            "successful stop leaves the last crop visible until the return advances");
+    tick(64ms);
+    require(area->captureViewport() != reversed && area->captureViewport() != initial &&
+                area->captureViewport().left() > initial.left() &&
+                area->captureViewport().left() < reversed.left() && area->size() == backingSize &&
+                area->testAttribute(Qt::WA_TransparentForMouseEvents),
+            "the return moves only the border and keeps input disabled while in flight");
+    require(area->inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing,
+            "export settings keep region editing selected during the return");
+    auto* followButton = tools->recordingFollowMousePopover()->sourceWidget();
+    toolbar->activateWindow();
+    followButton->setFocus(Qt::TabFocusReason);
+    QCoreApplication::processEvents();
+    require(followButton->hasFocus(), "the toolbar takes keyboard focus during the return");
+    tick(96ms);
+    QCoreApplication::processEvents();
+    require(followButton->hasFocus(), "completing the return preserves toolbar keyboard focus");
+    require(area->captureViewport() == initial && area->recordingRegion() == initial &&
+                area->size() == backingSize && !area->canvas()->isHidden() &&
+                !area->testAttribute(Qt::WA_TransparentForMouseEvents) &&
+                toolbar->geometry() == toolbarGeometry,
+            "the return restores the editable selection without resizing the backing store");
     tools->recordingCloseRequested();
     waitForIdle(controller);
 }
@@ -9197,6 +9225,19 @@ void recordingFollowDisplayHandoff() {
                 qAbs(logicalGuide.width() * scale - selected.width()) < 0.001,
             "the destination display supplies the guide's coordinate mapping and DPI");
 
+    tools->recordingStopRequested();
+    waitForIdle(controller);
+    require(area->captureViewport() == selected && !area->canvas()->isHidden(),
+            "cross-display stop restores the original selection without animating across screens");
+#ifndef Q_OS_MACOS
+    require(area->windowHandle()->screen() == first &&
+                area->devicePixelRatioF() == first->devicePixelRatio(),
+            "cross-display stop restores the selection and its DPI together");
+#endif
+    controller.startRecording();
+    waitForRecording(controller);
+    submitFollowCrop(2, destinationGuide, second);
+    settle();
     submitFollowCrop(3, firstCrop, first);
     lastCreatedSession->follow.display_id = UINT64_MAX;
     settle();

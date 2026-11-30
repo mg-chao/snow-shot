@@ -37,6 +37,7 @@ class ScreenRecordingAreaWindow final : public QWidget {
         Drawing,
         RegionEditing,
     };
+    enum class InputActivation { Activate, PreserveFocus };
 
     explicit ScreenRecordingAreaWindow(QWidget* parent = nullptr);
     ~ScreenRecordingAreaWindow() override;
@@ -45,7 +46,8 @@ class ScreenRecordingAreaWindow final : public QWidget {
     void setRecordingRegion(const QRect& region);
     [[nodiscard]] QRect recordingRegion() const;
     // Presentation only: retain the selection and canvas while following capture.
-    void setFollowCaptureActive(bool active);
+    void setFollowCaptureActive(bool active,
+                                InputActivation activation = InputActivation::Activate);
     void setCaptureViewport(const QRectF& viewport, QScreen* screen = nullptr);
     [[nodiscard]] QRectF captureViewport() const;
     [[nodiscard]] bool canRestoreRecordingRegion() const;
@@ -109,8 +111,10 @@ class ScreenRecordingAreaWindow final : public QWidget {
   private:
     friend class ScreenRecordingAreaWindowTestAccess;
 
-    void applyInputMode();
+    void applyInputMode(InputActivation activation = InputActivation::Activate);
     void placeRecordingRegion(const QRect& region, bool restoreFromFollow = false);
+    void placeViewport(const QRectF& viewport, QScreen* screen, bool selectScreen);
+    [[nodiscard]] QRectF localViewport(const QRectF& viewport, const QRect& nativeClient) const;
     void layoutCaptureViewport();
     void synchronizeCaptureViewport();
     void beginRegionDrag(const QPoint& pointer, Qt::Edges edges);
@@ -139,9 +143,9 @@ class ScreenRecordingAreaWindow final : public QWidget {
     QRect m_recordingRegion;
     QRectF m_captureViewport;
     QPointer<QScreen> m_captureScreen;
-    QRectF m_captureLogicalRegion;
-    QRect m_captureWindowGeometry;
-    qreal m_captureScale = 1.0;
+    QRectF m_logicalViewport;
+    QRect m_viewportWindowGeometry;
+    qreal m_viewportScale = 1.0;
     bool m_followCaptureActive = false;
     qreal m_paddingWidth = 0.0;
     ScreenshotToolPalette::RecordingState m_state = ScreenshotToolPalette::RecordingState::Idle;

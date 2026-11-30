@@ -97,6 +97,7 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
 
   bool popupVisible() const { return popupVisible_; }
   void setPopupVisible(bool value);
+  void showForHover();
 
   bool disabled() const { return disabled_; }
   void setDisabled(bool value);

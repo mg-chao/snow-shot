@@ -449,6 +449,8 @@ void AdPopover::setVisible(bool value) {
 
 void AdPopover::show() { setVisible(true); }
 
+void AdPopover::showForHover() { controller_->showForHover(); }
+
 void AdPopover::hide() { setVisible(false); }
 
 void AdPopover::toggle() { setVisible(!isVisible()); }
