@@ -54,6 +54,7 @@ pub struct DirtyRect {
 pub struct FrameMetadata {
     pub(crate) configuration_generation: u64,
     pub(crate) capture_transform: Option<snow_media::geometry::DesktopTransform>,
+    pub(crate) follow_sample: Option<snow_media::follow_mouse::FollowSample>,
     pub(crate) source_times: Vec<snow_media::time::MediaTime>,
     /// Publication after readback and cursor sampling. Schedulers use this to
     /// avoid rendering a newer cursor observation at an earlier output time.
@@ -106,6 +107,11 @@ impl FrameMetadata {
     }
     pub fn capture_transform(&self) -> Option<snow_media::geometry::DesktopTransform> {
         self.capture_transform
+    }
+
+    /// Motion observation that selected this frame's crop, preserved through readback.
+    pub fn follow_sample(&self) -> Option<snow_media::follow_mouse::FollowSample> {
+        self.follow_sample
     }
     pub fn source_times(&self) -> &[snow_media::time::MediaTime] {
         &self.source_times

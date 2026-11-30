@@ -90,6 +90,7 @@ pub struct NativeRecordingSession {
     last_composition: Option<CompositionRevision>,
     cpu_pixels: snow_memory::RasterBuffer,
     accepted_transform: Option<DesktopTransform>,
+    accepted_follow_sample: Option<snow_media::follow_mouse::FollowSample>,
     geometry_changes: Vec<(u64, DesktopTransform)>,
     interruptions: Vec<(u64, String)>,
     cpu_readbacks: u64,
@@ -313,6 +314,7 @@ impl NativeRecordingSession {
             native,
             interrupted: false,
             accepted_transform: None,
+            accepted_follow_sample: None,
             geometry_changes: Vec::new(),
             interruptions: Vec::new(),
             cpu_readbacks: 0,
@@ -707,6 +709,7 @@ impl NativeRecordingSession {
         }
         self.last_composition = Some(composition);
         self.accepted_transform = Some(frame.transform);
+        self.accepted_follow_sample = frame.follow_sample;
         Ok(NativeRecordingEvent::Frame { pts })
     }
     fn prepare_finish(&mut self) -> Result<u64> {

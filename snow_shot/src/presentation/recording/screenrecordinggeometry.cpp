@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -24,28 +25,16 @@ qreal physicalBorderWidth(qreal scale) {
 #endif
 }
 
-bool entersFollowMargin(qreal cursor, qreal origin, qreal extent, qreal minOrigin,
-                        qreal maxOrigin) {
-    const qreal margin = extent / 12.0;
-    return (origin > minOrigin && cursor <= origin + margin) ||
-           (origin < maxOrigin && cursor >= origin + extent - margin);
+qreal fitFollowOrigin(qreal origin, qreal leading, qreal trailing) {
+    if (leading <= trailing)
+        return qBound(leading, origin, trailing);
+    // The painted extent exceeds the display. Keep the nearer edge fully visible.
+    return qAbs(origin - leading) <= qAbs(origin - trailing) ? leading : trailing;
 }
 
-qreal easeFollowOrigin(qreal origin, qreal target, qreal fraction) {
-#ifdef Q_OS_MACOS
-    constexpr qreal settleDistance = 0.25;
-#else
-    constexpr qreal settleDistance = 0.5;
-#endif
-    const qreal next = origin + (target - origin) * fraction;
-    return qAbs(target - next) <= settleDistance ? target : next;
-}
-
-qreal keepFollowCursorInView(qreal origin, qreal cursor, qreal extent, qreal minOrigin,
-                             qreal maxOrigin) {
-    // Leave room for the cursor at the far edge, including when the guide is rasterized.
-    const qreal edgeInset = qMin(1.0, extent * 0.5);
-    return qBound(minOrigin, qBound(cursor - (extent - edgeInset), origin, cursor), maxOrigin);
+QPointF fitFollowOrigin(const QPointF& origin, const QSizeF& size, const QRectF& interior) {
+    return {fitFollowOrigin(origin.x(), interior.left(), interior.right() - size.width()),
+            fitFollowOrigin(origin.y(), interior.top(), interior.bottom() - size.height())};
 }
 
 } // namespace
@@ -61,67 +50,39 @@ ScreenRecordingAreaFrameMetrics screenRecordingAreaFrameMetrics(qreal physicalSc
     return {physicalBorderWidth(scale) / scale, kPhysicalBorderPadding / scale};
 }
 
-ScreenRecordingFollowGuideMotion::ScreenRecordingFollowGuideMotion(
-    const QSizeF& selectionSize, const QRectF& bounds, const QPointF& cursor, bool smoothMovement,
-    bool reduceJitter, qreal physicalScale)
-    : m_interior(bounds), m_smoothMovement(smoothMovement), m_reduceJitter(reduceJitter) {
+ScreenRecordingFollowGuideMotion::ScreenRecordingFollowGuideMotion(const QPointF& displayedOrigin,
+                                                                   bool smoothMovement)
+    : m_viewport(displayedOrigin, QSizeF(0, 0)), m_smoothMovement(smoothMovement) {}
+
+void ScreenRecordingFollowGuideMotion::setCrop(const QRectF& crop, const QRectF& displayBounds,
+                                               qreal physicalScale) {
     const qreal inset = physicalBorderWidth(validScale(physicalScale)) + kPhysicalBorderPadding;
-    m_interior.adjust(inset, inset, -inset, -inset);
-    if (selectionSize.isEmpty() || !m_interior.isValid())
-        return;
-    const qreal fit = qMin(1.0, qMin(m_interior.width() / selectionSize.width(),
-                                     m_interior.height() / selectionSize.height()));
-    m_size = selectionSize * fit;
-    recenter(cursor);
-}
-
-QPointF ScreenRecordingFollowGuideMotion::centeredOrigin(const QPointF& center) const {
-    return {qBound(m_interior.left(), center.x() - m_size.width() / 2.0,
-                   qMax(m_interior.left(), m_interior.right() - m_size.width())),
-            qBound(m_interior.top(), center.y() - m_size.height() / 2.0,
-                   qMax(m_interior.top(), m_interior.bottom() - m_size.height()))};
-}
-
-void ScreenRecordingFollowGuideMotion::track(const QPointF& cursor) {
-    if (m_size.isEmpty())
-        return;
-    // Use the destination's margins while the guide is catching up, as the capture crop does.
-    const qreal maxX = qMax(m_interior.left(), m_interior.right() - m_size.width());
-    const qreal maxY = qMax(m_interior.top(), m_interior.bottom() - m_size.height());
-    if (!m_reduceJitter ||
-        entersFollowMargin(cursor.x(), m_target.x(), m_size.width(), m_interior.left(), maxX) ||
-        entersFollowMargin(cursor.y(), m_target.y(), m_size.height(), m_interior.top(), maxY)) {
-        m_target = centeredOrigin(cursor);
-    }
+    const QRectF interior = displayBounds.adjusted(inset, inset, -inset, -inset);
+    m_target = fitFollowOrigin(crop.topLeft(), crop.size(), interior);
     if (!m_smoothMovement) {
-        m_position = m_target;
-        return;
+        m_viewport = QRectF(m_target, crop.size());
+    } else if (m_interior != interior || m_viewport.size() != crop.size()) {
+        m_interior = interior;
+        m_viewport =
+            QRectF(fitFollowOrigin(m_viewport.topLeft(), crop.size(), interior), crop.size());
     }
-    m_position = {
-        keepFollowCursorInView(m_position.x(), cursor.x(), m_size.width(), m_interior.left(), maxX),
-        keepFollowCursorInView(m_position.y(), cursor.y(), m_size.height(), m_interior.top(), maxY),
-    };
 }
 
 void ScreenRecordingFollowGuideMotion::advance(std::chrono::duration<qreal> elapsed) {
-    // Match the recording crop's 50 ms half-life.
-    constexpr auto halfLife = std::chrono::duration<qreal>(std::chrono::milliseconds(50));
-    const qreal fraction = 1.0 - std::exp2(-elapsed / halfLife);
-    m_position = {easeFollowOrigin(m_position.x(), m_target.x(), fraction),
-                  easeFollowOrigin(m_position.y(), m_target.y(), fraction)};
-}
-
-void ScreenRecordingFollowGuideMotion::recenter(const QPointF& center) {
-    m_position = m_target = centeredOrigin(center);
+    if (!isMoving() || elapsed.count() <= 0)
+        return;
+    constexpr auto halfLife = std::chrono::duration<qreal>(std::chrono::milliseconds(32));
+    const qreal fraction = 1.0 - std::exp2(-std::min(elapsed, halfLife) / halfLife);
+    const auto ease = [fraction](qreal current, qreal target) {
+        const qreal next = current + (target - current) * fraction;
+        return qAbs(target - next) <= 0.5 ? target : next;
+    };
+    m_viewport.moveTopLeft(
+        {ease(m_viewport.x(), m_target.x()), ease(m_viewport.y(), m_target.y())});
 }
 
 bool ScreenRecordingFollowGuideMotion::isMoving() const {
-    // A final tick sets each axis exactly to its target.
-    return m_position.x() != m_target.x() || m_position.y() != m_target.y();
-}
-
-QRectF ScreenRecordingFollowGuideMotion::viewport() const {
-    return m_size.isEmpty() ? QRectF() : QRectF(m_position, m_size);
+    return m_viewport.topLeft() != m_target;
 }
 
 int screenRecordingMinimumExtent(qreal physicalScale) {
@@ -178,14 +139,13 @@ ScreenRecordingObservedGeometry screenRecordingObservedGeometry(const QRect& phy
 }
 
 ScreenRecordingAreaFrameGeometry screenRecordingAreaFrameGeometry(const QRectF& logicalRegion,
-                                                                  qreal physicalScale,
-                                                                  qreal minimumWindowInset) {
+                                                                  qreal physicalScale) {
     if (!logicalRegion.isValid() || logicalRegion.isEmpty()) {
         return {};
     }
 
     const auto metrics = screenRecordingAreaFrameMetrics(physicalScale);
-    const qreal inset = qMax(metrics.borderWidth + metrics.paddingWidth, minimumWindowInset);
+    const qreal inset = metrics.borderWidth + metrics.paddingWidth;
     const QRect windowGeometry =
         logicalRegion.adjusted(-inset, -inset, inset, inset).toAlignedRect();
     const QRectF selectionRect = logicalRegion.translated(-windowGeometry.topLeft());
@@ -194,8 +154,8 @@ ScreenRecordingAreaFrameGeometry screenRecordingAreaFrameGeometry(const QRectF& 
             metrics.paddingWidth};
 }
 
-ScreenRecordingAreaFrameGeometry screenRecordingFollowFrameGeometry(const QRectF& logicalRegion,
-                                                                    qreal physicalScale) {
+ScreenRecordingAreaFrameGeometry screenRecordingAreaWindowGeometry(const QRectF& logicalRegion,
+                                                                   qreal physicalScale) {
     auto geometry = screenRecordingAreaFrameGeometry(logicalRegion, physicalScale);
     if (!logicalRegion.isValid() || logicalRegion.isEmpty())
         return geometry;
@@ -204,7 +164,10 @@ ScreenRecordingAreaFrameGeometry screenRecordingFollowFrameGeometry(const QRectF
     // the backing store as the viewport pans. The painted frame remains exact.
     const qreal guard = 1.0 / validScale(physicalScale);
     const QRectF frame = geometry.frameRect.translated(geometry.windowGeometry.topLeft());
-    const QRectF envelope = frame.adjusted(-guard, -guard, guard, guard);
+    const qreal inset = qMax(geometry.borderWidth + geometry.paddingWidth,
+                             static_cast<qreal>(kRecordingResizeHitWidth)) +
+                        guard;
+    const QRectF envelope = logicalRegion.adjusted(-inset, -inset, inset, inset);
     geometry.windowGeometry = QRect(QPoint(static_cast<int>(std::floor(envelope.left())),
                                            static_cast<int>(std::floor(envelope.top()))),
                                     QSize(static_cast<int>(std::ceil(envelope.width())) + 1,

@@ -4807,8 +4807,7 @@ void ScreenshotToolPalette::finishScrollingSelectionMove() {
 }
 
 bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
-    if (event && (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress ||
-                  event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
+    if (event && (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
         const auto* widget = qobject_cast<QWidget*>(watched);
         adqt::widgets::AdPopover* visiblePopoverToDismiss = nullptr;
         for (auto* popover : {m_recordKeyboardPopover, m_recordFollowMousePopover}) {
@@ -4818,13 +4817,6 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
             const auto* content = popover->contentWidget();
             const bool inOptions =
                 content && widget && (content == widget || content->isAncestorOf(widget));
-            if (event->type() == QEvent::FocusIn || event->type() == QEvent::MouseButtonPress) {
-                if (inOptions) {
-                    // Keep keyboard or pointer editing open until it is dismissed.
-                    popover->show();
-                }
-                continue;
-            }
             auto* source = popover->sourceWidget();
             auto* key = static_cast<QKeyEvent*>(event);
             const bool sourceDown =
@@ -4864,6 +4856,7 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
                 key->accept();
                 return true;
             } else if (sourceDown && popover->isEnabled()) {
+                // Keyboard editing can continue with the pointer outside the popover.
                 popover->show();
                 auto* surface = popover->surfaceWidget();
                 if (const auto* options = popover->contentWidget();
@@ -11034,7 +11027,7 @@ void ScreenshotToolPalette::activateRecordingAudio(RecordingAudioControl control
     const bool microphone = control == RecordingAudioControl::Microphone;
     if (m_recordingSession.state() != RecordingState::Idle) {
         auto* popover = microphone ? m_recordMicrophoneGainPopover : m_recordSystemAudioGainPopover;
-        popover->openAndFocus();
+        popover->openFromTrigger();
     } else if (microphone) {
         setRecordingMicrophoneEnabled(!m_recordingMicrophoneEnabled);
         emit recordingMicrophoneToggled(m_recordingMicrophoneEnabled);

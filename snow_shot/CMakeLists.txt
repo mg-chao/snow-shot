@@ -9199,7 +9199,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     # opening capture devices, recording the desktop, or exporting media.
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
         screenshotWindowNamesAtPoint=test_recording_window_names_at_point)
-    foreach(_operation create_direct create_deferred finalize_deferred destroy start pause resume request_stop stop state set_audio_gain set_audio_metering take_audio_levels capture_viewport request_exclusions exclusion_status)
+    foreach(_operation create_direct create_deferred finalize_deferred destroy start pause resume request_stop stop state set_audio_gain set_audio_metering take_audio_levels follow_snapshot request_exclusions exclusion_status)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_session_${_operation}=test_recording_session_${_operation}")
     endforeach()
@@ -11282,6 +11282,21 @@ if(SNOW_SHOT_ENABLE_MCP)
     )
 endif()
 
+if(SNOW_SHOT_BUILD_BENCHMARKS AND TARGET snow-shot-screen-recording-area-window-tests)
+    target_sources(snow-shot-screen-recording-area-window-tests PRIVATE
+        tests/screen_recording_follow_performance_benchmark.cpp
+        tests/screen_recording_follow_performance_benchmark.h
+        src/presentation/recording/screenrecordingperfinstrumentation.cpp)
+    target_compile_definitions(snow-shot-screen-recording-area-window-tests PRIVATE
+        SNOW_RECORDING_FOLLOW_BENCHMARK=1 SNOW_SHOT_RECORDING_PERF_INSTRUMENTATION=1)
+    add_test(NAME snow-shot-recording-follow-performance-benchmark
+        COMMAND snow-shot-screen-recording-area-window-tests --follow-performance -platform offscreen)
+    set_tests_properties(snow-shot-recording-follow-performance-benchmark PROPERTIES
+        LABELS "benchmark" RUN_SERIAL TRUE TIMEOUT 120
+        ENVIRONMENT "QT_SCALE_FACTOR=1.25"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()
+
 # Synthetic clean sources exercise deferred replay without desktop capture permissions.
 if(SNOW_SHOT_BUILD_BENCHMARKS AND (WIN32 OR APPLE))
     set(_snow_postprocessing_benchmark_environment)
@@ -11513,21 +11528,6 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
             ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
             ENVIRONMENT_MODIFICATION
                 "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-    endif()
-
-    if(TARGET snow-shot-screen-recording-area-window-tests)
-        target_sources(snow-shot-screen-recording-area-window-tests PRIVATE
-            tests/screen_recording_follow_performance_benchmark.cpp
-            tests/screen_recording_follow_performance_benchmark.h
-            src/presentation/recording/screenrecordingperfinstrumentation.cpp)
-        target_compile_definitions(snow-shot-screen-recording-area-window-tests PRIVATE
-            SNOW_RECORDING_FOLLOW_BENCHMARK=1 SNOW_SHOT_RECORDING_PERF_INSTRUMENTATION=1)
-        add_test(NAME snow-shot-recording-follow-performance-benchmark
-            COMMAND snow-shot-screen-recording-area-window-tests --follow-performance -platform offscreen)
-        set_tests_properties(snow-shot-recording-follow-performance-benchmark PROPERTIES
-            LABELS "benchmark" RUN_SERIAL TRUE TIMEOUT 120
-            ENVIRONMENT "QT_SCALE_FACTOR=1.25"
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     endif()
 
     add_custom_target(snow-shot-keyboard-recording-performance-benchmark

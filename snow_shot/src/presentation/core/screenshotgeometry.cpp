@@ -5,8 +5,10 @@
 
 #include <QGuiApplication>
 #include <QScreen>
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 #include <QtGui/qscreen_platform.h>
+#endif
+#ifdef Q_OS_MACOS
 #import <AppKit/AppKit.h>
 #endif
 #include <QtGlobal>
@@ -357,10 +359,8 @@ void rebuildDisplayGeometry(ScreenshotDisplaySession& displaySession, QPoint& ca
 #ifdef Q_OS_MACOS
             display.screen = nullptr;
             for (QScreen* screen : QGuiApplication::screens()) {
-                auto* native = screen->nativeInterface<QNativeInterface::QCocoaScreen>();
-                if (native &&
-                    [[[native->nativeScreen() deviceDescription] objectForKey:@"NSScreenNumber"]
-                        unsignedIntValue] == display.nativeDisplayId) {
+                if (display.nativeDisplayId && ScreenshotGeometryMapper::nativeDisplayIdForScreen(
+                                                   *screen) == display.nativeDisplayId) {
                     display.screen = screen;
                     break;
                 }
@@ -875,10 +875,8 @@ CapturedDisplayModel ScreenshotGeometryMapper::preCaptureDisplayModel(QScreen& s
 #ifdef Q_OS_MACOS
     // Selection can finish before image acquisition. Use the same display identity
     // and point-based canvas as the captured frame from the start of the session.
-    auto* native = screen.nativeInterface<QNativeInterface::QCocoaScreen>();
-    if (native) {
-        display.nativeDisplayId = [[[native->nativeScreen() deviceDescription]
-            objectForKey:@"NSScreenNumber"] unsignedIntValue];
+    display.nativeDisplayId = static_cast<quint32>(nativeDisplayIdForScreen(screen));
+    if (display.nativeDisplayId) {
         display.stableId = QStringLiteral("display:%1").arg(display.nativeDisplayId);
         display.capturedLogicalRect = display.logicalRect;
         display.backingScale = screen.devicePixelRatio();
@@ -887,6 +885,20 @@ CapturedDisplayModel ScreenshotGeometryMapper::preCaptureDisplayModel(QScreen& s
     }
 #endif
     return display;
+}
+
+quint64 ScreenshotGeometryMapper::nativeDisplayIdForScreen(const QScreen& screen) {
+#ifdef Q_OS_MACOS
+    if (auto* native = screen.nativeInterface<QNativeInterface::QCocoaScreen>())
+        return [[[native->nativeScreen() deviceDescription] objectForKey:@"NSScreenNumber"]
+            unsignedIntValue];
+#elif defined(Q_OS_WIN)
+    if (auto* native = screen.nativeInterface<QNativeInterface::QWindowsScreen>())
+        return reinterpret_cast<quintptr>(native->handle());
+#else
+    Q_UNUSED(screen);
+#endif
+    return 0;
 }
 
 QRect ScreenshotGeometryMapper::physicalRectForScreen(const QScreen& screen) {

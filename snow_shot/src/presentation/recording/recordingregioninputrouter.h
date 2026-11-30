@@ -4,7 +4,6 @@
 #include <QPoint>
 #include <functional>
 #include <memory>
-#include <optional>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -22,17 +21,12 @@ struct RecordingRegionMouseApi {
 // Handlers run on the constructing thread and are retired with the router.
 class RecordingRegionInputRouter final {
   public:
-    enum class Events { All, Movement };
     using Handler = std::function<void(const QPoint&)>;
-    explicit RecordingRegionInputRouter(Handler changed, Events events = Events::All);
+    explicit RecordingRegionInputRouter(Handler changed);
 #ifdef Q_OS_WIN
-    RecordingRegionInputRouter(Handler changed, RecordingRegionMouseApi api,
-                               Events events = Events::All);
+    RecordingRegionInputRouter(Handler changed, RecordingRegionMouseApi api);
 #endif
     ~RecordingRegionInputRouter();
-
-    // Physical desktop pixels on Windows, desktop points on macOS.
-    [[nodiscard]] static std::optional<QPoint> cursorPosition();
 
   private:
     class Impl;

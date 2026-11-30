@@ -9,13 +9,13 @@ use snow_recording_export::{ExportFormat, VideoCodec};
 use snow_recording_model::VideoEncodingSpeed;
 use snow_recording_runtime::{
     CaptureBackendKind, DeferredRecordingOptions, DeferredRecordingSession, DirectRecordingConfig,
-    DirectRecordingSession, RecordingRegion,
+    DirectRecordingSession, FollowSnapshot, RecordingRegion,
 };
 use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
@@ -230,18 +230,39 @@ fn config(path: &Path, initial: (i32, i32)) -> DirectRecordingConfig {
     }
 }
 
-fn drive(
-    points: &[(i32, i32)],
-    viewport: impl Fn() -> Option<snow_recording_runtime::CaptureViewport>,
-) {
+fn drive(points: &[(i32, i32)], follow: impl Fn() -> Option<FollowSnapshot>) -> Result<()> {
+    let mut previous_sequence = 0;
     for (index, point) in points.iter().enumerate() {
         snow_capture::set_bench_follow_mouse_position(Some(*point));
-        thread::sleep(Duration::from_millis(if index == 0 { 500 } else { 1000 }));
-        let current = viewport().expect("accepted output must publish its capture viewport");
-        assert!(current.revision > 0);
-        assert!((current.source.x + current.source.width / 2.0 - f64::from(point.0)).abs() <= 1.0);
-        assert!((current.source.y + current.source.height / 2.0 - f64::from(point.1)).abs() <= 1.0);
+        let deadline = Instant::now() + Duration::from_millis(if index == 0 { 500 } else { 1000 });
+        let sample = loop {
+            let observation = follow();
+            if let Some(sample) = observation {
+                let crop = sample.crop;
+                if sample.sequence > previous_sequence
+                    && sample.target == (crop.x, crop.y)
+                    && (crop.x + crop.width / 2.0 - f64::from(point.0)).abs() <= 1.0
+                    && (crop.y + crop.height / 2.0 - f64::from(point.1)).abs() <= 1.0
+                {
+                    break sample;
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                bail!("no settled follow snapshot for {point:?}; last read: {observation:?}");
+            }
+            thread::sleep(remaining.min(Duration::from_millis(10)));
+        };
+        previous_sequence = sample.sequence;
+        assert_ne!(sample.display_id, 0);
+        assert_eq!(
+            sample.display_bounds.intersection(sample.crop).unwrap(),
+            Some(sample.crop)
+        );
+        // Keep each view on the encoded timeline for its scheduled duration.
+        thread::sleep(deadline.saturating_duration_since(Instant::now()));
     }
+    Ok(())
 }
 
 struct Decoded {
@@ -424,7 +445,7 @@ fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() ->
         snow_recording_export::scaled_output_dimensions(321, 181, None, None, ExportFormat::Mp4);
     let mut direct = DirectRecordingSession::create(direct_config)?;
     direct.start().context("native direct startup")?;
-    drive(&points, || direct.capture_viewport());
+    drive(&points, || direct.follow_snapshot())?;
     direct.pause()?;
     thread::sleep(Duration::from_millis(100));
     let paused = direct.capture_viewport();
@@ -455,7 +476,7 @@ fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() ->
         },
     )?;
     deferred.start().context("native deferred startup")?;
-    drive(&points, || deferred.capture_viewport());
+    drive(&points, || deferred.follow_snapshot())?;
     let source = deferred.stop()?;
     if std::env::var_os("SNOW_TEST_KEEP_FOLLOW").is_some() {
         let retained = directory.join("source-before-render.snowrec");

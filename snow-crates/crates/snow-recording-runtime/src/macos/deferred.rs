@@ -129,9 +129,10 @@ pub(crate) fn run_capture(
                 recording.step(schedule.wait(clock.active_elapsed_duration(Instant::now())))?;
             match event {
                 NativeRecordingEvent::Frame { pts } => {
-                    capture_controls
-                        .viewport
-                        .publish(Some(recording.source_transform()));
+                    capture_controls.viewport.publish(
+                        recording.accepted_transform,
+                        recording.accepted_follow_sample,
+                    );
                     frame_index.push(pts)?;
                     admitted = true;
                 }

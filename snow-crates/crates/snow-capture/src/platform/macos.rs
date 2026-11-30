@@ -363,6 +363,7 @@ impl MonitorCapturer for MacCapturer {
         frame.metadata.source_times = native.source_times;
         frame.metadata.configuration_generation = native.generation;
         frame.metadata.capture_transform = Some(native.transform);
+        frame.metadata.follow_sample = native.follow_sample;
         frame.metadata.backend_kind = CaptureBackendKind::ScreenCaptureKit;
         frame.metadata.is_duplicate = native.duplicate;
         self.cached_frame = native.duplicate.then(|| frame.clone());

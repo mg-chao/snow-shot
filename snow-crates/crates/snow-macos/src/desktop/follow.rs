@@ -2,7 +2,7 @@
 //! discovery, startup, first-frame readiness and teardown never block encoding.
 use super::*;
 use crossbeam_channel::{Receiver, TryRecvError};
-use snow_media::follow_mouse::FollowMouseMotion;
+use snow_media::follow_mouse::{FollowMouseMotion, FollowSample};
 
 pub(super) struct Prepared {
     pub display: DisplayInfo,
@@ -100,10 +100,6 @@ impl FollowState {
         ))
     }
 
-    pub fn viewport(&self, cursor: (f64, f64)) -> MacResult<DesktopRect> {
-        super::follow_policy::viewport(self.nominal, self.display.bounds, cursor).map_err(geometry)
-    }
-
     pub fn advance_viewport(
         &mut self,
         cursor: (f64, f64),
@@ -116,14 +112,29 @@ impl FollowState {
             let motion_enabled = self.motion_options != FollowMouseOptions::default();
             return Ok((frame_due || !motion_enabled).then(|| motion.advance(cursor, now)));
         }
-        let viewport = self.viewport(cursor)?;
+        Ok(Some(self.initialize_viewport(cursor, now)?))
+    }
+
+    pub fn initialize_viewport(
+        &mut self,
+        cursor: (f64, f64),
+        now: Instant,
+    ) -> MacResult<DesktopRect> {
+        let viewport = super::follow_policy::viewport(self.nominal, self.display.bounds, cursor)
+            .map_err(geometry)?;
         self.motion = Some(FollowMouseMotion::new(
             viewport,
             self.display.bounds,
             self.motion_options,
             now,
         ));
-        Ok(Some(viewport))
+        Ok(viewport)
+    }
+
+    pub fn sample(&self) -> Option<FollowSample> {
+        self.motion
+            .as_ref()
+            .map(|motion| motion.sample(u64::from(self.display.id)))
     }
 
     pub fn set_display(&mut self, display: DisplayInfo) {

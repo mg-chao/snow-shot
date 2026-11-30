@@ -259,6 +259,10 @@ impl DeferredRecordingSession {
         self.capture_controls.viewport.snapshot()
     }
 
+    pub fn follow_snapshot(&self) -> Option<crate::FollowSnapshot> {
+        self.capture_controls.viewport.follow_snapshot()
+    }
+
     pub fn audio_control(&self) -> AudioControlHandle {
         self.capture_controls.audio.clone()
     }
@@ -1043,9 +1047,10 @@ fn run_capture(
                         }
                     }
                 }
-                capture_controls
-                    .viewport
-                    .publish(frame.metadata().capture_transform());
+                capture_controls.viewport.publish(
+                    frame.metadata().capture_transform(),
+                    frame.metadata().follow_sample(),
+                );
                 source_changed = false;
                 frame_index.push(slot.pts)?;
                 admitted = true;
@@ -1945,7 +1950,7 @@ mod tests {
         assert_eq!(input.hook_point((-150, 60)), (100, 100));
         let clock = RecordingClock::new(Instant::now());
         let source = DesktopRect {
-            space: DesktopSpace::PhysicalPixels,
+            space: input.geometry.desktop.space,
             x: -150.0,
             y: 30.0,
             width: 50.0,

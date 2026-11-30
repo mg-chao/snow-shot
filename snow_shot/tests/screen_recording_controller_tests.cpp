@@ -140,7 +140,7 @@ struct SnowRecordingClipFrameImpl {
 };
 struct SnowRecordingClipExportImpl {};
 struct SnowRecordingSessionImpl {
-    SnowRecordingCaptureViewport viewport{};
+    SnowRecordingFollowSnapshot follow{};
     QString stagingFile;
     QString temporaryDirectory;
     QString outputFile;
@@ -4059,11 +4059,11 @@ uint8_t snow_recording_session_take_audio_levels(const SnowRecordingSession*,
                {0.25f, 0, SNOW_RECORDING_AUDIO_READY, 0}};
     return 1;
 }
-uint8_t snow_recording_session_capture_viewport(const SnowRecordingSession* session,
-                                                SnowRecordingCaptureViewport* viewport) {
-    if (!session || !viewport || !session->viewport.revision)
+uint8_t snow_recording_session_follow_snapshot(const SnowRecordingSession* session,
+                                               SnowRecordingFollowSnapshot* snapshot) {
+    if (!session || !snapshot || !session->follow.sequence)
         return 0;
-    *viewport = session->viewport;
+    *snapshot = session->follow;
     return 1;
 }
 uint8_t snow_recording_session_request_exclusions(SnowRecordingSession*,
@@ -8478,6 +8478,28 @@ void recordingFollowAreaExclusionTests() {
     }
 }
 
+QRect followTestDisplayBounds(const QScreen& screen) {
+#ifdef Q_OS_MACOS
+    return screen.geometry();
+#else
+    return ScreenshotGeometryMapper::physicalRectForScreen(screen);
+#endif
+}
+
+void submitFollowCrop(uint64_t sequence, const QRectF& crop,
+                      QScreen* screen = QGuiApplication::primaryScreen()) {
+    const auto rect = [](const QRectF& value) -> SnowRecordingDesktopRect {
+        return {value.x(), value.y(), value.width(), value.height()};
+    };
+    lastCreatedSession->follow = {sequence,
+                                  sequence * 1000,
+                                  ScreenshotGeometryMapper::nativeDisplayIdForScreen(*screen),
+                                  rect(followTestDisplayBounds(*screen)),
+                                  rect(crop),
+                                  crop.x(),
+                                  crop.y()};
+}
+
 void recordingFollowMouseTests() {
     using snow_shot::storage::RecordingSettings;
     const RecordingSettings settings;
@@ -8553,8 +8575,6 @@ void recordingFollowMouseTests() {
     {
         ScreenRecordingController controller(testEffectsSource);
         const QRect selected(40, 40, 320, 240);
-        QPoint cursor(350, 260);
-        controller.setFollowPointerReaderForTests([&] { return cursor; });
         controller.open(selected);
         auto* area = recordingAreaWindow();
         FollowAreaVisibilityObserver visibilityObserver(*area);
@@ -8799,43 +8819,30 @@ void recordingFollowMouseTests() {
         require(lastCreatedSession && area->captureViewport() == QRectF(selected) &&
                     canvas->isHidden(),
                 "follow waits at the original selection before the first captured viewport");
-        lastCreatedSession->viewport = {1, 50.5, 80.25, 180.5, 110.75};
-        const QRectF initialGuide(190, 140, 320, 240);
-        wait([&] { return area->captureViewport() == initialGuide; },
-             "the first accepted viewport establishes the display for the guide");
-        cursor = {483, 359};
-        area->followPointerMoved(cursor);
-        require(area->captureViewport() == initialGuide,
-                "the session's jitter setting holds the guide inside the central five-sixths");
-        cursor = {420, 360};
-        area->followPointerMoved(cursor);
         const QRectF movedGuide(260, 240, 320, 240);
+        submitFollowCrop(1, movedGuide);
+        controller.pollCaptureViewportForTests();
         require(area->captureViewport() == movedGuide,
-                "mouse movement pans the guide without a new capture snapshot");
+                "the first poll places the recorded crop with smoothing off");
         require(area->recordingRegion() == selected && toolbar->geometry() == toolbarBeforeFollow &&
                     canvas->geometry() == canvasBeforeFollow &&
                     canvas->canvasHistoryState().canUndo &&
                     area->testAttribute(Qt::WA_TransparentForMouseEvents) && !area->activateInput(),
                 "viewport movement preserves selection, annotations, toolbar position and input");
         tools->recordingPauseRequested();
-        cursor = {480, 460};
-        area->followPointerMoved(cursor);
-        QElapsedTimer pausedWait;
-        pausedWait.start();
-        while (pausedWait.elapsed() < 50)
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        require(area->captureViewport() == movedGuide,
-                "paused follow retains its last displayed guide despite pointer movement");
+        const QRectF resumedGuide(320, 340, 320, 240);
+        submitFollowCrop(2, resumedGuide);
+        controller.pollCaptureViewportForTests();
+        require(area->captureViewport() == movedGuide, "a new sample cannot move a paused guide");
         require(area->isVisible() && area->windowOpacity() == 1.0 && !preview->active &&
                     tools->recordingSession().state() ==
                         ScreenshotToolPalette::RecordingState::Paused,
                 "pausing keeps an active follow session's area visible");
         tools->recordingResumeRequested();
-        const QRectF resumedGuide(320, 340, 320, 240);
         require(area->captureViewport() == resumedGuide,
-                "resuming samples the cursor across the jitter threshold with the same revision");
+                "resume immediately applies the latest crop with smoothing off");
         tools->recordingStopRequested();
-        area->followPointerMoved({520, 400});
+        controller.pollCaptureViewportForTests();
         require(area->isVisible() && area->captureViewport() == resumedGuide,
                 "finalization retains the visible guide despite pointer movement");
         wait([&] { return !controller.isRecording() && !tools->recordingBusy(); },
@@ -8866,16 +8873,14 @@ void recordingFollowMouseTests() {
         waitForRecording(controller);
         require(area->captureViewport() == QRectF(selected),
                 "a new session cannot inherit the previous viewport");
-        lastCreatedSession->viewport = {1, 160.0, 100.0, 200.0, 150.0};
-        wait([&] { return area->captureViewport() == resumedGuide; },
-             "a new session accepts a restarted viewport revision");
-        cursor += QPoint(2, 3);
-        area->followPointerMoved(cursor);
+        submitFollowCrop(1, resumedGuide);
+        controller.pollCaptureViewportForTests();
+        require(area->captureViewport() == resumedGuide,
+                "a new session accepts a restarted snapshot sequence");
+        submitFollowCrop(2, resumedGuide.translated(2, 3));
+        controller.pollCaptureViewportForTests();
         require(area->captureViewport() == resumedGuide.translated(2, 3),
-                "with both options off even a small pointer event moves the guide immediately");
-        cursor += QPoint(30, 25);
-        wait([&] { return area->captureViewport() == resumedGuide.translated(32, 28); },
-             "the timer follows the cursor without mouse events or capture revisions");
+                "small accepted crop changes apply immediately with both motion options off");
         require(settings.setFollowMouse(false), "save next recording preference while active");
         tools->recordingFollowMouseSmoothMovementChanged(true);
         require(!settings.followMouseSmoothMovement(), "active controls cannot edit smoothing");
@@ -9007,127 +9012,121 @@ void recordingSmoothFollowGuide() {
     const RecordingSettings settings;
     require(settings.setFollowMouse(true) && settings.setFollowMouseSmoothMovement(true) &&
                 settings.setFollowMouseReduceJitter(false) && settings.setStartDelaySeconds(0) &&
-                settings.setWebcamEnabled(false) && settings.setAutoHideToolbar(false),
+                settings.setWebcamEnabled(false) && settings.setAutoHideToolbar(false) &&
+                settings.setPostProcessingEnabled(false),
             "prepare follow recording with smoothing only");
-    QPoint cursor(350, 260);
+    using namespace std::chrono_literals;
+    auto now = std::chrono::steady_clock::time_point{};
     ScreenRecordingController controller(testEffectsSource);
-    controller.setFollowPointerReaderForTests([&] { return cursor; });
-    controller.open({40, 40, 320, 240});
+    controller.setFollowClockForTests([&] { return now; });
+    const QRect initial(40, 40, 320, 240);
+    controller.open(initial);
     auto* area = recordingAreaWindow();
     auto* tools = palette();
     controller.startRecording();
     waitForRecording(controller);
     auto* toolbar = tools->window();
     const QRect toolbarGeometry = toolbar->geometry();
-    const QPoint areaOrigin = area->pos();
-    lastCreatedSession->viewport = {1, 50.5, 80.25, 180.5, 110.75};
-    controller.pollCaptureViewportForTests();
-    QCoreApplication::processEvents();
-    const QRectF initial(190, 140, 320, 240);
-    require(area->captureViewport() == initial && area->pos() != areaOrigin,
-            "the initial guide moves the area window to center it on the cursor");
-    require(toolbar->isVisible() && toolbar->geometry() == toolbarGeometry,
-            "the toolbar stays in place when the follow guide first moves");
-
-    cursor += QPoint(24, 20);
-    area->followPointerMoved(cursor);
-    require(area->captureViewport() == initial, "smoothing defers a small pointer movement");
+    const auto tick = [&](auto elapsed) {
+        now += elapsed;
+        controller.pollCaptureViewportForTests();
+    };
+    const QRectF target = QRectF(initial).translated(128, 64);
+    submitFollowCrop(1, target);
+    tick(0ms);
+    require(area->captureViewport() == initial, "the first sample starts at the selection");
+    tick(32ms);
+    const QRectF frozen = QRectF(initial).translated(64, 32);
+    require(area->captureViewport() == frozen, "the border advances between recording samples");
     tools->recordingPauseRequested();
-    QThread::msleep(100);
-    QCoreApplication::processEvents();
-    require(area->captureViewport() == initial, "pending easing stays frozen while paused");
-
+    const QRectF reversed = QRectF(initial).translated(8, 4);
+    submitFollowCrop(2, reversed);
+    tick(10s);
+    require(area->captureViewport() == frozen, "pause freezes an in-flight correction");
     tools->recordingResumeRequested();
-    require(area->captureViewport() == initial, "smoothing resumes from the frozen guide");
-    const QRectF target = initial.translated(24, 20);
-    QElapsedTimer deadline;
-    deadline.start();
-    while (area->captureViewport() != target && deadline.elapsed() < 3000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(1);
-    }
-    require(area->captureViewport() == target,
-            "the timer settles the guide without more pointer events or capture revisions");
+    require(area->captureViewport() == frozen, "resume discards elapsed pause time");
+    tick(32ms);
+    require(area->captureViewport() == QRectF(initial).translated(36, 18),
+            "resume eases from the frozen border toward the latest crop");
+    lastCreatedSession->follow = {}; // A contended read may momentarily return no sample.
+    tick(32ms);
+    require(area->captureViewport() == QRectF(initial).translated(22, 11),
+            "the border keeps easing when the next poll has no sample");
+    submitFollowCrop(1, target);
+    for (int i = 0; i < 16; ++i)
+        tick(16ms);
+    QCoreApplication::processEvents();
+    require(area->captureViewport() == reversed && area->pos() != initial.topLeft(),
+            "the window settles on the newest accepted crop despite stale samples");
     require(toolbar->isVisible() && toolbar->geometry() == toolbarGeometry &&
                 toolbar->windowHandle()->transientParent() == area->windowHandle(),
-            "the toolbar keeps its position and Qt owner while the guide follows the cursor");
-
-    cursor = QPoint(100, 100);
-    area->followPointerMoved(cursor);
-    require(area->captureViewport().topLeft() == cursor,
-            "the guide catches a cursor jump before the next timer tick or capture revision");
+            "the toolbar keeps its position and Qt owner while the guide moves");
+    const QSize backingSize = area->size();
+    tools->recordingStopRequested();
+    waitForIdle(controller);
+    require(area->captureViewport() == reversed && area->recordingRegion() == initial &&
+                area->canvas()->isHidden(),
+            "successful stop leaves the last crop visible until the return advances");
+    tick(64ms);
+    require(area->captureViewport() != reversed && area->captureViewport() != initial &&
+                area->captureViewport().left() > initial.left() &&
+                area->captureViewport().left() < reversed.left() && area->size() == backingSize &&
+                area->testAttribute(Qt::WA_TransparentForMouseEvents),
+            "the return moves only the border and keeps input disabled while in flight");
+    require(area->inputMode() == ScreenRecordingAreaWindow::InputMode::RegionEditing,
+            "export settings keep region editing selected during the return");
+    auto* followButton = tools->recordingFollowMousePopover()->sourceWidget();
+    toolbar->activateWindow();
+    followButton->setFocus(Qt::TabFocusReason);
+    QCoreApplication::processEvents();
+    require(followButton->hasFocus(), "the toolbar takes keyboard focus during the return");
+    tick(96ms);
+    QCoreApplication::processEvents();
+    require(followButton->hasFocus(), "completing the return preserves toolbar keyboard focus");
+    require(area->captureViewport() == initial && area->recordingRegion() == initial &&
+                area->size() == backingSize && !area->canvas()->isHidden() &&
+                !area->testAttribute(Qt::WA_TransparentForMouseEvents) &&
+                toolbar->geometry() == toolbarGeometry,
+            "the return restores the editable selection without resizing the backing store");
     tools->recordingCloseRequested();
     waitForIdle(controller);
 }
 
-void recordingFollowGuideResyncsAfterMovementSettles() {
-    using namespace std::chrono_literals;
-    using snow_shot::storage::RecordingSettings;
-    const RecordingSettings settings;
+void recordingFollowGuideAppliesAcceptedCropsWithoutSmoothing() {
+    const snow_shot::storage::RecordingSettings settings;
     require(settings.setFollowMouse(true) && settings.setFollowMouseSmoothMovement(false) &&
-                settings.setFollowMouseReduceJitter(true) && settings.setStartDelaySeconds(0) &&
-                settings.setFrameRate(30) && settings.setWebcamEnabled(false) &&
-                settings.setAutoHideToolbar(false),
-            "prepare follow recording with jitter reduction at 30 fps");
-    const QRectF capture(190, 140, 320, 240);
-    QPoint cursor = capture.center().toPoint();
-    auto now = std::chrono::steady_clock::time_point{};
+                settings.setFollowMouseReduceJitter(true) && settings.setFrameRate(5) &&
+                settings.setStartDelaySeconds(0),
+            "prepare low-rate recording with jitter reduction");
     ScreenRecordingController controller(testEffectsSource);
-    controller.setFollowPointerReaderForTests([&] { return cursor; });
-    controller.setFollowClockForTests([&] { return now; });
-    controller.open({40, 40, 320, 240});
+    const QRect initial(80, 80, 320, 240);
+    controller.open(initial);
     auto* area = recordingAreaWindow();
     controller.startRecording();
     waitForRecording(controller);
-    lastCreatedSession->viewport = {1, capture.x(), capture.y(), capture.width(), capture.height()};
+    require(lastDirectConfig.capture_fps == 5, "border refresh preserves the selected capture FPS");
+    submitFollowCrop(1, initial);
     controller.pollCaptureViewportForTests();
-    require(area->captureViewport() == capture, "initialize the guide on the accepted crop");
-
-    // Capture misses the short excursion into the margin and keeps its previous crop.
-    cursor = {485, 260};
-    area->followPointerMoved(cursor);
-    const QRectF movedGuide = capture.translated(135, 0);
-    require(area->captureViewport() == movedGuide, "the guide reacts to the excursion immediately");
-    now += 1ms;
-    cursor = {460, 260};
-    area->followPointerMoved(cursor);
-    now += 149ms;
+    // The latched destination can be ahead of the recorded crop.
+    lastCreatedSession->follow.target_x += 150;
+    lastCreatedSession->follow.sequence++;
     controller.pollCaptureViewportForTests();
-    require(area->captureViewport() == movedGuide, "the guide holds before the idle delay");
-    now += 1ms;
+    require(area->captureViewport() == initial, "a steady crop survives unseen pointer motion");
+    const QRectF destination = QRectF(initial).translated(200, 120);
+    submitFollowCrop(3, destination);
     controller.pollCaptureViewportForTests();
-    require(area->captureViewport() == capture,
-            "a settled pointer reconciles the guide against an unchanged capture revision");
-
-    cursor = {480, 260};
-    area->followPointerMoved(cursor);
-    require(area->captureViewport() == capture, "correction also restores the capture dead zone");
-    now += 150ms;
-    controller.pollCaptureViewportForTests();
-    const QRectF laterCapture = capture.translated(270, 0);
-    lastCreatedSession->viewport = {2, laterCapture.x(), laterCapture.y(), laterCapture.width(),
-                                    laterCapture.height()};
-    controller.pollCaptureViewportForTests();
-    now += 149ms;
-    controller.pollCaptureViewportForTests();
-    require(area->captureViewport() == capture, "a new crop revision restarts the idle delay");
-    now += 1ms;
-    controller.pollCaptureViewportForTests();
-    require(area->captureViewport() == laterCapture,
-            "a later accepted revision can reconcile without another mouse event");
-    now += 16ms;
-    controller.pollCaptureViewportForTests();
-    require(area->captureViewport() == laterCapture,
-            "a duplicate pointer sample cannot undo a correction near the crop margin");
+    require(area->captureViewport() == destination,
+            "a large accepted crop change appears on the first poll at 5 fps");
     palette()->recordingCloseRequested();
     waitForIdle(controller);
+    require(settings.setFrameRate(30), "restore the recording frame rate");
 }
 
 void recordingFollowDisplayHandoff() {
     using snow_shot::storage::RecordingSettings;
     const RecordingSettings settings;
     require(settings.setFollowMouse(true) && settings.setStartDelaySeconds(0) &&
-                settings.setFollowMouseSmoothMovement(false) &&
+                settings.setFollowMouseSmoothMovement(true) &&
                 settings.setFollowMouseReduceJitter(false) &&
                 settings.setPostProcessingEnabled(false) && settings.setAutoHideToolbar(false),
             "prepare a direct follow mouse recording");
@@ -9139,15 +9138,8 @@ void recordingFollowDisplayHandoff() {
         std::swap(first, second);
     require(first->devicePixelRatio() != second->devicePixelRatio(),
             "follow handoff requires different display scales");
-    const auto bounds = [](const QScreen& screen) {
-#ifdef Q_OS_MACOS
-        return screen.geometry();
-#else
-        return ScreenshotGeometryMapper::physicalRectForScreen(screen);
-#endif
-    };
-    const QRect firstBounds = bounds(*first);
-    const QRect secondBounds = bounds(*second);
+    const QRect firstBounds = followTestDisplayBounds(*first);
+    const QRect secondBounds = followTestDisplayBounds(*second);
     require(secondBounds.x() < firstBounds.x(), "the second display is left of the first");
     const auto guideInset = [](const QScreen& screen) {
 #ifdef Q_OS_WIN
@@ -9158,9 +9150,9 @@ void recordingFollowDisplayHandoff() {
 #endif
     };
 
-    std::optional<QPoint> cursor = firstBounds.center();
+    auto now = std::chrono::steady_clock::time_point{};
     ScreenRecordingController controller(testEffectsSource);
-    controller.setFollowPointerReaderForTests([&] { return cursor; });
+    controller.setFollowClockForTests([&] { return now; });
     const QRect selected(firstBounds.topLeft() + QPoint(40, 40), QSize(320, 240));
     controller.open(selected);
     auto* area = recordingAreaWindow();
@@ -9173,16 +9165,18 @@ void recordingFollowDisplayHandoff() {
     controller.startRecording();
     waitForRecording(controller);
 
-    const auto snapshot = [&](uint64_t revision, const QPoint& center) {
-        lastCreatedSession->viewport = {revision, center.x() - 12.5, center.y() - 10.5, 25, 21};
+    const auto settle = [&] {
         controller.pollCaptureViewportForTests();
+        for (int i = 0; i < 24; ++i) {
+            now += std::chrono::milliseconds(32);
+            controller.pollCaptureViewportForTests();
+        }
     };
-    area->followPointerMoved(*cursor);
-    require(area->captureViewport() == QRectF(selected),
-            "movement cannot establish a capture display before the first frame");
-    snapshot(1, firstBounds.center());
-    require(area->captureViewport() == centeredGuide(*cursor),
-            "the first snapshot positions the guide around the current cursor");
+    require(area->captureViewport() == selected, "the guide waits for the first confirmed display");
+    QRectF firstCrop = centeredGuide(firstBounds.center());
+    firstCrop.moveRight(firstBounds.right() + 1);
+    submitFollowCrop(1, firstCrop, first);
+    settle();
 
     {
         const QRect originalBounds = first->handle()->geometry();
@@ -9194,13 +9188,11 @@ void recordingFollowDisplayHandoff() {
         const auto restoreScreen =
             qScopeGuard([&] { resizeDisplay(originalBounds, originalAvailable); });
 
-        cursor = QPoint(firstBounds.right(), firstBounds.center().y());
-        area->followPointerMoved(*cursor);
         const QRectF originalGuide = area->captureViewport();
         QRect narrowerBounds = originalBounds;
         narrowerBounds.setWidth(originalBounds.width() * 2 / 3);
         resizeDisplay(narrowerBounds, narrowerBounds);
-        const QRect resizedBounds = bounds(*first);
+        const QRect resizedBounds = followTestDisplayBounds(*first);
         require(resizedBounds.width() < firstBounds.width() &&
                     resizedBounds.contains(firstBounds.center()),
                 "the display shrinks around the same accepted capture viewport");
@@ -9212,46 +9204,45 @@ void recordingFollowDisplayHandoff() {
                 "the guide clamps to the smaller display with the same viewport revision");
     }
 
-    cursor.reset();
-    snapshot(2, secondBounds.center());
-    require(area->captureViewport() == centeredGuide(secondBounds.center()),
-            "an unavailable cursor sample falls back to the confirmed snapshot center");
-    cursor = secondBounds.topLeft();
-    area->followPointerMoved(*cursor);
-    const int secondInset = guideInset(*second);
-    const QRectF edgeGuide(secondBounds.topLeft() + QPoint(secondInset, secondInset),
-                           selected.size());
-    require(area->captureViewport() == edgeGuide,
-            "same-display movement clamps the painted guide inside the display");
-    cursor = firstBounds.center();
-    area->followPointerMoved(*cursor);
-    snapshot(3, secondBounds.center() + QPoint(80, 40));
-    snapshot(4, {firstBounds.right() + 1000, firstBounds.bottom() + 1000});
-    require(area->captureViewport() == edgeGuide,
-            "same-display and unresolved snapshots hold the guide after a cursor crossing");
-
-    snapshot(5, firstBounds.topLeft() + QPoint(100, 100));
-    const QRectF destinationGuide = centeredGuide(*cursor);
+    const QRectF destinationGuide = centeredGuide(secondBounds.center());
+    submitFollowCrop(2, destinationGuide, second);
+    controller.pollCaptureViewportForTests();
+    const QRectF handoffStart = area->captureViewport();
+    require(QRectF(secondBounds).contains(handoffStart) && handoffStart != destinationGuide,
+            "a handoff starts from the nearest visible placement on the destination display");
+    settle();
     require(area->captureViewport() == destinationGuide && toolbar->geometry() == toolbarGeometry,
-            "capture confirmation moves the guide to the stationary cursor and keeps the toolbar");
+            "the handoff settles on the destination crop with the toolbar in place");
 #ifdef Q_OS_MACOS
     const qreal scale = 1.0;
 #else
-    const qreal scale = first->devicePixelRatio();
+    const qreal scale = second->devicePixelRatio();
 #endif
-    const QPointF logicalOrigin = QPointF(first->geometry().topLeft()) +
-                                  (destinationGuide.topLeft() - firstBounds.topLeft()) / scale;
+    const QPointF logicalOrigin = QPointF(second->geometry().topLeft()) +
+                                  (destinationGuide.topLeft() - secondBounds.topLeft()) / scale;
     const QRectF logicalGuide = area->selectionRect().translated(area->mapToGlobal(QPoint()));
     require(QLineF(logicalGuide.topLeft(), logicalOrigin).length() < 0.001 &&
                 qAbs(logicalGuide.width() * scale - selected.width()) < 0.001,
             "the destination display supplies the guide's coordinate mapping and DPI");
 
-    snapshot(6, secondBounds.center());
-    const QRectF clampedGuide(
-        QPointF(secondBounds.right() + 1 - secondInset - selected.width(), cursor->y() - 120),
-        selected.size());
-    require(area->captureViewport() == clampedGuide,
-            "a confirmed switch clamps to its destination when the cursor has already left");
+    tools->recordingStopRequested();
+    waitForIdle(controller);
+    require(area->captureViewport() == selected && !area->canvas()->isHidden(),
+            "cross-display stop restores the original selection without animating across screens");
+#ifndef Q_OS_MACOS
+    require(area->windowHandle()->screen() == first &&
+                area->devicePixelRatioF() == first->devicePixelRatio(),
+            "cross-display stop restores the selection and its DPI together");
+#endif
+    controller.startRecording();
+    waitForRecording(controller);
+    submitFollowCrop(2, destinationGuide, second);
+    settle();
+    submitFollowCrop(3, firstCrop, first);
+    lastCreatedSession->follow.display_id = UINT64_MAX;
+    settle();
+    require(area->captureViewport() == destinationGuide,
+            "an unresolved native display holds the last visible guide");
     const QRectF frozenGuide = area->captureViewport();
     std::promise<void> release;
     std::promise<void> entered;
@@ -9262,8 +9253,8 @@ void recordingFollowDisplayHandoff() {
     tools->recordingTrimRequested();
     require(exportReady.wait_for(std::chrono::seconds(3)) == std::future_status::ready,
             "hold finalization before opening the trim preview");
-    area->followPointerMoved(secondBounds.center());
-    snapshot(7, firstBounds.center());
+    submitFollowCrop(4, firstCrop, first);
+    settle();
     require(area->captureViewport() == frozenGuide && area->canvas()->isHidden(),
             "trim preparation leaves the guide frozen while the recording finalizes");
     joinHeldExport(release, previousExports);
@@ -9365,7 +9356,7 @@ template <typename Application> int runRecordingControllerTests(Application& app
         recordingFollowMouseTests();
         recordingFollowAreaExclusionTests();
         recordingSmoothFollowGuide();
-        recordingFollowGuideResyncsAfterMovementSettles();
+        recordingFollowGuideAppliesAcceptedCropsWithoutSmoothing();
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--follow-toolbar-only"))) {

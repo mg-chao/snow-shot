@@ -109,6 +109,8 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   bool isVisible() const;
   void setVisible(bool value);
   void show();
+  // Opens a hover-triggered automatic popover immediately and uses its hover close delay.
+  void showForHover();
   void hide();
   void toggle();
   void preparePopup();

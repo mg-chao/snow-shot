@@ -265,7 +265,10 @@ impl DirectSession {
                         }
                         match recording.step(Duration::from_millis(20)) {
                             Ok(NativeRecordingEvent::Frame { .. }) => {
-                                capture_viewport.publish(Some(recording.source_transform()));
+                                capture_viewport.publish(
+                                    recording.accepted_transform,
+                                    recording.accepted_follow_sample,
+                                );
                             }
                             Ok(_) => {}
                             Err(error) => return Err(recording.preserve_failure(error)),
@@ -307,6 +310,10 @@ impl DirectSession {
     }
     pub fn capture_viewport(&self) -> Option<crate::CaptureViewport> {
         self.capture_viewport.snapshot()
+    }
+
+    pub fn follow_snapshot(&self) -> Option<crate::FollowSnapshot> {
+        self.capture_viewport.follow_snapshot()
     }
 
     pub fn audio_control(&self) -> AudioControlHandle {
