@@ -4,6 +4,7 @@ use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::snapshot_diagnostics::{self as diagnostics, Stage};
 use anyhow::Context;
 use windows::Win32::Foundation::{HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
@@ -1249,6 +1250,7 @@ impl GdiResources {
     }
 
     fn new_for_monitor(handle: HMONITOR) -> CaptureResult<Self> {
+        diagnostics::set_stage(Stage::Initialization);
         let screen_dc = create_monitor_screen_dc(handle)?;
         Self::new_with_screen_dc(screen_dc, true)
     }
@@ -2040,6 +2042,7 @@ impl GdiResources {
         mode: CaptureMode,
         destination_has_history: bool,
     ) -> CaptureResult<Frame> {
+        diagnostics::set_stage(Stage::Conversion);
         self.resolve_pending_screen_color_transform();
         let width_u32 = u32::try_from(width).map_err(|_| CaptureError::BufferOverflow)?;
         let height_u32 = u32::try_from(height).map_err(|_| CaptureError::BufferOverflow)?;
@@ -2153,9 +2156,11 @@ impl GdiResources {
         destination_has_history: bool,
     ) -> CaptureResult<Frame> {
         let surface_prepare_begin = stage_checkpoint();
+        diagnostics::set_stage(Stage::Initialization);
         self.ensure_surface(geometry.width, geometry.height)?;
         stage_record_since("gdi.surface_prepare", surface_prepare_begin);
 
+        diagnostics::set_stage(Stage::FirstFrame);
         let bitblt_begin = stage_checkpoint();
         unsafe {
             BitBlt(
@@ -2214,8 +2219,10 @@ impl GdiResources {
 
         let copy_w_i32 = i32::try_from(copy_width).map_err(|_| CaptureError::BufferOverflow)?;
         let copy_h_i32 = i32::try_from(copy_height).map_err(|_| CaptureError::BufferOverflow)?;
+        diagnostics::set_stage(Stage::Initialization);
         self.ensure_surface(copy_w_i32, copy_h_i32)?;
 
+        diagnostics::set_stage(Stage::FirstFrame);
         unsafe {
             BitBlt(
                 self.mem_dc,
@@ -2232,6 +2239,7 @@ impl GdiResources {
         .context("BitBlt failed during GDI region capture")
         .map_err(CaptureError::platform)?;
 
+        diagnostics::set_stage(Stage::Conversion);
         self.resolve_pending_screen_color_transform();
 
         let copy_w = usize::try_from(copy_width).map_err(|_| CaptureError::BufferOverflow)?;
@@ -2449,12 +2457,14 @@ impl GdiResources {
         preferred_path: Option<WindowCapturePath>,
         destination_has_history: bool,
     ) -> CaptureResult<(Frame, WindowCapturePath)> {
+        diagnostics::set_stage(Stage::Initialization);
         self.ensure_surface(width, height)?;
 
         let (attempts, attempt_count) = build_window_capture_attempts(mode, preferred_path);
 
         let mut last_error: Option<CaptureError> = None;
         for &path in &attempts[..attempt_count] {
+            diagnostics::set_stage(Stage::FirstFrame);
             match self.try_capture_window_path(hwnd, width, height, path) {
                 Ok(()) => {
                     let frame = self.read_surface_to_rgba(
@@ -2965,6 +2975,7 @@ impl MonitorCapturer for WindowsWindowCapturer {
         let (mut frame, used_path) = match first_attempt {
             Ok(result) => result,
             Err(_) if used_cached_rect => {
+                diagnostics::set_stage(Stage::Capture);
                 rect = self.refresh_window_rect(true)?;
                 let retry_width = rect.right.saturating_sub(rect.left);
                 let retry_height = rect.bottom.saturating_sub(rect.top);

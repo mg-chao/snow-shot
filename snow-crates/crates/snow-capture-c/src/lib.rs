@@ -2,8 +2,12 @@
 
 mod desktop_layout;
 mod frame_geometry;
+#[cfg(windows)]
+mod snapshot_diagnostics;
 mod target_screenshot;
 pub use desktop_layout::*;
+#[cfg(windows)]
+pub use snapshot_diagnostics::*;
 pub use target_screenshot::{SnowCaptureTargetScreenshotRequest, snow_capture_target_screenshot};
 
 use snow_capture::exclusions::SnowCaptureExclusions;

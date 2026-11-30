@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use snow_cursor::{CursorShape, CursorSnapshot, WindowsCrosshairNormalizer};
@@ -26,6 +26,7 @@ use crate::error::{CaptureError, CaptureResult};
 use crate::frame::CapturePixelFormat;
 use crate::frame::{DirtyRect, Frame};
 use crate::monitor::MonitorId;
+use crate::snapshot_diagnostics::{self as diagnostics, Stage};
 #[cfg(feature = "stage-timing")]
 use crate::timing::{StageScope, attach_stage_timings, qpc_duration_between, stage_record};
 use crate::timing::{stage_checkpoint, stage_mark, stage_record_since};
@@ -102,21 +103,8 @@ const PRESENT_TIMEOUT_MS: u32 = 16;
 const STEADY_STATE_ATTEMPTS: usize = 20;
 const STEADY_STATE_TIMEOUT_MS: u32 = 100;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct AcquireRetryPolicy {
-    attempts: usize,
-    timeout_ms: u32,
-    require_present_time: bool,
-}
-
-const SNAPSHOT_ACQUISITION_POLICY: AcquireRetryPolicy = AcquireRetryPolicy {
-    attempts: 3,
-    timeout_ms: 16,
-    // The first frame after DuplicateOutput may be an initialization or
-    // pointer-only frame with an empty desktop texture. Never publish it as a
-    // screenshot; a timeout here lets the automatic backend fall back to WGC.
-    require_present_time: true,
-};
+const SNAPSHOT_FIRST_FRAME_BUDGET: Duration = Duration::from_millis(48);
+const SNAPSHOT_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const DXGI_DIRTY_COPY_MAX_RECTS: usize = 192;
 const DXGI_DIRTY_COPY_MAX_AREA_PERCENT: u64 = 70;
 const DXGI_DIRTY_GPU_COPY_MAX_RECTS: usize = 64;
@@ -1047,9 +1035,13 @@ fn try_acquire_frame(
     stage_record_since("dxgi.sys.acquire_next_frame", sys_acquire_begin);
     if let Err(error) = acquired {
         if error.code() == DXGI_ERROR_WAIT_TIMEOUT {
+            if require_present_time {
+                diagnostics::note_hresult(error.code());
+            }
             return Ok(TryAcquireResult::Retry);
         }
         if error.code() == DXGI_ERROR_ACCESS_LOST {
+            diagnostics::note_hresult(error.code());
             return Ok(TryAcquireResult::AccessLost);
         }
         return Err(CaptureError::platform(
@@ -1057,11 +1049,13 @@ fn try_acquire_frame(
         ));
     }
 
-    let frame_guard = AcquiredDxgiFrameGuard::new(duplication);
-
-    if require_present_time && info.LastPresentTime == 0 {
+    let Some(frame_guard) = retain_presented_frame(
+        require_present_time,
+        info.LastPresentTime,
+        AcquiredDxgiFrameGuard::new(duplication),
+    ) else {
         return Ok(TryAcquireResult::Retry);
-    }
+    };
 
     let Some(resource) = resource else {
         return Ok(TryAcquireResult::Retry);
@@ -1074,18 +1068,15 @@ fn try_acquire_frame(
     Ok(TryAcquireResult::Ok(texture, info, frame_guard))
 }
 
-fn acquire_with_retries(
-    duplication: &IDXGIOutputDuplication,
-    attempts: usize,
-    timeout_ms: u32,
+fn retain_presented_frame<T>(
     require_present_time: bool,
-) -> CaptureResult<Option<AcquireResult>> {
-    acquire_with_retries_using(
-        attempts,
-        timeout_ms,
-        require_present_time,
-        &mut |timeout, require| try_acquire_frame(duplication, timeout, require),
-    )
+    last_present_time: i64,
+    guard: T,
+) -> Option<T> {
+    if require_present_time && last_present_time == 0 {
+        return None;
+    }
+    Some(guard)
 }
 
 fn acquire_with_retries_using(
@@ -1142,17 +1133,56 @@ fn acquire_continuous_frame_using(
     Err(CaptureError::Timeout)
 }
 
-fn acquire_snapshot_frame(duplication: &IDXGIOutputDuplication) -> CaptureResult<AcquireResult> {
-    let policy = SNAPSHOT_ACQUISITION_POLICY;
-    if let Some(result) = acquire_with_retries(
-        duplication,
-        policy.attempts,
-        policy.timeout_ms,
-        policy.require_present_time,
-    )? {
-        return Ok(result);
+fn acquire_snapshot_frame(
+    duplication: &IDXGIOutputDuplication,
+    deadline: Instant,
+) -> CaptureResult<AcquireResult> {
+    diagnostics::set_stage(Stage::FirstFrame);
+    poll_until_desktop_frame(deadline, Instant::now, |timeout| {
+        match try_acquire_frame(duplication, timeout, true)? {
+            TryAcquireResult::Ok(texture, info, guard) => {
+                Ok(Some(AcquireResult::Ok(texture, info, guard)))
+            }
+            TryAcquireResult::AccessLost => Ok(Some(AcquireResult::AccessLost)),
+            TryAcquireResult::Retry => Ok(None),
+        }
+    })
+}
+
+fn poll_until_desktop_frame<T>(
+    deadline: Instant,
+    mut now: impl FnMut() -> Instant,
+    mut poll: impl FnMut(u32) -> CaptureResult<Option<T>>,
+) -> CaptureResult<T> {
+    let mut observed_at = now();
+    loop {
+        let remaining = deadline.saturating_duration_since(observed_at);
+        if remaining.is_zero() {
+            return Err(CaptureError::Timeout);
+        }
+        // DXGI takes whole milliseconds. A final zero-wait poll stays within
+        // a fractional millisecond of remaining budget.
+        let timeout_ms = remaining.min(SNAPSHOT_POLL_INTERVAL).as_millis() as u32;
+        let result = poll(timeout_ms);
+        observed_at = now();
+        if observed_at > deadline {
+            if let Err(error) = &result {
+                diagnostics::note_error_hresult(error);
+            }
+            return Err(CaptureError::Timeout);
+        }
+        if let Some(frame) = result? {
+            return Ok(frame);
+        }
     }
-    Err(CaptureError::Timeout)
+}
+
+fn check_snapshot_recovery_deadline() -> CaptureResult<()> {
+    if diagnostics::existing_dxgi_deadline().is_some_and(|deadline| Instant::now() >= deadline) {
+        diagnostics::set_stage(Stage::FirstFrame);
+        return Err(CaptureError::Timeout);
+    }
+    Ok(())
 }
 
 fn with_monitor_context<T>(
@@ -1160,14 +1190,17 @@ fn with_monitor_context<T>(
     monitor: &MonitorId,
     action: &'static str,
 ) -> CaptureResult<T> {
-    result.map_err(|error| match error {
-        CaptureError::Platform(inner) => {
-            CaptureError::platform(anyhow::anyhow!("{inner:#}").context(format!(
-                "failed to {action} capturer for {}",
-                monitor.name()
-            )))
+    result.map_err(|error| {
+        diagnostics::note_error_hresult(&error);
+        match error {
+            CaptureError::Platform(inner) => {
+                CaptureError::platform(anyhow::anyhow!("{inner:#}").context(format!(
+                    "failed to {action} capturer for {}",
+                    monitor.name()
+                )))
+            }
+            other => other,
         }
-        other => other,
     })
 }
 
@@ -2094,6 +2127,8 @@ impl OutputCapturer {
     }
 
     fn open_capture_access(&mut self) -> CaptureResult<IDXGIOutputDuplication> {
+        check_snapshot_recovery_deadline()?;
+        diagnostics::set_stage(Stage::Initialization);
         self.reset_capture_access_state();
         let bounds = unsafe { self.output.GetDesc() }
             .context("IDXGIOutput::GetDesc failed before admission")
@@ -2779,6 +2814,7 @@ impl OutputCapturer {
         // native history has not seen.
         self.rotation_frame = None;
         let (duplication, opened_capture_access) = self.ensure_capture_access()?;
+        diagnostics::set_stage(Stage::Capture);
         let rotation = self.output_rotation;
         if !rotation::is_rotated(rotation) {
             return self.capture_native_region_into(
@@ -2959,8 +2995,11 @@ impl OutputCapturer {
             if let Some((texture, info, frame_guard)) = maybe_screenshot_frame {
                 (texture, info, frame_guard)
             } else {
-                let acquired = if self.capture_mode == CaptureMode::Snapshot {
-                    acquire_snapshot_frame(&duplication)
+                let deadline = (self.capture_mode == CaptureMode::Snapshot).then(|| {
+                    diagnostics::dxgi_deadline(Instant::now(), SNAPSHOT_FIRST_FRAME_BUDGET)
+                });
+                let acquired = if let Some(deadline) = deadline {
+                    acquire_snapshot_frame(&duplication, deadline)
                 } else {
                     acquire_frame(
                         &duplication,
@@ -2973,8 +3012,8 @@ impl OutputCapturer {
                         duplication = self.recreate_duplication(duplication)?;
                         destination_has_history = false;
                         self.region.ensure_blit(blit);
-                        let retry = if self.capture_mode == CaptureMode::Snapshot {
-                            acquire_snapshot_frame(&duplication)
+                        let retry = if let Some(deadline) = deadline {
+                            acquire_snapshot_frame(&duplication, deadline)
                         } else {
                             acquire_frame(
                                 &duplication,
@@ -3020,6 +3059,7 @@ impl OutputCapturer {
                 }
             };
 
+            diagnostics::set_stage(Stage::Conversion);
             let (effective_source, effective_desc, effective_hdr) =
                 self.effective_source(&desktop_texture, src_desc)?;
 
@@ -3051,6 +3091,7 @@ impl OutputCapturer {
 
             if single_shot_screenshot {
                 let write_slot = 0usize;
+                diagnostics::set_stage(Stage::Readback);
                 self.ensure_region_screenshot_slot(write_slot, &region_desc)?;
                 {
                     let slot = &mut self.region.slots[write_slot];
@@ -3425,8 +3466,11 @@ impl OutputCapturer {
             if let Some((texture, info, frame_guard)) = maybe_screenshot_frame {
                 (texture, info, frame_guard)
             } else {
-                let acquired = if self.capture_mode == CaptureMode::Snapshot {
-                    acquire_snapshot_frame(&duplication)
+                let deadline = (self.capture_mode == CaptureMode::Snapshot).then(|| {
+                    diagnostics::dxgi_deadline(Instant::now(), SNAPSHOT_FIRST_FRAME_BUDGET)
+                });
+                let acquired = if let Some(deadline) = deadline {
+                    acquire_snapshot_frame(&duplication, deadline)
                 } else {
                     acquire_frame(
                         &duplication,
@@ -3438,8 +3482,8 @@ impl OutputCapturer {
                     AcquireResult::AccessLost => {
                         duplication = self.recreate_duplication(duplication)?;
                         has_frame_history = false;
-                        let retry = if self.capture_mode == CaptureMode::Snapshot {
-                            acquire_snapshot_frame(&duplication)
+                        let retry = if let Some(deadline) = deadline {
+                            acquire_snapshot_frame(&duplication, deadline)
                         } else {
                             acquire_frame(
                                 &duplication,
@@ -3516,6 +3560,7 @@ impl OutputCapturer {
         };
         stage_mark("dxgi.frame_metadata");
 
+        diagnostics::set_stage(Stage::Conversion);
         let (effective_source, effective_desc, effective_hdr) =
             self.effective_source(&desktop_texture, src_desc)?;
         let gpu_rotation = self.gpu_rotation();
@@ -3851,6 +3896,7 @@ impl OutputCapturer {
                 }
             } else {
                 // Screenshot mode avoids recording-only buffering.
+                diagnostics::set_stage(Stage::Readback);
                 self.pending_desc = None;
                 self.pending_hdr = None;
                 self.pending_is_duplicate = false;
@@ -3963,6 +4009,8 @@ impl WindowsMonitorCapturer {
     }
 
     fn reinitialize_output(&mut self, action: &'static str) -> CaptureResult<()> {
+        check_snapshot_recovery_deadline()?;
+        diagnostics::set_stage(Stage::Initialization);
         if let Some(mut output) = self.output.take() {
             output.release_capture_access();
         }
@@ -4278,6 +4326,8 @@ impl WindowsDxgiWindowCapturer {
     /// Re-create the DXGI output capturer when the window moves to a
     /// different monitor or after access-lost recovery.
     fn reinit_for_monitor(&mut self, hmon: HMONITOR) -> CaptureResult<()> {
+        check_snapshot_recovery_deadline()?;
+        diagnostics::set_stage(Stage::Initialization);
         if let Some(mut output) = self.output.take() {
             output.release_capture_access();
         }
@@ -4288,6 +4338,7 @@ impl WindowsDxgiWindowCapturer {
         #[cfg(feature = "stage-timing")]
         let record_stage_timings = self.record_stage_timings;
         self.output = Some(OutputCapturer::new(&resolved).map_err(|error| {
+            diagnostics::note_error_hresult(&error);
             CaptureError::BackendUnavailable(format!(
                 "failed to initialize DXGI capture for window's monitor: {error}"
             ))
@@ -4633,10 +4684,104 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_acquisition_is_bounded_and_requires_a_presented_frame() {
-        assert_eq!(SNAPSHOT_ACQUISITION_POLICY.attempts, 3);
-        assert_eq!(SNAPSHOT_ACQUISITION_POLICY.timeout_ms, 16);
-        const _: () = assert!(SNAPSHOT_ACQUISITION_POLICY.require_present_time);
+    fn snapshot_acquisition_releases_pointer_frames_until_the_first_desktop_frame() {
+        use std::cell::Cell;
+
+        struct Release<'a>(&'a Cell<u32>);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let released = Cell::new(0);
+        let mut polls = 0;
+        let frame = poll_until_desktop_frame(
+            start + SNAPSHOT_FIRST_FRAME_BUDGET,
+            || clock.get(),
+            |wait_ms| {
+                assert_eq!(wait_ms, 16);
+                assert_eq!(released.get(), polls);
+                polls += 1;
+                clock.set(clock.get() + Duration::from_millis(2));
+                Ok(retain_presented_frame(
+                    true,
+                    if polls < 5 { 0 } else { 42 },
+                    Release(&released),
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(polls, 5);
+        assert_eq!(released.get(), 4);
+        assert_eq!(clock.get() - start, Duration::from_millis(10));
+        drop(frame);
+        assert_eq!(released.get(), 5);
+    }
+
+    #[test]
+    fn snapshot_acquisition_bounds_every_wait_and_expires() {
+        use std::cell::Cell;
+
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let deadline = start + Duration::from_micros(21_500);
+        let mut waits = Vec::new();
+        let result = poll_until_desktop_frame::<()>(
+            deadline,
+            || clock.get(),
+            |wait_ms| {
+                waits.push(wait_ms);
+                let elapsed = if wait_ms == 0 {
+                    Duration::from_micros(500)
+                } else {
+                    Duration::from_millis(wait_ms.into())
+                };
+                clock.set(clock.get() + elapsed);
+                Ok(None)
+            },
+        );
+        assert_eq!(waits, [16, 5, 0]);
+        assert!(matches!(result, Err(CaptureError::Timeout)));
+        assert!(matches!(
+            poll_until_desktop_frame::<()>(deadline, || clock.get(), |_| panic!("late wait")),
+            Err(CaptureError::Timeout)
+        ));
+    }
+
+    #[test]
+    fn snapshot_acquisition_releases_a_frame_returned_after_deadline() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(1);
+        let clock = Cell::new(start);
+        let frame = Rc::new(());
+        let result = poll_until_desktop_frame(
+            deadline,
+            || clock.get(),
+            |wait_ms| {
+                assert_eq!(wait_ms, 1);
+                clock.set(deadline + Duration::from_micros(1));
+                Ok(Some(Rc::clone(&frame)))
+            },
+        );
+        assert!(matches!(result, Err(CaptureError::Timeout)));
+        assert_eq!(Rc::strong_count(&frame), 1);
+    }
+
+    #[test]
+    fn snapshot_acquisition_preserves_errors_returned_before_deadline() {
+        let now = Instant::now();
+        let result = poll_until_desktop_frame::<()>(
+            now + SNAPSHOT_FIRST_FRAME_BUDGET,
+            || now,
+            |_| Err(CaptureError::AccessLost),
+        );
+        assert!(matches!(result, Err(CaptureError::AccessLost)));
     }
 
     #[test]

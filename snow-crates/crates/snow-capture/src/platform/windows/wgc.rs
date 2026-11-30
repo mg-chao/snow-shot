@@ -37,6 +37,7 @@ use crate::convert::HdrFrameContext;
 use crate::error::{CaptureError, CaptureResult};
 use crate::frame::{CapturePixelFormat, Frame};
 use crate::monitor::MonitorId;
+use crate::snapshot_diagnostics::{self as diagnostics, FailureContext, Stage};
 use crate::timing::stage_mark;
 #[cfg(feature = "stage-timing")]
 use crate::timing::{
@@ -106,12 +107,19 @@ fn normalize_device_error(device: &ID3D11Device, error: CaptureError) -> Capture
     }
     match unsafe { device.GetDeviceRemovedReason() } {
         Ok(()) => error,
-        Err(_) => CaptureError::AccessLost,
+        Err(removed) => {
+            let code = diagnostics::native_hresult(&error)
+                .map(windows::core::HRESULT)
+                .unwrap_or_else(|| removed.code());
+            diagnostics::note_hresult(code);
+            CaptureError::AccessLost
+        }
     }
 }
 
 pub(super) fn map_platform_error(error: windows::core::Error, context: &str) -> CaptureError {
     if is_device_lost_hresult(error.code()) {
+        diagnostics::note_hresult(error.code());
         return CaptureError::AccessLost;
     }
     CaptureError::platform(anyhow::Error::from(error).context(context.to_owned()))
@@ -193,17 +201,19 @@ impl WorkerTarget {
     }
 }
 
+type WorkerResult<T> = (CaptureResult<T>, Option<FailureContext>);
+
 enum WorkerCommand {
     CaptureFull {
         frame: Frame,
         destination_has_history: bool,
-        response: Sender<CaptureResult<Frame>>,
+        response: Sender<WorkerResult<Frame>>,
     },
     CaptureRegion {
         blit: CaptureBlitRegion,
         frame: Frame,
         destination_has_history: bool,
-        response: Sender<(Frame, CaptureResult<CaptureSampleMetadata>)>,
+        response: Sender<(Frame, WorkerResult<CaptureSampleMetadata>)>,
     },
     SetCaptureMode {
         mode: CaptureMode,
@@ -219,7 +229,7 @@ enum WorkerCommand {
     },
     SetUpdateMode {
         mode: WgcUpdateMode,
-        response: Sender<CaptureResult<()>>,
+        response: Sender<WorkerResult<()>>,
     },
     SetOutputPixelFormat {
         format: CapturePixelFormat,
@@ -243,17 +253,23 @@ impl WindowsGraphicsCaptureCapturer {
         let (command_tx, command_rx) = crossbeam_channel::bounded(WGC_COMMAND_CAPACITY);
         let (startup_tx, startup_rx) = crossbeam_channel::bounded(1);
         let admission = snow_core::raster_admission::current();
+        let report_attempt = diagnostics::is_active();
         let join = thread::Builder::new()
             .name("snow-wgc".into())
             .spawn(move || {
                 snow_core::raster_admission::with_policy(admission, || {
-                    match WgcWorker::new(target) {
+                    let (worker, failure) = diagnostics::with_failure_context(
+                        report_attempt,
+                        Stage::Initialization,
+                        || WgcWorker::new(target),
+                    );
+                    match worker {
                         Ok(mut worker) => {
-                            let _ = startup_tx.send(Ok(()));
+                            let _ = startup_tx.send((Ok(()), None));
                             worker.run(command_rx);
                         }
                         Err(error) => {
-                            let _ = startup_tx.send(Err(error));
+                            let _ = startup_tx.send((Err(error), failure));
                         }
                     }
                 })
@@ -262,13 +278,13 @@ impl WindowsGraphicsCaptureCapturer {
             .map_err(CaptureError::platform)?;
 
         match startup_rx.recv_timeout(startup_timeout) {
-            Ok(Ok(())) => Ok(Self {
+            Ok((Ok(()), _)) => Ok(Self {
                 commands: command_tx,
                 join: Some(join),
             }),
-            Ok(Err(error)) => {
+            Ok((Err(error), failure)) => {
                 let _ = join.join();
-                Err(error)
+                diagnostics::restore_failure_context((Err(error), failure))
             }
             Err(_) => {
                 drop(command_tx);
@@ -294,7 +310,9 @@ impl WindowsGraphicsCaptureCapturer {
                 response: response_tx,
             })
             .map_err(|_| CaptureError::WorkerDead)?;
-        response_rx.recv().map_err(|_| CaptureError::WorkerDead)?
+        diagnostics::restore_failure_context(
+            response_rx.recv().map_err(|_| CaptureError::WorkerDead)?,
+        )
     }
 
     fn capture_region_into(
@@ -319,7 +337,7 @@ impl WindowsGraphicsCaptureCapturer {
         }
         let (frame, result) = response_rx.recv().map_err(|_| CaptureError::WorkerDead)?;
         *destination = frame;
-        result
+        diagnostics::restore_failure_context(result)
     }
 
     fn set_capture_mode(&mut self, mode: CaptureMode) -> CaptureResult<()> {
@@ -335,7 +353,11 @@ impl WindowsGraphicsCaptureCapturer {
     }
 
     fn set_wgc_update_mode(&mut self, mode: WgcUpdateMode) -> CaptureResult<()> {
-        self.configure(|response| WorkerCommand::SetUpdateMode { mode, response })
+        let (response, reply) = crossbeam_channel::bounded(1);
+        self.commands
+            .send(WorkerCommand::SetUpdateMode { mode, response })
+            .map_err(|_| CaptureError::WorkerDead)?;
+        diagnostics::restore_failure_context(reply.recv().map_err(|_| CaptureError::WorkerDead)?)
     }
 
     fn set_output_pixel_format(&mut self, format: CapturePixelFormat) -> CaptureResult<()> {
@@ -388,6 +410,7 @@ impl PreparedWgcCapturer {
 
     fn ensure_active(&mut self) -> CaptureResult<&mut WindowsGraphicsCaptureCapturer> {
         if self.active.is_none() {
+            diagnostics::set_stage(Stage::Initialization);
             let startup_timeout = if self.capture_mode == CaptureMode::Snapshot {
                 WGC_SNAPSHOT_WORKER_START_TIMEOUT
             } else {
@@ -411,8 +434,9 @@ impl PreparedWgcCapturer {
         reuse: Option<Frame>,
         destination_has_history: bool,
     ) -> CaptureResult<Frame> {
-        self.ensure_active()?
-            .capture_with_history_hint(reuse, destination_has_history)
+        let active = self.ensure_active()?;
+        diagnostics::set_stage(Stage::FirstFrame);
+        active.capture_with_history_hint(reuse, destination_has_history)
     }
 
     fn capture_region_into(
@@ -421,8 +445,9 @@ impl PreparedWgcCapturer {
         destination: &mut Frame,
         destination_has_history: bool,
     ) -> CaptureResult<CaptureSampleMetadata> {
-        self.ensure_active()?
-            .capture_region_into(blit, destination, destination_has_history)
+        let active = self.ensure_active()?;
+        diagnostics::set_stage(Stage::FirstFrame);
+        active.capture_region_into(blit, destination, destination_has_history)
     }
 
     fn set_capture_mode(&mut self, mode: CaptureMode) -> CaptureResult<()> {
@@ -574,7 +599,7 @@ struct WgcWorker {
     #[cfg(feature = "stage-timing")]
     record_stage_timings: bool,
     closed: bool,
-    terminal_error: Option<CaptureError>,
+    terminal_error: Option<(CaptureError, Option<FailureContext>)>,
     _com: CoInitGuard,
 }
 
@@ -649,6 +674,7 @@ impl WgcWorker {
             match session.SetDirtyRegionMode(GraphicsCaptureDirtyRegionMode::ReportOnly) {
                 Ok(()) => true,
                 Err(error) if is_device_lost_hresult(error.code()) => {
+                    diagnostics::note_hresult(error.code());
                     return Err(CaptureError::AccessLost);
                 }
                 Err(_) => false,
@@ -728,16 +754,22 @@ impl WgcWorker {
         loop {
             crossbeam_channel::select! {
                 recv(self.frame_notifications) -> _ => {
-                    let result = if self.capture_mode == CaptureMode::Snapshot
-                        && self.source_phase == SourcePhase::Complete
-                    {
-                        self.coalesce_complete_snapshot()
-                    } else {
-                        self.pump_frames()
-                    };
+                    let (result, failure) = diagnostics::with_failure_context(
+                        self.capture_mode == CaptureMode::Snapshot,
+                        Stage::FirstFrame,
+                        || {
+                            let result = if self.capture_mode == CaptureMode::Snapshot
+                                && self.source_phase == SourcePhase::Complete
+                            {
+                                self.coalesce_complete_snapshot()
+                            } else {
+                                self.pump_frames()
+                            };
+                            result.map_err(|error| normalize_device_error(&self.device, error))
+                        },
+                    );
                     if let Err(error) = result {
-                        self.terminal_error =
-                            Some(normalize_device_error(&self.device, error));
+                        self.terminal_error = Some((error, failure));
                     }
                 }
                 recv(commands) -> command => {
@@ -760,11 +792,8 @@ impl WgcWorker {
                 response,
             } => {
                 let result = self
-                    .terminal_error
-                    .clone()
-                    .map_or_else(|| self.capture_full(frame, destination_has_history), Err);
-                let _ = response
-                    .send(result.map_err(|error| normalize_device_error(&self.device, error)));
+                    .capture_command(|worker| worker.capture_full(frame, destination_has_history));
+                let _ = response.send(result);
             }
             WorkerCommand::CaptureRegion {
                 blit,
@@ -772,11 +801,9 @@ impl WgcWorker {
                 destination_has_history,
                 response,
             } => {
-                let result = self.terminal_error.clone().map_or_else(
-                    || self.capture_region(blit, &mut frame, destination_has_history),
-                    Err,
-                );
-                let result = result.map_err(|error| normalize_device_error(&self.device, error));
+                let result = self.capture_command(|worker| {
+                    worker.capture_region(blit, &mut frame, destination_has_history)
+                });
                 let _ = response.send((frame, result));
             }
             WorkerCommand::SetCaptureMode { mode, response } => {
@@ -807,9 +834,15 @@ impl WgcWorker {
                 let _ = response.send(Ok(()));
             }
             WorkerCommand::SetUpdateMode { mode, response } => {
-                let result = self.configure_update_mode(mode);
-                let _ = response
-                    .send(result.map_err(|error| normalize_device_error(&self.device, error)));
+                let result = diagnostics::with_failure_context(
+                    self.capture_mode == CaptureMode::Snapshot,
+                    Stage::Initialization,
+                    || {
+                        self.configure_update_mode(mode)
+                            .map_err(|error| normalize_device_error(&self.device, error))
+                    },
+                );
+                let _ = response.send(result);
             }
             WorkerCommand::SetOutputPixelFormat { format, response } => {
                 self.output_pixel_format = format;
@@ -824,6 +857,25 @@ impl WgcWorker {
             WorkerCommand::Shutdown => return false,
         }
         true
+    }
+
+    fn capture_command<T>(
+        &mut self,
+        capture: impl FnOnce(&mut Self) -> CaptureResult<T>,
+    ) -> WorkerResult<T> {
+        diagnostics::with_failure_context(
+            self.capture_mode == CaptureMode::Snapshot,
+            Stage::FirstFrame,
+            || {
+                let result = match self.terminal_error.clone() {
+                    Some((error, failure)) => {
+                        diagnostics::restore_failure_context((Err(error), failure))
+                    }
+                    None => capture(self),
+                };
+                result.map_err(|error| normalize_device_error(&self.device, error))
+            },
+        )
     }
 
     fn configure_update_mode(&mut self, mode: WgcUpdateMode) -> CaptureResult<()> {
@@ -971,6 +1023,7 @@ impl WgcWorker {
         let reported_mode = match packet.frame.DirtyRegionMode() {
             Ok(mode) => mode,
             Err(error) if is_device_lost_hresult(error.code()) => {
+                diagnostics::note_hresult(error.code());
                 return Err(CaptureError::AccessLost);
             }
             Err(_) if self.source_phase == SourcePhase::BaselineForOrdered => {
@@ -1025,6 +1078,7 @@ impl WgcWorker {
                 Err(error) if is_device_lost_hresult(error.code()) => {
                     let barrier_result = self.transport.discard_and_resume(&self.frame_pool);
                     barrier_result?;
+                    diagnostics::note_hresult(error.code());
                     return Err(CaptureError::AccessLost);
                 }
                 Err(_) => {
@@ -1106,7 +1160,9 @@ impl WgcWorker {
         if self.readback.target().is_none() {
             return Ok(());
         }
+        diagnostics::set_stage(Stage::Conversion);
         let (source, desc, hdr_to_sdr) = self.effective_canonical_source()?;
+        diagnostics::set_stage(Stage::Readback);
         let _ = self.readback.prefetch(
             &self.device,
             &self.context,
@@ -1343,6 +1399,7 @@ impl WgcWorker {
 
         self.ensure_current_submitted(&canonical, target)?;
         stage_mark("wgc.submit");
+        diagnostics::set_stage(Stage::Readback);
         let delivery = self.readback.read_into(
             &self.context,
             canonical.epoch,
@@ -1408,6 +1465,7 @@ impl WgcWorker {
 
         self.ensure_current_submitted(&canonical, target)?;
         stage_mark("wgc.submit");
+        diagnostics::set_stage(Stage::Readback);
         let delivery = self.readback.read_into(
             &self.context,
             canonical.epoch,
@@ -1661,6 +1719,33 @@ impl crate::backend::MonitorCapturer for WindowsWindowCapturer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_attempt_preserves_hresult_after_wgc_normalization_on_worker() {
+        use crate::snapshot_diagnostics::{AttemptGroup, Operation, record_test_attempts};
+
+        let reply = thread::spawn(|| {
+            diagnostics::with_failure_context(true, Stage::Readback, || {
+                Err::<(), _>(map_platform_error(
+                    windows::core::Error::from_hresult(DXGI_ERROR_DEVICE_REMOVED),
+                    "WGC device removed during readback",
+                ))
+            })
+        })
+        .join()
+        .unwrap();
+        let (result, records) = record_test_attempts(|| {
+            let attempt = AttemptGroup::new(Operation::Frame, None)
+                .begin(CaptureBackendKind::WindowsGraphicsCapture);
+            attempt.initialized();
+            let result = diagnostics::restore_failure_context(reply);
+            attempt.finish(&result, |_| true);
+            result
+        });
+        assert!(matches!(result, Err(CaptureError::AccessLost)));
+        assert_eq!(records[0].stage, Some(Stage::Readback));
+        assert_eq!(records[0].hresult, Some(DXGI_ERROR_DEVICE_REMOVED.0));
+    }
 
     #[test]
     #[ignore = "requires an interactive Windows desktop and WGC"]
