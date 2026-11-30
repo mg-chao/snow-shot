@@ -176,13 +176,14 @@ bool SnowCanvasReferenceScene::render(SnowRuntime runtime,
             if (m_image.isNull())
                 return false;
         }
+        const QColor clearColor =
+            request.clearBackgroundEnabled
+                ? snow_canvas_renderer::toQColor(m_displayCache.sceneInfo().clear_color)
+                : QColor(Qt::transparent);
         QPainter painter(&m_image);
         painter.setClipRegion(damage);
         painter.setCompositionMode(QPainter::CompositionMode_Source);
-        painter.fillRect(m_image.rect(), request.clearBackgroundEnabled
-                                             ? snow_canvas_renderer::toQColor(
-                                                   m_displayCache.sceneInfo().clear_color)
-                                             : Qt::transparent);
+        painter.fillRect(m_image.rect(), clearColor);
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         snow_canvas_renderer::copyPainterFontAndHints(painter, *request.painter);
         const SnowCanvasRenderContext context{m_image.rect(), damage, sourceTransform(), 1.0,
@@ -201,6 +202,7 @@ bool SnowCanvasReferenceScene::render(SnowRuntime runtime,
         sourceRequest.penMaskAtlas = &m_penMasks;
         sourceRequest.enableFilterTileCache = false;
         sourceRequest.enableOriginalBackgroundCache = true;
+        sourceRequest.replaceTargetPixels = clearColor.alpha() == 0;
         sourceRequest.cacheNamespace = this;
         sourceRequest.executionPlan = nullptr;
         sourceRequest.renderPlan = nullptr;

@@ -6,7 +6,8 @@ renderer suite includes sparse planning, spatial culling, working-surface alloca
 batching, mask composition, filtering, retained filter-source tile behavior, and final composition.
 The workflow suite covers widget input and painting, pinned reference rebuilds and zoom, and
 runtime export for every canvas filter type. The
-[12-round performance report](snow_canvas_filter_optimization.md) records the measurements.
+[initial performance report](snow_canvas_filter_optimization.md) and
+[24-round follow-up](snow_canvas_filter_followup.md) record the measurements.
 
 `snow-canvas-pen-filter-pipeline-benchmark` measures the interactive path from batched pointer
 input through Rust composition, the incremental C ABI, the C++ display cache, mask generation,

@@ -240,6 +240,9 @@ void renderRuntimeScene(QPainter& painter, const ExportProjection& projection,
     if (exposed)
         request.exposedRegion = *exposed;
     request.forceBackgroundRaster = backgroundRenderer && requiresBackgroundRaster(displayCache);
+    request.replaceTargetPixels =
+        exposed == nullptr && (backgroundRenderer != nullptr || !background.isNull());
+    request.eagerlyClearTransparentScratch = request.replaceTargetPixels;
     request.backgroundRenderer = backgroundRenderer;
     request.backgroundContext = backgroundContext;
     request.smartErase = smartErase;
@@ -272,10 +275,9 @@ QImage renderImageSourcesToImage(const QRectF& canvasRect, const QSize& outputSi
     const ExportProjection projection{canvasRect, outputSize};
     if (!projection.isValid())
         return {};
-    QImage output = snowCanvasAllocateImage(outputSize, QImage::Format_ARGB32_Premultiplied);
+    QImage output = snowCanvasAllocateZeroedImage(outputSize, QImage::Format_ARGB32_Premultiplied);
     if (output.isNull())
         return {};
-    output.fill(Qt::transparent);
     const qreal rasterScale = rasterScaleForProjection(projection);
     output.setDevicePixelRatio(rasterScale);
     QPainter painter(&output);
@@ -293,10 +295,9 @@ QImage renderImageSourcesToImage(const QRectF& canvasRect, const QSize& outputSi
     if (!projection.isValid() || outputPixelRect.isEmpty())
         return {};
     QImage output =
-        snowCanvasAllocateImage(outputPixelRect.size(), QImage::Format_ARGB32_Premultiplied);
+        snowCanvasAllocateZeroedImage(outputPixelRect.size(), QImage::Format_ARGB32_Premultiplied);
     if (output.isNull())
         return {};
-    output.fill(Qt::transparent);
     const QRect visible = outputPixelRect.intersected(QRect(QPoint{}, outputSize));
     // Keep the original horizontal span origin: clipping it can alter Qt's fixed-point
     // texture stepping. Integer vertical translation preserves the full-render sample phase.
@@ -304,11 +305,10 @@ QImage renderImageSourcesToImage(const QRectF& canvasRect, const QSize& outputSi
         std::max(qint64(1), qint64(8) * 1024 * 1024 / (qint64(outputSize.width()) * 4)));
     for (int top = visible.top(); top <= visible.bottom(); top += bandHeight) {
         const int height = std::min(bandHeight, visible.bottom() - top + 1);
-        QImage band = snowCanvasAllocateImage(QSize(outputSize.width(), height),
-                                              QImage::Format_ARGB32_Premultiplied);
+        QImage band = snowCanvasAllocateZeroedImage(QSize(outputSize.width(), height),
+                                                    QImage::Format_ARGB32_Premultiplied);
         if (band.isNull())
             return {};
-        band.fill(Qt::transparent);
         QPainter painter(&band);
         configureExportPainter(painter);
         painter.translate(0, -top);
@@ -334,9 +334,8 @@ QImage renderToImage(SnowRuntime runtime, const QRectF& virtualSelectionRect,
         return {};
     }
 
-    QImage output = snowCanvasAllocateImage(outputSize, QImage::Format_ARGB32_Premultiplied);
-    output.fill(Qt::transparent);
-    if (!projection.isValid()) {
+    QImage output = snowCanvasAllocateZeroedImage(outputSize, QImage::Format_ARGB32_Premultiplied);
+    if (output.isNull() || !projection.isValid()) {
         return output;
     }
 
@@ -395,11 +394,8 @@ QImage renderToImage(SnowRuntime runtime, const QRectF& virtualSelectionRect,
     // Even a subpixel rounding error can change coverage at the far edge.
     const bool pixelExactRasterSize = viewportRect.width() * rasterScale == outputSize.width() &&
                                       viewportRect.height() * rasterScale == outputSize.height();
-    if (!backgroundOverlay && preparedBackground.isNull() && sources.size() == 1 &&
-        sources.front().canvasRect == virtualSelectionRect && sources.front().coverage.isEmpty() &&
-        sources.front().image.format() == QImage::Format_ARGB32_Premultiplied &&
-        sources.front().image.devicePixelRatio() == 1.0 && rasterScale > 1.0 &&
-        projection.scaleX() == projection.scaleY() &&
+    if (!backgroundOverlay && preparedBackground.isNull() && !sources.isEmpty() &&
+        rasterScale > 1.0 && projection.scaleX() == projection.scaleY() &&
         QSizeF(viewportRect.size()) == virtualSelectionRect.size() && pixelExactRasterSize &&
         !snow_canvas_smart_erase::hasItems(smartErase) &&
         std::none_of(displayCache.sceneItems(),

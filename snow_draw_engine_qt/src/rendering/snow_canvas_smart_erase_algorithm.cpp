@@ -390,15 +390,16 @@ LevelResult fillLevel(const cv::Mat3f& source, const cv::Mat1b& hole, const cv::
         cv::resize(previous.image, enlarged, source.size(), 0, 0, cv::INTER_LINEAR);
         enlarged.copyTo(output, hole);
     }
-    cv::Mat1f distance = pixelMatrix<float>();
+    cv::Mat1f costs = pixelMatrix<float>();
     cv::Mat1i labels = pixelMatrix<int>();
-    cv::distanceTransform(pixelMatrixNot(donors), distance, labels, cv::DIST_L2, 5,
+    cv::distanceTransform(pixelMatrixNot(donors), costs, labels, cv::DIST_L2, 5,
                           cv::DIST_LABEL_PIXEL);
     snow::memory::PixelArray<cv::Point> nearest(candidates.size() + 1);
     for (const auto p : candidates)
         nearest.at(static_cast<std::size_t>(labels(p))) = p;
     auto matches = pixelMatrix<cv::Vec2i>(source.size(), cv::Vec2i(-1, -1));
-    auto costs = pixelMatrix<float>(source.size(), std::numeric_limits<float>::max());
+    // Search keeps the donor labels, so reuse the distance raster for patch costs.
+    costs.setTo(static_cast<double>(std::numeric_limits<float>::max()));
     // Counts are converted in place to penalties after each complete usage pass.
     auto reusePenalty = pixelMatrix<float>(source.size(), 0.0F);
     const float expectedUsage =
@@ -585,23 +586,31 @@ LevelResult fillLevel(const cv::Mat3f& source, const cv::Mat1b& hole, const cv::
                     const auto center = matches(y, x);
                     const auto anchor = source(center[1], center[0]);
                     const float tolerance = std::clamp(variation(y, x) * 0.25F, 1.5F, 10.0F);
-                    for (int dy = -radius; dy <= radius; ++dy) {
-                        for (int dx = -radius; dx <= radius; ++dx) {
-                            const int nx = x + dx, ny = y + dy;
-                            if (nx < 0 || ny < 0 || nx >= source.cols || ny >= source.rows ||
-                                !hole(ny, nx))
+                    const float toleranceSquared = tolerance * tolerance;
+                    const auto targetGuide = guide(y, x);
+                    const int firstX = std::max(0, x - radius);
+                    const int lastX = std::min(x + radius, source.cols - 1);
+                    const int lastY = std::min(y + radius, source.rows - 1);
+                    for (int ny = std::max(0, y - radius); ny <= lastY; ++ny) {
+                        const int dy = ny - y;
+                        const auto* holeRow = hole.ptr<unsigned char>(ny);
+                        const auto* matchRow = matches.ptr<cv::Vec2i>(ny);
+                        const auto* costRow = costs.ptr<float>(ny);
+                        for (int nx = firstX; nx <= lastX; ++nx) {
+                            if (!holeRow[nx])
                                 continue;
-                            const auto donor = matches(ny, nx);
+                            const auto donor = matchRow[nx];
                             if (donor[0] < 0)
                                 continue;
-                            const auto value = source(donor[1] - dy, donor[0] - dx);
-                            const auto difference =
-                                guide(donor[1] - dy, donor[0] - dx) - guide(y, x);
+                            const int sampleX = donor[0] - (nx - x);
+                            const int sampleY = donor[1] - dy;
+                            const auto value = source(sampleY, sampleX);
+                            const auto difference = guide(sampleY, sampleX) - targetGuide;
                             const auto detailDifference = value - anchor;
-                            const float w = 1.0F / ((1.0F + costs(ny, nx)) *
+                            const float w = 1.0F / ((1.0F + costRow[nx]) *
                                                     (1.0F + difference.dot(difference) / 100.0F) *
                                                     (1.0F + detailDifference.dot(detailDifference) /
-                                                                (tolerance * tolerance)));
+                                                                toleranceSquared));
                             sum += value * w;
                             weight += w;
                         }
@@ -731,16 +740,19 @@ static Result reconstructWithCancellation(const SnowCanvasSceneItem& item,
             painter.setWorldTransform(mapping);
             painter.fillPath(shape, Qt::white);
         }
-        auto hole = pixelMatrix<unsigned char>(cv::Size(size.width(), size.height()));
+        // The antialiased mask is consumed once. Threshold it in place and keep
+        // the owning image alive for the OpenCV view and its pyramid crop.
+        cv::Mat1b hole(size.height(), size.width(), mask.bits(),
+                       static_cast<std::size_t>(mask.bytesPerLine()));
         auto coverage = pixelMatrix<unsigned char>(hole.size());
         auto rgb = pixelMatrix<cv::Vec3f>(hole.size());
         for (int y = 0; y < size.height(); ++y) {
             checkCancelled(cancelled);
             const auto* row = reinterpret_cast<const QRgb*>(original.constScanLine(y));
-            const auto* maskRow = mask.constScanLine(y);
+            auto* holeRow = hole.ptr<unsigned char>(y);
             for (int x = 0; x < size.width(); ++x) {
                 coverage(y, x) = qAlpha(row[x]) > 0 ? 255 : 0;
-                hole(y, x) = maskRow[x] > 0 && coverage(y, x) ? 255 : 0;
+                holeRow[x] = holeRow[x] > 0 && coverage(y, x) ? 255 : 0;
                 rgb(y, x) = cv::Vec3f(static_cast<float>(qRed(row[x])) / 255.0F,
                                       static_cast<float>(qGreen(row[x])) / 255.0F,
                                       static_cast<float>(qBlue(row[x])) / 255.0F);
@@ -758,7 +770,6 @@ static Result reconstructWithCancellation(const SnowCanvasSceneItem& item,
         if (before.isNull())
             return {};
         original = {};
-        mask = {};
         if (diagnostics) {
             diagnostics->workingSize = size;
             diagnostics->croppedSize = size;

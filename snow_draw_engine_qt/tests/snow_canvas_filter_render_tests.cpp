@@ -2270,8 +2270,8 @@ void scaledFilteredExportMatchesPreparedBackdrop() {
                  R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[8,4,30,20],"style":{"filter":"gaussian_blur","strength":0.5}}]})"))
              .isEmpty(),
         "the scaled export fixture includes a blur");
-    const auto check = [&](const QRectF& frame, const QImage& source, const QSize& outputSize) {
-        const QList<CanvasExportSource> sources{{source, frame}};
+    const auto check = [&](const QRectF& frame, const QList<CanvasExportSource>& sources,
+                           const QSize& outputSize) {
         const auto prepared =
             SnowCanvasRuntime::renderImageSourcesToImage(frame, outputSize, sources);
         const auto expected = runtime.renderToImage(frame, outputSize, sources, prepared);
@@ -2285,14 +2285,21 @@ void scaledFilteredExportMatchesPreparedBackdrop() {
     for (int y = 0; y < source.height(); ++y)
         for (int x = 0; x < source.width(); ++x)
             source.setPixelColor(x, y, QColor(x * 4, y * 6, (x * y) % 256, (x + y * 9) % 256));
-    for (const QSize size : {QSize(75, 50), QSize(90, 60), QSize(120, 80)})
-        check(frame, source, size);
+    QImage overlay = source.copy(0, 0, 32, 24);
+    overlay.setDevicePixelRatio(2.0);
+    for (const QSize size : {QSize(75, 50), QSize(90, 60), QSize(120, 80)}) {
+        check(frame, {{source, frame}}, size);
+        check(
+            frame,
+            {{source, frame}, {overlay, QRectF(15.75, 5.5, 30, 20), QRectF(21.5, 6.75, 21.25, 15)}},
+            size);
+    }
 
     // These scale factors round the projected extent to opposite sides of an integer.
     const QRectF smallFrame(0.25, -0.5, 25, 25);
     const QImage smallSource = source.copy(0, 0, 7, 10);
     for (const int side : {28, 29})
-        check(smallFrame, smallSource, QSize(side, side));
+        check(smallFrame, {{smallSource, smallFrame}}, QSize(side, side));
 }
 
 void annotatedExportUsesDirectSourceFastPath() {
@@ -3328,6 +3335,56 @@ void mixedEffectsPreservePaintOrderAcrossTiles() {
                     sparse == render(separated, dpr, true, true),
                 "culling a distant matching effect must not reorder the remaining effects");
     }
+}
+
+void groupedFilterMasksMatchAcrossFullAndPartialPaints() {
+    constexpr qreal dpr = 1.25;
+    const QSize viewportSize(32, 32);
+    QImage background(viewportSize * dpr, QImage::Format_ARGB32_Premultiplied);
+    background.setDevicePixelRatio(dpr);
+    background.fill(Qt::black);
+
+    SceneDisplayInfo info{};
+    info.surface_width = viewportSize.width();
+    info.surface_height = viewportSize.height();
+    info.camera_center_x = viewportSize.width() / 2.0;
+    info.camera_center_y = viewportSize.height() / 2.0;
+    info.camera_zoom = 1.0;
+
+    const auto inversion = [](const QRectF& bounds, double opacity) {
+        SnowSceneDisplayItem item{};
+        item.kind = SNOW_SCENE_DISPLAY_ITEM_FILTER;
+        item.center_x = bounds.center().x();
+        item.center_y = bounds.center().y();
+        item.width = bounds.width();
+        item.height = bounds.height();
+        item.filter = snow_filter_render_spec_resolve(3, 1.0);
+        item.opacity = opacity;
+        return SnowCanvasSceneItem(item);
+    };
+    // The inner rectangle has device-aligned edges even when the mask origin shifts.
+    const SnowCanvasSceneItem items[]{
+        inversion(QRectF(5.7, 10.6, 14.22, 19.13), 0.63),
+        inversion(QRectF(9 / dpr, 15 / dpr, 5 / dpr, 8 / dpr), 0.505)};
+    const auto paint = [&](QImage& image, const QRect& exposed) {
+        QPainter painter(&image);
+        const QRegion damage(exposed);
+        painter.setClipRegion(damage);
+        snow_canvas_renderer::renderSceneItems(
+            {&painter, &info, items, 2, damage, nullptr, 0, &background});
+        const auto diagnostics = snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread();
+        require(diagnostics.batchedFilterCount == 1 && diagnostics.maskPixelCount > 0,
+                "both inversion rectangles must contribute to one raster mask");
+    };
+
+    QImage full(background.size(), background.format());
+    full.setDevicePixelRatio(dpr);
+    full.fill(Qt::transparent);
+    paint(full, QRect(QPoint(), viewportSize));
+
+    QImage partial = full;
+    paint(partial, QRect(0, 5, viewportSize.width(), viewportSize.height() - 5));
+    require(partial == full, "grouped filter mask coverage must be independent of repaint bounds");
 }
 
 void adjacentLayerBatchesEffectsAndKeepsSparseComponents() {
@@ -4379,6 +4436,7 @@ int main(int argc, char** argv) {
     runtimeExportUsesExactFractionalProjection();
     explicitRenderPlanValidatesBoundariesAndCrops();
     mixedEffectsPreservePaintOrderAcrossTiles();
+    groupedFilterMasksMatchAcrossFullAndPartialPaints();
     adjacentLayerBatchesEffectsAndKeepsSparseComponents();
     distantSameEffectFiltersUseIndependentSpatialGroups();
     filterSourceCacheKeepsOverlappingZBoundariesSeparate();
