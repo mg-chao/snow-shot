@@ -160,19 +160,19 @@ struct RegionMouseInput {
         QTimer::singleShot(0, QAbstractEventDispatcher::instance(), [callback] {
             require(callback(-1, WM_MOUSEMOVE, 0) == 17,
                     "unhandled mouse input must retain the next hook's result");
+            if (instance->sendButton) {
+                MSLLHOOKSTRUCT button{};
+                button.pt = {100, 120};
+                require(callback(HC_ACTION, WM_LBUTTONDOWN, reinterpret_cast<LPARAM>(&button)) ==
+                            17,
+                        "the region observer must forward button events");
+            }
             for (const POINT point :
                  {POINT{20, 30}, POINT{-40, -50}, POINT{-2147483647, 2147483647}}) {
                 MSLLHOOKSTRUCT input{};
                 input.pt = point;
                 require(callback(HC_ACTION, WM_MOUSEMOVE, reinterpret_cast<LPARAM>(&input)) == 17,
                         "observing movement must never consume system input");
-            }
-            if (instance->sendButton) {
-                MSLLHOOKSTRUCT button{};
-                button.pt = {100, 120};
-                require(callback(HC_ACTION, WM_LBUTTONDOWN, reinterpret_cast<LPARAM>(&button)) ==
-                            17,
-                        "the movement observer must forward button events");
             }
             instance->observed.release();
         });
@@ -244,7 +244,7 @@ void regionObservationNeverWaitsForTheGui() {
                         "coalesced routing must retain the newest signed desktop coordinates");
                 ++deliveries;
             },
-            input.api(), RecordingRegionInputRouter::Events::Movement);
+            input.api());
         // Deliberately do not pump the GUI: this represents lazy settings creation
         // or any other synchronous UI work while the recording region is editable.
         require(input.observed.tryAcquire(1, 1000),
@@ -907,6 +907,14 @@ void followPanningKeepsItsBackingSize() {
         require(area.captureViewport() == viewport && area.recordingRegion() == selected,
                 "stable border backing must retain the captured viewport and original selection");
     }
+    const QRectF settled = area.captureViewport();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+    events.painted = {};
+    for (int tick = 0; tick < 12; ++tick)
+        area.setCaptureViewport(settled);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::UpdateRequest);
+    require(events.resizes == 0 && events.painted.isEmpty(),
+            "repeated settled guide positions schedule no resize or paint");
     area.setCaptureViewport(QRectF(selected.topLeft(), QSizeF(180.5, 120.25)));
     QCoreApplication::processEvents();
     require(area.size() != initial && events.resizes > 0,

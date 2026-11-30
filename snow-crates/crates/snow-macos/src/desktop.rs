@@ -235,6 +235,7 @@ pub struct TargetCapabilities {
 }
 #[derive(Clone)]
 pub struct DesktopFrame {
+    pub follow_sample: Option<snow_media::follow_mouse::FollowSample>,
     pub image: PixelBuffer,
     pub transform: DesktopTransform,
     pub generation: u64,
@@ -602,12 +603,12 @@ impl DesktopSession {
         };
         let mut pending_content = None;
         let follow = if config.follow_mouse {
-            let (follow, content) = follow::FollowState::new(&config, &plan)?;
+            let (mut follow, content) = follow::FollowState::new(&config, &plan)?;
             let point = follow::cursor_position().unwrap_or((
                 follow.nominal.x + follow.nominal.width * 0.5,
                 follow.nominal.y + follow.nominal.height * 0.5,
             ));
-            plan.transform.source = follow.viewport(point)?;
+            plan.transform.source = follow.initialize_viewport(point, Instant::now())?;
             plan.sources = vec![SourcePlan {
                 target: Target::Display(follow.display.id),
                 process_id: None,
@@ -1337,6 +1338,7 @@ impl DesktopSession {
                 .compose(&layers, self.config.opaque)?
         };
         Ok(DesktopFrame {
+            follow_sample: self.follow.as_ref().and_then(follow::FollowState::sample),
             image,
             transform: self.plan.transform,
             generation: self.generation,

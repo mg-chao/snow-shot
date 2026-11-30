@@ -438,6 +438,30 @@ typedef struct SnowRecordingCaptureViewport {
 uint8_t snow_recording_session_capture_viewport(const SnowRecordingSession* session,
                                                 SnowRecordingCaptureViewport* viewport);
 
+typedef struct SnowRecordingDesktopRect {
+    double x;
+    double y;
+    double width;
+    double height;
+} SnowRecordingDesktopRect;
+
+typedef struct SnowRecordingFollowSnapshot {
+    uint64_t sequence;
+    uint64_t sampled_at_us;
+    uint64_t display_id;
+    SnowRecordingDesktopRect display_bounds;
+    SnowRecordingDesktopRect crop;
+    double target_x;
+    double target_y;
+} SnowRecordingFollowSnapshot;
+/* Last accepted follow frame, in desktop pixels on Windows and points on macOS.
+ * display_id is the session's HMONITOR or CGDirectDisplayID. target is the latched
+ * destination crop origin. Sample time is monotonic microseconds since session creation;
+ * sequence orders accepted observations, including across asynchronous display handoffs.
+ * Reusing a frame preserves its sample. Same availability and lifetime as capture_viewport. */
+uint8_t snow_recording_session_follow_snapshot(const SnowRecordingSession* session,
+                                               SnowRecordingFollowSnapshot* snapshot);
+
 /* Copies all IDs immediately. Required windows must appear in the native content snapshot. */
 uint8_t snow_recording_session_request_exclusions(SnowRecordingSession* session,
                                                   const SnowCaptureExclusions* exclusions,

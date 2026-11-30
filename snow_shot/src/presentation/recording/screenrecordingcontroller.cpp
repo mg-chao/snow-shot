@@ -8,7 +8,6 @@
 #include "recordingeffectpreview.h"
 #include "recordingaudiogainpopover.h"
 #include "recordingcountdownoverlay.h"
-#include "recordingregioninputrouter.h"
 #include "../tools/screenshotfloatingtoolpalettenative.h"
 #include "recordingpopupexclusions.h"
 #include "widgets/popover.h"
@@ -94,7 +93,10 @@
 namespace {
 constexpr int kDurationTickMilliseconds = 100;
 constexpr int kCountdownTickMilliseconds = 16;
-constexpr auto kMinimumFollowGuideIdleDelay = std::chrono::milliseconds(150);
+
+QRectF desktopRect(const SnowRecordingDesktopRect& rect) {
+    return {rect.x, rect.y, rect.width, rect.height};
+}
 
 uint32_t recordingCaptureBackendPreference(const snow_shot::storage::RecordingSettings& settings) {
 #ifdef Q_OS_MACOS
@@ -594,11 +596,6 @@ struct ScreenRecordingController::Impl {
             areaWindow, &ScreenRecordingAreaWindow::captureSurfaceChanged,
             uiSession->connections.get(), [this] { refreshAreaCaptureExclusion(); },
             Qt::QueuedConnection);
-        QObject::connect(areaWindow, &ScreenRecordingAreaWindow::followPointerMoved,
-                         uiSession->connections.get(), [this](const QPoint& position) {
-                             if (tracksFollowPointer())
-                                 followPointer(position, followNow());
-                         });
         QObject::connect(areaWindow->canvas(), &SnowCanvasWidget::historyStateChanged,
                          uiSession->connections.get(), [this] {
                              automationRevision = snow_shot::presentation::nextAutomationRevision();
@@ -664,7 +661,7 @@ struct ScreenRecordingController::Impl {
                     ScreenshotToolPalette::RecordingBusyOperation::Starting);
     }
 
-    bool tracksFollowPointer() const {
+    bool tracksFollowCrop() const {
         return areaWindow && recordingSession && followMouse && !trimRequested && !sessionEnding &&
                !sessionStatus.busy() &&
                sessionStatus.state() == ScreenshotToolPalette::RecordingState::Recording;
@@ -673,10 +670,6 @@ struct ScreenRecordingController::Impl {
     void stopFollowTracking() {
         captureViewportTimer.stop();
         followGuideTick.reset();
-        lastFollowPointer.reset();
-        followGuideIdleSince.reset();
-        if (areaWindow)
-            areaWindow->setFollowPointerTracking(false);
     }
 
     void syncAreaPresentation() {
@@ -697,11 +690,10 @@ struct ScreenRecordingController::Impl {
             areaWindow->show();
             areaWindow->raise();
         }
-        if (!tracksFollowPointer()) {
+        if (!tracksFollowCrop()) {
             stopFollowTracking();
         } else if (!captureViewportTimer.isActive()) {
             pollCaptureViewport();
-            areaWindow->setFollowPointerTracking(true);
             captureViewportTimer.start();
         }
     }
@@ -714,49 +706,6 @@ struct ScreenRecordingController::Impl {
         return std::chrono::steady_clock::now();
     }
 
-    void followPointer(const QPoint& position, std::chrono::steady_clock::time_point now) {
-        if (lastFollowPointer == position)
-            return;
-        lastFollowPointer = position;
-        followGuideIdleSince = now;
-        if (!followScreen || !followGuide ||
-            !ScreenshotHalfOpenRect::fromRect(followScreenBounds).contains(position)) {
-            followGuideTick.reset();
-            return;
-        }
-        followGuide->track(position);
-        if (followGuide->isMoving()) {
-            if (!followGuideTick)
-                followGuideTick = now;
-        } else {
-            followGuideTick.reset();
-        }
-        placeFollowGuide();
-    }
-
-    void advanceFollowGuide(std::chrono::steady_clock::time_point now) {
-        if (!followGuideTick || !followScreen)
-            return;
-        followGuide->advance(now - *followGuideTick);
-        if (followGuide->isMoving())
-            followGuideTick = now;
-        else
-            followGuideTick.reset();
-        placeFollowGuide();
-    }
-
-    void placeFollowGuide() {
-        areaWindow->setCaptureViewport(followGuide->viewport(), followScreen.data());
-    }
-
-    std::optional<QPoint> currentFollowPointer() const {
-#ifdef SNOW_SHOT_TEST_HOOKS
-        if (followPointerReader)
-            return followPointerReader();
-#endif
-        return RecordingRegionInputRouter::cursorPosition();
-    }
-
     static QRect followDisplayBounds(const QScreen& screen) {
 #ifdef Q_OS_MACOS
         return screen.geometry();
@@ -766,75 +715,60 @@ struct ScreenRecordingController::Impl {
     }
 
     void pollCaptureViewport() {
-        if (!tracksFollowPointer())
+        if (!tracksFollowCrop())
             return;
 
-        const auto now = followNow();
-        // Pointer events move the guide immediately. Polling also covers missed events.
-        const auto pointer = currentFollowPointer();
-        QScreen* screen = followScreen.data();
-        QRect bounds;
-        QPointF center = followGuide ? followGuide->viewport().center() : QPointF();
-        SnowRecordingCaptureViewport viewport{};
-        ScreenshotHalfOpenRect source;
-        // Only a submitted capture rectangle can confirm a different display.
-        if (snow_recording_session_capture_viewport(recordingSession.get(), &viewport)) {
-            source = ScreenshotHalfOpenRect::fromEdges(
-                viewport.x, viewport.y, viewport.x + viewport.width, viewport.y + viewport.height);
-            if ((!screen || viewport.revision != captureViewportRevision) && !source.isEmpty()) {
-                const QPointF sourceCenter = source.center();
-                for (QScreen* candidate : QGuiApplication::screens()) {
-                    const QRect candidateBounds = followDisplayBounds(*candidate);
-                    if (!ScreenshotHalfOpenRect::fromRect(candidateBounds).contains(sourceCenter))
-                        continue;
-                    captureViewportRevision = viewport.revision;
-                    followGuideIdleSince = now;
-                    screen = candidate;
-                    bounds = candidateBounds;
-                    center = sourceCenter;
+        SnowRecordingFollowSnapshot sample{};
+        if (snow_recording_session_follow_snapshot(recordingSession.get(), &sample) &&
+            sample.sequence > followSnapshot.sequence) {
+            const QRectF crop = desktopRect(sample.crop);
+            const QRectF bounds = desktopRect(sample.display_bounds);
+            if (crop.isValid() && bounds.contains(crop.center())) {
+                if (followSnapshot.display_id != sample.display_id ||
+                    desktopRect(followSnapshot.display_bounds) != bounds)
+                    followScreen.clear();
+                followSnapshot = sample;
+            }
+        }
+        if (!followSnapshot.sequence)
+            return;
+
+        if (!followScreen) {
+            for (QScreen* screen : QGuiApplication::screens()) {
+                const bool matches = followSnapshot.display_id
+                                         ? ScreenshotGeometryMapper::nativeDisplayIdForScreen(
+                                               *screen) == followSnapshot.display_id
+                                         : QRectF(followDisplayBounds(*screen)) ==
+                                               desktopRect(followSnapshot.display_bounds);
+                if (matches) {
+                    followScreen = screen;
                     break;
                 }
             }
+            followGuideTick.reset();
+            if (!followScreen)
+                return;
         }
 
-        // The display bounds can change while the accepted crop stays identical.
-        if (screen && !bounds.isValid())
-            bounds = followDisplayBounds(*screen);
-        if (!bounds.isValid()) {
-            followGuideTick.reset();
+        const QRect bounds = followDisplayBounds(*followScreen);
+        if (!bounds.isValid())
             return;
-        }
 #ifdef Q_OS_MACOS
         const qreal scale = 1.0;
 #else
-        const qreal scale = screen->devicePixelRatio();
+        const qreal scale = followScreen->devicePixelRatio();
 #endif
-        if (followScreen != screen || followScreenBounds != bounds || followScreenScale != scale) {
-            followScreen = screen;
-            followScreenBounds = bounds;
-            followScreenScale = scale;
-            followGuide.emplace(recordingRegion.size(), bounds,
-                                pointer ? QPointF(*pointer) : center, followMouseSmoothMovement,
-                                followMouseReduceJitter, scale);
+        if (!followGuide)
+            followGuide.emplace(areaWindow->captureViewport().topLeft(), followMouseSmoothMovement);
+        followGuide->setCrop(desktopRect(followSnapshot.crop), bounds, scale);
+        const auto now = followNow();
+        if (followGuideTick)
+            followGuide->advance(now - *followGuideTick);
+        if (followGuide->isMoving())
+            followGuideTick = now;
+        else
             followGuideTick.reset();
-            lastFollowPointer = pointer;
-            followGuideIdleSince = now;
-            placeFollowGuide();
-            return;
-        }
-        if (pointer)
-            followPointer(*pointer, now);
-        advanceFollowGuide(now);
-        // A brief crossing can change the guide's dead zone between capture samples.
-        // Once both motion and input settle, use the accepted crop as the next anchor.
-        if (followMouseReduceJitter && !followGuideTick && followGuideIdleSince && pointer &&
-            now - *followGuideIdleSince >= followGuideIdleDelay &&
-            viewport.revision == captureViewportRevision && source.contains(*pointer) &&
-            ScreenshotHalfOpenRect::fromRect(bounds).contains(*pointer)) {
-            followGuide->recenter(source.center());
-            followGuideIdleSince.reset();
-            placeFollowGuide();
-        }
+        areaWindow->setCaptureViewport(followGuide->viewport(), followScreen.data());
     }
 
     void clearCountdown() {
@@ -1671,11 +1605,6 @@ struct ScreenRecordingController::Impl {
                 static_cast<uint32_t>(followMouseSmoothMovement),
                 static_cast<uint32_t>(followMouseReduceJitter),
             };
-            // Give low frame-rate capture time to sample and submit a settled crop.
-            followGuideIdleDelay =
-                qMax(kMinimumFollowGuideIdleDelay,
-                     std::chrono::ceil<std::chrono::milliseconds>(
-                         std::chrono::duration<double>(3.0 / config.capture_fps)));
             sessionLoopAnimatedImages = config.loop_animated_images != 0;
             const QDateTime outputTimestamp = QDateTime::currentDateTime();
             const QString directoryTemplate = settings.videoSaveDirectory();
@@ -2402,9 +2331,8 @@ struct ScreenRecordingController::Impl {
 
     void restoreRecordingCaptureVisibility() {
         stopFollowTracking();
-        captureViewportRevision = 0;
+        followSnapshot = {};
         followScreen.clear();
-        followScreenBounds = {};
         followGuide.reset();
         if (areaWindow)
             areaWindow->setFollowCaptureActive(false);
@@ -3069,17 +2997,11 @@ struct ScreenRecordingController::Impl {
     QRect captureRegion;
     QTimer durationTimer;
     QTimer captureViewportTimer;
-    uint64_t captureViewportRevision = 0;
+    SnowRecordingFollowSnapshot followSnapshot{};
     QPointer<QScreen> followScreen;
-    QRect followScreenBounds;
-    qreal followScreenScale = 1.0;
     std::optional<snow_shot::presentation::recording::ScreenRecordingFollowGuideMotion> followGuide;
     std::optional<std::chrono::steady_clock::time_point> followGuideTick;
-    std::optional<QPoint> lastFollowPointer;
-    std::optional<std::chrono::steady_clock::time_point> followGuideIdleSince;
-    std::chrono::milliseconds followGuideIdleDelay = kMinimumFollowGuideIdleDelay;
 #ifdef SNOW_SHOT_TEST_HOOKS
-    std::function<std::optional<QPoint>()> followPointerReader;
     std::function<std::chrono::steady_clock::time_point()> followClock;
 #endif
     bool areaCaptureExcluded = false;
@@ -3218,11 +3140,6 @@ struct ScreenRecordingController::Impl {
 void ScreenRecordingController::setCaptureExclusionSetterForTests(
     std::function<bool(QWidget*, bool)> setter) {
     m_impl->captureExclusionSetter = std::move(setter);
-}
-
-void ScreenRecordingController::setFollowPointerReaderForTests(
-    std::function<std::optional<QPoint>()> reader) {
-    m_impl->followPointerReader = std::move(reader);
 }
 
 void ScreenRecordingController::setFollowClockForTests(

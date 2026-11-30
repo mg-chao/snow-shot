@@ -144,6 +144,67 @@ pub unsafe extern "C" fn snow_recording_session_capture_viewport(
 }
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SnowRecordingDesktopRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl From<snow_media::geometry::DesktopRect> for SnowRecordingDesktopRect {
+    fn from(rect: snow_media::geometry::DesktopRect) -> Self {
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SnowRecordingFollowSnapshot {
+    sequence: u64,
+    sampled_at_us: u64,
+    display_id: u64,
+    display_bounds: SnowRecordingDesktopRect,
+    crop: SnowRecordingDesktopRect,
+    target_x: f64,
+    target_y: f64,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_session_follow_snapshot(
+    session: *const SnowRecordingSessionImpl,
+    output: *mut SnowRecordingFollowSnapshot,
+) -> u8 {
+    if output.is_null() {
+        return 0;
+    }
+    let snapshot = match unsafe { session.as_ref() }.and_then(|session| session.recording.as_ref())
+    {
+        Some(RecordingSessionKind::Direct(recording)) => recording.follow_snapshot(),
+        Some(RecordingSessionKind::Deferred(recording)) => recording.follow_snapshot(),
+        _ => None,
+    };
+    let Some(snapshot) = snapshot else { return 0 };
+    unsafe {
+        output.write(SnowRecordingFollowSnapshot {
+            sequence: snapshot.sequence,
+            sampled_at_us: snapshot.sampled_at.as_micros().min(u128::from(u64::MAX)) as u64,
+            display_id: snapshot.display_id,
+            display_bounds: snapshot.display_bounds.into(),
+            crop: snapshot.crop.into(),
+            target_x: snapshot.target.0,
+            target_y: snapshot.target.1,
+        });
+    }
+    1
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SnowRecordingAudioLevel {
     pub peak: f32,
@@ -2130,7 +2191,9 @@ mod tests {
 
     #[test]
     fn capture_viewport_ffi_is_unavailable_until_output_accepts_a_frame() {
-        let config = direct_config(c"viewport.mp4");
+        let mut config = direct_config(c"viewport.mp4");
+        config.capture_backend = 0;
+        config.follow_mouse = 1;
         for deferred in [false, true] {
             let config = parse_direct_recording_config(&config).unwrap();
             let recording = if deferred {
@@ -2157,6 +2220,24 @@ mod tests {
                 width: 300.5,
                 height: 150.75,
             };
+            let mut follow = SnowRecordingFollowSnapshot {
+                sequence: 99,
+                ..Default::default()
+            };
+            let untouched = follow;
+            assert_eq!(
+                unsafe { snow_recording_session_follow_snapshot(&session, &mut follow) },
+                0
+            );
+            assert_eq!(
+                unsafe { snow_recording_session_follow_snapshot(ptr::null(), &mut follow) },
+                0
+            );
+            assert_eq!(
+                unsafe { snow_recording_session_follow_snapshot(&session, ptr::null_mut()) },
+                0
+            );
+            assert_eq!(follow, untouched);
             let mut viewport = sentinel;
             assert_eq!(
                 unsafe { snow_recording_session_capture_viewport(&session, &mut viewport) },

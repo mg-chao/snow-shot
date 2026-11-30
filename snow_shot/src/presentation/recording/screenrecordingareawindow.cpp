@@ -238,15 +238,6 @@ void ScreenRecordingAreaWindow::setFollowCaptureActive(bool active) {
     applyInputMode();
 }
 
-void ScreenRecordingAreaWindow::setFollowPointerTracking(bool enabled) {
-    if (m_followPointerTracking == enabled)
-        return;
-    m_followPointerTracking = enabled;
-    m_regionInputRouter.reset();
-    if (enabled)
-        layoutRegionDragHandle();
-}
-
 void ScreenRecordingAreaWindow::setCaptureViewport(const QRectF& viewport, QScreen* screen) {
     if (!m_followCaptureActive || !viewport.isValid() || viewport.isEmpty())
         return;
@@ -568,13 +559,7 @@ void ScreenRecordingAreaWindow::layoutRegionDragHandle() {
     if (m_trimming || !editable) {
         if (m_regionDragHandle)
             m_regionDragHandle->hide();
-        if (!m_followCaptureActive || !m_followPointerTracking || !isVisible()) {
-            m_regionInputRouter.reset();
-        } else if (!m_regionInputRouter) {
-            m_regionInputRouter = std::make_unique<RecordingRegionInputRouter>(
-                [this](const QPoint& point) { emit followPointerMoved(point); },
-                RecordingRegionInputRouter::Events::Movement);
-        }
+        m_regionInputRouter.reset();
         return;
     }
     if (!m_regionDragHandle) {

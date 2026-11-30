@@ -183,6 +183,8 @@ class ScreenshotGeometryMapper final {
     displayPlacementGeometry(const CapturedDisplayModel* display,
                              const QRect& fallbackLogicalBounds = QRect());
     [[nodiscard]] static CapturedDisplayModel preCaptureDisplayModel(QScreen& screen);
+    // Session-local HMONITOR on Windows or CGDirectDisplayID on macOS.
+    [[nodiscard]] static quint64 nativeDisplayIdForScreen(const QScreen& screen);
     [[nodiscard]] static QRect physicalRectForScreen(const QScreen& screen);
     [[nodiscard]] static QRectF logicalRectFForPhysicalRect(const QRect& rect,
                                                             const QScreen* screen);

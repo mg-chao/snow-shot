@@ -38,25 +38,19 @@ struct ScreenRecordingAreaBorderGeometry {
 // Geometry uses physical desktop pixels on Windows and desktop points on macOS.
 class ScreenRecordingFollowGuideMotion {
   public:
-    ScreenRecordingFollowGuideMotion(const QSizeF& selectionSize, const QRectF& bounds,
-                                     const QPointF& cursor, bool smoothMovement, bool reduceJitter,
-                                     qreal physicalScale = 1.0);
-
-    void track(const QPointF& cursor);
+    ScreenRecordingFollowGuideMotion(const QPointF& displayedOrigin, bool smoothMovement);
+    void setCrop(const QRectF& crop, const QRectF& displayBounds, qreal physicalScale);
     void advance(std::chrono::duration<qreal> elapsed);
-    void recenter(const QPointF& center);
     [[nodiscard]] bool isMoving() const;
-    [[nodiscard]] QRectF viewport() const;
+    [[nodiscard]] QRectF viewport() const {
+        return m_viewport;
+    }
 
   private:
-    [[nodiscard]] QPointF centeredOrigin(const QPointF& center) const;
-
+    QRectF m_viewport;
     QRectF m_interior;
-    QSizeF m_size;
-    QPointF m_position;
     QPointF m_target;
     bool m_smoothMovement;
-    bool m_reduceJitter;
 };
 
 [[nodiscard]] int screenRecordingMinimumExtent(qreal physicalScale = 1.0);

@@ -617,6 +617,10 @@ impl DirectRecordingSession {
         self.capture_viewport.snapshot()
     }
 
+    pub fn follow_snapshot(&self) -> Option<crate::FollowSnapshot> {
+        self.capture_viewport.follow_snapshot()
+    }
+
     pub fn audio_control(&self) -> AudioControlHandle {
         self.audio_control.clone()
     }
@@ -2038,7 +2042,10 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     pipeline_timings.synthetic_overlay_frames += 1;
                 }
             }
-            capture_viewport.publish(frame.metadata().capture_transform());
+            capture_viewport.publish(
+                frame.metadata().capture_transform(),
+                frame.metadata().follow_sample(),
+            );
             overlay_was_active = active;
         }
     }
@@ -3803,7 +3810,7 @@ mod tests {
         });
         let transform = snow_media::geometry::DesktopTransform::new(
             snow_media::geometry::DesktopRect {
-                space: snow_media::geometry::DesktopSpace::PhysicalPixels,
+                space: state.pointer_viewport.unwrap().0.space,
                 x: -150.0,
                 y: 30.0,
                 width: 50.0,
