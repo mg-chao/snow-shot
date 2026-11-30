@@ -1040,6 +1040,13 @@ void ScreenshotController::Impl::createHistoryService() {
                     m_overlayCoordinator->applyDisplayModels(m_displaySession);
                 }
                 const bool smartSelecting = m_interaction.intelligentSelecting();
+                const bool hasConfirmedSelection =
+                    !smartSelecting && m_selection.hasPixelSelection();
+                m_captureState.sessionState = hasConfirmedSelection
+                                                  ? ScreenshotSessionState::Editing
+                                                  : ScreenshotSessionState::OverlayVisible;
+                if (m_overlayInputHandler != nullptr)
+                    m_overlayInputHandler->discardReselectionTool();
                 if (smartSelecting && m_overlayCoordinator != nullptr) {
                     m_overlayCoordinator->setCanvasInteractionEnabled(m_displaySession, false);
                 }
@@ -1808,7 +1815,10 @@ void ScreenshotController::Impl::createToolCommandWorkflow() {
         std::make_unique<ScreenshotToolCommandWorkflow>(ScreenshotToolCommandWorkflowContext{
             m_captureState,
             ScreenshotToolCommandActions{
-                [this]() { return m_selectorCoordinator->ready(); },
+                [this]() {
+                    return m_intelligentSelection.smartSelectionEnabled() &&
+                           m_selectorCoordinator->ready();
+                },
                 [this]() { m_selectorWorkflow->startRefresh(); },
                 [this](const QPoint& physicalPoint) {
                     static_cast<void>(m_selectorWorkflow->updateSelectionAt(physicalPoint));
@@ -2214,7 +2224,11 @@ void ScreenshotController::Impl::createOverlayInputPipeline() {
         [this]() { return m_historyService != nullptr && m_historyService->navigatePrevious(); },
         [this]() { return m_historyService != nullptr && m_historyService->navigateNext(); },
         [this]() {
-            return m_historyService != nullptr && m_historyService->returnToCurrentScreenshot();
+            if (!m_historyService || !m_historyService->viewingHistoricalScreenshot())
+                return false;
+            m_selectorCoordinator->resetHitTestState();
+            m_selectorWorkflow->returnToManualSelection();
+            return true;
         },
         [this](ScreenshotOverlayWindow* overlay, const QPointF& localPosition) {
             m_presentationServices->requestColorPickerPresentation(overlay, localPosition);

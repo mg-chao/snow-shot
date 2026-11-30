@@ -865,10 +865,8 @@ ScreenshotOverlayInputHandler::handleRightClick(ScreenshotOverlayWindow* overlay
 
     if (m_context.interaction.manualSelecting() || m_context.interaction.movingSelection()) {
         resetTransientShortcuts();
-        if (m_context.actions.returnToCurrentScreenshot()) {
-            restoreToolAfterReselection();
-            return ScreenshotOverlayRightClickResult::Handled;
-        }
+        if (m_context.actions.reselectHistoricalScreenshot())
+            return ScreenshotOverlayRightClickResult::ReselectingHistory;
         m_context.actions.returnToIntelligentSelection(physicalPoint);
         return ScreenshotOverlayRightClickResult::Handled;
     }

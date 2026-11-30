@@ -207,6 +207,21 @@ bool ScreenshotSelectorWorkflow::returnToSelection(const QPoint& physicalPoint) 
     return true;
 }
 
+void ScreenshotSelectorWorkflow::returnToManualSelection() {
+    m_context.intelligentSelection.setSmartSelectionSuppressed(true);
+    m_context.selection.clearSelection();
+    m_context.interaction.returnToSelectionMode(false);
+    m_context.captureState.sessionState = ScreenshotSessionState::OverlayVisible;
+    if (m_context.presentation.hideToolbar)
+        m_context.presentation.hideToolbar();
+    if (m_context.presentation.updateOverlayState)
+        m_context.presentation.updateOverlayState();
+    if (m_context.presentation.updateOverlayCursors)
+        m_context.presentation.updateOverlayCursors();
+    if (m_context.presentation.updateColorPicker)
+        m_context.presentation.updateColorPicker();
+}
+
 void ScreenshotSelectorWorkflow::handleTargetChanged() {
     m_context.intelligentSelection.resetTargetPreference();
 }

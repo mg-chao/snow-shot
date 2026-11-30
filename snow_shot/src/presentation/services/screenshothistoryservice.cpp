@@ -606,12 +606,8 @@ bool ScreenshotHistoryService::navigateNext() {
     return navigateTo(m_navigationIndex - 1);
 }
 
-bool ScreenshotHistoryService::returnToCurrentScreenshot() {
-    if (m_navigationInProgress || m_navigationIndex <= 0 || !m_liveEndpoint.has_value()) {
-        return false;
-    }
-    reapCompletedWrites();
-    return navigateTo(0);
+bool ScreenshotHistoryService::viewingHistoricalScreenshot() const {
+    return m_navigationIndex > 0;
 }
 
 bool ScreenshotHistoryService::navigateTo(int index) {
@@ -903,6 +899,8 @@ bool ScreenshotHistoryService::applyEntry(const ScreenshotHistoryEntry& entry) {
     m_context.selection = restoredSelection;
     resetSelectionNavigation();
     m_context.interaction.cancelDrag();
+    if (!entry.persistent)
+        m_context.intelligentSelection.setSmartSelectionSuppressed(false);
     bool requestIntelligentSelection = false;
     if (entry.persistent || !m_context.selection.hasPixelSelection()) {
         m_context.intelligentSelection.clearTransientState();
@@ -928,6 +926,8 @@ bool ScreenshotHistoryService::applyEntry(const ScreenshotHistoryEntry& entry) {
 
 void ScreenshotHistoryService::resetCaptureNavigation() {
     resetSelectionNavigation();
+    if (viewingHistoricalScreenshot())
+        m_context.intelligentSelection.setSmartSelectionSuppressed(false);
     ++m_navigationGeneration;
     if (m_navigationInProgress) {
         m_navigationInProgress = false;
