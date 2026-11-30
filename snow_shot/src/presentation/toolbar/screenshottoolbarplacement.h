@@ -19,7 +19,7 @@ namespace snow_shot::presentation {
     return ScreenshotGeometryMapper::anchoredToolbarPlacement(
         logicalPosition(selectionRect.bottomRight()),
         logicalPosition(QPointF(selectionRect.right, selectionRect.top)), toolbarGeometry.bottom,
-        toolbarGeometry.top, logicalBounds, gap);
+        toolbarGeometry.top, logicalBounds, gap, gap);
 }
 } // namespace snow_shot::presentation
 

@@ -211,7 +211,7 @@ class ScreenshotGeometryMapper final {
     anchoredToolbarPlacement(const QPoint& bottomRightAnchor, const QPoint& topRightAnchor,
                              const ScreenshotToolbarPlacementGeometry& bottomPlacement,
                              const ScreenshotToolbarPlacementGeometry& topPlacement,
-                             const QRect& bounds, int gap);
+                             const QRect& bounds, int gap, int fallbackRightAndBottomMargin = 0);
     [[nodiscard]] static QPointF logicalDragPositionForPhysicalPoint(
         const QPointF& globalLogicalPosition, const QPointF& physicalPosition,
         const QRect& ownerLogicalBounds, const QRect& ownerPhysicalBounds);
