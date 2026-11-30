@@ -201,6 +201,30 @@ impl CanonicalSurface {
         self.epoch = self.epoch.wrapping_add(1).max(1);
         self.continuity.invalidate();
         self.latest = None;
+        if self.resource.is_none() {
+            self.texture = None;
+            self.desc = None;
+        }
+    }
+
+    /// Publish a complete one-shot source held by the worker through readback.
+    pub fn borrow_complete(
+        &mut self,
+        source: &ID3D11Texture2D,
+        source_desc: D3D11_TEXTURE2D_DESC,
+        system_relative_time_hns: i64,
+        capture_time: Instant,
+    ) -> CaptureResult<ApplyOutcome> {
+        self.epoch = self.epoch.wrapping_add(1).max(1);
+        self.texture = Some(source.clone());
+        self.resource = None;
+        self.desc = Some(source_desc);
+        self.continuity.establish_complete(
+            SurfaceIdentity::from_desc(&source_desc),
+            system_relative_time_hns,
+            false,
+        );
+        self.publish(capture_time, system_relative_time_hns, Vec::new(), false)
     }
 
     pub fn apply(
@@ -333,9 +357,10 @@ impl CanonicalSurface {
         device: &ID3D11Device,
         source_desc: D3D11_TEXTURE2D_DESC,
     ) -> CaptureResult<()> {
-        let needs_recreate = self.desc.is_none_or(|current| {
-            SurfaceIdentity::from_desc(&current) != SurfaceIdentity::from_desc(&source_desc)
-        });
+        let needs_recreate = self.resource.is_none()
+            || self.desc.is_none_or(|current| {
+                SurfaceIdentity::from_desc(&current) != SurfaceIdentity::from_desc(&source_desc)
+            });
         if !needs_recreate {
             return Ok(());
         }

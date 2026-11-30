@@ -328,6 +328,13 @@ pub(crate) trait MonitorCapturer: Send {
     /// idle. This method is idempotent.
     fn release_capture_access(&mut self) {}
 
+    /// Close capture access and keep only preparation safe for the next snapshot.
+    /// Returning false leaves cleanup and preparation to the session.
+    #[cfg(windows)]
+    fn park_after_snapshot(&mut self) -> bool {
+        false
+    }
+
     /// Whether this capturer currently owns active OS capture access.
     fn capture_access_active(&self) -> bool {
         false
