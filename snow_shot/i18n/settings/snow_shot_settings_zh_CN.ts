@@ -1826,6 +1826,10 @@
             <translation>添加遮罩以高亮显示文本识别结果</translation>
         </message>
         <message>
+            <source>Add screenshot region</source>
+            <translation>添加截图区域</translation>
+        </message>
+        <message>
             <source>Adjust MP4 quality and file size</source>
             <translation>调整 MP4 画质和文件大小</translation>
         </message>
@@ -5296,6 +5300,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>描边颜色预设</translation>
+        </message>
+        <message>
+            <source>Subtract screenshot region</source>
+            <translation>减去截图区域</translation>
         </message>
         <message>
             <source>Switch window group</source>

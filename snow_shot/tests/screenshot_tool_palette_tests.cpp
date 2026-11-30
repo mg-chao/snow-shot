@@ -21208,6 +21208,22 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
     require(addRegion->toolTip() == QStringLiteral("Add screenshot region") &&
                 subtractRegion->toolTip() == QStringLiteral("Subtract screenshot region"),
             "region button labels");
+    const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
+    const auto addShortcut = QStringLiteral("add_screenshot_region");
+    const auto subtractShortcut = QStringLiteral("subtract_screenshot_region");
+    require(shortcuts.setShortcuts(addShortcut, {QStringLiteral("F6")}) &&
+                shortcuts.setShortcuts(subtractShortcut, {QStringLiteral("F7")}) &&
+                addRegion->toolTip() == shortcutTooltip(QStringLiteral("Add screenshot region"),
+                                                        {QStringLiteral("F6")}) &&
+                subtractRegion->toolTip() ==
+                    shortcutTooltip(QStringLiteral("Subtract screenshot region"),
+                                    {QStringLiteral("F7")}),
+            "region button tooltips must reflect configured shortcuts immediately");
+    require(shortcuts.setShortcuts(addShortcut, {}) &&
+                shortcuts.setShortcuts(subtractShortcut, {}) &&
+                addRegion->toolTip() == QStringLiteral("Add screenshot region") &&
+                subtractRegion->toolTip() == QStringLiteral("Subtract screenshot region"),
+            "clearing shortcuts must restore the region button labels");
     int cursorChanges = 0;
     int recaptures = 0;
     int hideChanges = 0;

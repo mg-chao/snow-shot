@@ -121,6 +121,8 @@ const QStringList& screenshotShortcutActionIds() {
             QStringLiteral("previous_screenshot_history"),
             QStringLiteral("next_screenshot_history"),
             QStringLiteral("duplicate_latest_region"),
+            QStringLiteral("add_screenshot_region"),
+            QStringLiteral("subtract_screenshot_region"),
             QStringLiteral("select_previously_selected_area"),
             QStringLiteral("select_next_previously_selected_area"),
             QStringLiteral("recapture"),

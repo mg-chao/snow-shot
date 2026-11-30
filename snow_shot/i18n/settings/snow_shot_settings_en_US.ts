@@ -1826,6 +1826,10 @@
             <translation>Add a mask to highlight text recognition results</translation>
         </message>
         <message>
+            <source>Add screenshot region</source>
+            <translation>Add screenshot region</translation>
+        </message>
+        <message>
             <source>Adjust MP4 quality and file size</source>
             <translation>Adjust MP4 quality and file size</translation>
         </message>
@@ -5296,6 +5300,10 @@
         <message>
             <source>Stroke color presets</source>
             <translation>Stroke color presets</translation>
+        </message>
+        <message>
+            <source>Subtract screenshot region</source>
+            <translation>Subtract screenshot region</translation>
         </message>
         <message>
             <source>Switch window group</source>

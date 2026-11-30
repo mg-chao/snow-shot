@@ -221,6 +221,8 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "screenshot_shortcuts/select_previously_selected_area",
     "screenshot_shortcuts/select_next_previously_selected_area",
     "screenshot_shortcuts/duplicate_latest_region",
+    "screenshot_shortcuts/add_screenshot_region",
+    "screenshot_shortcuts/subtract_screenshot_region",
     "screenshot_shortcuts/toggle_cursor_visibility",
     "screenshot_shortcuts/recapture",
     "screenshot_shortcuts/toggle_coordinate_mode",

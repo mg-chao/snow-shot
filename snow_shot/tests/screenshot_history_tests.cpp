@@ -6763,6 +6763,9 @@ void individualRegionSnapInput() {
 }
 
 void independentRegionInputAndShortcuts() {
+    using RegionOperation = ScreenshotSelectionModel::RegionOperation;
+    const auto add = QStringLiteral("add_screenshot_region");
+    const auto subtract = QStringLiteral("subtract_screenshot_region");
     const storage::ScreenshotShortcutSettings settings;
     const auto original = settings.allShortcuts();
     const auto restore = qScopeGuard([&] {
@@ -6786,9 +6789,14 @@ void independentRegionInputAndShortcuts() {
     ScreenshotInteractionState interaction;
     interaction.confirmSelection();
     int historyCalls = 0, confirmations = 0;
+    bool localInputAllowed = true;
+    bool recaptureBusy = false;
     QPoint cursor(150, 150);
     ScreenshotOverlayInputActions actions;
     actions.currentLogicalCursorPosition = [&] { return cursor; };
+    actions.localShortcutInputAllowed = [&] { return localInputAllowed; };
+    actions.regionOperationAvailable = [&] { return !recaptureBusy; };
+    actions.mainToolbarVisible = [] { return false; };
     actions.selectPreviousSelection = actions.selectNextPreviousSelection = [&] {
         ++historyCalls;
         return true;
@@ -6797,23 +6805,82 @@ void independentRegionInputAndShortcuts() {
     ScreenshotOverlayInputHandler handler(
         {capture, interaction, selection, intelligent, geometry, displays, actions});
     QWidget window;
+    window.show();
     snow_shot::presentation::WindowShortcutManager manager;
     manager.addScopeWindow(&window);
     ScreenshotOverlayShortcutController shortcuts(manager, handler, interaction, intelligent,
                                                   actions);
+    const auto press = [&](Qt::Key key) {
+        const bool handled = dispatchShortcut(window, key);
+        static_cast<void>(dispatchShortcutRelease(window, key));
+        return handled;
+    };
     selection.setSelectionRect(QRect(10, 10, 40, 40));
+    require(!press(Qt::Key_F6) && !press(Qt::Key_F7) && !handler.regionOperationActive(),
+            "region operations must have no default shortcuts");
+    require(settings.setShortcuts(add, {QStringLiteral("F6")}) &&
+                settings.setShortcuts(subtract, {QStringLiteral("F7")}),
+            "configure region operations after constructing the shortcut controller");
+    interaction.beginCapture();
+    require(!press(Qt::Key_F6), "region shortcuts require a confirmed selection");
+    interaction.confirmSelection();
+    interaction.setCanvasTool(ScreenshotActiveTool::Shape);
+    require(!press(Qt::Key_F7), "region shortcuts are unavailable with a drawing tool");
+    interaction.enterScrollingCapture();
+    require(!press(Qt::Key_F6), "scrolling capture owns the selection");
+    interaction.confirmSelection();
+    localInputAllowed = false;
+    require(!press(Qt::Key_F6), "region shortcuts must respect text input");
+    localInputAllowed = true;
+    recaptureBusy = true;
+    require(!press(Qt::Key_F7), "region shortcuts must wait for recapture to finish");
+    recaptureBusy = false;
+    handler.armCanvasColorSampling();
+    require(!press(Qt::Key_F6), "region shortcuts must respect active canvas color sampling");
+    handler.cancelCanvasColorSampling();
+    const auto suspension = manager.suspendInput();
+    require(!press(Qt::Key_F7), "a modal input suspension blocks region shortcuts");
+    manager.resumeInput(suspension);
+    require(!dispatchShortcut(window, Qt::Key_F6, Qt::NoModifier, true),
+            "repeated keypresses must not start a region operation");
     require(!dispatchShortcut(window, Qt::Key_Space, Qt::ControlModifier),
             "single-region Space retains its existing modifier eligibility");
     static_cast<void>(dispatchShortcutRelease(window, Qt::Key_Space, Qt::ControlModifier));
-    handler.beginRegionOperation(false);
+    require(press(Qt::Key_F6) && selection.regionOperation() == RegionOperation::Add,
+            "the configured add shortcut must enter add mode with the toolbar hidden");
+    require(!press(Qt::Key_F7) && selection.regionOperation() == RegionOperation::Add,
+            "the opposite shortcut must not interrupt an active region operation");
     handler.handleMousePress(nullptr, {80, 10});
     handler.handleMouseMove(nullptr, {119, 49});
     handler.handleMouseRelease(nullptr, {119, 49});
     require(selection.createdRegionCount() == 2 && interaction.movingSelection(),
             "confirming add preserves the multi-region session");
+    const auto addedSelection = selection;
+    const auto addedRegion = selection.selectionRegion();
+    require(press(Qt::Key_F7) && selection.regionOperation() == RegionOperation::Subtract &&
+                selection.confirmedRegion() == addedRegion,
+            "the subtract shortcut must enter subtract mode and preserve the base region");
+    require(dispatchShortcut(window, Qt::Key_Escape) &&
+                dispatchShortcutRelease(window, Qt::Key_Escape) &&
+                !handler.regionOperationActive() && selection.selectionRegion() == addedRegion,
+            "Esc must cancel subtraction and restore the selection");
+    require(settings.setShortcuts(subtract, {QStringLiteral("F8")}) && !press(Qt::Key_F7) &&
+                press(Qt::Key_F8) && selection.regionOperation() == RegionOperation::Subtract,
+            "the remapped shortcut must replace the previous binding immediately");
+    handler.handleMousePress(nullptr, {15, 15});
+    handler.handleMouseMove(nullptr, {29, 29});
+    handler.handleMouseRelease(nullptr, {29, 29});
+    require(!handler.regionOperationActive() &&
+                selection.selectionRegion() == addedRegion.subtracted(QRect(15, 15, 15, 15)),
+            "drawing a subtraction must remove only the selected pixels");
+    require(settings.setShortcuts(subtract, {}) && !press(Qt::Key_F8),
+            "clearing a binding must immediately disable its shortcut");
+    selection = addedSelection;
     const auto second = selection.regionAt({90, 20});
     handler.handleMousePress(nullptr, {90, 20});
     handler.handleMouseMove(nullptr, {110, 50});
+    require(!press(Qt::Key_F6) && !handler.regionOperationActive(),
+            "a region move drag must not be interrupted by the add shortcut");
     require(dispatchShortcut(window, Qt::Key_R) && selection.createdRegionCount() == 2,
             "duplication during a region drag is a consumed no-op");
     static_cast<void>(dispatchShortcutRelease(window, Qt::Key_R));
