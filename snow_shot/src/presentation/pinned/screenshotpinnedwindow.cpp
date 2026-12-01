@@ -10866,6 +10866,9 @@ void ScreenshotPinnedWindow::retranslateCloseConfirmations() {
         return;
     const auto& batch = *m_pendingCloseBatch;
     auto* modal = batch.modal.data();
+    const bool singleWindow =
+        (batch.command == CloseCommand::Close || batch.command == CloseCommand::Destroy) &&
+        !batch.selectionRevision;
     if (batch.destroy()) {
         if (batch.command == CloseCommand::DestroyDisplayed)
             modal->setWindowTitle(tr("Destroy displayed windows"));
@@ -10873,8 +10876,10 @@ void ScreenshotPinnedWindow::retranslateCloseConfirmations() {
             modal->setWindowTitle(tr("Destroy selected windows"));
         else
             modal->setWindowTitle(tr("Destroy pinned window"));
-        modal->setText(
-            tr("Destroy %n pinned window(s)? This action cannot be undone", nullptr, batch.count));
+        modal->setText(singleWindow
+                           ? tr("Destroy this pinned window? This action cannot be undone")
+                           : tr("Destroy %n pinned window(s)? This action cannot be undone",
+                                nullptr, batch.count));
         modal->setAcceptText(tr("Destroy"));
     } else {
         if (batch.command == CloseCommand::CloseOthers)
@@ -10882,7 +10887,8 @@ void ScreenshotPinnedWindow::retranslateCloseConfirmations() {
         else
             modal->setWindowTitle(batch.count == 1 ? tr("Close pinned window")
                                                    : tr("Close pinned windows"));
-        modal->setText(tr("Close %n pinned window(s)?", nullptr, batch.count));
+        modal->setText(singleWindow ? tr("Close this pinned window?")
+                                    : tr("Close %n pinned window(s)?", nullptr, batch.count));
         modal->setAcceptText(tr("Close"));
     }
     modal->setRejectText(tr("Cancel"));
