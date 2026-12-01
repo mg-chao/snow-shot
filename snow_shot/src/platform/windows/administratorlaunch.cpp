@@ -23,9 +23,8 @@
 #include <future>
 #include <stdexcept>
 #ifdef Q_OS_WIN
-#include <qt_windows.h>
+#include "administratorlaunch_p.h"
 #include <sddl.h>
-#include <shellapi.h>
 #include <taskschd.h>
 #include <shldisp.h>
 #include <exdisp.h>
@@ -426,13 +425,7 @@ LaunchResult launchHelper(const QString& pipe) {
     const QString args = QStringLiteral("--administrator-helper %1 %2")
                              .arg(QString::number(QCoreApplication::applicationPid()), pipe);
     const std::wstring path = executablePath().toStdWString(), parameters = args.toStdWString();
-    SHELLEXECUTEINFOW info{};
-    info.cbSize = sizeof(info);
-    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
-    info.lpVerb = L"runas";
-    info.lpFile = path.c_str();
-    info.lpParameters = parameters.c_str();
-    info.nShow = SW_HIDE;
+    auto info = detail::administratorHelperLaunchInfo(path.c_str(), parameters.c_str());
     return ShellExecuteExW(&info) ? LaunchResult{info.hProcess, 0}
                                   : LaunchResult{nullptr, GetLastError()};
 }

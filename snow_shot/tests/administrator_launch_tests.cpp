@@ -1,7 +1,7 @@
 #include "snow_shot/platform/windows/administratorlaunch.h"
 #include <QCoreApplication>
 #ifdef Q_OS_WIN
-#include <qt_windows.h>
+#include "../src/platform/windows/administratorlaunch_p.h"
 #include <aclapi.h>
 #include <sddl.h>
 #endif
@@ -237,6 +237,13 @@ void translations() {
     QCoreApplication::removeTranslator(&translator);
 }
 #ifdef Q_OS_WIN
+void administratorRestartWindowVisibility() {
+    const auto info =
+        detail::administratorHelperLaunchInfo(L"snow_shot.exe", L"--administrator-helper 1 pipe");
+    require(info.nShow == SW_SHOWNORMAL,
+            "the elevated helper must let its first GUI window become visible after restart");
+}
+
 QString registryValue(const QString& path) {
     wchar_t command[2048];
     DWORD bytes = sizeof(command);
@@ -387,6 +394,9 @@ int main(int argc, char** argv) {
         startupRestartGuard();
         accountIdentity();
         translations();
+#ifdef Q_OS_WIN
+        administratorRestartWindowVisibility();
+#endif
         startupRunValueReconciliation();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
