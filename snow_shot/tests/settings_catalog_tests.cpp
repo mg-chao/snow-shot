@@ -1317,6 +1317,10 @@ void builtInCatalogIsCompleteAndValid() {
         firstToolbarGroupButton != nullptr &&
             firstToolbarGroupButton->configurationKey ==
                 QStringLiteral("drawing/always_show_first_toolbar_group_button") &&
+            firstToolbarGroupButton->description.translated() ==
+                QStringLiteral("Each group's main button shows the active tool's icon and tooltip. "
+                               "When the group has no active tool, it shows the first item in its "
+                               "popover.") &&
             std::get<settings::SettingsSwitchDefinition>(firstToolbarGroupButton->payload)
                     .binding ==
                 settings::SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton &&

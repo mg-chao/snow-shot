@@ -3046,6 +3046,10 @@
             <translation>Дублировать последнюю область</translation>
         </message>
         <message>
+            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
+            <translation>Главная кнопка группы показывает значок и подсказку активного инструмента. Если в группе нет активного инструмента, она показывает первый элемент всплывающей панели.</translation>
+        </message>
+        <message>
             <source>Edit images</source>
             <translation>Редактировать изображения</translation>
         </message>
@@ -3568,10 +3572,6 @@
         <message>
             <source>Keep the Snow Shot save dialog open after saving to show the result</source>
             <translation>Оставлять диалог сохранения Snow Shot открытым после сохранения, чтобы показать результат</translation>
-        </message>
-        <message>
-            <source>Keep the first button of each toolbar group visible instead of the last used button</source>
-            <translation>Показывать первую кнопку каждой группы панели инструментов вместо последней использованной</translation>
         </message>
         <message>
             <source>Keep the recognition process running to avoid startup delays. Uses memory while idle</source>

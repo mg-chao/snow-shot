@@ -2019,9 +2019,10 @@ SettingsItemDefinition drawingAlwaysShowFirstToolbarGroupButtonItem() {
     return switchItem(
         QStringLiteral("drawing.always-show-first-toolbar-group-button"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "Keep group main buttons visible"),
-        QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Keep the first button of each toolbar group visible instead of the last "
-                          "used button"),
+        QT_TRANSLATE_NOOP(
+            "SettingsCatalog",
+            "Each group's main button shows the active tool's icon and tooltip. "
+            "When the group has no active tool, it shows the first item in its popover."),
         QStringLiteral("drawing/always_show_first_toolbar_group_button"),
         SettingsSwitchBinding::DrawingAlwaysShowFirstToolbarGroupButton,
         {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Last used tool"))});

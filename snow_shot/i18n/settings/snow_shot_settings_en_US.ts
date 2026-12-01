@@ -3046,6 +3046,10 @@
             <translation>Duplicate latest region</translation>
         </message>
         <message>
+            <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
+            <translation>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</translation>
+        </message>
+        <message>
             <source>Edit images</source>
             <translation>Edit images</translation>
         </message>
@@ -3568,10 +3572,6 @@
         <message>
             <source>Keep the Snow Shot save dialog open after saving to show the result</source>
             <translation>Keep the Snow Shot save dialog open after saving to show the result</translation>
-        </message>
-        <message>
-            <source>Keep the first button of each toolbar group visible instead of the last used button</source>
-            <translation>Keep the first button of each toolbar group visible instead of the last used button</translation>
         </message>
         <message>
             <source>Keep the recognition process running to avoid startup delays. Uses memory while idle</source>
