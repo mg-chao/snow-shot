@@ -444,6 +444,9 @@ class ScreenshotPinnedWindowTestAccess {
         if (cropApplying(window))
             throw std::runtime_error("crop preparation did not complete");
     }
+    static void setAutomaticTextRecognition(ScreenshotPinnedWindow& window, bool enabled) {
+        window.m_automaticTextRecognition = enabled;
+    }
     static QRectF visibleCrop(const ScreenshotPinnedWindow& window) {
         return window.visibleCanvasRect();
     }
@@ -1318,6 +1321,13 @@ class ScreenshotPinnedWindowTestAccess {
     static const ScreenshotOcrPresentation&
     displayedRecognition(const ScreenshotPinnedWindow& window) {
         return *window.m_displayOcrPresentation;
+    }
+    static void selectRecognizedText(ScreenshotPinnedWindow& window, int end) {
+        auto& presentation = *window.m_displayOcrPresentation;
+        presentation.beginTextSelection(ScreenshotOcrTextPosition{0, 0});
+        presentation.updateTextSelection(ScreenshotOcrTextPosition{0, end});
+        presentation.finishTextSelection();
+        window.m_recognitionContent->updateOcrSelection();
     }
     static void setAirDropper(ScreenshotPinnedWindow& window, ScreenshotAirDropService* service) {
         window.m_airDropService = service;
@@ -3390,6 +3400,56 @@ void pinnedToolbarLayoutReloadsAndResetsIndependently() {
     ScreenshotPinnedWindowTestAccess::applyControllerEditMode(controller, false);
 }
 
+class DeferredShortcutRecognition final : public ScreenshotOcrRecognitionPort {
+  public:
+    RequestToken recognize(ScreenshotOcrRequest request, QObject*, Completion completion) override {
+        requests.push_back(std::move(request));
+        completions.push_back(std::move(completion));
+        return static_cast<RequestToken>(requests.size());
+    }
+    void cancel(RequestToken token) override {
+        cancelled.append(token);
+    }
+    bool reprioritize(RequestToken, ScreenshotOcrRequestPriority) override {
+        return true;
+    }
+    void complete(qsizetype index, const QString& text = {}) {
+        auto presentation = std::make_shared<ScreenshotOcrPresentation>();
+        const QRectF rect = requests.at(index).canvasRect;
+        presentation->selection = rect.toAlignedRect();
+        if (!text.isEmpty()) {
+            presentation->lines.push_back({text, 1.0,
+                                           QPolygonF{rect.topLeft(), rect.topRight(),
+                                                     rect.bottomRight(), rect.bottomLeft()}});
+        }
+        presentation->prepareForRendering();
+        completions.at(index)({presentation});
+    }
+
+    QVector<ScreenshotOcrRequest> requests;
+    QVector<Completion> completions;
+    QList<RequestToken> cancelled;
+};
+
+void pressPinnedOcrCopy(ScreenshotPinnedWindow& window) {
+    auto* canvas = window.findChild<SnowCanvasWidget*>();
+    window.activateWindow();
+    canvas->setFocus();
+    QApplication::processEvents();
+    sendShortcut(*canvas, Qt::Key_D, Qt::ShiftModifier);
+}
+
+bool pinnedOcrCopyLoading(ScreenshotPinnedWindow& window) {
+    auto* messages = adqt::widgets::AdMessageService::instance(&window);
+    if (!messages)
+        return false;
+    for (auto* handle : messages->findChildren<adqt::widgets::AdMessageHandle*>()) {
+        if (handle->isOpen() && handle->content() == QStringLiteral("Preparing text to copy…"))
+            return true;
+    }
+    return false;
+}
+
 void pinnedOcrCopyShortcut() {
     using Access = ScreenshotPinnedWindowTestAccess;
     const snow_shot::storage::ScreenshotShortcutSettings shortcuts;
@@ -3397,30 +3457,15 @@ void pinnedOcrCopyShortcut() {
     const auto restore = qScopeGuard([&] { shortcuts.setAllShortcutsAtomic(original); });
     const auto copyBinding = snow_shot::shortcuts::bindingFromKeyEvent(
         PhysicalKeyEvent(QEvent::KeyPress, Qt::Key_D, Qt::ShiftModifier, QStringLiteral("D")));
-    class Recognition final : public ScreenshotOcrRecognitionPort {
-      public:
-        QSize imageSize;
-        int requests = 0;
-        RequestToken recognize(ScreenshotOcrRequest request, QObject*,
-                               Completion complete) override {
-            ++requests;
-            imageSize = request.image.size();
-            complete({std::make_shared<ScreenshotOcrPresentation>()});
-            return 1;
-        }
-        void cancel(RequestToken) override {}
-        bool reprioritize(RequestToken, ScreenshotOcrRequestPriority) override {
-            return true;
-        }
-    };
     const QString previousClipboard = QStringLiteral("Previous clipboard");
+    auto* clipboard = QApplication::clipboard();
     for (const bool cached : {true, false}) {
-        Recognition recognition;
+        DeferredShortcutRecognition recognition;
         auto config = cachedOcrPinConfig(&recognition);
         if (!cached)
             config.recognitionResults = {};
         ScreenshotPinnedWindow window;
-        Access::hiddenSelectionOffscreen(window, config);
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
         require(
             shortcuts.setShortcuts(QStringLiteral("text_recognition_copy"), {copyBinding}) &&
                 shortcuts.setShortcuts(QStringLiteral("text_recognition"), {QStringLiteral("F9")}),
@@ -3429,57 +3474,64 @@ void pinnedOcrCopyShortcut() {
         auto* toggle = window.findChild<QAction*>(QStringLiteral("screenshotPinnedOcrAction"));
         require(toggle && toggle->text().endsWith(QStringLiteral("\tF9")),
                 "pinned text menu displays the shared recognition binding");
-        require(Access::crop(window, {900, 480, 40, 30}), "crop outside the recognized line");
-        Access::applyCrop(window);
-        auto* canvas = window.findChild<SnowCanvasWidget*>();
-        auto* session = Access::recognition(window);
-        const auto pressCopy = [&] {
-            window.activateWindow();
-            canvas->setFocus();
-            QApplication::processEvents();
-            QApplication::clipboard()->setText(previousClipboard);
-            sendShortcut(*canvas, Qt::Key_D, Qt::ShiftModifier);
-        };
-        pressCopy();
-        require(!session->active() && recognition.requests == 0 &&
-                    QApplication::clipboard()->text() == previousClipboard,
-                "a normal pin ignores OCR copy before annotation");
+        require(Access::crop(window, {900, 480, 40, 30}), "preview a crop outside the text");
+        clipboard->setText(previousClipboard);
+        pressPinnedOcrCopy(window);
+        if (!cached) {
+            require(pinnedOcrCopyLoading(window) && recognition.requests.size() == 1 &&
+                        recognition.requests.first().image.size() == QSize(320, 180) &&
+                        clipboard->text() == previousClipboard && !session->active(),
+                    "the hidden pin waits for OCR of the full image during crop preview");
+            require(Access::crop(window, {880, 465, 50, 40}),
+                    "change the crop preview while OCR is running");
+            pressPinnedOcrCopy(window);
+            require(recognition.requests.size() == 1 && pinnedOcrCopyLoading(window),
+                    "repeated presses reuse the pending OCR request");
+            recognition.complete(0);
+        }
+        const QString expected = cached ? QStringLiteral("Saved OCR") : QString{};
+        require(window.isVisible() && !session->active() && !toggle->isChecked() &&
+                    !window.findChild<ScreenshotPinnedEditController*>() &&
+                    clipboard->mimeData()->hasText() && clipboard->text() == expected &&
+                    !pinnedOcrCopyLoading(window),
+                "the full result copies quietly and leaves the image view and toolbar alone");
+        if (!cached) {
+            auto* messages = adqt::widgets::AdMessageService::instance(&window);
+            for (auto* handle : messages->findChildren<adqt::widgets::AdMessageHandle*>())
+                require(!handle->isOpen(), "empty recognition leaves no extra message");
+        }
 
         Access::editSelectionOffscreen(window, true);
         auto* editor = window.findChild<ScreenshotPinnedEditController*>();
         auto* palette = editor->toolbarWindow()->palette();
         require(palette->activateDrawingShortcut(QStringLiteral("shape")), "select a drawing tool");
-        pressCopy();
-        auto* view = window.findChild<ScreenshotRecognitionWindow*>();
-        const QString expectedText = cached ? QStringLiteral("Saved OCR") : QString{};
-        require(
-            window.isVisible() && view && view->isVisible() && session->active() &&
-                session->mode() == ScreenshotRecognitionSessionController::Mode::Text &&
-                !session->editing() && !session->translating() && !session->showOriginalImage() &&
-                toggle->isChecked() &&
-                palette->activeToolForTests() == ScreenshotToolPalette::Tool::Ocr &&
-                QApplication::clipboard()->mimeData()->hasText() &&
-                QApplication::clipboard()->text() == expectedText,
-            "annotation OCR copy selects OCR and copies the entire source, including empty text");
-        pressCopy();
-        require(view->isVisible() && session->active() &&
-                    QApplication::clipboard()->text() == expectedText &&
-                    recognition.requests == (cached ? 0 : 1) &&
-                    (cached || recognition.imageSize == QSize(40, 30)),
-                "repeating OCR copy reuses the result and stays in recognition");
-
+        clipboard->setText(previousClipboard);
+        pressPinnedOcrCopy(window);
+        require(editor->editMode() && editor->toolbarWindow()->isVisible() &&
+                    palette->activeToolForTests() == ScreenshotToolPalette::Tool::Shape &&
+                    !session->active() && clipboard->text() == expected &&
+                    recognition.requests.size() == (cached ? 0 : 1),
+                "the visible toolbar keeps its drawing tool while copying the cached full text");
         Access::editSelectionOffscreen(window, false);
-        pressCopy();
-        require(!editor->editMode() && session->active() && view->isVisible() &&
-                    QApplication::clipboard()->text() == previousClipboard,
-                "leaving annotation disables OCR copy even with results visible");
-        sendShortcut(*canvas, Qt::Key_F9);
-        require(!session->active(),
-                "the shared recognition shortcut hides results on a normal pin");
-        sendShortcut(*canvas, Qt::Key_F9);
-        require(session->active(), "the shared recognition shortcut shows results on a normal pin");
+        toggle->trigger();
+        clipboard->setText(previousClipboard);
+        pressPinnedOcrCopy(window);
+        require(session->active() && !editor->editMode() && clipboard->text() == expected,
+                "the shortcut keeps visible text open with the toolbar hidden");
 
         if (cached) {
+            auto* textView = window.findChild<ScreenshotRecognitionWindow*>();
+            require(textView, "the visible pin has a recognition view");
+            textView->setFocus();
+            QApplication::processEvents();
+            Access::selectRecognizedText(window, 5);
+            clipboard->setText(previousClipboard);
+            sendShortcut(*textView, Qt::Key_D, Qt::ShiftModifier);
+            require(clipboard->text() == expected &&
+                        Access::displayedRecognition(window).selectedText() ==
+                            QStringLiteral("Saved"),
+                    "the shortcut copies the full result and preserves the chosen text");
+
             auto& configuration =
                 snow_shot::storage::ApplicationStorage::instance().configuration();
             const auto borderKey = QStringLiteral("pin_to_screen_shortcuts/show_border");
@@ -3493,45 +3545,188 @@ void pinnedOcrCopyShortcut() {
                 return window.automationState().value(QStringLiteral("show_border")).toBool();
             };
             const auto originalBorder = borderVisible();
+            auto* canvas = window.findChild<SnowCanvasWidget*>();
             sendShortcut(*canvas, Qt::Key_F9);
             require(session->active() && borderVisible() != originalBorder &&
                         !toggle->text().endsWith(QStringLiteral("\tF9")),
                     "a legacy pin shortcut keeps its command and updates the OCR menu hint");
-            Access::editSelectionOffscreen(window, true);
-            pressCopy();
-            require(borderVisible() == originalBorder &&
-                        QApplication::clipboard()->text() == previousClipboard,
-                    "the dedicated pin command also wins over OCR copy while annotating");
+            clipboard->setText(previousClipboard);
+            pressPinnedOcrCopy(window);
+            require(borderVisible() == originalBorder && clipboard->text() == previousClipboard,
+                    "the dedicated pin binding takes precedence over OCR copy");
         }
     }
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    Recognition recognition;
-    auto config = cachedOcrPinConfig(&recognition);
-    auto translation =
-        std::make_shared<ScreenshotOcrPresentation>(*config.recognitionResults.text->presentation);
-    translation->setLineText(0, QStringLiteral("Saved translation"));
-    translation->prepareForRendering();
-    config.recognitionResults.translatedText = translation;
-    ScreenshotPinnedWindow window;
-    auto* session = Access::hiddenSelectionOffscreen(window, config);
-    materializePinnedMenuTree(window);
-    auto* translated =
-        window.findChild<QAction*>(QStringLiteral("screenshotPinnedTranslationResultsAction"));
-    require(translated, "the pin has a translation result");
-    translated->trigger();
-    Access::editSelectionOffscreen(window, true);
-    window.activateWindow();
-    auto* canvas = window.findChild<SnowCanvasWidget*>();
-    canvas->setFocus();
-    QApplication::processEvents();
-    sendShortcut(*canvas, Qt::Key_D, Qt::ShiftModifier);
-    require(QApplication::clipboard()->text() == QStringLiteral("Saved OCR") && session->active() &&
-                !session->translating() && !translated->isChecked() &&
-                window.persistenceSnapshot().textType ==
-                    snow_shot::storage::PinnedTextType::RecognitionResults,
-            "OCR copy switches a translated pin to its original recognition result");
-#endif
 }
+
+void pinnedCropRetiresPendingOcrCopy() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    const QString sentinel = QStringLiteral("Previous clipboard");
+    auto* clipboard = QApplication::clipboard();
+    for (bool automatic : {false, true}) {
+        DeferredShortcutRecognition recognition;
+        auto config = cachedOcrPinConfig(&recognition);
+        config.recognitionResults = {};
+        ScreenshotPinnedWindow window;
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
+        Access::setAutomaticTextRecognition(window, automatic);
+        require(Access::crop(window, {900, 480, 40, 30}), "preview the crop");
+        clipboard->setText(sentinel);
+        pressPinnedOcrCopy(window);
+        require(recognition.requests.size() == 1 && pinnedOcrCopyLoading(window),
+                "wait for the previous image");
+        Access::applyCrop(window);
+        recognition.complete(0, QStringLiteral("Retired OCR"));
+        require(!pinnedOcrCopyLoading(window) && recognition.cancelled.contains(1) &&
+                    !session->hasTextResult() && clipboard->text() == sentinel,
+                "late OCR from before the crop cannot populate the cache or clipboard");
+        if (automatic) {
+            translation_tests::waitUntil([&] { return recognition.requests.size() == 2; },
+                                         "prefetch OCR of the newly applied crop");
+            require(recognition.requests.last().priority == ScreenshotOcrRequestPriority::Prefetch,
+                    "the crop follows fresh-pin automatic recognition");
+        } else {
+            QApplication::processEvents();
+            require(recognition.requests.size() == 1,
+                    "an image view waits for a shortcut when automatic recognition is off");
+        }
+        pressPinnedOcrCopy(window);
+        require(recognition.requests.size() == 2 &&
+                    recognition.requests.last().image.size() == QSize(40, 30),
+                "the next copy uses only the cropped pixels and reuses any prefetch");
+        recognition.complete(1, QStringLiteral("Cropped OCR"));
+        require(clipboard->text() == QStringLiteral("Cropped OCR") && !session->active() &&
+                    !pinnedOcrCopyLoading(window),
+                "fresh cropped OCR copies while the view stays on the image");
+    }
+}
+
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+void pinnedTranslationCopyShortcut() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    using snow_shot::storage::PinnedTextType;
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
+    const auto configuration = settings.configuration();
+    const bool originalOverlay = settings.originalImageTranslationEnabled();
+    const bool originalCopyImage = settings.copyTranslationResultsAsImage();
+    const auto restore = qScopeGuard([&] {
+        settings.setConfiguration(configuration);
+        settings.setOriginalImageTranslationEnabled(originalOverlay);
+        settings.setCopyTranslationResultsAsImage(originalCopyImage);
+    });
+    require(settings.setConfiguration({QStringLiteral("en"), QStringLiteral("zh-Hans"),
+                                       QStringLiteral("general"), QStringLiteral("original")}) &&
+                settings.setCopyTranslationResultsAsImage(true),
+            "configure streamed translation and ordinary image copying");
+    auto* clipboard = QApplication::clipboard();
+    const QString sentinel = QStringLiteral("Previous clipboard");
+    {
+        auto config = cachedOcrPinConfig(nullptr);
+        config.restorePersistentState = true;
+        config.persistedTextType = PinnedTextType::TranslationResults;
+        auto translated = std::make_shared<ScreenshotOcrPresentation>(
+            *config.recognitionResults.text->presentation);
+        translated->setLineText(0, QStringLiteral("Saved translation"));
+        translated->prepareForRendering();
+        config.recognitionResults.translatedText = translated;
+        config.recognitionResults.translatedTextComplete = true;
+        ScreenshotPinnedWindow window;
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
+        clipboard->setText(sentinel);
+        pressPinnedOcrCopy(window);
+        require(clipboard->text() == QStringLiteral("Saved translation") &&
+                    !clipboard->mimeData()->hasImage() && !session->active(),
+                "a complete restored translation copies as plain text while hidden");
+    }
+    for (bool overlay : {false, true}) {
+        require(settings.setOriginalImageTranslationEnabled(overlay),
+                "choose the pin translation presentation");
+        translation_tests::Server server;
+        SnowShotApiClient api(server.url());
+        DeferredShortcutRecognition recognition;
+        auto config = cachedOcrPinConfig(&recognition);
+        config.tableRecognition = &api;
+        config.restorePersistentState = true;
+        config.persistedTextType = PinnedTextType::TranslationResults;
+
+        ScreenshotPinnedWindow window;
+        auto* session = Access::hiddenSelectionOffscreen(window, config);
+        clipboard->setText(sentinel);
+        pressPinnedOcrCopy(window);
+        translation_tests::waitUntil([&] { return server.streams.size() == 1; },
+                                     "start translation for a hidden pin");
+        server.delta(0, QStringLiteral("Full "));
+        pressPinnedOcrCopy(window);
+        require(pinnedOcrCopyLoading(window) && clipboard->text() == sentinel && !session->active(),
+                "partial translation and repeated presses keep the pin on its image");
+        server.delta(0, QStringLiteral("translation"));
+        server.finish(0);
+        translation_tests::waitUntil(
+            [&] { return clipboard->text() == QStringLiteral("Full translation"); },
+            "publish the complete translation");
+        require(server.streams.size() == 1 && !session->active() && !pinnedOcrCopyLoading(window),
+                "translation copy finishes without showing the translation view");
+        if (!overlay) {
+            Access::toggleTextResults(window);
+            Access::editSelectionOffscreen(window, true);
+            auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+            require(editor && editor->isVisible() && !editor->isReadOnly(),
+                    "the pin has a visible writable translation editor");
+            QWindowSystemInterface::handleFocusWindowChanged(window.windowHandle());
+            QWindowSystemInterface::flushWindowSystemEvents();
+            editor->setFocus();
+            require(QApplication::focusWidget() == editor, "focus the pin's translation editor");
+            editor->moveCursor(QTextCursor::End);
+            clipboard->setText(sentinel);
+            PhysicalKeyEvent typing(QEvent::KeyPress, Qt::Key_D, Qt::ShiftModifier,
+                                    QStringLiteral("D"));
+            QApplication::sendEvent(editor, &typing);
+            require(editor->toPlainText() == QStringLiteral("Full translationD") &&
+                        clipboard->text() == sentinel,
+                    "a configured typing key still edits the pinned translation");
+            sendShortcut(*editor, Qt::Key_Y, Qt::ControlModifier | Qt::ShiftModifier);
+            require(QApplication::focusWidget() == editor && session->translating() &&
+                        clipboard->text() == QStringLiteral("Full translation"),
+                    "the configured chord copies the full translation and leaves it focused");
+        }
+
+        ScreenshotPinnedWindow cropped;
+        auto* croppedSession = Access::hiddenSelectionOffscreen(cropped, config);
+        require(Access::crop(cropped, {900, 480, 40, 30}), "preview the translated pin crop");
+        Access::toggleTextResults(cropped);
+        translation_tests::waitUntil([&] { return server.streams.size() == 2; },
+                                     "start the visible translation of the old image");
+        clipboard->setText(sentinel);
+        pressPinnedOcrCopy(cropped);
+        server.delta(1, QStringLiteral("Retired translation"));
+        require(croppedSession->translating() && pinnedOcrCopyLoading(cropped),
+                "the copy waits for the visible translation job");
+        Access::applyCrop(cropped);
+        translation_tests::waitUntil([&] { return server.disconnected(1); },
+                                     "retire the old translation stream");
+        require(recognition.requests.size() == 1 && croppedSession->active() &&
+                    recognition.requests.first().image.size() == QSize(40, 30) &&
+                    !pinnedOcrCopyLoading(cropped) && clipboard->text() == sentinel,
+                "the crop retires the copy while refreshing the visible translation view");
+        recognition.complete(0, QStringLiteral("New source"));
+        translation_tests::waitUntil([&] { return server.streams.size() == 3; },
+                                     "translate the fresh recognized crop");
+        server.delta(2, QStringLiteral("Cropped translation"));
+        server.finish(2);
+        translation_tests::waitUntil(
+            [&] {
+                return croppedSession->cachedCompletedTranslationText() ==
+                       QStringLiteral("Cropped translation");
+            },
+            "complete translation of the applied crop");
+        require(croppedSession->translating() && clipboard->text() == sentinel,
+                "the retired copy never publishes the refreshed translation");
+        pressPinnedOcrCopy(cropped);
+        require(clipboard->text() == QStringLiteral("Cropped translation") &&
+                    croppedSession->translating() && server.streams.size() == 3,
+                "the new copy reuses the full translated crop and keeps its view");
+    }
+}
+#endif
 
 void pinnedEditingRecognitionShortcutsUsePaletteCommands(bool hiddenTools = false) {
     const snow_shot::storage::ScreenshotToolbarSettings toolbarSettings;
@@ -30752,6 +30947,17 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--ocr-copy-shortcut-only"))) {
             pinnedOcrCopyShortcut();
+            const auto copyShortcuts = snow_shot::storage::ScreenshotShortcutSettings();
+            require(copyShortcuts.setShortcuts(
+                        QStringLiteral("text_recognition_copy"),
+                        {snow_shot::shortcuts::bindingFromKeyEvent(PhysicalKeyEvent(
+                             QEvent::KeyPress, Qt::Key_D, Qt::ShiftModifier, QStringLiteral("D"))),
+                         QStringLiteral("Ctrl+Shift+Y")}),
+                    "configure the copy shortcut for crop and translation tests");
+            pinnedCropRetiresPendingOcrCopy();
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+            pinnedTranslationCopyShortcut();
+#endif
             runImageEditingOcrCopyShortcutTests();
             return 0;
         }

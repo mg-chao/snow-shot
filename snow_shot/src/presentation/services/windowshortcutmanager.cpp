@@ -701,6 +701,77 @@ bool WindowShortcutManager::focusAcceptsTextInput(QWidget* focusWidget) {
     return false;
 }
 
+bool WindowShortcutManager::shortcutPreservesTextEditing(const QKeyEvent& event) {
+    if (event.key() >= Qt::Key_F1 && event.key() <= Qt::Key_F35)
+        return true;
+
+    const auto modifiers = event.modifiers();
+    // Leave unmodified text, input-method keys, and editor navigation keys to the editor.
+    if (!(modifiers & (Qt::ControlModifier | Qt::MetaModifier)) ||
+        modifiers.testFlag(Qt::GroupSwitchModifier) || event.key() <= Qt::Key_Space ||
+        event.key() >= Qt::Key_Escape)
+        return false;
+    // AltGr can appear as Ctrl+Alt on Windows and still insert a printable character.
+    if (modifiers.testFlag(Qt::AltModifier) &&
+        std::ranges::any_of(event.text(), [](QChar character) { return character.isPrint(); }))
+        return false;
+
+    using enum QKeySequence::StandardKey;
+    constexpr QKeySequence::StandardKey editingKeys[] = {
+        Cut,
+        Copy,
+        Paste,
+        Undo,
+        Redo,
+        SelectAll,
+        Deselect,
+        Bold,
+        Italic,
+        Underline,
+        Backspace,
+        Delete,
+        DeleteStartOfWord,
+        DeleteEndOfWord,
+        DeleteEndOfLine,
+        DeleteCompleteLine,
+        MoveToNextChar,
+        MoveToPreviousChar,
+        MoveToNextWord,
+        MoveToPreviousWord,
+        MoveToNextLine,
+        MoveToPreviousLine,
+        MoveToNextPage,
+        MoveToPreviousPage,
+        MoveToStartOfLine,
+        MoveToEndOfLine,
+        MoveToStartOfBlock,
+        MoveToEndOfBlock,
+        MoveToStartOfDocument,
+        MoveToEndOfDocument,
+        SelectNextChar,
+        SelectPreviousChar,
+        SelectNextWord,
+        SelectPreviousWord,
+        SelectNextLine,
+        SelectPreviousLine,
+        SelectNextPage,
+        SelectPreviousPage,
+        SelectStartOfLine,
+        SelectEndOfLine,
+        SelectStartOfBlock,
+        SelectEndOfBlock,
+        SelectStartOfDocument,
+        SelectEndOfDocument,
+    };
+    return std::ranges::none_of(editingKeys, [&event](auto key) {
+#ifdef Q_OS_MACOS
+        if (event.matches(key))
+            return true;
+#endif
+        return shortcuts::matchesStandardShortcut(event, key);
+    });
+}
+
 bool WindowShortcutManager::inputTargetsPopup(const ActivationContext& context) {
     const auto isPopup = [](const QWidget* widget) {
         for (auto* current = widget; current; current = current->parentWidget()) {

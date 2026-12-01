@@ -69,6 +69,7 @@ struct ScreenshotOcrControllerContext {
     // Accept the prepared payload and finish the capture before publishing it.
     std::function<bool(std::unique_ptr<QMimeData>, ScreenshotClipboardService::PublicationId, bool)>
         commitCaptureCopy{};
+    std::function<void()> endCaptureAfterTextCopy{};
 };
 
 class ScreenshotOcrController final : public QObject {
@@ -82,7 +83,7 @@ class ScreenshotOcrController final : public QObject {
     ~ScreenshotOcrController() override;
 
     void activate();
-    void activateAndCopy();
+    void activateAndCopy(bool translationAwaitingOcr = false);
     void activateTextTranslation();
     void activateTable();
     void activateDocument();
@@ -97,6 +98,7 @@ class ScreenshotOcrController final : public QObject {
     // Invalidates the capture session and cancels all recognition work.
     void invalidateSession();
     [[nodiscard]] bool active() const;
+    [[nodiscard]] bool ownsTextEditorInput(const QWidget* widget) const;
     [[nodiscard]] std::optional<ScreenshotRecognitionImageSnapshot>
     imageSnapshot(const ScreenshotResultStyle& style) const;
     [[nodiscard]] Mode mode() const;
@@ -104,9 +106,8 @@ class ScreenshotOcrController final : public QObject {
     [[nodiscard]] bool qrModeActive() const;
     [[nodiscard]] bool latexModeActive() const;
     [[nodiscard]] bool copyRecognitionToClipboard(ScreenshotRecognitionCopy intent);
-    [[nodiscard]] bool
-    copyRecognitionAndEndCapture(ScreenshotRecognitionCopy intent, bool userInitiated = true,
-                                 ScreenshotClipboardService::PublicationId publication = 0);
+    [[nodiscard]] bool copyRecognitionAndEndCapture(ScreenshotRecognitionCopy intent,
+                                                    bool userInitiated = true);
     void scheduleCopyRecognitionAndEndCapture();
     void mergeTableSelection();
     void splitTableSelection();
@@ -160,7 +161,8 @@ class ScreenshotOcrController final : public QObject {
         bool selectionHandlesVisible = true;
         bool selectionBorderVisible = true;
     };
-    void activateMode(Mode mode, bool textTranslation = false, bool copyAndEndCapture = false);
+    void activateMode(Mode mode, bool textTranslation = false,
+                      ScreenshotClipboardService::PublicationId copyPublication = 0);
     void finishExplicitCopy(quint64 publication);
     void handleQrLinkActivated(const QUrl& url);
     void updateOverlays() const;

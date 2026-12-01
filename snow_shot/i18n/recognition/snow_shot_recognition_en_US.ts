@@ -196,6 +196,10 @@
             <translation>Preparing text recognition components (%1%)</translation>
         </message>
         <message>
+            <source>Preparing text to copy…</source>
+            <translation>Preparing text to copy…</translation>
+        </message>
+        <message>
             <source>Recognition service changed. Retry to use the updated settings</source>
             <translation>Recognition service changed. Retry to use the updated settings</translation>
         </message>

@@ -30,6 +30,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <atomic>
 #include <tuple>
 #include <utility>
@@ -119,6 +120,7 @@ struct ScreenshotRecognitionSessionActions {
     Qt::WindowModality translationSettingsModality = Qt::WindowModal;
     // The current host owns export side effects; a standalone session publishes directly.
     std::function<bool(ScreenshotRecognitionCopy)> requestCopy{};
+    std::function<void(const QString&)> setFullTextCopyMessage{};
 };
 
 class ScreenshotRecognitionSessionController final : public QObject {
@@ -134,6 +136,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
         Latex = 5,
         Document = 6
     };
+    enum class FullTextResult { Recognition, Translation };
 
     ScreenshotRecognitionSessionController(ScreenshotOcrRecognitionPort* recognition,
                                            ScreenshotQrRecognitionPort* qrRecognition,
@@ -162,12 +165,21 @@ class ScreenshotRecognitionSessionController final : public QObject {
     [[nodiscard]] ScreenshotRecognitionResults cachedRecognitionResults() const;
     [[nodiscard]] ScreenshotRecognitionResults recognitionResultsSnapshot() const;
     [[nodiscard]] bool hasTarget() const;
+    [[nodiscard]] bool hasTarget(const QString& key) const {
+        return m_target.key == key && hasTarget();
+    }
     void prefetchText();
     // Copies the current target's original text independently of its displayed view or draft.
     bool copySourceTextToClipboard(ScreenshotClipboardService::PublicationId publication = 0,
                                    std::function<void(bool published)> finished = {});
+    void copyFullTextToClipboard(FullTextResult result,
+                                 ScreenshotClipboardService::PublicationId publication,
+                                 std::function<void(bool published)> finished = {});
+    void cancelFullTextCopy();
+    void suspendTextBackground();
     void renderTextBackground();
-    void activate(Mode mode, ScreenshotClipboardService::PublicationId copySourceOnReady = 0);
+    void activate(Mode mode, ScreenshotClipboardService::PublicationId copySourceOnReady = 0,
+                  bool deferTextRecognition = false);
     void setRecognitionModel(const QString& selection);
     void retryRecognition();
     [[nodiscard]] QString recognitionModelSelection(Mode mode) const;
@@ -287,7 +299,25 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void
     prepareParagraphs(const QString& key,
                       std::function<void(std::shared_ptr<ScreenshotOcrPresentation>)> completion);
+    void finishParagraphPreparation(QString key, std::shared_ptr<ParagraphPreparation> state,
+                                    std::optional<ScreenshotOcrParagraphResult> result);
     void cancelParagraphPreparations();
+    bool prepareSourceText(std::function<void(QString)> prepared);
+    struct FullTextCopy {
+        enum class Stage { Recognition, Formatting, Translation, Publishing };
+        FullTextResult result;
+        ScreenshotClipboardService::PublicationId publication;
+        std::function<void(bool)> finished;
+        Stage stage = Stage::Recognition;
+        bool loading = false;
+    };
+    std::optional<FullTextCopy> m_fullTextCopy;
+    QMetaObject::Connection m_fullTextClipboardChanged;
+    ScreenshotClipboardCommitHandle m_fullTextClipboardCommit;
+    void advanceFullTextCopy();
+    [[nodiscard]] bool waitingForFullTextRecognition() const;
+    void publishFullTextCopy(ScreenshotClipboardService::PublicationId publication, QString text);
+    bool finishFullTextCopy(bool published, QString error = {});
     void copyPendingSourceText();
     ScreenshotClipboardService::PublicationId m_pendingSourceCopy = 0;
     void cancelClipboardCopy();
@@ -464,11 +494,17 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void handleTextDocumentChanged(const QString& key);
     void handleTranslationDocumentChanged(const QString& key);
     void prepareIndependentTranslation(TextCacheEntry& entry, const QString& key);
+    void prepareFullTextTranslation();
     void startTranslation();
     bool showOverlayTranslation();
     void reportOverlayTranslationFailure();
     void failTranslationPreparation(const QString& message);
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    void ensureTranslationDocument(TextCacheEntry& entry, const QString& key);
+    [[nodiscard]] static std::optional<QString>
+    completedTranslationText(const TextCacheEntry& entry, bool inImage);
+    [[nodiscard]] bool waitingForFullTextTranslation() const;
+    void finishFullTextTranslation(bool inImage, const QString& error);
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool finishOverlayTranslationLines(snow_shot::translation::TranslationJob* job);
     bool publishOverlayUpdates(const QString& key, ScreenshotOcrPresentation& presentation,

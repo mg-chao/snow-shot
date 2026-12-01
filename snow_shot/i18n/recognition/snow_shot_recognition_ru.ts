@@ -196,6 +196,10 @@
             <translation>Подготовка компонентов распознавания текста (%1%)</translation>
         </message>
         <message>
+            <source>Preparing text to copy…</source>
+            <translation>Подготовка текста к копированию…</translation>
+        </message>
+        <message>
             <source>Recognition service changed. Retry to use the updated settings</source>
             <translation>Сервис распознавания изменился. Повторите попытку, чтобы применить новые настройки</translation>
         </message>
