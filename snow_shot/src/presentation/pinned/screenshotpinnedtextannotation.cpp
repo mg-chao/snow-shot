@@ -226,7 +226,16 @@ void ScreenshotPinnedWindow::synchronizeQuickTextAnnotationToolbar() {
         ++m_quickTextAnnotationSelectionRevision;
     }
     const QRectF localBounds = m_canvas->canvasToViewTransform().mapRect(selection.canvasBounds);
-    const QRect alignedBounds = localBounds.toAlignedRect();
+    QRect alignedBounds = localBounds.toAlignedRect();
+    if (m_cropRect) {
+        const QRect viewport = m_recognitionContent->geometry().translated(-m_canvas->pos());
+        alignedBounds = alignedBounds.intersected(viewport);
+        if (alignedBounds.isEmpty()) {
+            m_quickTextAnnotationToolbar->clearSelection();
+            m_quickTextAnnotationModelRevision = ~quint64(0);
+            return;
+        }
+    }
     const QRect globalBounds(m_canvas->mapToGlobal(alignedBounds.topLeft()), alignedBounds.size());
     if (selectionChanged || m_quickTextAnnotationModelRevision != m_textAnnotations.revision()) {
         ScreenshotQuickTextAnnotationToolbar::States states;
