@@ -792,15 +792,14 @@ fn display_decoration_with_spotlight(
         angle: config.angle,
         gap: config.gap,
         opacity: config.opacity,
+        bold: config.bold,
+        italic: config.italic,
+        horizontal_align: item_conversions::display_text_horizontal_align(config.horizontal_align),
         ..snow_draw_engine_display::DisplayWatermarkConfig::default()
     };
-    let resolved_text = config.resolved_text();
-    let mut text_len = resolved_text.len().min(out.text.len());
-    while text_len > 0 && !resolved_text.is_char_boundary(text_len) {
-        text_len -= 1;
-    }
-    out.text[..text_len].copy_from_slice(&resolved_text.as_bytes()[..text_len]);
-    out.text_len = text_len as u16;
+    let resolved_text = config.resolved_text_for_display(out.text.len());
+    out.text[..resolved_text.len()].copy_from_slice(resolved_text.as_bytes());
+    out.text_len = resolved_text.len() as u16;
     let mut family_len = config.font_family.len().min(out.font_family.len());
     while family_len > 0 && !config.font_family.is_char_boundary(family_len) {
         family_len -= 1;
@@ -2367,8 +2366,11 @@ mod tests {
         let presentation = EditorPresentationState::default();
         let mut transaction = Transaction::new("templated watermark");
         transaction.update_watermark(WatermarkConfig {
-            text: "draft".to_owned(),
-            template_value: "{text} @ {YYYY-MM-DD_HH-mm-ss}".to_owned(),
+            text: "draft\r\n\r\nsecond line".to_owned(),
+            template_value: "{text}\n{YYYY-MM-DD_HH-mm-ss} ↵".to_owned(),
+            bold: true,
+            italic: true,
+            horizontal_align: snow_draw_engine_document::TextHorizontalAlign::Right,
             template_application_time: Some(WatermarkTemplateApplicationTime {
                 year: 2026,
                 month: 9,
@@ -2385,7 +2387,12 @@ mod tests {
         let text = &decoration.watermark.text[..decoration.watermark.text_len as usize];
         assert_eq!(
             std::str::from_utf8(text).unwrap(),
-            "draft @ 2026-09-15_12-34-56"
+            "draft\n\nsecond line\n2026-09-15_12-34-56 ↵"
+        );
+        assert!(decoration.watermark.bold && decoration.watermark.italic);
+        assert_eq!(
+            decoration.watermark.horizontal_align,
+            DisplayTextHorizontalAlign::Right
         );
 
         let expected = "é".repeat(127);

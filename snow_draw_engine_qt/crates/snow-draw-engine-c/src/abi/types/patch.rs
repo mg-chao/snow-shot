@@ -128,7 +128,10 @@ pub struct SnowPatchInfo {
     pub spotlight_color: SnowColorRgba8,
     pub spotlight_opacity: f64,
     pub spotlight_active: u8,
-    pub reserved1: [u8; 7],
+    pub watermark_bold: u8,
+    pub watermark_italic: u8,
+    pub watermark_horizontal_align: u8,
+    pub reserved1: [u8; 4],
 }
 
 #[repr(C)]

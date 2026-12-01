@@ -40,6 +40,8 @@ constexpr int kRepeatCellDimensionLimit = 4096;
 constexpr std::size_t kRepeatCellByteLimit = 4u * 1024u * 1024u;
 constexpr std::size_t kCacheEntryLimit = 8;
 constexpr std::size_t kCacheByteLimit = 16u * 1024u * 1024u;
+// Leave room for a tinted copy and a repeat cell in the same cache entry.
+constexpr std::size_t kAlphaRasterByteLimit = (kCacheByteLimit - kRepeatCellByteLimit) / 2;
 constexpr std::size_t kSparseFragmentLimit = 2048;
 constexpr double kSparseCoverageLimit = 0.65;
 
@@ -65,6 +67,7 @@ void releasePixmapsOnGuiThread(QVector<QPixmap>& pixmaps) {
 struct ShapeKey {
     QString text;
     QString resolvedFont;
+    std::uint8_t horizontalAlign = SNOW_WATERMARK_ALIGN_CENTER;
 };
 
 struct UnitKey {
@@ -78,11 +81,12 @@ struct ShapeData {
     QFont font;
     QVector<QGlyphRun> glyphRuns;
     QRectF inkBounds;
+    QVector<QRectF> lineInkBounds;
     Qt::HANDLE creatorThread = nullptr;
 };
 
 void deleteShapeData(ShapeData* shape) {
-    if (shape == nullptr || isGuiThread()) {
+    if (shape == nullptr || shape->creatorThread == QThread::currentThreadId()) {
         delete shape;
         return;
     }
@@ -96,16 +100,16 @@ void deleteShapeData(ShapeData* shape) {
 
 struct UnitChunk {
     QImage alpha;
-    int contentStart = 0;
-    int contentWidth = 0;
-    int sourceX = 0;
+    QRect content;
+    QRect raster;
+
+    QRect sourceRect() const {
+        return content.translated(-raster.topLeft());
+    }
 };
 
 struct TintedChunk {
     QImage image;
-    int contentStart = 0;
-    int contentWidth = 0;
-    int sourceX = 0;
 };
 
 struct UnitEntry {
@@ -198,7 +202,8 @@ void ensureWatermarkCacheCleanupRegistered() {
 }
 
 bool shapeKeyEquals(const ShapeKey& left, const ShapeKey& right) {
-    return left.text == right.text && left.resolvedFont == right.resolvedFont;
+    return left.text == right.text && left.resolvedFont == right.resolvedFont &&
+           left.horizontalAlign == right.horizontalAlign;
 }
 
 bool unitKeyEquals(const UnitKey& left, const UnitKey& right) {
@@ -269,29 +274,61 @@ std::shared_ptr<const ShapeData> buildShape(const ShapeKey& key, const QFont& fo
     shape->key = key;
     shape->font = font;
     shape->creatorThread = QThread::currentThreadId();
-    QTextLayout layout(key.text, font);
     QTextOption option;
     option.setWrapMode(QTextOption::NoWrap);
     option.setUseDesignMetrics(true);
-    layout.setTextOption(option);
-    layout.beginLayout();
-    QTextLine line = layout.createLine();
-    if (line.isValid()) {
-        line.setLineWidth(std::numeric_limits<qreal>::max() / 4.0);
-        line.setPosition(QPointF(0.0, 0.0));
+    struct ShapedLine {
+        QList<QGlyphRun> runs;
+        qreal width = 0.0;
+    };
+    const auto lines = QStringView(key.text).split(u'\n');
+    QVector<ShapedLine> shapedLines;
+    shapedLines.reserve(lines.size());
+    const qreal lineSpacing = QFontMetricsF(font).lineSpacing();
+    qreal blockWidth = 0.0;
+    qreal lineTop = 0.0;
+    for (const QStringView text : lines) {
+        QTextLayout layout(text.toString(), font);
+        layout.setTextOption(option);
+        layout.beginLayout();
+        QTextLine line = layout.createLine();
+        qreal width = 0.0;
+        qreal advance = lineSpacing;
+        if (line.isValid()) {
+            line.setLineWidth(std::numeric_limits<qreal>::max() / 4.0);
+            line.setPosition(QPointF(0.0, lineTop));
+            width = line.horizontalAdvance();
+            advance = std::max(advance, line.height() + line.leading());
+        }
+        layout.endLayout();
+        shapedLines.push_back({layout.glyphRuns(), width});
+        blockWidth = std::max(blockWidth, width);
+        lineTop += advance;
     }
-    layout.endLayout();
-    shape->glyphRuns = layout.glyphRuns();
-    for (const QGlyphRun& run : shape->glyphRuns) {
-        const QRectF runBounds = glyphRunInkBounds(run);
-        if (!runBounds.isEmpty()) {
-            shape->inkBounds =
-                shape->inkBounds.isEmpty() ? runBounds : shape->inkBounds.united(runBounds);
+    for (auto& line : shapedLines) {
+        qreal offset = 0.0;
+        if (key.horizontalAlign == SNOW_WATERMARK_ALIGN_CENTER)
+            offset = (blockWidth - line.width) / 2.0;
+        else if (key.horizontalAlign == SNOW_WATERMARK_ALIGN_RIGHT)
+            offset = blockWidth - line.width;
+        QRectF lineBounds;
+        for (auto& run : line.runs) {
+            if (offset != 0.0) {
+                auto positions = run.positions();
+                for (QPointF& position : positions)
+                    position.rx() += offset;
+                run.setPositions(positions);
+            }
+            lineBounds = lineBounds.united(glyphRunInkBounds(run));
+            shape->glyphRuns.append(std::move(run));
+        }
+        if (!lineBounds.isEmpty()) {
+            shape->lineInkBounds.append(lineBounds);
+            shape->inkBounds = shape->inkBounds.united(lineBounds);
         }
     }
-    if (shape->inkBounds.isEmpty()) {
-        shape->inkBounds = QFontMetricsF(font).boundingRect(key.text);
-    }
+    if (lines.size() > 1 && !shape->inkBounds.isEmpty())
+        shape->inkBounds = shape->inkBounds.united(QRectF(0.0, 0.0, blockWidth, lineTop));
     return shape;
 }
 
@@ -322,37 +359,55 @@ std::shared_ptr<UnitEntry> buildUnit(const UnitKey& key,
             }
         }
     }
-    entry->glyphFallback = pathologicalPhysicalGlyph || height > kChunkLimit;
-    entry->segmented = !entry->glyphFallback && width > kChunkLimit;
+    entry->glyphFallback = pathologicalPhysicalGlyph;
+    entry->segmented = !entry->glyphFallback && (width > kChunkLimit || height > kChunkLimit);
     if (entry->glyphFallback) {
         return entry;
     }
 
-    for (int contentStart = 0; contentStart < width; contentStart += kChunkLimit) {
-        const int contentEnd = std::min(width, contentStart + kChunkLimit);
-        const int imageStart = std::max(0, contentStart - 1);
-        const int imageEnd = std::min(width, contentEnd + 1);
-        QImage alpha = snowCanvasAllocateImage(QSize(imageEnd - imageStart, height),
-                                               QImage::Format_ARGB32_Premultiplied);
-        if (alpha.isNull())
-            return {};
-        alpha.fill(Qt::transparent);
-        QPainter unitPainter(&alpha);
+    const QRect unitRect(QPoint(), entry->physicalSize);
+    const auto rasterBounds = [&](const QRect& raster) {
+        return QRectF(shape->inkBounds.left() + (raster.x() - 1.0) / scaleX,
+                      shape->inkBounds.top() + (raster.y() - 1.0) / scaleY, raster.width() / scaleX,
+                      raster.height() / scaleY);
+    };
+    std::size_t alphaBytes = 0;
+    for (int y = 0; y < height; y += kChunkLimit) {
+        for (int x = 0; x < width; x += kChunkLimit) {
+            const QRect content = QRect(x, y, kChunkLimit, kChunkLimit).intersected(unitRect);
+            const QRect raster = content.adjusted(-1, -1, 1, 1).intersected(unitRect);
+            const QRectF logicalRaster = rasterBounds(raster);
+            if (entry->segmented &&
+                std::none_of(shape->lineInkBounds.cbegin(), shape->lineInkBounds.cend(),
+                             [&](const QRectF& ink) { return logicalRaster.intersects(ink); }))
+                continue;
+
+            alphaBytes += static_cast<std::size_t>(raster.width()) *
+                          static_cast<std::size_t>(raster.height()) * 4u;
+            if (alphaBytes > kAlphaRasterByteLimit) {
+                entry->alphaChunks.clear();
+                entry->glyphFallback = true;
+                return entry;
+            }
+            entry->alphaChunks.push_back({{}, content, raster});
+        }
+    }
+    for (UnitChunk& chunk : entry->alphaChunks) {
+        chunk.alpha =
+            snowCanvasAllocateImage(chunk.raster.size(), QImage::Format_ARGB32_Premultiplied);
+        if (chunk.alpha.isNull()) {
+            entry->alphaChunks.clear();
+            entry->glyphFallback = true;
+            return entry;
+        }
+        chunk.alpha.fill(Qt::transparent);
+        QPainter unitPainter(&chunk.alpha);
         unitPainter.setRenderHint(QPainter::TextAntialiasing, true);
         unitPainter.scale(scaleX, scaleY);
         unitPainter.setPen(Qt::white);
-        drawGlyphRuns(unitPainter, *shape,
-                      QPointF((1.0 - imageStart) / scaleX - shape->inkBounds.left(),
-                              1.0 / scaleY - shape->inkBounds.top()));
-        unitPainter.end();
-        entry->alphaBytes += imageBytes(alpha);
-        entry->alphaChunks.push_back(UnitChunk{
-            std::move(alpha),
-            contentStart,
-            contentEnd - contentStart,
-            contentStart - imageStart,
-        });
+        drawGlyphRuns(unitPainter, *shape, -rasterBounds(chunk.raster).topLeft());
     }
+    entry->alphaBytes = alphaBytes;
     return entry;
 }
 
@@ -381,9 +436,8 @@ QFont resolveFont(const WatermarkDisplayInfo& configuration, const QFont& base) 
         family = base.family();
     }
     QFont font(family);
-    font.setStyleName(base.styleName());
-    font.setWeight(base.weight());
-    font.setStyle(base.style());
+    font.setBold(configuration.watermark_bold);
+    font.setItalic(configuration.watermark_italic);
     font.setStretch(base.stretch());
     font.setKerning(base.kerning());
     font.setHintingPreference(base.hintingPreference());
@@ -398,7 +452,7 @@ std::shared_ptr<UnitEntry> findOrBuildUnit(const UnitKey& key, const QFont& font
             std::lock_guard<std::mutex> lock(g_cache.mutex);
             for (auto iterator = g_cache.entries.begin(); iterator != g_cache.entries.end();
                  ++iterator) {
-                if (unitKeyEquals((*iterator)->key, key) && !(*iterator)->glyphFallback) {
+                if (unitKeyEquals((*iterator)->key, key)) {
                     g_cache.entries.splice(g_cache.entries.begin(), g_cache.entries, iterator);
                     ++g_diagnostics.shapeHitCount;
                     ++g_diagnostics.unitHitCount;
@@ -426,7 +480,7 @@ std::shared_ptr<UnitEntry> findOrBuildUnit(const UnitKey& key, const QFont& font
                 result = findOrBuildUnit(key, guiFont);
             },
             Qt::BlockingQueuedConnection);
-        return invoked && result && !result->glyphFallback ? result : nullptr;
+        return invoked ? result : nullptr;
     }
 
     ensureWatermarkCacheCleanupRegistered();
@@ -436,9 +490,7 @@ std::shared_ptr<UnitEntry> findOrBuildUnit(const UnitKey& key, const QFont& font
         std::lock_guard<std::mutex> lock(g_cache.mutex);
         for (auto iterator = g_cache.entries.begin(); iterator != g_cache.entries.end();
              ++iterator) {
-            if (unitKeyEquals((*iterator)->key, key) &&
-                (!(*iterator)->glyphFallback ||
-                 (*iterator)->shape->creatorThread == QThread::currentThreadId())) {
+            if (unitKeyEquals((*iterator)->key, key)) {
                 g_cache.entries.splice(g_cache.entries.begin(), g_cache.entries, iterator);
                 ++g_diagnostics.shapeHitCount;
                 ++g_diagnostics.unitHitCount;
@@ -483,9 +535,7 @@ std::shared_ptr<UnitEntry> findOrBuildUnit(const UnitKey& key, const QFont& font
         std::lock_guard<std::mutex> lock(g_cache.mutex);
         for (auto iterator = g_cache.entries.begin(); iterator != g_cache.entries.end();
              ++iterator) {
-            if (unitKeyEquals((*iterator)->key, key) &&
-                (!(*iterator)->glyphFallback ||
-                 (*iterator)->shape->creatorThread == QThread::currentThreadId())) {
+            if (unitKeyEquals((*iterator)->key, key)) {
                 g_cache.entries.splice(g_cache.entries.begin(), g_cache.entries, iterator);
                 return g_cache.entries.front();
             }
@@ -518,8 +568,7 @@ QVector<TintedChunk> tintedChunksFor(UnitEntry& entry, QRgb tintKey, const QColo
         tintPainter.setCompositionMode(QPainter::CompositionMode_SourceIn);
         tintPainter.fillRect(tinted.rect(), color);
         tintPainter.end();
-        built.push_back(
-            TintedChunk{std::move(tinted), chunk.contentStart, chunk.contentWidth, chunk.sourceX});
+        built.push_back(TintedChunk{std::move(tinted)});
     }
     if (instrument) {
         g_diagnostics.tintMilliseconds += elapsedMilliseconds(timer);
@@ -583,18 +632,17 @@ void planPlacements(const UnitEntry& entry, const QRectF& localBounds, double ho
             workspace.placements.push_back(Placement{inkTopLeft});
             for (int chunkIndex = 0; chunkIndex < entry.alphaChunks.size(); ++chunkIndex) {
                 const UnitChunk& chunk = entry.alphaChunks.at(chunkIndex);
-                const QRectF chunkRect(inkTopLeft.x() - 1.0 / scaleX +
-                                           static_cast<double>(chunk.contentStart) / scaleX,
-                                       inkTopLeft.y() - topMargin,
-                                       static_cast<double>(chunk.contentWidth) / scaleX,
-                                       static_cast<double>(entry.physicalSize.height()) / scaleY);
+                const QRectF chunkRect(unitRect.left() + chunk.content.x() / scaleX,
+                                       unitRect.top() + chunk.content.y() / scaleY,
+                                       chunk.content.width() / scaleX,
+                                       chunk.content.height() / scaleY);
                 if (!chunkRect.intersects(localBounds)) {
                     ++g_diagnostics.culledFragmentCount;
                     continue;
                 }
                 workspace.fragments.push_back(Fragment{
                     chunkRect.topLeft(),
-                    QRect(chunk.sourceX, 0, chunk.contentWidth, entry.physicalSize.height()),
+                    chunk.sourceRect(),
                     chunkIndex,
                 });
             }
@@ -713,11 +761,11 @@ QImage repeatCellFor(UnitEntry& entry, const QVector<TintedChunk>& chunks, QRgb 
     cell.fill(Qt::transparent);
     QPainter cellPainter(&cell);
     const auto drawUnit = [&](double x, double y) {
-        for (const TintedChunk& chunk : chunks) {
-            const QRect source(chunk.sourceX, 0, chunk.contentWidth, entry.physicalSize.height());
-            const QRectF destination(x * scaleX - 1.0 + chunk.contentStart, y * scaleY - 1.0,
-                                     chunk.contentWidth, entry.physicalSize.height());
-            cellPainter.drawImage(destination, chunk.image, source);
+        for (qsizetype index = 0; index < chunks.size(); ++index) {
+            const UnitChunk& geometry = entry.alphaChunks.at(index);
+            const QRectF destination =
+                QRectF(geometry.content).translated(x * scaleX - 1.0, y * scaleY - 1.0);
+            cellPainter.drawImage(destination, chunks.at(index).image, geometry.sourceRect());
         }
     };
     for (int row = -1; row <= 2; ++row) {
@@ -741,7 +789,7 @@ QImage repeatCellFor(UnitEntry& entry, const QVector<TintedChunk>& chunks, QRgb 
     return cell;
 }
 
-void composeGlyphFallback(QPainter& painter, const UnitEntry& entry, const QColor& color,
+void composeGlyphFallback(QPainter& painter, const ShapeData& shape, const QColor& color,
                           const QRectF& localBounds, double horizontalStep, double verticalStep) {
     painter.setPen(color);
     const qint64 firstRow = static_cast<qint64>(std::floor(localBounds.top() / verticalStep)) - 1;
@@ -755,12 +803,12 @@ void composeGlyphFallback(QPainter& painter, const UnitEntry& entry, const QColo
         for (qint64 column = firstColumn; column <= lastColumn; ++column) {
             const QPointF inkTopLeft(static_cast<double>(column) * horizontalStep + offset,
                                      static_cast<double>(row) * verticalStep);
-            const QRectF translatedInk(inkTopLeft, entry.shape->inkBounds.size());
+            const QRectF translatedInk(inkTopLeft, shape.inkBounds.size());
             if (!translatedInk.intersects(localBounds)) {
                 ++g_diagnostics.culledFragmentCount;
                 continue;
             }
-            drawGlyphRuns(painter, *entry.shape, inkTopLeft - entry.shape->inkBounds.topLeft());
+            drawGlyphRuns(painter, shape, inkTopLeft - shape.inkBounds.topLeft());
             ++g_diagnostics.fallbackGlyphDrawCount;
         }
     }
@@ -807,7 +855,8 @@ void WatermarkPatternRenderer::render(QPainter& painter, const WatermarkRenderRe
     const double scaleX = static_cast<double>(scaleX64) / kScaleQuantization;
     const double scaleY = static_cast<double>(scaleY64) / kScaleQuantization;
     const UnitKey key{
-        ShapeKey{text, font.toString() + QLatin1Char('|') + font.family()},
+        ShapeKey{text, font.toString() + QLatin1Char('|') + font.family(),
+                 configuration.watermark_horizontal_align},
         scaleX64,
         scaleY64,
     };
@@ -862,12 +911,17 @@ void WatermarkPatternRenderer::render(QPainter& painter, const WatermarkRenderRe
         compositionTimer.start();
     }
 
-    if (entry->glyphFallback) {
+    const auto chunks =
+        entry->glyphFallback ? QVector<TintedChunk>{} : tintedChunksFor(*entry, tintKey, color);
+    if (chunks.isEmpty()) {
         ++g_fallbackCount;
         g_diagnostics.selectedStrategy = WatermarkRenderStrategy::GlyphFallback;
-        composeGlyphFallback(painter, *entry, color, localBounds, horizontalStep, verticalStep);
+        // QRawFont instances are local to their creating thread.
+        const auto shape = entry->shape->creatorThread == QThread::currentThreadId()
+                               ? entry->shape
+                               : buildShape(key.shape, font);
+        composeGlyphFallback(painter, *shape, color, localBounds, horizontalStep, verticalStep);
     } else {
-        const QVector<TintedChunk> chunks = tintedChunksFor(*entry, tintKey, color);
         const auto& workspace = placementWorkspaceForCurrentThread();
         const bool sparse = workspace.fragments.size() <= kSparseFragmentLimit &&
                             g_diagnostics.fragmentCoverage <= kSparseCoverageLimit;

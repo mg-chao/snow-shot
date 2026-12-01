@@ -660,10 +660,34 @@ impl Engine {
         id: ViewportId,
         config: WatermarkConfig,
     ) -> Result<MutationResult, ErrorCode> {
+        self.update_viewport_watermark_config(id, config, false)
+    }
+
+    pub fn commit_viewport_watermark_config(
+        &mut self,
+        id: ViewportId,
+        config: WatermarkConfig,
+    ) -> Result<MutationResult, ErrorCode> {
+        self.update_viewport_watermark_config(id, config, true)
+    }
+
+    fn update_viewport_watermark_config(
+        &mut self,
+        id: ViewportId,
+        config: WatermarkConfig,
+        separate_undo_step: bool,
+    ) -> Result<MutationResult, ErrorCode> {
         self.ensure_viewport(id)?;
         let before = self.editor.snapshot();
         if let Some(command) = self.editor.set_watermark_config(&self.model, config)? {
-            self.apply_editor_command(id, command)
+            if separate_undo_step {
+                self.history.break_watermark_text_coalescing();
+            }
+            let result = self.apply_editor_command(id, command);
+            if separate_undo_step {
+                self.history.break_watermark_text_coalescing();
+            }
+            result
         } else {
             self.refresh_after_session_mutation(before)
         }
@@ -710,7 +734,7 @@ fn validate_style_defaults(defaults: &StyleDefaults) -> Result<(), ErrorCode> {
     if !(0.0..=1.0).contains(&defaults.watermark.opacity)
         || defaults.watermark.gap <= 0.0
         || !(0.0..=1.0).contains(&defaults.spotlight.opacity)
-        || defaults.watermark.text.trim() != defaults.watermark.text
+        || defaults.watermark.normalized_text() != defaults.watermark.text
         || defaults.watermark.font_family.trim() != defaults.watermark.font_family
     {
         return Err(ErrorCode::InvalidArgument);
@@ -1155,6 +1179,38 @@ mod tests {
             None
         );
         assert_eq!(engine.watermark_config().template_application_time, None);
+    }
+
+    #[test]
+    fn multiline_watermark_text_is_valid_in_runtime_defaults() {
+        let mut source = Engine::new(EngineConfig::default());
+        let viewport = source.create_viewport(ViewportConfig::default()).unwrap();
+        for text in [
+            "\nFirst\nSecond\n",
+            "First\r\n",
+            "\u{2028}First",
+            "First\u{2029}",
+        ] {
+            let mut config = EngineConfig::default();
+            config.style_defaults.watermark.text = text.to_owned();
+            source
+                .commit_viewport_watermark_config(viewport, config.style_defaults.watermark.clone())
+                .unwrap();
+
+            let initialized = Engine::try_new(config.clone()).unwrap();
+            assert_eq!(source.watermark_config().text, text);
+            assert_eq!(initialized.watermark_config(), source.watermark_config());
+
+            let cloned = source.clone_document_session_with_config(config).unwrap();
+            assert_eq!(cloned.style_defaults().watermark.text, text);
+        }
+
+        let mut padded = EngineConfig::default();
+        padded.style_defaults.watermark.text = " First ".to_owned();
+        assert_eq!(
+            Engine::try_new(padded).unwrap_err(),
+            ErrorCode::InvalidArgument
+        );
     }
 
     #[test]

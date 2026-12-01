@@ -11,6 +11,7 @@
 #include "widgets/input_number.h"
 #include "widgets/radio_button_group.h"
 #include "widgets/popover.h"
+#include "widgets/input_text_edit.h"
 #include "widgets/detail/overlay_popup_surface.h"
 #include <QPushButton>
 #include "widgets/dpi_stable_window_controller.h"
@@ -2407,9 +2408,36 @@ void floatingToolbarInputsAcquireKeyboardFocus() {
         Q_UNUSED(focusTarget);
 #endif
     };
+    owner.activateWindow();
+    palette->setActiveTool(ScreenshotToolPalette::Tool::Watermark);
+    settleQueuedRefreshes();
+    auto* watermarkField =
+        palette->findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    require(watermarkField && watermarkField->isVisible(), "the summary field should be visible");
+    click(watermarkField);
+    settleQueuedRefreshes();
+    auto* watermarkPopup = watermarkField->findChild<adqt::widgets::AdPopover*>();
+    require(watermarkPopup && watermarkPopup->isVisible(), "click should open the watermark popup");
+    auto* watermarkEditor =
+        watermarkPopup->contentWidget()->findChild<adqt::widgets::AdTextEdit*>();
+    require(
+        watermarkEditor && QApplication::focusWidget() == watermarkEditor &&
+            !ScreenshotFloatingToolPaletteWindowTestAccess::keyboardFocusActive(window, nullptr),
+        "the watermark popup should independently acquire keyboard focus");
+    QKeyEvent watermarkKey(QEvent::KeyPress, Qt::Key_4, Qt::NoModifier, QStringLiteral("42"));
+    QApplication::sendEvent(QApplication::focusWidget(), &watermarkKey);
+    QKeyEvent watermarkEnter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(QApplication::focusWidget(), &watermarkEnter);
+    require(watermarkEditor->plainText() == QStringLiteral("42\n") && watermarkPopup->isVisible(),
+            "Return should insert a newline while the popup keeps focus");
+    click(&owner);
+    settleQueuedRefreshes();
+    require(!watermarkPopup->isVisible() && owner.isActiveWindow() &&
+                watermarkField->text() == QStringLiteral("42↵"),
+            "dismissing the popup should restore focus and display the committed text");
+
     for (const auto tool :
-         {ScreenshotToolPalette::Tool::Distance, ScreenshotToolPalette::Tool::Watermark,
-          ScreenshotToolPalette::Tool::SequenceNumber}) {
+         {ScreenshotToolPalette::Tool::Distance, ScreenshotToolPalette::Tool::SequenceNumber}) {
         adqt::widgets::AdInputNumber* number = nullptr;
         palette->setActiveTool(tool);
         QCoreApplication::processEvents();
@@ -2442,9 +2470,8 @@ void floatingToolbarInputsAcquireKeyboardFocus() {
         } else {
             for (auto* candidate : palette->findChildren<QLineEdit*>()) {
                 if (candidate->isVisible() &&
-                    (candidate->objectName() == QStringLiteral("screenshotWatermarkTextEdit") ||
-                     candidate->accessibleName() ==
-                         QStringLiteral("Sequence number (scroll to adjust)"))) {
+                    candidate->accessibleName() ==
+                        QStringLiteral("Sequence number (scroll to adjust)")) {
                     input = candidate;
                     break;
                 }

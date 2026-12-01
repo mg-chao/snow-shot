@@ -303,26 +303,23 @@ bool displayCacheHasSynced(const SnowCanvasDisplayCache& displayCache) {
            cursor.overlay_revision != 0;
 }
 
-void applyWatermarkConfig(WatermarkDisplayInfo& displayInfo,
-                          const SnowCanvasWatermarkConfig& config) {
-    displayInfo.watermark_color = SnowColorRgba8{
-        static_cast<std::uint8_t>(config.color.red()),
-        static_cast<std::uint8_t>(config.color.green()),
-        static_cast<std::uint8_t>(config.color.blue()),
-        static_cast<std::uint8_t>(config.color.alpha()),
-    };
-    // Transient watermark previews currently modify presentation properties only. Keep the
-    // engine-resolved template text from the retained display cache so a color preview cannot
-    // temporarily expose the raw watermark text.
-    displayInfo.watermark_font_size = config.fontSize;
-    const QByteArray family =
-        config.fontFamily.trimmed().toUtf8().left(SNOW_WATERMARK_FONT_FAMILY_CAPACITY);
-    displayInfo.watermark_font_family.fill(0);
-    std::copy(family.begin(), family.end(), displayInfo.watermark_font_family.begin());
-    displayInfo.watermark_font_family_len = static_cast<std::uint16_t>(family.size());
+WatermarkDisplayInfo watermarkPreviewInfo(const SnowWatermarkConfig& config) {
+    WatermarkDisplayInfo displayInfo;
+    displayInfo.watermark_color = config.color;
+    static_cast<void>(snow_watermark_resolve_text(
+        &config, reinterpret_cast<std::uint8_t*>(displayInfo.watermark_text.data()),
+        &displayInfo.watermark_text_len));
+    displayInfo.watermark_font_size = config.font_size;
+    std::copy_n(config.font_family_utf8, SNOW_WATERMARK_FONT_FAMILY_CAPACITY,
+                displayInfo.watermark_font_family.begin());
+    displayInfo.watermark_font_family_len = static_cast<std::uint16_t>(config.font_family_utf8_len);
     displayInfo.watermark_angle = config.angle;
     displayInfo.watermark_gap = config.gap;
     displayInfo.watermark_opacity = config.opacity;
+    displayInfo.watermark_bold = config.bold != 0;
+    displayInfo.watermark_italic = config.italic != 0;
+    displayInfo.watermark_horizontal_align = config.horizontal_align;
+    return displayInfo;
 }
 
 bool surfaceSizeMatches(const SnowCanvasDisplayCache& displayCache, const QSize& size) {
@@ -456,9 +453,11 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     bool setDistanceCreationPixelScale(const QSizeF& scale);
     SnowCanvasSerialNumberToolbarState serialNumberToolbarState() const;
     SnowCanvasWatermarkConfig canvasWatermarkConfig() const;
-    bool setCanvasWatermarkConfig(const SnowCanvasWatermarkConfig& config);
+    bool setCanvasWatermarkConfig(const SnowCanvasWatermarkConfig& config,
+                                  bool separateUndoStep = false);
     void previewCanvasWatermarkConfig(const SnowCanvasWatermarkConfig& config);
     void applyPendingWatermarkPreview();
+    void discardWatermarkPreview();
     int watermarkPreviewFrameInterval() const;
     void updateWatermarkPresentationInfo() const;
     SnowCanvasSpotlightConfig canvasSpotlightConfig() const;
@@ -685,7 +684,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     std::optional<SnowInputEvent> pendingEraserMove;
     bool eraserMoveFlushScheduled = false;
     std::optional<SnowCanvasWatermarkConfig> pendingWatermarkPreview;
-    std::optional<SnowCanvasWatermarkConfig> watermarkPreview;
+    std::optional<WatermarkDisplayInfo> watermarkPreview;
     QTimer watermarkPreviewTimer;
     bool watermarkPreviewScheduled = false;
     mutable WatermarkDisplayInfo watermarkPresentationInfo;
@@ -1389,7 +1388,8 @@ SnowCanvasWatermarkConfig SnowCanvasWidget::canvasWatermarkConfig() const {
     return m_impl->canvasWatermarkConfig();
 }
 
-bool SnowCanvasWidget::Impl::setCanvasWatermarkConfig(const SnowCanvasWatermarkConfig& config) {
+bool SnowCanvasWidget::Impl::setCanvasWatermarkConfig(const SnowCanvasWatermarkConfig& config,
+                                                      bool separateUndoStep) {
     // A persistent update owns the display state from this point onward. Any
     // queued transient value must not be allowed to overwrite the synced store.
     const QRegion previousPreviewRegion = watermarkViewRenderRegion();
@@ -1398,11 +1398,13 @@ bool SnowCanvasWidget::Impl::setCanvasWatermarkConfig(const SnowCanvasWatermarkC
     watermarkPreviewTimer.stop();
     watermarkPreviewScheduled = false;
     const SnowWatermarkConfig engineConfig = snow_canvas_types::toEngineWatermarkConfig(config);
+    const QPointer<SnowCanvasWidget> lifetime(&widget);
     const bool applied = applyMutation([&]() {
-        return snow_canvas_commands::setWatermarkConfig(
-            runtimeBinding.engine(), runtimeBinding.viewportHandle(), engineConfig);
+        return snow_canvas_commands::setWatermarkConfig(runtimeBinding.engine(),
+                                                        runtimeBinding.viewportHandle(),
+                                                        engineConfig, separateUndoStep);
     });
-    if (applied && !previousPreviewRegion.isEmpty()) {
+    if (lifetime && !previousPreviewRegion.isEmpty()) {
         widget.update(previousPreviewRegion);
     }
     return applied;
@@ -1413,6 +1415,10 @@ bool SnowCanvasWidget::setCanvasWatermarkConfig(const SnowCanvasWatermarkConfig&
 }
 
 void SnowCanvasWidget::Impl::previewCanvasWatermarkConfig(const SnowCanvasWatermarkConfig& config) {
+    if ((watermarkPreview || pendingWatermarkPreview) && config == canvasWatermarkConfig()) {
+        discardWatermarkPreview();
+        return;
+    }
     pendingWatermarkPreview = config;
     if (watermarkPreviewScheduled) {
         return;
@@ -1431,7 +1437,8 @@ void SnowCanvasWidget::Impl::applyPendingWatermarkPreview() {
         return;
     }
     const QRegion previousRegion = watermarkViewRenderRegion();
-    watermarkPreview = *pendingWatermarkPreview;
+    watermarkPreview =
+        watermarkPreviewInfo(snow_canvas_types::toEngineWatermarkConfig(*pendingWatermarkPreview));
     pendingWatermarkPreview.reset();
     updateWatermarkPresentationInfo();
     const QRegion changedRegion = previousRegion.united(watermarkViewRenderRegion());
@@ -1538,23 +1545,25 @@ void SnowCanvasWidget::previewCanvasSpotlightConfig(const SnowCanvasSpotlightCon
     m_impl->previewCanvasSpotlightConfig(config);
 }
 
-void SnowCanvasWidget::Impl::discardEffectPreviews() {
+void SnowCanvasWidget::Impl::discardWatermarkPreview() {
     const bool hadWatermarkPreview = watermarkPreview.has_value();
-    const bool hadSpotlightPreview = spotlightPreview.has_value();
     const QRegion watermarkRegion = hadWatermarkPreview ? watermarkViewRenderRegion() : QRegion{};
-    const QRegion spotlightRegion = hadSpotlightPreview ? spotlightViewRenderRegion() : QRegion{};
     pendingWatermarkPreview.reset();
     watermarkPreview.reset();
     watermarkPreviewTimer.stop();
     watermarkPreviewScheduled = false;
+    if (hadWatermarkPreview)
+        widget.update(watermarkRegion.united(watermarkViewRenderRegion()));
+}
+
+void SnowCanvasWidget::Impl::discardEffectPreviews() {
+    discardWatermarkPreview();
+    const bool hadSpotlightPreview = spotlightPreview.has_value();
+    const QRegion spotlightRegion = hadSpotlightPreview ? spotlightViewRenderRegion() : QRegion{};
     pendingSpotlightPreview.reset();
     spotlightPreview.reset();
     spotlightPreviewTimer.stop();
     spotlightPreviewScheduled = false;
-    if (hadWatermarkPreview) {
-        updateWatermarkPresentationInfo();
-        widget.update(watermarkRegion.united(watermarkViewRenderRegion()));
-    }
     if (hadSpotlightPreview) {
         widget.update(
             repaintRegionForBackdropChange(spotlightRegion.united(spotlightViewRenderRegion())));
@@ -3390,10 +3399,13 @@ snow_canvas_compositor::Frame SnowCanvasWidget::Impl::buildPaintFrame() const {
 }
 
 void SnowCanvasWidget::Impl::updateWatermarkPresentationInfo() const {
-    watermarkPresentationInfo = displayState.displayCache().watermarkInfo();
-    if (watermarkPreview.has_value()) {
-        applyWatermarkConfig(watermarkPresentationInfo, *watermarkPreview);
-    }
+    const WatermarkDisplayInfo& frame = displayState.displayCache().watermarkInfo();
+    watermarkPresentationInfo = watermarkPreview.value_or(frame);
+    watermarkPresentationInfo.surface_width = frame.surface_width;
+    watermarkPresentationInfo.surface_height = frame.surface_height;
+    watermarkPresentationInfo.camera_center_x = frame.camera_center_x;
+    watermarkPresentationInfo.camera_center_y = frame.camera_center_y;
+    watermarkPresentationInfo.camera_zoom = frame.camera_zoom;
 }
 
 SnowCanvasRenderContext
@@ -4344,7 +4356,7 @@ bool SnowCanvasWidget::Impl::applyStyleEdit(const SnowCanvasStyleEdit& edit,
             } else if constexpr (std::is_same_v<T, SnowCanvasWatermarkEdit>) {
                 auto style = canvasWatermarkConfig();
                 snowCanvasMergeStyle(style, patch.style, patch.properties);
-                return setCanvasWatermarkConfig(style);
+                return setCanvasWatermarkConfig(style, patch.separateUndoStep);
             } else {
                 auto style = canvasSpotlightConfig();
                 snowCanvasMergeStyle(style, patch.style, patch.properties);

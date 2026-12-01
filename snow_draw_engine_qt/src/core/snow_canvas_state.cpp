@@ -114,6 +114,8 @@ bool styleToolbarStatesEqual(const SnowStyleToolbarState& lhs, const SnowStyleTo
 bool watermarkConfigsEqual(const SnowWatermarkConfig& lhs, const SnowWatermarkConfig& rhs) {
     return colorsEqual(lhs.color, rhs.color) && lhs.font_size == rhs.font_size &&
            lhs.angle == rhs.angle && lhs.gap == rhs.gap && lhs.opacity == rhs.opacity &&
+           lhs.bold == rhs.bold && lhs.italic == rhs.italic &&
+           lhs.horizontal_align == rhs.horizontal_align &&
            snow_canvas_utf8::fieldsEqual(lhs.text_utf8, lhs.text_utf8_len, rhs.text_utf8,
                                          rhs.text_utf8_len, SNOW_WATERMARK_TEXT_CAPACITY) &&
            snow_canvas_utf8::fieldsEqual(lhs.template_value_utf8, lhs.template_value_utf8_len,

@@ -513,6 +513,9 @@ QJsonObject watermarkValue(const SnowCanvasWatermarkConfig& config) {
     putDouble(&value, QStringLiteral("angle"), config.angle);
     putDouble(&value, QStringLiteral("gap"), config.gap);
     putDouble(&value, QStringLiteral("opacity"), config.opacity);
+    value.insert(QStringLiteral("bold"), config.bold);
+    value.insert(QStringLiteral("italic"), config.italic);
+    putEnum(&value, QStringLiteral("horizontal_align"), config.horizontalAlign);
     return value;
 }
 
@@ -528,6 +531,12 @@ void readWatermarkValue(const QJsonObject& object, SnowCanvasWatermarkConfig* co
     readDouble(object, QStringLiteral("angle"), &config->angle);
     readDouble(object, QStringLiteral("gap"), &config->gap);
     readDouble(object, QStringLiteral("opacity"), &config->opacity);
+    if (object.value(QStringLiteral("bold")).isBool())
+        config->bold = object.value(QStringLiteral("bold")).toBool();
+    if (object.value(QStringLiteral("italic")).isBool())
+        config->italic = object.value(QStringLiteral("italic")).toBool();
+    readEnum(object, QStringLiteral("horizontal_align"),
+             static_cast<int>(SnowCanvasTextHorizontalAlign::Right), &config->horizontalAlign);
 }
 
 QJsonObject spotlightValue(const SnowCanvasSpotlightConfig& config, SnowCanvasRectangleShape shape,

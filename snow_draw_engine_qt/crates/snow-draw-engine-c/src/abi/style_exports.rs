@@ -446,19 +446,63 @@ pub unsafe extern "C" fn snow_viewport_set_watermark_config_ex(
     config: *const SnowWatermarkConfig,
     out_changed_viewports: *mut SnowChangedViewportList,
 ) -> SnowError {
+    set_watermark_config(runtime, viewport, config, out_changed_viewports, false)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_viewport_commit_watermark_config_ex(
+    runtime: SnowRuntime,
+    viewport: SnowViewport,
+    config: *const SnowWatermarkConfig,
+    out_changed_viewports: *mut SnowChangedViewportList,
+) -> SnowError {
+    set_watermark_config(runtime, viewport, config, out_changed_viewports, true)
+}
+
+fn set_watermark_config(
+    runtime: SnowRuntime,
+    viewport: SnowViewport,
+    config: *const SnowWatermarkConfig,
+    out_changed_viewports: *mut SnowChangedViewportList,
+    separate_undo_step: bool,
+) -> SnowError {
     ffi_error(|| {
         if config.is_null() || out_changed_viewports.is_null() {
             return SnowError::InvalidArgument;
         }
         ffi_status(with_runtime_impl_mut(runtime, |state| {
             let id = viewport_id(viewport)?;
-            let result = state
-                .runtime
-                .set_viewport_watermark_config(id, unsafe { (*config).into() })
-                .map_err(SnowError::from)?;
+            let config = unsafe { (*config).into() };
+            let result = if separate_undo_step {
+                state.runtime.commit_viewport_watermark_config(id, config)
+            } else {
+                state.runtime.set_viewport_watermark_config(id, config)
+            }
+            .map_err(SnowError::from)?;
             write_changed_viewports(out_changed_viewports, result.changed_viewports);
             Ok(())
         }))
+    })
+}
+
+/// # Safety
+/// The configuration must be readable. The outputs must be writable for the returned length,
+/// with space for up to `WATERMARK_TEXT_CAPACITY` bytes at `out_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_watermark_resolve_text(
+    config: *const SnowWatermarkConfig,
+    out_text: *mut u8,
+    out_text_len: *mut u16,
+) -> SnowError {
+    ffi_error(|| {
+        if config.is_null() || out_text.is_null() || out_text_len.is_null() {
+            return SnowError::InvalidArgument;
+        }
+        let config = snow_draw_engine::WatermarkConfig::from(unsafe { *config });
+        let text = config.resolved_text_for_display(snow_draw_engine::WATERMARK_TEXT_CAPACITY);
+        unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), out_text, text.len()) };
+        write_out(out_text_len, text.len() as u16);
+        SnowError::Ok
     })
 }
 

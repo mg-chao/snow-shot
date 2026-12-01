@@ -41,6 +41,9 @@ pub struct DisplayWatermarkConfig {
     pub angle: f64,
     pub gap: f64,
     pub opacity: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub horizontal_align: DisplayTextHorizontalAlign,
 }
 
 impl Default for DisplayWatermarkConfig {
@@ -55,6 +58,9 @@ impl Default for DisplayWatermarkConfig {
             angle: 30.0,
             gap: 56.0,
             opacity: 0.16,
+            bold: false,
+            italic: false,
+            horizontal_align: DisplayTextHorizontalAlign::Center,
         }
     }
 }

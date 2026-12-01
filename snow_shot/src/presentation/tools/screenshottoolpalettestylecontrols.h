@@ -37,6 +37,8 @@ class AdAlert;
 class AdButton;
 class AdFormItem;
 class AdModal;
+class AdPopover;
+class AdTextEdit;
 } // namespace adqt::widgets
 
 // The shared editor components live in snow_shot::presentation; surface them
@@ -99,8 +101,7 @@ struct ScreenshotToolPaletteStyleControlCallbacks {
     std::function<void()> sequenceNumberDecrementRequested;
     std::function<void()> sequenceNumberIncrementRequested;
     std::function<void()> sequenceNumberCreateTextRequested;
-    std::function<void(const SnowCanvasWatermarkConfig& config, quint32 properties)>
-        watermarkConfigChanged;
+    std::function<bool(const SnowCanvasWatermarkEdit& edit)> watermarkConfigChanged;
     std::function<void(const SnowCanvasWatermarkConfig& config)> watermarkPreviewChanged;
     std::function<void()> visibleContentChanged;
     std::function<void(adqt::widgets::AdColorPicker* picker)> canvasColorSamplingRequested;
@@ -280,6 +281,8 @@ class ScreenshotToolPaletteStyleControls final {
     // values.
     void releaseControlBindings();
     void cancelWatermarkEdits();
+    void closeWatermarkTextEditor(bool commit = true);
+    void refreshWatermarkTextPreview();
     [[nodiscard]] bool stepStrokeWidth(int direction);
     bool handleAngleStrokeWidthWheel(const ScreenshotToolPaletteWheelPosition& position,
                                      int direction);
@@ -508,6 +511,10 @@ class ScreenshotToolPaletteStyleControls final {
     void setWatermarkFontSize(double fontSize);
     void cycleWatermarkFontSize();
     void setWatermarkFontFamily(const QString& fontFamily);
+    void buildWatermarkTextPopover(QWidget* controls);
+    QWidget* createWatermarkTextPopoverContent(QObject* context);
+    void finishWatermarkTextDraft(bool commit);
+    void updateWatermarkTextSummary();
     void syncWatermarkTemplateEditorValue(const QString& templateValue);
     void setWatermarkTemplateValue(const QString& templateValue);
     void refreshWatermarkTemplateOptions();
@@ -676,7 +683,17 @@ class ScreenshotToolPaletteStyleControls final {
     bool m_watermarkColorPreviewPending = false;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_watermarkColorEditor;
     adqt::widgets::AdLineEdit* m_watermarkTextEdit = nullptr;
+    QPointer<adqt::widgets::AdPopover> m_watermarkTextPopover;
+    QPointer<adqt::widgets::AdTextEdit> m_watermarkTextEditor;
+    struct WatermarkTextDraft {
+        QString openingText;
+        QString text;
+        bool previewed = false;
+    };
+    std::optional<WatermarkTextDraft> m_watermarkTextDraft;
     std::unique_ptr<ScreenshotToolPaletteFontEditor> m_watermarkFontEditor;
+    std::unique_ptr<ScreenshotToolPaletteTextEmphasisEditor> m_watermarkEmphasisEditor;
+    std::unique_ptr<ScreenshotToolPaletteIconOptionEditor> m_watermarkAlignmentEditor;
     adqt::widgets::AdSelect* m_watermarkTemplateSelect = nullptr;
     QPointer<QObject> m_watermarkTemplateCallbackContext;
     QPointer<QListView> m_watermarkTemplateView;

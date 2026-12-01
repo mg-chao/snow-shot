@@ -33,6 +33,22 @@ impl From<SnowColorRgba8> for ColorRgba8 {
     }
 }
 
+fn watermark_horizontal_align_to_rust(value: u8) -> TextHorizontalAlign {
+    match value {
+        1 => TextHorizontalAlign::Left,
+        2 => TextHorizontalAlign::Right,
+        _ => TextHorizontalAlign::Center,
+    }
+}
+
+fn watermark_horizontal_align_from_rust(value: SnowTextHorizontalAlign) -> u8 {
+    match value {
+        SnowTextHorizontalAlign::Center => 0,
+        SnowTextHorizontalAlign::Left => 1,
+        SnowTextHorizontalAlign::Right => 2,
+    }
+}
+
 impl From<SnowWatermarkConfig> for WatermarkConfig {
     fn from(value: SnowWatermarkConfig) -> Self {
         let template_application_time = if value.has_template_application_time != 0 {
@@ -61,6 +77,9 @@ impl From<SnowWatermarkConfig> for WatermarkConfig {
             angle: value.angle,
             gap: value.gap,
             opacity: value.opacity,
+            bold: value.bold != 0,
+            italic: value.italic != 0,
+            horizontal_align: watermark_horizontal_align_to_rust(value.horizontal_align),
         }
         .normalized()
     }
@@ -75,6 +94,11 @@ impl From<WatermarkConfig> for SnowWatermarkConfig {
             angle: value.angle,
             gap: value.gap,
             opacity: value.opacity,
+            bold: u8::from(value.bold),
+            italic: u8::from(value.italic),
+            horizontal_align: watermark_horizontal_align_from_rust(
+                snow_document_text_horizontal_align_from_rust(value.horizontal_align),
+            ),
             has_template_application_time: u8::from(template_application_time.is_some()),
             template_application_time: template_application_time.unwrap_or_default().into(),
             ..Self::default()
@@ -1339,6 +1363,11 @@ pub(crate) fn runtime_config_from_c(
                 angle: defaults.watermark.angle,
                 gap: defaults.watermark.gap,
                 opacity: defaults.watermark.opacity,
+                bold: defaults.watermark.bold != 0,
+                italic: defaults.watermark.italic != 0,
+                horizontal_align: watermark_horizontal_align_to_rust(
+                    defaults.watermark.horizontal_align,
+                ),
             },
             spotlight: SpotlightConfig {
                 color: defaults.spotlight.color.into(),
@@ -2223,15 +2252,36 @@ mod tests {
             second: 56,
         };
         let expected = WatermarkConfig {
-            text: "watermark".to_owned(),
-            template_value: "  {text} {YYYY}  ".to_owned(),
+            text: "watermark\n↵ text".to_owned(),
+            template_value: "  {text}\n{YYYY} ↵  ".to_owned(),
             template_application_time: Some(application_time),
+            bold: true,
+            italic: true,
+            horizontal_align: TextHorizontalAlign::Right,
             ..WatermarkConfig::default()
         };
 
         let c_config: SnowWatermarkConfig = expected.clone().into();
         assert_eq!(c_config.has_template_application_time, 1);
+        assert_eq!(
+            (c_config.bold, c_config.italic, c_config.horizontal_align),
+            (1, 1, 2)
+        );
         assert_eq!(WatermarkConfig::from(c_config), expected);
+        let mut resolved = [0; snow_draw_engine::WATERMARK_TEXT_CAPACITY];
+        let mut len = 0;
+        let result = unsafe {
+            crate::abi::style_exports::snow_watermark_resolve_text(
+                &c_config,
+                resolved.as_mut_ptr(),
+                &mut len,
+            )
+        };
+        assert_eq!(result, SnowError::Ok);
+        assert_eq!(
+            std::str::from_utf8(&resolved[..usize::from(len)]).unwrap(),
+            "  watermark\n↵ text\n2026 ↵  "
+        );
 
         let prefix = "a".repeat(SNOW_WATERMARK_TEMPLATE_UTF8_CAPACITY - 1);
         let c_config: SnowWatermarkConfig = WatermarkConfig {

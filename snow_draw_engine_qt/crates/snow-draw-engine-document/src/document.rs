@@ -66,6 +66,16 @@ pub struct WatermarkConfig {
     pub angle: f64,
     pub gap: f64,
     pub opacity: f64,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default = "watermark_default_alignment")]
+    pub horizontal_align: TextHorizontalAlign,
+}
+
+fn watermark_default_alignment() -> TextHorizontalAlign {
+    TextHorizontalAlign::Center
 }
 
 fn deserialize_watermark_template_application_time<'de, D>(
@@ -97,13 +107,27 @@ impl Default for WatermarkConfig {
             angle: 30.0,
             gap: 56.0,
             opacity: 0.16,
+            bold: false,
+            italic: false,
+            horizontal_align: watermark_default_alignment(),
         }
     }
 }
 
 impl WatermarkConfig {
+    pub fn normalized_text(&self) -> &str {
+        if self.text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
+            &self.text
+        } else {
+            self.text.trim()
+        }
+    }
+
     pub fn normalized(mut self) -> Self {
-        self.text = self.text.trim().to_owned();
+        let text = self.normalized_text();
+        if text != self.text {
+            self.text = text.to_owned();
+        }
         self.template_application_time = self
             .template_application_time
             .filter(|time| time.is_valid());
@@ -136,6 +160,17 @@ impl WatermarkConfig {
             self.template_application_time
                 .filter(|time| time.is_valid()),
         )
+    }
+
+    pub fn resolved_text_for_display(&self, capacity: usize) -> String {
+        let mut text = self.resolved_text();
+        if text.contains(['\r', '\u{2028}', '\u{2029}']) {
+            text = text
+                .replace("\r\n", "\n")
+                .replace(['\r', '\u{2028}', '\u{2029}'], "\n");
+        }
+        text.truncate(text.floor_char_boundary(capacity));
+        text
     }
 }
 
@@ -3625,6 +3660,10 @@ mod tests {
         assert_eq!(
             resolve_watermark_template("{text} {YYYY}", "changed", None),
             "changed {YYYY}"
+        );
+        assert_eq!(
+            resolve_watermark_template("Press ↵\n{text} {YYYY}", "next", Some(time)),
+            "Press ↵\nnext 2026"
         );
 
         let mut config = WatermarkConfig {

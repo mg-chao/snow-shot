@@ -39,6 +39,9 @@ struct WatermarkDisplayInfo {
     double watermark_angle = 30.0;
     double watermark_gap = 56.0;
     double watermark_opacity = 0.16;
+    bool watermark_bold = false;
+    bool watermark_italic = false;
+    std::uint8_t watermark_horizontal_align = SNOW_WATERMARK_ALIGN_CENTER;
 };
 
 struct SpotlightDisplayInfo {

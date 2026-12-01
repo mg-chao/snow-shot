@@ -3938,6 +3938,17 @@ void adjacentSameTypeFiltersShareTheirPreGroupScene() {
             "mosaic rendering should tolerate a negative tile origin");
 }
 
+bool hasVisiblePixel(const QImage& image) {
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            if (qAlpha(image.pixel(x, y)) > 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void watermarkRendererIsViewportAnchoredAndSkipsLowAlpha() {
     snow_canvas_renderer::resetWatermarkRenderCacheForCurrentThread();
     snow_canvas_renderer::resetWatermarkRenderDiagnosticsForCurrentThread();
@@ -3988,17 +3999,6 @@ void watermarkRendererIsViewportAnchoredAndSkipsLowAlpha() {
                 reusedDiagnostics.shapeMissCount == 0 && reusedDiagnostics.unitMissCount == 0 &&
                 reusedDiagnostics.tintBuildCount == 0,
             "multiple canvases should reuse the process-wide shaped and tinted unit");
-    const auto hasVisiblePixel = [](const QImage& image) {
-        for (int y = 0; y < image.height(); ++y) {
-            for (int x = 0; x < image.width(); ++x) {
-                if (image.pixelColor(x, y).alpha() > 0) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
-
     const QRect partialArea(90, 50, 140, 80);
     QImage partial(320, 180, QImage::Format_ARGB32_Premultiplied);
     partial.fill(Qt::transparent);
@@ -4225,9 +4225,6 @@ void watermarkWorkerRenderingMatchesGuiWithColdCache() {
     info.surface_width = 640;
     info.surface_height = 360;
     info.watermark_color = SnowColorRgba8{20, 80, 140, 255};
-    const QByteArray text("EXPORT");
-    std::copy(text.begin(), text.end(), info.watermark_text.begin());
-    info.watermark_text_len = static_cast<std::uint16_t>(text.size());
     info.watermark_font_size = 72;
     info.watermark_gap = 56;
     info.watermark_angle = 24;
@@ -4244,22 +4241,153 @@ void watermarkWorkerRenderingMatchesGuiWithColdCache() {
         painter.end();
         return image;
     };
-    snow_canvas_renderer::resetWatermarkRenderCacheForCurrentThread();
-    const QImage expected = render(snow_canvas_renderer::WatermarkRenderPurpose::Widget);
-    snow_canvas_renderer::resetWatermarkRenderCacheForCurrentThread();
-    QImage actual;
-    std::atomic<bool> completed{false};
-    std::thread worker([&]() {
-        actual = render(snow_canvas_renderer::WatermarkRenderPurpose::ImageExport);
-        completed.store(true, std::memory_order_release);
-    });
-    while (!completed.load(std::memory_order_acquire)) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-        QThread::msleep(1);
+    const QByteArray tallWatermark = QByteArrayLiteral("Tall\n\nSecond\n\nThird\n\nFourth\n\nEnd");
+    const QByteArray oversizedWatermark = QByteArrayLiteral("WWWWWWWWWW\n").repeated(20);
+    for (const QByteArray& text :
+         {QByteArrayLiteral("EXPORT"), tallWatermark, oversizedWatermark}) {
+        std::copy(text.begin(), text.end(), info.watermark_text.begin());
+        info.watermark_text_len = static_cast<std::uint16_t>(text.size());
+        const bool multiline = text.contains('\n');
+        info.watermark_font_size = text == oversizedWatermark ? 180.0 : 72.0;
+        info.watermark_bold = multiline;
+        info.watermark_italic = multiline;
+        info.watermark_horizontal_align =
+            multiline ? SNOW_WATERMARK_ALIGN_RIGHT : SNOW_WATERMARK_ALIGN_CENTER;
+        snow_canvas_renderer::resetWatermarkRenderCacheForCurrentThread();
+        snow_canvas_renderer::resetWatermarkRenderDiagnosticsForCurrentThread();
+        const QImage expected = render(snow_canvas_renderer::WatermarkRenderPurpose::Widget);
+        if (text == tallWatermark) {
+            const auto diagnostics =
+                snow_canvas_renderer::watermarkRenderDiagnosticsForCurrentThread();
+            require(diagnostics.selectedStrategy ==
+                        snow_canvas_renderer::WatermarkRenderStrategy::SegmentedSparse,
+                    "a tall watermark should use raster chunks");
+        } else if (text == oversizedWatermark) {
+            const auto diagnostics =
+                snow_canvas_renderer::watermarkRenderDiagnosticsForCurrentThread();
+            require(diagnostics.selectedStrategy ==
+                            snow_canvas_renderer::WatermarkRenderStrategy::GlyphFallback &&
+                        diagnostics.tintBuildCount == 0 &&
+                        snow_canvas_renderer::watermarkPatternCacheBytesForCurrentThread() == 0,
+                    "a watermark exceeding the raster budget should draw without cached images");
+            snow_canvas_renderer::resetWatermarkRenderDiagnosticsForCurrentThread();
+            require(render(snow_canvas_renderer::WatermarkRenderPurpose::Widget) == expected,
+                    "repainting an oversized watermark should produce the same pixels");
+            const auto repaint = snow_canvas_renderer::watermarkRenderDiagnosticsForCurrentThread();
+            require(repaint.unitHitCount == 1 && repaint.unitMissCount == 0,
+                    "repainting an oversized watermark should reuse its cached layout");
+        }
+        snow_canvas_renderer::resetWatermarkRenderCacheForCurrentThread();
+        QImage actual;
+        std::atomic<bool> completed{false};
+        std::thread worker([&]() {
+            actual = render(snow_canvas_renderer::WatermarkRenderPurpose::ImageExport);
+            completed.store(true, std::memory_order_release);
+        });
+        while (!completed.load(std::memory_order_acquire)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+            QThread::msleep(1);
+        }
+        worker.join();
+        require(hasVisiblePixel(expected) && actual == expected,
+                "cold-cache worker export must preserve the GUI watermark's size and appearance");
     }
-    worker.join();
-    require(actual == expected,
-            "cold-cache worker export must preserve the GUI watermark's size and appearance");
+}
+
+void watermarkAlignsLinesWithinTheBlock() {
+    const QSize size(360, 240);
+    WatermarkDisplayInfo info;
+    info.surface_width = size.width();
+    info.surface_height = size.height();
+    info.watermark_color = SnowColorRgba8{0, 0, 0, 255};
+    info.watermark_font_size = 22.0;
+    info.watermark_opacity = 1.0;
+    info.watermark_angle = 0.0;
+    info.watermark_gap = 200.0;
+    const QByteArray text("MMMMM\n\nM");
+    std::copy(text.begin(), text.end(), info.watermark_text.begin());
+    info.watermark_text_len = static_cast<std::uint16_t>(text.size());
+    const auto render = [&] {
+        QImage image(size, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        snow_canvas_renderer::renderWatermark(painter, info);
+        painter.end();
+        return image;
+    };
+    const auto lineBounds = [](const QImage& image) {
+        QVector<QRect> lines;
+        bool newLine = true;
+        for (int y = image.height() / 2; y < image.height(); ++y) {
+            QRect row;
+            for (int x = image.width() / 2; x < image.width(); ++x) {
+                if (qAlpha(image.pixel(x, y)) > 32) {
+                    row = row.united(QRect(x, y, 1, 1));
+                }
+            }
+            if (row.isEmpty()) {
+                newLine = true;
+            } else if (newLine) {
+                lines.append(row);
+                newLine = false;
+            } else {
+                lines.last() = lines.last().united(row);
+            }
+        }
+        require(lines.size() == 2 && lines[1].top() - lines[0].bottom() > 20,
+                "the repeated watermark block should contain two ink lines with a blank line");
+        return lines;
+    };
+    info.watermark_horizontal_align = SNOW_WATERMARK_ALIGN_LEFT;
+    const auto left = lineBounds(render());
+    require(qAbs(left[0].left() - left[1].left()) <= 1, "left alignment should align line starts");
+    info.watermark_horizontal_align = SNOW_WATERMARK_ALIGN_CENTER;
+    const QImage regular = render();
+    const auto center = lineBounds(regular);
+    require(qAbs(center[0].center().x() - center[1].center().x()) <= 1,
+            "center alignment should center the shorter line");
+    info.watermark_horizontal_align = SNOW_WATERMARK_ALIGN_RIGHT;
+    const auto right = lineBounds(render());
+    require(qAbs(right[0].right() - right[1].right()) <= 1,
+            "right alignment should align line ends");
+
+    info.watermark_horizontal_align = SNOW_WATERMARK_ALIGN_CENTER;
+    info.watermark_bold = true;
+    const QImage bold = render();
+    info.watermark_italic = true;
+    const QImage boldItalic = render();
+    require(bold != regular && boldItalic != bold && hasVisiblePixel(boldItalic),
+            "font emphasis should change the glyphs and invalidate the cached layout");
+}
+
+void watermarkDraftPreviewUsesResolvedTemplateText() {
+    SnowCanvasWidget canvas;
+    canvas.resize(320, 200);
+    canvas.show();
+    QCoreApplication::processEvents();
+    SnowCanvasWatermarkConfig committed;
+    committed.text = QStringLiteral("Original");
+    committed.templateValue = QStringLiteral("Header\n{text}↵{YYYY}");
+    committed.templateApplicationTime = SnowCanvasWatermarkTemplateApplicationTime{2026, 1, 1};
+    committed.angle = 0.0;
+    committed.opacity = 1.0;
+    committed.fontSize = 28.0;
+    committed.bold = true;
+    committed.italic = true;
+    require(canvas.setCanvasWatermarkConfig(committed), "set a templated watermark");
+    const QImage before = canvas.grab().toImage();
+
+    auto draft = committed;
+    draft.text = QStringLiteral("Draft\nLine 2");
+    canvas.previewCanvasWatermarkConfig(draft);
+    const QImage preview = canvas.grab().toImage();
+    require(canvas.canvasWatermarkConfig() == committed && preview != before,
+            "draft preview should paint the edited text without committing it");
+    canvas.previewCanvasWatermarkConfig(committed);
+    require(canvas.grab().toImage() == before, "reverting a draft should clear its preview");
+    require(canvas.commitStyleEdit(SnowCanvasWatermarkEdit{draft, SnowCanvasWatermarkText, true}) &&
+                canvas.grab().toImage() == preview,
+            "the draft and committed watermark should use identical template text and styling");
 }
 
 void watermarkPreviewMatchesExportAtDisplayScale() {
@@ -5645,6 +5773,18 @@ int main(int argc, char** argv) {
             "the watermark renderer test requires a system TrueType font");
 #endif
 
+    if (app.arguments().contains(QStringLiteral("--watermark-only"))) {
+        watermarkRendererIsViewportAnchoredAndSkipsLowAlpha();
+        watermarkAlignsLinesWithinTheBlock();
+        watermarkWorkerRenderingMatchesGuiWithColdCache();
+        watermarkPreviewMatchesExportAtDisplayScale();
+        watermarkCacheSupportsConcurrentImagesAndGuiPixmapLifecycle();
+        watermarkPreviewCoalescesAndCommitCancelsQueuedPreview();
+        watermarkDraftPreviewUsesResolvedTemplateText();
+        watermarkIsIncludedInRuntimeExport();
+        return 0;
+    }
+
     if (app.arguments().contains(QStringLiteral("--text-wrap-only"))) {
         runAutomaticTextWrappingTests();
         return 0;
@@ -5746,11 +5886,13 @@ int main(int argc, char** argv) {
     filterRendererClipsEffectAndPreservesContentAboveIt();
     filterRendererAppliesToBackgroundContent();
     watermarkRendererIsViewportAnchoredAndSkipsLowAlpha();
+    watermarkAlignsLinesWithinTheBlock();
     watermarkWorkerRenderingMatchesGuiWithColdCache();
     watermarkPreviewMatchesExportAtDisplayScale();
     watermarkCacheSupportsConcurrentImagesAndGuiPixmapLifecycle();
     adjacentSameTypeFiltersShareTheirPreGroupScene();
     watermarkPreviewCoalescesAndCommitCancelsQueuedPreview();
+    watermarkDraftPreviewUsesResolvedTemplateText();
     watermarkIsIncludedInRuntimeExport();
     freeDrawMoveBurstsAreFrameBounded();
     eraserMoveBurstsUseTheLatestSamplePerFrame();

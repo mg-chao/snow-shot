@@ -272,6 +272,10 @@ impl HistoryStore {
         self.last_angle_commit = None;
     }
 
+    pub(crate) fn break_watermark_text_coalescing(&mut self) {
+        self.last_watermark_text_commit = None;
+    }
+
     pub(crate) fn canonicalize_angle_wheel_transaction(
         &self,
         transaction: &mut Transaction,
@@ -795,6 +799,9 @@ fn watermark_text_only_change(undo: &Transaction, redo: &Transaction) -> bool {
         && old.angle == new.angle
         && old.gap == new.gap
         && old.opacity == new.opacity
+        && old.bold == new.bold
+        && old.italic == new.italic
+        && old.horizontal_align == new.horizontal_align
 }
 
 fn spotlight_config(transaction: &Transaction) -> Option<&SpotlightConfig> {
