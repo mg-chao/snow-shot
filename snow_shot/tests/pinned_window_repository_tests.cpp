@@ -3434,6 +3434,45 @@ void pendingVisibilityDoesNotReplayAfterSourcePersistence() {
             "removing a pending pin reveals siblings without waiting for image persistence");
 }
 
+void closeHiddenRecordsTogether() {
+    QTemporaryDir directory;
+    storage::PinnedWindowRepository repository(directory.path(), true, 30000);
+    const auto group = repository.activeGroupId();
+    auto saved =
+        recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces), patternedImage({4, 4}, 9));
+    auto pending = recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces),
+                                patternedImage({4, 4}, 11));
+    require(createVisibilityImage(repository, saved).success, "create a saved peer");
+    repository.reserveCreation(pending.id);
+    const QStringList ids{saved.id, pending.id};
+    require(repository.setRecordsHidden(ids, true).success, "hide both close targets");
+    const auto targets = repository.unpresentedGroupPins(group, {});
+    require(targets.size() == 2 &&
+                targets.value(saved.id) == storage::UnpresentedPinState::Hidden &&
+                targets.value(pending.id) == storage::UnpresentedPinState::Hidden,
+            "hidden targets include pending first saves");
+    require(repository.setRecordsHidden({pending.id}, false).success &&
+                !repository.closeUnpresentedDeferred(group, targets).success &&
+                repository.summary(saved.id)->hidden && !repository.summary(saved.id)->ignored &&
+                !repository.summary(pending.id)->ignored,
+            "showing one target cancels the whole hidden close");
+    require(repository.setRecordsHidden({pending.id}, true).success &&
+                repository.closeUnpresentedDeferred(group, targets).success &&
+                createVisibilityImage(repository, pending, true).success &&
+                repository.summary(saved.id)->ignored && repository.summary(pending.id)->ignored &&
+                repository.unpresentedGroupPins(group, {}).isEmpty(),
+            "closing a hidden reservation survives its first source save");
+    require(repository.beginRestore(saved.id).success, "begin restoring a closed history record");
+    const auto restoring = repository.unpresentedGroupPins(group, {});
+    require(restoring.size() == 1 &&
+                restoring.value(saved.id) == storage::UnpresentedPinState::AwaitingPresentation &&
+                repository.unpresentedGroupPins(group, {saved.id}).isEmpty(),
+            "count an explicit restore once, including when its widget has been presented");
+    repository.cancelRestore(saved.id);
+    require(!repository.closeUnpresentedDeferred(group, restoring).success,
+            "a canceled history restore invalidates the recorded close target");
+}
+
 void closeRestoreAndRetentionRevealHiddenSiblings() {
     for (int operation = 0; operation < 4; ++operation) {
         QTemporaryDir directory;
@@ -3530,6 +3569,7 @@ int main(int argc, char* argv[]) {
         hiddenStatePersistsWithoutClosingOrChangingPayloads();
         membershipChangesRevealOnlyAffectedGroups();
         pendingVisibilityDoesNotReplayAfterSourcePersistence();
+        closeHiddenRecordsTogether();
         closeRestoreAndRetentionRevealHiddenSiblings();
         return 0;
     }

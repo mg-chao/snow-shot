@@ -52,6 +52,12 @@ class PinnedWindowSelectionController final : public QObject {
     void stitchWindows(const QList<QPointer<ScreenshotPinnedWindow>>& targets);
     void destroyDisplayedWindows(ScreenshotPinnedWindow* owner,
                                  const QList<QPointer<ScreenshotPinnedWindow>>& targets);
+    [[nodiscard]] bool destroyWindowRecords(QWidget* owner, const QVector<QString>& ids);
+    [[nodiscard]] ScreenshotPinnedWindow* batchConfirmationOwner() const;
+    void trackBatchConfirmation(adqt::widgets::AdModal* modal);
+    [[nodiscard]] quint64 selectionRevision() const {
+        return m_selectionRevision;
+    }
     // Returns true when selection routing owns this context menu event.
     bool showContextMenu(ScreenshotPinnedWindow* window, const QPoint& globalPosition);
 
@@ -79,9 +85,6 @@ class PinnedWindowSelectionController final : public QObject {
     void notifySelectionChanged();
     void buildContextMenu(ScreenshotPinnedWindow* owner);
     void showFailure(QWidget* owner, const QString& text);
-    void confirmDestroy(ScreenshotPinnedWindow* owner,
-                        const QList<QPointer<ScreenshotPinnedWindow>>& targets,
-                        PinnedBatchScope scope);
     void retranslateUi();
 
     QList<QPointer<ScreenshotPinnedWindow>> m_windows;
@@ -89,8 +92,7 @@ class PinnedWindowSelectionController final : public QObject {
     QSet<const ScreenshotPinnedWindow*> m_windowIndex;
     QSet<const ScreenshotPinnedWindow*> m_selectedIndex;
     QPointer<adqt::widgets::AdContextMenu> m_contextMenu;
-    QPointer<adqt::widgets::AdModal> m_destroyConfirmation;
-    QSet<QString> m_destroyConfirmationIds;
+    QPointer<adqt::widgets::AdModal> m_batchConfirmation;
     DestroyRecords m_destroyRecords;
     quint64 m_selectionRevision = 0;
     QTimer m_selectionClearTimer;

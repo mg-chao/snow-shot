@@ -15,6 +15,23 @@ A binding identifies a gesture or key sequence. The receiving widget owns its in
 
 `ScreenshotPinnedWindow` decides whether the presented content and configuration allow annotation. It retains the requested state during first-frame setup, thumbnail expansion, and Confirm. The actual editing flag belongs to `ScreenshotPinnedEditController`, which applies an accepted transition to the canvas and palette. A failed expansion, disable, conflicting mode, interrupted geometry change, hide, retirement, or replacement cancels deferred entry. Background recognition, canvas transactions and tool-style updates have their own availability rules and can run with the palette closed. MCP window edits require a presented pin with a published first frame. Live captures and animated images retain their separate protocol errors.
 
+## Closing and destroying pinned windows
+
+Close, Destroy and Close other windows resolve their targets when the command fires. Both context menus, configured mouse gestures and application shortcuts use these rules. The upper-right close button and the system close command also use Close.
+
+| Trigger | Close or Destroy | Close other windows |
+| --- | --- | --- |
+| A member of a selection of two or more windows | Act on all selected windows. | Keep the selection open. Close the remaining open windows in the active group. |
+| Any other pin | Act on the triggering window. | Keep the triggering window open. Close the remaining open windows in the active group. |
+
+An ordinary first click can clear the selection before a double-click command fires. The Batch actions menu targets displayed pins. Close other windows and Close all windows include hidden pins and pins still being restored in the active group.
+
+Each command asks once on the triggering pin when its confirmation setting is enabled. The dialog gives the number of windows that will close or be destroyed. Close other windows and Close all windows use the Close setting. A change to the multi-selection that supplied the targets or the windows to keep cancels the dialog. A single-window command retains its original target across selection changes. On acceptance, Close checks whether each target should still close or exit annotation. If that has changed, every window stays open. Invoking Close again shows the updated count.
+
+With **Exit annotation mode before closing** enabled, annotating targets exit annotation and stay open. In a mixed batch, accepting closes the counted windows and exits annotation on the others. Canceling preserves every editor and window. If all targets only need to exit annotation, they do so immediately without a dialog.
+
+Close preserves records for restoration. Destroy removes the targeted records and windows, including pins in annotation mode.
+
 ## Other entry points and scopes
 
 | Action | Availability, target and completion |
@@ -30,7 +47,7 @@ A binding identifies a gesture or key sequence. The receiving widget owns its in
 | Replace, convert, split, edit or compress an image | Paste, file drop, the Load new content menu and MCP replace target one pin. Replacement commits after decoding and verifying geometry, preserves its drawing document and retires obsolete content work. The menu can freeze a live frame into a static pin. Split, image editing and compression hand the source to their existing workflows. |
 | Overlay appearance and transparent layer | The normal menu and bound appearance shortcuts change the receiving pin's decoration. The transparent-layer menu changes the presentation of transparency. Export derives its image from content and the requested export mode. |
 | Cursor keys, drawing shortcuts and resize tool | Focus and active tool determine who handles the key. Cursor movement, window movement, canvas history and drawing tools keep their own bindings. An active editor can select the resize tool from the palette or its shortcut. |
-| Group, align, lock, close and destroy | Selection alignment and group changes use the selection controller and group manager. Selection and displayed-window commands explicitly identify their scope. Close retains each pin's exit-annotation and confirmation policy. Batch destroy freezes record IDs, invalidates a selection confirmation when its revision changes, and retires repository-backed windows after successful batch storage removal. |
+| Group, align and lock | Lock mode uses the same targets from either context menu, its mouse gesture and its shortcut. A mixed selection locks together, and a fully locked selection unlocks together. A command on an unselected pin toggles only that pin. Both menus display the configured shortcuts for Lock mode, Close, Destroy and Close other windows. Alignment and group changes apply to the selected pins. |
 | Show, hide, restore and manage pins | The window-management menu, shake gesture and MCP management actions have distinct target sets. Management commands use the active group, other windows or stored record IDs according to the command. MCP show and destroy address records, including closed pins. Their acknowledgement is separate from the state returned by a synchronous editing request. |
 
 The focused `snow-shot-pinned-action-transition-tests` exercises input delivery, checked actions, palette controls, native failures and replacement on the same window. `snow-shot-mcp-pinned-action-fixture-tests` checks replies and later reads through the local bridge. `snow-shot-pinned-action-performance-benchmark` measures fresh and prewarmed presentation to the first content frame, the first annotation double-click to a visible palette, and hover, wheel and pinch delivery on a single pin and a two-pin selection.

@@ -470,7 +470,7 @@ class ScreenshotPendingPinCoordinator final : public QObject {
             } else {
                 if (transaction.window)
                     transaction.window->acknowledgePersistedFile(transaction.snapshot);
-                restoreVisibleHiddenTransaction(transaction);
+                finishHiddenCreation(transaction);
             }
         }
     }
@@ -516,7 +516,7 @@ class ScreenshotPendingPinCoordinator final : public QObject {
                 if (!persisted.success) {
                     reportPersistenceFailure(*transaction, persisted.error);
                 } else {
-                    restoreVisibleHiddenTransaction(*transaction);
+                    finishHiddenCreation(*transaction);
                 }
             }
         } else if (!result.succeeded()) {
@@ -528,14 +528,17 @@ class ScreenshotPendingPinCoordinator final : public QObject {
         finish(persistenceId);
     }
 
-    void restoreVisibleHiddenTransaction(const Transaction& transaction) {
-        if (transaction.intent != snow_shot::storage::PinnedWindowCloseIntent::Hide ||
-            !m_restoreVisible)
+    void finishHiddenCreation(const Transaction& transaction) {
+        if (transaction.intent != snow_shot::storage::PinnedWindowCloseIntent::Hide)
             return;
-        auto& repository = snow_shot::storage::ApplicationStorage::instance().pinnedWindows();
+        auto& storage = snow_shot::storage::ApplicationStorage::instance();
+        auto& repository = storage.pinnedWindows();
         const auto found = repository.summary(transaction.snapshot.id);
-        if (found && !found->pending && !found->ignored && !found->hidden &&
-            found->groupId == repository.activeGroupId())
+        if (!found || found->pending)
+            return;
+        if (found->ignored)
+            storage.requestPinnedWindowRetentionCleanup();
+        else if (m_restoreVisible && !found->hidden && found->groupId == repository.activeGroupId())
             m_restoreVisible();
     }
 
@@ -1329,6 +1332,26 @@ void ScreenshotSelectionExportUiServices::configureVisibility(
     config->persistenceHider = [this, lifetime](const auto& record) {
         return !lifetime.isNull() && persistHiddenWindow(record);
     };
+    config->unpresentedGroupPins = [](const QString& group, const QSet<QString>& presented) {
+        auto& storage = snow_shot::storage::ApplicationStorage::instance();
+        return storage.isInitialized()
+                   ? storage.pinnedWindows().unpresentedGroupPins(group, presented)
+                   : snow_shot::storage::UnpresentedPins{};
+    };
+    config->closeUnpresentedPins =
+        [this, lifetime](const QString& group, const snow_shot::storage::UnpresentedPins& pins) {
+            auto& storage = snow_shot::storage::ApplicationStorage::instance();
+            if (!lifetime || !storage.isInitialized() ||
+                !storage.pinnedWindows().closeUnpresentedDeferred(group, pins).success)
+                return false;
+            for (auto it = pins.keyBegin(); it != pins.keyEnd(); ++it) {
+                cancelRestore(*it);
+                if (!storage.pinnedWindows().summary(*it))
+                    lifetime->cancel(*it);
+            }
+            storage.requestPinnedWindowRetentionCleanup();
+            return true;
+        };
     config->showAllWindowsRequested = [this, lifetime]() {
         if (!lifetime.isNull())
             showAllWindows();
@@ -1886,6 +1909,14 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     auto* repositoryGuard = &snow_shot::storage::ApplicationStorage::instance().pinnedWindows();
     const quint64 generation = m_restoringIds.value(record.id).generation;
     m_restoringIds[record.id].window = window;
+    // A close can arrive after the shell is presented and before its first frame.
+    config.persistenceCloser = [this, lifetime, generation,
+                                close = std::move(config.persistenceCloser)](const auto& snapshot) {
+        if (lifetime && m_restoringIds.value(snapshot.id).generation == generation)
+            cancelRestore(snapshot.id);
+        if (close)
+            close(snapshot);
+    };
     trackSourceWindow(window, config.sourceIdentity);
     const bool presented = presentPinnedWindowAndSynchronize(
         m_windowPool.get(), window, config, m_showMainWindowRequested, m_imageSplittingRequested,

@@ -37,9 +37,12 @@ void defaultDoubleClickClosesPin() {
     auto& pin = fixture.add({60, 80});
     auto* canvas = pin.findChild<SnowCanvasWidget*>();
     require(pin.isVisible() && canvas, "a fresh pin has a visible window and a canvas");
+    auto& peer = fixture.add({260, 80});
+    fixture.selection.selectAll({&pin, &peer});
     doubleClick(*canvas, Qt::LeftButton);
-    require(!pin.isVisible() && fixture.closed == 1,
-            "the default left double-click closes the pin");
+    require(!pin.isVisible() && peer.isVisible() && fixture.closed == 1 &&
+                fixture.selection.selectedCount() == 0,
+            "the first left click clears selection before the double-click closes its pin");
 }
 
 void nativeMoveKeepsPressAnchor() {
@@ -344,6 +347,114 @@ void wheelCancelsCropGestures() {
             "wheel zoom cancels the pan and keeps the original crop");
 }
 
+void selectedLifecycleBindings() {
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const snow_shot::storage::PinToScreenSettings settings;
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto original = store.snapshot();
+    const bool oldConfirm = settings.confirmBeforeDestroyingWindow();
+    const auto closeKey = QStringLiteral("close_window");
+    const auto destroyKey = QStringLiteral("destroy_window");
+    const auto oldClose = shortcuts.shortcuts(closeKey);
+    const auto oldDestroy = shortcuts.shortcuts(destroyKey);
+    const auto restore = qScopeGuard([&] {
+        for (const auto action : {Action::Close, Action::Destroy}) {
+            const auto key = definition(action).key();
+            store.setValue(key, original.value(key));
+        }
+        shortcuts.setShortcuts(closeKey, oldClose);
+        shortcuts.setShortcuts(destroyKey, oldDestroy);
+        settings.setConfirmBeforeDestroyingWindow(oldConfirm);
+    });
+    require(shortcuts.setShortcuts(closeKey, {QStringLiteral("F6")}) &&
+                shortcuts.setShortcuts(destroyKey, {QStringLiteral("F7")}) &&
+                settings.setConfirmBeforeDestroyingWindow(false) &&
+                store.setValues(
+                    {{definition(Action::Close).key(), encode({Kind::DoubleClick, Qt::BackButton})},
+                     {definition(Action::Destroy).key(),
+                      encode({Kind::Click, Qt::ForwardButton, Qt::AltModifier})}}),
+            "configure independent close and destroy bindings");
+    for (const bool keyboard : {false, true}) {
+        for (const bool destroy : {false, true}) {
+            PinnedSelectionFixture fixture;
+            auto& owner = fixture.add({60, 80});
+            auto& peer = fixture.add({260, 80});
+            auto& other = fixture.add({460, 80});
+            fixture.selection.selectAll({&peer, &owner});
+            owner.activateWindow();
+            owner.setFocus();
+            waitForUi(10);
+            if (keyboard) {
+                const auto key = destroy ? Qt::Key_F7 : Qt::Key_F6;
+                sendShortcut(owner, key);
+                require(owner.sourcePinAvailable() && peer.sourcePinAvailable(),
+                        "closing shortcuts wait for release");
+                PhysicalKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+                QCoreApplication::sendEvent(&owner, &release);
+            } else if (destroy) {
+                click(owner, Qt::ForwardButton, Qt::AltModifier);
+            } else {
+                doubleClick(owner, Qt::BackButton);
+            }
+            require(!owner.sourcePinAvailable() && !peer.sourcePinAvailable() &&
+                        other.sourcePinAvailable() && fixture.closed == (destroy ? 0 : 2) &&
+                        fixture.repository.summaries().size() == (destroy ? 1 : 3),
+                    "a configured lifecycle binding acts on both selected pins only");
+        }
+    }
+}
+
+void selectedLockBindings() {
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const auto id = QStringLiteral("toggle_lock");
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto gestureKey = definition(Action::Lock).key();
+    const auto previousGesture = store.snapshot().value(gestureKey);
+    const auto previousKeys = shortcuts.shortcuts(id);
+    const auto restore = qScopeGuard([&] {
+        store.setValue(gestureKey, previousGesture);
+        shortcuts.setShortcuts(id, previousKeys);
+    });
+    require(
+        shortcuts.setShortcuts(id, {QStringLiteral("F6")}) &&
+            store.setValue(gestureKey, encode({Kind::Click, Qt::ForwardButton, Qt::AltModifier})),
+        "configure lock mode for both input devices");
+    PinnedSelectionFixture fixture;
+    auto& first = fixture.add({60, 80});
+    auto& second = fixture.add({260, 80});
+    auto& other = fixture.add({460, 80});
+    Access::setLock(first, true);
+    fixture.selection.selectAll({&first, &second});
+    auto& menu = fixture.menu(first);
+    auto& lock = pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionLock"));
+    auto* align = menu.findChild<adqt::widgets::AdContextMenu*>(
+        QStringLiteral("screenshotPinnedSelectionAlignmentMenu"));
+    require(align && !lock.isChecked() && !align->menuAction()->isEnabled(),
+            "a mixed selection leaves lock mode unchecked and disables alignment");
+    menu.hide();
+    first.activateWindow();
+    first.setFocus();
+    waitForUi(10);
+    sendShortcut(first, Qt::Key_F6);
+    require(first.persistenceSnapshot().lockedMode && second.persistenceSnapshot().lockedMode &&
+                !other.persistenceSnapshot().lockedMode && lock.isChecked(),
+            "a shortcut on the locked member locks the mixed selection");
+    click(second, Qt::ForwardButton, Qt::AltModifier);
+    require(!first.persistenceSnapshot().lockedMode && !second.persistenceSnapshot().lockedMode &&
+                !lock.isChecked() && align->menuAction()->isEnabled(),
+            "a configured gesture unlocks the complete selection and refreshes the menu");
+    click(other, Qt::ForwardButton, Qt::AltModifier);
+    require(other.persistenceSnapshot().lockedMode && !first.persistenceSnapshot().lockedMode &&
+                !second.persistenceSnapshot().lockedMode && fixture.selection.selectedCount() == 2,
+            "a lock gesture on an unselected pin affects that pin alone");
+    materializePinnedMenuTree(first);
+    auto* single = first.findChild<QAction*>(QStringLiteral("screenshotPinnedLockAction"));
+    require(single, "the ordinary menu exposes lock mode");
+    single->trigger();
+    require(first.persistenceSnapshot().lockedMode && second.persistenceSnapshot().lockedMode,
+            "the ordinary Lock mode action resolves the same selection as other inputs");
+}
+
 void windowManagementBindings() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
@@ -443,10 +554,16 @@ void windowManagementBindings() {
             require(!Access::clickThroughActive(pin) && !pin.persistenceSnapshot().lockedMode,
                     "the exit button restores pointer input for unlocking");
         }
+        auto& peer = fixture.add({260, 240});
+        fixture.selection.selectAll({&peer, &pin});
+        pin.activateWindow();
+        pin.setFocus();
+        waitForUi(10);
         invoke(pin, commands[2]);
-        require(pin.isVisible() && !other.isVisible(), "close others keeps the invoking pin open");
+        require(pin.isVisible() && peer.isVisible() && !other.isVisible(),
+                "Close Other Windows keeps both selected pins open");
         invoke(pin, commands[3]);
-        require(!pin.isVisible() && parked.isVisible(),
+        require(!pin.isVisible() && !peer.isVisible() && parked.isVisible(),
                 "close all includes the invoking pin and preserves other groups");
     }
     for (const auto& cmd : commands) {
@@ -462,6 +579,8 @@ void windowManagementBindings() {
 
 void run() {
     defaultDoubleClickClosesPin();
+    selectedLifecycleBindings();
+    selectedLockBindings();
     windowManagementBindings();
     annotationOnFreshPin();
     wheelCancelsCropGestures();
@@ -615,11 +734,12 @@ void run() {
     auto* edit = second.findChild<ScreenshotPinnedEditController*>();
     require(edit && edit->editMode(), "enter annotation mode");
     auto* secondCanvas = second.findChild<SnowCanvasWidget*>();
+    fixture.selection.selectAll({&first, &second});
     click(*secondCanvas, Qt::MiddleButton);
     translation_tests::waitUntil([&] { return !edit->editMode(); },
                                  "successful copy exits annotation mode");
-    require(second.isVisible() && !exportedClipboardImage().isNull(),
-            "one normal close leaves the annotated pin visible");
+    require(first.isVisible() && second.isVisible() && !exportedClipboardImage().isNull(),
+            "copy-and-close exits annotation on its source and leaves the selected peer open");
     click(first, Qt::MiddleButton);
     Access::copyCurrentViewport(second);
     translation_tests::waitUntil(

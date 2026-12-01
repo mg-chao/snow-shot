@@ -2007,6 +2007,14 @@ Files:
             <source>Close</source>
             <translation>Закрыть</translation>
         </message>
+        <message numerus="yes">
+            <source>Close %n pinned window(s)?</source>
+            <translation>
+            <numerusform>Закрыть %n закреплённое окно?</numerusform>
+            <numerusform>Закрыть %n закреплённых окна?</numerusform>
+            <numerusform>Закрыть %n закреплённых окон?</numerusform>
+        </translation>
+        </message>
         <message>
             <source>Close all windows</source>
             <translation>Закрыть все окна</translation>
@@ -2020,8 +2028,8 @@ Files:
             <translation>Закрыть закреплённое окно</translation>
         </message>
         <message>
-            <source>Close this pinned window?</source>
-            <translation>Закрыть это закреплённое окно?</translation>
+            <source>Close pinned windows</source>
+            <translation>Закрыть закреплённые окна</translation>
         </message>
         <message>
             <source>Closed</source>
@@ -2091,13 +2099,25 @@ Files:
             <source>Destroy</source>
             <translation>Уничтожить</translation>
         </message>
+        <message numerus="yes">
+            <source>Destroy %n pinned window(s)? This action cannot be undone</source>
+            <translation>
+            <numerusform>Уничтожить %n закреплённое окно? Это действие нельзя отменить</numerusform>
+            <numerusform>Уничтожить %n закреплённых окна? Это действие нельзя отменить</numerusform>
+            <numerusform>Уничтожить %n закреплённых окон? Это действие нельзя отменить</numerusform>
+        </translation>
+        </message>
+        <message>
+            <source>Destroy displayed windows</source>
+            <translation>Уничтожить отображаемые окна</translation>
+        </message>
         <message>
             <source>Destroy pinned window</source>
             <translation>Уничтожить закреплённое окно</translation>
         </message>
         <message>
-            <source>Destroy this pinned window? This action cannot be undone</source>
-            <translation>Уничтожить это закреплённое окно? Это действие нельзя отменить</translation>
+            <source>Destroy selected windows</source>
+            <translation>Уничтожить выбранные окна</translation>
         </message>
         <message>
             <source>Disable hide at top</source>
@@ -2384,6 +2404,10 @@ Files:
             <translation>Не удалось сохранить закреплённое окно в истории</translation>
         </message>
         <message>
+            <source>The pinned windows could not be destroyed</source>
+            <translation>Не удалось уничтожить закреплённые окна</translation>
+        </message>
+        <message>
             <source>The window changed while preparing the image. Please try again</source>
             <translation>Окно изменилось во время подготовки изображения. Повторите попытку</translation>
         </message>
@@ -2652,10 +2676,6 @@ Files:
             <translation>Выровнять по верхнему краю</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>Отмена</translation>
-        </message>
-        <message>
             <source>Center horizontally</source>
             <translation>Центрировать по горизонтали</translation>
         </message>
@@ -2691,30 +2711,6 @@ Files:
             <source>Destroy</source>
             <translation>Уничтожить</translation>
         </message>
-        <message numerus="yes">
-            <source>Destroy %n displayed window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>Уничтожить %n отображаемое окно? Это действие нельзя отменить</numerusform>
-            <numerusform>Уничтожить %n отображаемых окна? Это действие нельзя отменить</numerusform>
-            <numerusform>Уничтожить %n отображаемых окон? Это действие нельзя отменить</numerusform>
-        </translation>
-        </message>
-        <message numerus="yes">
-            <source>Destroy %n selected window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>Уничтожить %n выбранное окно? Это действие нельзя отменить</numerusform>
-            <numerusform>Уничтожить %n выбранных окна? Это действие нельзя отменить</numerusform>
-            <numerusform>Уничтожить %n выбранных окон? Это действие нельзя отменить</numerusform>
-        </translation>
-        </message>
-        <message>
-            <source>Destroy displayed windows</source>
-            <translation>Уничтожить отображаемые окна</translation>
-        </message>
-        <message>
-            <source>Destroy selected windows</source>
-            <translation>Уничтожить выбранные окна</translation>
-        </message>
         <message>
             <source>Distribute horizontally</source>
             <translation>Распределить по горизонтали</translation>
@@ -2732,8 +2728,8 @@ Files:
             <translation>Склейка изображений</translation>
         </message>
         <message>
-            <source>Lock</source>
-            <translation>Заблокировать</translation>
+            <source>Lock mode</source>
+            <translation>Режим блокировки</translation>
         </message>
         <message>
             <source>New group</source>
@@ -2742,14 +2738,6 @@ Files:
         <message>
             <source>Save as file</source>
             <translation>Сохранить как файл</translation>
-        </message>
-        <message>
-            <source>The displayed windows could not be destroyed</source>
-            <translation>Не удалось уничтожить отображаемые окна</translation>
-        </message>
-        <message>
-            <source>The selected windows could not be destroyed</source>
-            <translation>Не удалось уничтожить выбранные окна</translation>
         </message>
         <message>
             <source>The selected windows could not be moved to the group</source>
