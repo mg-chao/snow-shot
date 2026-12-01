@@ -316,7 +316,8 @@ bool screenshotHistoryShortcutAllowed(const QString& actionId,
            (shortcutUsesKey(shortcut, Qt::Key_Comma) || shortcutUsesKey(shortcut, Qt::Key_Period));
 }
 
-bool isReservedLocalShortcut(const shortcuts::ShortcutBinding& shortcut) {
+bool isReservedLocalShortcut(const shortcuts::ShortcutBinding& shortcut,
+                             LocalShortcutPolicy policy) {
     const QKeySequence sequence =
         QKeySequence::fromString(shortcut.portableText, QKeySequence::PortableText);
     if (sequence.count() != 1) {
@@ -336,7 +337,10 @@ bool isReservedLocalShortcut(const shortcuts::ShortcutBinding& shortcut) {
         !modifiers.testFlag(Qt::AltModifier) && !modifiers.testFlag(Qt::MetaModifier)) {
         return true;
     }
-    return shortcutUsesKey(shortcut, Qt::Key_Z) && modifiers.testFlag(Qt::ControlModifier);
+    // In the drawing scope Ctrl+Shift+Z belongs to whichever tool currently binds it.
+    return shortcutUsesKey(shortcut, Qt::Key_Z) && modifiers.testFlag(Qt::ControlModifier) &&
+           (policy != LocalShortcutPolicy::Drawing ||
+            modifiers != (Qt::ControlModifier | Qt::ShiftModifier));
 }
 
 QVector<QStringList> stringListArray(const QJsonValue& value) {
@@ -1665,7 +1669,7 @@ bool ScreenshotSettings::setWindowElementApi(const QString& api) const {
 
 bool ScreenshotShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut,
                                                     const QString& actionId) {
-    if (isReservedLocalShortcut(shortcut))
+    if (isReservedLocalShortcut(shortcut, LocalShortcutPolicy::Screenshot))
         return true;
     if (actionId != QStringLiteral("text_recognition_copy"))
         return false;
@@ -1775,8 +1779,7 @@ bool localShortcutChangesValid(const QMap<QString, QJsonValue>& current,
                     PinToScreenShortcutSettings::isReservedShortcut(binding))
                     return false;
                 if (affected && group.policy == LocalShortcutPolicy::Drawing &&
-                    DrawingShortcutSettings::isReservedShortcut(binding) &&
-                    !DrawingShortcutSettings::isReservedShortcutAllowed(id, binding)) {
+                    DrawingShortcutSettings::isReservedShortcut(binding)) {
                     return false;
                 }
                 if (affected && group.policy == LocalShortcutPolicy::Screenshot &&
@@ -1895,14 +1898,7 @@ bool DrawingShortcutSettings::setWatermark(const shortcuts::ShortcutBindingList&
 }
 
 bool DrawingShortcutSettings::isReservedShortcut(const shortcuts::ShortcutBinding& shortcut) {
-    return isReservedLocalShortcut(shortcut);
-}
-
-bool DrawingShortcutSettings::isReservedShortcutAllowed(
-    const QString& toolId, const shortcuts::ShortcutBinding& shortcut) {
-    return toolId == QStringLiteral("reset_canvas") && shortcutUsesKey(shortcut, Qt::Key_Z) &&
-           shortcuts::effectiveIdentity(shortcut).modifiers ==
-               (Qt::ControlModifier | Qt::ShiftModifier);
+    return isReservedLocalShortcut(shortcut, LocalShortcutPolicy::Drawing);
 }
 
 shortcuts::ShortcutBindingList DrawingShortcutSettings::shortcuts(const QString& toolId) const {

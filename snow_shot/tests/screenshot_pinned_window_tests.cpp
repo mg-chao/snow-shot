@@ -16190,10 +16190,10 @@ void pinnedDrawingShortcutsToggleActiveTool(bool hiddenTools = false) {
             "drawing shortcut fixture should expose a canvas and toolbar");
     auto* palette = controller->toolbarWindow()->palette();
     require(palette != nullptr, "drawing shortcut fixture should expose its palette");
-    const auto pressKey = [canvas](Qt::Key key) {
-        PhysicalKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+    const auto pressKey = [canvas](Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        PhysicalKeyEvent press(QEvent::KeyPress, key, modifiers);
         QCoreApplication::sendEvent(canvas, &press);
-        PhysicalKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+        PhysicalKeyEvent release(QEvent::KeyRelease, key, modifiers);
         QCoreApplication::sendEvent(canvas, &release);
     };
     require(controller->resizeWindowToolActive() &&
@@ -16303,6 +16303,16 @@ void pinnedDrawingShortcutsToggleActiveTool(bool hiddenTools = false) {
     require(canvas->undo(), "pinned reset undo should restore the annotation");
     require(canvas->canvasHistoryState().canRedo,
             "undoing the pinned reset should expose the deletion for redo");
+    const snow_shot::storage::DrawingShortcutSettings drawing;
+    const auto originalShortcuts = drawing.allShortcuts();
+    require(drawing.setShortcuts(QStringLiteral("reset_canvas"), {}) &&
+                drawing.setShortcuts(QStringLiteral("magnifier"), {QStringLiteral("Ctrl+Shift+Z")}),
+            "reassign the reset shortcut while the annotation canvas is open");
+    pressKey(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+    require(canvas->canvasTool() == SnowCanvasTool::Magnifier &&
+                canvas->canvasHistoryState().canRedo,
+            "the reassigned shortcut must activate the magnifier and preserve the pending redo");
+    require(drawing.setAllShortcutsAtomic(originalShortcuts), "restore pinned drawing shortcuts");
     window->close();
     require(processUntilDeleted(guardedWindow, 2000), "shortcut test pin should close");
 }
