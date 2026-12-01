@@ -92,14 +92,6 @@ QColor registrationStatusColor(snow_shot::presentation::GlobalShortcutStatus sta
 
 constexpr int SHORTCUT_CONFIG_MODAL_WIDTH = 520;
 
-#ifdef Q_OS_MACOS
-constexpr auto CONFLICT_FOCUS_KEY = Qt::Key_Meta;
-constexpr auto CONFLICT_FOCUS_MODIFIER = Qt::MetaModifier;
-#else
-constexpr auto CONFLICT_FOCUS_KEY = Qt::Key_Control;
-constexpr auto CONFLICT_FOCUS_MODIFIER = Qt::ControlModifier;
-#endif
-
 class ShortcutRegistrationSuspensionGuard final : public QObject {
   public:
     ShortcutRegistrationSuspensionGuard(std::optional<quint64> token,
@@ -563,7 +555,6 @@ class ShortcutKeyConfigContent final : public QWidget {
     std::function<void(bool)> acceptanceAvailabilityChanged;
     std::function<void(const QStringList&, bool)> validationFeedbackChanged;
     std::function<void()> draftValueChanged;
-    QPointer<QLabel> conflictFeedback;
 
   private:
     snow_shot::shortcuts::ShortcutBindingList collectShortcuts(bool includePending) const {
@@ -622,18 +613,6 @@ class ShortcutKeyConfigContent final : public QWidget {
             return;
         }
 
-        // Control on its own is unavailable as a binding in this recorder.
-        if (event->key() == CONFLICT_FOCUS_KEY && canUnregisterConflict()) {
-            m_altTapPending = false;
-            if (!event->isAutoRepeat()) {
-                m_conflictFocusPending = event->modifiers() == Qt::NoModifier ||
-                                         event->modifiers() == CONFLICT_FOCUS_MODIFIER;
-            }
-            event->accept();
-            return;
-        }
-        m_conflictFocusPending = false;
-
         if (m_allowModifierOnlyAlt && event->key() == Qt::Key_Alt && event->isAutoRepeat()) {
             event->accept();
             return;
@@ -654,11 +633,6 @@ class ShortcutKeyConfigContent final : public QWidget {
         if (m_recordingConfigIndex >= 0) {
             if (m_printScreenRecorder != nullptr) {
                 m_printScreenRecorder->handleKeyEvent(*event);
-            }
-            if (event->key() == CONFLICT_FOCUS_KEY && !event->isAutoRepeat() &&
-                std::exchange(m_conflictFocusPending, false) && canUnregisterConflict() &&
-                conflictFeedback) {
-                conflictFeedback->setFocus(Qt::ShortcutFocusReason);
             }
             if (m_allowModifierOnlyAlt && m_altTapPending && event->key() == Qt::Key_Alt &&
                 !event->isAutoRepeat()) {
@@ -816,7 +790,6 @@ class ShortcutKeyConfigContent final : public QWidget {
 
     void releaseInputCapture() {
         m_printScreenRecorder.reset();
-        m_conflictFocusPending = false;
         if (m_keyboardGrabbed) {
             releaseKeyboard();
             m_keyboardGrabbed = false;
@@ -865,10 +838,9 @@ class ShortcutKeyConfigContent final : public QWidget {
             m_printScreenRecorder->cancelPendingCapture();
         }
         m_unregisterFailed = false;
-        m_conflictFocusPending = false;
         if (isModifierOnlyKey(event.key()) && !modifierOnlyAltRelease) {
             if (canUnregisterConflict()) {
-                // Keep the current action reachable while starting a keyboard focus gesture.
+                // Keep the conflict visible while starting a replacement shortcut.
                 return;
             }
             m_pendingShortcut = {};
@@ -994,14 +966,10 @@ class ShortcutKeyConfigContent final : public QWidget {
             if (m_unregisterFailed) {
                 messages.push_back(fields::unregisterFailureText());
             }
-            const bool canUnregister = canUnregisterConflict();
-            if (canUnregister) {
-                messages.push_back(QObject::tr("Tap Control to focus Unregister"));
-            }
             if (!m_validationMessage.isEmpty()) {
                 messages.push_back(m_validationMessage);
             }
-            validationFeedbackChanged(messages, canUnregister);
+            validationFeedbackChanged(messages, canUnregisterConflict());
         }
         if (acceptanceAvailabilityChanged) {
             acceptanceAvailabilityChanged(canAcceptDialog());
@@ -1061,7 +1029,6 @@ class ShortcutKeyConfigContent final : public QWidget {
         ShortcutKeyRowConfig::ValidationScope::GlobalShortcut;
     bool m_allowModifierOnlyAlt = false;
     bool m_altTapPending = false;
-    bool m_conflictFocusPending = false;
 };
 
 } // namespace
@@ -1333,7 +1300,6 @@ void ShortcutKeyRow::openShortcutConfigDialog() {
     fieldOptions.commitPolicy = fields::CommitPolicy::Explicit;
     const auto shortcutField = fields::custom(metadata, std::move(binding), fieldOptions);
     content->setObjectName(QStringLiteral("shortcutConfigContent"));
-    content->conflictFeedback = shortcutField.field->feedbackLabel();
     const QPointer<fields::FormField> fieldGuard(shortcutField.field);
     form->setInitialValues(form->values());
     form->resetFields();

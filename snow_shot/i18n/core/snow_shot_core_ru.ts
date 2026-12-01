@@ -608,10 +608,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Нажмите клавишу</translation>
         </message>
         <message>
-            <source>Tap Control to focus Unregister</source>
-            <translation>Нажмите и отпустите Control, чтобы перейти к действию «Отменить назначение»</translation>
-        </message>
-        <message>
             <source>The conflicting binding could not be cleared</source>
             <translation>Не удалось отменить конфликтующее назначение</translation>
         </message>

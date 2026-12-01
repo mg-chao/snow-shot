@@ -2083,7 +2083,7 @@ void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
     auto* feedback =
         modal->contentWidget()->findChild<QLabel*>(QStringLiteral("ad-form-item-explain"));
     require(feedback &&
-                feedback->text().contains(QStringLiteral("assigned to Line &lt;tool&gt;")) &&
+                feedback->text().startsWith(QStringLiteral("S is assigned to Line &lt;tool&gt;")) &&
                 feedback->text().endsWith(QStringLiteral("Unregister</a>")) &&
                 !modal->acceptButton()->isEnabled() && QWidget::keyboardGrabber() != content,
             "a named conflict uses accessible link feedback while keeping the recording invalid");
@@ -2117,11 +2117,14 @@ void shortcutConflictCanBeClearedWithoutAcceptingDraft() {
     require(content->hasFocus() && modal->acceptButton()->isEnabled(),
             "a Control chord must record without moving focus to the action");
     QApplication::sendEvent(content, &press);
+    const QString conflictText = feedback->text();
     QApplication::sendEvent(content, &controlPress);
     QApplication::sendEvent(content, &controlRelease);
-    require(feedback->hasFocus() && clearAttempts == 0,
-            "tapping Control must focus the Unregister link without activating it");
+    require(content->hasFocus() && feedback->text() == conflictText &&
+                !modal->acceptButton()->isEnabled() && clearAttempts == 0,
+            "tapping Control must leave focus and the conflict with the recorder");
 
+    feedback->setFocus();
     QKeyEvent unregister(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     currentOwner = QStringLiteral("drawing_shortcuts/arrow");
     QApplication::sendEvent(feedback, &unregister);

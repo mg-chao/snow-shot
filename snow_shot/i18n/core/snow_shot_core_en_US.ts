@@ -608,10 +608,6 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Please press a key</translation>
         </message>
         <message>
-            <source>Tap Control to focus Unregister</source>
-            <translation>Tap Control to focus Unregister</translation>
-        </message>
-        <message>
             <source>The conflicting binding could not be cleared</source>
             <translation>The conflicting binding could not be cleared</translation>
         </message>

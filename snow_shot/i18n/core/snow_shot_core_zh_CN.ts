@@ -608,10 +608,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>请按下按键</translation>
         </message>
         <message>
-            <source>Tap Control to focus Unregister</source>
-            <translation>轻按 Control 键，将焦点移至“取消注册”</translation>
-        </message>
-        <message>
             <source>The conflicting binding could not be cleared</source>
             <translation>无法清空占用方的绑定</translation>
         </message>
