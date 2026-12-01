@@ -120,6 +120,20 @@ void canvasResetShortcutPersistsValidatesAndResets(const QString& configurationP
             backend.localShortcuts(scope, magnifierId) == magnifier &&
             backend.localShortcuts(scope, id) == defaults,
         "magnifier and canvas reset must coexist and reject collisions without mutations");
+    require(
+        backend.applyLocalShortcuts(scope, id, {}) &&
+            backend.validateLocalShortcut(scope, magnifierId, defaults.constFirst()).supported &&
+            backend.applyLocalShortcuts(scope, magnifierId, defaults),
+        "clearing canvas reset must release Ctrl+Shift+Z for the magnifier");
+    const auto conflict = backend.validateLocalShortcut(scope, id, defaults.constFirst());
+    require(!conflict.supported &&
+                conflict.failureReason ==
+                    snow_shot::presentation::GlobalShortcutFailureReason::AlreadyInUse &&
+                conflict.conflictOwner ==
+                    snow_shot::presentation::ShortcutConflictOwner{
+                        QStringLiteral("drawing_shortcuts/magnifier")} &&
+                !backend.applyLocalShortcuts(scope, id, defaults),
+            "reassigning the shortcut must make the magnifier its new conflict owner");
     const shortcuts::ShortcutBindingList custom{QStringLiteral("Ctrl+Alt+F11"),
                                                 QStringLiteral("Ctrl+Alt+F12")};
     require(backend.applyLocalShortcuts(scope, id, custom) &&
@@ -138,7 +152,7 @@ void canvasResetShortcutPersistsValidatesAndResets(const QString& configurationP
         shortcuts::shortcutBindingsFromJson(
             reloaded.value(QStringLiteral("drawing_shortcuts/reset_canvas")), false) == custom &&
             shortcuts::shortcutBindingsFromJson(
-                reloaded.value(QStringLiteral("drawing_shortcuts/magnifier")), false) == magnifier,
+                reloaded.value(QStringLiteral("drawing_shortcuts/magnifier")), false) == defaults,
         "magnifier and canvas reset shortcuts must both survive configuration reload");
     require(backend.applyLocalShortcuts(scope, id, {}) &&
                 backend.localShortcuts(scope, id).isEmpty(),

@@ -2213,9 +2213,7 @@ BuiltInSettingsBackend::validateLocalShortcut(SettingsLocalShortcutScope scope,
                   !storage::ScreenshotShortcutSettings::isReservedShortcutAllowed(shortcutId,
                                                                                   canonical)
             : scope == SettingsLocalShortcutScope::Drawing &&
-                  storage::DrawingShortcutSettings::isReservedShortcut(canonical) &&
-                  !storage::DrawingShortcutSettings::isReservedShortcutAllowed(shortcutId,
-                                                                               canonical);
+                  storage::DrawingShortcutSettings::isReservedShortcut(canonical);
     if (reserved) {
         return {canonical.portableText, false, GlobalShortcutFailureReason::InvalidShortcut,
                 canonical};
