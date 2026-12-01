@@ -1993,6 +1993,12 @@ Files:
             <source>Close</source>
             <translation>關閉</translation>
         </message>
+        <message numerus="yes">
+            <source>Close %n pinned window(s)?</source>
+            <translation>
+            <numerusform>關閉 %n 個固定到螢幕的視窗？</numerusform>
+        </translation>
+        </message>
         <message>
             <source>Close all windows</source>
             <translation>關閉所有視窗</translation>
@@ -2006,8 +2012,8 @@ Files:
             <translation>關閉固定到螢幕視窗</translation>
         </message>
         <message>
-            <source>Close this pinned window?</source>
-            <translation>確定要關閉此固定到螢幕視窗嗎？</translation>
+            <source>Close pinned windows</source>
+            <translation>關閉固定到螢幕的視窗</translation>
         </message>
         <message>
             <source>Closed</source>
@@ -2075,13 +2081,23 @@ Files:
             <source>Destroy</source>
             <translation>銷毀</translation>
         </message>
+        <message numerus="yes">
+            <source>Destroy %n pinned window(s)? This action cannot be undone</source>
+            <translation>
+            <numerusform>銷毀 %n 個固定到螢幕的視窗？此操作無法復原</numerusform>
+        </translation>
+        </message>
+        <message>
+            <source>Destroy displayed windows</source>
+            <translation>銷毀已顯示的視窗</translation>
+        </message>
         <message>
             <source>Destroy pinned window</source>
             <translation>銷毀固定到螢幕視窗</translation>
         </message>
         <message>
-            <source>Destroy this pinned window? This action cannot be undone</source>
-            <translation>確定要銷毀此固定到螢幕視窗嗎？此操作無法復原</translation>
+            <source>Destroy selected windows</source>
+            <translation>銷毀所選視窗</translation>
         </message>
         <message>
             <source>Disable hide at top</source>
@@ -2366,6 +2382,10 @@ Files:
             <translation>無法將固定到螢幕視窗儲存至歷史記錄</translation>
         </message>
         <message>
+            <source>The pinned windows could not be destroyed</source>
+            <translation>無法銷毀固定到螢幕的視窗</translation>
+        </message>
+        <message>
             <source>The window changed while preparing the image. Please try again</source>
             <translation>準備影像時視窗發生變更，請重試</translation>
         </message>
@@ -2632,10 +2652,6 @@ Files:
             <translation>靠上對齊</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>取消</translation>
-        </message>
-        <message>
             <source>Center horizontally</source>
             <translation>水平置中</translation>
         </message>
@@ -2671,26 +2687,6 @@ Files:
             <source>Destroy</source>
             <translation>銷毀</translation>
         </message>
-        <message numerus="yes">
-            <source>Destroy %n displayed window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>要銷毀已顯示的 %n 個視窗嗎？此操作無法復原</numerusform>
-        </translation>
-        </message>
-        <message numerus="yes">
-            <source>Destroy %n selected window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>銷毀所選的 %n 個視窗？此操作無法復原</numerusform>
-        </translation>
-        </message>
-        <message>
-            <source>Destroy displayed windows</source>
-            <translation>銷毀已顯示的視窗</translation>
-        </message>
-        <message>
-            <source>Destroy selected windows</source>
-            <translation>銷毀所選視窗</translation>
-        </message>
         <message>
             <source>Distribute horizontally</source>
             <translation>水平分佈</translation>
@@ -2708,8 +2704,8 @@ Files:
             <translation>影像拼接</translation>
         </message>
         <message>
-            <source>Lock</source>
-            <translation>鎖定</translation>
+            <source>Lock mode</source>
+            <translation>鎖定模式</translation>
         </message>
         <message>
             <source>New group</source>
@@ -2718,14 +2714,6 @@ Files:
         <message>
             <source>Save as file</source>
             <translation>儲存為檔案</translation>
-        </message>
-        <message>
-            <source>The displayed windows could not be destroyed</source>
-            <translation>無法銷毀已顯示的視窗</translation>
-        </message>
-        <message>
-            <source>The selected windows could not be destroyed</source>
-            <translation>無法銷毀所選視窗</translation>
         </message>
         <message>
             <source>The selected windows could not be moved to the group</source>

@@ -562,7 +562,7 @@ void ScreenshotPinnedWindow::executeMouseClick(snow_shot::mouse::Action action,
         toggleClickThrough();
         break;
     case Lock:
-        setLockedMode(!m_lockedMode);
+        toggleLockMode();
         break;
     case ShowAllWindows:
         executeMenuCommand(MenuCommand::ShowAllWindows);

@@ -258,6 +258,10 @@ class ScreenshotPinnedWindow final : public QWidget {
         std::function<bool(const snow_shot::storage::PinnedWindowRecord&)> persistenceHider;
         std::function<void()> showAllWindowsRequested;
         std::function<void(const QString&)> hideOtherWindowsRequested;
+        std::function<snow_shot::storage::UnpresentedPins(const QString&, const QSet<QString>&)>
+            unpresentedGroupPins;
+        std::function<bool(const QString&, const snow_shot::storage::UnpresentedPins&)>
+            closeUnpresentedPins;
         std::function<OtherWindowsVisibilityResult(const QString&)>
             shakeToggleOtherWindowsRequested;
         snow_shot::storage::PinnedWindowCreationSource creationSource =
@@ -354,6 +358,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     static void setRuntimeTrayEnabled(bool enabled);
 
   signals:
+    void menuShortcutDisplaysChanged();
+    void lockModeChanged();
     void renderedImageSnapshotInvalidated();
     void batchClipboardTextChanged();
     void automationWorkflowStateChanged() const;
@@ -481,6 +487,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void registerWindowShortcuts();
     void reloadPinnedWindowShortcuts();
     void refreshMenuShortcutDisplays();
+    void refreshSelectionMenuShortcutDisplays(adqt::widgets::AdContextMenu* menu) const;
     void createContextMenu();
     void resetContextMenuActions();
     [[nodiscard]] bool liveCommandAllowed(const QString& command) const;
@@ -524,7 +531,30 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool imageCommandAvailable(const QString& id) const;
     bool executeImageCommand(const QString& id);
     void confirmDestroy();
-    void showCloseConfirmation(snow_shot::storage::PinnedWindowCloseIntent intent);
+    enum class CloseCommand {
+        Close,
+        Destroy,
+        CloseOthers,
+        CloseAll,
+        CloseDisplayed,
+        DestroyDisplayed
+    };
+    struct CloseTargets {
+        QList<QPointer<ScreenshotPinnedWindow>> windows;
+        QString groupId{};
+        snow_shot::storage::UnpresentedPins unpresented{};
+
+        bool isEmpty() const {
+            return windows.isEmpty() && unpresented.isEmpty();
+        }
+    };
+    struct CloseBatch;
+    void requestCloseCommand(CloseCommand command, bool useSelection = true);
+    CloseTargets groupCloseTargets(const QList<QPointer<ScreenshotPinnedWindow>>& keep) const;
+    void runCloseBatch(CloseCommand command, const CloseTargets& targets,
+                       bool selectionDependent = false);
+    bool reuseOrDismissCloseConfirmation(const CloseBatch& next, bool confirm);
+    void applyCloseBatch(const CloseBatch& batch);
     void retranslateCloseConfirmations();
     void rebuildGroupMenu();
     void refreshContextMenuIfVisible();
@@ -713,6 +743,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     void showScaleReadout();
     void showOpacityReadout();
     void showLockedReadout();
+    [[nodiscard]] QList<QPointer<ScreenshotPinnedWindow>> commandWindows();
+    static bool allWindowsLocked(const QList<QPointer<ScreenshotPinnedWindow>>& targets);
+    void toggleLockMode();
     void setLockedMode(bool enabled);
     [[nodiscard]] bool rejectLockedGeometryChange(const QRect& target);
     void scheduleNativeScaleAdoption();
@@ -793,8 +826,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     void refreshBatchActionsMenu();
     void showAllPinnedWindows();
     void hideOtherPinnedWindows();
-    void closeOtherPinnedWindows();
-    void closeAllPinnedWindows();
     void requestUserClose();
     void closeAfterConfirmation();
     [[nodiscard]] std::optional<QPoint> physicalCursorPosition() const;
@@ -933,8 +964,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     std::unique_ptr<QWidget> m_clickThroughOpacityEditor;
     adqt::widgets::AdSlider* m_clickThroughOpacitySlider = nullptr;
     QPointer<adqt::widgets::AdContextMenu> m_contextMenu;
-    QPointer<adqt::widgets::AdModal> m_destroyConfirmation;
-    QPointer<adqt::widgets::AdModal> m_closeConfirmation;
+    std::shared_ptr<CloseBatch> m_pendingCloseBatch;
     QPointer<adqt::widgets::AdContextMenu> m_groupMenu;
     QPointer<adqt::widgets::AdContextMenu> m_batchActionsMenu;
     QPointer<QAction> m_groupMenuAction;
@@ -1064,6 +1094,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     std::function<bool(const snow_shot::storage::PinnedWindowRecord&)> m_persistenceHider;
     std::function<void()> m_showAllWindowsRequested;
     std::function<void(const QString&)> m_hideOtherWindowsRequested;
+    decltype(Config::unpresentedGroupPins) m_unpresentedGroupPins;
+    decltype(Config::closeUnpresentedPins) m_closeUnpresentedPins;
     std::function<OtherWindowsVisibilityResult(const QString&)> m_shakeToggleOtherWindowsRequested;
     std::unique_ptr<ScreenshotPinnedShakeGesture> m_shakeGesture;
     QPointer<adqt::widgets::AdMessageHandle> m_shakeMessage;

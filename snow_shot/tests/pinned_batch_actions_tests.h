@@ -522,12 +522,14 @@ void lifecycle() {
         auto& first = fixture.add({40, 60});
         auto& second = fixture.add({230, 160});
         action(first, "CloseAction").trigger();
-        for (auto* pin : {&first, &second}) {
-            auto* modal = pin->findChild<adqt::widgets::AdModal*>(
-                QStringLiteral("screenshotPinnedCloseConfirmation"));
-            require(modal && modal->isOpen(), "batch Close honors each pin's close confirmation");
-            modal->reject();
-        }
+        auto* modal = first.findChild<adqt::widgets::AdModal*>(
+            QStringLiteral("screenshotPinnedCloseConfirmation"));
+        require(modal && modal->isOpen() && modal->property("pinnedSelectionCount").toInt() == 2 &&
+                    !second.findChild<adqt::widgets::AdModal*>(),
+                "displayed Close asks once on the triggering pin");
+        fixture.selection.selectAll({&first, &second});
+        require(modal->isOpen(), "displayed Close is independent of selection");
+        modal->reject();
         require(fixture.closed == 0, "canceling Close preserves every pin");
         waitForUi(5);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -548,8 +550,7 @@ void lifecycle() {
                 QStringLiteral("screenshotPinnedSelectionDestroyConfirmation"));
             require(modal && modal->property("pinnedSelectionCount").toInt() == 2 &&
                         modal->windowTitle() ==
-                            snow_shot::presentation::PinnedWindowSelectionController::tr(
-                                "Destroy displayed windows"),
+                            ScreenshotPinnedWindow::tr("Destroy displayed windows"),
                     "Destroy confirms the displayed target count once");
             modal->reject();
             waitForUi(5);

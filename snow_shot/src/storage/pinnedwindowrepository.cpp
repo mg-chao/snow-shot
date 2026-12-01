@@ -1609,6 +1609,48 @@ struct PinnedWindowRepository::Impl final {
         return true;
     }
 
+    std::optional<PinnedWindowSummary> summaryLocked(const QString& id) const {
+        const auto record = records.constFind(id);
+        if (record != records.cend())
+            return summarizeRecord(record->record);
+        const auto pending = pendingCreations.constFind(id);
+        if (pending != pendingCreations.cend())
+            return summarizePendingLocked(id, pending.value());
+        return std::nullopt;
+    }
+
+    bool markClosedLocked(const QString& id, const QDateTime& closedUtc) {
+        bool membershipChanged = false;
+        if (!policy.enabled) {
+            membershipChanged = true;
+            pendingCloses.remove(id);
+            pendingCreations.remove(id);
+            removeRecordLocked(id);
+        } else {
+            const quint64 sequence = ++nextActivitySequence;
+            auto it = records.find(id);
+            if (it == records.end() && pendingCreations.contains(id)) {
+                membershipChanged = !pendingCloses.contains(id);
+                pendingCloses.insert(id, {closedUtc, sequence});
+                auto& creation = pendingCreations[id];
+                if (creation.desiredHidden) {
+                    creation.desiredHidden = false;
+                    ++visibilityRevision;
+                }
+            } else if (it != records.end()) {
+                membershipChanged = !it->record.ignored;
+                it->record.ignored = true;
+                if (it->record.hidden) {
+                    it->record.hidden = false;
+                    ++visibilityRevision;
+                }
+                it->record.lastClosedUtc = closedUtc;
+                it->record.activitySequence = sequence;
+            }
+        }
+        return membershipChanged;
+    }
+
     bool revealHiddenGroupsLocked(const QSet<QString>& affectedGroups) {
         bool changedVisibility = false;
         for (auto& stored : records) {
@@ -2256,18 +2298,36 @@ QVector<PinnedWindowSummary> PinnedWindowRepository::summariesImpl(bool includeP
     return result;
 }
 
+UnpresentedPins
+PinnedWindowRepository::unpresentedGroupPins(const QString& groupId,
+                                             const QSet<QString>& presentedIds) const {
+    std::lock_guard access(m_accessMutex);
+    UnpresentedPins pins;
+    if (!m_impl)
+        return pins;
+    std::lock_guard lock(m_impl->mutex);
+    for (const auto& stored : std::as_const(m_impl->records)) {
+        const auto& record = stored.record;
+        if (record.groupId == groupId && !presentedIds.contains(record.id) &&
+            (!record.ignored || m_impl->restoringIds.contains(record.id)))
+            pins.insert(record.id, record.hidden ? UnpresentedPinState::Hidden
+                                                 : UnpresentedPinState::AwaitingPresentation);
+    }
+    for (auto it = m_impl->pendingCreations.cbegin(); it != m_impl->pendingCreations.cend(); ++it) {
+        if (it->groupId == groupId && !presentedIds.contains(it.key()) &&
+            !m_impl->pendingCloses.contains(it.key()))
+            pins.insert(it.key(), it->desiredHidden ? UnpresentedPinState::Hidden
+                                                    : UnpresentedPinState::AwaitingPresentation);
+    }
+    return pins;
+}
+
 std::optional<PinnedWindowSummary> PinnedWindowRepository::summary(const QString& id) const {
     std::lock_guard access(m_accessMutex);
     if (m_impl == nullptr || !safeId(id))
         return std::nullopt;
     std::lock_guard locker(m_impl->mutex);
-    const auto record = m_impl->records.constFind(id);
-    if (record != m_impl->records.cend())
-        return summarizeRecord(record->record);
-    const auto pending = m_impl->pendingCreations.constFind(id);
-    if (pending != m_impl->pendingCreations.cend())
-        return m_impl->summarizePendingLocked(id, pending.value());
-    return std::nullopt;
+    return m_impl->summaryLocked(id);
 }
 
 QVector<PinnedWindowSummary> PinnedWindowRepository::pendingSummaries() const {
@@ -3178,7 +3238,6 @@ StorageResult PinnedWindowRepository::markClosedImpl(const QString& id, QDateTim
         std::lock_guard lock(m_impl->mutex);
         if (!m_impl->records.contains(id) && !m_impl->pendingCreations.contains(id))
             return StorageResult::ok();
-        bool membershipChanged = false;
         QSet<QString> affectedGroups;
         const auto existing = m_impl->records.constFind(id);
         if (existing != m_impl->records.cend())
@@ -3186,39 +3245,42 @@ StorageResult PinnedWindowRepository::markClosedImpl(const QString& id, QDateTim
         const auto pending = m_impl->pendingCreations.constFind(id);
         if (pending != m_impl->pendingCreations.cend())
             affectedGroups.insert(pending->groupId);
-        if (!m_impl->policy.enabled) {
-            membershipChanged =
-                m_impl->records.contains(id) || m_impl->pendingCreations.contains(id);
-            m_impl->pendingCloses.remove(id);
-            m_impl->pendingCreations.remove(id);
-            m_impl->removeRecordLocked(id);
-        } else {
-            const quint64 sequence = ++m_impl->nextActivitySequence;
-            auto it = m_impl->records.find(id);
-            if (it == m_impl->records.end() && m_impl->pendingCreations.contains(id)) {
-                membershipChanged = !m_impl->pendingCloses.contains(id);
-                m_impl->pendingCloses.insert(id, {when.toUTC(), sequence});
-                auto& creation = m_impl->pendingCreations[id];
-                if (creation.desiredHidden) {
-                    creation.desiredHidden = false;
-                    ++m_impl->visibilityRevision;
-                }
-            } else if (it != m_impl->records.end()) {
-                membershipChanged = !it->record.ignored;
-                it->record.ignored = true;
-                if (it->record.hidden) {
-                    it->record.hidden = false;
-                    ++m_impl->visibilityRevision;
-                }
-                it->record.lastClosedUtc = when.toUTC();
-                it->record.activitySequence = sequence;
-            }
-        }
+        const bool membershipChanged = m_impl->markClosedLocked(id, when.toUTC());
         if (membershipChanged)
             static_cast<void>(m_impl->revealHiddenGroupsLocked(affectedGroups));
         m_impl->markDirtyLocked(membershipChanged);
     }
     return enforceImmediately ? enforcePolicy(when) : StorageResult::ok();
+}
+
+StorageResult PinnedWindowRepository::closeUnpresentedDeferred(const QString& groupId,
+                                                               const UnpresentedPins& pins) {
+    if (pins.isEmpty())
+        return StorageResult::ok();
+    std::lock_guard access(m_accessMutex);
+    if (m_suspended)
+        return StorageResult::failure(QCoreApplication::translate(
+            "StorageDirectoryChange", "Storage migration is in progress"));
+    if (!m_impl || !m_impl->writeAvailable)
+        return StorageResult::failure(QStringLiteral("Pinned-window storage is not writable"));
+    std::lock_guard lock(m_impl->mutex);
+    for (auto it = pins.cbegin(); it != pins.cend(); ++it) {
+        const auto record = m_impl->summaryLocked(it.key());
+        if (!record || record->groupId != groupId ||
+            record->hidden != (it.value() == UnpresentedPinState::Hidden) ||
+            (record->ignored && !m_impl->restoringIds.contains(it.key())))
+            return StorageResult::failure(QStringLiteral("Pinned-window close targets changed"));
+    }
+    const auto closedUtc = QDateTime::currentDateTimeUtc();
+    bool membershipChanged = false;
+    for (auto it = pins.keyBegin(); it != pins.keyEnd(); ++it) {
+        membershipChanged |= m_impl->markClosedLocked(*it, closedUtc);
+        m_impl->restoringIds.remove(*it);
+    }
+    if (membershipChanged)
+        static_cast<void>(m_impl->revealHiddenGroupsLocked({groupId}));
+    m_impl->markDirtyLocked(membershipChanged);
+    return StorageResult::ok();
 }
 
 StorageResult PinnedWindowRepository::beginRestore(const QString& id) {

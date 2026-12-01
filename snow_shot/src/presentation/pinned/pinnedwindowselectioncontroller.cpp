@@ -1,14 +1,11 @@
 #include "snow_shot/presentation/pinnedwindowselectioncontroller.h"
-#include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
-#include "snow_shot/storage/settingsadapters.h"
 #include "antd_icons.h"
 #include "widgets/context_menu.h"
 #include "widgets/message.h"
 #include "widgets/modal.h"
-#include "widgets/button.h"
 
 #include <QApplication>
 #include <QAction>
@@ -31,7 +28,7 @@ namespace {
                       "Close other windows"),
     QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Align position"),
     QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Group"),
-    QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Lock"),
+    QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Lock mode"),
     QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Close"),
     QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Destroy"),
     QT_TRANSLATE_NOOP("snow_shot::presentation::PinnedWindowSelectionController", "Align left"),
@@ -80,8 +77,8 @@ PinnedWindowSelectionController::~PinnedWindowSelectionController() {
             window->setWindowSelected(false);
     if (m_contextMenu)
         delete m_contextMenu;
-    if (m_destroyConfirmation)
-        delete m_destroyConfirmation;
+    if (m_batchConfirmation)
+        delete m_batchConfirmation;
 }
 
 void PinnedWindowSelectionController::registerWindow(ScreenshotPinnedWindow* window) {
@@ -262,7 +259,7 @@ void PinnedWindowSelectionController::stitchWindows(
 void PinnedWindowSelectionController::destroyDisplayedWindows(
     ScreenshotPinnedWindow* owner, const QList<QPointer<ScreenshotPinnedWindow>>& targets) {
     if (owner && !targets.isEmpty())
-        confirmDestroy(owner, targets, PinnedBatchScope::Displayed);
+        owner->runCloseBatch(ScreenshotPinnedWindow::CloseCommand::DestroyDisplayed, {targets});
 }
 
 void PinnedWindowSelectionController::showFailure(QWidget* owner, const QString& message) {
@@ -297,7 +294,7 @@ void PinnedWindowSelectionController::buildContextMenu(ScreenshotPinnedWindow* o
     auto* menu = new adqt::widgets::AdContextMenu(owner);
     m_contextMenu = menu;
     menu->setObjectName(QStringLiteral("screenshotPinnedMultiSelectionMenu"));
-    menu->setFixedWidth(300);
+    menu->setMinimumWidth(300);
     const auto targets = selectedWindows();
     const quint64 revision = m_selectionRevision;
     const auto valid = [this, revision, targets] {
@@ -359,38 +356,27 @@ void PinnedWindowSelectionController::buildContextMenu(ScreenshotPinnedWindow* o
     auto* closeOthers =
         add("Close other windows", QStringLiteral("screenshotPinnedSelectionCloseOthers"),
             outlined::DeleteRow());
-    bool hasOther = false;
-    for (const auto& window : std::as_const(m_windows))
-        hasOther |= window && !targets.contains(window) && window->m_presented &&
-                    !window->m_closing &&
-                    (!window->m_groupManager ||
-                     window->groupId() == window->m_groupManager->activeGroupId());
-    closeOthers->setEnabled(hasOther);
-    connect(closeOthers, &QAction::triggered, this, [this, targets, valid] {
-        if (!valid())
-            return;
-        const auto windows = m_windows;
-        for (const auto& window : windows)
-            if (window && !targets.contains(window) && window->m_presented && !window->m_closing &&
-                (!window->m_groupManager ||
-                 window->groupId() == window->m_groupManager->activeGroupId()))
-                window->requestUserClose();
+    closeOthers->setEnabled(!owner->groupCloseTargets(targets).isEmpty());
+    connect(closeOthers, &QAction::triggered, this, [owner, valid] {
+        if (valid())
+            owner->requestCloseCommand(ScreenshotPinnedWindow::CloseCommand::CloseOthers);
     });
 
     auto* alignment = menu->addSubMenu(text("Align position"), customIcons::AlignLeft());
     translateAction(alignment->menuAction(), "Align position");
     alignment->setObjectName(QStringLiteral("screenshotPinnedSelectionAlignmentMenu"));
-    const bool locked = std::any_of(targets.cbegin(), targets.cend(),
-                                    [](const auto& w) { return !w || w->m_lockedMode; });
-    alignment->menuAction()->setEnabled(!locked);
-    auto align = [this, alignment, valid, locked, count = targets.size()](
+    auto align = [this, alignment, valid, count = targets.size()](
                      const char* source, SnowCanvasSelectionAlignment operation, const auto& icon,
                      bool distributes = false) {
         auto* action = alignment->addItem(text(source), icon);
         translateAction(action, source);
         action->setObjectName(
             QStringLiteral("screenshotPinnedSelectionAlign-%1").arg(int(operation)));
-        action->setEnabled(!locked && (!distributes || count >= 3));
+        if (distributes && count < 3)
+            action->setEnabled(false);
+        else
+            connect(alignment->menuAction(), &QAction::enabledChanged, action,
+                    &QAction::setEnabled);
         connect(action, &QAction::triggered, this, [this, valid, operation] {
             if (valid())
                 static_cast<void>(alignSelection(operation));
@@ -464,34 +450,34 @@ void PinnedWindowSelectionController::buildContextMenu(ScreenshotPinnedWindow* o
         }
     }
 
-    auto* lock = add("Lock", QStringLiteral("screenshotPinnedSelectionLock"), outlined::Lock());
-    const bool allLocked = std::all_of(targets.cbegin(), targets.cend(),
-                                       [](const auto& w) { return w && w->m_lockedMode; });
+    auto* lock =
+        add("Lock mode", QStringLiteral("screenshotPinnedSelectionLock"), outlined::Lock());
     lock->setCheckable(true);
-    lock->setChecked(allLocked);
-    connect(lock, &QAction::triggered, this, [targets, valid] {
-        if (!valid())
-            return;
-        const bool unlock = std::all_of(targets.cbegin(), targets.cend(),
-                                        [](const auto& w) { return w && w->m_lockedMode; });
-        for (const auto& window : targets)
-            if (window)
-                window->setLockedMode(!unlock);
+    const auto refreshLock = [targets, lock, alignment] {
+        lock->setChecked(ScreenshotPinnedWindow::allWindowsLocked(targets));
+        alignment->menuAction()->setEnabled(
+            std::none_of(targets.cbegin(), targets.cend(),
+                         [](const auto& window) { return !window || window->m_lockedMode; }));
+    };
+    for (const auto& target : targets)
+        connect(target, &ScreenshotPinnedWindow::lockModeChanged, menu, refreshLock);
+    refreshLock();
+    connect(lock, &QAction::triggered, this, [owner, valid] {
+        if (valid())
+            owner->toggleLockMode();
     });
     menu->addSeparator();
     auto* close = add("Close", QStringLiteral("screenshotPinnedSelectionClose"), outlined::Close());
-    connect(close, &QAction::triggered, this, [targets, valid] {
+    connect(close, &QAction::triggered, this, [owner, valid] {
         if (valid())
-            for (const auto& window : targets)
-                if (window)
-                    window->requestUserClose();
+            owner->requestUserClose();
     });
     auto* destroy = add("Destroy", QStringLiteral("screenshotPinnedSelectionDestroy"),
                         customIcons::DestroyPinnedWindow());
     menu->setActionDanger(destroy);
-    connect(destroy, &QAction::triggered, this, [this, targets, valid, owner = QPointer(owner)] {
-        if (valid() && owner)
-            confirmDestroy(owner, targets, PinnedBatchScope::OrderedSelection);
+    connect(destroy, &QAction::triggered, this, [owner, valid] {
+        if (valid())
+            owner->confirmDestroy();
     });
     menu->addSeparator();
     auto* count =
@@ -499,83 +485,27 @@ void PinnedWindowSelectionController::buildContextMenu(ScreenshotPinnedWindow* o
     count->setObjectName(QStringLiteral("screenshotPinnedSelectionCount"));
     count->setEnabled(false);
     count->setProperty("pinnedSelectionCount", targets.size());
+    owner->refreshSelectionMenuShortcutDisplays(menu);
+    connect(owner, &ScreenshotPinnedWindow::menuShortcutDisplaysChanged, menu,
+            [owner, menu] { owner->refreshSelectionMenuShortcutDisplays(menu); });
 }
 
-void PinnedWindowSelectionController::confirmDestroy(
-    ScreenshotPinnedWindow* owner, const QList<QPointer<ScreenshotPinnedWindow>>& targets,
-    PinnedBatchScope scope) {
-    const bool displayed = scope == PinnedBatchScope::Displayed;
-    QVector<QString> ids;
-    QSet<QString> requestedIds;
-    for (const auto& window : targets) {
-        if (window && !requestedIds.contains(window->persistenceId())) {
-            const auto& id = window->persistenceId();
-            ids.append(id);
-            requestedIds.insert(id);
-        }
-    }
-    if (ids.isEmpty())
-        return;
+bool PinnedWindowSelectionController::destroyWindowRecords(QWidget* owner,
+                                                           const QVector<QString>& ids) {
+    if (!m_destroyRecords || ids.isEmpty() || m_destroyRecords(ids).success)
+        return true;
+    showFailure(owner, ScreenshotPinnedWindow::tr("The pinned windows could not be destroyed"));
+    return false;
+}
 
-    const auto revision = m_selectionRevision;
-    const QPointer<ScreenshotPinnedWindow> liveOwner(owner);
-    if (m_destroyConfirmation && m_destroyConfirmation->isOpen()) {
-        if (m_destroyConfirmation->ownerWindow() == owner &&
-            m_destroyConfirmation->property("pinnedDisplayedBatch").toBool() == displayed &&
-            m_destroyConfirmationIds == requestedIds) {
-            m_destroyConfirmation->present();
-            return;
-        }
-        m_destroyConfirmation->reject();
-    }
-    if (!liveOwner || (!displayed && revision != m_selectionRevision))
-        return;
+ScreenshotPinnedWindow* PinnedWindowSelectionController::batchConfirmationOwner() const {
+    return m_batchConfirmation && m_batchConfirmation->isOpen()
+               ? qobject_cast<ScreenshotPinnedWindow*>(m_batchConfirmation->ownerWindow())
+               : nullptr;
+}
 
-    const auto destroy = [this, ids, targets, displayed, revision, liveOwner] {
-        if (!displayed && revision != m_selectionRevision)
-            return;
-        if (m_destroyRecords) {
-            const auto result = m_destroyRecords(ids);
-            if (!result.success) {
-                showFailure(liveOwner, displayed
-                                           ? tr("The displayed windows could not be destroyed")
-                                           : tr("The selected windows could not be destroyed"));
-                return;
-            }
-        }
-        for (const auto& window : targets)
-            if (window && !window->m_closing && ids.contains(window->persistenceId()))
-                window->requestDestroy();
-    };
-    if (!storage::PinToScreenSettings().confirmBeforeDestroyingWindow()) {
-        destroy();
-        return;
-    }
-    auto* modal = modal_window::createConfirmation(liveOwner, liveOwner, {}, [] {
-        return storage::PinToScreenSettings().setConfirmBeforeDestroyingWindow(false);
-    });
-    m_destroyConfirmation = modal;
-    m_destroyConfirmationIds = requestedIds;
-    modal->setObjectName(QStringLiteral("screenshotPinnedSelectionDestroyConfirmation"));
-    modal->setProperty("pinnedSelectionCount", ids.size());
-    modal->setProperty("pinnedDisplayedBatch", displayed);
-    modal->setAcceptAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
-    retranslateUi();
-    connect(modal, &adqt::widgets::AdModal::accepted, this, destroy);
-    connect(modal, &adqt::widgets::AdModal::finished, this, [this, modal](auto) {
-        if (m_destroyConfirmation == modal) {
-            m_destroyConfirmation = nullptr;
-            m_destroyConfirmationIds.clear();
-        }
-    });
-    if (!displayed) {
-        connect(this, &PinnedWindowSelectionController::selectionChanged, modal,
-                [this, modal, revision] {
-                    if (m_selectionRevision != revision)
-                        modal->reject();
-                });
-    }
-    modal->open();
+void PinnedWindowSelectionController::trackBatchConfirmation(adqt::widgets::AdModal* modal) {
+    m_batchConfirmation = modal;
 }
 
 void PinnedWindowSelectionController::retranslateUi() {
@@ -589,19 +519,6 @@ void PinnedWindowSelectionController::retranslateUi() {
                 action->setText(tr("%n selected window(s)", nullptr,
                                    action->property("pinnedSelectionCount").toInt()));
         }
-    }
-    if (m_destroyConfirmation) {
-        const bool displayed = m_destroyConfirmation->property("pinnedDisplayedBatch").toBool();
-        const int count = m_destroyConfirmation->property("pinnedSelectionCount").toInt();
-        m_destroyConfirmation->setWindowTitle(displayed ? tr("Destroy displayed windows")
-                                                        : tr("Destroy selected windows"));
-        m_destroyConfirmation->setText(
-            displayed
-                ? tr("Destroy %n displayed window(s)? This action cannot be undone", nullptr, count)
-                : tr("Destroy %n selected window(s)? This action cannot be undone", nullptr,
-                     count));
-        m_destroyConfirmation->setAcceptText(tr("Destroy"));
-        m_destroyConfirmation->setRejectText(tr("Cancel"));
     }
 }
 } // namespace snow_shot::presentation

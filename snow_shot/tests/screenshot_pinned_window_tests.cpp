@@ -7816,9 +7816,9 @@ void pinnedWindowConfirmationPreferences() {
                             (destroy ? QStringLiteral("Translated Destroy pinned window")
                                      : QStringLiteral("Translated Close pinned window")) &&
                         modal->text() ==
-                            (destroy ? QStringLiteral("Translated Destroy this pinned window? This "
+                            (destroy ? QStringLiteral("Translated Destroy 1 pinned window(s)? This "
                                                       "action cannot be undone")
-                                     : QStringLiteral("Translated Close this pinned window?")) &&
+                                     : QStringLiteral("Translated Close 1 pinned window(s)?")) &&
                         modal->acceptText() == (destroy ? QStringLiteral("Translated Destroy")
                                                         : QStringLiteral("Translated Close")) &&
                         modal->rejectText() == QStringLiteral("Translated Cancel"),
@@ -23422,6 +23422,15 @@ void pinnedHiddenWindowsPersistAndRestore() {
          "toggle restores every hidden group member");
     require(!repository.loadRecord(firstId)->hidden && !repository.loadRecord(secondId)->hidden,
             "toggle clears hidden state");
+    require(services.hideOtherWindows(firstId) &&
+                live(firstId)->automationAction(QStringLiteral("close_others")),
+            "close the remaining hidden group member through the live pin");
+    require(repository.summary(secondId)->ignored && !repository.summary(secondId)->hidden &&
+                !repository.summary(firstId)->ignored,
+            "Close Other Windows closes the stored peer and keeps its owner");
+    services.showAllWindows();
+    require(!groups.hasWindow(secondId) && repository.summary(secondId)->ignored,
+            "Show All leaves the closed peer in history");
     services.destroyRecords({firstId, secondId});
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
@@ -23565,6 +23574,149 @@ void pinnedHideBeforeFirstSaveKeepsLatestVisibility() {
         require(app::mcp::pinnedWindowState(repository, groups, id).isEmpty() &&
                     app::mcp::pinnedWindowList(repository, groups).isEmpty(),
                 "destroyed hidden pins disappear from MCP state and listing");
+    }
+}
+
+void pinnedGroupCloseDuringRestore() {
+    using namespace snow_shot;
+    for (const bool finishBeforeAccept : {false, true}) {
+        IsolatedPinnedStorage isolated;
+        auto& storage = storage::ApplicationStorage::instance();
+        auto& repository = storage.pinnedWindows();
+        require(storage::PinToScreenSettings().setConfirmBeforeClosingWindow(true),
+                "confirm group close during restore");
+        presentation::PinnedWindowGroupManager groups(&repository);
+        ScreenshotSelectionExportUiServices services(nullptr, nullptr, nullptr, {}, {}, &groups);
+        auto* screen = QGuiApplication::primaryScreen();
+        const auto owner = savedPinnedRecord(*screen, 1.0, {100, 60}, 100.0, {50, 50});
+        const auto peer = savedPinnedRecord(*screen, 1.0, {120, 80}, 100.0, {190, 50});
+        require(repository.upsert(owner).success && repository.upsert(peer).success &&
+                    repository.setRecordsHidden({peer.id}, true).success &&
+                    services.restoreRecord(owner.id, false),
+                "prepare an open owner and a hidden peer");
+        translation_tests::waitUntil([&] { return !services.restoringWindows(); },
+                                     "owner finishes restoring");
+        auto* window = groups.liveWindow(owner.id);
+        require(window, "group close owner is live");
+
+        auto& pool = storage.pinnedFullImagePool();
+        const int previousWorkers = pool.maxThreadCount();
+        QSemaphore gate;
+        QSemaphore started;
+        const auto restoreWorkers = qScopeGuard([&] {
+            gate.release();
+            pool.waitForDone();
+            pool.setMaxThreadCount(previousWorkers);
+        });
+        pool.setMaxThreadCount(1);
+        pool.start([&] {
+            started.release();
+            gate.acquire();
+        });
+        require(started.tryAcquire(1, 5000), "hold the restore worker");
+        services.showAllWindows();
+        require(services.restoringWindows() && !groups.hasWindow(peer.id) &&
+                    !repository.summary(peer.id)->hidden,
+                "Show All has queued the peer without presenting it");
+
+        const QString command =
+            finishBeforeAccept ? QStringLiteral("close_all") : QStringLiteral("close_others");
+        const auto confirm = [&] {
+            require(window->automationAction(command), "invoke group close");
+            for (auto* modal : window->findChildren<adqt::widgets::AdModal*>()) {
+                if (modal->isOpen() &&
+                    modal->objectName() == u"screenshotPinnedCloseConfirmation") {
+                    require(modal->property("pinnedSelectionCount").toInt() ==
+                                (finishBeforeAccept ? 2 : 1),
+                            "the close count includes the restoring peer exactly once");
+                    return modal;
+                }
+            }
+            require(false, "the restoring peer requires confirmation");
+            return static_cast<adqt::widgets::AdModal*>(nullptr);
+        };
+        confirm()->reject();
+        require(services.restoringWindows() && !repository.summary(peer.id)->ignored,
+                "canceling the dialog leaves the restore intact");
+        auto* modal = confirm();
+        if (finishBeforeAccept) {
+            gate.release();
+            translation_tests::waitUntil([&] { return !services.restoringWindows(); },
+                                         "peer finishes restoring behind the dialog");
+            require(groups.hasWindow(peer.id), "the confirmed peer now has a window");
+        }
+        modal->accept();
+        require(!services.restoringWindows() && repository.summary(peer.id)->ignored &&
+                    !groups.hasWindow(peer.id) &&
+                    repository.summary(owner.id)->ignored == finishBeforeAccept,
+                "accepting closes exactly the originally counted pins");
+        if (!finishBeforeAccept)
+            gate.release();
+        require(pool.waitForDone(5000), "release the queued restore callback");
+        QCoreApplication::processEvents();
+        require(!groups.hasWindow(peer.id) && repository.summary(peer.id)->ignored,
+                "late restore delivery keeps the peer closed");
+        services.destroyRecords({owner.id, peer.id});
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+}
+
+void pinnedGroupCloseBeforeHiddenSourceSave() {
+    using namespace snow_shot;
+    for (const bool keepHistory : {false, true}) {
+        IsolatedPinnedStorage isolated;
+        auto& repository = storage::ApplicationStorage::instance().pinnedWindows();
+        auto policy = repository.policy();
+        policy.enabled = keepHistory;
+        require(repository.setPolicy(policy).success, "configure pending pin history");
+        presentation::PinnedWindowGroupManager groups(&repository);
+        ScreenshotSelectionExportUiServices services(nullptr, nullptr, nullptr, {}, {}, &groups);
+        auto* screen = QGuiApplication::primaryScreen();
+        const auto owner = savedPinnedRecord(*screen, 1.0, {100, 60}, 100.0, {50, 50});
+        require(repository.upsert(owner).success && services.restoreRecord(owner.id, false),
+                "open the group close owner");
+        translation_tests::waitUntil([&] { return !services.restoringWindows(); },
+                                     "owner finishes restoring");
+        QPointer<QObject> sourceRequest;
+        ScreenshotImageLoadCallback deliver;
+        require(services.presentPinnedImage({}, screen, owner.nativeGeometry, owner.image.size(),
+                                            {}, {}, 1.0, {},
+                                            [&](QObject* receiver, ScreenshotImageLoadCallback cb) {
+                                                sourceRequest = receiver;
+                                                deliver = std::move(cb);
+                                            }),
+                "start a delayed first save");
+        translation_tests::waitUntil([&] { return bool(deliver); }, "pending source is requested");
+        const auto pending = repository.pendingSummaries();
+        require(pending.size() == 1, "exactly one first save is pending");
+        const auto id = pending.first().id;
+        QPointer<ScreenshotPinnedWindow> peer(groups.liveWindow(id));
+        require(peer && peer->requestHide() && processUntilDeleted(peer, 2000) && sourceRequest,
+                "the hidden pin retains its pending image request");
+        auto* window = groups.liveWindow(owner.id);
+        require(window && window->automationAction(QStringLiteral("close_others")),
+                "close the hidden pending pin");
+        require(bool(sourceRequest) == keepHistory,
+                "only a retained history record keeps its pending source save alive");
+        deliver(owner.image);
+        if (keepHistory) {
+            translation_tests::waitUntil([&] { return repository.loadRecord(id).has_value(); },
+                                         "retained source finishes saving");
+            const auto saved = repository.loadRecord(id);
+            require(saved->ignored && !saved->hidden, "the late save preserves the close");
+            require(saved->image.size() == owner.image.size(), "the original image size is saved");
+            for (int y = 0; y < owner.image.height(); ++y)
+                for (int x = 0; x < owner.image.width(); ++x)
+                    require(saved->image.pixelColor(x, y) == owner.image.pixelColor(x, y),
+                            "the closed record contains the original pixels");
+        } else {
+            QCoreApplication::processEvents();
+            require(!repository.summary(id), "a canceled source cannot recreate its record");
+        }
+        require(!groups.hasWindow(id) && groups.hasWindow(owner.id),
+                "source delivery preserves the group close targets");
+        services.destroyRecords({owner.id, id});
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 }
 
@@ -24661,6 +24813,16 @@ class PinnedSelectionFixture final {
             persistenceSucceeded &= repository.updateState(snapshot).success;
             persistenceSucceeded &= repository.markClosedDeferred(snapshot.id).success;
         };
+        config.persistenceHider = [this](const auto& snapshot) {
+            return repository.updateState(snapshot).success &&
+                   repository.setRecordsHidden({snapshot.id}, true).success;
+        };
+        config.unpresentedGroupPins = [this](const QString& group, const QSet<QString>& presented) {
+            return repository.unpresentedGroupPins(group, presented);
+        };
+        config.closeUnpresentedPins = [this](const QString& group, const auto& pins) {
+            return repository.closeUnpresentedDeferred(group, pins).success;
+        };
         config.persistenceRemover = [this](const QString& id) {
             persistenceSucceeded &= repository.remove(id).success;
         };
@@ -25715,6 +25877,50 @@ void pinnedImageStitchingTextAndDeferredContent() {
     text.close();
 }
 
+void pinnedMultiSelectionShortcutDisplays() {
+    const snow_shot::storage::PinToScreenShortcutSettings settings;
+    const struct {
+        const char* id;
+        const char* single;
+        const char* selected;
+    } actions[] = {
+        {"toggle_lock", "screenshotPinnedLockAction", "screenshotPinnedSelectionLock"},
+        {"close_window", "screenshotPinnedCloseAction", "screenshotPinnedSelectionClose"},
+        {"destroy_window", "screenshotPinnedDestroyAction", "screenshotPinnedSelectionDestroy"},
+        {"close_other_windows", "screenshotPinnedCloseOtherWindowsAction",
+         "screenshotPinnedSelectionCloseOthers"}};
+    const auto alternatives = snow_shot::shortcuts::bindingsFromPortableText(
+        {QStringLiteral("Ctrl+Alt+F6"), QStringLiteral("Num+1")});
+    PinnedSelectionFixture fixture;
+    auto& first = fixture.add({40, 60});
+    auto& second = fixture.add({230, 160});
+    fixture.selection.selectAll({&first, &second});
+    auto& menu = fixture.menu(first);
+    materializePinnedMenuTree(first);
+    for (const auto& command : actions) {
+        const QString id = QString::fromLatin1(command.id);
+        const auto original = settings.shortcuts(id);
+        const auto restore = qScopeGuard([&] { settings.setShortcuts(id, original); });
+        auto& selected = pinnedSelectionAction(menu, QString::fromLatin1(command.selected));
+        auto* single = first.findChild<QAction*>(QString::fromLatin1(command.single));
+        const auto matches = [&] {
+            return single && single->text().section(QLatin1Char('\t'), 0, 0) == selected.text() &&
+                   single->text().section(QLatin1Char('\t'), 1) == menu.actionBadge(&selected);
+        };
+        require(matches(), "both menus show the same initial command and binding");
+        require(settings.setShortcuts(id, alternatives), "remap an open selection menu");
+        QEvent change(QEvent::LanguageChange);
+        QCoreApplication::sendEvent(&first, &change);
+        require(matches() &&
+                    menu.actionBadge(&selected) ==
+                        snow_shot::shortcuts::formatShortcutListDisplayText(alternatives) &&
+                    selected.shortcut().isEmpty(),
+                "selection hints reflect rebound alternatives and survive live retranslation");
+        require(settings.setShortcuts(id, {}) && menu.actionBadge(&selected).isEmpty() && matches(),
+                "clearing a binding removes its hint from both menus immediately");
+    }
+}
+
 void pinnedMultiSelectionMenuAndLocks() {
     using Access = ScreenshotPinnedWindowTestAccess;
     using Alignment = SnowCanvasSelectionAlignment;
@@ -25924,21 +26130,23 @@ void pinnedMultiSelectionCloseAndGroups() {
         auto& first = fixture.add({40, 60});
         auto& second = fixture.add({230, 160});
         auto& hidden = fixture.add({420, 260});
-        hidden.hide();
+        require(hidden.requestHide(), "hide the only peer outside the selection");
         fixture.selection.toggleSelection(&first);
         fixture.selection.toggleSelection(&second);
         auto& menu = fixture.menu(first);
-        pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionCloseOthers"))
-            .trigger();
+        auto& closeOthers =
+            pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionCloseOthers"));
+        require(closeOthers.isEnabled(), "a hidden record enables Close Other Windows");
+        closeOthers.trigger();
         require(first.sourcePinAvailable() && second.sourcePinAvailable() &&
-                    !hidden.sourcePinAvailable() && fixture.closed == 1 &&
+                    !hidden.sourcePinAvailable() && fixture.closed == 0 &&
                     fixture.selection.selectedCount() == 2 &&
                     fixture.repository.loadRecord(hidden.persistenceId())->ignored,
                 "Close Other Windows excludes selected peers and closes hidden active-group pins");
         auto& closeMenu = fixture.menu(first);
         pinnedSelectionAction(closeMenu, QStringLiteral("screenshotPinnedSelectionClose"))
             .trigger();
-        require(!first.isVisible() && !second.isVisible() && fixture.closed == 3 &&
+        require(!first.isVisible() && !second.isVisible() && fixture.closed == 2 &&
                     fixture.selection.selectedCount() == 0 &&
                     fixture.repository.loadRecord(first.persistenceId())->ignored &&
                     fixture.repository.loadRecord(second.persistenceId())->ignored,
@@ -26010,72 +26218,192 @@ void pinnedMultiSelectionCloseAndGroups() {
 void pinnedMultiSelectionCloseConfirmation() {
     const snow_shot::storage::PinToScreenSettings settings;
     const bool oldClose = settings.confirmBeforeClosingWindow();
+    const bool oldExit = settings.exitAnnotationModeBeforeClosing();
     const auto restore = qScopeGuard([&] {
-        require(settings.setConfirmBeforeClosingWindow(oldClose),
-                "restore multi-selection close confirmation preference");
+        require(settings.setConfirmBeforeClosingWindow(oldClose) &&
+                    settings.setExitAnnotationModeBeforeClosing(oldExit),
+                "restore close preferences");
     });
-    require(settings.setConfirmBeforeClosingWindow(true), "enable selected close confirmation");
+    require(settings.setConfirmBeforeClosingWindow(true) &&
+                settings.setExitAnnotationModeBeforeClosing(true),
+            "enable close preferences");
     PinnedSelectionFixture fixture;
-    auto& first = fixture.add({40, 60});
+    auto& first =
+        fixture.add({40, 60}, {140, 100}, [](auto& config) { config.enableEditing = true; });
     auto& second = fixture.add({230, 160});
     auto& other = fixture.add({420, 260});
-    fixture.selection.toggleSelection(&first);
-    fixture.selection.toggleSelection(&second);
-    const auto confirmation = [](ScreenshotPinnedWindow& window) {
-        auto* modal = window.findChild<adqt::widgets::AdModal*>(
-            QStringLiteral("screenshotPinnedCloseConfirmation"));
-        require(modal && modal->isOpen(), "selected close opens a window confirmation");
-        return modal;
+    using Modal = adqt::widgets::AdModal;
+    const auto confirmation = [&](ScreenshotPinnedWindow& owner, int count) {
+        QList<Modal*> open;
+        for (const auto& window : fixture.windows)
+            for (auto* modal : window->findChildren<Modal*>())
+                if (modal->isOpen())
+                    open.append(modal);
+        require(open.size() == 1 && open.front()->ownerWindow() == &owner &&
+                    open.front()->windowModality() == Qt::WindowModal &&
+                    open.front()->property("pinnedSelectionCount").toInt() == count &&
+                    open.front()->text().contains(QString::number(count)),
+                "one source-owned close confirmation shows the actual close count");
+        return open.front();
     };
-    const auto cancel = [&](ScreenshotPinnedWindow& window) {
-        QPointer<adqt::widgets::AdModal> modal(confirmation(window));
-        modal->reject();
-        require(processUntilDeleted(modal, 2000), "dismiss selected close confirmation");
-    };
+    fixture.selection.selectAll({&first, &second});
     materializePinnedMenuTree(first);
     auto* close = first.findChild<QAction*>(QStringLiteral("screenshotPinnedCloseAction"));
-    require(close != nullptr, "selected pin exposes its individual close action");
+    auto* button =
+        first.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotPinnedCloseButton"));
+    require(close && button, "the ordinary menu and upper-right button expose Close");
     close->trigger();
-    require(fixture.selection.isSelected(&first) && fixture.selection.isSelectable(&first) &&
-                fixture.selection.selectedCount() == 2 && fixture.closed == 0,
-            "pending individual close preserves selection and registration");
-    cancel(first);
-#if defined(Q_OS_WIN) || defined(_WIN32)
-    require(
-        first.windowHandle() &&
-            !QWindowSystemInterface::handleCloseEvent<QWindowSystemInterface::SynchronousDelivery>(
-                first.windowHandle()) &&
-            fixture.selection.isSelected(&first) && fixture.selection.isSelectable(&first),
-        "pending native close preserves selection and registration");
-    cancel(first);
-#endif
+    auto* modal = confirmation(first, 2);
+    auto* peerButton =
+        second.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotPinnedCloseButton"));
+    require(peerButton, "the selected peer has a close button");
+    peerButton->click();
+    require(confirmation(first, 2) == modal,
+            "both members reuse the pending selection confirmation");
+    modal->reject();
+    button->click();
+    confirmation(first, 2)->reject();
+    require(first.windowHandle(), "the pin exposes its platform window");
+    QWindowSystemInterface::handleCloseEvent<QWindowSystemInterface::SynchronousDelivery>(
+        first.windowHandle());
+    confirmation(first, 2)->reject();
+
+    require(first.automationAction(QStringLiteral("close")), "record-addressed Close is available");
+    confirmation(first, 1)->reject();
+    close->trigger();
+    modal = confirmation(first, 2);
+    ScreenshotPinnedWindowTestAccess::changeBatchIdentity(second);
+    modal->accept();
+    require(fixture.closed == 0 && first.sourcePinAvailable() && second.sourcePinAvailable(),
+            "accepting after a target is replaced leaves the entire batch open");
+
     auto& othersMenu = fixture.menu(first);
     pinnedSelectionAction(othersMenu, QStringLiteral("screenshotPinnedSelectionCloseOthers"))
         .trigger();
-    cancel(other);
-    require(fixture.selection.isSelectable(&other) && fixture.closed == 0 &&
-                fixture.selection.selectedCount() == 2,
-            "canceling Close Other Windows leaves the other pin registered");
+    modal = confirmation(first, 1);
+    fixture.selection.deselectWindow(&second);
+    require(!modal->isOpen() && fixture.closed == 0 && other.sourcePinAvailable(),
+            "changing a selection that supplied the keep-set cancels Close Other Windows");
+
+    // The target is fixed even if this pin joins a different selection before acceptance.
+    fixture.selection.selectAll({&second, &other});
+    close->trigger();
+    modal = confirmation(first, 1);
+    fixture.selection.selectAll({&first, &second});
+    require(modal->isOpen(), "a single-window confirmation survives an unrelated selection change");
+    modal->reject();
+
+    const auto editing = [&] {
+        auto* controller = first.findChild<ScreenshotPinnedEditController*>();
+        return controller && controller->editMode();
+    };
+    peerButton->click();
+    modal = confirmation(second, 2);
+    ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, true);
+    modal->accept();
+    require(editing() && fixture.closed == 0 && second.sourcePinAvailable(),
+            "starting annotation on a peer invalidates the close count for the whole batch");
+    peerButton->click();
+    modal = confirmation(second, 1);
+    ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, false);
+    modal->accept();
+    require(!editing() && fixture.closed == 0 && first.sourcePinAvailable() &&
+                second.sourcePinAvailable(),
+            "leaving annotation also invalidates a pending mixed batch");
+    ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, true);
+    require(editing(), "the first selected pin is annotating");
     auto& closeMenu = fixture.menu(first);
     pinnedSelectionAction(closeMenu, QStringLiteral("screenshotPinnedSelectionClose")).trigger();
-    require(confirmation(first) && confirmation(second) && fixture.closed == 0 &&
-                fixture.selection.selectedCount() == 2,
-            "batch Close honors confirmation without changing selection or stored records");
-    cancel(first);
-    confirmation(second)->accept();
-    require(first.sourcePinAvailable() && !second.isVisible() && other.sourcePinAvailable() &&
-                fixture.selection.isSelected(&first) && fixture.selection.isSelectable(&first) &&
-                !fixture.selection.isSelectable(&second) &&
-                fixture.selection.selectedCount() == 1 && fixture.closed == 1 &&
-                !fixture.repository.loadRecord(first.persistenceId())->ignored &&
-                fixture.repository.loadRecord(second.persistenceId())->ignored,
-            "only the confirmed pin closes and unregisters; canceled peers remain restorable");
+    modal = confirmation(first, 1);
+    require(editing() && fixture.closed == 0, "a mixed batch defers annotation exit and close");
+    modal->reject();
+    require(editing() && fixture.closed == 0 && fixture.selection.selectedCount() == 2,
+            "canceling the mixed batch preserves both editors and windows");
     close->trigger();
-    confirmation(first)->accept();
-    require(fixture.selection.selectedCount() == 0 && !fixture.selection.isSelectable(&first) &&
-                fixture.closed == 2,
-            "confirmed individual close unregisters the remaining selected pin");
+    modal = confirmation(first, 1);
+    fixture.selection.deselectWindow(&second);
+    require(!modal->isOpen() && editing() && fixture.closed == 0,
+            "selection invalidation also preserves annotation mode");
+    fixture.selection.toggleSelection(&second);
+    close->trigger();
+    confirmation(first, 1)->accept();
+    require(!editing() && first.sourcePinAvailable() && !second.isVisible() &&
+                fixture.selection.isSelected(&first) && fixture.closed == 1 &&
+                fixture.repository.loadRecord(second.persistenceId())->ignored,
+            "accepting exits annotation on the first pin and preserves the closed peer's record");
+
+    ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, true);
+    close->trigger();
+    require(!editing() && first.isVisible() && fixture.closed == 1,
+            "an annotation-only close exits immediately without closing the pin");
+    for (auto* dialog : first.findChildren<Modal*>())
+        require(!dialog->isOpen(), "an annotation-only close has no confirmation");
+    fixture.selection.selectAll({&first, &other});
+    close->trigger();
+    confirmation(first, 2)->accept();
+    require(fixture.closed == 3 && fixture.selection.selectedCount() == 0 &&
+                fixture.repository.beginRestore(first.persistenceId()).success &&
+                fixture.repository.markRestored(first.persistenceId()).success &&
+                !fixture.repository.loadRecord(first.persistenceId())->ignored,
+            "one acceptance closes the complete selection and its record can be restored");
     QCoreApplication::processEvents();
+}
+
+void pinnedGroupCloseConfirmation() {
+    const snow_shot::storage::PinToScreenSettings settings;
+    const bool oldConfirm = settings.confirmBeforeClosingWindow();
+    const auto restore = qScopeGuard([&] { settings.setConfirmBeforeClosingWindow(oldConfirm); });
+    require(settings.setConfirmBeforeClosingWindow(true), "confirm active-group closes");
+    for (const bool keepOwner : {true, false}) {
+        PinnedSelectionFixture fixture;
+        auto& owner = fixture.add({40, 60});
+        auto& first = fixture.add({230, 160});
+        auto& second = fixture.add({420, 260});
+        auto& hidden = fixture.add({600, 60});
+        auto& parked = fixture.add({610, 360});
+        const auto otherGroup = fixture.groups.createGroup(QStringLiteral("Parked"));
+        require(otherGroup.has_value(), "create another group");
+        parked.setGroupId(*otherGroup);
+        require(hidden.requestHide() && fixture.repository.summary(hidden.persistenceId())->hidden,
+                "Hide retires the peer and keeps its active-group record");
+        fixture.selection.selectAll({&first, &second});
+        materializePinnedMenuTree(owner);
+        auto* action = owner.findChild<QAction*>(
+            keepOwner ? QStringLiteral("screenshotPinnedCloseOtherWindowsAction")
+                      : QStringLiteral("screenshotPinnedCloseAllWindowsAction"));
+        require(action, "the ordinary menu has its active-group command");
+        action->trigger();
+        auto* modal = owner.findChild<adqt::widgets::AdModal*>(
+            QStringLiteral("screenshotPinnedCloseConfirmation"));
+        const int count = keepOwner ? 3 : 4;
+        require(modal && modal->isOpen() && modal->text().contains(QString::number(count)),
+                "the group count includes its hidden window and excludes the parked group");
+        if (keepOwner) {
+            const QPointer<adqt::widgets::AdModal> stale(modal);
+            ScreenshotClipboardContent replacement;
+            replacement.image = QImage(QSize(120, 80), QImage::Format_ARGB32_Premultiplied);
+            replacement.image.fill(Qt::red);
+            require(ScreenshotPinnedWindowTestAccess::replace(owner, std::move(replacement)) &&
+                        owner.automationAction(QStringLiteral("close_others")),
+                    "repeat Close Other Windows after replacing its owner");
+            require(!stale || !stale->isOpen(), "the stale owner's confirmation is dismissed");
+            modal = nullptr;
+            for (auto* dialog : owner.findChildren<adqt::widgets::AdModal*>())
+                if (dialog->isOpen())
+                    modal = dialog;
+            require(modal && modal->property("pinnedSelectionCount").toInt() == count,
+                    "the new owner generation has an actionable confirmation");
+        }
+        fixture.selection.selectAll({&owner, &second});
+        require(modal->isOpen(),
+                "an explicit group or single-pin keep-set survives selection changes");
+        modal->accept();
+        require(fixture.closed == count - 1 && owner.sourcePinAvailable() == keepOwner &&
+                    !first.sourcePinAvailable() && !second.sourcePinAvailable() &&
+                    !hidden.sourcePinAvailable() && parked.sourcePinAvailable() &&
+                    fixture.repository.loadRecord(hidden.persistenceId())->ignored,
+                "one confirmation applies the original group target set and keeps restore records");
+    }
 }
 
 void pinnedMultiSelectionDestroyConfirmation() {
@@ -26157,20 +26485,27 @@ void pinnedMultiSelectionDestroyWithoutConfirmation() {
     const snow_shot::storage::PinToScreenSettings settings;
     const bool oldClose = settings.confirmBeforeClosingWindow();
     const bool oldDestroy = settings.confirmBeforeDestroyingWindow();
+    const bool oldExit = settings.exitAnnotationModeBeforeClosing();
     const auto restore = qScopeGuard([&] {
         require(settings.setConfirmBeforeClosingWindow(oldClose) &&
-                    settings.setConfirmBeforeDestroyingWindow(oldDestroy),
+                    settings.setConfirmBeforeDestroyingWindow(oldDestroy) &&
+                    settings.setExitAnnotationModeBeforeClosing(oldExit),
                 "restore independent multi-selection confirmation preferences");
     });
     require(settings.setConfirmBeforeClosingWindow(true) &&
-                settings.setConfirmBeforeDestroyingWindow(false),
+                settings.setConfirmBeforeDestroyingWindow(false) &&
+                settings.setExitAnnotationModeBeforeClosing(true),
             "disable batch destroy confirmation independently of close confirmation");
     PinnedSelectionFixture fixture;
-    auto& first = fixture.add({40, 60});
+    auto& first =
+        fixture.add({40, 60}, {140, 100}, [](auto& config) { config.enableEditing = true; });
     auto& second = fixture.add({230, 160});
     auto& other = fixture.add({420, 260});
     fixture.selection.toggleSelection(&first);
     fixture.selection.toggleSelection(&second);
+    ScreenshotPinnedWindowTestAccess::editSelectionOffscreen(first, true);
+    auto* editor = first.findChild<ScreenshotPinnedEditController*>();
+    require(editor && editor->editMode(), "destroy includes an annotating pin");
     fixture.rejectDestroy = true;
     auto& menu = fixture.menu(first);
     pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionDestroy")).trigger();
@@ -26178,7 +26513,7 @@ void pinnedMultiSelectionDestroyWithoutConfirmation() {
                 QStringLiteral("screenshotPinnedSelectionDestroyConfirmation")) &&
                 fixture.destroyAttempts == 1 && fixture.selection.selectedCount() == 2 &&
                 first.sourcePinAvailable() && second.sourcePinAvailable() &&
-                fixture.repository.summaries().size() == 3,
+                fixture.repository.summaries().size() == 3 && editor->editMode(),
             "unconfirmed batch Destroy retains atomic preflight and preserves pins on failure");
     fixture.rejectDestroy = false;
     auto& retryMenu = fixture.menu(first);
@@ -26332,11 +26667,12 @@ void pinnedMultiSelectionLiveLanguageAndTheme() {
             if (QByteArray(context) == "ScreenshotPinnedWindow" &&
                 QByteArray(source) == "Deselect window")
                 return QStringLiteral("Translated deselect");
-            if (QByteArray(context) != "snow_shot::presentation::PinnedWindowSelectionController")
+            if (QByteArray(context) != "snow_shot::presentation::PinnedWindowSelectionController" &&
+                QByteArray(context) != "ScreenshotPinnedWindow")
                 return {};
             if (QByteArray(source) == "%n selected window(s)")
                 return QStringLiteral("Translated selected %1").arg(count);
-            if (QByteArray(source) == "Destroy %n selected window(s)? This action cannot be undone")
+            if (QByteArray(source) == "Destroy %n pinned window(s)? This action cannot be undone")
                 return QStringLiteral("Translated confirmation %1").arg(count);
             return QStringLiteral("Translated ") + QString::fromUtf8(source);
         }
@@ -26355,7 +26691,7 @@ void pinnedMultiSelectionLiveLanguageAndTheme() {
             pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionCount")).text() ==
                 QStringLiteral("Translated selected 2") &&
             pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionLock")).text() ==
-                QStringLiteral("Translated Lock") &&
+                QStringLiteral("Translated Lock mode") &&
             pinnedSelectionAction(menu, QStringLiteral("screenshotPinnedSelectionImageStitching"))
                     .text() == QStringLiteral("Translated Image stitching") &&
             pinnedSelectionAction(menu,
@@ -29692,6 +30028,7 @@ int main(int argc, char* argv[]) {
             pinnedWindowConfirmationPreferences();
             pinnedWindowDontAskAgainPreferences();
             pinnedMultiSelectionCloseConfirmation();
+            pinnedGroupCloseConfirmation();
             pinnedMultiSelectionDestroyWithoutConfirmation();
             pinnedMultiSelectionDontAskAgain();
             return 0;
@@ -30406,6 +30743,7 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--shortcut-display-only"))) {
             pinnedShortcutDisplayUsesSettingsFormat();
+            pinnedMultiSelectionShortcutDisplays();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--menu-language-only"))) {
@@ -30604,6 +30942,8 @@ int main(int argc, char* argv[]) {
             pinnedPoolPrewarmWaitsForPresentationResume();
             pinnedHideBeforeFirstSaveKeepsLatestVisibility();
             pinnedHideCancelsRestoreAndRejectsStaleCallbacks();
+            pinnedGroupCloseDuringRestore();
+            pinnedGroupCloseBeforeHiddenSourceSave();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--selection-restore-only"))) {

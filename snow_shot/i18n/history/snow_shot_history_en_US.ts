@@ -2000,6 +2000,13 @@ Files:
             <source>Close</source>
             <translation>Close</translation>
         </message>
+        <message numerus="yes">
+            <source>Close %n pinned window(s)?</source>
+            <translation>
+            <numerusform>Close %n pinned window?</numerusform>
+            <numerusform>Close %n pinned windows?</numerusform>
+        </translation>
+        </message>
         <message>
             <source>Close all windows</source>
             <translation>Close all windows</translation>
@@ -2013,8 +2020,8 @@ Files:
             <translation>Close pinned window</translation>
         </message>
         <message>
-            <source>Close this pinned window?</source>
-            <translation>Close this pinned window?</translation>
+            <source>Close pinned windows</source>
+            <translation>Close pinned windows</translation>
         </message>
         <message>
             <source>Closed</source>
@@ -2083,13 +2090,24 @@ Files:
             <source>Destroy</source>
             <translation>Destroy</translation>
         </message>
+        <message numerus="yes">
+            <source>Destroy %n pinned window(s)? This action cannot be undone</source>
+            <translation>
+            <numerusform>Destroy %n pinned window? This action cannot be undone</numerusform>
+            <numerusform>Destroy %n pinned windows? This action cannot be undone</numerusform>
+        </translation>
+        </message>
+        <message>
+            <source>Destroy displayed windows</source>
+            <translation>Destroy displayed windows</translation>
+        </message>
         <message>
             <source>Destroy pinned window</source>
             <translation>Destroy pinned window</translation>
         </message>
         <message>
-            <source>Destroy this pinned window? This action cannot be undone</source>
-            <translation>Destroy this pinned window? This action cannot be undone</translation>
+            <source>Destroy selected windows</source>
+            <translation>Destroy selected windows</translation>
         </message>
         <message>
             <source>Disable hide at top</source>
@@ -2375,6 +2393,10 @@ Files:
             <translation>The pinned window could not be saved to history</translation>
         </message>
         <message>
+            <source>The pinned windows could not be destroyed</source>
+            <translation>The pinned windows could not be destroyed</translation>
+        </message>
+        <message>
             <source>The window changed while preparing the image. Please try again</source>
             <translation>The window changed while preparing the image. Please try again</translation>
         </message>
@@ -2642,10 +2664,6 @@ Files:
             <translation>Align top</translation>
         </message>
         <message>
-            <source>Cancel</source>
-            <translation>Cancel</translation>
-        </message>
-        <message>
             <source>Center horizontally</source>
             <translation>Center horizontally</translation>
         </message>
@@ -2681,28 +2699,6 @@ Files:
             <source>Destroy</source>
             <translation>Destroy</translation>
         </message>
-        <message numerus="yes">
-            <source>Destroy %n displayed window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>Destroy %n displayed window? This action cannot be undone</numerusform>
-            <numerusform>Destroy %n displayed windows? This action cannot be undone</numerusform>
-        </translation>
-        </message>
-        <message numerus="yes">
-            <source>Destroy %n selected window(s)? This action cannot be undone</source>
-            <translation>
-            <numerusform>Destroy %n selected window? This action cannot be undone</numerusform>
-            <numerusform>Destroy %n selected windows? This action cannot be undone</numerusform>
-        </translation>
-        </message>
-        <message>
-            <source>Destroy displayed windows</source>
-            <translation>Destroy displayed windows</translation>
-        </message>
-        <message>
-            <source>Destroy selected windows</source>
-            <translation>Destroy selected windows</translation>
-        </message>
         <message>
             <source>Distribute horizontally</source>
             <translation>Distribute horizontally</translation>
@@ -2720,8 +2716,8 @@ Files:
             <translation>Image stitching</translation>
         </message>
         <message>
-            <source>Lock</source>
-            <translation>Lock</translation>
+            <source>Lock mode</source>
+            <translation>Lock mode</translation>
         </message>
         <message>
             <source>New group</source>
@@ -2730,14 +2726,6 @@ Files:
         <message>
             <source>Save as file</source>
             <translation>Save as file</translation>
-        </message>
-        <message>
-            <source>The displayed windows could not be destroyed</source>
-            <translation>The displayed windows could not be destroyed</translation>
-        </message>
-        <message>
-            <source>The selected windows could not be destroyed</source>
-            <translation>The selected windows could not be destroyed</translation>
         </message>
         <message>
             <source>The selected windows could not be moved to the group</source>
