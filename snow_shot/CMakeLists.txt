@@ -3048,6 +3048,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         NAME snow-shot-screenshot-history-page-tests
         COMMAND snow-shot-screenshot-history-page-tests
     )
+    add_test(NAME snow-shot-screenshot-history-source-filter-tests
+        COMMAND snow-shot-screenshot-history-page-tests --source-filter-only -platform offscreen)
+    set_tests_properties(snow-shot-screenshot-history-source-filter-tests PROPERTIES
+        LABELS unit TIMEOUT 30 ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-screenshot-history-page-loading-tests
         COMMAND snow-shot-screenshot-history-page-tests --loading-only)
     add_test(NAME snow-shot-history-sticky-selection-tests
@@ -7124,6 +7128,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow-shot-quick-save-toolbar-tests snow-shot-quick-save-command-tests
         snow-shot-quick-save-layout-storage-tests PROPERTIES TIMEOUT 90
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    set_tests_properties(snow-shot-quick-save-toolbar-tests PROPERTIES
+        SNOW_TEST_CROSS_PLATFORM TRUE ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
 
     set_tests_properties(snow-shot-export-artifact-tests PROPERTIES
         ENVIRONMENT_MODIFICATION
@@ -12418,6 +12424,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-screenshot-controller-clipboard-tests
         COMMAND snow_shot --clipboard-pin-tests -platform offscreen)
+    add_test(NAME snow-shot-screenshot-image-editing-handoff-tests
+        COMMAND snow_shot --clipboard-pin-tests --image-editing-handoff-only -platform offscreen)
+    set_tests_properties(snow-shot-screenshot-image-editing-handoff-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 60 RUN_SERIAL TRUE
+        ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-selection-background-preferences-tests
         COMMAND snow_shot --clipboard-pin-tests --selection-background-preferences-only -platform offscreen)
     add_test(NAME snow-shot-recognition-image-outputs-tests

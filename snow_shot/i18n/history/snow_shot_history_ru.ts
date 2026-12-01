@@ -1885,6 +1885,10 @@ Files:
             <translation>Активное окно</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>Редактирование изображения</translation>
+        </message>
+        <message>
             <source>No matching screenshots</source>
             <translation>Нет подходящих скриншотов</translation>
         </message>

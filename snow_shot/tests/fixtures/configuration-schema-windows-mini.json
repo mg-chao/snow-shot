@@ -2974,6 +2974,16 @@
       "allowedStringValues": [],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
+      "key": "screenshot_shortcuts/image_editing",
+      "maximumListItems": 2,
+      "valueKind": "ShortcutList"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
       "defaultValue": [
         {
           "portable": "Ctrl+F"
@@ -3967,6 +3977,7 @@
             "separator"
           ],
           [
+            "image-editing",
             "upload-to-cloud",
             "print",
             "quick-save",
@@ -4008,6 +4019,7 @@
             "scrolling-screenshot"
           ],
           [
+            "image-editing",
             "upload-to-cloud",
             "print",
             "quick-save",

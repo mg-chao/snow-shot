@@ -48,6 +48,8 @@ class ScreenshotScrollingCaptureController final : public QObject {
     void stop(bool restoreScreenshotPresentation);
     [[nodiscard]] bool active() const;
     void setExportPaused(bool paused);
+    // Keep the capture source paused while the editor loads, including after snapshot acquisition.
+    void setImageEditingPaused(bool paused);
     void setAutoScroll(bool enabled);
     void setAutoScrollIntervalMs(int milliseconds);
     [[nodiscard]] QJsonObject state() const;
@@ -61,6 +63,7 @@ class ScreenshotScrollingCaptureController final : public QObject {
     void endSelectionMove();
     [[nodiscard]] bool movingSelection() const;
     [[nodiscard]] QSize trimmedSize() const;
+    [[nodiscard]] quint64 contentRevision() const;
     [[nodiscard]] qreal sourceScale() const;
     // Cancellation releases preparation state when capture discards a pending request.
     // Detached exports keep their accepted completion through capture teardown.

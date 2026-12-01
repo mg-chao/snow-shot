@@ -238,6 +238,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "screenshot_shortcuts/quick_save",
     "screenshot_shortcuts/print",
     "screenshot_shortcuts/save_as_file",
+    "screenshot_shortcuts/image_editing",
     "screenshot_shortcuts/pin_to_screen",
     "screenshot_shortcuts/pin_window_to_screen",
     "screenshot_shortcuts/cancel_screenshot",

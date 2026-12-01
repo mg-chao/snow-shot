@@ -97,7 +97,8 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
     void setCanvasTool(const ScreenshotDisplaySession& displaySession, SnowCanvasTool tool);
     void refreshCanvasCreationStyles(const ScreenshotDisplaySession& displaySession,
                                      const SnowCanvasStyleDefaults& defaults) const;
-    [[nodiscard]] bool resetEditingState(const ScreenshotDisplaySession& displaySession) const;
+    [[nodiscard]] bool resetEditingState(const ScreenshotDisplaySession& displaySession,
+                                         bool preserveTool = false) const;
     [[nodiscard]] bool tryCurrentRectangleStyle(const ScreenshotDisplaySession& displaySession,
                                                 SnowCanvasShapeStyle* outStyle) const;
     SnowCanvasShapeStyle

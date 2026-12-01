@@ -6002,6 +6002,8 @@ void pinnedActionLayoutUsesGenericStacks() {
     options.showTableTool = options.showQrTool = options.showOcrTool = true;
     options.showTextTranslationTool = options.showImageConversionTools = true;
     options.showSaveButton = options.saveButtonWithResultActions = true;
+    options.showImageEditingAction = true;
+    options.showAirDropButton = true;
     options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;
     options.actionToolsLayoutKind = kind;
     const ScreenshotToolbarLayout previous{
@@ -6013,8 +6015,13 @@ void pinnedActionLayoutUsesGenericStacks() {
                                       {translation}},
                                      {}};
     expected.positions.append({QStringLiteral("separator")});
-    expected.positions.append({QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
-                               QStringLiteral("quick-save"), QStringLiteral("save-as-file")});
+    QStringList saveStack{QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+                          QStringLiteral("print"), QStringLiteral("quick-save"),
+                          QStringLiteral("save-as-file")};
+#ifdef Q_OS_MACOS
+    saveStack.insert(2, QStringLiteral("airdrop"));
+#endif
+    expected.positions.append(saveStack);
     expected.positions.append({QStringLiteral("copy")});
     expected.positions.append({QStringLiteral("confirm-separator")});
     expected.positions.append({QStringLiteral("confirm")});
@@ -6395,9 +6402,10 @@ void quickSaveStacksAndLayoutMigration() {
     const QString print = QStringLiteral("print");
     const QString quick = QStringLiteral("quick-save");
     const QString save = QStringLiteral("save-as-file");
-    QStringList storedSaveStack{cloud, print, quick, save};
+    const QString edit = QStringLiteral("image-editing");
+    QStringList storedSaveStack{edit, cloud, print, quick, save};
 #ifdef Q_OS_MACOS
-    storedSaveStack.insert(1, QStringLiteral("airdrop"));
+    storedSaveStack.insert(2, QStringLiteral("airdrop"));
 #endif
     const auto positionFor = [](const ScreenshotToolbarLayout& layout,
                                 const QString& item) -> qsizetype {
@@ -6412,8 +6420,10 @@ void quickSaveStacksAndLayoutMigration() {
         return positionFor(layout, save);
     };
     auto legacy = normalizedLayout(ScreenshotToolbarLayout{}, kind);
-    for (auto& position : legacy.positions)
+    for (auto& position : legacy.positions) {
         position.removeAll(quick);
+        position.removeAll(edit);
+    }
     const auto upgraded = normalizedLayout(legacy, kind);
     require(upgraded.positions.at(savePosition(upgraded)) == storedSaveStack &&
                 normalizedLayout(upgraded, kind) == upgraded,
@@ -6422,14 +6432,16 @@ void quickSaveStacksAndLayoutMigration() {
     custom.positions.removeAt(positionFor(custom, QStringLiteral("record-screen")));
     custom.positions[savePosition(custom)].prepend(QStringLiteral("record-screen"));
     const auto customUpgraded = normalizedLayout(custom, kind);
-    require(customUpgraded.positions.at(savePosition(customUpgraded)) ==
-                (QStringList{QStringLiteral("record-screen")} + storedSaveStack),
-            "custom save placements must gain Quick save immediately above Save");
+    auto expectedCustomStack = storedSaveStack;
+    expectedCustomStack.insert(1, QStringLiteral("record-screen"));
+    require(customUpgraded.positions.at(savePosition(customUpgraded)) == expectedCustomStack,
+            "legacy save actions join the user's custom stack in popover order");
     legacy.positions.removeAt(savePosition(legacy));
     legacy.hidden = {save};
     const auto hidden = normalizedLayout(legacy, kind);
-    require(hidden.hidden.contains(save) && hidden.hidden.contains(quick),
-            "hiding Save in a legacy layout must also hide the new Quick save action");
+    require(hidden.hidden.contains(save) && hidden.hidden.contains(quick) &&
+                hidden.hidden.contains(edit),
+            "hiding Save in a legacy layout hides the new save actions");
     auto explicitLayout = upgraded;
     explicitLayout.positions[savePosition(explicitLayout)].removeAll(quick);
     explicitLayout.hidden = {quick};
@@ -6439,31 +6451,89 @@ void quickSaveStacksAndLayoutMigration() {
     explicitLayout.positions.prepend({quick});
     require(normalizedLayout(explicitLayout, kind) == explicitLayout,
             "an explicitly moved Quick save must keep its placement");
+    const snow_shot::storage::ScreenshotShortcutSettings screenshotShortcuts;
+    const snow_shot::storage::PinToScreenShortcutSettings pinShortcuts;
+    const QString editShortcut = QStringLiteral("image_editing");
+    const auto previousScreenshotShortcut = screenshotShortcuts.shortcuts(editShortcut);
+    const auto previousPinShortcut = pinShortcuts.shortcuts(editShortcut);
+    const auto restoreShortcuts = qScopeGuard([&] {
+        screenshotShortcuts.setShortcuts(editShortcut, previousScreenshotShortcut);
+        pinShortcuts.setShortcuts(editShortcut, previousPinShortcut);
+    });
+    require(screenshotShortcuts.setShortcuts(editShortcut, {QStringLiteral("F9")}) &&
+                pinShortcuts.setShortcuts(editShortcut, {QStringLiteral("F10")}),
+            "configure distinct screenshot and pinned Image editing bindings");
     for (const bool pinned : {false, true}) {
+        const auto layoutKind = pinned ? ScreenshotToolbarLayoutKind::PinnedActionTools : kind;
+        const auto defaults = normalizedLayout({}, layoutKind);
+        const snow_shot::storage::ScreenshotToolbarSettings settings;
+        const auto previous = settings.layout(layoutKind);
+        const auto restoreLayout = qScopeGuard([&] { settings.setLayout(layoutKind, previous); });
+        auto customLayout = defaults;
+        auto saveStack = customLayout.positions.takeAt(savePosition(customLayout));
+        saveStack.removeAll(edit);
+        saveStack.swapItemsAt(0, 1);
+        customLayout.positions.prepend(saveStack);
+        auto expected = customLayout;
+        expected.positions.first().prepend(edit);
+        require(normalizedLayout(customLayout, layoutKind) == expected &&
+                    settings.setLayout(layoutKind, customLayout) &&
+                    settings.layout(layoutKind) == expected &&
+                    normalizedLayout(expected, layoutKind) == expected,
+                "both normalizers add Image editing to a moved save stack without reordering it");
+        customLayout.positions.first().removeAll(save);
+        customLayout.hidden.append(save);
+        require(settings.setLayout(layoutKind, customLayout) &&
+                    settings.layout(layoutKind) == normalizedLayout(customLayout, layoutKind) &&
+                    settings.layout(layoutKind).hidden.contains(edit),
+                "legacy layouts with hidden Save as file must hide Image editing");
+        customLayout.positions.append({edit});
+        require(settings.setLayout(layoutKind, customLayout) &&
+                    settings.layout(layoutKind) == customLayout &&
+                    normalizedLayout(customLayout, layoutKind) == customLayout,
+                "both normalizers honor explicit Image editing placements");
+
         ScreenshotToolPalette::Options options;
         options.showSaveButton = true;
+        options.showImageEditingAction = true;
+        options.showAirDropButton = true;
         options.saveButtonWithResultActions = pinned;
         options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::ConfirmAction;
-        options.actionToolsLayout = upgraded;
+        options.actionToolsLayoutKind = layoutKind;
+        options.actionToolsLayout = defaults;
         ScreenshotToolPalette palette(options);
         palette.show();
         QCoreApplication::processEvents();
         adqt::widgets::AdButton* trigger = nullptr;
         for (auto* button : mainToolbarButtons(palette)) {
             if (button->property("screenshotToolbarPositionItems").toStringList() ==
-                QStringList{cloud, print, quick, save})
+                storedSaveStack)
                 trigger = button;
         }
         require(trigger && trigger->accessibleName() == QStringLiteral("Save as file"),
                 "both toolbars must initially show Save as the save-stack trigger");
         int saves = 0;
         int quickSaves = 0;
+        int edits = 0;
         QObject::connect(&palette, &ScreenshotToolPalette::saveRequested, [&] { ++saves; });
         QObject::connect(&palette, &ScreenshotToolPalette::quickSaveRequested,
                          [&] { ++quickSaves; });
+        QObject::connect(&palette, &ScreenshotToolPalette::imageEditingRequested, [&] { ++edits; });
         trigger->click();
         materializeLazyPopover(trigger);
         auto* popover = popoverForTrigger(trigger);
+        auto* editOption = popover->contentWidget()->findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotActionToolGroupOption-image-editing"));
+        require(editOption &&
+                    popover->contentWidget()->findChildren<adqt::widgets::AdButton*>().last() ==
+                        editOption &&
+                    editOption->toolTip().contains(pinned ? QStringLiteral("F10")
+                                                          : QStringLiteral("F9")),
+                "Image editing is the rightmost option and displays the host-specific shortcut");
+        editOption->click();
+        require(edits == 1 && trigger->accessibleName() == QStringLiteral("Save as file"),
+                "Image editing dispatches once and keeps the main Save as file button");
+        materializeLazyPopover(trigger);
         auto* quickOption = popoverButtonWithTooltip(popover, "Quick save");
         auto* saveOption = popoverButtonWithTooltip(popover, "Save as file");
         require(quickOption && saveOption, "both save actions must be reachable in the popover");

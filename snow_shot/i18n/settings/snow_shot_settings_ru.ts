@@ -1608,6 +1608,10 @@
             <translation>Скрытые инструменты</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>Редактирование изображения</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>Распознавание формул LaTeX</translation>
         </message>

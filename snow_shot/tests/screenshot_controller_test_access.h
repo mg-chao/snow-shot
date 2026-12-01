@@ -56,9 +56,11 @@ class ScreenshotControllerTestAccess {
     [[nodiscard]] static ScreenshotController::CaptureAction
     pendingCaptureAction(const ScreenshotController& controller);
     [[nodiscard]] static bool exportActive(const ScreenshotController& controller);
+    [[nodiscard]] static bool imageEditingHandoffPending(const ScreenshotController& controller);
     [[nodiscard]] static bool clipboardFormulaPending(const ScreenshotController& controller);
     [[nodiscard]] static quint64 clipboardPinGeneration(const ScreenshotController& controller);
     static void setDisplayScale(ScreenshotController& controller, qreal scale);
+    static void setCursorPatch(ScreenshotController& controller, QImage patch, QPoint position);
     static void prepareRecaptureInput(ScreenshotController& controller, QWidget& hiddenWindow,
                                       bool& inputTransparent);
     static void prepareScrollingSnapshot(ScreenshotController& controller,
@@ -66,6 +68,10 @@ class ScreenshotControllerTestAccess {
     static void prepareScrollingSnapshot(ScreenshotScrollingCaptureController& controller,
                                          ScreenshotScrollingSnapshot snapshot, QRect selection,
                                          ScreenshotOverlayWindow* overlay);
+    [[nodiscard]] static bool
+    scrollingCapturePausedForExport(const ScreenshotController& controller);
+    [[nodiscard]] static bool
+    scrollingCapturePausedForExport(const ScreenshotScrollingCaptureController& controller);
     static ScreenshotHistoryService& history(ScreenshotController& controller);
     static ScreenshotToolbarCommandSink& commands(ScreenshotController& controller);
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION

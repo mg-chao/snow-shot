@@ -504,6 +504,9 @@ QString actionToolShortcutId(const QString& itemId) {
     if (itemId == QStringLiteral("save-as-file")) {
         return QStringLiteral("save_as_file");
     }
+    if (itemId == QStringLiteral("image-editing")) {
+        return QStringLiteral("image_editing");
+    }
     if (itemId == QStringLiteral("quick-save")) {
         return QStringLiteral("quick_save");
     }
@@ -5234,6 +5237,15 @@ void ScreenshotToolPalette::createMainToolbar(const Options& options) {
         addMainActionButtons(options, panelLayout);
     }
 
+    if (options.showImageEditingAction) {
+        m_imageEditingButton =
+            addActionButton(QT_TR_NOOP("Image editing"), custom_outlined_icons::ImageEditing());
+        m_imageEditingButton->setObjectName(QStringLiteral("screenshotImageEditingButton"));
+        applyActionToolShortcutTooltip(m_imageEditingButton, QStringLiteral("image-editing"));
+        connect(m_imageEditingButton, &adqt::widgets::AdButton::clicked, this,
+                [this] { activateActionTool(QStringLiteral("image-editing")); });
+    }
+
     if (options.showTrailingDragHandle) {
         m_mainPanel->addTrailingDragHandle();
     }
@@ -5893,6 +5905,9 @@ ScreenshotToolPalette::actionToolSourceButton(const QString& itemId) const {
     if (itemId == QStringLiteral("save-as-file")) {
         return m_saveButton;
     }
+    if (itemId == QStringLiteral("image-editing")) {
+        return m_imageEditingButton;
+    }
     if (itemId == QStringLiteral("quick-save")) {
         return m_quickSaveButton;
     }
@@ -5959,7 +5974,9 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
     if (!canActivateActionTool(itemId)) {
         return false;
     }
-    selectActionToolGroupEntry(itemId);
+    if (itemId != QStringLiteral("image-editing")) {
+        selectActionToolGroupEntry(itemId);
+    }
     if (m_options.showRecordingControls) {
         for (const ActionToolGroup& group : std::as_const(m_actionToolGroups)) {
             if (group.itemIds.contains(itemId) && group.popover != nullptr) {
@@ -6019,6 +6036,8 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
         emit cloudUploadRequested();
     } else if (itemId == QStringLiteral("save-as-file")) {
         emit saveRequested();
+    } else if (itemId == QStringLiteral("image-editing")) {
+        emit imageEditingRequested();
     } else if (itemId == QStringLiteral("copy")) {
         emit copyRequested();
     } else if (itemId == QStringLiteral("confirm")) {
@@ -6117,6 +6136,11 @@ void ScreenshotToolPalette::applyActionToolShortcutTooltip(QWidget* widget, cons
             applyPinToScreenShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
                                             QStringLiteral("drawing_mode"));
         }
+    } else if (itemId == QStringLiteral("image-editing") &&
+               m_options.actionToolsLayoutKind ==
+                   snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
+        applyPinToScreenShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
+                                        actionToolShortcutId(itemId));
     } else {
         applyScreenshotShortcutTooltip(widget, QString::fromUtf8(descriptor->label),
                                        actionToolShortcutId(itemId));
@@ -6542,6 +6566,7 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         m_printButton,
         m_airDropButton,
         m_saveButton,
+        m_imageEditingButton,
         m_quickSaveButton,
         configurableResultActions ? m_copyButton : nullptr,
         configurableCancel ? m_cancelButton : nullptr,

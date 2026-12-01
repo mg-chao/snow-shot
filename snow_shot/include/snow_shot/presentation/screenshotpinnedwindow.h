@@ -47,6 +47,8 @@
 #include <functional>
 #include <vector>
 
+Q_MOC_INCLUDE("snow_shot/presentation/screenshotexportartifact.h")
+
 template <typename T> class QFutureWatcher;
 
 namespace adqt::widgets {
@@ -359,6 +361,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void imageEditingRequested(const QString& recordId);
     void imageCompressionRequested(const ScreenshotPinnedImageSnapshot& snapshot);
     void imageEditingSnapshotRequested(const snow_shot::presentation::ImageEditingSource& source);
+    void imageEditingOutputRequested(const ScreenshotExportSource& source);
     void closingForPersistence(const snow_shot::storage::PinnedWindowRecord& snapshot,
                                snow_shot::storage::PinnedWindowCloseIntent intent);
 
@@ -644,6 +647,8 @@ class ScreenshotPinnedWindow final : public QWidget {
         std::function<void(std::shared_ptr<ScreenshotExportArtifact>)> ready);
     void requestNativeExportImage(std::function<void(ScreenshotExportImageResult)> ready);
     void saveAsFile();
+    [[nodiscard]] bool imageEditingOutputAvailable() const;
+    bool openImageOutputInEditor();
     void saveImageAsFile(std::shared_ptr<ScreenshotExportArtifact> artifact);
     void saveDisplayedPinnedWindowsToDirectory(const QString& directory);
     void savePinnedWindows(const QList<QPointer<ScreenshotPinnedWindow>>& targets,

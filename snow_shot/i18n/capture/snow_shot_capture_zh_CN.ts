@@ -154,6 +154,10 @@
             <translation>无法复制截图：%1</translation>
         </message>
         <message>
+            <source>The screenshot could not be opened in Image editing</source>
+            <translation>无法在图像编辑中打开截图</translation>
+        </message>
+        <message>
             <source>The screenshot could not be pinned</source>
             <translation>无法将截图固定到屏幕</translation>
         </message>

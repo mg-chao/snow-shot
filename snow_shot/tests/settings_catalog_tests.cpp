@@ -1793,8 +1793,9 @@ void builtInCatalogIsCompleteAndValid() {
         {28, "screenshot-shortcut.print", "screenshot_shortcuts/print"},
         {29, "screenshot-shortcut.upload_to_cloud", "screenshot_shortcuts/upload_to_cloud"},
         {30, "screenshot-shortcut.save_as_file", "screenshot_shortcuts/save_as_file"},
-        {31, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
-        {32, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
+        {31, "screenshot-shortcut.image_editing", "screenshot_shortcuts/image_editing"},
+        {32, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
+        {33, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
     };
     bool newScreenshotShortcutContractsMatch = screenshotShortcuts != nullptr;
     for (const ScreenshotShortcutContract& contract : newScreenshotShortcutContracts) {
@@ -1835,7 +1836,7 @@ void builtInCatalogIsCompleteAndValid() {
                 5 &&
 #endif
             everyShortcutSectionUsesTwoColumns && screenshotShortcuts != nullptr &&
-            screenshotShortcuts->items.size() == 33 &&
+            screenshotShortcuts->items.size() == 34 &&
             screenshotShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
             screenshotShortcuts->items.constFirst().id ==
                 QStringLiteral("screenshot-shortcut.move_tool") &&
@@ -1890,8 +1891,10 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(30).title.translated() ==
                 QStringLiteral("Save as file") &&
             screenshotShortcuts->items.at(31).title.translated() ==
-                QStringLiteral("Cancel screenshot") &&
+                QStringLiteral("Image editing") &&
             screenshotShortcuts->items.at(32).title.translated() ==
+                QStringLiteral("Cancel screenshot") &&
+            screenshotShortcuts->items.at(33).title.translated() ==
                 QStringLiteral("Copy to clipboard") &&
             newScreenshotShortcutContractsMatch &&
             std::get<settings::SettingsLocalShortcutDefinition>(

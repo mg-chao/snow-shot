@@ -51,6 +51,7 @@ ScreenshotToolPalette::Options screenshotToolbarOptions() {
     options.showScreenRecordButton = true;
     options.showScrollingScreenshotTool = true;
     options.showSaveButton = true;
+    options.showImageEditingAction = true;
     options.showAirDropButton = true;
     options.separatorBeforeShape = true;
     options.actions = ScreenshotToolPalette::PinAction | ScreenshotToolPalette::CancelAction |
@@ -345,6 +346,9 @@ void ScreenshotToolbarWindow::connectActionCommands(ScreenshotToolPalette& toolP
             [this] { m_commands.invoke(&ScreenshotToolbarCommandSink::uploadSelectionToCloud); });
     connect(&toolPalette, &ScreenshotToolPalette::saveRequested, this,
             [this]() { m_commands.invoke(&ScreenshotToolbarCommandSink::saveSelectionToFile); });
+    connect(&toolPalette, &ScreenshotToolPalette::imageEditingRequested, this, [this] {
+        m_commands.invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor);
+    });
     connect(&toolPalette, &ScreenshotToolPalette::cancelRequested, this,
             [this]() { m_commands.invoke(&ScreenshotToolbarCommandSink::cancelCapture); });
     connect(&toolPalette, &ScreenshotToolPalette::copyRequested, this, [this]() {

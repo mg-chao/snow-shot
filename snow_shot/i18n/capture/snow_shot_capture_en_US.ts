@@ -154,6 +154,10 @@
             <translation>The screenshot could not be copied: %1</translation>
         </message>
         <message>
+            <source>The screenshot could not be opened in Image editing</source>
+            <translation>The screenshot could not be opened in Image editing</translation>
+        </message>
+        <message>
             <source>The screenshot could not be pinned</source>
             <translation>The screenshot could not be pinned</translation>
         </message>

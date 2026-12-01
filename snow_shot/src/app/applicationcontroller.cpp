@@ -1546,6 +1546,20 @@ class ApplicationController::Impl {
             screenshotController->setPrepareCaptureAcquisition([this] {
                 return floatingToolbar.beginCaptureActivity(QStringLiteral("selection"));
             });
+            screenshotController->setImageEditingPresenter(
+                [this](QImage image, std::function<void(bool)> completion) {
+                    bool presented = false;
+                    static_cast<void>(actionGate.dispatch([&] {
+                        presentation::ImageEditingSource source;
+                        source.pixelSize = image.size();
+                        source.canvasRect = QRectF(QPointF(), QSizeF(source.pixelSize));
+                        source.image = std::move(image);
+                        source.flattened = true;
+                        presented = ensureImageEditingWindowCoordinator().presentDocument(
+                            std::move(source), std::move(completion));
+                    }));
+                    return presented;
+                });
             QObject::connect(screenshotController.get(),
                              &ScreenshotController::captureActivityChanged, &floatingToolbar,
                              [this](const QString& source, bool active) {
@@ -1600,7 +1614,7 @@ class ApplicationController::Impl {
                                  }));
                              });
             QObject::connect(screenshotController.get(),
-                             &ScreenshotController::scrollingImageEditingRequested, &q,
+                             &ScreenshotController::imageEditingSourceRequested, &q,
                              [this](const ScreenshotExportSource& source) {
                                  static_cast<void>(actionGate.dispatch([this, source] {
                                      ensureImageEditingWindowCoordinator().presentSource(source);

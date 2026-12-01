@@ -1875,6 +1875,10 @@ Files:
             <translation>焦點視窗</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>影像編輯</translation>
+        </message>
+        <message>
             <source>No matching screenshots</source>
             <translation>沒有符合條件的截圖</translation>
         </message>

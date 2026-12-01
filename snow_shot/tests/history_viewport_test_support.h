@@ -52,7 +52,7 @@ void verifyPage(QWidget& page, const QString& prefix, const QSet<QString>& expec
                 "scrolling recycles rows without changing the scroll range");
         for (auto* row : rows()) {
             visited.insert(idOf(row));
-            require(row->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+            require(row->template findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
                     "newly materialized rows restore page-wide selection");
         }
         if (position == maximum)
@@ -72,7 +72,7 @@ void verifyPage(QWidget& page, const QString& prefix, const QSet<QString>& expec
     auto ordered = rows();
     std::sort(ordered.begin(), ordered.end(),
               [](auto* left, auto* right) { return left->y() < right->y(); });
-    ordered.front()->findChild<adqt::widgets::AdCheckbox*>()->setFocus();
+    ordered.front()->template findChild<adqt::widgets::AdCheckbox*>()->setFocus();
     visited.clear();
     for (int step = 0; step < expectedIds.size() * 12 && visited != expectedIds; ++step) {
         auto* focus = QApplication::focusWidget();

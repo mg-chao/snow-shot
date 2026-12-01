@@ -126,6 +126,7 @@ int macPinnedContentDragTests(
 #include "widgets/color_picker.h"
 #include "widgets/context_menu.h"
 #include "widgets/modal.h"
+#include "widgets/popover.h"
 #include "widgets/form.h"
 #include "widgets/detail/window_modality.h"
 #include "widgets/input_line_edit.h"
@@ -7320,12 +7321,16 @@ void pinnedImageProcessingShortcuts() {
             "active drawing shortcuts must take precedence over image transforms");
     const QString editId = QStringLiteral("image_editing");
     int editRequests = 0;
+    int outputEditRequests = 0;
     QObject observer;
     QObject::connect(&window, &ScreenshotPinnedWindow::imageEditingRequested, &observer,
                      [&] { ++editRequests; });
+    QObject::connect(&window, &ScreenshotPinnedWindow::imageEditingOutputRequested, &observer,
+                     [&] { ++outputEditRequests; });
     require(settings.setShortcuts(editId, {QStringLiteral("P")}), "share P with the Brush tool");
     sendShortcut(*canvas, Qt::Key_P);
-    require(editRequests == 0 && canvas->canvasTool() == SnowCanvasTool::FreeDraw,
+    require(editRequests == 0 && outputEditRequests == 0 &&
+                canvas->canvasTool() == SnowCanvasTool::FreeDraw,
             "the Brush shortcut wins while annotating");
     Access::editSelectionOffscreen(window, false);
     sendShortcut(*canvas, Qt::Key_P);
@@ -29601,6 +29606,7 @@ int main(int argc, char* argv[]) {
             runImageEditingEntryPointTests();
             pinnedImageEditingServiceRequests();
             pinnedImageEditingPreservesAppearance();
+            pinnedToolbarImageEditingUsesSaveOutput();
             ScreenshotExportCoordinator::shared().shutdown();
             return 0;
         }

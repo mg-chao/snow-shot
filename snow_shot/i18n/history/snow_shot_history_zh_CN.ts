@@ -1875,6 +1875,10 @@ Files:
             <translation>焦点窗口</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>图像编辑</translation>
+        </message>
+        <message>
             <source>No matching screenshots</source>
             <translation>没有匹配的截图</translation>
         </message>
