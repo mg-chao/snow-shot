@@ -283,6 +283,7 @@ constexpr SchemaString kActionToolbarItemIdsData[] = {u"barcode-recognition",
                                                       u"print",
                                                       u"airdrop",
                                                       u"save-as-file",
+                                                      u"image-editing",
                                                       u"upload-to-cloud",
                                                       u"separator",
                                                       u"cancel",
@@ -353,7 +354,7 @@ constexpr SchemaString defaultActionToolbarPositionsGroup3[] = {u"text-recogniti
 constexpr SchemaString defaultActionToolbarPositionsGroup4[] = {u"text-translation"};
 constexpr SchemaString defaultActionToolbarPositionsGroup5[] = {u"scrolling-screenshot"};
 constexpr SchemaString defaultActionToolbarPositionsGroup6[] = {
-    u"upload-to-cloud", u"airdrop", u"print", u"quick-save", u"save-as-file"};
+    u"image-editing", u"upload-to-cloud", u"airdrop", u"print", u"quick-save", u"save-as-file"};
 constexpr SchemaString defaultActionToolbarPositionsGroup7[] = {u"separator"};
 constexpr SchemaString defaultActionToolbarPositionsGroup8[] = {u"cancel"};
 constexpr SchemaString defaultActionToolbarPositionsGroup9[] = {u"copy"};
@@ -386,6 +387,7 @@ constexpr SchemaString kPinnedActionToolbarItemIdsData[] = {u"barcode-recognitio
                                                             u"airdrop",
                                                             u"quick-save",
                                                             u"save-as-file",
+                                                            u"image-editing",
                                                             u"upload-to-cloud",
                                                             u"copy",
                                                             u"confirm",
@@ -400,7 +402,7 @@ constexpr SchemaString defaultPinnedActionToolbarPositionsGroup1[] = {u"text-rec
 constexpr SchemaString defaultPinnedActionToolbarPositionsGroup2[] = {u"text-translation"};
 constexpr SchemaString defaultPinnedActionToolbarPositionsGroup3[] = {u"separator"};
 constexpr SchemaString defaultPinnedActionToolbarPositionsGroup4[] = {
-    u"upload-to-cloud", u"airdrop", u"print", u"quick-save", u"save-as-file"};
+    u"image-editing", u"upload-to-cloud", u"airdrop", u"print", u"quick-save", u"save-as-file"};
 constexpr SchemaString defaultPinnedActionToolbarPositionsGroup5[] = {u"copy"};
 constexpr SchemaString defaultPinnedActionToolbarPositionsGroup6[] = {u"confirm-separator"};
 constexpr SchemaString defaultPinnedActionToolbarPositionsGroup7[] = {u"confirm"};
@@ -681,6 +683,7 @@ constexpr SchemaAllowedValues kSchemaAllowed41 = {kSchemaStrings109, std::size(k
 constexpr SchemaString kSchemaStrings110[] = {u"hex", u"hex_without_hash", u"rgb", u"hsl"};
 constexpr SchemaAllowedValues kSchemaAllowed42 = {kSchemaStrings110, std::size(kSchemaStrings110)};
 constexpr ConfigurationIntegerRange kSchemaRange14{100, 2000, 1};
+constexpr ConfigurationIntegerRange kPinBorderWidthRange{1, 6, 1};
 constexpr ConfigurationIntegerRange kSchemaRange15{8, 96, 1};
 constexpr SchemaString kSchemaStrings111[] = {u"mouse_position", u"top_left",     u"top_right",
                                               u"bottom_left",    u"bottom_right", u"center"};
@@ -1421,6 +1424,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/save_as_file", stringsDefault(kSchemaStrings74),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
+    {u"screenshot_shortcuts/image_editing", emptyArrayDefault(), ConfigurationValueKind::StringList,
+     nullptr, nullptr, 2},
     {u"screenshot_shortcuts/pin_to_screen", stringsDefault(kSchemaStrings75),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/pin_window_to_screen", stringsDefault(kSchemaStrings76),
@@ -1626,6 +1631,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String},
     {u"pin_to_screen/show_border_by_default", booleanDefault(true),
      ConfigurationValueKind::Boolean},
+    {u"pin_to_screen/border_width", integerDefault(1), ConfigurationValueKind::Integer,
+     &kPinBorderWidthRange},
     {u"pin_to_screen/show_shadow_by_default", booleanDefault(false),
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/shadow_color", stringDefault(u"#BFBFBFFF"), ConfigurationValueKind::String},
@@ -2570,6 +2577,23 @@ normalizeToolbarLayout(const QJsonValue& value, const QStringList& itemIds,
             hiddenSet.contains(QStringLiteral("save-as-file"))) {
             hidden.push_back(QStringLiteral("airdrop"));
             hiddenSet.insert(QStringLiteral("airdrop"));
+        }
+    }
+    const QString imageEditing = QStringLiteral("image-editing");
+    const QString saveAsFile = QStringLiteral("save-as-file");
+    if (known.contains(imageEditing) && !positioned.contains(imageEditing) &&
+        !hiddenSet.contains(imageEditing)) {
+        for (QStringList& position : positions) {
+            if (position.contains(saveAsFile)) {
+                // The popover displays the saved stack in reverse.
+                position.prepend(imageEditing);
+                positioned.insert(imageEditing);
+                break;
+            }
+        }
+        if (hiddenSet.contains(saveAsFile)) {
+            hidden.push_back(imageEditing);
+            hiddenSet.insert(imageEditing);
         }
     }
     if (migrateScreenshotLayout && !positions.isEmpty() &&

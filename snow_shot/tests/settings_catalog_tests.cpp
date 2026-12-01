@@ -1794,8 +1794,9 @@ void builtInCatalogIsCompleteAndValid() {
         {28, "screenshot-shortcut.print", "screenshot_shortcuts/print"},
         {29, "screenshot-shortcut.upload_to_cloud", "screenshot_shortcuts/upload_to_cloud"},
         {30, "screenshot-shortcut.save_as_file", "screenshot_shortcuts/save_as_file"},
-        {31, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
-        {32, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
+        {31, "screenshot-shortcut.image_editing", "screenshot_shortcuts/image_editing"},
+        {32, "screenshot-shortcut.cancel_screenshot", "screenshot_shortcuts/cancel_screenshot"},
+        {33, "screenshot-shortcut.copy_to_clipboard", "screenshot_shortcuts/copy_to_clipboard"},
     };
     bool newScreenshotShortcutContractsMatch = screenshotShortcuts != nullptr;
     for (const ScreenshotShortcutContract& contract : newScreenshotShortcutContracts) {
@@ -1836,7 +1837,7 @@ void builtInCatalogIsCompleteAndValid() {
                 5 &&
 #endif
             everyShortcutSectionUsesTwoColumns && screenshotShortcuts != nullptr &&
-            screenshotShortcuts->items.size() == 33 &&
+            screenshotShortcuts->items.size() == 34 &&
             screenshotShortcuts->itemLayout == settings::SettingsSectionItemLayout::TwoColumnGrid &&
             screenshotShortcuts->items.constFirst().id ==
                 QStringLiteral("screenshot-shortcut.move_tool") &&
@@ -1891,8 +1892,10 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(30).title.translated() ==
                 QStringLiteral("Save as file") &&
             screenshotShortcuts->items.at(31).title.translated() ==
-                QStringLiteral("Cancel screenshot") &&
+                QStringLiteral("Image editing") &&
             screenshotShortcuts->items.at(32).title.translated() ==
+                QStringLiteral("Cancel screenshot") &&
+            screenshotShortcuts->items.at(33).title.translated() ==
                 QStringLiteral("Copy to clipboard") &&
             newScreenshotShortcutContractsMatch &&
             std::get<settings::SettingsLocalShortcutDefinition>(
@@ -2314,7 +2317,7 @@ void builtInCatalogIsCompleteAndValid() {
         catalog.item({QStringLiteral("pinned-windows"), QStringLiteral("pin-to-screen"),
                       QStringLiteral("interface.pin-to-screen.border-active-color")});
     require(
-        pinSection.items.size() == 8 && pinBorderActiveColor != nullptr &&
+        pinSection.items.size() == 9 && pinBorderActiveColor != nullptr &&
             pinBorderActiveColor->configurationKey ==
                 QStringLiteral("pin_to_screen/border_active_color") &&
             std::get<settings::SettingsColorDefinition>(pinBorderActiveColor->payload).binding ==
@@ -2334,6 +2337,12 @@ void builtInCatalogIsCompleteAndValid() {
                 QStringLiteral("#FAAD14FF"),
         "locked border color must be searchable, resettable, and default to Ant Design warning");
 
+    const auto& borderWidth = pinSection.items.at(1);
+    require(borderWidth.title.translated() == QStringLiteral("Border width") &&
+                borderWidth.configurationKey == QStringLiteral("pin_to_screen/border_width") &&
+                std::get<settings::SettingsSliderDefinition>(borderWidth.payload).binding ==
+                    settings::SettingsSliderBinding::PinBorderWidth,
+            "border width slider follows the border visibility default");
     const auto* borderDefault =
         catalog.item({QStringLiteral("pinned-windows"), QStringLiteral("pin-to-screen"),
                       QStringLiteral("interface.pin-to-screen.show-border-by-default")});
@@ -2342,7 +2351,7 @@ void builtInCatalogIsCompleteAndValid() {
                       QStringLiteral("interface.pin-to-screen.show-shadow-by-default")});
     require(
         borderDefault && shadowDefault && pinSection.items.at(0).id == borderDefault->id &&
-            pinSection.items.at(4).id == shadowDefault->id &&
+            pinSection.items.at(5).id == shadowDefault->id &&
             borderDefault->configurationKey ==
                 QStringLiteral("pin_to_screen/show_border_by_default") &&
             shadowDefault->configurationKey ==
@@ -2362,11 +2371,11 @@ void builtInCatalogIsCompleteAndValid() {
         const char* defaultRgba;
     };
     const ShadowColorFixture shadowColors[] = {
-        {"interface.pin-to-screen.shadow-color", "pin_to_screen/shadow_color", 5,
+        {"interface.pin-to-screen.shadow-color", "pin_to_screen/shadow_color", 6,
          settings::SettingsColorBinding::PinShadowColor, "#BFBFBFFF"},
-        {"interface.pin-to-screen.shadow-active-color", "pin_to_screen/shadow_active_color", 6,
+        {"interface.pin-to-screen.shadow-active-color", "pin_to_screen/shadow_active_color", 7,
          settings::SettingsColorBinding::PinShadowActiveColor, "#69B1FFFF"},
-        {"interface.pin-to-screen.locked-shadow-color", "pin_to_screen/locked_shadow_color", 7,
+        {"interface.pin-to-screen.locked-shadow-color", "pin_to_screen/locked_shadow_color", 8,
          settings::SettingsColorBinding::PinLockedShadowColor, "#FAAD14FF"},
     };
     for (const auto& fixture : shadowColors) {

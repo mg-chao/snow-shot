@@ -260,6 +260,9 @@ struct EditorDescriptor {
             {"save-as-file", "ScreenshotToolbarEditorSettingsWidget",
              QT_TRANSLATE_NOOP("ScreenshotToolbarEditorSettingsWidget", "Save as file"),
              Icon::SaveAsFile},
+            {"image-editing", "ScreenshotToolbarEditorSettingsWidget",
+             QT_TRANSLATE_NOOP("ScreenshotToolbarEditorSettingsWidget", "Image editing"),
+             Icon::ImageEditing},
             {"copy", "PinnedToolbarEditorSettingsWidget",
              QT_TRANSLATE_NOOP("PinnedToolbarEditorSettingsWidget", "Copy to clipboard"),
              Icon::Copy},
@@ -370,9 +373,10 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
                 id == QStringLiteral("convert-to-html") ||
                 id == QStringLiteral("text-recognition") ||
                 id == QStringLiteral("text-translation") || id == QStringLiteral("save-as-file") ||
-                id == QStringLiteral("quick-save") || id == QStringLiteral("upload-to-cloud") ||
-                id == QStringLiteral("print") || id == QStringLiteral("airdrop") ||
-                id == QStringLiteral("copy") || id == QStringLiteral("confirm")) {
+                id == QStringLiteral("image-editing") || id == QStringLiteral("quick-save") ||
+                id == QStringLiteral("upload-to-cloud") || id == QStringLiteral("print") ||
+                id == QStringLiteral("airdrop") || id == QStringLiteral("copy") ||
+                id == QStringLiteral("confirm")) {
                 result.push_back(descriptor);
             }
         }
@@ -450,8 +454,9 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
         {QStringLiteral("text-recognition")},
         {QStringLiteral("text-translation")},
         {QStringLiteral("scrolling-screenshot")},
-        {QStringLiteral("upload-to-cloud"), QStringLiteral("airdrop"), QStringLiteral("print"),
-         QStringLiteral("quick-save"), QStringLiteral("save-as-file")},
+        {QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+         QStringLiteral("airdrop"), QStringLiteral("print"), QStringLiteral("quick-save"),
+         QStringLiteral("save-as-file")},
         {QStringLiteral("separator")},
         {QStringLiteral("cancel")},
         {QStringLiteral("copy")},
@@ -478,8 +483,9 @@ defaultPositions(storage::ScreenshotToolbarLayoutKind kind) {
             {QStringLiteral("text-recognition")},
             {QStringLiteral("text-translation")},
             {QStringLiteral("separator")},
-            {QStringLiteral("upload-to-cloud"), QStringLiteral("airdrop"), QStringLiteral("print"),
-             QStringLiteral("quick-save"), QStringLiteral("save-as-file")},
+            {QStringLiteral("image-editing"), QStringLiteral("upload-to-cloud"),
+             QStringLiteral("airdrop"), QStringLiteral("print"), QStringLiteral("quick-save"),
+             QStringLiteral("save-as-file")},
             {QStringLiteral("copy")},
             {QStringLiteral("confirm-separator")},
             {QStringLiteral("confirm")},
@@ -646,6 +652,23 @@ normalizedLayout(const storage::ScreenshotToolbarLayout& input, const QStringLis
             hidden.contains(QStringLiteral("save-as-file"))) {
             result.hidden.push_back(QStringLiteral("airdrop"));
             hidden.insert(QStringLiteral("airdrop"));
+        }
+    }
+    const QString imageEditing = QStringLiteral("image-editing");
+    const QString saveAsFile = QStringLiteral("save-as-file");
+    if (known.contains(imageEditing) && !positioned.contains(imageEditing) &&
+        !hidden.contains(imageEditing)) {
+        for (QStringList& position : result.positions) {
+            if (position.contains(saveAsFile)) {
+                // The popover displays the saved stack in reverse.
+                position.prepend(imageEditing);
+                positioned.insert(imageEditing);
+                break;
+            }
+        }
+        if (hidden.contains(saveAsFile)) {
+            result.hidden.push_back(imageEditing);
+            hidden.insert(imageEditing);
         }
     }
     if (migrateScreenshotLayout && !result.positions.isEmpty() &&

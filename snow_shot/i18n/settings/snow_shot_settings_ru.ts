@@ -1608,6 +1608,10 @@
             <translation>Скрытые инструменты</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>Редактирование изображения</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>Распознавание формул LaTeX</translation>
         </message>
@@ -2168,6 +2172,10 @@
         <message>
             <source>Border color</source>
             <translation>Цвет границы</translation>
+        </message>
+        <message>
+            <source>Border width</source>
+            <translation>Ширина границы</translation>
         </message>
         <message>
             <source>Bottom center</source>
@@ -4880,6 +4888,10 @@
         <message>
             <source>Set the border color of the screenshot selection</source>
             <translation>Задать цвет границы выделения скриншота</translation>
+        </message>
+        <message>
+            <source>Set the border width of pinned windows in logical pixels</source>
+            <translation>Задать ширину границы закреплённых окон в логических пикселях</translation>
         </message>
         <message>
             <source>Set the color and opacity outside the screenshot selection</source>

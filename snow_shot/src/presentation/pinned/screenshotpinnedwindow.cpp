@@ -458,6 +458,11 @@ QList<QPointer<ScreenshotPinnedWindow>>& livePinnedWindows() {
     return windows;
 }
 
+int& configuredPinnedBorderWidth() {
+    static int width = 1;
+    return width;
+}
+
 QColor& configuredPinnedBorderColor() {
     static QColor color = kDefaultPinnedBorderColor;
     return color;
@@ -610,6 +615,21 @@ class PinnedDecorationFrame final : public QFrame {
         requestDamage(previousDamage.united(m_damage));
     }
 
+    void updateBorderWidth() {
+        if (!m_stateValid || !m_state.showBorder)
+            return;
+        const int width = m_state.configuredBorderWidth();
+        if (width == m_state.borderWidth)
+            return;
+        const int damageWidth = std::max(width, m_state.borderWidth);
+        m_state.borderWidth = width;
+        m_damage = decorationDamage(m_state);
+        requestDamage(
+            logicalDamage(ScreenshotPinnedDecorationRenderer::damageRegion(
+                              m_state.outline, m_state.radii, damageWidth, 0, m_state.outer),
+                          m_state.dpr));
+    }
+
     void updateColors(const QColor& border, const QColor& shadow) {
         const bool borderChanged = property(kPinnedBorderColorProperty).value<QColor>() != border;
         const bool shadowChanged = property(kPinnedShadowColorProperty).value<QColor>() != shadow;
@@ -681,6 +701,11 @@ class PinnedDecorationFrame final : public QFrame {
         qreal dpr = 1.0;
         bool operator==(const DecorationState&) const = default;
 
+        int configuredBorderWidth() const {
+            return ScreenshotPinnedGeometryMapping::physicalBorderWidth(
+                configuredPinnedBorderWidth(), dpr, shadowWidth);
+        }
+
         QRegion resizeMargin() const {
             if (!resizeFill.isValid())
                 return {};
@@ -696,11 +721,11 @@ class PinnedDecorationFrame final : public QFrame {
         state.showBorder = showBorder;
         state.showShadow = showShadow;
         state.resizeFill = resizeFill;
-        state.borderWidth = std::max(1, qCeil(window()->devicePixelRatioF()));
         state.shadowWidth = pinned_platform::kPinnedGeometryUnits ==
                                     pinned_platform::PinnedGeometryUnits::LogicalPixels
                                 ? qRound(snow_shot::presentation::pinnedShadowMargin() * state.dpr)
                                 : snow_shot::presentation::pinnedShadowMargin();
+        state.borderWidth = state.configuredBorderWidth();
         // Qt's integer dp backing store can overshoot the native client at fractional DPI.
         // Paint and damage use the same independently rounded device edges and native clip.
         const QRectF mappedExtent = transform.mapRect(QRectF(rect()));
@@ -742,13 +767,17 @@ class PinnedDecorationFrame final : public QFrame {
             state.outline, state.radii, state.showBorder ? state.borderWidth : 0,
             state.showShadow ? state.shadowWidth : 0, state.outer);
         deviceDamage += state.resizeMargin();
-        QRegion logicalDamage;
+        return logicalDamage(deviceDamage, state.dpr);
+    }
+
+    QRegion logicalDamage(const QRegion& deviceDamage, qreal dpr) const {
+        QRegion damage;
         for (const QRect& band : deviceDamage) {
-            logicalDamage += QRectF(band.x() / state.dpr, band.y() / state.dpr,
-                                    band.width() / state.dpr, band.height() / state.dpr)
-                                 .toAlignedRect();
+            damage +=
+                QRectF(band.x() / dpr, band.y() / dpr, band.width() / dpr, band.height() / dpr)
+                    .toAlignedRect();
         }
-        return logicalDamage.intersected(rect());
+        return damage.intersected(rect());
     }
 
     void requestDamage(const QRegion& damage) {
@@ -1430,11 +1459,18 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         if (command == MenuCommand::CloseOtherWindows || command == MenuCommand::CloseAllWindows)
             binding.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
         binding.canActivate = [this, command, localCommandsAllowed](const auto& context) {
+            const bool useToolbar = command == MenuCommand::ImageEditing && m_editController &&
+                                    m_editController->editMode();
             return localCommandsAllowed(context) &&
                    (context.event == nullptr || !context.event->isAutoRepeat()) &&
-                   menuCommandAvailable(command);
+                   (useToolbar ? imageEditingOutputAvailable() : menuCommandAvailable(command));
         };
-        binding.activate = [this, command](const auto&) { return executeMenuCommand(command); };
+        binding.activate = [this, command](const auto&) {
+            if (command == MenuCommand::ImageEditing && m_editController &&
+                m_editController->editMode())
+                return openImageOutputInEditor();
+            return executeMenuCommand(command);
+        };
         m_pinnedShortcutBindings.insert(actionId,
                                         m_shortcutManager->addBinding(this, std::move(binding)));
     }
@@ -4533,6 +4569,17 @@ void ScreenshotPinnedWindow::rebuildGroupMenu() {
     deleteSpecified->setObjectName(QStringLiteral("screenshotPinnedDeleteSpecifiedGroupAction"));
 }
 
+void ScreenshotPinnedWindow::setRuntimeBorderWidth(int logicalWidth) {
+    const int width = std::clamp(logicalWidth, 1, 6);
+    if (configuredPinnedBorderWidth() == width)
+        return;
+    configuredPinnedBorderWidth() = width;
+    for (const auto& window : livePinnedWindows()) {
+        if (window && window->m_borderFrame)
+            static_cast<PinnedDecorationFrame*>(window->m_borderFrame)->updateBorderWidth();
+    }
+}
+
 void ScreenshotPinnedWindow::setRuntimeBorderColor(const QColor& color) {
     configuredPinnedBorderColor() = color.isValid() ? color : kDefaultPinnedBorderColor;
     const auto windows = livePinnedWindows();
@@ -5315,6 +5362,8 @@ void ScreenshotPinnedWindow::configureEditToolbar(
             &ScreenshotPinnedWindow::uploadToCloud);
     connect(toolbar, &ScreenshotToolPalette::saveRequested, this,
             &ScreenshotPinnedWindow::saveAsFile);
+    connect(toolbar, &ScreenshotToolPalette::imageEditingRequested, this,
+            &ScreenshotPinnedWindow::openImageOutputInEditor);
     connect(toolbar, &ScreenshotToolPalette::copyRequested, this,
             [this] { copyEditToolbarContent(); });
 
@@ -7405,6 +7454,32 @@ void ScreenshotPinnedWindow::requestImageOutputArtifact(
                       ? std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source))
                       : nullptr);
         });
+}
+
+bool ScreenshotPinnedWindow::imageEditingOutputAvailable() const {
+    return m_editController && m_editController->editMode() && !m_printPending &&
+           !m_recognitionSavePending && !property("saveDialogOpen").toBool() &&
+           menuCommandAvailable(MenuCommand::ImageEditing);
+}
+
+bool ScreenshotPinnedWindow::openImageOutputInEditor() {
+    if (!imageEditingOutputAvailable())
+        return false;
+    requestImageOutputArtifact([receiver = QPointer(this), presentation = m_presentationGeneration,
+                                replacement = m_contentReplacementGeneration](auto artifact) {
+        if (!receiver || receiver->m_closing ||
+            receiver->m_presentationGeneration != presentation ||
+            receiver->m_contentReplacementGeneration != replacement)
+            return;
+        const auto source = ScreenshotExportSource::fromArtifact(std::move(artifact));
+        if (source.isValid()) {
+            emit receiver->imageEditingOutputRequested(source);
+        } else {
+            showPinnedRecognitionMessage(
+                receiver, translatePinnedText("The pinned image could not be prepared"), true);
+        }
+    });
+    return true;
 }
 
 void ScreenshotPinnedWindow::quickSave() {

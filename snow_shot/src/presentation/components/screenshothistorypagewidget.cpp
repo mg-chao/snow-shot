@@ -169,6 +169,8 @@ QString sourceKey(storage::CaptureHistorySource source) {
         return QStringLiteral("current-monitor");
     case storage::CaptureHistorySource::FocusedWindow:
         return QStringLiteral("focused-window");
+    case storage::CaptureHistorySource::OpenedInImageEditing:
+        return QStringLiteral("image-editing");
     }
     return QStringLiteral("clipboard");
 }
@@ -789,6 +791,9 @@ class HistoryEntryWidget final : public HistoryEntryCard {
             break;
         case storage::CaptureHistorySource::FocusedWindow:
             m_sourceLabel->setText(HistoryEntryWidget::tr("Focused window"));
+            break;
+        case storage::CaptureHistorySource::OpenedInImageEditing:
+            m_sourceLabel->setText(HistoryEntryWidget::tr("Image editing"));
             break;
         }
         m_editButton->setText(HistoryEntryWidget::tr("Edit"));
@@ -1815,6 +1820,7 @@ void ScreenshotHistoryPageWidget::retranslateUi() {
         m_sourceFilter->setOptions(
             {sourceOption(QStringLiteral("clipboard"), tr("Copy to clipboard")),
              sourceOption(QStringLiteral("file"), tr("Save as file")),
+             sourceOption(QStringLiteral("image-editing"), tr("Image editing")),
              sourceOption(QStringLiteral("pinned"), tr("Pin to screen")),
              sourceOption(QStringLiteral("current-monitor"), tr("Current monitor")),
              sourceOption(QStringLiteral("focused-window"), tr("Focused window"))});

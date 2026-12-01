@@ -1880,6 +1880,10 @@ Files:
             <translation>Focused window</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>Image editing</translation>
+        </message>
+        <message>
             <source>No matching screenshots</source>
             <translation>No matching screenshots</translation>
         </message>

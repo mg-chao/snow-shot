@@ -57,7 +57,8 @@ class ScreenshotOverlayCanvasPresenter final {
     void setCanvasTool(const ScreenshotDisplaySession& displaySession, SnowCanvasTool tool) const;
     void refreshCanvasCreationStyles(const ScreenshotDisplaySession& displaySession,
                                      const SnowCanvasStyleDefaults& defaults) const;
-    [[nodiscard]] bool resetEditingState(const ScreenshotDisplaySession& displaySession) const;
+    [[nodiscard]] bool resetEditingState(const ScreenshotDisplaySession& displaySession,
+                                         bool preserveTool) const;
     [[nodiscard]] bool tryCurrentRectangleStyle(const ScreenshotDisplaySession& displaySession,
                                                 SnowCanvasShapeStyle* outStyle) const;
     [[nodiscard]] SnowCanvasShapeStyle

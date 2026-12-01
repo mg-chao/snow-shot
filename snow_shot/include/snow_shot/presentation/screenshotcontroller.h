@@ -102,6 +102,9 @@ class ScreenshotController : public QObject {
 
     void setPrintService(ScreenshotPrintService* service);
     void setAirDropService(ScreenshotAirDropService* service);
+    // Accepted handoffs report the editor's load result through the completion callback.
+    using ImageEditingPresenter = std::function<bool(QImage, std::function<void(bool)>)>;
+    void setImageEditingPresenter(ImageEditingPresenter presenter);
     void setRecordingPermissionCheck(std::function<bool(bool, bool, bool)> check);
 #ifdef Q_OS_MACOS
     void setRecordingPreviewPermissionSnapshot(
@@ -168,7 +171,7 @@ class ScreenshotController : public QObject {
   signals:
     void imageStitchingRequested(const QVector<ScreenshotPinnedImageSnapshot>& snapshots);
     void imageSplittingRequested(const snow_shot::presentation::ImageSplitSource& source);
-    void scrollingImageEditingRequested(const ScreenshotExportSource& source);
+    void imageEditingSourceRequested(const ScreenshotExportSource& source);
     void imageCompressionRequested(const ScreenshotPinnedImageSnapshot& snapshot);
     void pinnedImageEditingRequested(const QString& recordId);
     void recordingExportNotificationRequested(const QString& path);

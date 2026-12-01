@@ -1608,6 +1608,10 @@
             <translation>Hidden tools</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>Image editing</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX formula recognition</translation>
         </message>
@@ -2168,6 +2172,10 @@
         <message>
             <source>Border color</source>
             <translation>Border color</translation>
+        </message>
+        <message>
+            <source>Border width</source>
+            <translation>Border width</translation>
         </message>
         <message>
             <source>Bottom center</source>
@@ -4880,6 +4888,10 @@
         <message>
             <source>Set the border color of the screenshot selection</source>
             <translation>Set the border color of the screenshot selection</translation>
+        </message>
+        <message>
+            <source>Set the border width of pinned windows in logical pixels</source>
+            <translation>Set the border width of pinned windows in logical pixels</translation>
         </message>
         <message>
             <source>Set the color and opacity outside the screenshot selection</source>

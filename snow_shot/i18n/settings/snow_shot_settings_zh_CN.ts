@@ -1608,6 +1608,10 @@
             <translation>隐藏的工具</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>图像编辑</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX 公式识别</translation>
         </message>
@@ -2168,6 +2172,10 @@
         <message>
             <source>Border color</source>
             <translation>边框颜色</translation>
+        </message>
+        <message>
+            <source>Border width</source>
+            <translation>边框宽度</translation>
         </message>
         <message>
             <source>Bottom center</source>
@@ -4880,6 +4888,10 @@
         <message>
             <source>Set the border color of the screenshot selection</source>
             <translation>设置截图选区的边框颜色</translation>
+        </message>
+        <message>
+            <source>Set the border width of pinned windows in logical pixels</source>
+            <translation>设置固定到屏幕窗口的边框宽度，单位为逻辑像素</translation>
         </message>
         <message>
             <source>Set the color and opacity outside the screenshot selection</source>

@@ -604,6 +604,8 @@ void quickCaptureSourcesRoundTrip() {
     verifySource(storage::CaptureHistorySource::SavedToFile, QStringLiteral("saved_to_file"));
     verifySource(storage::CaptureHistorySource::CurrentMonitor, QStringLiteral("current_monitor"));
     verifySource(storage::CaptureHistorySource::FocusedWindow, QStringLiteral("focused_window"));
+    verifySource(storage::CaptureHistorySource::OpenedInImageEditing,
+                 QStringLiteral("opened_in_image_editing"));
 }
 
 void trustedStartupAndExplicitClear() {

@@ -2984,6 +2984,16 @@
       "allowedStringValues": [],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
+      "key": "screenshot_shortcuts/image_editing",
+      "maximumListItems": 2,
+      "valueKind": "ShortcutList"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
       "defaultValue": [
         {
           "portable": "Ctrl+F"
@@ -3977,6 +3987,7 @@
             "separator"
           ],
           [
+            "image-editing",
             "upload-to-cloud",
             "print",
             "quick-save",
@@ -4018,6 +4029,7 @@
             "scrolling-screenshot"
           ],
           [
+            "image-editing",
             "upload-to-cloud",
             "print",
             "quick-save",
@@ -4369,6 +4381,20 @@
       "key": "pin_to_screen/show_border_by_default",
       "maximumListItems": -1,
       "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 2,
+      "defaultStringIsNull": false,
+      "defaultValue": 1,
+      "integerRange": [
+        1,
+        6,
+        1
+      ],
+      "key": "pin_to_screen/border_width",
+      "maximumListItems": -1,
+      "valueKind": "Integer"
     },
     {
       "allowedStringValues": [],

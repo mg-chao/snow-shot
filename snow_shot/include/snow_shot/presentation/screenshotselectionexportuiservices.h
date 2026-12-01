@@ -149,8 +149,8 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     setImageCompressionHandler(std::function<void(const ScreenshotPinnedImageSnapshot&)> handler) {
         m_imageCompressionRequested = std::move(handler);
     }
-    void setLiveImageEditingHandler(std::function<void(const ScreenshotExportSource&)> handler) {
-        m_liveImageEditingRequested = std::move(handler);
+    void setImageEditingSourceHandler(std::function<void(const ScreenshotExportSource&)> handler) {
+        m_imageEditingSourceRequested = std::move(handler);
     }
     void destroyRecords(const QVector<QString>& ids);
     [[nodiscard]] snow_shot::storage::StorageResult tryDestroyRecords(const QVector<QString>& ids);
@@ -221,7 +221,7 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     std::function<void(const ScreenshotPinnedImageSnapshot&)> m_imageCompressionRequested;
     std::function<void(const QString&)> m_imageEditingRequested;
     std::function<void()> m_automaticRestoreRequested;
-    std::function<void(const ScreenshotExportSource&)> m_liveImageEditingRequested;
+    std::function<void(const ScreenshotExportSource&)> m_imageEditingSourceRequested;
     std::function<ScreenshotPinnedRecognitionProviders()> m_recognitionProvider;
     snow_shot::presentation::PinnedWindowGroupManager* m_groupManager = nullptr;
     std::unique_ptr<snow_shot::presentation::PinnedWindowStackingCoordinator> m_ownedStacking;

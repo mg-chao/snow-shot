@@ -261,7 +261,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         logScrollingEvent("scrolling.mode_changed", generation,
                           {{QStringLiteral("mode"), static_cast<int>(mode)}});
         autoScroller.setMode(mode);
-        autoScroller.setPaused(exportPaused);
+        autoScroller.setPaused(exportCapturePaused());
         snapshotRequest.cancel();
         if (pipeline)
             pipeline->reset(generation);
@@ -312,6 +312,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         emit owner.stateChanged();
         movement.end();
         exportPaused = false;
+        imageEditingPaused = false;
         capturePaused = false;
         pipelineInitialized = false;
         ++generation;
@@ -594,8 +595,12 @@ struct ScreenshotScrollingCaptureController::Impl {
         updatePausedState();
     }
 
+    bool exportCapturePaused() const {
+        return exportPaused || imageEditingPaused;
+    }
+
     void refreshHoverEligibility() {
-        hoverPreview.setEnabled(active && !exportPaused && !movement.active() &&
+        hoverPreview.setEnabled(active && !exportCapturePaused() && !movement.active() &&
                                     !latestOutputSize.isEmpty() &&
                                     !context.presentationSuppressed(),
                                 !autoScrollEnabled);
@@ -662,7 +667,7 @@ struct ScreenshotScrollingCaptureController::Impl {
             autoScroller.setPaused(true);
             return;
         }
-        const bool paused = exportPaused || movement.active() || hoverPaused;
+        const bool paused = exportCapturePaused() || movement.active() || hoverPaused;
         if (paused == capturePaused && !acknowledged)
             return;
         capturePaused = paused;
@@ -688,7 +693,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                     },
                     [this, transition, session] {
                         return active && generation == session && pauseTransition == transition &&
-                               !exportPaused && !movement.active() && !hoverPaused;
+                               !exportCapturePaused() && !movement.active() && !hoverPaused;
                     });
             });
         }
@@ -727,6 +732,7 @@ struct ScreenshotScrollingCaptureController::Impl {
     QElapsedTimer previewClock;
     bool previewReceived = false;
     bool exportPaused = false;
+    bool imageEditingPaused = false;
     bool autoScrollEnabled = false;
     bool hoverPaused = false;
     bool capturePaused = false;
@@ -785,6 +791,11 @@ void ScreenshotControllerTestAccess::prepareScrollingSnapshot(
     state.cachedSnapshotTop = state.trimRange.top;
     state.cachedSnapshotBottom = state.trimRange.bottom;
     state.cachedSnapshotGeneration = state.generation;
+}
+
+bool ScreenshotControllerTestAccess::scrollingCapturePausedForExport(
+    const ScreenshotScrollingCaptureController& controller) {
+    return controller.m_impl->exportCapturePaused();
 }
 #endif
 
@@ -846,6 +857,10 @@ QSize ScreenshotScrollingCaptureController::trimmedSize() const {
     return m_impl->trimmedSize();
 }
 
+quint64 ScreenshotScrollingCaptureController::contentRevision() const {
+    return m_impl->contentRevision;
+}
+
 bool ScreenshotScrollingCaptureController::requestTrimmedSnapshot(
     SnapshotResultCallback callback, SnapshotCancellationCallback cancelled) {
     return m_impl->requestTrimmedSnapshot(std::move(callback), std::move(cancelled));
@@ -853,6 +868,15 @@ bool ScreenshotScrollingCaptureController::requestTrimmedSnapshot(
 
 void ScreenshotScrollingCaptureController::setExportPaused(bool paused) {
     m_impl->setExportPaused(paused);
+}
+
+void ScreenshotScrollingCaptureController::setImageEditingPaused(bool paused) {
+    auto& state = *m_impl;
+    if (!state.active || state.imageEditingPaused == paused)
+        return;
+    state.imageEditingPaused = paused;
+    state.refreshHoverEligibility();
+    state.updatePausedState();
 }
 
 void ScreenshotScrollingCaptureController::setAutoScrollIntervalMs(int milliseconds) {
@@ -927,7 +951,7 @@ QJsonObject ScreenshotScrollingCaptureController::scrollOnce(const QString& dire
         *error = QStringLiteral("scrolling_not_ready");
         return {};
     }
-    if (s.autoScrollEnabled || s.exportPaused || s.movement.active() || s.hoverPaused) {
+    if (s.autoScrollEnabled || s.exportCapturePaused() || s.movement.active() || s.hoverPaused) {
         *error = QStringLiteral("busy");
         return {};
     }

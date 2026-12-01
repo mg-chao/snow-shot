@@ -101,6 +101,8 @@ QString sourceText(CaptureHistorySource source) {
         return QStringLiteral("current_monitor");
     case CaptureHistorySource::FocusedWindow:
         return QStringLiteral("focused_window");
+    case CaptureHistorySource::OpenedInImageEditing:
+        return QStringLiteral("opened_in_image_editing");
     }
     return {};
 }
@@ -267,7 +269,7 @@ bool parseRecord(const QJsonObject& object, StoredRecord* stored) {
     for (const auto source :
          {CaptureHistorySource::CopiedToClipboard, CaptureHistorySource::SavedToFile,
           CaptureHistorySource::PinnedToScreen, CaptureHistorySource::CurrentMonitor,
-          CaptureHistorySource::FocusedWindow}) {
+          CaptureHistorySource::FocusedWindow, CaptureHistorySource::OpenedInImageEditing}) {
         if (object.value(QStringLiteral("source")).toString() == sourceText(source)) {
             record.source = source;
             sourceFound = true;

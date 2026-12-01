@@ -154,6 +154,10 @@
             <translation>Не удалось скопировать скриншот: %1</translation>
         </message>
         <message>
+            <source>The screenshot could not be opened in Image editing</source>
+            <translation>Не удалось открыть снимок экрана в редакторе изображений</translation>
+        </message>
+        <message>
             <source>The screenshot could not be pinned</source>
             <translation>Не удалось закрепить скриншот на экране</translation>
         </message>

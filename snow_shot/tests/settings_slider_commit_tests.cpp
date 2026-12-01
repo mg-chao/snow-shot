@@ -45,7 +45,7 @@ void sendKey(adqt::widgets::AdSlider* slider, QEvent::Type type, int key, bool r
     QCoreApplication::processEvents();
 }
 
-void settingsSlidersCommitOnCompletion() {
+void settingsSliderCommitPolicies() {
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     const auto registry = settings::buildBuiltInSettingsRegistry();
@@ -76,6 +76,30 @@ void settingsSlidersCommitOnCompletion() {
             std::get<settings::SettingsSliderDefinition>(descriptor.definition->payload);
         const int minimum = static_cast<int>(slider->minimum());
         const int maximum = static_cast<int>(slider->maximum());
+        if (definition.binding == settings::SettingsSliderBinding::PinBorderWidth) {
+            require(minimum == 1 && maximum == 6 && slider->singleStep() == 1 &&
+                        label->text() == QStringLiteral("1px"),
+                    "border width displays its one-pixel default and full integer range");
+            const QPoint start(0, slider->height() / 2);
+            const QPoint end(slider->width() - 1, start.y());
+            sendMouse(slider, QEvent::MouseButtonPress, start);
+            for (const auto& point : {slider->rect().center(), end}) {
+                sendMouse(slider, QEvent::MouseMove, point);
+                const int value = static_cast<int>(slider->value());
+                require(slider->sliderDown() && value > minimum &&
+                            backend.sliderValue(definition.binding) == value &&
+                            label->text() == QStringLiteral("%1px").arg(value),
+                        "dragging applies and displays each new border width immediately");
+            }
+            sendMouse(slider, QEvent::MouseButtonRelease, end);
+            sendKey(slider, QEvent::KeyPress, Qt::Key_Left);
+            require(backend.sliderValue(definition.binding) == 5 &&
+                        label->text() == QStringLiteral("5px"),
+                    "an arrow key immediately changes border width by one pixel");
+            sendKey(slider, QEvent::KeyRelease, Qt::Key_Left);
+            ++tested;
+            continue;
+        }
         if (descriptor.pageId == QStringLiteral("pinned-windows")) {
             require(minimum == 1 && maximum == 20 && slider->singleStep() == 1,
                     "pinned wheel step sliders range from one to twenty in integer steps");
@@ -167,7 +191,7 @@ void settingsSlidersCommitOnCompletion() {
         QObject::disconnect(commitConnection);
         ++tested;
     }
-    require(tested == 10, "cover all ten settings sliders");
+    require(tested == 11, "cover all eleven settings sliders");
 }
 } // namespace
 
@@ -180,7 +204,7 @@ int main(int argc, char** argv) {
             "initialize settings storage");
     snow_shot::presentation::LanguageManager::instance().initialize();
     snow_shot::presentation::styles::ThemeManager::instance().initialize(application);
-    settingsSlidersCommitOnCompletion();
+    settingsSliderCommitPolicies();
     appStorage.shutdown();
     return 0;
 }
