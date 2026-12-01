@@ -169,6 +169,7 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
     const auto retired = QStringLiteral("pin_to_screen_shortcuts/show_text_recognition_results");
     const auto saveAs = QStringLiteral("pin_to_screen_shortcuts/save_as_file");
     const auto defaultOcr = storage::ConfigurationSchema::defaultValue(shared);
+    const auto ocrCopy = QStringLiteral("screenshot_shortcuts/text_recognition_copy");
     const QJsonArray custom{QStringLiteral("F8")};
     const QJsonArray other{QStringLiteral("F9")};
     const QJsonArray quickSave{QStringLiteral("F7")};
@@ -205,9 +206,7 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
                     upgraded.value(saveAs) ==
                         storage::ConfigurationSchema::normalize(saveAs, other).value &&
                     !upgraded.snapshot().contains(retired) &&
-                    upgraded.value(QStringLiteral("screenshot_shortcuts/text_recognition_copy"))
-                        .toArray()
-                        .isEmpty(),
+                    upgraded.value(ocrCopy) == storage::ConfigurationSchema::defaultValue(ocrCopy),
                 "upgrade preserves compatible pin OCR bindings and explicit screenshot choices");
         require(upgraded.flushNow().success &&
                     !QJsonDocument::fromJson(readBytes(path))
@@ -223,6 +222,7 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
     auto document = storage::ConfigurationSchema::completeDefaultDocument();
     auto recognition = document.value(QStringLiteral("screenshot_shortcuts")).toObject();
     recognition.remove(QStringLiteral("text_recognition"));
+    recognition.insert(QStringLiteral("text_recognition_copy"), QJsonArray{});
     document.insert(QStringLiteral("screenshot_shortcuts"), recognition);
     auto pinned = document.value(QStringLiteral("pin_to_screen_shortcuts")).toObject();
     pinned.insert(QStringLiteral("save_as_file"), defaultOcr);
@@ -233,6 +233,8 @@ void sharedRecognitionShortcutSurvivesUpgrade() {
                 upgraded.value(saveAs) ==
                     storage::ConfigurationSchema::normalize(saveAs, defaultOcr).value,
             "a new shared OCR default preserves a pre-existing dedicated pin binding");
+    require(upgraded.value(ocrCopy) == QJsonArray{},
+            "an explicitly unset OCR copy binding survives configuration load");
 }
 
 void shadowedOcrCopyShortcutIsRemovedOnLoad() {

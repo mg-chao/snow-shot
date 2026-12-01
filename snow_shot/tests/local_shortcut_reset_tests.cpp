@@ -150,13 +150,15 @@ void copyShortcutReset(settings::SettingsRuntimeSession& session) {
                 "reset must restore both Ctrl+C and Enter for screenshot copy");
     }
     const QString ocrCopy = QStringLiteral("text_recognition_copy");
-    require(session.localShortcuts(scope, ocrCopy).isEmpty() &&
-                session.applyLocalShortcuts(scope, ocrCopy, {QStringLiteral("F8")}) &&
+    const shortcuts::ShortcutBindingList ocrCopyDefault{QStringLiteral("Shift+D")};
+    const shortcuts::ShortcutBindingList customOcrCopy{QStringLiteral("F8")};
+    require(session.localShortcuts(scope, ocrCopy) == ocrCopyDefault &&
+                session.applyLocalShortcuts(scope, ocrCopy, customOcrCopy) &&
                 session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
-                !session.localShortcuts(scope, ocrCopy).isEmpty() &&
+                session.localShortcuts(scope, ocrCopy) == customOcrCopy &&
                 session.reset(settings::SettingsSectionReset::ScreenshotOtherShortcuts) &&
-                session.localShortcuts(scope, ocrCopy).isEmpty(),
-            "the shared OCR copy binding resets to Not set from Image recognition");
+                session.localShortcuts(scope, ocrCopy) == ocrCopyDefault,
+            "the shared OCR copy binding defaults to Shift+D and resets from Image recognition");
 }
 
 void sharedOcrShortcutsRespectPinCommands(settings::SettingsRuntimeSession& session,
@@ -210,6 +212,7 @@ void ocrCopyRejectsSelectAll(settings::BuiltInSettingsBackend& backend) {
     const auto action = QStringLiteral("text_recognition_copy");
     const auto key = QStringLiteral("screenshot_shortcuts/text_recognition_copy");
     const auto before = storage::ApplicationStorage::instance().configuration().snapshot();
+    const auto original = backend.localShortcuts(scope, action);
     const auto reserved = QKeySequence::keyBindings(QKeySequence::SelectAll);
     require(!reserved.isEmpty(), "the platform has a Select All shortcut");
     for (const auto& sequence : reserved) {
@@ -223,7 +226,7 @@ void ocrCopyRejectsSelectAll(settings::BuiltInSettingsBackend& backend) {
         require(!storage::ScreenshotShortcutSettings().setShortcuts(action, {binding}) &&
                     !storage::cloudSettingShortcutChangesValid(
                         before, {{key, shortcuts::shortcutBindingsToJson({binding})}}) &&
-                    backend.localShortcuts(scope, action).isEmpty(),
+                    backend.localShortcuts(scope, action) == original,
                 "local writes and cloud sync reject reserved OCR copy shortcuts");
     }
 }
