@@ -11,7 +11,7 @@ use super::{
     snow_arrow_path_commands_from_rust, snow_arrow_points_from_rust, snow_arrow_type_from_rust,
     snow_arrowhead_from_rust, snow_arrowhead_primitives_from_rust, snow_fill_style_from_rust,
     snow_stroke_style_from_rust, snow_text_horizontal_align_from_rust,
-    snow_text_vertical_align_from_rust,
+    snow_text_vertical_align_from_rust, watermark_horizontal_align_from_rust,
 };
 
 fn slice_ptr_or_null<T>(value: &[T]) -> *const T {
@@ -133,7 +133,12 @@ pub(crate) fn snow_patch_info_from_rust(patch: &ViewportPatch) -> SnowPatchInfo 
         spotlight_color: patch.decoration.view.spotlight.color.into(),
         spotlight_opacity: patch.decoration.view.spotlight.opacity,
         spotlight_active: u8::from(patch.decoration.view.spotlight.active),
-        reserved1: [0; 7],
+        watermark_bold: u8::from(patch.decoration.view.watermark.bold),
+        watermark_italic: u8::from(patch.decoration.view.watermark.italic),
+        watermark_horizontal_align: watermark_horizontal_align_from_rust(
+            snow_text_horizontal_align_from_rust(patch.decoration.view.watermark.horizontal_align),
+        ),
+        reserved1: [0; 4],
     }
 }
 

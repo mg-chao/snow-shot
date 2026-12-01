@@ -7331,7 +7331,11 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-watermark-template-tests
         COMMAND snow-shot-screenshot-tool-palette-tests --watermark-template-only
             -platform offscreen)
+    add_test(NAME snow-shot-watermark-editing-tests
+        COMMAND snow-shot-screenshot-tool-palette-tests --watermark-editing-only
+            -platform offscreen)
     set_tests_properties(snow-shot-watermark-persistence-tests snow-shot-watermark-template-tests
+        snow-shot-watermark-editing-tests
         PROPERTIES LABELS "unit" TIMEOUT 60)
     add_test(NAME snow-shot-spotlight-wheel-tests
         COMMAND snow-shot-screenshot-tool-palette-tests --spotlight-wheel-only -platform offscreen)

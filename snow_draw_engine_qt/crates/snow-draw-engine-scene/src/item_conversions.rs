@@ -752,7 +752,9 @@ fn display_fill_style(style: FillStyle) -> DisplayFillStyle {
     }
 }
 
-fn display_text_horizontal_align(align: TextHorizontalAlign) -> DisplayTextHorizontalAlign {
+pub(super) fn display_text_horizontal_align(
+    align: TextHorizontalAlign,
+) -> DisplayTextHorizontalAlign {
     match align {
         TextHorizontalAlign::Left => DisplayTextHorizontalAlign::Left,
         TextHorizontalAlign::Center => DisplayTextHorizontalAlign::Center,

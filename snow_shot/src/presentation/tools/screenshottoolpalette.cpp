@@ -1093,8 +1093,13 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                 [this]() { emit sequenceNumberDecrementRequested(); },
                 [this]() { emit sequenceNumberIncrementRequested(); },
                 [this]() { emit sequenceNumberCreateTextRequested(); },
-                [this](const SnowCanvasWatermarkConfig& config, quint32 properties) {
-                    static_cast<void>(submitStyleEdit(SnowCanvasWatermarkEdit{config, properties}));
+                [this](const SnowCanvasWatermarkEdit& edit) {
+                    const QPointer<ScreenshotToolPalette> lifetime(this);
+                    const bool applied = submitStyleEdit(edit);
+                    if (lifetime) {
+                        m_styleControls->refreshWatermarkTextPreview();
+                    }
+                    return applied;
                 },
                 [this](const SnowCanvasWatermarkConfig& config) {
                     emit watermarkPreviewChanged(config);
@@ -1235,6 +1240,7 @@ ScreenshotToolPalette::~ScreenshotToolPalette() {
     closeScrollingSettings();
     finishScrollingSelectionMove();
     m_destroying = true;
+    m_styleControls->closeWatermarkTextEditor(false);
     m_styleControls->clearTextStylePopupInteractions();
     for (const DrawingToolGroup& group : std::as_const(m_drawingToolGroups)) {
         if (group.popover != nullptr) {
@@ -2110,6 +2116,13 @@ void ScreenshotToolPalette::setActiveTool(Tool tool) {
     std::optional<snow_shot::presentation::toolbar_perf::Scope> styleReconcileScope;
     bool secondaryContentsEvicted = false;
     if (!activeToolNoop) {
+        if (tool != Tool::Watermark) {
+            const QPointer<ScreenshotToolPalette> lifetime(this);
+            m_styleControls->closeWatermarkTextEditor();
+            if (!lifetime) {
+                return;
+            }
+        }
         if (m_recognitionModelSelect != nullptr) {
             m_recognitionModelSelect->setPopupVisible(false);
         }

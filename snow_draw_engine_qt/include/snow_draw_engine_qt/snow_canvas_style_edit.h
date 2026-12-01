@@ -22,6 +22,9 @@ enum SnowCanvasWatermarkProperty : quint32 {
     SnowCanvasWatermarkAngle = 1u << 5,
     SnowCanvasWatermarkGap = 1u << 6,
     SnowCanvasWatermarkOpacity = 1u << 7,
+    SnowCanvasWatermarkBold = 1u << 8,
+    SnowCanvasWatermarkItalic = 1u << 9,
+    SnowCanvasWatermarkHorizontalAlign = 1u << 10,
 };
 enum SnowCanvasSpotlightProperty : quint32 {
     SnowCanvasSpotlightColor = 1u << 0,
@@ -52,6 +55,7 @@ struct SnowCanvasFilterEdit {
 struct SnowCanvasWatermarkEdit {
     SnowCanvasWatermarkConfig style;
     quint32 properties = 0;
+    bool separateUndoStep = false;
 };
 struct SnowCanvasSpotlightEdit {
     SnowCanvasSpotlightConfig style;
@@ -361,6 +365,12 @@ inline void snowCanvasMergeStyle(SnowCanvasWatermarkConfig& target,
         target.gap = value.gap;
     if ((properties & SnowCanvasWatermarkOpacity) != 0)
         target.opacity = value.opacity;
+    if ((properties & SnowCanvasWatermarkBold) != 0)
+        target.bold = value.bold;
+    if ((properties & SnowCanvasWatermarkItalic) != 0)
+        target.italic = value.italic;
+    if ((properties & SnowCanvasWatermarkHorizontalAlign) != 0)
+        target.horizontalAlign = value.horizontalAlign;
 }
 
 inline void snowCanvasMergeStyle(SnowCanvasSpotlightConfig& target,

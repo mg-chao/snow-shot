@@ -303,7 +303,9 @@ pub struct SnowWatermarkConfig {
     pub template_value_utf8_len: u32,
     pub template_value_utf8: [std::ffi::c_char; SNOW_WATERMARK_TEMPLATE_UTF8_CAPACITY],
     pub has_template_application_time: u8,
-    pub reserved0: [u8; 3],
+    pub bold: u8,
+    pub italic: u8,
+    pub horizontal_align: u8,
     pub template_application_time: SnowWatermarkTemplateApplicationTime,
 }
 
@@ -329,7 +331,9 @@ impl Default for SnowWatermarkConfig {
             template_value_utf8_len: 0,
             template_value_utf8: [0; SNOW_WATERMARK_TEMPLATE_UTF8_CAPACITY],
             has_template_application_time: 0,
-            reserved0: [0; 3],
+            bold: 0,
+            italic: 0,
+            horizontal_align: 0,
             template_application_time: SnowWatermarkTemplateApplicationTime::default(),
         }
     }

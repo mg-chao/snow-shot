@@ -401,13 +401,15 @@ MutationResult setDistancePixelScale(SnowRuntime runtime, SnowViewport viewport,
 }
 
 MutationResult setWatermarkConfig(SnowRuntime runtime, SnowViewport viewport,
-                                  const SnowWatermarkConfig& config) {
+                                  const SnowWatermarkConfig& config, bool separateUndoStep) {
     MutationResult result;
     if (!hasViewport(runtime, viewport)) {
         return result;
     }
-    result.success = snow_viewport_set_watermark_config_ex(
-                         runtime, viewport, &config, result.changedViewports.outParam()) == SNOW_OK;
+    const auto setConfig = separateUndoStep ? snow_viewport_commit_watermark_config_ex
+                                            : snow_viewport_set_watermark_config_ex;
+    result.success =
+        setConfig(runtime, viewport, &config, result.changedViewports.outParam()) == SNOW_OK;
     return result;
 }
 

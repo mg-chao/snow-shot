@@ -9,6 +9,7 @@
 #include <QInputMethodEvent>
 #include "widgets/button.h"
 #include "widgets/input_line_edit.h"
+#include "widgets/input_text_edit.h"
 #include "widgets/popover.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
@@ -1212,6 +1213,17 @@ struct WatermarkEditor {
         return editor;
     }
 
+    void editText(const QString& value) {
+        palette.show();
+        auto* popup = text()->findChild<adqt::widgets::AdPopover*>();
+        require(popup != nullptr, "the watermark text popover should exist");
+        popup->show();
+        auto* editor = popup->contentWidget()->findChild<adqt::widgets::AdTextEdit*>();
+        require(editor != nullptr && popup->isVisible(), "the watermark editor should open");
+        editor->setPlainText(value);
+        popup->hide();
+    }
+
     QLineEdit* templateText() {
         auto* select = palette.findChild<adqt::widgets::AdSelect*>(
             QStringLiteral("screenshotWatermarkTemplateSelect"));
@@ -1232,15 +1244,15 @@ void watermarkContentEditsPersistOnlyCommittedFields() {
     require(settings.setContent({}), "start watermark edits without saved content");
     WatermarkEditor editor;
     editor.activate();
-    editor.text()->setText(QStringLiteral("  版权所有 © 雪  "));
-    const QString text = QStringLiteral("版权所有 © 雪");
-    const QString templateValue = QStringLiteral("  {text} / {YYYY-MM-DD_HH-mm-ss}  ");
-    editor.editTemplate(templateValue);
+    const QString text = QStringLiteral("版权所有 © 雪\n\nSecond line\n");
+    editor.editText(text);
+    const QString templateValue = QStringLiteral("  {text}\n{YYYY-MM-DD_HH-mm-ss}  ");
+    editor.editTemplate(QStringLiteral("  {text}↵{YYYY-MM-DD_HH-mm-ss}  "));
     require(editor.binding.lastSaveSucceeded() == true &&
                 settings.content() == snow_shot::storage::WatermarkContent{text, templateValue} &&
                 editor.canvas.canvasWatermarkConfig().text == text &&
                 editor.canvas.canvasWatermarkConfig().templateValue == templateValue,
-            "successful editor commits save trimmed text and exact manual template whitespace");
+            "successful editor commits save line breaks and exact template whitespace");
     const auto stored = snow_shot::storage::ApplicationStorage::instance()
                             .configuration()
                             .value(QStringLiteral("drawing/watermark_content"))
@@ -1255,6 +1267,17 @@ void watermarkContentEditsPersistOnlyCommittedFields() {
                 SnowCanvasWatermarkEdit{stale, SnowCanvasWatermarkFontSize}) &&
                 settings.content() == snow_shot::storage::WatermarkContent{text, templateValue},
             "appearance-only commits preserve saved text and template");
+    stale.bold = true;
+    stale.italic = true;
+    stale.horizontalAlign = SnowCanvasTextHorizontalAlign::Right;
+    require(editor.canvas.commitStyleEdit(
+                SnowCanvasWatermarkEdit{stale, SnowCanvasWatermarkBold | SnowCanvasWatermarkItalic |
+                                                   SnowCanvasWatermarkHorizontalAlign}),
+            "save the watermark emphasis and alignment");
+    const auto style = screenshotCanvasToolStyleDefaults().watermark;
+    require(style.bold && style.italic && style.horizontalAlign == stale.horizontalAlign &&
+                settings.content() == snow_shot::storage::WatermarkContent{text, templateValue},
+            "watermark formatting should round-trip through creation preferences");
     stale.text = QStringLiteral("Updated");
     require(
         editor.canvas.commitStyleEdit(SnowCanvasWatermarkEdit{stale, SnowCanvasWatermarkText}) &&
@@ -1269,7 +1292,7 @@ void watermarkContentEditsPersistOnlyCommittedFields() {
                 plain.canvas.canvasWatermarkConfig().templateValue.isEmpty() &&
                 !plain.canvas.canvasWatermarkConfig().templateApplicationTime.has_value(),
             "plain text restores without a template or application time");
-    plain.text()->clear();
+    plain.editText({});
     require(settings.content() == snow_shot::storage::WatermarkContent{},
             "clearing text persists empty content");
     plain.reopen();
@@ -1391,7 +1414,7 @@ void rejectedWatermarkRestorationCanRetryWithoutSaving() {
         editor.palette.setWatermarkConfig(editor.canvas.canvasWatermarkConfig());
         return false;
     });
-    editor.text()->setText(QStringLiteral("Rejected"));
+    editor.editText(QStringLiteral("Rejected"));
     require(editor.canvas.canvasWatermarkConfig() == applied && settings.content() == saved &&
                 editor.text()->text() == applied.text,
             "rejected text edits preserve the document, saved content, and synchronized editor");

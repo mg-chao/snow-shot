@@ -494,6 +494,12 @@ typedef struct SnowWatermarkTemplateApplicationTime {
     uint8_t reserved0[3];
 } SnowWatermarkTemplateApplicationTime;
 
+typedef enum SnowWatermarkHorizontalAlign {
+    SNOW_WATERMARK_ALIGN_CENTER = 0,
+    SNOW_WATERMARK_ALIGN_LEFT = 1,
+    SNOW_WATERMARK_ALIGN_RIGHT = 2
+} SnowWatermarkHorizontalAlign;
+
 typedef struct SnowWatermarkConfig {
     SnowColorRgba8 color;
     uint32_t text_utf8_len;
@@ -507,7 +513,9 @@ typedef struct SnowWatermarkConfig {
     uint32_t template_value_utf8_len;
     char template_value_utf8[1024];
     uint8_t has_template_application_time;
-    uint8_t reserved0[3];
+    uint8_t bold;
+    uint8_t italic;
+    uint8_t horizontal_align; /* SnowWatermarkHorizontalAlign */
     SnowWatermarkTemplateApplicationTime template_application_time;
 } SnowWatermarkConfig;
 
@@ -1309,7 +1317,10 @@ typedef struct SnowPatchInfo {
     SnowColorRgba8 spotlight_color;
     double spotlight_opacity;
     uint8_t spotlight_active;
-    uint8_t reserved1[7];
+    uint8_t watermark_bold;
+    uint8_t watermark_italic;
+    uint8_t watermark_horizontal_align; /* SnowWatermarkHorizontalAlign */
+    uint8_t reserved1[4];
 } SnowPatchInfo;
 
 typedef struct SnowDirtyRect {
@@ -1776,6 +1787,13 @@ SnowError snow_viewport_get_watermark_config(SnowRuntime runtime, SnowViewport v
 SnowError snow_viewport_set_watermark_config_ex(SnowRuntime runtime, SnowViewport viewport,
                                                 const SnowWatermarkConfig* config,
                                                 SnowChangedViewportList* out_changed_viewports);
+SnowError snow_viewport_commit_watermark_config_ex(SnowRuntime runtime, SnowViewport viewport,
+                                                   const SnowWatermarkConfig* config,
+                                                   SnowChangedViewportList* out_changed_viewports);
+
+/* Writes resolved UTF-8 for display. out_text must hold SNOW_WATERMARK_TEXT_CAPACITY bytes. */
+SnowError snow_watermark_resolve_text(const SnowWatermarkConfig* config, uint8_t* out_text,
+                                      uint16_t* out_text_len);
 
 SnowError
 snow_viewport_set_rectangle_shape_style_ex(SnowRuntime runtime, SnowViewport viewport,

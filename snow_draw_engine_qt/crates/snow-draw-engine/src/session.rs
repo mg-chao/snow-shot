@@ -724,18 +724,23 @@ mod tests {
         );
     }
 
-    fn remove_watermark_template_fields(value: &mut serde_json::Value) {
+    fn remove_new_watermark_fields(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(object) => {
-                object.remove("template_value");
-                object.remove("template_application_time");
+                if object.contains_key("template_value") {
+                    object.remove("template_value");
+                    object.remove("template_application_time");
+                    object.remove("bold");
+                    object.remove("italic");
+                    object.remove("horizontal_align");
+                }
                 for child in object.values_mut() {
-                    remove_watermark_template_fields(child);
+                    remove_new_watermark_fields(child);
                 }
             }
             serde_json::Value::Array(array) => {
                 for child in array {
-                    remove_watermark_template_fields(child);
+                    remove_new_watermark_fields(child);
                 }
             }
             _ => {}
@@ -861,8 +866,11 @@ mod tests {
         let mut engine = Engine::new(RuntimeEngineConfig::default());
         let viewport = engine.create_viewport(Default::default()).unwrap();
         let expected = WatermarkConfig {
-            text: "draft".to_owned(),
-            template_value: "{text} {YYYY-MM-DD_HH-mm-ss}".to_owned(),
+            text: "draft\n\nsecond line\n".to_owned(),
+            template_value: "{text}\n{YYYY-MM-DD_HH-mm-ss}".to_owned(),
+            bold: true,
+            italic: true,
+            horizontal_align: snow_draw_engine_document::TextHorizontalAlign::Right,
             template_application_time: Some(WatermarkTemplateApplicationTime {
                 year: 2026,
                 month: 9,
@@ -908,13 +916,18 @@ mod tests {
                 serde_json::from_slice(&legacy_source.serialize_document_session().unwrap())
                     .unwrap();
             legacy_session["schemaVersion"] = serde_json::json!(schema_version);
-            remove_watermark_template_fields(&mut legacy_session);
+            remove_new_watermark_fields(&mut legacy_session);
             let restored = Engine::from_serialized_document_session(
                 &serde_json::to_vec(&legacy_session).unwrap(),
             )
             .unwrap();
             assert!(restored.watermark_config().template_value.is_empty());
             assert_eq!(restored.watermark_config().template_application_time, None);
+            assert!(!restored.watermark_config().bold && !restored.watermark_config().italic);
+            assert_eq!(
+                restored.watermark_config().horizontal_align,
+                snow_draw_engine_document::TextHorizontalAlign::Center
+            );
             assert_eq!(
                 restored.watermark_config().resolved_text(),
                 restored.watermark_config().text
@@ -924,13 +937,17 @@ mod tests {
                 serde_json::from_slice(&legacy_source.serialize_document_history().unwrap())
                     .unwrap();
             legacy_history["schemaVersion"] = serde_json::json!(schema_version);
-            remove_watermark_template_fields(&mut legacy_history);
+            remove_new_watermark_fields(&mut legacy_history);
             let restored = Engine::from_serialized_document_history(
                 &serde_json::to_vec(&legacy_history).unwrap(),
             )
             .unwrap();
             assert!(restored.watermark_config().template_value.is_empty());
             assert_eq!(restored.watermark_config().template_application_time, None);
+            assert_eq!(
+                restored.watermark_config().horizontal_align,
+                snow_draw_engine_document::TextHorizontalAlign::Center
+            );
         }
     }
 

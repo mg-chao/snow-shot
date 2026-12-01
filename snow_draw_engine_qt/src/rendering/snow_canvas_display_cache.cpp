@@ -754,6 +754,9 @@ void SnowCanvasDisplayCache::applyPatchInfo(const SnowPatchInfo& patchInfo) {
     watermarkDisplayInfo.watermark_angle = patchInfo.watermark_angle;
     watermarkDisplayInfo.watermark_gap = patchInfo.watermark_gap;
     watermarkDisplayInfo.watermark_opacity = patchInfo.watermark_opacity;
+    watermarkDisplayInfo.watermark_bold = patchInfo.watermark_bold != 0;
+    watermarkDisplayInfo.watermark_italic = patchInfo.watermark_italic != 0;
+    watermarkDisplayInfo.watermark_horizontal_align = patchInfo.watermark_horizontal_align;
     m_watermarkDisplayInfo = watermarkDisplayInfo;
 
     m_spotlightDisplayInfo = SpotlightDisplayInfo{

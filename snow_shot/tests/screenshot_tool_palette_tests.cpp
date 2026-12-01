@@ -74,6 +74,7 @@
 #include <QStandardItemModel>
 #include <QString>
 #include <QTemporaryDir>
+#include <QTextDocument>
 #include <QTimer>
 #include <QTranslator>
 #include <QWindow>
@@ -91,6 +92,7 @@
 #include "widgets/control_scale.h"
 #include "widgets/input_line_edit.h"
 #include "widgets/input_number.h"
+#include "widgets/input_text_edit.h"
 #include "widgets/form.h"
 #include "widgets/modal.h"
 #include "widgets/popover.h"
@@ -2658,13 +2660,16 @@ void styleToolReuseMapPreservesEveryCompatibleRole() {
            {"filter-mode", "filter-type", "filter-intensity"}, 0, 1);
     verify(Tool::Text, Tool::SequenceNumber, {"foreground-color", "text-font", "text-fill"}, 4, 3);
     verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 2, 3);
-    verify(Tool::Spotlight, Tool::Watermark, {"opacity"}, 3, 6);
+    verify(Tool::Spotlight, Tool::Watermark, {"opacity"}, 3, 8);
     verify(Tool::Shape, Tool::Spotlight, {"shape-kind", "corner-radius"}, 3, 2);
     verify(Tool::Spotlight, Tool::Shape, {"shape-kind", "corner-radius"}, 2, 3);
     verify(Tool::Spotlight, Tool::Text, {"corner-radius"}, 3, 6);
     verify(Tool::Text, Tool::Spotlight, {"corner-radius"}, 6, 3);
     verify(Tool::Shape, Tool::Text, {"corner-radius"}, 4, 6);
-    verify(Tool::Text, Tool::Watermark, {"foreground-color"}, 6, 6);
+    verify(Tool::Text, Tool::Watermark, {"foreground-color", "text-emphasis", "text-alignment"}, 4,
+           6);
+    verify(Tool::Watermark, Tool::Text, {"foreground-color", "text-emphasis", "text-alignment"}, 6,
+           4);
 }
 
 void retainedOutlineEditorsRebindStateLabelsAndCommands() {
@@ -11062,7 +11067,9 @@ void watermarkToolExposesSharedStyleControls() {
                 "Watermark should reuse all text color presets");
     }
     require(text->placeholderText() == QStringLiteral("Watermark text") &&
-                text->accessibleName() == QStringLiteral("Watermark text") &&
+                text->accessibleName() == QStringLiteral("Watermark text") && text->isReadOnly() &&
+                text->toolTip() == QStringLiteral("Watermark text") &&
+                text->accessibleDescription().isEmpty() &&
                 text->controlSize() == adqt::widgets::AdLineEdit::ControlSize::Small &&
                 text->variant() == adqt::widgets::AdLineEdit::Variant::Borderless,
             "Watermark text should use the borderless small AdLineEdit");
@@ -11389,13 +11396,15 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
                 initial.fontFamily,
             "unavailable watermark fonts should remain selected");
 
-    text->setText(QStringLiteral("  live text  "));
-    require(committed == 1 && previews == 0 && lastCommitted.text == QStringLiteral("live text") &&
-                qFuzzyCompare(lastCommitted.opacity + 1.0, initial.opacity + 1.0) &&
-                lastCommitted.fontFamily == initial.fontFamily,
-            "watermark typing should immediately commit trimmed text and preserve config fields");
-    require(QMetaObject::invokeMethod(text, "editingFinished", Qt::DirectConnection),
-            "watermark editingFinished should be invokable for normalization");
+    auto* popup = text->findChild<adqt::widgets::AdPopover*>();
+    require(popup != nullptr, "watermark text should have an editing popover");
+    popup->show();
+    auto* editor = popup->contentWidget()->findChild<adqt::widgets::AdTextEdit*>();
+    require(editor != nullptr, "watermark popover should contain a multiline editor");
+    editor->setPlainText(QStringLiteral("  live text  "));
+    require(committed == 0 && previews == 1 && lastPreview.fontFamily == initial.fontFamily,
+            "watermark typing should preview the draft with the existing style");
+    popup->hide();
     require(committed == 1 && text->text() == QStringLiteral("live text") &&
                 lastCommitted.text == QStringLiteral("live text") &&
                 lastCommitted.color == initial.color &&
@@ -11404,7 +11413,8 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
                 qFuzzyCompare(lastCommitted.angle + 1.0, initial.angle + 1.0) &&
                 qFuzzyCompare(lastCommitted.gap + 1.0, initial.gap + 1.0) &&
                 qFuzzyCompare(lastCommitted.opacity + 1.0, initial.opacity + 1.0),
-            "watermark editing completion should only normalize the displayed text");
+            "watermark editing completion should commit normalized single-line text once");
+    previews = 0;
 
     const adqt::widgets::AdColorValue livePickerColor =
         adqt::widgets::AdColorValue::solid(QColor(QStringLiteral("#654321")));
@@ -11517,6 +11527,218 @@ void watermarkEditsCommitCompleteConfigsAndClampWheel() {
                 lastCommitted.fontSize == external.fontSize,
             "watermark opacity wheel steps should use five percentage points");
     palette.hide();
+}
+
+void watermarkTextPopoverCommitsOneUndoStepPerSession() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showWatermarkTool = true;
+    ScreenshotToolPalette palette(options);
+    palette.move(24, 24);
+    palette.setActiveTool(Tool::Watermark);
+    palette.show();
+    QWidget outside;
+    outside.setGeometry(560, 350, 80, 40);
+    outside.show();
+    QApplication::processEvents();
+
+    SnowCanvasWidget canvas;
+    require(canvas.setCanvasTool(SnowCanvasTool::Watermark), "activate watermark canvas");
+    SnowCanvasWatermarkConfig initial;
+    initial.text = QStringLiteral("Initial");
+    initial.templateValue = QStringLiteral("{text}\n{YYYY}");
+    initial.templateApplicationTime = SnowCanvasWatermarkTemplateApplicationTime{2026, 9, 15};
+    require(canvas.setCanvasWatermarkConfig(initial), "seed the watermark config");
+    palette.setWatermarkConfig(initial);
+    palette.setStyleEditHandler(
+        [&](const SnowCanvasStyleEdit& edit) { return canvas.commitStyleEdit(edit); });
+    QObject::connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, &palette,
+                     [&] { palette.setWatermarkConfig(canvas.canvasWatermarkConfig()); });
+    QObject::connect(&palette, &ScreenshotToolPalette::watermarkPreviewChanged, &canvas,
+                     &SnowCanvasWidget::previewCanvasWatermarkConfig);
+    int commits = 0;
+    QObject::connect(&canvas, &SnowCanvasWidget::styleEditCommitted, &palette,
+                     [&](const SnowCanvasStyleEdit&) { ++commits; });
+
+    const auto textPopover = [&] {
+        auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+        require(field != nullptr && field->isVisible(), "watermark summary should be visible");
+        auto* popup = field->findChild<adqt::widgets::AdPopover*>();
+        require(popup != nullptr, "the watermark summary should have a popover");
+        return popup;
+    };
+    QPointer<adqt::widgets::AdPopover> popup = textPopover();
+    require(popup->placement() == adqt::widgets::AdPopover::Placement::BottomLeft &&
+                popup->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool &&
+                !popup->arrowVisible(),
+            "the text editor should use an arrowless surface below the field's left edge");
+    require(!popup->contentWidget() && !popup->surfaceWidget(),
+            "the text editor and surface should be created on demand");
+
+    const auto click = [](QWidget* widget) {
+        const auto point = widget->rect().center();
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), widget->mapToGlobal(point),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), widget->mapToGlobal(point),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(widget, &press);
+        QApplication::sendEvent(widget, &release);
+        QApplication::processEvents();
+    };
+    const auto open = [&] {
+        QApplication::processEvents();
+        auto* currentPopup = textPopover();
+        click(currentPopup->sourceWidget());
+        require(currentPopup->isVisible() && currentPopup->contentWidget(),
+                "click should open the watermark editor");
+        auto* editor = currentPopup->contentWidget()->findChild<adqt::widgets::AdTextEdit*>();
+        require(editor && editor->hasFocus(), "watermark popover should immediately take focus");
+        return editor;
+    };
+
+    auto* editor = open();
+    const QPointer<adqt::widgets::AdTextEdit> firstEditor(editor);
+    const QPointer<QWidget> firstSurface(popup->surfaceWidget());
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(editor, &enter);
+    editor->insertPlainText(QStringLiteral("Next\n"));
+    const QString firstDraft = QStringLiteral("Initial\nNext\n");
+    auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    auto* select = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotWatermarkTemplateSelect"));
+    require(editor->plainText() == firstDraft && field->text() == QStringLiteral("Initial↵Next↵") &&
+                select->lineEdit()->text() == QStringLiteral("{text}↵{YYYY}") && commits == 0 &&
+                canvas.canvasWatermarkConfig() == initial,
+            "Enter should insert a newline and update the summary with a transient draft");
+    auto& languageManager = snow_shot::presentation::LanguageManager::instance();
+    require(languageManager.setLanguage(QStringLiteral("zh_CN")),
+            "switch language while the watermark editor is open");
+    QApplication::processEvents();
+    require(editor->accessibleName() == QStringLiteral("水印文本") &&
+                field->toolTip().contains(QStringLiteral("水印文本")) &&
+                field->toolTip().contains(QStringLiteral("Initial↵Next↵")) &&
+                select->toolTip().contains(QStringLiteral("模板")) &&
+                select->toolTip().contains(QStringLiteral("{text}↵{YYYY}")),
+            "the editor and toolbar should retranslate while preserving the full values");
+    require(languageManager.setLanguage(QStringLiteral("en_US")), "restore English");
+    click(&outside);
+    require(commits == 1 && canvas.canvasWatermarkConfig().text == firstDraft &&
+                canvas.canvasWatermarkConfig().templateApplicationTime ==
+                    initial.templateApplicationTime &&
+                !field->findChild<adqt::widgets::AdPopover*>()->isVisible(),
+            "a click in another window should commit once and preserve the template timestamp");
+
+    const QString secondDraft = QStringLiteral("\nSecond\n\nSession");
+    editor = open();
+    require(firstEditor && editor == firstEditor && firstSurface &&
+                popup->surfaceWidget() == firstSurface,
+            "reopening within the same tool should reuse the editor and surface");
+    editor->setPlainText(secondDraft);
+    palette.setActiveTool(Tool::Select);
+    require(commits == 2 && canvas.canvasWatermarkConfig().text == secondDraft,
+            "switching tools should submit one complete edit");
+    require(canvas.undo() && canvas.canvasWatermarkConfig().text == firstDraft && canvas.undo() &&
+                canvas.canvasWatermarkConfig() == initial && canvas.redo() &&
+                canvas.canvasWatermarkConfig().text == firstDraft && canvas.redo() &&
+                canvas.canvasWatermarkConfig().text == secondDraft,
+            "each editing session should have a separate undo and redo step");
+
+    palette.setActiveTool(Tool::Watermark);
+    const QPointer<adqt::widgets::AdTextEdit> abandonedEditor(open());
+    const QPointer<adqt::widgets::AdPopover> abandonedPopup(textPopover());
+    const QPointer<QWidget> abandonedSurface(abandonedPopup->surfaceWidget());
+    abandonedEditor->setPlainText(QStringLiteral("Abandoned"));
+    palette.releaseCapturePopups();
+    require(abandonedPopup && !abandonedPopup->contentWidget() &&
+                !abandonedPopup->surfaceWidget() && commits == 2 &&
+                canvas.canvasWatermarkConfig().text == secondDraft,
+            "capture teardown should discard the open draft");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!abandonedEditor && !abandonedSurface && !abandonedPopup,
+            "capture teardown should destroy the retired editor and surface");
+    palette.setActiveTool(Tool::Watermark);
+    open();
+    click(&outside);
+    require(commits == 2, "closing the original text should make no edit");
+    auto* bold =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTextBoldButton"));
+    auto* italic =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotTextItalicButton"));
+    require(bold && italic && !bold->isChecked() && !italic->isChecked() &&
+                canvas.canvasWatermarkConfig().horizontalAlign ==
+                    SnowCanvasTextHorizontalAlign::Center,
+            "watermark controls should start regular, upright, and centered");
+    bold->click();
+    italic->click();
+    auto* alignment = showPopoverForTrigger(controlWithAccessibleName(palette, "Text alignment"));
+    clickPopoverStyleControl(alignment, "Align text right");
+    require(commits == 5 && canvas.canvasWatermarkConfig().bold &&
+                canvas.canvasWatermarkConfig().italic &&
+                canvas.canvasWatermarkConfig().horizontalAlign ==
+                    SnowCanvasTextHorizontalAlign::Right &&
+                canvas.canvasWatermarkConfig().text == secondDraft,
+            "formatting controls should update the watermark while preserving its text");
+    require(canvas.undo() &&
+                canvas.canvasWatermarkConfig().horizontalAlign ==
+                    SnowCanvasTextHorizontalAlign::Center &&
+                canvas.undo() && !italic->isChecked() && bold->isChecked(),
+            "the formatting controls should reflect canvas undo");
+
+    auto spaces = canvas.canvasWatermarkConfig();
+    spaces.text = QStringLiteral("A B");
+    require(canvas.setCanvasWatermarkConfig(spaces),
+            "seed a watermark containing an ordinary space");
+    const QString nonBreakingSpace = QStringLiteral("A\u00a0B");
+    const int commitsBeforeSpaceChange = commits;
+    editor = open();
+    editor->selectAll();
+    editor->insertPlainText(nonBreakingSpace);
+    field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    require(field != nullptr && field->text() == nonBreakingSpace &&
+                canvas.canvasWatermarkConfig().text == spaces.text,
+            "a raw whitespace edit should update the draft without committing");
+    click(&outside);
+    require(commits == commitsBeforeSpaceChange + 1 &&
+                canvas.canvasWatermarkConfig().text == nonBreakingSpace,
+            "closing the editor should preserve the non-breaking space");
+    require(canvas.undo() && open()->document()->toRawText() == spaces.text,
+            "reopening after undo should load the raw text from the canvas");
+    click(&outside);
+
+    const int commitsBeforeRefresh = commits;
+    open();
+    auto refreshed = canvas.canvasWatermarkConfig();
+    refreshed.text = QStringLiteral("Updated by the canvas");
+    require(canvas.setCanvasWatermarkConfig(refreshed), "update text while the editor is open");
+    click(&outside);
+    require(commits == commitsBeforeRefresh && canvas.canvasWatermarkConfig() == refreshed &&
+                field->text() == refreshed.text,
+            "an untouched draft should preserve the latest canvas text");
+
+    canvas.resize(320, 200);
+    canvas.show();
+    const QString resizedDraft = QStringLiteral("Live\nDraft");
+    editor = open();
+    editor->setPlainText(resizedDraft);
+    auto* fontSize =
+        palette.findChild<QWidget*>(QStringLiteral("screenshotWatermarkFontSizeSummaryButton"));
+    require(fontSize && fontSize->isVisible(), "the watermark font size control should be visible");
+    const QPoint wheelPosition = fontSize->rect().center();
+    QWheelEvent wheel(QPointF(wheelPosition), QPointF(fontSize->mapToGlobal(wheelPosition)),
+                      QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                      false);
+    require(palette.handleToolbarWheel(&wheel, fontSize) &&
+                field->findChild<adqt::widgets::AdPopover*>()->isVisible() &&
+                editor->plainText() == resizedDraft && commits == commitsBeforeRefresh + 1 &&
+                canvas.canvasWatermarkConfig().text == refreshed.text &&
+                canvas.canvasWatermarkConfig().fontSize == refreshed.fontSize + 1,
+            "the font wheel should commit the size while the text stays in the editor");
+    const QImage draftAtNewSize = canvas.grab().toImage();
+    click(&outside);
+    require(commits == commitsBeforeRefresh + 2 &&
+                canvas.canvasWatermarkConfig().text == resizedDraft &&
+                draftAtNewSize == canvas.grab().toImage(),
+            "the open draft preview should render the same text and size as the committed result");
 }
 
 void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
@@ -11683,7 +11905,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
                                       : form->findChild<adqt::widgets::AdLineEdit*>(
                                             QStringLiteral("screenshotWatermarkTemplateNameInput"));
     auto* valueInput = form == nullptr ? nullptr
-                                       : form->findChild<adqt::widgets::AdLineEdit*>(QStringLiteral(
+                                       : form->findChild<adqt::widgets::AdTextEdit*>(QStringLiteral(
                                              "screenshotWatermarkTemplateValueInput"));
     auto* alert = form == nullptr ? nullptr
                                   : form->findChild<adqt::widgets::AdAlert*>(
@@ -11712,7 +11934,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
                     .manhattanLength() <= 4,
             "Add template should be geometrically centered on the selection display overlay");
     require(nameInput->text() == QStringLiteral("Template 3") && nameInput->maxLength() == 80 &&
-                valueInput->text() == QStringLiteral("{text}") && nameItem->required() &&
+                valueInput->plainText() == QStringLiteral("{text}") && nameItem->required() &&
                 valueItem->required(),
             "Add template should use the specified field defaults and required marks");
     require(alert->iconMode() == adqt::widgets::AdAlert::IconMode::Visible &&
@@ -11727,7 +11949,7 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
             "Add template should place the information alert directly below the template value");
 
     nameInput->setText(QStringLiteral("   "));
-    valueInput->setText(QStringLiteral(" \t "));
+    valueInput->setPlainText(QStringLiteral(" \t \n "));
     createModal->acceptButton()->click();
     QCoreApplication::processEvents();
     require(createModal->isOpen() &&
@@ -11757,16 +11979,23 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     QCoreApplication::processEvents();
 
     nameInput->setText(QStringLiteral("  Added  "));
-    valueInput->setText(QStringLiteral("  {text} {DD}  "));
+    valueInput->setPlainText(QStringLiteral("  {text}"));
+    valueInput->moveCursor(QTextCursor::End);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(valueInput, &enter);
+    valueInput->insertPlainText(QStringLiteral("{DD} ↵ \\\\server  "));
+    const QString multilineTemplate = QStringLiteral("  {text}\n{DD} ↵ \\\\server  ");
+    const QString toolbarTemplate = QStringLiteral("  {text}↵{DD} \\↵ \\\\server  ");
+    require(createModal->isOpen() && valueInput->plainText() == multilineTemplate,
+            "Return should insert a line break in the template value");
     createModal->acceptButton()->click();
     QCoreApplication::processEvents();
     const QVector<snow_shot::storage::WatermarkTemplate> afterAdd = templateSettings.templates();
-    require(commits == 4 && clockCalls == 4 &&
-                applied.templateValue == QStringLiteral("  {text} {DD}  ") &&
+    require(commits == 4 && clockCalls == 4 && applied.templateValue == multilineTemplate &&
+                select->lineEdit()->text() == toolbarTemplate &&
                 applied.templateApplicationTime == expectedTime(13) && afterAdd.size() == 3 &&
-                afterAdd.at(2) ==
-                    snow_shot::storage::WatermarkTemplate{QStringLiteral("Added"),
-                                                          QStringLiteral("  {text} {DD}  ")},
+                afterAdd.at(2) == snow_shot::storage::WatermarkTemplate{QStringLiteral("Added"),
+                                                                        multilineTemplate},
             "successful creation should append, trim the name, preserve the value, and apply it");
 
     select->showPopup();
@@ -11836,6 +12065,34 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
                 afterDelete.at(1) == concurrent && commits == 4 && applied == beforeDelete,
             "deletion follows the confirmed template after its index shifts and preserves other "
             "windows' changes");
+
+    emit select->selected(QVariant(QStringLiteral("watermark-template:0")),
+                          QStringLiteral("Added"));
+    require(applied.templateValue == multilineTemplate &&
+                select->lineEdit()->text() == toolbarTemplate,
+            "selecting a saved multiline template should restore every line");
+    select->lineEdit()->setCursorPosition(
+        static_cast<int>(select->lineEdit()->text().indexOf(u'↵')));
+    QKeyEvent removeMarker(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+    QApplication::sendEvent(select->lineEdit(), &removeMarker);
+    require(applied.templateValue == QStringLiteral("  {text}{DD} ↵ \\\\server  ") &&
+                select->lineEdit()->text() == QStringLiteral("  {text}{DD} \\↵ \\\\server  ") &&
+                templateSettings.templates().at(0).value == multilineTemplate,
+            "deleting the inline line-break marker should join the lines of the applied template");
+
+    auto escaped = applied;
+    escaped.templateValue = QStringLiteral("line\\\narrow\\↵");
+    palette.setWatermarkConfig(escaped);
+    const QString escapedSummary = QStringLiteral(R"(line\\↵arrow\\\↵)");
+    require(select->lineEdit()->text() == escapedSummary,
+            "a backslash before a line break or a literal arrow must survive toolbar encoding");
+    select->lineEdit()->setCursorPosition(static_cast<int>(escapedSummary.size()));
+    QKeyEvent append(QEvent::KeyPress, Qt::Key_Period, Qt::NoModifier, QStringLiteral("."));
+    QApplication::sendEvent(select->lineEdit(), &append);
+    require(
+        applied.templateValue == escaped.templateValue + u'.' &&
+            select->lineEdit()->text() == escapedSummary + u'.',
+        "editing the toolbar value should round-trip backslashes, newlines, and literal arrows");
 
     require(templateSettings.setTemplates({}), "empty watermark-template library should persist");
     select->hidePopup();
@@ -15553,11 +15810,11 @@ void watermarkTemplateDialogBindingsRetireWithTheirEditor() {
     require(form != nullptr, "the committing template dialog must expose its form");
     auto* name = form->findChild<adqt::widgets::AdLineEdit*>(
         QStringLiteral("screenshotWatermarkTemplateNameInput"));
-    auto* value = form->findChild<adqt::widgets::AdLineEdit*>(
+    auto* value = form->findChild<adqt::widgets::AdTextEdit*>(
         QStringLiteral("screenshotWatermarkTemplateValueInput"));
     require(name != nullptr && value != nullptr, "the template dialog must expose its fields");
     name->setText(QStringLiteral("Retirement test"));
-    value->setText(QStringLiteral("{text} retirement"));
+    value->setPlainText(QStringLiteral("{text} retirement"));
     int commits = 0;
     observePaletteStyleEdit<SnowCanvasWatermarkEdit>(
         palette, [&](const SnowCanvasWatermarkConfig& config) {
@@ -16714,8 +16971,10 @@ void numericSettingsSlidersPreviewAndCommit() {
     auto* slider = numericSlider(popup->contentWidget());
     require(slider && slider->value() == 20 && previewVisible,
             "entering the opacity trigger starts its canvas preview");
-    const QRect triggerRect(opacity->mapToGlobal(QPoint()), opacity->size());
-    require(popup->contentWidget()->mapToGlobal(QPoint()).y() > triggerRect.bottom(),
+    const auto globalRect = [](const QWidget* widget) {
+        return QRect(widget->mapToGlobal(QPoint()), widget->size());
+    };
+    require(globalRect(popup->contentWidget()).top() > globalRect(opacity).bottom(),
             "numeric popup opens below when there is room");
     QCursor::setPos(slider->mapToGlobal(slider->rect().center()));
     QEvent leave(QEvent::Leave);
@@ -16738,32 +16997,30 @@ void numericSettingsSlidersPreviewAndCommit() {
     palette.setStyleToolbarAboveMain(true);
     QApplication::processEvents();
     popup = hoverNumericTrigger(opacity);
-    require(popup->contentWidget()->mapToGlobal(QPoint(0, popup->contentWidget()->height())).y() <
-                opacity->mapToGlobal(QPoint()).y(),
-            "popup flips above to clear the main toolbar");
+    const QRect popupAbove = globalRect(popup->contentWidget());
+    require(popupAbove.bottom() < globalRect(opacity).top() &&
+                !popupAbove.intersects(globalRect(palette.mainPanel())),
+            "the numeric popup flips above its trigger to keep the main toolbar reachable");
     popup->hide();
 
     palette.move(palette.x(), screen.top());
     QApplication::processEvents();
     popup = hoverNumericTrigger(opacity);
-    const QRect topEdgeMain(palette.mainPanel()->mapToGlobal(QPoint()),
-                            palette.mainPanel()->size());
-    const QRect topEdgePopup(popup->contentWidget()->mapToGlobal(QPoint()),
-                             popup->contentWidget()->size());
-    require(topEdgePopup.top() > topEdgeMain.bottom() && screen.contains(topEdgePopup),
-            "popup at the top edge moves below both toolbar rows");
+    const QRect topEdgePopup = globalRect(popup->contentWidget());
+    require(topEdgePopup.top() > globalRect(palette.mainPanel()).bottom() &&
+                screen.contains(topEdgePopup),
+            "the numeric popup fits below both toolbar rows at the top edge");
     popup->hide();
 
     palette.setStyleToolbarAboveMain(false);
     palette.move(palette.x(), screen.bottom() - palette.height() + 1);
     QApplication::processEvents();
     popup = hoverNumericTrigger(opacity);
-    const QRect mainRect(palette.mainPanel()->mapToGlobal(QPoint()), palette.mainPanel()->size());
-    const QRect popupContentRect(popup->contentWidget()->mapToGlobal(QPoint()),
-                                 popup->contentWidget()->size());
-    require(popupContentRect.bottom() < opacity->mapToGlobal(QPoint()).y() &&
-                !popupContentRect.intersects(mainRect),
-            "popup flips at the screen edge and keeps the main toolbar clear");
+    const QRect bottomEdgePopup = globalRect(popup->contentWidget());
+    require(bottomEdgePopup.bottom() < globalRect(opacity).top() &&
+                !bottomEdgePopup.intersects(globalRect(palette.mainPanel())) &&
+                screen.contains(bottomEdgePopup),
+            "the numeric popup stays on screen and keeps the main toolbar reachable");
     popup->hide();
     palette.move(screen.center() - palette.rect().center());
     QApplication::processEvents();
@@ -22626,6 +22883,13 @@ int main(int argc, char** argv) {
         watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--watermark-editing-only"))) {
+        watermarkTextPopoverCommitsOneUndoStepPerSession();
+        watermarkToolExposesSharedStyleControls();
+        watermarkControlsFollowCommittedStateAndUndo();
+        watermarkEditsCommitCompleteConfigsAndClampWheel();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--draw-template-only"))) {
         drawTemplateSelectSavesFiltersInsertsAndDeletes();
         return 0;
@@ -22786,6 +23050,7 @@ int main(int argc, char** argv) {
     watermarkAndTextToolsUseStandardSpacing();
     watermarkControlsFollowCommittedStateAndUndo();
     watermarkEditsCommitCompleteConfigsAndClampWheel();
+    watermarkTextPopoverCommitsOneUndoStepPerSession();
     watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically();
     watermarkControlsFollowPhysicalScale();
     drawTemplateSelectSavesFiltersInsertsAndDeletes();
