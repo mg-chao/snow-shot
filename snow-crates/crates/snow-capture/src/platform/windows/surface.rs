@@ -15,10 +15,16 @@ use windows::core::Interface;
 use crate::backend::CaptureBlitRegion;
 use crate::convert::{self, SurfaceConversionOptions, SurfaceLayout, SurfacePixelFormat};
 use crate::error::{CaptureError, CaptureResult};
-use crate::frame::{ColorSpace, DirtyRect, Frame};
+use crate::frame::{CapturePixelFormat, ColorSpace, DirtyRect, Frame};
 
 pub(crate) enum StagingSampleDesc {
     SingleSample,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadbackConversion {
+    Standard,
+    ParallelOpaqueRgba,
 }
 
 fn mark_frame_srgb(frame: &mut Frame) {
@@ -715,6 +721,7 @@ pub(crate) fn copy_mapped_surface_to_frame(
     desc: &D3D11_TEXTURE2D_DESC,
     mapped: &D3D11_MAPPED_SUBRESOURCE,
     options: SurfaceConversionOptions,
+    conversion: ReadbackConversion,
 ) -> CaptureResult<()> {
     let width_u32 = desc.Width;
     let height_u32 = desc.Height;
@@ -738,19 +745,27 @@ pub(crate) fn copy_mapped_surface_to_frame(
     frame.prepare_for_overwrite(width_u32, height_u32, options.output_pixel_format)?;
     crate::timing::stage_record_since("readback.frame_alloc", frame_alloc_begin);
     mark_frame_srgb(frame);
+    let layout = SurfaceLayout::new(
+        src_base,
+        src_pitch,
+        frame.as_mut_rgba_ptr(),
+        dst_pitch,
+        width,
+        height,
+    );
+    if conversion == ReadbackConversion::ParallelOpaqueRgba
+        && format == SurfacePixelFormat::Rgba8
+        && options.output_pixel_format == CapturePixelFormat::Rgba8
+        && options.force_opaque_alpha
+        && options.screen_color_transform.is_none()
+    {
+        // SAFETY: the staging map and the writable Frame own disjoint pixels.
+        // All row jobs finish before the caller unmaps the source.
+        unsafe { convert::copy_mapped_opaque_rgba(layout) };
+        return Ok(());
+    }
     unsafe {
-        convert::convert_surface_to_rgba_unchecked(
-            format,
-            SurfaceLayout::new(
-                src_base,
-                src_pitch,
-                frame.as_mut_rgba_ptr(),
-                dst_pitch,
-                width,
-                height,
-            ),
-            options,
-        );
+        convert::convert_surface_to_rgba_unchecked(format, layout, options);
     }
     if options.force_opaque_alpha && !convert::conversion_fuses_opaque_alpha(format, options) {
         force_frame_alpha_opaque(frame);
@@ -772,6 +787,7 @@ fn map_staging_to_frame_internal(
     desc: &D3D11_TEXTURE2D_DESC,
     frame: &mut Frame,
     options: SurfaceConversionOptions,
+    conversion: ReadbackConversion,
     map_context: &'static str,
     use_spin_map: bool,
 ) -> CaptureResult<()> {
@@ -798,7 +814,7 @@ fn map_staging_to_frame_internal(
 
     diagnostics::set_stage(Stage::Conversion);
     let convert_begin = crate::timing::stage_checkpoint();
-    let result = copy_mapped_surface_to_frame(frame, desc, &mapped, options);
+    let result = copy_mapped_surface_to_frame(frame, desc, &mapped, options, conversion);
     unsafe {
         context.Unmap(resource, 0);
     }
@@ -814,6 +830,7 @@ pub(crate) fn map_staging_to_frame(
     desc: &D3D11_TEXTURE2D_DESC,
     frame: &mut Frame,
     options: SurfaceConversionOptions,
+    conversion: ReadbackConversion,
     map_context: &'static str,
 ) -> CaptureResult<()> {
     map_staging_to_frame_internal(
@@ -824,6 +841,7 @@ pub(crate) fn map_staging_to_frame(
         desc,
         frame,
         options,
+        conversion,
         map_context,
         true,
     )
@@ -853,7 +871,8 @@ pub(crate) fn try_map_staging_to_frame(
         Err(error) => return Err(CaptureError::platform(error)),
     }
     diagnostics::set_stage(Stage::Conversion);
-    let result = copy_mapped_surface_to_frame(frame, desc, &mapped, options);
+    let result =
+        copy_mapped_surface_to_frame(frame, desc, &mapped, options, ReadbackConversion::Standard);
     unsafe {
         context.Unmap(staging, 0);
     }
@@ -885,6 +904,7 @@ pub(crate) fn map_staging_to_frame_blocking(
         desc,
         frame,
         options,
+        ReadbackConversion::Standard,
         map_context,
         true,
     )
@@ -1480,6 +1500,7 @@ mod tests {
                 &invalid,
                 &D3D11_MAPPED_SUBRESOURCE::default(),
                 SurfaceConversionOptions::default(),
+                ReadbackConversion::Standard,
             ),
             Err(CaptureError::UnsupportedFormat(_))
         ));
@@ -1507,11 +1528,61 @@ mod tests {
                 force_opaque_alpha: false,
                 ..SurfaceConversionOptions::default()
             },
+            ReadbackConversion::Standard,
         )
         .unwrap();
         assert_ne!(frame.as_bytes().as_ptr(), pointer);
         assert_eq!(frame.as_bytes(), &[0x7f; 16]);
         assert_eq!(previous.as_bytes(), &[0x5a; 16]);
+    }
+
+    #[test]
+    fn parallel_opaque_readback_preserves_rgb_and_ignores_staging_padding() {
+        let (width, height) = (2049usize, 513usize);
+        let pitch = width * 4 + 32;
+        let mut source = vec![0x77_u8; pitch * height];
+        for (y, row) in source.chunks_exact_mut(pitch).enumerate() {
+            for (x, pixel) in row[..width * 4].chunks_exact_mut(4).enumerate() {
+                pixel.copy_from_slice(&[(x * 3) as u8, (y * 7) as u8, (x + y) as u8, 17]);
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width as u32,
+            Height: height as u32,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            ..Default::default()
+        };
+        let mapped = D3D11_MAPPED_SUBRESOURCE {
+            pData: source.as_mut_ptr().cast(),
+            RowPitch: pitch as u32,
+            DepthPitch: source.len() as u32,
+        };
+        let options = SurfaceConversionOptions {
+            force_opaque_alpha: true,
+            ..Default::default()
+        };
+        let mut standard = Frame::empty();
+        let mut fused = Frame::empty();
+        copy_mapped_surface_to_frame(
+            &mut standard,
+            &desc,
+            &mapped,
+            options,
+            ReadbackConversion::Standard,
+        )
+        .unwrap();
+        copy_mapped_surface_to_frame(
+            &mut fused,
+            &desc,
+            &mapped,
+            options,
+            ReadbackConversion::ParallelOpaqueRgba,
+        )
+        .unwrap();
+        assert_eq!(fused.dimensions(), standard.dimensions());
+        assert_eq!(fused.pixel_format(), standard.pixel_format());
+        assert_eq!(fused.as_bytes(), standard.as_bytes());
+        assert!(fused.as_bytes().chunks_exact(4).all(|p| p[3] == 255));
     }
 
     fn item(x: usize, y: usize, width: usize, height: usize) -> DirtyRectWorkItem {

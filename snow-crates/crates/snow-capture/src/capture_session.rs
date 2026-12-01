@@ -2062,10 +2062,12 @@ impl CaptureSession {
                             config,
                             &entry.monitor,
                         ))?;
-                    attempt.finish(
+                    let result = attempt.finish(
                         capturer.capture_with_history_hint(reuse_frame, reuse_has_history),
                         |_| true,
-                    )?
+                    )?;
+                    out_frame.metadata.backend_kind = capturer.backend_kind();
+                    result
                 };
 
                 copy_region_rgba(&monitor_frame, entry.blit, &mut out_frame)?;
@@ -3935,6 +3937,48 @@ mod tests {
 
         let recorded = inferred_history.lock().unwrap().clone();
         assert_eq!(recorded, vec![false, true, true]);
+        Ok(())
+    }
+
+    #[test]
+    fn region_full_frame_fallback_reports_the_backend_that_supplied_the_pixels() -> CaptureResult<()>
+    {
+        use crate::backend::CaptureBackendKind;
+
+        struct SwitchingCapturer(CaptureBackendKind);
+        impl MonitorCapturer for SwitchingCapturer {
+            fn backend_kind(&self) -> CaptureBackendKind {
+                self.0
+            }
+
+            // The default region methods decline the blit. Only full-frame
+            // acquisition selects the fallback backend.
+            fn capture(&mut self, _reuse: Option<Frame>) -> CaptureResult<Frame> {
+                self.0 = CaptureBackendKind::DxgiDuplication;
+                Frame::from_rgba8(4, 4, [23, 53, 109, 255].repeat(16))
+            }
+        }
+
+        let backend = MockBackend::new(Default::default());
+        let monitor = backend.monitor.key();
+        let mut session = CaptureSession::builder()
+            .target(CaptureTarget::Region(CaptureRegion::new(1, 1, 2, 2)?))
+            .capture_mode(CaptureMode::Continuous)
+            .with_backend(Arc::new(backend))
+            .build()?;
+        session.region_runtime_mut().capturers.capturers.insert(
+            monitor,
+            Box::new(SwitchingCapturer(
+                CaptureBackendKind::WindowsGraphicsCapture,
+            )),
+        );
+
+        let frame = session.capture()?;
+        assert_eq!(frame.as_bytes(), [23, 53, 109, 255].repeat(4));
+        assert_eq!(
+            frame.metadata().backend_kind(),
+            CaptureBackendKind::DxgiDuplication
+        );
         Ok(())
     }
 

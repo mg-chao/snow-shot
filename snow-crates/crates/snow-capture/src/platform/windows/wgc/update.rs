@@ -207,7 +207,7 @@ impl CanonicalSurface {
         }
     }
 
-    /// Publish a complete one-shot source held by the worker through readback.
+    /// Publish a complete pool source whose frame the worker retains through readback.
     pub fn borrow_complete(
         &mut self,
         source: &ID3D11Texture2D,

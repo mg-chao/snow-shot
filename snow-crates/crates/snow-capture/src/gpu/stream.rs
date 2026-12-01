@@ -85,6 +85,20 @@ fn publish_frame(
     }
 }
 
+fn wait_for_fixed_capture(
+    cadence: &mut AlignedCaptureCadence,
+    commands: &crossbeam_channel::Receiver<()>,
+    now: Instant,
+    limit: impl FnOnce(Duration) -> Duration,
+) -> bool {
+    !cadence.wait_interruptibly(now, |wait| {
+        !matches!(
+            commands.recv_timeout(limit(wait)),
+            Err(crossbeam_channel::RecvTimeoutError::Timeout)
+        )
+    })
+}
+
 pub struct GpuCaptureStream {
     queue: Arc<StreamQueue<GpuCaptureEvent>>,
     stopped: Arc<AtomicBool>,
@@ -356,9 +370,8 @@ impl GpuCaptureStream {
                         cadence.next = 0;
                         previous_origin = requested_origin;
                     }
-                    let wait = limit(cadence.wait(Instant::now()));
-                    if !wait.is_zero() {
-                        let _ = commands.recv_timeout(wait);
+                    if !wait_for_fixed_capture(&mut cadence, &commands, Instant::now(), limit) {
+                        continue;
                     }
                     if worker_stopped.load(Ordering::Acquire)
                         || worker_paused.load(Ordering::Acquire)
@@ -556,5 +569,40 @@ mod first_delivery_tests {
             .unwrap(),
             ("stream", 17)
         );
+    }
+
+    #[test]
+    fn fixed_capture_waits_for_the_next_slot_after_a_120_hz_refresh() {
+        let (signal, commands) = crossbeam_channel::bounded(1);
+        let origin = Instant::now();
+        let mut cadence = AlignedCaptureCadence {
+            origin,
+            fps: 60,
+            next: 0,
+        };
+        let first_slot = origin + Duration::from_nanos(4_166_667);
+        assert!(wait_for_fixed_capture(
+            &mut cadence,
+            &commands,
+            origin,
+            |delay| {
+                assert_eq!(delay, first_slot - origin);
+                Duration::ZERO
+            }
+        ));
+
+        let refresh = first_slot + Duration::from_nanos(8_333_333);
+        let wait = |cadence: &mut AlignedCaptureCadence| {
+            wait_for_fixed_capture(cadence, &commands, refresh, |delay| {
+                assert_eq!(delay, Duration::from_nanos(8_333_334));
+                Duration::ZERO
+            })
+        };
+
+        signal.send(()).unwrap();
+        assert!(!wait(&mut cadence));
+        assert_eq!(cadence.next, 1);
+        assert!(wait(&mut cadence));
+        assert_eq!(cadence.next, 2);
     }
 }

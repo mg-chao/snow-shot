@@ -18,7 +18,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
     DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR, IDXGIDevice,
@@ -57,7 +59,7 @@ mod transport;
 mod update;
 
 use readback::{DeliveredGeneration, ReadbackPipeline, ReadbackTarget};
-use transport::{DrainPolicy, FramePacket, FrameTransport};
+use transport::{DrainPolicy, FrameBatch, FramePacket, FrameTransport};
 use update::{ApplyOutcome, CanonicalFrameMetadata, CanonicalSurface};
 
 const WGC_FRAME_TIMEOUT: Duration = Duration::from_millis(250);
@@ -653,6 +655,30 @@ impl SourcePhase {
             Self::Complete | Self::BaselineForOrdered => DrainPolicy::CompleteLatest,
         }
     }
+
+    fn drain_for_pump<T>(
+        self,
+        transport: &FrameTransport<T>,
+        capture_mode: CaptureMode,
+        borrowed: Option<&T>,
+        pending_snapshot: &mut Option<T>,
+        copies_complete: impl FnOnce() -> CaptureResult<bool>,
+    ) -> CaptureResult<FrameBatch<T>> {
+        // Leave newer packets queued while a timed-out copy still uses the
+        // borrowed surface. A caller can retry reading that same generation.
+        if capture_mode == CaptureMode::Continuous && borrowed.is_some() && !copies_complete()? {
+            return transport.drain(DrainPolicy::StatusOnly);
+        }
+
+        let mut batch = transport.drain(self.drain_policy())?;
+        if self == Self::Complete {
+            let snapshot = pending_snapshot.take();
+            if batch.frames.is_empty() {
+                batch.frames.extend(snapshot);
+            }
+        }
+        Ok(batch)
+    }
 }
 
 struct WgcWorker {
@@ -687,7 +713,7 @@ struct WgcWorker {
     last_delivery: Option<DeliveredGeneration>,
     pending_complete_snapshot: Option<FramePacket>,
     // The frame pool owns the borrowed texture. Return this packet after
-    // readback and before recreating or closing the pool.
+    // readback when replacing its source or recreating or closing the pool.
     borrowed_complete_frame: Option<FramePacket>,
     #[cfg(feature = "stage-timing")]
     record_stage_timings: bool,
@@ -918,12 +944,7 @@ impl WgcWorker {
                 let _ = response.send((frame, result));
             }
             WorkerCommand::SetCaptureMode { mode, response } => {
-                self.capture_mode = mode;
-                let result = if mode == CaptureMode::Continuous {
-                    self.pump_frames()
-                } else {
-                    Ok(())
-                };
+                let result = self.configure_capture_mode(mode);
                 let _ = response
                     .send(result.map_err(|error| normalize_device_error(&self.device, error)));
             }
@@ -985,18 +1006,33 @@ impl WgcWorker {
                     }
                     None => self.acquisition.check().and_then(|()| capture(self)),
                 };
-                if self.borrowed_complete_frame.is_some() {
-                    if result.is_err() {
-                        self.flush_context();
+                let result = finish_borrowed_capture(self.capture_mode, result, |failed| {
+                    if self.borrowed_complete_frame.is_some() {
+                        if failed {
+                            self.flush_context();
+                        }
+                        self.invalidate_capture_source();
                     }
-                    self.invalidate_capture_source();
-                }
+                });
                 result.map_err(|error| normalize_device_error(&self.device, error))
             },
         )
     }
 
+    fn configure_capture_mode(&mut self, mode: CaptureMode) -> CaptureResult<()> {
+        if mode != self.capture_mode && self.borrowed_complete_frame.is_some() {
+            self.wait_for_borrowed_readback()?;
+            self.invalidate_capture_source();
+        }
+        self.capture_mode = mode;
+        if mode == CaptureMode::Continuous {
+            self.pump_frames()?;
+        }
+        Ok(())
+    }
+
     fn configure_update_mode(&mut self, mode: WgcUpdateMode) -> CaptureResult<()> {
+        self.wait_for_borrowed_readback()?;
         self.update_mode = mode;
         self.ordered_health.reset();
         self.resynchronize()
@@ -1061,13 +1097,27 @@ impl WgcWorker {
         unsafe { self.context.Flush() };
     }
 
+    fn wait_for_borrowed_readback(&mut self) -> CaptureResult<()> {
+        if self.borrowed_complete_frame.is_some() {
+            self.readback
+                .wait_for_pending_copies(&self.acquisition, &self.context)?;
+        }
+        Ok(())
+    }
+
     fn pump_frames(&mut self) -> CaptureResult<()> {
-        let transport::FrameBatch {
-            mut frames,
+        let FrameBatch {
+            frames,
             overflowed,
             discarded,
             closed,
-        } = self.transport.drain(self.source_phase.drain_policy())?;
+        } = self.source_phase.drain_for_pump(
+            &self.transport,
+            self.capture_mode,
+            self.borrowed_complete_frame.as_ref(),
+            &mut self.pending_complete_snapshot,
+            || self.readback.pending_copies_complete(&self.context),
+        )?;
         if closed {
             self.closed = true;
         }
@@ -1075,16 +1125,6 @@ impl WgcWorker {
             drop(frames);
             self.handle_ordered_fault(OrderedFault::Continuity)?;
             return Ok(());
-        }
-
-        if self.source_phase == SourcePhase::Complete {
-            if frames.is_empty() {
-                if let Some(packet) = self.pending_complete_snapshot.take() {
-                    frames.push(packet);
-                }
-            } else {
-                self.pending_complete_snapshot = None;
-            }
         }
 
         let mut packets = frames.into_iter();
@@ -1233,7 +1273,15 @@ impl WgcWorker {
             }
         }
 
-        let borrow = self.capture_mode == CaptureMode::Snapshot
+        let recording_borrow = self.capture_mode == CaptureMode::Continuous
+            && self.shared_device.is_none()
+            && self.source_phase == SourcePhase::Complete
+            && self.update_mode != WgcUpdateMode::OrderedIncremental
+            && self
+                .readback
+                .target()
+                .is_some_and(|target| can_borrow_recording_region(target, &source_desc));
+        let snapshot_borrow = self.capture_mode == CaptureMode::Snapshot
             && self.source_phase == SourcePhase::Complete
             && self.acquisition.is_one_shot()
             && self.borrowed_complete_frame.is_none()
@@ -1241,7 +1289,10 @@ impl WgcWorker {
             && self.readback.target().is_some_and(|target| {
                 can_read_direct_snapshot(target, &source_desc, self.gpu_hdr_conversion_enabled)
             });
-        let outcome = if borrow {
+        if self.borrowed_complete_frame.is_some() {
+            self.invalidate_capture_source();
+        }
+        let outcome = if snapshot_borrow || recording_borrow {
             let packet = self.borrowed_complete_frame.insert(packet);
             self.canonical.borrow_complete(
                 &texture,
@@ -1250,9 +1301,6 @@ impl WgcWorker {
                 packet.received_at,
             )?
         } else {
-            if self.borrowed_complete_frame.is_some() {
-                self.invalidate_capture_source();
-            }
             self.canonical.apply(
                 &self.device,
                 &self.context,
@@ -1271,7 +1319,11 @@ impl WgcWorker {
                 if self.capture_mode == CaptureMode::Snapshot && self.readback.target().is_some() {
                     self.acquisition.acquired_native_frame()?;
                 }
-                self.prefetch_current(&metadata)?;
+                // Continuous borrowed frames can arrive between reads. Submit
+                // their copy only when the caller reads the selected frame.
+                if !recording_borrow {
+                    self.prefetch_current(&metadata)?;
+                }
                 Ok(FrameProcessing::Updated)
             }
             ApplyOutcome::Duplicate => Ok(FrameProcessing::Ignored),
@@ -1669,6 +1721,18 @@ impl WgcWorker {
     }
 }
 
+fn finish_borrowed_capture<T>(
+    mode: CaptureMode,
+    result: CaptureResult<T>,
+    return_frame: impl FnOnce(bool),
+) -> CaptureResult<T> {
+    // A continuous capture can retry the submission on a static desktop.
+    if mode == CaptureMode::Snapshot {
+        return_frame(result.is_err());
+    }
+    result
+}
+
 fn invalidate_source_and_return_frame<T>(
     frame: Option<T>,
     invalidate_source: impl FnOnce(),
@@ -1708,6 +1772,19 @@ fn can_read_direct_snapshot(
                 && crop_pixels <= source_pixels / 4
         }
     }
+}
+
+fn can_borrow_recording_region(target: ReadbackTarget, source: &D3D11_TEXTURE2D_DESC) -> bool {
+    let ReadbackTarget::Region(blit) = target else {
+        return false;
+    };
+    source.Format == DXGI_FORMAT_B8G8R8A8_UNORM
+        && source.SampleDesc.Count == 1
+        && source.ArraySize == 1
+        && source.MipLevels == 1
+        && (source.Width, source.Height) == (3840, 2160)
+        && (blit.width, blit.height) == (source.Width, source.Height)
+        && (blit.src_x, blit.src_y, blit.dst_x, blit.dst_y) == (0, 0, 0, 0)
 }
 
 impl Drop for WgcWorker {
@@ -2167,6 +2244,51 @@ mod tests {
         let view = track("source view");
         invalidate_source_and_return_frame(Some(track("frame")), || drop(texture), || drop(view));
         assert_eq!(*order.borrow(), ["texture", "source view", "frame"]);
+    }
+
+    #[test]
+    fn direct_recording_borrow_requires_an_exact_single_sample_sdr_region() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+
+        let mut source = D3D11_TEXTURE2D_DESC {
+            Width: 3840,
+            Height: 2160,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            ..Default::default()
+        };
+        let blit = CaptureBlitRegion {
+            src_x: 0,
+            src_y: 0,
+            width: 3840,
+            height: 2160,
+            dst_x: 0,
+            dst_y: 0,
+        };
+        let target = ReadbackTarget::Region(blit);
+        assert!(can_borrow_recording_region(target, &source));
+        assert!(!can_borrow_recording_region(ReadbackTarget::Full, &source));
+        assert!(!can_borrow_recording_region(
+            ReadbackTarget::Region(CaptureBlitRegion {
+                width: 1920,
+                ..blit
+            }),
+            &source
+        ));
+        assert!(!can_borrow_recording_region(
+            ReadbackTarget::Region(CaptureBlitRegion { dst_x: 1, ..blit }),
+            &source
+        ));
+        source.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        assert!(!can_borrow_recording_region(target, &source));
+        source.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        source.SampleDesc.Count = 2;
+        assert!(!can_borrow_recording_region(target, &source));
     }
 
     #[test]

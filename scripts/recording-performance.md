@@ -112,9 +112,12 @@ publication. It is not a measurement of physical display scanout.
 Schema 9 adds `encode_threads_override` to run metadata (`None` for omitted,
 `Some(0)` for explicit automatic worker selection). The existing numeric
 `encode_threads` metadata remains for compatibility. `effective_resize_threads`
-reports the largest worker count selected for a composed frame; an automatic
-pool whose backend/geometry rule never matches reports one. Pool size and the
-eligibility rule are fixed before startup and do not retune during recording.
+reports the largest worker count selected for a composed frame. An automatic
+pool whose backend or geometry rule never matches reports one. For fixed
+4K-to-1080p software H.264 recording at 60 fps with WGC preferred, the automatic
+resize policy selects two workers for WGC and four for DXGI fallback. If a
+worker pool cannot start during a backend change, resizing continues with the
+current pool.
 
 Write an options JSON with `common_args`, `baseline_args`, and `candidate_args`.
 For synchronous versus asynchronous software H.264 at 60 fps:
@@ -319,6 +322,14 @@ above before claiming throughput changes, preserving source and binary hashes
 and feature settings.
 
 ## Deferred conversion and empty GPU overlays
+
+With `--quality`, the deferred recording benchmark compares the first decoded
+RGB frame of the source and the clean output. For a measured export with effects
+and playback overlays disabled, the CSV records the result in
+`source_reencode_psnr_db`. When effects or overlays are enabled, it records
+`clean_rerender_first_frame_psnr_db` from a separate export with both disabled.
+That export can coalesce additional frames. Timing and encoder columns always
+describe the measured export.
 
 Deferred Windows 3840x2160/60-fps MP4 H.264 exports with automatic threads,
 VeryFast, and x264-first selection cap the software encoder at four workers.

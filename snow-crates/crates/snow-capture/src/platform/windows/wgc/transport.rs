@@ -18,6 +18,7 @@ fn is_empty_pool_result(error: &windows::core::Error) -> bool {
 pub(super) enum DrainPolicy {
     CompleteLatest,
     Ordered,
+    StatusOnly,
 }
 
 struct BoundedFrameQueue<T> {
@@ -162,6 +163,14 @@ impl<T> FrameTransport<T> {
         let (mut drained, error) = {
             let mut queue = self.lock_queue()?;
             let error = queue.failure.take();
+            if policy == DrainPolicy::StatusOnly && error.is_none() {
+                return Ok(FrameBatch {
+                    frames: Vec::new(),
+                    overflowed: false,
+                    discarded: 0,
+                    closed: queue.closed,
+                });
+            }
             (queue.drain(), error)
         };
         if let Some((error, context)) = error {
@@ -590,6 +599,82 @@ mod tests {
         assert_eq!(batch.frames.len(), 2);
         drop(batch);
         fixture.assert_released(3);
+    }
+
+    #[test]
+    fn status_only_drain_reports_closure_and_preserves_queued_frames() {
+        let (notifications, _) = crossbeam_channel::bounded(1);
+        let transport = FrameTransport::new(2, notifications);
+        let access = transport.try_acquire_pool().unwrap();
+        for frame in 1..=3 {
+            assert!(access.admit(frame).unwrap());
+        }
+        drop(access);
+        assert!(!transport.drain(DrainPolicy::StatusOnly).unwrap().closed);
+        transport.mark_closed();
+        let status = transport.drain(DrainPolicy::StatusOnly).unwrap();
+        assert!(status.closed);
+        assert!(status.frames.is_empty());
+        let batch = transport.drain(DrainPolicy::Ordered).unwrap();
+        assert!(batch.overflowed);
+        assert_eq!(batch.frames, [2, 3]);
+    }
+
+    #[test]
+    fn pump_keeps_borrowed_frame_until_pending_readback_completes() -> CaptureResult<()> {
+        use super::super::{CaptureMode, SourcePhase, invalidate_source_and_return_frame};
+
+        let fixture = TrackedTransport::new(2, 0);
+        let mut borrowed = Some(fixture.frame());
+        let access = fixture.transport.try_acquire_pool().unwrap();
+        assert!(access.admit(fixture.frame())?);
+        drop(access);
+
+        let pump = |borrowed: &mut Option<TrackedFrame>, copies_complete| {
+            let mut batch = SourcePhase::Complete.drain_for_pump(
+                &fixture.transport,
+                CaptureMode::Continuous,
+                borrowed.as_ref(),
+                &mut None,
+                || Ok(copies_complete),
+            )?;
+            if let Some(replacement) = batch.frames.pop() {
+                invalidate_source_and_return_frame(borrowed.take(), || {}, || {});
+                *borrowed = Some(replacement);
+            }
+            Ok::<_, CaptureError>(())
+        };
+
+        pump(&mut borrowed, false)?;
+        fixture.assert_released(0);
+
+        pump(&mut borrowed, true)?;
+        fixture.assert_released(1);
+        drop(borrowed);
+        fixture.assert_released(2);
+        Ok(())
+    }
+
+    #[test]
+    fn status_only_drain_surfaces_callback_failure_before_closure() {
+        let fixture = TrackedTransport::new(2, 0);
+        let access = fixture.transport.try_acquire_pool().unwrap();
+        access.record_failure(CaptureError::AccessLost, None);
+        assert!(access.admit(fixture.frame()).unwrap());
+        fixture.transport.mark_closed();
+        drop(access);
+        assert!(matches!(
+            fixture.transport.drain(DrainPolicy::StatusOnly),
+            Err(CaptureError::AccessLost)
+        ));
+        fixture.assert_released(1);
+        assert!(
+            fixture
+                .transport
+                .drain(DrainPolicy::StatusOnly)
+                .unwrap()
+                .closed
+        );
     }
 
     #[test]

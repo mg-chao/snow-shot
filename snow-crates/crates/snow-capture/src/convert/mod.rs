@@ -1628,6 +1628,39 @@ unsafe fn memcpy_rgba_unchecked(src: *const u8, dst: *mut u8, pixel_count: usize
     }
 }
 
+/// Copy an RGBA staging surface and make alpha opaque in the same pass.
+///
+/// # Safety
+/// The mapped source and writable destination must remain valid and disjoint
+/// until all conversion jobs return.
+#[cfg(windows)]
+pub(crate) unsafe fn copy_mapped_opaque_rgba(layout: SurfaceLayout) {
+    #[cfg(feature = "stage-timing")]
+    crate::pixel_counters::conversion();
+    layout.assert_pitches(4);
+    let parallel = ParallelConfig {
+        min_pixels: BGRA_PARALLEL_MIN_PIXELS,
+        min_chunk_pixels: BGRA_PARALLEL_MIN_CHUNK_PIXELS,
+        max_workers: 4,
+    };
+    if let Some(chunks) = maybe_parallel_row_chunks(layout, parallel, layout.total_pixels()) {
+        unsafe { run_rows_parallel(layout, copy_opaque_rgba_row, chunks, parallel.max_workers) };
+    } else {
+        unsafe { run_rows_serial(layout, copy_opaque_rgba_row) };
+    }
+}
+
+#[cfg(windows)]
+unsafe fn copy_opaque_rgba_row(src: *const u8, dst: *mut u8, pixel_count: usize) {
+    let src = src.cast::<u32>();
+    let dst = dst.cast::<u32>();
+    let opaque = u32::from_ne_bytes([0, 0, 0, 255]);
+    for x in 0..pixel_count {
+        let pixel = unsafe { src.add(x).read_unaligned() };
+        unsafe { dst.add(x).write_unaligned(pixel | opaque) };
+    }
+}
+
 unsafe fn copy_bgra_opaque_unchecked(src: *const u8, dst: *mut u8, pixel_count: usize) {
     unsafe {
         std::ptr::copy_nonoverlapping(src, dst, pixel_count * 4);

@@ -19,6 +19,10 @@ use crate::platform::windows::{duplication, monitor, wgc};
 mod stream;
 pub use stream::{GpuCaptureEvent, GpuCaptureStream};
 
+/// Immutable output textures per source. Recording can retain the current frame,
+/// two inbox frames, and two stream frames while the next acquisition runs.
+pub const OUTPUT_TEXTURE_LEASES: usize = 6;
+
 #[derive(Clone)]
 pub struct GpuCapturedFrame {
     pub layers: Vec<VideoLayer>,

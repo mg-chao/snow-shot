@@ -94,6 +94,16 @@ impl ReadbackSlot {
     fn invalidate_submission(&mut self) {
         self.metadata = None;
     }
+
+    fn complete_copy(
+        &mut self,
+        ready: impl FnOnce(&Self) -> CaptureResult<bool>,
+    ) -> CaptureResult<bool> {
+        if self.query_pending && ready(self)? {
+            self.query_pending = false;
+        }
+        Ok(!self.query_pending)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +161,36 @@ impl ReadbackPipeline {
             slot.invalidate_submission();
         }
         self.next_slot = 0;
+    }
+
+    pub fn pending_copies_complete(
+        &mut self,
+        context: &ID3D11DeviceContext,
+    ) -> CaptureResult<bool> {
+        self.complete_pending_copies(|slot| slot_ready(context, slot))
+    }
+
+    pub fn wait_for_pending_copies(
+        &mut self,
+        acquisition: &Acquisition,
+        context: &ID3D11DeviceContext,
+    ) -> CaptureResult<()> {
+        self.complete_pending_copies(|slot| {
+            wait_for_slot(acquisition, context, slot).map(|()| true)
+        })?;
+        Ok(())
+    }
+
+    fn complete_pending_copies(
+        &mut self,
+        mut ready: impl FnMut(&ReadbackSlot) -> CaptureResult<bool>,
+    ) -> CaptureResult<bool> {
+        for slot in &mut self.slots {
+            if !slot.complete_copy(&mut ready)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn contains(&self, epoch: u64, generation: u64, target: ReadbackTarget) -> bool {
@@ -356,9 +396,9 @@ impl ReadbackPipeline {
             })
             .ok_or(CaptureError::Timeout)?;
         let readback_wait_begin = stage_checkpoint();
-        wait_for_slot(acquisition, context, &self.slots[slot_index])?;
+        self.slots[slot_index]
+            .complete_copy(|slot| wait_for_slot(acquisition, context, slot).map(|()| true))?;
         stage_record_since("wgc.readback_wait", readback_wait_begin);
-        self.slots[slot_index].query_pending = false;
 
         let metadata = self.slots[slot_index]
             .metadata
@@ -428,6 +468,7 @@ impl ReadbackPipeline {
                 &metadata.staging_desc,
                 destination,
                 options,
+                surface::ReadbackConversion::Standard,
                 "failed to map WGC full-frame readback",
             ),
             ReadbackTarget::Region(blit)
@@ -444,6 +485,7 @@ impl ReadbackPipeline {
                     &metadata.staging_desc,
                     destination,
                     options,
+                    surface::ReadbackConversion::Standard,
                     "failed to map WGC region readback",
                 )
             }
@@ -801,6 +843,73 @@ fn intersect_with_region(rect: DirtyRect, blit: CaptureBlitRegion) -> Option<Dir
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_readback_retries_a_timed_out_copy_without_another_frame() -> anyhow::Result<()> {
+        use crate::backend::CaptureMode;
+        use snow_d3d11::SharedDevice;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4};
+
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let device = SharedDevice::create_compute(&unsafe { factory.EnumWarpAdapter()? })?;
+        let context = device.context();
+        let source = device.texture(4, 3, DXGI_FORMAT_B8G8R8A8_UNORM, 0)?;
+        let pixels = [23u8, 61, 107, 255].repeat(12);
+        unsafe {
+            context.UpdateSubresource(source.raw(), 0, None, pixels.as_ptr().cast(), 16, 0);
+        }
+        let mut canonical = super::super::CanonicalSurface::new();
+        canonical.borrow_complete(source.raw(), source.desc(), 123, Instant::now())?;
+        let metadata = canonical.latest().unwrap().clone();
+        let target = ReadbackTarget::Region(CaptureBlitRegion {
+            src_x: 0,
+            src_y: 0,
+            width: 4,
+            height: 3,
+            dst_x: 0,
+            dst_y: 0,
+        });
+        let mut readback = ReadbackPipeline::new();
+        let acquisition = Acquisition::default();
+        readback.ensure_submitted(
+            &acquisition,
+            device.device(),
+            context,
+            source.raw(),
+            source.desc(),
+            None,
+            &metadata,
+            target,
+        )?;
+
+        let timeout = readback.complete_pending_copies(|_| Err(CaptureError::Timeout));
+        let result =
+            super::super::finish_borrowed_capture(CaptureMode::Continuous, timeout, |_| {
+                canonical.invalidate();
+                readback.invalidate_submissions();
+            });
+        assert!(matches!(result, Err(CaptureError::Timeout)));
+        assert!(!readback.complete_pending_copies(|_| Ok(false))?);
+        assert!(canonical.has_baseline());
+        assert!(readback.contains(metadata.epoch, metadata.generation, target));
+
+        let mut frame = Frame::from_rgba8(4, 3, vec![0; pixels.len()])?;
+        let delivery = readback.read_into(
+            &acquisition,
+            context,
+            metadata.epoch,
+            metadata.generation,
+            target,
+            &mut frame,
+            None,
+            false,
+        )?;
+        assert_eq!(delivery.system_relative_time_hns, 123);
+        assert_eq!(frame.as_bytes(), [107, 61, 23, 255].repeat(12));
+        assert!(readback.pending_copies_complete(context)?);
+        Ok(())
+    }
 
     #[test]
     fn region_dirty_rects_are_clipped_and_made_local() {

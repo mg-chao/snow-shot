@@ -1,7 +1,7 @@
 use super::*;
 use crate::gpu::{
-    GpuMonitorFrame, acquire_conversion_output, copy_texture_region, follow_native_crop,
-    native_crop,
+    GpuMonitorFrame, OUTPUT_TEXTURE_LEASES, acquire_conversion_output, copy_texture_region,
+    follow_native_crop, native_crop,
 };
 use snow_d3d11::{Rect, SharedDevice, Texture, TexturePool};
 
@@ -36,8 +36,8 @@ impl GpuDxgiCapturer {
         Ok(Self {
             output: monitor.output.clone(),
             duplication,
-            native: TexturePool::new(device.clone(), 6),
-            converted: TexturePool::new(device.clone(), 6),
+            native: TexturePool::new(device.clone(), OUTPUT_TEXTURE_LEASES),
+            converted: TexturePool::new(device.clone(), OUTPUT_TEXTURE_LEASES),
             hdr: hdr_to_sdr_params(monitor.hdr_metadata),
             device,
             latest: None,

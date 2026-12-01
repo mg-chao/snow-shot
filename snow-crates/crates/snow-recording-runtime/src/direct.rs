@@ -389,7 +389,11 @@ impl DirectRecordingConfig {
             && self.output_dimensions() == (1920, 1080)
             && supported_encoder
         {
-            4
+            if opened_encoder == ("libx264", false) && self.wgc_software_60fps_downscale_domain() {
+                2
+            } else {
+                4
+            }
         } else {
             current
         }
@@ -415,6 +419,24 @@ impl DirectRecordingConfig {
                 self.capture_backend,
                 CaptureBackendKind::Auto | CaptureBackendKind::DxgiDuplication
             )
+    }
+
+    fn wgc_software_60fps_downscale_domain(&self) -> bool {
+        cfg!(windows)
+            && self.capture_backend == CaptureBackendKind::WindowsGraphicsCapture
+            && !self.prefer_hardware_encoder
+            && self.fixed_60fps_downscale_domain()
+    }
+
+    fn fixed_60fps_downscale_domain(&self) -> bool {
+        !self.follow_mouse
+            && self.format == ExportFormat::Mp4
+            && self.codec == VideoCodec::H264
+            && self.preset == VideoEncodingSpeed::VeryFast
+            && self.capture_fps == 60
+            && self.output_fps == 60
+            && (self.region.width, self.region.height) == (3840, 2160)
+            && self.output_dimensions() == (1920, 1080)
     }
 }
 
@@ -668,6 +690,10 @@ impl DirectRecordingSession {
         let mut config = self.config.streaming_config();
         if self.encode_threads_explicit {
             config.encode_threads = self.encode_threads;
+        } else if self.config.wgc_software_60fps_downscale_domain()
+            && DirectRecordingConfig::available_physical_workers() >= 12
+        {
+            config.encode_threads = 8;
         }
         config
     }
@@ -872,15 +898,7 @@ impl DirectRecordingSession {
         }
 
         let resize_pool = if self.resize_threads > 1 {
-            Some(
-                rayon::ThreadPoolBuilder::new()
-                    .start_handler(|_| snow_core::qos::apply_current_thread())
-                    .num_threads(usize::from(self.resize_threads))
-                    .build()
-                    .map_err(|error| {
-                        ScreenRecorderError::Encode(format!("resize pool: {error}"))
-                    })?,
-            )
+            Some(open_resize_pool(usize::from(self.resize_threads))?)
         } else {
             None
         };
@@ -1144,26 +1162,17 @@ impl DirectRecordingSession {
                             DirectRecordingConfig::available_physical_workers(),
                         );
                         if selected != initial_resize_threads {
-                            // Resolve and allocate the pool before acknowledging
-                            // startup. Auto capture may not have produced a frame
-                            // yet. An immutable eligibility rule restricts pool
-                            // use to actual DXGI frames at the measured geometry;
-                            // fallback and later geometry changes use the original
-                            // serial path without retuning or replacing the pool.
+                            // Allocate the pool before acknowledging startup and
+                            // check actual backend and geometry at composition.
                             compositor.resize_domain = Some(ResizeFrameDomain {
                                 source: (config.region.width, config.region.height),
                                 output: config.output_dimensions(),
                             });
-                            compositor.resize_pool = Some(
-                                rayon::ThreadPoolBuilder::new()
-                                    .start_handler(|_| snow_core::qos::apply_current_thread())
-                                    .num_threads(usize::from(selected))
-                                    .build()
-                                    .map_err(|error| {
-                                        let message = format!("resize pool: {error}");
-                                        ScreenRecorderError::Encode(message)
-                                    })?,
-                            );
+                            if selected == 2 && config.wgc_software_60fps_downscale_domain() {
+                                compositor.resize_backend =
+                                    Some(CaptureBackendKind::WindowsGraphicsCapture);
+                            }
+                            compositor.resize_pool = Some(open_resize_pool(usize::from(selected))?);
                         }
                     }
                     let _ = ready_tx.send(());
@@ -2739,6 +2748,37 @@ fn drain_click_observations(
     }
 }
 
+fn open_resize_pool(threads: usize) -> Result<rayon::ThreadPool> {
+    rayon::ThreadPoolBuilder::new()
+        .start_handler(|_| snow_core::qos::apply_current_thread())
+        .num_threads(threads)
+        .build()
+        .map_err(|error| ScreenRecorderError::Encode(format!("resize pool: {error}")))
+}
+
+fn update_wgc_resize_pool(
+    last_backend: &mut CaptureBackendKind,
+    backend: CaptureBackendKind,
+    pool: &mut rayon::ThreadPool,
+    open: impl FnOnce(usize) -> Result<rayon::ThreadPool>,
+) {
+    if *last_backend == backend {
+        return;
+    }
+    let workers = match backend {
+        CaptureBackendKind::WindowsGraphicsCapture => 2,
+        CaptureBackendKind::DxgiDuplication => 4,
+        _ => return,
+    };
+    // Try once per backend change. The current pool can resize either source.
+    *last_backend = backend;
+    if pool.current_num_threads() != workers
+        && let Ok(replacement) = open(workers)
+    {
+        *pool = replacement;
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ResizeFrameDomain {
     source: (u32, u32),
@@ -2746,7 +2786,7 @@ struct ResizeFrameDomain {
 }
 
 impl ResizeFrameDomain {
-    fn permits_restoration(
+    fn permits_windows_backend(
         self,
         backend: CaptureBackendKind,
         source: (u32, u32),
@@ -2775,6 +2815,7 @@ struct VisualCompositor {
     resize_plan: Option<RecordingResizePlan>,
     resize_pool: Option<rayon::ThreadPool>,
     resize_domain: Option<ResizeFrameDomain>,
+    resize_backend: Option<CaptureBackendKind>,
     effective_resize_threads: usize,
     background_sequence: Option<u64>,
     #[cfg(any(test, feature = "bench-synthetic-input"))]
@@ -2809,6 +2850,7 @@ impl VisualCompositor {
             resize_plan: None,
             resize_pool: None,
             resize_domain: None,
+            resize_backend: None,
             effective_resize_threads: 1,
             background_sequence: None,
             #[cfg(any(test, feature = "bench-synthetic-input"))]
@@ -2942,15 +2984,21 @@ impl VisualCompositor {
             .trail
             .set_lifetime_ms(effects.mouse_trail_duration_ms);
         let source_size = frame.dimensions();
-        let resize_pool = self.resize_pool.as_ref().filter(|_| {
-            self.resize_domain.is_none_or(|domain| {
-                domain.permits(
-                    frame.metadata().backend_kind(),
-                    source_size,
-                    self.output_size,
-                )
-            })
+        let backend = frame.metadata().backend_kind();
+        let use_resize_pool = self.resize_domain.is_none_or(|domain| {
+            if self.resize_backend.is_some() {
+                domain.permits_windows_backend(backend, source_size, self.output_size)
+            } else {
+                domain.permits(backend, source_size, self.output_size)
+            }
         });
+        if use_resize_pool
+            && let (Some(last_backend), Some(pool)) =
+                (&mut self.resize_backend, &mut self.resize_pool)
+        {
+            update_wgc_resize_pool(last_backend, backend, pool, open_resize_pool);
+        }
+        let resize_pool = self.resize_pool.as_ref().filter(|_| use_resize_pool);
         self.effective_resize_threads = self
             .effective_resize_threads
             .max(resize_pool.map_or(1, rayon::ThreadPool::current_num_threads));
@@ -3061,7 +3109,7 @@ impl VisualCompositor {
         let partial_overlays = self.restoration_only
             && !background_changed
             && self.restoration_domain.is_none_or(|domain| {
-                domain.permits_restoration(
+                domain.permits_windows_backend(
                     frame.metadata().backend_kind(),
                     source_size,
                     self.output_size,
@@ -4439,11 +4487,11 @@ mod tests {
             CaptureBackendKind::DxgiDuplication,
             CaptureBackendKind::WindowsGraphicsCapture,
         ] {
-            assert!(domain.permits_restoration(backend, domain.source, domain.output));
-            assert!(!domain.permits_restoration(backend, (2160, 3840), domain.output));
-            assert!(!domain.permits_restoration(backend, domain.source, (1280, 720)));
+            assert!(domain.permits_windows_backend(backend, domain.source, domain.output));
+            assert!(!domain.permits_windows_backend(backend, (2160, 3840), domain.output));
+            assert!(!domain.permits_windows_backend(backend, domain.source, (1280, 720)));
         }
-        assert!(!domain.permits_restoration(
+        assert!(!domain.permits_windows_backend(
             CaptureBackendKind::Auto,
             domain.source,
             domain.output
@@ -4533,6 +4581,35 @@ mod tests {
     }
 
     #[test]
+    fn wgc_resize_keeps_working_pool_when_dxgi_workers_cannot_start() {
+        use CaptureBackendKind::{DxgiDuplication, WindowsGraphicsCapture};
+
+        let mut pool = open_resize_pool(2).unwrap();
+        let mut backend = WindowsGraphicsCapture;
+        update_wgc_resize_pool(&mut backend, DxgiDuplication, &mut pool, |workers| {
+            assert_eq!(workers, 4);
+            Err(ScreenRecorderError::Encode("worker unavailable".into()))
+        });
+        update_wgc_resize_pool(&mut backend, DxgiDuplication, &mut pool, |_| {
+            panic!("retried the failed allocation on the next DXGI frame")
+        });
+        assert_eq!(pool.install(rayon::current_num_threads), 2);
+
+        update_wgc_resize_pool(&mut backend, WindowsGraphicsCapture, &mut pool, |_| {
+            panic!("replaced the existing two-worker pool")
+        });
+        update_wgc_resize_pool(&mut backend, DxgiDuplication, &mut pool, open_resize_pool);
+        assert_eq!(pool.current_num_threads(), 4);
+        update_wgc_resize_pool(
+            &mut backend,
+            WindowsGraphicsCapture,
+            &mut pool,
+            open_resize_pool,
+        );
+        assert_eq!(pool.current_num_threads(), 2);
+    }
+
+    #[test]
     fn capture_alignment_default_is_limited_to_the_measured_clock_and_capture_path() {
         let mut value = config();
         value.region = RecordingRegion::new(0, 0, 3840, 2160);
@@ -4558,6 +4635,75 @@ mod tests {
             value.capture_backend = backend;
             assert!(!value.aligned_capture());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recording_stream_config_uses_the_requested_capture_rate() {
+        for (backend, prefer_hardware) in [
+            (CaptureBackendKind::DxgiDuplication, true),
+            (CaptureBackendKind::WindowsGraphicsCapture, false),
+        ] {
+            let mut value = DirectRecordingConfig {
+                region: RecordingRegion::new(0, 0, 3840, 2160),
+                maximum_width: Some(1920),
+                maximum_height: Some(1080),
+                output_fps: 60,
+                capture_backend: backend,
+                prefer_hardware_encoder: prefer_hardware,
+                ..config()
+            };
+            for fps in [30, 60, 90, 120] {
+                value.capture_fps = fps;
+                assert_eq!(capture::stream_config(&value, false).target_fps, fps);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wgc_software_threads_require_fixed_60_fps_and_preserve_explicit_resize() {
+        let mut value = config();
+        value.capture_backend = CaptureBackendKind::WindowsGraphicsCapture;
+        value.region = RecordingRegion::new(0, 0, 3840, 2160);
+        value.maximum_width = Some(1920);
+        value.maximum_height = Some(1080);
+        value.capture_fps = 60;
+        value.output_fps = 60;
+        let encoder = ("libx264", false);
+        let enough_workers = DirectRecordingConfig::available_physical_workers() >= 12;
+        let live_session = |config: &DirectRecordingConfig| {
+            DirectRecordingSession::create(config.clone()).unwrap()
+        };
+        let mut session = live_session(&value);
+        assert_eq!(value.streaming_config().encode_threads, 0);
+        assert_eq!(
+            session.encoder_config().encode_threads,
+            if enough_workers { 8 } else { 0 }
+        );
+        for threads in [0, 4] {
+            session.set_encode_threads(threads).unwrap();
+            assert_eq!(session.encoder_config().encode_threads, threads);
+        }
+        assert_eq!(value.resolved_resize_threads(0, false, encoder, 12), 2);
+        assert_eq!(value.resolved_resize_threads(1, true, encoder, 12), 1);
+        assert_eq!(
+            value.resolved_resize_threads(0, false, ("h264_mf", true), 12),
+            4
+        );
+
+        value.prefer_hardware_encoder = true;
+        assert_eq!(live_session(&value).encoder_config().encode_threads, 0);
+        assert_eq!(value.resolved_resize_threads(0, false, encoder, 12), 4);
+        value.prefer_hardware_encoder = false;
+        value.follow_mouse = true;
+        assert_eq!(live_session(&value).encoder_config().encode_threads, 0);
+        assert_eq!(value.resolved_resize_threads(0, false, encoder, 12), 4);
+        value.follow_mouse = false;
+        value.capture_fps = 30;
+        value.output_fps = 30;
+        assert_ne!(live_session(&value).encoder_config().encode_threads, 8);
+        assert_eq!(value.resolved_resize_threads(0, false, encoder, 12), 0);
     }
 
     #[test]
