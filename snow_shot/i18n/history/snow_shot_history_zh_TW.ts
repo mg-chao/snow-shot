@@ -2016,6 +2016,10 @@ Files:
             <translation>關閉固定到螢幕的視窗</translation>
         </message>
         <message>
+            <source>Close this pinned window?</source>
+            <translation>確定要關閉此固定到螢幕視窗嗎？</translation>
+        </message>
+        <message>
             <source>Closed</source>
             <translation>已關閉</translation>
         </message>
@@ -2098,6 +2102,10 @@ Files:
         <message>
             <source>Destroy selected windows</source>
             <translation>銷毀所選視窗</translation>
+        </message>
+        <message>
+            <source>Destroy this pinned window? This action cannot be undone</source>
+            <translation>確定要銷毀此固定到螢幕視窗嗎？此操作無法復原</translation>
         </message>
         <message>
             <source>Disable hide at top</source>

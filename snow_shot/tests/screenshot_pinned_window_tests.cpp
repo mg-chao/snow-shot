@@ -7798,30 +7798,22 @@ void pinnedWindowConfirmationPreferences() {
                 action->trigger();
                 require(window.findChildren<adqt::widgets::AdModal*>(modalName).size() == 1,
                         "repeated requests must reuse the open confirmation");
-                class ConfirmationTranslator final : public QTranslator {
-                  public:
-                    QString translate(const char* context, const char* sourceText, const char*,
-                                      int) const override {
-                        if (QByteArray(context) == "ScreenshotPinnedWindow")
-                            return QStringLiteral("Translated %1")
-                                .arg(QString::fromUtf8(sourceText));
-                        return {};
-                    }
-                } translator;
+                QTranslator translator;
+                require(translator.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")),
+                        "load the Simplified Chinese catalog for the open confirmation");
                 QApplication::installTranslator(&translator);
                 QEvent languageChange(QEvent::LanguageChange);
                 QApplication::sendEvent(&window, &languageChange);
+                const QString expectedTitle = destroy ? QString::fromUtf8("销毁固定到屏幕窗口")
+                                                      : QString::fromUtf8("关闭固定到屏幕窗口");
+                const QString expectedPrompt =
+                    destroy ? QString::fromUtf8("确定销毁此固定到屏幕窗口吗？此操作无法撤销")
+                            : QString::fromUtf8("确定关闭此固定到屏幕窗口吗？");
                 require(
-                    modal->windowTitle() ==
-                            (destroy ? QStringLiteral("Translated Destroy pinned window")
-                                     : QStringLiteral("Translated Close pinned window")) &&
-                        modal->text() ==
-                            (destroy ? QStringLiteral("Translated Destroy 1 pinned window(s)? This "
-                                                      "action cannot be undone")
-                                     : QStringLiteral("Translated Close 1 pinned window(s)?")) &&
-                        modal->acceptText() == (destroy ? QStringLiteral("Translated Destroy")
-                                                        : QStringLiteral("Translated Close")) &&
-                        modal->rejectText() == QStringLiteral("Translated Cancel"),
+                    modal->windowTitle() == expectedTitle && modal->text() == expectedPrompt &&
+                        modal->acceptText() ==
+                            (destroy ? QString::fromUtf8("销毁") : QString::fromUtf8("关闭")) &&
+                        modal->rejectText() == QString::fromUtf8("取消"),
                     "open window confirmations must retranslate their title, prompt and buttons");
                 QApplication::removeTranslator(&translator);
                 QApplication::sendEvent(&window, &languageChange);
@@ -26233,7 +26225,8 @@ void pinnedMultiSelectionCloseConfirmation() {
     auto& second = fixture.add({230, 160});
     auto& other = fixture.add({420, 260});
     using Modal = adqt::widgets::AdModal;
-    const auto confirmation = [&](ScreenshotPinnedWindow& owner, int count) {
+    const auto confirmation = [&](ScreenshotPinnedWindow& owner, int count,
+                                  bool singleWindow = false) {
         QList<Modal*> open;
         for (const auto& window : fixture.windows)
             for (auto* modal : window->findChildren<Modal*>())
@@ -26241,9 +26234,12 @@ void pinnedMultiSelectionCloseConfirmation() {
                     open.append(modal);
         require(open.size() == 1 && open.front()->ownerWindow() == &owner &&
                     open.front()->windowModality() == Qt::WindowModal &&
-                    open.front()->property("pinnedSelectionCount").toInt() == count &&
-                    open.front()->text().contains(QString::number(count)),
-                "one source-owned close confirmation shows the actual close count");
+                    open.front()->property("pinnedSelectionCount").toInt() == count,
+                "one source-owned close confirmation tracks the actual close count");
+        const QString prompt = open.front()->text();
+        require(singleWindow ? prompt == QStringLiteral("Close this pinned window?")
+                             : prompt.contains(QString::number(count)),
+                "the confirmation prompt reflects the scope of the close command");
         return open.front();
     };
     fixture.selection.selectAll({&first, &second});
@@ -26269,7 +26265,7 @@ void pinnedMultiSelectionCloseConfirmation() {
     confirmation(first, 2)->reject();
 
     require(first.automationAction(QStringLiteral("close")), "record-addressed Close is available");
-    confirmation(first, 1)->reject();
+    confirmation(first, 1, /*singleWindow=*/true)->reject();
     close->trigger();
     modal = confirmation(first, 2);
     ScreenshotPinnedWindowTestAccess::changeBatchIdentity(second);
@@ -26288,7 +26284,7 @@ void pinnedMultiSelectionCloseConfirmation() {
     // The target is fixed even if this pin joins a different selection before acceptance.
     fixture.selection.selectAll({&second, &other});
     close->trigger();
-    modal = confirmation(first, 1);
+    modal = confirmation(first, 1, /*singleWindow=*/true);
     fixture.selection.selectAll({&first, &second});
     require(modal->isOpen(), "a single-window confirmation survives an unrelated selection change");
     modal->reject();

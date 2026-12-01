@@ -2032,6 +2032,10 @@ Files:
             <translation>Закрыть закреплённые окна</translation>
         </message>
         <message>
+            <source>Close this pinned window?</source>
+            <translation>Закрыть это закреплённое окно?</translation>
+        </message>
+        <message>
             <source>Closed</source>
             <translation>Закрыто</translation>
         </message>
@@ -2118,6 +2122,10 @@ Files:
         <message>
             <source>Destroy selected windows</source>
             <translation>Уничтожить выбранные окна</translation>
+        </message>
+        <message>
+            <source>Destroy this pinned window? This action cannot be undone</source>
+            <translation>Уничтожить это закреплённое окно? Это действие нельзя отменить</translation>
         </message>
         <message>
             <source>Disable hide at top</source>

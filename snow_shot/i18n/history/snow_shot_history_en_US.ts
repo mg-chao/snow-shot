@@ -2024,6 +2024,10 @@ Files:
             <translation>Close pinned windows</translation>
         </message>
         <message>
+            <source>Close this pinned window?</source>
+            <translation>Close this pinned window?</translation>
+        </message>
+        <message>
             <source>Closed</source>
             <translation>Closed</translation>
         </message>
@@ -2108,6 +2112,10 @@ Files:
         <message>
             <source>Destroy selected windows</source>
             <translation>Destroy selected windows</translation>
+        </message>
+        <message>
+            <source>Destroy this pinned window? This action cannot be undone</source>
+            <translation>Destroy this pinned window? This action cannot be undone</translation>
         </message>
         <message>
             <source>Disable hide at top</source>
