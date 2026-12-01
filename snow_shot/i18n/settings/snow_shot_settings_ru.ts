@@ -3314,6 +3314,10 @@
             <translation>Группировать распознанный текст перед переводом</translation>
         </message>
         <message>
+            <source>Group two or more checked actions in a submenu in the classic File Explorer context menu</source>
+            <translation>Помещать два и более выбранных действия в подменю классического контекстного меню Проводника</translation>
+        </message>
+        <message>
             <source>H.264</source>
             <translation>H.264</translation>
         </message>
@@ -3752,6 +3756,10 @@
         <message>
             <source>Menu options</source>
             <translation>Параметры меню</translation>
+        </message>
+        <message>
+            <source>Merge Windows context menu items</source>
+            <translation>Объединять пункты контекстного меню Windows</translation>
         </message>
         <message>
             <source>Microphone</source>

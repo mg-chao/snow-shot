@@ -2639,6 +2639,15 @@ SettingsItemDefinition contextMenuOptionsItem() {
     };
 }
 
+SettingsItemDefinition contextMenuMergeItem() {
+    return switchItem(
+        QStringLiteral("system.context-menu-merge"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Merge Windows context menu items"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Group two or more checked actions in a submenu in "
+                                             "the classic File Explorer context menu"),
+        QStringLiteral("system/context_menu_merge"), SettingsSwitchBinding::ContextMenuMerge);
+}
+
 SettingsItemDefinition contextMenuModeItem() {
     return fixedSelectItem(
         QStringLiteral("system.context-menu-mode"),
@@ -4265,6 +4274,7 @@ constexpr CatalogItemFactory catalogPageGeneralSectionSystemGeneralItems[] = {
 #endif
 #if defined(Q_OS_WIN)
     {contextMenuOptionsItem},
+    {contextMenuMergeItem},
     {contextMenuModeItem},
 #endif
     {updateModeItem},
@@ -6772,6 +6782,9 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsSwitchBinding::DisableShortcutsOnFocusedFullscreen:
                         expectedKey =
                             QStringLiteral("global_shortcuts/disable_on_focused_fullscreen_window");
+                        break;
+                    case SettingsSwitchBinding::ContextMenuMerge:
+                        expectedKey = QStringLiteral("system/context_menu_merge");
                         break;
                     case SettingsSwitchBinding::McpEnabled:
                         expectedKey = QStringLiteral("mcp/enabled");

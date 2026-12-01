@@ -166,14 +166,16 @@ fn same_executable(value: &OsStr, expected: &Path) -> bool {
     Path::new(value).is_absolute() && equal(normalized(Path::new(value)), normalized(expected))
 }
 
+fn installation_owns(key: HKEY, executable: &Path) -> Result<bool> {
+    Ok(
+        read(key, "ProductId", false)?.as_deref() == Some(OsStr::new(crate::edition::PRODUCT))
+            && read(key, "InstallationExecutable", false)?
+                .is_some_and(|owner| same_executable(&owner, executable)),
+    )
+}
+
 fn owned(key: HKEY, executable: &Path) -> Result<bool> {
-    let Some(product) = read(key, "ProductId", false)? else {
-        return Ok(false);
-    };
-    let Some(owner) = read(key, "InstallationExecutable", false)? else {
-        return Ok(false);
-    };
-    if product != crate::edition::PRODUCT || !same_executable(&owner, executable) {
+    if !installation_owns(key, executable)? {
         return Ok(false);
     }
     let Some(command) = open(key, "command", KEY_READ)? else {
@@ -207,6 +209,7 @@ enum ActionKey<'a> {
         classic_arguments: Option<&'a str>,
     },
     Class(usize),
+    CascadeLink(&'a str),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,10 +224,7 @@ fn owned_action(
     action: ActionKey<'_>,
     replacement: Option<&Path>,
 ) -> Result<Option<ActionRegistration>> {
-    if read(key, "ProductId", false)?.as_deref() != Some(OsStr::new(crate::edition::PRODUCT))
-        || !read(key, "InstallationExecutable", false)?
-            .is_some_and(|owner| same_executable(&owner, executable))
-    {
+    if !installation_owns(key, executable)? {
         return Ok(None);
     }
     match action {
@@ -255,6 +255,9 @@ fn owned_action(
             });
             Ok(owned.then_some(ActionRegistration::ClassicVerb))
         }
+        ActionKey::CascadeLink(name) => Ok(read(key, "ExtendedSubCommandsKey", false)?
+            .is_some_and(|target| equal(target, name))
+            .then_some(ActionRegistration::ClassicVerb)),
         ActionKey::Class(index) => {
             // An older updater could move the server before updating the ownership marker.
             let targets = std::iter::once(executable).chain(replacement);
@@ -347,6 +350,16 @@ fn update_action_key(
             remove_value(key.0, "ExplorerCommandHandler")?;
         }
         write(key.0, "InstallationExecutable", replacement_path)?;
+    } else if let (Some(replacement), ActionKey::CascadeLink(_)) = (replacement, action) {
+        let Some(key) = open(classes, &relative, KEY_READ | KEY_WRITE)? else {
+            return Ok(false);
+        };
+        if owned_action(key.0, executable, action, Some(replacement))? != Some(registration) {
+            return Ok(false);
+        }
+        let path = normalized(replacement);
+        write(key.0, "Icon", format!("\"{path}\",0"))?;
+        write(key.0, "InstallationExecutable", path)?;
     } else {
         let Some(parent) = open(classes, parent_path, KEY_READ | KEY_WRITE)? else {
             return Ok(false);
@@ -361,6 +374,88 @@ fn update_action_key(
         let name = wide(name);
         check("RegDeleteTreeW", unsafe {
             RegDeleteTreeW(parent.0, PCWSTR(name.as_ptr()))
+        })?;
+    }
+    Ok(true)
+}
+
+// The per-extension cascade links share this edition's private command tree. Keep its
+// owner until the last child is moved so interrupted relocations can resume safely.
+fn update_cascade_definitions(
+    classes: HKEY,
+    name: &str,
+    executable: &Path,
+    replacement: Option<&Path>,
+) -> Result<bool> {
+    let Some(root) = open(classes, name, KEY_READ)? else {
+        return Ok(false);
+    };
+    if !installation_owns(root.0, executable)? {
+        return Ok(false);
+    }
+    let Some(root) = open(classes, name, KEY_READ | KEY_WRITE)? else {
+        return Ok(false);
+    };
+    if !installation_owns(root.0, executable)? || names(root.0)? != [OsStr::new("shell")] {
+        return Ok(false);
+    }
+    let Some(shell) = open(root.0, "shell", KEY_READ)? else {
+        return Ok(false);
+    };
+    let mut children = Vec::new();
+    for child_name in names(shell.0)? {
+        let Some((index, action)) = SHELL_ACTION_IDS
+            .iter()
+            .enumerate()
+            .find(|(i, id)| equal(&child_name, format!("{i}.{id}")))
+        else {
+            return Ok(false);
+        };
+        let Some(child) = open(shell.0, &child_name, KEY_READ)? else {
+            return Ok(false);
+        };
+        let arguments = format!(" {EXPLORER_FILE_PREFIX}{action} \"%1\"");
+        let kind = ActionKey::Verb {
+            clsid: "",
+            classic_arguments: Some(&arguments),
+        };
+        if owned_action(child.0, executable, kind, replacement)?
+            == Some(ActionRegistration::ClassicVerb)
+        {
+            children.push((format!("{index}.{action}"), arguments));
+        } else if let Some(target) = replacement
+            && owned_action(child.0, target, kind, None)? == Some(ActionRegistration::ClassicVerb)
+        {
+            // A previous attempt already relocated this child.
+        } else {
+            return Ok(false);
+        }
+    }
+    if let Some(replacement) = replacement {
+        for (child, arguments) in &children {
+            if !update_action_key(
+                root.0,
+                Path::new("shell"),
+                child,
+                executable,
+                Some(replacement),
+                ActionKey::Verb {
+                    clsid: "",
+                    classic_arguments: Some(arguments),
+                },
+            )? {
+                return Ok(false);
+            }
+        }
+        write(root.0, "InstallationExecutable", normalized(replacement))?;
+    } else {
+        // RegDeleteTree needs a writable parent. Loaded and offline Classes handles can be read-only.
+        let Some(parent) = open(classes, "", KEY_READ | KEY_WRITE)? else {
+            return Ok(false);
+        };
+        let path = wide(name);
+        check("RegDeleteTreeW", unsafe {
+            RegDeleteTreeW(parent.0, PCWSTR(path.as_ptr()))
         })?;
     }
     Ok(true)
@@ -440,6 +535,23 @@ fn update_classes(classes: HKEY, executable: &Path, replacement: Option<&Path>) 
             ));
         }
     }
+    let cascade = format!("{}.MenuActions", crate::edition::REGISTRY_NAME);
+    for parent in &extension_menus {
+        record(update_action_key(
+            classes,
+            parent,
+            &cascade,
+            executable,
+            replacement,
+            ActionKey::CascadeLink(&cascade),
+        ));
+    }
+    record(update_cascade_definitions(
+        classes,
+        &cascade,
+        executable,
+        replacement,
+    ));
     record(update_legacy_classes(classes, executable, replacement));
     failure.map_or(Ok(changed), Err)
 }

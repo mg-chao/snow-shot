@@ -8,6 +8,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "interface/language",
     "system/context_menu_mode",
     "system/context_menu_options",
+    "system/context_menu_merge",
     "context_menu_shortcuts/pin_to_screen",
     "context_menu_shortcuts/pin_to_screen_and_annotate",
     "context_menu_shortcuts/stitch_images",

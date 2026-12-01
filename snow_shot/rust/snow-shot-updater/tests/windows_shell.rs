@@ -368,6 +368,32 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
         key
     };
     let register_owner = |path: &str| register_profile_owner(current.0, path);
+    let cascade = format!("{}.MenuActions", edition::REGISTRY_NAME);
+    let link = verb_path(".cascade", &cascade);
+    let foreign_link = verb_path(".foreign-cascade", &cascade);
+    set(register_owner(&link).0, "ExtendedSubCommandsKey", &cascade);
+    set(
+        register_owner(&foreign_link).0,
+        "ExtendedSubCommandsKey",
+        "Other.Actions",
+    );
+    let definitions = register_owner(&cascade);
+    let child_path = format!(r"{cascade}\shell\5.compress_images");
+    let child = register_owner(&child_path);
+    set(
+        create(child.0, "command").0,
+        "",
+        &format!("\"{previous_path}\" --explorer-file=compress_images \"%1\""),
+    );
+    // A previous attempt relocated one leaf but failed before moving its sibling or the root.
+    let moved_child = register_owner(&format!(r"{cascade}\shell\0.pin_to_screen"));
+    set(moved_child.0, "InstallationExecutable", &destination_path);
+    set(
+        create(moved_child.0, "command").0,
+        "",
+        &format!("\"{destination_path}\" --explorer-file=pin_to_screen \"%1\""),
+    );
+    drop(moved_child);
     let classic_verb = format!("{}.File.edit_images", edition::REGISTRY_NAME);
     let classic = verb_path(".classic", &classic_verb);
     let interrupted_classic = verb_path(".interrupted-classic", &classic_verb);
@@ -595,6 +621,21 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
     assert_eq!(read(foreign_com.0, "ExplorerCommandHandler"), class_id(0));
     assert_eq!(read(foreign_com.0, "InstallationExecutable"), previous_path);
     assert!(!exists(foreign_com.0, "command"));
+    assert_eq!(
+        read(definitions.0, "InstallationExecutable"),
+        destination_path
+    );
+    assert_eq!(read(child.0, "InstallationExecutable"), destination_path);
+    assert_eq!(
+        read(create(current.0, &link).0, "Icon"),
+        format!("\"{destination_path}\",0")
+    );
+    assert_eq!(
+        read(create(child.0, "command").0, ""),
+        format!("\"{destination_path}\" --explorer-file=compress_images \"%1\"")
+    );
+    drop(definitions);
+    drop(child);
     std::fs::create_dir_all(&destination).unwrap();
     transaction::uninstall(&destination, false).unwrap();
     assert!(exists(current.0, &verb_path(".png", edition::SHELL_VERB)));
@@ -606,6 +647,9 @@ fn shell_cleanup_and_migration_are_scoped_to_owned_loaded_and_offline_profiles()
     assert_eq!(cleanup.unwrap_err().code, "shell_registration_failed");
     assert!(exists(current.0, &blocked_path));
     assert!(!exists(current.0, &verb_path(".png", edition::SHELL_VERB)));
+    assert!(!exists(current.0, &link));
+    assert!(!exists(current.0, &cascade));
+    assert!(exists(current.0, &foreign_link));
     assert!(!exists(current.0, &classic));
     assert!(!exists(current.0, &interrupted_classic));
     assert!(exists(current.0, &foreign_classic));

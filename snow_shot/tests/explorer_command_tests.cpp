@@ -484,6 +484,80 @@ void expiredSelectionBatches() {
     fs::remove_all(directory);
 }
 
+void groupedSelection() {
+    using namespace snow_shot::platform::windows;
+    menuPreference = {};
+    menuPreference.merge = true;
+    menuPreference.actions = {'.', '-', '-', '-', '-', 'C'};
+    const auto text = Microsoft::WRL::Make<ShellItems>(std::vector<Entry>{{L"C:\\notes.txt"}});
+    const auto mixed = Microsoft::WRL::Make<ShellItems>(
+        std::vector<Entry>{{L"C:\\notes.txt"}, {L"C:\\image.png"}});
+    ComPtr<IExplorerCommand> parent, direct;
+    require(createEditCommand(GetModuleHandleW(nullptr), captureLaunch, &parent, readMenuPreference,
+                              std::nullopt) == S_OK &&
+                createEditCommand(GetModuleHandleW(nullptr), captureLaunch, &direct,
+                                  readMenuPreference, ShellAction::Compress) == S_OK,
+            "construct grouped commands");
+    EXPCMDSTATE modernState{};
+    require(
+        parent->GetState(mixed.Get(), TRUE, &modernState) == S_OK && modernState == ECS_HIDDEN &&
+            direct->GetState(mixed.Get(), TRUE, &modernState) == S_OK && modernState == ECS_ENABLED,
+        "the modern menu receives leaf commands for its own app flyout");
+    Microsoft::WRL::ComPtr<IObjectWithSelection> parentSelection, directSelection;
+    require(parent.As(&parentSelection) == S_OK && direct.As(&directSelection) == S_OK &&
+                parentSelection->SetSelection(mixed.Get()) == S_OK &&
+                directSelection->SetSelection(mixed.Get()) == S_OK,
+            "classic Explorer supplies its selection");
+    EXPCMDSTATE state{};
+    EXPCMDFLAGS flags{};
+    require(parent->GetFlags(&flags) == S_OK && flags == ECF_HASSUBCOMMANDS &&
+                parent->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED &&
+                parent->GetState(mixed.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED &&
+                direct->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,
+            "merging publishes only the parent on document and mixed selections");
+    const auto outOfScope = Microsoft::WRL::Make<ShellItems>(
+        std::vector<Entry>{{L"C:\\image.png"}, {L"C:\\other.bin"}});
+    require(parent->GetState(outOfScope.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,
+            "the Store cascade is hidden when any item is outside the configured scope");
+    ComPtr<IEnumExplorerCommand> children, clone;
+    ComPtr<IExplorerCommand> compress;
+    require(parent->EnumSubCommands(&children) == S_OK && children->Skip(1) == S_OK &&
+                children->Clone(&clone) == S_OK && clone->Next(1, &compress, nullptr) == S_OK &&
+                clone->Skip(1) == S_FALSE && children->Reset() == S_OK,
+            "the submenu enumerates exactly the two checked actions in settings order");
+    PWSTR title = nullptr;
+    require(compress->GetTitle(nullptr, &title) == S_OK && title &&
+                std::wstring_view(title).ends_with(L" (&C)"),
+            "submenu action preserves its access key");
+    CoTaskMemFree(title);
+    const auto before = launchCount;
+    require(compress->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED &&
+                SUCCEEDED(compress->Invoke(text.Get(), nullptr)) && launchCount == before,
+            "compressing a text-only selection does not launch the application");
+    launchResult = S_OK;
+    require(compress->Invoke(nullptr, nullptr) == S_OK && launchCount == before + 1,
+            "the submenu action uses the selection supplied to its parent by classic Explorer");
+    const auto args = parseCommandLine(launchedCommandLine);
+    const auto batch = shellBatchDirectory(false, true) / args.at(2);
+    std::ifstream input(batch, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input), {}};
+    const std::wstring expected = L"5\nC:\\image.png\n";
+    require(bytes.size() == expected.size() * sizeof(wchar_t) &&
+                std::memcmp(bytes.data(), expected.data(), bytes.size()) == 0,
+            "the compression batch contains only the PNG");
+    input.close();
+    std::filesystem::remove(batch);
+    menuPreference.actions[0] = '-';
+    require(parent->GetState(mixed.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN &&
+                direct->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED,
+            "a single checked action is direct with merging enabled");
+    menuPreference.actions.fill('-');
+    require(direct->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN &&
+                parent->GetState(mixed.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,
+            "an empty selection of actions hides both layouts");
+    menuPreference = {};
+}
+
 void packagedEditSelection() {
     using namespace snow_shot::platform::windows;
     ComPtr<IExplorerCommand> command;
@@ -517,6 +591,7 @@ int wmain(int argc, wchar_t** argv) {
     expiredSelectionBatches();
     pathAndCommandLinePolicy();
     commandBehavior();
+    groupedSelection();
     packagedEditSelection();
     using namespace snow_shot::platform::windows;
     const auto docs =
@@ -536,10 +611,8 @@ int wmain(int argc, wchar_t** argv) {
                 "unchecked actions never activate");
         menuPreference.actions[i] = 'K';
         menuPreference.mode = ShellContextMenuMode::ImageAndDocumentFiles;
-        require(cmd->GetState(docs.Get(), TRUE, &state) == S_OK &&
-                    state == static_cast<EXPCMDSTATE>(acceptsDocuments(action) ? ECS_ENABLED
-                                                                               : ECS_HIDDEN),
-                "document-only selection exposes only pin actions");
+        require(cmd->GetState(docs.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED,
+                "every checked action is visible on an in-scope document");
         menuPreference.mode = ShellContextMenuMode::ImageFiles;
         require(cmd->GetState(docs.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN &&
                     cmd->GetState(mixed.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,

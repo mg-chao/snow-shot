@@ -52,12 +52,23 @@
               <com:Class Id="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A3" Path="bin\SnowShotExplorerCommand.dll" ThreadingModel="STA" />
               <com:Class Id="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A4" Path="bin\SnowShotExplorerCommand.dll" ThreadingModel="STA" />
               <com:Class Id="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A5" Path="bin\SnowShotExplorerCommand.dll" ThreadingModel="STA" />
+              <com:Class Id="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A6" Path="bin\SnowShotExplorerCommand.dll" ThreadingModel="STA" />
             </com:SurrogateServer>
           </com:ComServer>
         </com:Extension>
         <desktop4:Extension Category="windows.fileExplorerContextMenus">
           <desktop4:FileExplorerContextMenus>
-@ContextMenuItemTypes@
+            <!-- A single association also serves mixed selections in the classic menu.
+                 GetState applies the chosen scope to the selection. -->
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="Pin" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A0" />
+              <desktop5:Verb Id="Annotate" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A1" />
+              <desktop5:Verb Id="Stitch" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A2" />
+              <desktop5:Verb Id="Split" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A3" />
+              <desktop5:Verb Id="Edit" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A4" />
+              <desktop5:Verb Id="Compress" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A5" />
+              <desktop5:Verb Id="Menu" Clsid="3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A6" />
+            </desktop5:ItemType>
           </desktop4:FileExplorerContextMenus>
         </desktop4:Extension>
         <uap:Extension Category="windows.fileTypeAssociation">

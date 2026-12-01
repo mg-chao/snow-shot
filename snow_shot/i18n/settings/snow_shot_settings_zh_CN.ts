@@ -3314,6 +3314,10 @@
             <translation>翻译前整理识别出的文本</translation>
         </message>
         <message>
+            <source>Group two or more checked actions in a submenu in the classic File Explorer context menu</source>
+            <translation>在文件资源管理器的经典右键菜单中，将两个或更多已勾选的操作合并到一个子菜单</translation>
+        </message>
+        <message>
             <source>H.264</source>
             <translation>H.264</translation>
         </message>
@@ -3752,6 +3756,10 @@
         <message>
             <source>Menu options</source>
             <translation>菜单选项</translation>
+        </message>
+        <message>
+            <source>Merge Windows context menu items</source>
+            <translation>合并 Windows 右键菜单项</translation>
         </message>
         <message>
             <source>Microphone</source>

@@ -53,17 +53,22 @@ inline Preference readPreference(const std::wstring& path) {
                     ? ShellContextMenuMode::ImageAndDocumentFiles
                     : ShellContextMenuMode::Disabled};
     }
-    char bytes[8]{};
+    char bytes[9]{};
     DWORD read = 0;
     const bool ok = ReadFile(file, bytes, sizeof(bytes), &read, nullptr) != FALSE;
     CloseHandle(file);
-    if (!ok || (read != 7 && read != 1 && read != 2) ||
+    if (!ok || (read != 8 && read != 7 && read != 1 && read != 2) ||
         (bytes[0] != '0' && bytes[0] != '1' && bytes[0] != '2'))
         return {ShellContextMenuMode::Disabled};
     Preference result;
     result.mode = bytes[0] == '2'   ? ShellContextMenuMode::ImageFiles
                   : bytes[0] == '1' ? ShellContextMenuMode::ImageAndDocumentFiles
                                     : ShellContextMenuMode::Disabled;
+    if (read == 8) {
+        if (bytes[7] != '0' && bytes[7] != '1')
+            return {ShellContextMenuMode::Disabled};
+        result.merge = bytes[7] == '1';
+    }
     if (read < 7) {
         // The earlier preference stored only the scope and optional key. The app replaces
         // this projection from its migrated configuration during its first startup.

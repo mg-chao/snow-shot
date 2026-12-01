@@ -43,9 +43,9 @@ void actionsAndRollback() {
                              QStringLiteral(".pin_to_screen");
     registry.keys.insert(oldWildcard, legacy);
     prefs.actions = {'P', 'A', '.', '-', 'E', '-'};
-    require(registration.change(prefs).success && registry.keys.size() == 10 &&
+    require(registration.change(prefs).success && registry.keys.size() == 12 &&
                 !registry.keys.contains(oldWildcard),
-            "four actions register on both images, two on documents, and stale wildcard verbs are "
+            "four actions register on images and documents, and stale wildcard verbs are "
             "removed");
     const auto broad = registry.keys;
     const auto writes = registry.writes;
@@ -58,15 +58,15 @@ void actionsAndRollback() {
                 stringText(verb.values.value(QStringLiteral("MultiSelectModel"))) ==
                     QStringLiteral("Player"),
             "pin uses the assigned menu key and is offered for multi-selection");
-    require(registry.keys.value(mdPin) == verb &&
-                !registry.keys.contains(
-                    fileVerb(QStringLiteral("md"), QStringLiteral("edit_images"))) &&
-                !registry.keys.contains(
-                    fileVerb(QStringLiteral("obsolete"), QStringLiteral("pin_to_screen"))),
-            "per-extension verbs use the same command and title, and only pinning is registered on "
-            "documents");
+    require(
+        registry.keys.value(mdPin) == verb &&
+            registry.keys.contains(fileVerb(QStringLiteral("md"), QStringLiteral("edit_images"))) &&
+            !registry.keys.contains(
+                fileVerb(QStringLiteral("obsolete"), QStringLiteral("pin_to_screen"))),
+        "per-extension verbs use the same command and title, for all checked actions on "
+        "documents");
     prefs.actions = {'P', 'A', '.', '.', 'E', '.'};
-    require(registration.change(prefs).success && registry.keys.size() == 14,
+    require(registration.change(prefs).success && registry.keys.size() == 18,
             "all six actions register for images");
     for (const auto* id : windows::shellActionIds) {
         const auto action = QString::fromLatin1(id);
@@ -80,6 +80,61 @@ void actionsAndRollback() {
     prefs.actions = {'P', 'A', '.', '-', 'E', '-'};
     require(registration.change(prefs).success && registry.keys == broad,
             "unchecked actions remove their classic commands");
+    prefs.merge = true;
+    require(!registration.change(prefs, [] { return false; }).success && registry.keys == broad,
+            "switching layouts rolls back every direct verb on failure");
+    require(registration.change(prefs).success && registry.keys.size() == 4,
+            "the three extensions share a single set of subcommands");
+    const auto menu = snow_shot::app::edition::registryName() + QStringLiteral(".MenuActions");
+    const auto definitions = (options.classesRoot + u'\\' + menu).toLower();
+    const auto parent = registry.keys.value(Registry::path(QStringLiteral("md"), menu));
+    require(stringText(parent.values.value(QStringLiteral("MUIVerb"))) ==
+                    snow_shot::app::edition::productName() &&
+                stringText(parent.values.value(QStringLiteral("ExtendedSubCommandsKey"))) == menu &&
+                parent == registry.keys.value(Registry::path(QStringLiteral("png"), menu)),
+            "images and documents show the same edition-labeled cascade");
+    auto children = [&] {
+        return registry.keys.value(definitions).children.value(QStringLiteral("shell")).children;
+    };
+    require(
+        children().size() == 4 && children().first() == verb &&
+            children().last() ==
+                broad.value(fileVerb(QStringLiteral("png"), QStringLiteral("edit_images"))),
+        "subcommands retain the checked actions, ordered labels, shortcuts and quoted commands");
+    const auto saved = registry.keys;
+    auto& foreignChild =
+        registry.keys[definitions].children[QStringLiteral("shell")].children.first();
+    foreignChild.values[QStringLiteral("ProductId")] = stringValue(QStringLiteral("foreign"));
+    const auto withForeignChild = registry.keys;
+    require(!registration.change(prefs).success && registry.keys == withForeignChild,
+            "another application's subcommand cannot be overwritten");
+    registry.keys = saved;
+    prefs.actions[0] = 'K';
+    require(registration.refreshLabels(prefs).success &&
+                stringText(children().first().values.value({})) ==
+                    QStringLiteral("Pin to screen (&K)"),
+            "label refresh reaches shared subcommands");
+    prefs.mode = windows::ShellContextMenuMode::ImageFiles;
+    require(registration.change(prefs).success && registry.keys.size() == 3 &&
+                !registry.keys.contains(Registry::path(QStringLiteral("md"), menu)),
+            "image-only cascade excludes documents");
+    prefs.mode = windows::ShellContextMenuMode::Disabled;
+    require(registration.change(prefs).success && registry.keys.isEmpty(),
+            "disabled removes cascades and children");
+    prefs.mode = windows::ShellContextMenuMode::ImageAndDocumentFiles;
+    prefs.actions.fill('-');
+    require(registration.change(prefs).success && registry.keys.isEmpty(),
+            "no checked actions hides the menu");
+    prefs.actions[5] = '.';
+    require(registration.change(prefs).success && registry.keys.size() == 3 &&
+                registry.keys.contains(
+                    fileVerb(QStringLiteral("md"), QStringLiteral("compress_images"))) &&
+                !registry.keys.contains(definitions),
+            "one checked action appears directly on documents");
+    prefs.actions = {'P', 'A', '.', '-', 'E', '-'};
+    prefs.merge = false;
+    require(registration.change(prefs).success && registry.keys == broad,
+            "turning merging off restores direct actions");
     prefs.mode = windows::ShellContextMenuMode::ImageFiles;
     registry.writesBeforeFailure = 1;
     require(!registration.change(prefs).success && registry.keys == broad,
@@ -174,7 +229,7 @@ void isolatedNativeRegistry() {
     const QString root = QStringLiteral("Software\\SnowShotTests\\") +
                          QUuid::createUuid().toString(QUuid::WithoutBraces);
     QSettings neighbors(QStringLiteral("HKEY_CURRENT_USER\\") + root, QSettings::NativeFormat);
-    neighbors.setValue(QStringLiteral("SystemFileAssociations/.png/shell/ParentValue"), 123);
+    neighbors.setValue(QStringLiteral("SystemFileAssociations/.PNG/shell/ParentValue"), 123);
     neighbors.setValue(QStringLiteral("SystemFileAssociations/.png/shell/Other.Edit/Custom"),
                        QStringLiteral("keep neighbor"));
     neighbors.sync();
@@ -196,7 +251,18 @@ void isolatedNativeRegistry() {
     require(!registration.change(prefs, [] { return false; }).success &&
                 registration.snapshot().keys == before.keys,
             "a failed commit restores native keys");
-    require(registration.change(prefs).success, "disable the isolated native verb");
+    prefs.mode = windows::ShellContextMenuMode::ImageFiles;
+    prefs.merge = true;
+    prefs.actions[5] = '.';
+    require(registration.change(prefs).success, "enable the isolated native cascade");
+    neighbors.sync();
+    const auto cascade = QStringLiteral("SystemFileAssociations/.PNG/shell/") +
+                         snow_shot::app::edition::registryName() +
+                         QStringLiteral(".MenuActions/MUIVerb");
+    require(neighbors.value(cascade).toString() == snow_shot::app::edition::productName(),
+            "a pre-existing uppercase extension key receives the cascade");
+    prefs.mode = windows::ShellContextMenuMode::Disabled;
+    require(registration.change(prefs).success, "disable the isolated native cascade");
     const auto disabled = registration.snapshot();
     require(disabled.valid && std::all_of(disabled.keys.cbegin(), disabled.keys.cend(),
                                           [](const auto& key) { return !key.exists; }),

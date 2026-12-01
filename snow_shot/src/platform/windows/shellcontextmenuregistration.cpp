@@ -74,6 +74,15 @@ QString verbPath(const QString& root, const QString& extension, const QString& v
     return root + QStringLiteral("\\") + extension + QStringLiteral("\\shell\\") + verb;
 }
 
+QString cascadeName() {
+    return app::edition::registryName() + QStringLiteral(".MenuActions");
+}
+
+QString subcommandName(size_t index) {
+    // Explorer enumerates the static subverbs by key name.
+    return QString::number(index) + u'.' + QString::fromLatin1(shellActionIds[index]);
+}
+
 #ifdef Q_OS_WIN
 QString registryError(LSTATUS status) {
     return contextMenuText(
@@ -322,6 +331,7 @@ ShellContextMenuRegistration::preferences(const QMap<QString, QJsonValue>& value
     ShellMenuPreferences result;
     result.mode =
         modeFromValue(values.value(QStringLiteral("system/context_menu_mode")).toString());
+    result.merge = values.value(QStringLiteral("system/context_menu_merge")).toBool();
     const auto options = values.value(QStringLiteral("system/context_menu_options")).toArray();
     for (size_t i = 0; i < shellActionIds.size(); ++i) {
         const auto id = QString::fromLatin1(shellActionIds[i]);
@@ -368,15 +378,19 @@ ShellContextMenuRegistrationSnapshot ShellContextMenuRegistration::snapshot() co
             result.keys.insert(path, std::move(key));
         return true;
     };
-    for (const auto& extension : registeredExtensions) {
+    if (!capture(m_classesRoot + u'\\' + cascadeName()))
+        return result;
+    for (const auto& registeredExtension : registeredExtensions) {
+        const auto extension = registeredExtension.toLower();
         if (!extension.startsWith(QLatin1Char('.')) || extension.contains(QLatin1Char('\\')) ||
             extension.contains(QLatin1Char('/')))
             continue;
         const bool supported = m_extensions.contains(extension, Qt::CaseInsensitive);
-        if (!capture(verbPath(m_associationsRoot, extension, m_verbName), supported))
+        if (!capture(verbPath(m_associationsRoot, extension, m_verbName), supported) ||
+            !capture(verbPath(m_associationsRoot, extension, cascadeName()), supported))
             return result;
         for (size_t i = 0; i < shellActionIds.size(); ++i)
-            if (!capture(actionPath(i, extension.toLower()), supported))
+            if (!capture(actionPath(i, extension), supported))
                 return result;
     }
     for (size_t i = 0; i < shellActionIds.size(); ++i) {
@@ -395,42 +409,79 @@ bool ShellContextMenuRegistration::apply(const ShellMenuPreferences& prefs,
                                          const ShellContextMenuRegistrationSnapshot& previous,
                                          QString* error) const {
     QMap<QString, ShellContextMenuRegistryKey> desired;
-    for (size_t i = 0; i < shellActionIds.size(); ++i) {
-        if (prefs.mode == ShellContextMenuMode::Disabled || prefs.actions[i] == '-')
-            continue;
-        const auto label = stringValue(menuLabel(i, prefs.actions[i]));
-        const auto commandLine =
+    const auto ownedKey = [&](ShellContextMenuRegistryKey key = {}) {
+        key.exists = true;
+        key.values.insert(QStringLiteral("ProductId"), stringValue(m_productId));
+        key.values.insert(QStringLiteral("InstallationExecutable"), stringValue(m_executable));
+        return key;
+    };
+    const auto icon = stringValue(QStringLiteral("\"%1\",0").arg(m_executable));
+    const auto actionVerb = [&](size_t i, ShellContextMenuRegistryKey key) {
+        auto verb = ownedKey(std::move(key));
+        verb.values.insert({}, stringValue(menuLabel(i, prefs.actions[i])));
+        verb.values.insert(QStringLiteral("Icon"), icon);
+        verb.values.insert(QStringLiteral("NeverDefault"), stringValue({}));
+        verb.values.insert(QStringLiteral("MultiSelectModel"),
+                           stringValue(QStringLiteral("Player")));
+        verb.values.remove(QStringLiteral("ExplorerCommandHandler"));
+        auto& command = verb.children[QStringLiteral("command")];
+        command.exists = true;
+        command.values.remove(QStringLiteral("DelegateExecute"));
+        command.values.insert(
+            {},
             stringValue(QStringLiteral("\"%1\" %2%3 \"%4\"")
                             .arg(m_executable, QString::fromLatin1(shellFileArgumentPrefix),
-                                 QString::fromLatin1(shellActionIds[i]), QStringLiteral("%1")));
-        for (const auto& extension : m_extensions) {
-            if (app::pinDocumentFileFormat(extension.mid(1)) &&
-                (prefs.mode == ShellContextMenuMode::ImageFiles ||
-                 !acceptsDocuments(static_cast<ShellAction>(i))))
-                continue;
-            const auto path = actionPath(i, extension);
-            auto verb = previous.keys.value(path);
-            verb.exists = true;
-            verb.values.insert(QString(), label);
-            verb.values.insert(QStringLiteral("ProductId"), stringValue(m_productId));
-            verb.values.insert(QStringLiteral("InstallationExecutable"), stringValue(m_executable));
-            verb.values.insert(QStringLiteral("NeverDefault"), stringValue({}));
-            verb.values.insert(QStringLiteral("Icon"),
-                               stringValue(QStringLiteral("\"%1\",0").arg(m_executable)));
-            verb.values.insert(QStringLiteral("MultiSelectModel"),
-                               stringValue(QStringLiteral("Player")));
-            verb.values.remove(QStringLiteral("ExplorerCommandHandler"));
-            auto& command = verb.children[QStringLiteral("command")];
-            command.exists = true;
-            command.values.remove(QStringLiteral("DelegateExecute"));
-            command.values.insert(QString(), commandLine);
-            desired.insert(path, std::move(verb));
+                                 QString::fromLatin1(shellActionIds[i]), QStringLiteral("%1"))));
+        return verb;
+    };
+
+    const bool grouped = prefs.grouped();
+    const auto name = cascadeName();
+    const auto definitionsPath = m_classesRoot + u'\\' + name;
+    if (grouped) {
+        auto definitions = ownedKey();
+        auto& shell = definitions.children[QStringLiteral("shell")];
+        shell.exists = true;
+        for (size_t i = 0; i < shellActionIds.size(); ++i)
+            if (prefs.actions[i] != '-')
+                shell.children.insert(subcommandName(i), actionVerb(i, {}));
+        desired.insert(definitionsPath, std::move(definitions));
+    }
+    for (const auto& extension : m_extensions) {
+        if (prefs.mode == ShellContextMenuMode::Disabled ||
+            (prefs.mode == ShellContextMenuMode::ImageFiles &&
+             app::pinDocumentFileFormat(extension.mid(1))))
+            continue;
+        if (grouped) {
+            auto parent = ownedKey();
+            parent.values.insert(QStringLiteral("MUIVerb"),
+                                 stringValue(app::edition::productName()));
+            parent.values.insert(QStringLiteral("ExtendedSubCommandsKey"), stringValue(name));
+            parent.values.insert(QStringLiteral("Icon"), icon);
+            parent.values.insert(QStringLiteral("NeverDefault"), stringValue({}));
+            parent.values.insert(QStringLiteral("MultiSelectModel"),
+                                 stringValue(QStringLiteral("Player")));
+            desired.insert(verbPath(m_associationsRoot, extension, name), std::move(parent));
+        } else {
+            for (size_t i = 0; i < shellActionIds.size(); ++i) {
+                if (prefs.actions[i] == '-')
+                    continue;
+                const auto path = actionPath(i, extension);
+                desired.insert(path, actionVerb(i, previous.keys.value(path)));
+            }
         }
     }
     bool changed = false;
     for (auto item = previous.keys.cbegin(); item != previous.keys.cend(); ++item) {
         const auto requested = desired.value(item.key());
-        if (item->exists && !ownedByProduct(item.value())) {
+        bool owned = ownedByProduct(item.value());
+        if (owned && item.key() == definitionsPath) {
+            const auto shell = item->children.constFind(QStringLiteral("shell"));
+            owned = item->children.size() == 1 && shell != item->children.cend() &&
+                    std::all_of(shell->children.cbegin(), shell->children.cend(),
+                                [this](const auto& child) { return ownedByProduct(child); });
+        }
+        if (item->exists && !owned) {
             if (!requested.exists)
                 continue;
             if (error)
@@ -458,29 +509,57 @@ ShellContextMenuRegistration::refreshLabels(const ShellMenuPreferences& preferen
     if (!previous.valid)
         return {false, previous.error};
     bool changed = false;
-    for (size_t i = 0; i < shellActionIds.size(); ++i) {
-        if (preferences.actions[i] == '-')
-            continue;
-        for (const auto& extension : m_extensions) {
+    const auto installedHere = [&](const ShellContextMenuRegistryKey& key) {
+        return ownedByProduct(key) &&
+               readString(key.values.value(QStringLiteral("InstallationExecutable")))
+                       .compare(m_executable, Qt::CaseInsensitive) == 0;
+    };
+    const auto refreshAction = [&](size_t i, ShellContextMenuRegistryKey& key) {
+        if (preferences.actions[i] != '-' && installedHere(key))
+            key.values.insert({}, stringValue(menuLabel(i, preferences.actions[i])));
+    };
+    const auto name = cascadeName();
+    const auto definitionsPath = m_classesRoot + u'\\' + name;
+    QMap<QString, ShellContextMenuRegistryKey> labels;
+    auto definitions = previous.keys.value(definitionsPath);
+    if (installedHere(definitions)) {
+        auto shell = definitions.children.find(QStringLiteral("shell"));
+        if (shell != definitions.children.end()) {
+            for (size_t i = 0; i < shellActionIds.size(); ++i) {
+                auto child = shell->children.find(subcommandName(i));
+                if (child != shell->children.end())
+                    refreshAction(i, child.value());
+            }
+        }
+        labels.insert(definitionsPath, std::move(definitions));
+    }
+    for (const auto& extension : m_extensions) {
+        const auto parentPath = verbPath(m_associationsRoot, extension, name);
+        auto parent = previous.keys.value(parentPath);
+        if (installedHere(parent)) {
+            parent.values.insert(QStringLiteral("MUIVerb"),
+                                 stringValue(app::edition::productName()));
+            labels.insert(parentPath, std::move(parent));
+        }
+        for (size_t i = 0; i < shellActionIds.size(); ++i) {
             const auto path = actionPath(i, extension);
             auto key = previous.keys.value(path);
-            if (!ownedByProduct(key) ||
-                readString(key.values.value(QStringLiteral("InstallationExecutable")))
-                        .compare(m_executable, Qt::CaseInsensitive) != 0)
-                continue;
-            const auto label = stringValue(menuLabel(i, preferences.actions[i]));
-            if (key.values.value({}) == label)
-                continue;
-            key.values.insert({}, label);
-            QString error;
-            if (!m_registry.replace(path, key, &error)) {
-                QString recovery;
-                if (!restore(previous, &recovery))
-                    error += u' ' + recovery;
-                return {false, error};
-            }
-            changed = true;
+            refreshAction(i, key);
+            if (key.exists)
+                labels.insert(path, std::move(key));
         }
+    }
+    for (auto it = labels.cbegin(); it != labels.cend(); ++it) {
+        if (previous.keys.value(it.key()) == it.value())
+            continue;
+        QString error;
+        if (!m_registry.replace(it.key(), it.value(), &error)) {
+            QString recovery;
+            if (!restore(previous, &recovery))
+                error += u' ' + recovery;
+            return {false, error};
+        }
+        changed = true;
     }
     if (changed && m_registry.notifyChanged)
         m_registry.notifyChanged();
@@ -550,8 +629,11 @@ ShellContextMenuResult ShellContextMenuRegistration::changePackagedMode(
     const QByteArray modeByte = mode == ShellContextMenuMode::Disabled     ? QByteArray("0")
                                 : mode == ShellContextMenuMode::ImageFiles ? QByteArray("2")
                                                                            : QByteArray("1");
-    const auto bytes =
+    auto bytes =
         modeByte + QByteArray(prefs.actions.data(), static_cast<qsizetype>(prefs.actions.size()));
+    // A surrogate still running the previous DLL can continue reading flat registrations.
+    if (prefs.grouped())
+        bytes.append('1');
     if (previousBytes == bytes && existed) {
         if (commitPreference && !commitPreference())
             return failure();

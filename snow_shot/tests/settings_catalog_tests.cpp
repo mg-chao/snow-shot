@@ -800,6 +800,7 @@ void builtInCatalogIsCompleteAndValid() {
         QStringLiteral("system.restart-as-administrator"),
         QStringLiteral("system.context-menu-mode"),
         QStringLiteral("system.context-menu-options"),
+        QStringLiteral("system.context-menu-merge"),
         QStringLiteral("windows-context-menu-shortcut.pin_to_screen"),
         QStringLiteral("windows-context-menu-shortcut.pin_to_screen_and_annotate"),
         QStringLiteral("windows-context-menu-shortcut.stitch_images"),
