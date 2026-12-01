@@ -58,6 +58,112 @@ void requirePinnedExportPixels(const QImage& image, const QImage& expected, cons
     require(!pixels.isNull() && pixels == expected, message);
 }
 
+void pinnedToolbarImageEditingUsesSaveOutput() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    using namespace snow_shot::presentation;
+    const QString editShortcut = QStringLiteral("image_editing");
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    const auto previousShortcut = shortcuts.shortcuts(editShortcut);
+    const auto restoreShortcut =
+        qScopeGuard([&] { shortcuts.setShortcuts(editShortcut, previousShortcut); });
+    require(shortcuts.setShortcuts(editShortcut, {QStringLiteral("F7")}),
+            "configure the shared pin Image editing shortcut");
+
+    PinnedSelectionFixture fixture;
+    auto& window = fixture.add({40, 60});
+    require(
+        !Access::applyAnnotationTransaction(
+             window,
+             R"({"version":1,"operations":[{"type":"rectangle","bounds":[20,20,40,30],"style":{"fill":[255,0,255,255]}}]})")
+             .isEmpty(),
+        "pin editing fixture has annotations");
+    Access::transformReplacement(window);
+    Access::applyFractionalScale(window, 137.5);
+    Access::setGeneralOpacity(window, 55);
+    require(Access::crop(window, QRectF(10, 20, 40, 60)), "pin editing fixture has a crop");
+    Access::editSelectionOffscreen(window, true);
+    const auto expected = pinnedExportSnapshotPixels(Access::imageOutput(window), window);
+    const auto expectedSource = pinnedRenderedEditingSource(window).image;
+    require(expected.size() == QSize(55, 83) && expectedSource.size() == QSize(40, 60),
+            "the save output and source resolution differ");
+    const auto before = window.persistenceSnapshot();
+    const QRect geometry = window.currentNativeGeometry();
+    const QByteArray checkpoint = Access::drawingRuntime(window).documentCheckpoint();
+
+    ImageEditingWindowCoordinator editors({{}, &fixture.groups, nullptr});
+    QObject::connect(&window, &ScreenshotPinnedWindow::imageEditingOutputRequested, &editors,
+                     [&](const ScreenshotExportSource& source) { editors.presentSource(source); });
+    QObject::connect(&window, &ScreenshotPinnedWindow::imageEditingRequested, &editors,
+                     [&](const QString& id) { editors.presentPinnedRecord(id); });
+    const auto loadedEditor = [&] {
+        translation_tests::waitUntil(
+            [&] {
+                return editors.windows().size() == 1 && editors.windows().first() &&
+                       !editors.windows().first()->document()->image().isNull();
+            },
+            "one independent editor loads the pin image");
+        return editors.windows().first().data();
+    };
+    auto* editing = window.findChild<ScreenshotPinnedEditController*>();
+    require(editing && editing->toolbarWindow(), "the pin shows its annotation toolbar");
+    auto* palette = editing->toolbarWindow()->palette();
+    require(palette, "the pin annotation toolbar has a palette");
+    adqt::widgets::AdPopover* popover = nullptr;
+    for (auto* button : palette->mainPanel()->findChildren<adqt::widgets::AdButton*>()) {
+        if (!button->isHidden() && button->property("screenshotToolbarItemId").toString() ==
+                                       QStringLiteral("save-as-file"))
+            popover = button->findChild<adqt::widgets::AdPopover*>();
+    }
+    require(popover, "Save as file has an expanded group");
+    popover->show();
+    require(popover->contentWidget(), "the Save as file options materialize on show");
+    auto* action = popover->contentWidget()->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotActionToolGroupOption-image-editing"));
+    require(action, "the pinned Save as file group contains Image editing");
+    action->click();
+    auto* editor = loadedEditor();
+    requirePinnedExportPixels(editor->document()->image(), expected,
+                              "the toolbar imports exactly the Save as file raster");
+    require(editor->document()->crop(ImageEditingDocument::CropAxis::Rows, 2, 12),
+            "the exported copy can be independently edited");
+    const auto after = window.persistenceSnapshot();
+    require(window.isVisible() && editing->editMode() &&
+                window.currentNativeGeometry() == geometry && after.cropRect == before.cropRect &&
+                after.opacityPercent == before.opacityPercent &&
+                after.scalePercent == before.scalePercent &&
+                after.imageTransform == before.imageTransform &&
+                Access::drawingRuntime(window).documentCheckpoint() == checkpoint,
+            "editing the copy preserves the original pin and annotation state");
+    editors.shutdown();
+
+    auto* canvas = window.findChild<SnowCanvasWidget*>();
+    require(canvas, "the pinned shortcut fixture has a canvas");
+    const auto press = [&] {
+        window.activateWindow();
+        canvas->setFocus();
+        sendShortcut(*canvas, Qt::Key_F7);
+    };
+    press();
+    requirePinnedExportPixels(loadedEditor()->document()->image(), expected,
+                              "the shared shortcut uses toolbar output in annotation mode");
+    editors.shutdown();
+
+    materializePinnedMenuTree(window);
+    auto* menuAction =
+        window.findChild<QAction*>(QStringLiteral("screenshotPinnedImageEditingAction"));
+    require(menuAction && menuAction->isEnabled(),
+            "the pin's processing menu offers Image editing");
+    menuAction->trigger();
+    requirePinnedExportPixels(loadedEditor()->document()->image(), expectedSource,
+                              "the context menu uses source resolution while annotating");
+    editors.shutdown();
+
+    Access::editSelectionOffscreen(window, false);
+    press();
+    requirePinnedExportPixels(loadedEditor()->document()->image(), expectedSource,
+                              "the shared shortcut uses source resolution outside annotation mode");
+}
+
 void pinnedSnapshotMemoryMetadataTracksCachedDocument() {
     using Access = ScreenshotPinnedWindowTestAccess;
     PinnedSelectionFixture fixture;

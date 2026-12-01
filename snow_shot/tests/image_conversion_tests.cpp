@@ -1965,6 +1965,14 @@ void previewThemesAndLongDocuments() {
 void conversionToolbarMigration() {
     namespace storage = snow_shot::storage;
     namespace layout = snow_shot::presentation::toolbar_layout;
+    const auto airDrop = QStringLiteral("airdrop");
+    const bool supportsAirDrop =
+        layout::defaultOrder(storage::ScreenshotToolbarLayoutKind::ActionTools).contains(airDrop);
+    QStringList hiddenSaveStack{QStringLiteral("save-as-file"), QStringLiteral("upload-to-cloud"),
+                                QStringLiteral("quick-save"), QStringLiteral("print")};
+    if (supportsAirDrop)
+        hiddenSaveStack.append(airDrop);
+    hiddenSaveStack.append(QStringLiteral("image-editing"));
     const storage::ScreenshotToolbarLayout original{
         {{QStringLiteral("text-recognition")},
          {QStringLiteral("barcode-recognition"), QStringLiteral("table-recognition")}},
@@ -1978,10 +1986,7 @@ void conversionToolbarMigration() {
                                                         QStringLiteral("convert-to-markdown"),
                                                         QStringLiteral("latex-recognition"),
                                                         QStringLiteral("convert-to-html")} &&
-                // Upload, quick-save, and print inherit the manual save action's visibility.
-                migrated.hidden ==
-                    QStringList{QStringLiteral("save-as-file"), QStringLiteral("upload-to-cloud"),
-                                QStringLiteral("quick-save"), QStringLiteral("print")},
+                migrated.hidden == hiddenSaveStack,
             "older layouts gain conversions inside recognition without rearranging other tools");
     const storage::ScreenshotToolbarSettings settings;
     settings.setLayout(storage::ScreenshotToolbarLayoutKind::ActionTools, original);
@@ -2018,20 +2023,19 @@ void conversionToolbarMigration() {
                 saveLayout.positions = {{QStringLiteral("save-as-file")}};
             const auto result = layout::normalizedLayout(saveLayout, kind);
             if (hideSave) {
-                require(result.hidden == QStringList{QStringLiteral("save-as-file"),
-                                                     QStringLiteral("upload-to-cloud"),
-                                                     QStringLiteral("quick-save"),
-                                                     QStringLiteral("print")},
-                        "print inherits hidden save visibility for both action toolbars");
+                require(result.hidden == hiddenSaveStack,
+                        "save actions inherit hidden Save as file visibility in both toolbars");
             } else {
-                require(result.positions.front() == QStringList{QStringLiteral("upload-to-cloud"),
-                                                                QStringLiteral("print"),
-                                                                QStringLiteral("quick-save"),
-                                                                QStringLiteral("save-as-file")},
-                        "print joins the saved manual save stack for both action toolbars");
+                QStringList expected{QStringLiteral("image-editing"),
+                                     QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
+                                     QStringLiteral("quick-save"), QStringLiteral("save-as-file")};
+                if (supportsAirDrop)
+                    expected.insert(2, airDrop);
+                require(result.positions.front() == expected,
+                        "save actions join the existing Save as file stack in both toolbars");
             }
             require(settings.setLayout(kind, saveLayout) && settings.layout(kind) == result,
-                    "storage preserves print's inherited save placement and visibility");
+                    "storage preserves inherited save placement and visibility");
         }
     }
     verify(hidden, retained);

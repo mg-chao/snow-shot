@@ -112,6 +112,7 @@ class ScreenshotToolbarCommandSink {
     virtual void printSelection() {}
     virtual void airDropSelection() {}
     virtual void saveSelectionToFile() {}
+    virtual void openSelectionInImageEditor() {}
     virtual void quickSaveSelection() {}
     virtual void uploadSelectionToCloud() {}
     virtual void cancelCapture() = 0;

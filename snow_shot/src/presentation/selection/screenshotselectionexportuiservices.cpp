@@ -580,6 +580,7 @@ bool presentPinnedWindowAndSynchronize(
     const std::function<void(const ScreenshotPinnedImageSnapshot&)>& imageSplittingRequested,
     const std::function<void(const QString&)>& imageEditingRequested,
     const std::function<void(const ScreenshotPinnedImageSnapshot&)>& imageCompressionRequested,
+    const std::function<void(const ScreenshotExportSource&)>& imageEditingSourceRequested,
     std::function<void(bool, QImage)> completion = {}) {
     ScreenshotPinnedWindow::Config config = requestedConfig;
     // Runtime preferences also apply when saved pins are recreated by a group switch or restore.
@@ -609,6 +610,22 @@ bool presentPinnedWindowAndSynchronize(
     if (imageEditingRequested) {
         QObject::connect(window, &ScreenshotPinnedWindow::imageEditingRequested, window,
                          imageEditingRequested);
+    }
+    QObject::disconnect(window, &ScreenshotPinnedWindow::imageEditingOutputRequested, window,
+                        nullptr);
+    QObject::disconnect(window, &ScreenshotPinnedWindow::imageEditingSnapshotRequested, window,
+                        nullptr);
+    if (imageEditingSourceRequested) {
+        QObject::connect(window, &ScreenshotPinnedWindow::imageEditingOutputRequested, window,
+                         imageEditingSourceRequested);
+        if (config.liveSource) {
+            QObject::connect(window, &ScreenshotPinnedWindow::imageEditingSnapshotRequested, window,
+                             [imageEditingSourceRequested](
+                                 const snow_shot::presentation::ImageEditingSource& snapshot) {
+                                 imageEditingSourceRequested(
+                                     ScreenshotExportSource::fromImage(snapshot.image));
+                             });
+        }
     }
     SNOW_SHOT_PIN_PERF_MILESTONE("ui.pinned_window_constructed");
     const QPointer<ScreenshotPinnedWindowPool> guardedPool(pool);
@@ -878,7 +895,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     const bool presented = presentPinnedWindowAndSynchronize(
         m_windowPool.get(), pinnedWindow, config, m_showMainWindowRequested,
         m_imageSplittingRequested, m_imageEditingRequested, m_imageCompressionRequested,
-        std::move(synchronizedCompletion));
+        m_imageEditingSourceRequested, std::move(synchronizedCompletion));
     if (!presented) {
         artifact->cancel();
         m_pendingPinCoordinator->cancel(config.persistenceId);
@@ -972,7 +989,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageArtifact(
     const bool presented = presentPinnedWindowAndSynchronize(
         m_windowPool.get(), pinnedWindow, config, m_showMainWindowRequested,
         m_imageSplittingRequested, m_imageEditingRequested, m_imageCompressionRequested,
-        std::move(synchronizedCompletion));
+        m_imageEditingSourceRequested, std::move(synchronizedCompletion));
     if (!presented) {
         artifact->cancel();
         m_pendingPinCoordinator->cancel(config.persistenceId);
@@ -1237,7 +1254,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
     const bool presented = presentPinnedWindowAndSynchronize(
         m_windowPool.get(), pinnedWindow, config, m_showMainWindowRequested,
         m_imageSplittingRequested, m_imageEditingRequested, m_imageCompressionRequested,
-        std::move(synchronizedCompletion));
+        m_imageEditingSourceRequested, std::move(synchronizedCompletion));
     if (!presented) {
         artifact->cancel();
         m_pendingPinCoordinator->cancel(config.persistenceId);
@@ -1299,16 +1316,10 @@ bool ScreenshotSelectionExportUiServices::presentLiveWindow(
         }
     };
     configureVisibility(&config);
-    if (m_liveImageEditingRequested) {
-        QObject::connect(window, &ScreenshotPinnedWindow::imageEditingSnapshotRequested, window,
-                         [handler = m_liveImageEditingRequested](
-                             const snow_shot::presentation::ImageEditingSource& snapshot) {
-                             handler(ScreenshotExportSource::fromImage(snapshot.image));
-                         });
-    }
-    return presentPinnedWindowAndSynchronize(
-        m_windowPool.get(), window, config, m_showMainWindowRequested, m_imageSplittingRequested,
-        m_imageEditingRequested, m_imageCompressionRequested, std::move(completion));
+    return presentPinnedWindowAndSynchronize(m_windowPool.get(), window, config,
+                                             m_showMainWindowRequested, m_imageSplittingRequested,
+                                             m_imageEditingRequested, m_imageCompressionRequested,
+                                             m_imageEditingSourceRequested, std::move(completion));
 }
 
 void ScreenshotSelectionExportUiServices::configureVisibility(
@@ -1878,7 +1889,7 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     trackSourceWindow(window, config.sourceIdentity);
     const bool presented = presentPinnedWindowAndSynchronize(
         m_windowPool.get(), window, config, m_showMainWindowRequested, m_imageSplittingRequested,
-        m_imageEditingRequested, m_imageCompressionRequested,
+        m_imageEditingRequested, m_imageCompressionRequested, m_imageEditingSourceRequested,
         [this, lifetime, id = record.id, generation, windowGuard, repositoryGuard](bool success,
                                                                                    QImage) {
             if (lifetime.isNull())

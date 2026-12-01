@@ -2556,6 +2556,216 @@ ScreenshotScrollingSnapshot scrollingSnapshot(QImage image) {
     return ScreenshotScrollingSnapshot::adoptNative(snapshot, size);
 }
 
+void screenshotImageEditingHandoffPreservesNewerCaptureActions() {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const auto previousDialog = settings.saveAsFileDialog();
+    const auto restore = qScopeGuard([&] { settings.setSaveAsFileDialog(previousDialog); });
+    require(settings.setSaveAsFileDialog(QStringLiteral("snow_shot")),
+            "configure the in-app screenshot save dialog");
+
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    Access::prepareSelection(controller, fixture(), selection);
+    QImage cursor(QSize(6, 6), QImage::Format_RGBA8888);
+    cursor.fill(Qt::magenta);
+    Access::setCursorPatch(controller, std::move(cursor), QPoint(40, 30));
+    Access::presentSelection(controller);
+    auto& commands = Access::commands(controller);
+
+    std::function<void(bool)> loaded;
+    controller.setImageEditingPresenter([&](QImage, std::function<void(bool)> completion) {
+        loaded = std::move(completion);
+        return true;
+    });
+    const auto invoke = [&] {
+        return commands.invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor);
+    };
+    const auto openSave = [&] {
+        require(commands.invoke(&ScreenshotToolbarCommandSink::saveSelectionToFile),
+                "start Save as file during the editor handoff");
+        auto* modal = controller.findChild<adqt::widgets::AdModal*>(
+            QStringLiteral("screenshotSaveAsFileModal"));
+        require(modal && modal->isOpen(), "the screenshot save dialog is open");
+        return modal;
+    };
+    const auto requireSuppressed = [&] {
+        waitUntil([&] { return loaded || !Access::imageEditingHandoffPending(controller); },
+                  "the editor handoff reaches its presentation decision");
+        require(!loaded && !Access::interaction(controller).inactive() &&
+                    Access::selection(controller).pixelSelection() == selection.selection,
+                "an outdated raster must leave the original capture active");
+    };
+
+    require(invoke(), "start rendering before opening Save as file");
+    auto* save = openSave();
+    requireSuppressed();
+    require(save->isOpen(), "an editor request leaves the save dialog open");
+    save->reject();
+    waitUntil([&] { return !Access::exportActive(controller); }, "retire the canceled save");
+
+    require(invoke(), "retry until the editor is loading");
+    waitUntil([&] { return bool(loaded); }, "capture reaches the editor");
+    save = openSave();
+    std::exchange(loaded, {})(true);
+    require(save->isOpen() && !Access::interaction(controller).inactive() &&
+                !Access::imageEditingHandoffPending(controller),
+            "editor completion keeps the capture and its open save dialog");
+    save->reject();
+    waitUntil([&] { return !Access::exportActive(controller); }, "retire the second save");
+
+    require(commands.setScreenshotCursorVisible(false) && invoke() &&
+                commands.setScreenshotCursorVisible(true),
+            "toggle the cursor after freezing the editor raster");
+    requireSuppressed();
+    require(commands.screenshotCursorVisible(), "the updated cursor visibility is preserved");
+
+    require(invoke(), "retry with the visible cursor");
+    waitUntil([&] { return bool(loaded); }, "capture with the cursor reaches the editor");
+    require(commands.setScreenshotCursorVisible(false), "hide the cursor during editor load");
+    std::exchange(loaded, {})(true);
+    require(!Access::interaction(controller).inactive() && !commands.screenshotCursorVisible() &&
+                !Access::exportActive(controller),
+            "editor completion preserves the newer cursor state and retires the request");
+}
+
+void screenshotImageEditingHandoff() {
+    using Access = ScreenshotControllerTestAccess;
+    using namespace snow_shot::presentation;
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    auto policy = storage.captureHistoryPolicy();
+    policy.mode = snow_shot::storage::CaptureHistoryMode::Full;
+    require(
+        storage.requestCaptureHistoryPolicyAsync(policy).get().success &&
+            snow_shot::storage::ScreenshotSettings().setHiDpiImageScaling(QStringLiteral("200")) &&
+            snow_shot::storage::ScreenshotShortcutSettings().setShortcuts(
+                QStringLiteral("image_editing"), {QStringLiteral("F9")}),
+        "configure screenshot Image editing, 200% display scaling and full history");
+    const auto historyCount = storage.captureHistory().records().size();
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    selection.radius = 6;
+    Access::prepareSelection(controller, fixture(), selection);
+    auto* overlay = Access::presentSelection(controller);
+    Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+    auto& runtime = Access::runtime(controller);
+    require(
+        overlay &&
+            !runtime.applyAnnotationTransaction(editablePinRectangle(25, 24, Qt::red)).isEmpty(),
+        "prepare an annotated selection");
+    const auto checkpoint = runtime.documentCheckpoint();
+    const auto originalSelection = Access::selection(controller).pixelSelection();
+
+    std::function<void(bool)> loaded;
+    QImage firstExport;
+    int presentations = 0;
+    const auto deferLoad = [&](QImage image, std::function<void(bool)> completion) {
+        firstExport = std::move(image);
+        loaded = std::move(completion);
+        ++presentations;
+        return true;
+    };
+    controller.setImageEditingPresenter(deferLoad);
+    const auto invoke = [&] {
+        return Access::commands(controller)
+            .invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor);
+    };
+    require(invoke() && !invoke(), "only one Image editing handoff can wait on a capture");
+    waitUntil([&] { return bool(loaded); }, "render the capture before opening the editor");
+    require(firstExport.size() == QSize(40, 25) &&
+                firstExport.pixelColor(11, 9) == QColor(Qt::red) &&
+                firstExport.pixelColor(0, 0).alpha() < firstExport.pixelColor(2, 12).alpha() &&
+                !controller.captureAvailable(),
+            "the editor receives the scaled selection, styling and flattened annotations");
+    std::exchange(loaded, {})(false);
+    require(!Access::exportActive(controller) && !controller.captureAvailable() &&
+                Access::selection(controller).pixelSelection() == originalSelection &&
+                runtime.documentCheckpoint() == checkpoint &&
+                storage.captureHistory().records().size() == historyCount,
+            "editor load failure keeps the capture available for retry");
+
+    require(invoke(), "retry editor handoff after failure");
+    waitUntil([&] { return bool(loaded); }, "retry renders the same selection");
+    const QRect nextSelection(12, 14, 78, 48);
+    Access::selection(controller).setSelectionRect(nextSelection);
+    std::exchange(loaded, {})(true);
+    require(!Access::exportActive(controller) && !controller.captureAvailable() &&
+                Access::selection(controller).pixelSelection() == nextSelection &&
+                storage.captureHistory().records().size() == historyCount,
+            "a stale editor completion leaves the newer selection active");
+    Access::selection(controller).setSelectionRect(originalSelection);
+
+    ImageEditingWindowCoordinator editors({});
+    const auto presentDocument = [&](QImage image, std::function<void(bool)> completion) {
+        ImageEditingSource source;
+        source.pixelSize = image.size();
+        source.canvasRect = QRectF(QPointF(), QSizeF(source.pixelSize));
+        source.image = std::move(image);
+        source.flattened = true;
+        return editors.presentDocument(std::move(source), std::move(completion));
+    };
+    controller.setImageEditingPresenter(presentDocument);
+    for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent event(type, Qt::Key_F9, Qt::NoModifier);
+        QApplication::sendEvent(overlay, &event);
+    }
+    waitUntil([&] { return controller.captureAvailable() && editors.windows().size() == 1; },
+              "the assigned Screenshot shortcut loads the editor and ends the capture");
+    auto* editor = editors.windows().constFirst().data();
+    require(editor && editor->modal()->isOpen() &&
+                samePixels(editor->document()->image(), firstExport) &&
+                !editor->document()->runtime().hasDocumentContent() && presentations == 2,
+            "a successful handoff loads the flattened raster in a new editor");
+    waitUntil([&] { return storage.captureHistory().records().size() == historyCount + 1; },
+              "publish one history entry for the successful handoff");
+    const auto record = storage.captureHistory().records().constFirst();
+    const auto result = storage.captureHistory().loadResultImage(record);
+    require(record.source == snow_shot::storage::CaptureHistorySource::OpenedInImageEditing &&
+                result && samePixels(*result, editor->document()->image()),
+            "the history entry keeps the same raster and identifies Image editing as its source");
+
+    policy.mode = snow_shot::storage::CaptureHistoryMode::Disabled;
+    require(storage.requestCaptureHistoryPolicyAsync(policy).get().success,
+            "apply disabled retention before exporting a scrolling image");
+    const auto retainedRecords = storage.captureHistory().records().size();
+    Access::prepareSelection(controller, fixture(), selection);
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+    controller.setImageEditingPresenter(deferLoad);
+    require(invoke(), "start an editor handoff from a scrolling capture");
+    waitUntil([&] { return bool(loaded); }, "the scrolling raster is ready for the editor");
+    require(Access::scrollingCapturePausedForExport(controller),
+            "scrolling stays paused past snapshot acquisition until editor completion");
+    bool trimChanged = false;
+    controller.mcpCommand(QStringLiteral("snow_shot_screenshot_scrolling"),
+                          {{QStringLiteral("action"), QStringLiteral("trim")},
+                           {QStringLiteral("start"), 1},
+                           {QStringLiteral("end"), 79}},
+                          [&](QJsonObject, QString error) { trimChanged = error.isEmpty(); });
+    require(trimChanged, "scrolling trim can change while the editor loads");
+    std::exchange(loaded, {})(true);
+    require(!controller.captureAvailable() && !Access::exportActive(controller) &&
+                !Access::scrollingCapturePausedForExport(controller),
+            "a stale completion preserves the adjusted scrolling capture and releases the pause");
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+    require(invoke() && Access::scrollingCapturePausedForExport(controller),
+            "pause scrolling while a second snapshot is pending");
+    controller.mcpCancelCapture();
+    require(controller.captureAvailable() && !Access::scrollingCapturePausedForExport(controller),
+            "cancelling capture releases the pause and retires the handoff");
+    Access::prepareSelection(controller, fixture(), selection);
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+    controller.setImageEditingPresenter(presentDocument);
+    require(invoke(), "open the scrolling screenshot in Image editing");
+    waitUntil([&] { return controller.captureAvailable() && editors.windows().size() == 2; },
+              "scrolling handoff loads and ends the capture");
+    require(editors.windows().constLast()->document()->image().size() == QSize(60, 40) &&
+                storage.captureHistory().records().size() == retainedRecords,
+            "scrolling handoff uses the scaled snapshot and respects disabled retention");
+    editors.shutdown();
+}
+
 void scrollingMcpExportCompletesWhenMaterializationIsRejected() {
     auto& coordinator = ScreenshotExportCoordinator::shared();
     ScreenshotController controller;
@@ -2606,6 +2816,22 @@ void scrollingMcpExportCompletesWhenMaterializationIsRejected() {
     QCoreApplication::processEvents();
     require(completions == 1 && coordinator.pendingJobCount() == int(blockers.size()),
             "rejection completes once without adding work or waiting for unrelated exports");
+
+    int editorRequests = 0;
+    controller.setImageEditingPresenter([&](QImage, std::function<void(bool)>) {
+        ++editorRequests;
+        return false;
+    });
+    require(ScreenshotControllerTestAccess::commands(controller)
+                .invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor),
+            "the scrolling handoff can start before materialization is rejected");
+    waitUntil([&] { return !ScreenshotControllerTestAccess::exportActive(controller); },
+              "rejected scrolling handoff clears the pending request");
+    require(editorRequests == 0 && !controller.captureAvailable() &&
+                !ScreenshotControllerTestAccess::scrollingCapturePausedForExport(controller) &&
+                ScreenshotControllerTestAccess::selection(controller).pixelSelection() ==
+                    selection.selection,
+            "a render failure retains the capture so it can be exported again");
 
     gate->release(int(blockers.size()));
     waitUntil([&] { return coordinator.pendingJobCount() == 0; },
@@ -3912,6 +4138,13 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 settings.setShowBorderByDefault(true) && settings.setShowShadowByDefault(false),
             "clipboard controller settings must be isolated and deterministic");
     static_cast<void>(snow_shot::presentation::styles::ThemeManager::instance());
+    if (application.arguments().contains(QStringLiteral("--image-editing-handoff-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        scrollingMcpExportCompletesWhenMaterializationIsRejected();
+        screenshotImageEditingHandoffPreservesNewerCaptureActions();
+        screenshotImageEditingHandoff();
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(
             QStringLiteral("--selection-background-preferences-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });

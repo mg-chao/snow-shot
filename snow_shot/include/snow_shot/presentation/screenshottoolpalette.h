@@ -294,6 +294,7 @@ class ScreenshotToolPalette final : public QWidget,
         bool showScrollingScreenshotTool = false;
         bool showGlobalCanvasActions = false;
         bool showSaveButton = false;
+        bool showImageEditingAction = false;
         bool showAirDropButton = false;
         bool saveButtonWithResultActions = false;
         bool copyButtonWithNeutralIcon = false;
@@ -631,6 +632,7 @@ class ScreenshotToolPalette final : public QWidget,
     void printRequested();
     void airDropRequested();
     void saveRequested();
+    void imageEditingRequested();
     void cloudUploadRequested();
     void quickSaveRequested();
     void scrollingRecognitionModeChanged(ScreenshotScrollingRecognitionMode mode);
@@ -1100,6 +1102,7 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdButton* m_printButton = nullptr;
     adqt::widgets::AdButton* m_airDropButton = nullptr;
     adqt::widgets::AdButton* m_saveButton = nullptr;
+    adqt::widgets::AdButton* m_imageEditingButton = nullptr;
     adqt::widgets::AdButton* m_cloudUploadButton = nullptr;
     bool m_cloudUploadBusy = false;
     adqt::widgets::AdButton* m_quickSaveButton = nullptr;

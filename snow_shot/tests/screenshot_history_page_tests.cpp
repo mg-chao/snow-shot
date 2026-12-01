@@ -1010,9 +1010,9 @@ void emptyStateRemainsVisibleAfterFilteringEmptyHistory() {
         "refreshing filtered empty screenshot history must preserve the empty-state prompt");
 
     storage::CaptureHistoryRecord nonMatchingRecord;
-    nonMatchingRecord.id = QStringLiteral("pinned-record");
+    nonMatchingRecord.id = QStringLiteral("image-editing-record");
     nonMatchingRecord.createdUtc = QDateTime::currentDateTimeUtc();
-    nonMatchingRecord.source = storage::CaptureHistorySource::PinnedToScreen;
+    nonMatchingRecord.source = storage::CaptureHistorySource::OpenedInImageEditing;
     dataSource.setRecords({nonMatchingRecord});
     page.refresh();
     flushEvents();
@@ -1022,6 +1022,13 @@ void emptyStateRemainsVisibleAfterFilteringEmptyHistory() {
                 description->text() ==
                     QStringLiteral("Change the source or date range to see more history"),
             "a reused empty layout must update its prompt when repository state changes");
+
+    sourceFilter->setCurrentValues({QStringLiteral("image-editing")});
+    flushEvents();
+    auto* badge = page.findChild<QLabel*>(QStringLiteral("screenshotHistorySourceBadge"));
+    require(!title->isVisible() && badge && badge->isVisible() &&
+                badge->text() == QStringLiteral("Image editing"),
+            "the Image editing filter displays the matching history entry and source label");
 
     dataSource.setRecords({});
     page.refresh();
@@ -2200,6 +2207,12 @@ int main(int argc, char** argv) {
             "isolated application storage must initialize");
     if (application.arguments().contains(QStringLiteral("--confirmation-only"))) {
         historySharesDeleteConfirmation();
+        storage::ApplicationStorage::instance().shutdown();
+        QCoreApplication::removeTranslator(&englishTranslator);
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--source-filter-only"))) {
+        emptyStateRemainsVisibleAfterFilteringEmptyHistory();
         storage::ApplicationStorage::instance().shutdown();
         QCoreApplication::removeTranslator(&englishTranslator);
         return 0;

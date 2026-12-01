@@ -1608,6 +1608,10 @@
             <translation>Hidden tools</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>Image editing</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX formula recognition</translation>
         </message>

@@ -1608,6 +1608,10 @@
             <translation>隐藏的工具</translation>
         </message>
         <message>
+            <source>Image editing</source>
+            <translation>图像编辑</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX 公式识别</translation>
         </message>

@@ -643,14 +643,16 @@ void ScreenshotOverlayCanvasPresenter::refreshCanvasCreationStyles(
 }
 
 bool ScreenshotOverlayCanvasPresenter::resetEditingState(
-    const ScreenshotDisplaySession& displaySession) const {
+    const ScreenshotDisplaySession& displaySession, bool preserveTool) const {
     bool reset = true;
-    displaySession.forEachOverlay([&reset](qsizetype, ScreenshotOverlayWindow* overlay) {
-        SnowCanvasWidget* canvas = overlay->canvas();
-        if (canvas != nullptr && !canvas->resetEditingState()) {
-            reset = false;
-        }
-    });
+    displaySession.forEachOverlay(
+        [&reset, preserveTool](qsizetype, ScreenshotOverlayWindow* overlay) {
+            SnowCanvasWidget* canvas = overlay->canvas();
+            if (canvas != nullptr && !(preserveTool ? canvas->resetEditingStatePreservingTool()
+                                                    : canvas->resetEditingState())) {
+                reset = false;
+            }
+        });
     return reset;
 }
 

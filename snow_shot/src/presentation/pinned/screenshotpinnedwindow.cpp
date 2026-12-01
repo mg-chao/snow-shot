@@ -1430,11 +1430,18 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         if (command == MenuCommand::CloseOtherWindows || command == MenuCommand::CloseAllWindows)
             binding.activationTrigger = ShortcutManager::Binding::ActivationTrigger::Release;
         binding.canActivate = [this, command, localCommandsAllowed](const auto& context) {
+            const bool useToolbar = command == MenuCommand::ImageEditing && m_editController &&
+                                    m_editController->editMode();
             return localCommandsAllowed(context) &&
                    (context.event == nullptr || !context.event->isAutoRepeat()) &&
-                   menuCommandAvailable(command);
+                   (useToolbar ? imageEditingOutputAvailable() : menuCommandAvailable(command));
         };
-        binding.activate = [this, command](const auto&) { return executeMenuCommand(command); };
+        binding.activate = [this, command](const auto&) {
+            if (command == MenuCommand::ImageEditing && m_editController &&
+                m_editController->editMode())
+                return openImageOutputInEditor();
+            return executeMenuCommand(command);
+        };
         m_pinnedShortcutBindings.insert(actionId,
                                         m_shortcutManager->addBinding(this, std::move(binding)));
     }
@@ -5315,6 +5322,8 @@ void ScreenshotPinnedWindow::configureEditToolbar(
             &ScreenshotPinnedWindow::uploadToCloud);
     connect(toolbar, &ScreenshotToolPalette::saveRequested, this,
             &ScreenshotPinnedWindow::saveAsFile);
+    connect(toolbar, &ScreenshotToolPalette::imageEditingRequested, this,
+            &ScreenshotPinnedWindow::openImageOutputInEditor);
     connect(toolbar, &ScreenshotToolPalette::copyRequested, this,
             [this] { copyEditToolbarContent(); });
 
@@ -7405,6 +7414,32 @@ void ScreenshotPinnedWindow::requestImageOutputArtifact(
                       ? std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source))
                       : nullptr);
         });
+}
+
+bool ScreenshotPinnedWindow::imageEditingOutputAvailable() const {
+    return m_editController && m_editController->editMode() && !m_printPending &&
+           !m_recognitionSavePending && !property("saveDialogOpen").toBool() &&
+           menuCommandAvailable(MenuCommand::ImageEditing);
+}
+
+bool ScreenshotPinnedWindow::openImageOutputInEditor() {
+    if (!imageEditingOutputAvailable())
+        return false;
+    requestImageOutputArtifact([receiver = QPointer(this), presentation = m_presentationGeneration,
+                                replacement = m_contentReplacementGeneration](auto artifact) {
+        if (!receiver || receiver->m_closing ||
+            receiver->m_presentationGeneration != presentation ||
+            receiver->m_contentReplacementGeneration != replacement)
+            return;
+        const auto source = ScreenshotExportSource::fromArtifact(std::move(artifact));
+        if (source.isValid()) {
+            emit receiver->imageEditingOutputRequested(source);
+        } else {
+            showPinnedRecognitionMessage(
+                receiver, translatePinnedText("The pinned image could not be prepared"), true);
+        }
+    });
+    return true;
 }
 
 void ScreenshotPinnedWindow::quickSave() {

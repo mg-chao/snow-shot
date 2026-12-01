@@ -395,6 +395,7 @@ void ScreenshotPinnedEditController::ensureToolbar() {
 
     auto options = snow_shot::presentation::screenshotDrawingToolbarOptions();
     options.showAirDropButton = true;
+    options.showImageEditingAction = true;
     m_toolbarWindow = new ScreenshotFloatingToolPaletteWindow(options);
     m_toolbarWindow->setAttribute(Qt::WA_DeleteOnClose, false);
     m_toolbarWindow->setTransientOwnerWindow(&m_pinnedWindow);

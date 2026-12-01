@@ -353,9 +353,9 @@ void ScreenshotOverlayCoordinator::refreshCanvasCreationStyles(
     }
 }
 
-bool ScreenshotOverlayCoordinator::resetEditingState(
-    const ScreenshotDisplaySession& displaySession) const {
-    return m_canvasPresenter.resetEditingState(displaySession);
+bool ScreenshotOverlayCoordinator::resetEditingState(const ScreenshotDisplaySession& displaySession,
+                                                     bool preserveTool) const {
+    return m_canvasPresenter.resetEditingState(displaySession, preserveTool);
 }
 
 bool ScreenshotOverlayCoordinator::tryCurrentRectangleStyle(
