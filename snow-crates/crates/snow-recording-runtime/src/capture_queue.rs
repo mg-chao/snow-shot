@@ -49,15 +49,20 @@ impl<T> CaptureQueue<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    use snow_capture::gpu::OUTPUT_TEXTURE_LEASES;
     use snow_core::{event::StreamEvent, stream_queue::StreamQueue};
     use std::sync::{Arc, Weak};
+
+    #[cfg(not(windows))]
+    const OUTPUT_TEXTURE_LEASES: usize = 1 + INBOX_DEPTH + STREAM_DEPTH + 1;
 
     struct Image(Arc<u64>);
     impl StreamEvent for Image {}
 
     /// The same immutable-lease ownership as TexturePool, without a GPU.
     struct Images {
-        slots: [Weak<u64>; 6],
+        slots: [Weak<u64>; OUTPUT_TEXTURE_LEASES],
     }
     impl Images {
         fn new() -> Self {

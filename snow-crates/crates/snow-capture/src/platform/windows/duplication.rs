@@ -42,7 +42,7 @@ use super::gpu_tonemap::{GpuF16Converter, GpuTonemapper};
 use super::monitor::{MonitorResolver, ResolvedMonitor, hdr_to_sdr_params};
 use super::region_pipeline::{self, RegionPipelineState, RegionSlot, RegionStagingSlotAccess};
 use super::rotation;
-use super::surface::{self, StagingSampleDesc};
+use super::surface::{self, ReadbackConversion, StagingSampleDesc};
 
 #[path = "duplication_gpu.rs"]
 mod gpu;
@@ -114,7 +114,9 @@ const DXGI_DIRTY_GPU_COPY_MAX_AREA_PERCENT: u64 = 45;
 const DXGI_DIRTY_GPU_COPY_LOW_LATENCY_MAX_RECTS: usize = 8;
 const DXGI_DIRTY_GPU_COPY_LOW_LATENCY_MAX_AREA_PERCENT: u64 = 18;
 const DXGI_WINDOW_LOW_LATENCY_MAX_PIXELS_DEFAULT: u64 = 1_048_576;
-const DXGI_REGION_STAGING_SLOTS: usize = 3;
+// Regional capture submits one copy while the previous slot is mapped and
+// unmapped synchronously. These are the only two slots in use at once.
+const DXGI_REGION_STAGING_SLOTS: usize = 2;
 const DXGI_REGION_DIRTY_TRACK_MAX_RECTS: usize = DXGI_DIRTY_COPY_MAX_RECTS + 1;
 const DXGI_REGION_MOVE_TRACK_MAX_RECTS: usize = DXGI_REGION_DIRTY_TRACK_MAX_RECTS;
 const DXGI_SCREENSHOT_MOVE_RECONSTRUCT_MAX_METADATA_BYTES: usize = DXGI_DIRTY_COPY_MAX_RECTS
@@ -1625,6 +1627,7 @@ impl StagingRing {
                             self.output_pixel_format,
                             self.effective_screen_transform(),
                         ),
+                        ReadbackConversion::Standard,
                         "failed to map staging texture",
                     )?;
                     Ok(())
@@ -1643,6 +1646,7 @@ impl StagingRing {
                     self.output_pixel_format,
                     self.effective_screen_transform(),
                 ),
+                ReadbackConversion::Standard,
                 "failed to map staging texture",
             )?;
             Ok(())
@@ -2635,6 +2639,13 @@ impl OutputCapturer {
             && blit.dst_y == 0
             && out.width() == source_desc.Width
             && out.height() == source_desc.Height;
+        let conversion = if self.capture_mode == CaptureMode::Continuous
+            && (source_desc.Width, source_desc.Height) == (3840, 2160)
+        {
+            ReadbackConversion::ParallelOpaqueRgba
+        } else {
+            ReadbackConversion::Standard
+        };
         let map_full_slot = |out: &mut Frame| -> CaptureResult<()> {
             if write_full_slot_direct {
                 surface::map_staging_to_frame(
@@ -2649,6 +2660,7 @@ impl OutputCapturer {
                         self.output_pixel_format,
                         self.effective_screen_transform(),
                     ),
+                    conversion,
                     "failed to map DXGI region staging texture",
                 )?;
             } else {
@@ -4831,6 +4843,83 @@ mod tests {
             Ok(TryAcquireResult::AccessLost)
         });
         assert!(matches!(result, Ok(AcquireResult::AccessLost)));
+    }
+
+    #[test]
+    fn two_region_staging_slots_preserve_the_pending_copy() -> anyhow::Result<()> {
+        use snow_d3d11::SharedDevice;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory4};
+
+        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+        let adapter = unsafe { factory.EnumWarpAdapter()? };
+        let device = SharedDevice::create_compute(&adapter)?;
+        let source = device.texture(4, 3, DXGI_FORMAT_R8G8B8A8_UNORM, 0)?;
+        let resource = source.raw().cast::<ID3D11Resource>()?;
+        let blit = CaptureBlitRegion {
+            src_x: 1,
+            src_y: 1,
+            width: 2,
+            height: 2,
+            dst_x: 0,
+            dst_y: 0,
+        };
+        let desc = surface::region_desc_for_blit(&source.desc(), blit);
+        let mut region = RegionPipelineState::<RegionStagingSlot, DXGI_REGION_STAGING_SLOTS>::new();
+        assert_eq!(region.slots.len(), 2);
+        let mut frame = Frame::empty();
+        let mut read = |slot: &RegionStagingSlot, expected: u8| -> anyhow::Result<()> {
+            surface::map_staging_to_frame(
+                &Acquisition::default(),
+                device.context(),
+                slot.staging.as_ref().expect("submitted region texture"),
+                slot.staging_resource.as_ref(),
+                &desc,
+                &mut frame,
+                surface_options(None, CapturePixelFormat::Rgba8, None),
+                ReadbackConversion::Standard,
+                "test DXGI region staging map",
+            )?;
+            assert_eq!(frame.as_bytes(), [expected, 53, 109, 255].repeat(4));
+            Ok(())
+        };
+        for id in 1..=6u8 {
+            let write = region.next_write_slot;
+            let pixels = [id, 53, 109, 31].repeat(12);
+            unsafe {
+                device.context().UpdateSubresource(
+                    source.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    16,
+                    0,
+                );
+            }
+            let slot = &mut region.slots[write];
+            let allocate = slot.staging.is_none();
+            region_pipeline::ensure_region_slot_texture(
+                device.device(),
+                slot,
+                &desc,
+                allocate,
+                "test DXGI region staging texture",
+            )?;
+            region_pipeline::copy_region_source_to_slot(
+                device.context(),
+                slot,
+                &resource,
+                blit,
+                false,
+            )?;
+            if let Some(pending) = region.pending_slot {
+                assert_ne!(pending, write);
+                read(&region.slots[pending], id - 1)?;
+            }
+            region.pending_slot = Some(write);
+            region.next_write_slot = (write + 1) % DXGI_REGION_STAGING_SLOTS;
+        }
+        read(&region.slots[region.pending_slot.unwrap()], 6)
     }
 
     #[test]
