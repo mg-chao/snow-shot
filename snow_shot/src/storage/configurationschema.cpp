@@ -625,6 +625,7 @@ constexpr SchemaString kSchemaStrings65[] = {u"C"};
 [[maybe_unused]] constexpr SchemaString kSchemaStrings67[] = {u"Ctrl+Q"};
 constexpr SchemaString kSchemaStrings68[] = {u"Ctrl+R"};
 constexpr SchemaString kSchemaStrings69[] = {u"Ctrl+D"};
+constexpr SchemaString kOcrCopyShortcutDefault[] = {u"Shift+D"};
 [[maybe_unused]] constexpr SchemaString kSchemaStrings70[] = {u"Ctrl+T"};
 constexpr SchemaString kSchemaStrings71[] = {u"L"};
 constexpr SchemaString kSchemaStrings72[] = {u"Ctrl+Shift+S"};
@@ -1410,7 +1411,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
     {u"screenshot_shortcuts/text_recognition", stringsDefault(kSchemaStrings69),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
-    {u"screenshot_shortcuts/text_recognition_copy", emptyArrayDefault(),
+    {u"screenshot_shortcuts/text_recognition_copy", stringsDefault(kOcrCopyShortcutDefault),
      ConfigurationValueKind::StringList, nullptr, nullptr, 2},
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     {u"screenshot_shortcuts/text_translation", stringsDefault(kSchemaStrings70),

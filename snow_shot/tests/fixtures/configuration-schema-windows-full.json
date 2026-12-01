@@ -3232,7 +3232,11 @@
       "allowedStringValues": [],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
-      "defaultValue": [],
+      "defaultValue": [
+        {
+          "portable": "Shift+D"
+        }
+      ],
       "integerRange": null,
       "key": "screenshot_shortcuts/text_recognition_copy",
       "maximumListItems": 2,
