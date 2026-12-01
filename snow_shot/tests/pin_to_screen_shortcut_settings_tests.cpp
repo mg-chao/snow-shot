@@ -211,6 +211,7 @@ int main(int argc, char** argv) {
                     "reset removes assigned menu gestures");
 
         constexpr auto lockedColor = settings::SettingsColorBinding::PinLockedBorderColor;
+        constexpr auto borderWidth = settings::SettingsSliderBinding::PinBorderWidth;
         constexpr auto borderDefault = settings::SettingsSwitchBinding::PinShowBorderByDefault;
         constexpr auto shadowDefault = settings::SettingsSwitchBinding::PinShowShadowByDefault;
         require(session.switchValue(borderDefault) && !session.switchValue(shadowDefault) &&
@@ -219,6 +220,9 @@ int main(int argc, char** argv) {
                     !storage::PinToScreenSettings().showBorderByDefault() &&
                     storage::PinToScreenSettings().showShadowByDefault(),
                 "border and shadow creation defaults must be independently configurable");
+        require(session.sliderValue(borderWidth) == 1 && session.applySliderValue(borderWidth, 6) &&
+                    storage::PinToScreenSettings().borderWidth() == 6,
+                "border width can be adjusted while the border default is off");
         struct ShadowColorFixture {
             settings::SettingsColorBinding binding;
             QColor defaultColor;
@@ -236,7 +240,8 @@ int main(int argc, char** argv) {
                     "each shadow state must expose editable alpha and reject invalid colors");
         }
         require(session.reset(settings::SettingsSectionReset::PinToScreen) &&
-                    session.switchValue(borderDefault) && !session.switchValue(shadowDefault),
+                    session.switchValue(borderDefault) && !session.switchValue(shadowDefault) &&
+                    session.sliderValue(borderWidth) == 1,
                 "window interface reset must restore border and shadow creation defaults");
         for (const auto& fixture : shadowColors)
             require(session.colorValue(fixture.binding) == fixture.defaultColor,
@@ -250,7 +255,8 @@ int main(int argc, char** argv) {
                     !session.applyColorValue(lockedColor, QColor()),
                 "locked color must support custom alpha, reset, and invalid-color rejection");
         require(session.applyColorValue(lockedColor, QColor(160, 100, 30)), "save locked color");
-        require(session.applySwitchValue(borderDefault, false) &&
+        require(session.applySliderValue(borderWidth, 4) &&
+                    session.applySwitchValue(borderDefault, false) &&
                     session.applySwitchValue(shadowDefault, true) &&
                     session.applyColorValue(settings::SettingsColorBinding::PinShadowColor,
                                             QColor(30, 40, 50, 60)) &&
@@ -283,6 +289,7 @@ int main(int argc, char** argv) {
                 pinned.shortcuts(QStringLiteral("batch_copy_files_to_clipboard")) ==
                     snow_shot::shortcuts::ShortcutBindingList{QStringLiteral("Ctrl+Alt+F10")} &&
                 pinned.shortcuts(QStringLiteral("show_border")).isEmpty() &&
+                storage::PinToScreenSettings().borderWidth() == 4 &&
                 storage::PinToScreenSettings().lockedBorderColor() == QColor(160, 100, 30) &&
                 !storage::PinToScreenSettings().showBorderByDefault() &&
                 storage::PinToScreenSettings().showShadowByDefault() &&

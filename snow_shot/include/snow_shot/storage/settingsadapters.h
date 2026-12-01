@@ -736,6 +736,8 @@ class PinToScreenSettings final {
     bool setTextBackgroundColor(const QColor& value) const;
     [[nodiscard]] bool showBorderByDefault() const;
     bool setShowBorderByDefault(bool enabled) const;
+    [[nodiscard]] int borderWidth() const;
+    bool setBorderWidth(int value) const;
     [[nodiscard]] bool showShadowByDefault() const;
     bool setShowShadowByDefault(bool enabled) const;
     [[nodiscard]] bool showWindowButtons() const;

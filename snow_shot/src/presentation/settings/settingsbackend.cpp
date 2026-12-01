@@ -1798,6 +1798,8 @@ int BuiltInSettingsBackend::sliderValue(SettingsSliderBinding binding) const {
         return storage::ScreenshotSettings().imageQuality();
     case SettingsSliderBinding::ScreenRecordingVideoQuality:
         return storage::RecordingSettings().videoQuality();
+    case SettingsSliderBinding::PinBorderWidth:
+        return storage::PinToScreenSettings().borderWidth();
     case SettingsSliderBinding::PinMouseWheelOpacityStep:
         return storage::PinToScreenSettings().mouseWheelOpacityStep();
     case SettingsSliderBinding::PinMouseWheelZoomStep:
@@ -1824,6 +1826,8 @@ bool BuiltInSettingsBackend::applySliderValue(SettingsSliderBinding binding, int
         return storage::ScreenshotSettings().setImageQuality(value);
     case SettingsSliderBinding::ScreenRecordingVideoQuality:
         return storage::RecordingSettings().setVideoQuality(value);
+    case SettingsSliderBinding::PinBorderWidth:
+        return storage::PinToScreenSettings().setBorderWidth(value);
     case SettingsSliderBinding::PinMouseWheelOpacityStep:
         return storage::PinToScreenSettings().setMouseWheelOpacityStep(value);
     case SettingsSliderBinding::PinMouseWheelZoomStep:
@@ -3036,6 +3040,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         return resetValues(sectionDefaults(reset));
     case SettingsSectionReset::PinToScreen:
         return resetValues({
+            {QStringLiteral("pin_to_screen/border_width"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("pin_to_screen/border_width"))},
             {QStringLiteral("pin_to_screen/show_border_by_default"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("pin_to_screen/show_border_by_default"))},

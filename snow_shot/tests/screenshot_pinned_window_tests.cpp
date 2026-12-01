@@ -14848,6 +14848,73 @@ void pinnedSelectionBorderOffscreen() {
     reused.close();
 }
 
+void pinnedBorderWidthOffscreen() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    using namespace snow_shot::presentation;
+    const auto restore = qScopeGuard([] { ScreenshotPinnedWindow::setRuntimeBorderWidth(1); });
+    ScreenshotPinnedWindow::setRuntimeBorderWidth(3);
+    auto* screen = QGuiApplication::primaryScreen();
+    require(screen, "border width needs an offscreen display");
+    std::array<ScreenshotPinnedWindow, 3> windows;
+    auto config = clickThroughTestConfig(*screen);
+    for (size_t i = 0; i < windows.size(); ++i) {
+        config.nativeGeometry.translate(8, 8);
+        config.initialBorderVisible = i != 2;
+        config.initialShadowVisible = i == 1;
+        Access::restoreOffscreen(windows[i], config);
+        windows[i].show();
+    }
+    waitForUi(20);
+
+    std::array<QRect, 3> outer;
+    std::array<QRect, 3> content;
+    for (size_t i = 0; i < windows.size(); ++i) {
+        outer[i] = windows[i].currentNativeGeometry();
+        content[i] = Access::contentGeometry(windows[i]);
+    }
+    const auto verify = [&](int logicalWidth, bool showThirdBorder) {
+        for (size_t i = 0; i < windows.size(); ++i) {
+            auto& window = windows[i];
+            const bool visible = i != 2 || showThirdBorder;
+            require(window.currentNativeGeometry() == outer[i] &&
+                        Access::contentGeometry(window) == content[i] &&
+                        window.persistenceSnapshot().showBorder == visible,
+                    "width changes preserve placement, content bounds and visibility");
+            // Read the published backing store so a missing repaint cannot be masked by render().
+            auto* store = window.backingStore();
+            require(store && store->paintDevice() &&
+                        store->paintDevice()->devType() == QInternal::Image,
+                    "offscreen pins must publish raster pixels");
+            const auto& image = *static_cast<const QImage*>(store->paintDevice());
+            const qreal dpr = window.devicePixelRatioF();
+            const int margin = kPinnedGeometryUnits == PinnedGeometryUnits::LogicalPixels
+                                   ? qRound(pinnedShadowMargin() * dpr)
+                                   : pinnedShadowMargin();
+            const int width = visible ? std::min(margin, qCeil(logicalWidth * dpr)) : 0;
+            const int y = image.height() / 2;
+            const QColor border =
+                Access::decoration(window)->property("borderColor").value<QColor>();
+            for (int x = 0; x < margin; ++x) {
+                const QColor pixel = image.pixelColor(x, y);
+                require(x >= margin - width ? pixel == border : pixel.alpha() < 255,
+                        "only the configured exterior strip contains the opaque border");
+            }
+            require(image.pixelColor(margin, y) == QColor(42, 84, 126),
+                    "the first screenshot column retains its source color");
+        }
+    };
+
+    verify(3, false);
+    for (const int width : {6, 1, 4}) {
+        ScreenshotPinnedWindow::setRuntimeBorderWidth(width);
+        waitForUi(10);
+        verify(width, false);
+    }
+    Access::shadowState(windows.back(), true, false);
+    waitForUi(10);
+    verify(4, true);
+}
+
 void pinnedShowBorderOffscreen() {
     using Access = ScreenshotPinnedWindowTestAccess;
     QScreen* screen = QGuiApplication::primaryScreen();
@@ -30185,6 +30252,10 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--always-on-top-only"))) {
             pinnedAlwaysOnTopOffscreen();
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--border-width-only"))) {
+            pinnedBorderWidthOffscreen();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--show-border-only"))) {

@@ -683,6 +683,7 @@ constexpr SchemaAllowedValues kSchemaAllowed41 = {kSchemaStrings109, std::size(k
 constexpr SchemaString kSchemaStrings110[] = {u"hex", u"hex_without_hash", u"rgb", u"hsl"};
 constexpr SchemaAllowedValues kSchemaAllowed42 = {kSchemaStrings110, std::size(kSchemaStrings110)};
 constexpr ConfigurationIntegerRange kSchemaRange14{100, 2000, 1};
+constexpr ConfigurationIntegerRange kPinBorderWidthRange{1, 6, 1};
 constexpr ConfigurationIntegerRange kSchemaRange15{8, 96, 1};
 constexpr SchemaString kSchemaStrings111[] = {u"mouse_position", u"top_left",     u"top_right",
                                               u"bottom_left",    u"bottom_right", u"center"};
@@ -1629,6 +1630,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String},
     {u"pin_to_screen/show_border_by_default", booleanDefault(true),
      ConfigurationValueKind::Boolean},
+    {u"pin_to_screen/border_width", integerDefault(1), ConfigurationValueKind::Integer,
+     &kPinBorderWidthRange},
     {u"pin_to_screen/show_shadow_by_default", booleanDefault(false),
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/shadow_color", stringDefault(u"#BFBFBFFF"), ConfigurationValueKind::String},

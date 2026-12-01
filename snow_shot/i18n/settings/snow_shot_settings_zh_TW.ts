@@ -2174,6 +2174,10 @@
             <translation>邊框顏色</translation>
         </message>
         <message>
+            <source>Border width</source>
+            <translation>邊框寬度</translation>
+        </message>
+        <message>
             <source>Bottom center</source>
             <translation>底部置中</translation>
         </message>
@@ -4876,6 +4880,10 @@
         <message>
             <source>Set the border color of the screenshot selection</source>
             <translation>設定截圖選取範圍的邊框顏色</translation>
+        </message>
+        <message>
+            <source>Set the border width of pinned windows in logical pixels</source>
+            <translation>設定固定到螢幕視窗的邊框寬度，單位為邏輯像素</translation>
         </message>
         <message>
             <source>Set the color and opacity outside the screenshot selection</source>

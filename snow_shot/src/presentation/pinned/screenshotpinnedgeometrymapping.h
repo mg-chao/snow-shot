@@ -94,6 +94,10 @@ class ScreenshotPinnedGeometryMapping final {
                (2 * zoom);
     }
 
+    [[nodiscard]] static int physicalBorderWidth(int logicalWidth, qreal dpr, int physicalMargin) {
+        return std::min(qCeil(logicalWidth * dpr), physicalMargin);
+    }
+
     // mappedExtent is already in painter device pixels (combinedTransform).
     // Round edges independently and clip surplus backing-store rows/columns.
     [[nodiscard]] QRect clippedDeviceRect(const QRectF& mappedExtent) const {

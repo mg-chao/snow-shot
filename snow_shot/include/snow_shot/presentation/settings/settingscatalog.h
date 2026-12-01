@@ -258,6 +258,7 @@ enum class SettingsSliderBinding {
     SkinMaskOpacity,
     PinMouseWheelOpacityStep,
     PinMouseWheelZoomStep,
+    PinBorderWidth,
 };
 
 struct SettingsSliderDefinition {

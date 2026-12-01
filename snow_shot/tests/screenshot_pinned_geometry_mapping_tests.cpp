@@ -75,6 +75,16 @@ void coveringExtentIsMinimalAtSupportedScales() {
     }
 }
 
+void physicalBorderWidthRespectsTheMargin() {
+    using Mapping = ScreenshotPinnedGeometryMapping;
+    require(Mapping::physicalBorderWidth(1, 1.25, 16) == 2 &&
+                Mapping::physicalBorderWidth(3, 1.5, 16) == 5 &&
+                Mapping::physicalBorderWidth(6, 2.0, 24) == 12,
+            "scale the logical width before rounding to physical pixels");
+    require(Mapping::physicalBorderWidth(6, 3.0, 16) == 16,
+            "the reserved physical margin caps the scaled border width");
+}
+
 void edgesRoundIndependently() {
     const ScreenshotPinnedGeometryMapping mapping(QRect(-100, -100, 321, 181), QSizeF(257, 145),
                                                   1.25);
@@ -141,6 +151,7 @@ int main() {
         physicalAndLogicalExtentsRemainDistinct();
         fractionalWidthDoesNotGrowPastTheClient();
         coveringExtentIsMinimalAtSupportedScales();
+        physicalBorderWidthRespectsTheMargin();
         edgesRoundIndependently();
         reservedPhysicalMarginSurvivesFractionalDpi();
         invalidSnapshotsStayInvalid();

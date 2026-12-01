@@ -2174,6 +2174,10 @@
             <translation>Цвет границы</translation>
         </message>
         <message>
+            <source>Border width</source>
+            <translation>Ширина границы</translation>
+        </message>
+        <message>
             <source>Bottom center</source>
             <translation>По центру снизу</translation>
         </message>
@@ -4876,6 +4880,10 @@
         <message>
             <source>Set the border color of the screenshot selection</source>
             <translation>Задать цвет границы выделения скриншота</translation>
+        </message>
+        <message>
+            <source>Set the border width of pinned windows in logical pixels</source>
+            <translation>Задать ширину границы закреплённых окон в логических пикселях</translation>
         </message>
         <message>
             <source>Set the color and opacity outside the screenshot selection</source>
