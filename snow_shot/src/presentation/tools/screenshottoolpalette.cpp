@@ -82,10 +82,12 @@
 #include <utility>
 
 namespace {
-template <typename Group> QString toolbarGroupEntryItemId(const Group& group) {
-    return snow_shot::storage::DrawingSettings().alwaysShowFirstToolbarGroupButton()
-               ? group.popoverItemIds.value(0)
-               : group.entryItemId;
+template <typename Group>
+QString toolbarGroupEntryItemId(const Group& group, const QString& activeItemId) {
+    if (!snow_shot::storage::DrawingSettings().alwaysShowFirstToolbarGroupButton()) {
+        return group.entryItemId;
+    }
+    return group.itemIds.contains(activeItemId) ? activeItemId : group.popoverItemIds.value(0);
 }
 
 class ScrollingSettingsBody final : public QWidget {
@@ -2320,7 +2322,8 @@ void ScreenshotToolPalette::refreshTableQrTrigger() {
     QString entryItemId = actionToolItemId(m_tableQrEntryTool);
     for (const ActionToolGroup& group : std::as_const(m_actionToolGroups)) {
         if (group.trigger == m_tableButton) {
-            entryItemId = toolbarGroupEntryItemId(group);
+            const QString activeItemId = m_activeTool ? actionToolItemId(*m_activeTool) : QString();
+            entryItemId = toolbarGroupEntryItemId(group, activeItemId);
             break;
         }
     }
@@ -5139,7 +5142,7 @@ void ScreenshotToolPalette::refreshConfirmShortcutHint() {
     applyPinToScreenShortcutTooltip(m_confirmButton, QStringLiteral("Confirm edit"),
                                     QStringLiteral("drawing_mode"));
     for (const ActionToolGroup& group : std::as_const(m_actionToolGroups)) {
-        const QString entryItemId = toolbarGroupEntryItemId(group);
+        const QString entryItemId = group.trigger->property("screenshotToolbarItemId").toString();
         if (entryItemId == QStringLiteral("confirm")) {
             applyActionToolShortcutTooltip(group.trigger, entryItemId);
         }
@@ -5624,15 +5627,19 @@ bool ScreenshotToolPalette::activateToolFromToolbar(Tool tool, bool toggleVisibl
     // the toolbar's default. Programmatic setActiveTool() calls remain
     // explicit so state synchronization does not unexpectedly toggle.
     adqt::widgets::AdButton* requestedButton = toolEntryButton(tool);
-    const bool fixedGroupButton =
+    const bool groupButtonFollowsActiveTool =
         requestedButton != nullptr &&
         requestedButton->property("screenshotToolbarPositionItems").toStringList().size() > 1 &&
         toolbar_settings::DrawingSettings().alwaysShowFirstToolbarGroupButton();
     const bool alreadyActive =
-        !toggleVisibleButton || fixedGroupButton ? m_activeTool.has_value() && *m_activeTool == tool
-        : requestedButton != nullptr ? m_activeToolButton == requestedButton
-                                     : m_activeTool.has_value() && *m_activeTool == tool;
+        !toggleVisibleButton || groupButtonFollowsActiveTool || requestedButton == nullptr
+            ? m_activeTool == tool
+            : m_activeToolButton == requestedButton;
     if (alreadyActive) {
+        // The translation button can still receive navigation input while busy.
+        if (toggleVisibleButton && groupButtonFollowsActiveTool && requestedButton->busy()) {
+            return false;
+        }
         activateDefaultToolbarTool();
     } else {
         activateDrawingTool(tool);
@@ -5717,7 +5724,8 @@ void ScreenshotToolPalette::refreshDrawingToolGroup(int groupIndex) {
         return;
     }
     DrawingToolGroup& group = m_drawingToolGroups[groupIndex];
-    const QString itemId = toolbarGroupEntryItemId(group);
+    const QString activeId = m_activeTool ? drawingToolItemId(*m_activeTool) : QString();
+    const QString itemId = toolbarGroupEntryItemId(group, activeId);
     const auto& definitions = toolbar_layout::drawingEditorDescriptors();
     const auto descriptor =
         std::find_if(definitions.cbegin(), definitions.cend(), [&itemId](const auto& candidate) {
@@ -5726,15 +5734,7 @@ void ScreenshotToolPalette::refreshDrawingToolGroup(int groupIndex) {
     if (group.trigger == nullptr || descriptor == definitions.cend()) {
         return;
     }
-    if (m_options.recordingDrawingMode && m_recordingFollowMouseEnabled) {
-        group.trigger->setEnabled(false);
-        for (auto* option : group.optionButtons) {
-            if (option)
-                option->setEnabled(false);
-        }
-        return;
-    }
-    group.trigger->setEnabled(true);
+    const bool blocked = m_options.recordingDrawingMode && m_recordingFollowMouseEnabled;
     configureScreenshotToolPaletteTooltip(group.trigger, descriptor->label);
     if (itemId == QStringLiteral("undo") || itemId == QStringLiteral("redo")) {
         applyScreenshotShortcutTooltip(group.trigger, QString::fromUtf8(descriptor->label), itemId);
@@ -5744,9 +5744,9 @@ void ScreenshotToolPalette::refreshDrawingToolGroup(int groupIndex) {
     setScreenshotToolPaletteToolButtonIcon(group.trigger, toolbar_layout::icon(descriptor->icon));
     group.trigger->setProperty("screenshotToolbarItemId", itemId);
     group.trigger->setProperty("screenshotToolbarPositionItems", group.itemIds);
-    if (toolbar_layout::descriptor(itemId) == nullptr) {
-        group.trigger->setEnabled(group.itemIds.size() > 1 || historyActionEnabled(itemId));
-    }
+    group.trigger->setEnabled(!blocked && (group.itemIds.size() > 1 ||
+                                           toolbar_layout::descriptor(itemId) != nullptr ||
+                                           historyActionEnabled(itemId)));
     for (adqt::widgets::AdButton* optionButton : group.optionButtons) {
         if (optionButton == nullptr) {
             continue;
@@ -5764,12 +5764,9 @@ void ScreenshotToolPalette::refreshDrawingToolGroup(int groupIndex) {
                 optionButton,
                 optionButton->property("snowShotDrawingShortcutTooltipSource").toString(),
                 optionId);
-            optionButton->setEnabled(true);
+            optionButton->setEnabled(!blocked);
         }
     }
-    const QString activeId = m_activeTool.has_value()
-                                 ? drawingToolItemId(toolbarFacingDrawingTool(*m_activeTool))
-                                 : QString();
     const auto active =
         std::find_if(definitions.cbegin(), definitions.cend(), [&activeId](const auto& candidate) {
             return activeId == QLatin1String(candidate.id);
@@ -6152,7 +6149,8 @@ void ScreenshotToolPalette::refreshActionToolGroup(int groupIndex) {
         return;
     }
     ActionToolGroup& group = m_actionToolGroups[groupIndex];
-    const QString entryItemId = toolbarGroupEntryItemId(group);
+    const QString activeItemId = m_activeTool ? actionToolItemId(*m_activeTool) : QString();
+    const QString entryItemId = toolbarGroupEntryItemId(group, activeItemId);
     if (m_options.showRecordingControls && !group.ownsTrigger) {
         group.trigger = recordingActionSourceButton(entryItemId);
     }
@@ -6372,12 +6370,7 @@ adqt::widgets::AdButton* ScreenshotToolPalette::createActionToolGroup(const QStr
         }
         connect(group.trigger, &adqt::widgets::AdButton::clicked, this,
                 [this, trigger = group.trigger]() {
-                    for (const ActionToolGroup& candidate : std::as_const(m_actionToolGroups)) {
-                        if (candidate.trigger == trigger) {
-                            activateActionTool(toolbarGroupEntryItemId(candidate));
-                            return;
-                        }
-                    }
+                    activateActionTool(trigger->property("screenshotToolbarItemId").toString());
                 });
     }
     if (group.trigger == nullptr) {
@@ -6504,13 +6497,8 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
             group.trigger->installEventFilter(this);
             connect(group.trigger, &adqt::widgets::AdButton::clicked, this,
                     [this, trigger = group.trigger]() {
-                        for (const DrawingToolGroup& candidate :
-                             std::as_const(m_drawingToolGroups)) {
-                            if (candidate.trigger == trigger) {
-                                activateDrawingItem(toolbarGroupEntryItemId(candidate));
-                                return;
-                            }
-                        }
+                        activateDrawingItem(
+                            trigger->property("screenshotToolbarItemId").toString());
                     });
         }
         if (group.trigger == nullptr) {
@@ -11187,9 +11175,18 @@ void ScreenshotToolPalette::setActiveToolButton(adqt::widgets::AdButton* activeB
     const int activeValue = activeDescriptor == definitions.cend()
                                 ? -1
                                 : static_cast<int>(activeDescriptor - definitions.cbegin());
-    for (const DrawingToolGroup& group : std::as_const(m_drawingToolGroups)) {
-        updateScreenshotToolPaletteOptionPopoverEditor(group.optionButtons, group.optionValues,
-                                                       activeValue);
+    const bool groupButtonsFollowActiveTool =
+        toolbar_settings::DrawingSettings().alwaysShowFirstToolbarGroupButton();
+    for (int index = 0; index < m_drawingToolGroups.size(); ++index) {
+        const DrawingToolGroup& group = m_drawingToolGroups.at(index);
+        if (groupButtonsFollowActiveTool && group.ownsTrigger &&
+            group.trigger->property("screenshotToolbarItemId").toString() !=
+                toolbarGroupEntryItemId(group, activeId)) {
+            refreshDrawingToolGroup(index);
+        } else {
+            updateScreenshotToolPaletteOptionPopoverEditor(group.optionButtons, group.optionValues,
+                                                           activeValue);
+        }
     }
     refreshActionToolGroups();
     const int activeToolValue =

@@ -4041,33 +4041,36 @@ void moveToolPresentationUsesTheOwningShortcutScope() {
     QCoreApplication::processEvents();
 }
 
-void toolbarGroupsKeepFirstButtonWhenEnabled() {
+void drawingGroupButtonsFollowActiveToolWhenEnabled() {
+    using Tool = ScreenshotToolPalette::Tool;
     using snow_shot::storage::DrawingSettings;
     using snow_shot::storage::ScreenshotToolbarLayout;
-    using snow_shot::storage::ScreenshotToolbarLayoutKind;
+    using LayoutKind = snow_shot::storage::ScreenshotToolbarLayoutKind;
     const DrawingSettings settings;
     const bool original = settings.alwaysShowFirstToolbarGroupButton();
     const auto restore = qScopeGuard(
         [&] { static_cast<void>(settings.setAlwaysShowFirstToolbarGroupButton(original)); });
-    for (const auto kind :
-         {ScreenshotToolbarLayoutKind::ActionTools, ScreenshotToolbarLayoutKind::PinnedActionTools,
-          ScreenshotToolbarLayoutKind::RecordingActionTools}) {
+    for (const auto& [kind, showMove] :
+         {std::pair{LayoutKind::ActionTools, true}, std::pair{LayoutKind::ActionTools, false},
+          std::pair{LayoutKind::PinnedActionTools, true},
+          std::pair{LayoutKind::RecordingActionTools, false}}) {
         require(settings.setAlwaysShowFirstToolbarGroupButton(false),
-                "disable fixed group buttons");
+                "disable the group button preference");
         ScreenshotToolPalette::Options options;
         options.showLineTool = true;
-        options.showRecordingControls = kind == ScreenshotToolbarLayoutKind::RecordingActionTools;
+        options.showRecordingControls = kind == LayoutKind::RecordingActionTools;
         options.recordingDrawingMode = options.showRecordingControls;
-        options.showMoveTool = !options.showRecordingControls;
+        options.showMoveTool = showMove;
         options.moveToolPresentation =
-            kind == ScreenshotToolbarLayoutKind::PinnedActionTools
+            kind == LayoutKind::PinnedActionTools
                 ? ScreenshotToolPalette::MoveToolPresentation::ResizeWindow
                 : ScreenshotToolPalette::MoveToolPresentation::EditSelection;
         options.actionToolsLayoutKind = kind;
         options.enableStyleToolbar = false;
         options.toolbarLayout = ScreenshotToolbarLayout{
-            {{QStringLiteral("free-draw"), QStringLiteral("line"), QStringLiteral("shape")}},
-            {QStringLiteral("select"), QStringLiteral("arrow")}};
+            {{QStringLiteral("free-draw"), QStringLiteral("line"), QStringLiteral("shape")},
+             {QStringLiteral("arrow")}},
+            {}};
         ScreenshotToolPalette palette(options);
         palette.show();
         QCoreApplication::processEvents();
@@ -4075,45 +4078,69 @@ void toolbarGroupsKeepFirstButtonWhenEnabled() {
         require(trigger != nullptr && trigger->accessibleName() == QStringLiteral("Shape"),
                 "the first available popup option must be the initial group button");
         const auto shapeIcon = adqt::icons::describeIcon(trigger->iconRef()).key;
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::Line) &&
-                    trigger->accessibleName() == QStringLiteral("Line"),
-                "default-off groups must continue showing the last used tool");
+        const auto shapeTooltip = trigger->toolTip();
+        require(palette.activateDrawingShortcut(QStringLiteral("line")),
+                "the line shortcut must activate the grouped tool");
+        const auto lineIcon = adqt::icons::describeIcon(trigger->iconRef()).key;
+        const auto lineTooltip = trigger->toolTip();
+        require(lineIcon != shapeIcon && tooltipMatches(lineTooltip, QStringLiteral("Line")),
+                "the shortcut must update the group icon and tooltip");
         require(settings.setAlwaysShowFirstToolbarGroupButton(true) &&
-                    trigger->accessibleName() == QStringLiteral("Shape") &&
-                    trigger->toolTip() == QStringLiteral("Shape (1)") &&
-                    adqt::icons::describeIcon(trigger->iconRef()).key == shapeIcon &&
-                    palette.activeTool() == ScreenshotToolPalette::Tool::Line,
-                "enabling the preference must immediately restore the first icon and tooltip");
-        trigger->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Shape,
-                "clicking the fixed group button must activate its displayed tool");
+                    trigger->toolTip() == lineTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == lineIcon &&
+                    palette.activeTool() == Tool::Line,
+                "enabling the preference must show the active tool immediately");
         trigger->click();
         require(options.recordingDrawingMode
                     ? !palette.activeTool().has_value() && palette.recordingExportSettingsVisible()
-                    : palette.activeTool() == ScreenshotToolPalette::Tool::Move,
-                "clicking the active first tool must return to its toolbar's default");
+                    : palette.activeTool() == (showMove ? Tool::Move : Tool::Select),
+                "clicking the active group button must return to its toolbar's default");
+        require(trigger->toolTip() == shapeTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == shapeIcon,
+                "exiting the active tool must immediately restore the first icon and tooltip");
+        trigger->click();
+        require(palette.activeTool() == Tool::Shape,
+                "clicking an inactive group button must activate its default item");
         materializeLazyPopover(trigger);
         auto* line = popoverButtonWithTooltip(popoverForTrigger(trigger), "Line");
-        require(line != nullptr, "the fixed group must still expose its other tools");
+        require(line != nullptr && line->toolTip() == lineTooltip &&
+                    adqt::icons::describeIcon(line->iconRef()).key == lineIcon,
+                "the popup must expose the same appearance for Line");
         line->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Line &&
-                    trigger->property("screenshotToolbarItemId").toString() ==
-                        QStringLiteral("shape"),
-                "selecting a popup option must activate it without replacing the first button");
+        require(palette.activeTool() == Tool::Line && trigger->toolTip() == lineTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == lineIcon,
+                "the group button must display the active popover selection");
         palette.refreshShortcutTooltips();
-        require(trigger->accessibleName() == QStringLiteral("Shape"),
-                "tooltip refreshes must preserve the first group button");
+        require(trigger->toolTip() == lineTooltip,
+                "tooltip refreshes must preserve the active group item");
+        require(palette.activateDrawingShortcut(QStringLiteral("arrow")) &&
+                    trigger->toolTip() == shapeTooltip &&
+                    adqt::icons::describeIcon(trigger->iconRef()).key == shapeIcon,
+                "switching outside the group must immediately restore its default item");
         require(settings.setAlwaysShowFirstToolbarGroupButton(false) &&
-                    trigger->accessibleName() == QStringLiteral("Line"),
+                    trigger->toolTip() == lineTooltip,
                 "disabling the preference must restore the remembered group entry");
-        require(settings.setAlwaysShowFirstToolbarGroupButton(true),
-                "re-enable fixed group buttons");
-        palette.setToolbarLayout(
-            ScreenshotToolbarLayout{{{QStringLiteral("shape"), QStringLiteral("line")}},
-                                    {QStringLiteral("select"), QStringLiteral("arrow")}});
-        require(mainDrawingToolbarButtons(palette).value(0)->accessibleName() ==
-                    QStringLiteral("Line"),
-                "fixed groups must follow the first popup option after a layout reorder");
+        require(settings.setAlwaysShowFirstToolbarGroupButton(true) &&
+                    trigger->toolTip() == shapeTooltip &&
+                    palette.activateDrawingShortcut(QStringLiteral("line")) &&
+                    trigger->toolTip() == lineTooltip,
+                "with the preference enabled, a shortcut must update the group button");
+        palette.setToolbarLayout(ScreenshotToolbarLayout{
+            {{QStringLiteral("shape"), QStringLiteral("line"), QStringLiteral("arrow")}}, {}});
+        auto* reordered = mainDrawingToolbarButtons(palette).value(0);
+        require(reordered != nullptr && reordered->toolTip() == lineTooltip,
+                "a rebuilt group must show its current tool");
+        require(reordered->property("screenshotToolbarPositionItems").toStringList() ==
+                    QStringList{QStringLiteral("shape"), QStringLiteral("line"),
+                                QStringLiteral("arrow")},
+                "the reordered group must contain Shape, Line, and Arrow");
+        palette.clearActiveTool();
+        require(!palette.activeTool().has_value(), "clearing the active drawing tool must exit it");
+        require(reordered->accessibleName() == QStringLiteral("Arrow"),
+                qPrintable(QStringLiteral("clearing the tool must show Arrow in the reordered "
+                                          "group, got %1 (%2)")
+                               .arg(reordered->accessibleName(),
+                                    reordered->property("screenshotToolbarItemId").toString())));
         ScreenshotToolPalette recreated(options);
         require(mainDrawingToolbarButtons(recreated).value(0)->accessibleName() ==
                     QStringLiteral("Shape"),
@@ -4121,7 +4148,8 @@ void toolbarGroupsKeepFirstButtonWhenEnabled() {
     }
 }
 
-void actionGroupsKeepFirstButtonWhenEnabled() {
+void actionGroupButtonsFollowActiveToolWhenEnabled() {
+    using Tool = ScreenshotToolPalette::Tool;
     using snow_shot::storage::DrawingSettings;
     using snow_shot::storage::ScreenshotToolbarLayout;
     using snow_shot::storage::ScreenshotToolbarLayoutKind;
@@ -4160,39 +4188,55 @@ void actionGroupsKeepFirstButtonWhenEnabled() {
         auto* recognition = triggerFor(QStringLiteral("table-recognition"));
         auto* text = triggerFor(QStringLiteral("text-recognition"));
         require(recognition != nullptr && text != nullptr, "action group triggers must exist");
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::Qr) &&
+        const auto tableIcon = adqt::icons::describeIcon(recognition->iconRef()).key;
+        const auto tableTooltip = recognition->toolTip();
+        const auto ocrTooltip = text->toolTip();
+        require(palette.activateToolShortcut(Tool::Qr) &&
                     recognition->accessibleName() == QStringLiteral("Barcode recognition"),
                 "default-off recognition groups must show the selected mode");
+        const auto barcodeIcon = adqt::icons::describeIcon(recognition->iconRef()).key;
+        const auto barcodeTooltip = recognition->toolTip();
         require(settings.setAlwaysShowFirstToolbarGroupButton(true) &&
-                    recognition->accessibleName() == QStringLiteral("Table recognition"),
-                "both native and pinned recognition groups must immediately show the first option");
+                    recognition->toolTip() == barcodeTooltip && barcodeIcon != tableIcon &&
+                    adqt::icons::describeIcon(recognition->iconRef()).key == barcodeIcon,
+                "native and pinned group buttons must show the active recognition tool");
+        palette.setQrBusy(true);
         recognition->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Table,
-                "the fixed recognition trigger must activate Table after Barcode was selected");
-        materializeLazyPopover(recognition);
-        auto* barcode =
-            popoverButtonWithTooltip(popoverForTrigger(recognition), "Barcode recognition");
-        require(barcode != nullptr, "recognition groups must retain their barcode option");
-        barcode->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Qr &&
-                    recognition->accessibleName() == QStringLiteral("Table recognition"),
-                "using Barcode must not replace the fixed Table button");
+        require(recognition->busy() && palette.activeTool() == Tool::Qr,
+                "a busy recognition button must keep the active tool selected");
+        palette.setQrBusy(false);
+        recognition->click();
+        require(palette.activeTool() == Tool::Select && recognition->toolTip() == tableTooltip &&
+                    adqt::icons::describeIcon(recognition->iconRef()).key == tableIcon,
+                "clicking the active recognition tool must exit and restore the default item");
         palette.setTableEnabled(false);
         require(recognition->isEnabled(),
                 "a disabled first action must leave enabled popup alternatives reachable");
         recognition->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Qr,
-                "the fixed group button must not dispatch its disabled first action");
+        require(palette.activeTool() == Tool::Select,
+                "the group button must respect the disabled default action");
         palette.setTableEnabled(true);
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::TextTranslation) &&
+        materializeLazyPopover(recognition);
+        auto* barcode =
+            popoverButtonWithTooltip(popoverForTrigger(recognition), "Barcode recognition");
+        require(barcode != nullptr, "recognition groups must expose their barcode option");
+        barcode->click();
+        require(palette.activeTool() == Tool::Qr && recognition->toolTip() == barcodeTooltip &&
+                    adqt::icons::describeIcon(recognition->iconRef()).key == barcodeIcon,
+                "the recognition button must display the active popup selection");
+        require(palette.activateToolShortcut(Tool::TextTranslation) &&
+                    recognition->toolTip() == tableTooltip &&
                     text->property("screenshotToolbarItemId").toString() ==
-                        QStringLiteral("text-recognition"),
-                "arbitrary action groups must retain the first option after shortcut activation");
+                        QStringLiteral("text-translation"),
+                "a shortcut must update the destination group and reset the previous group");
+        palette.setOcrBusy(true);
         text->click();
-        require(palette.activeTool() == ScreenshotToolPalette::Tool::Ocr,
-                "fixed arbitrary action groups must dispatch their displayed tool");
-        require(palette.activateToolShortcut(ScreenshotToolPalette::Tool::TextTranslation),
-                "the translation option must remain usable");
+        require(text->busy() && palette.activeTool() == Tool::TextTranslation,
+                "a busy translation group button must keep the active tool selected");
+        palette.setOcrBusy(false);
+        text->click();
+        require(palette.activeTool() == Tool::Select && text->toolTip() == ocrTooltip,
+                "clicking the active translation tool must exit and restore the OCR tooltip");
         palette.setQrBusy(true);
         require(!recognition->busy() &&
                     recognition->accessibleName() == QStringLiteral("Table recognition"),
@@ -22648,8 +22692,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--first-group-button-only"))) {
-        toolbarGroupsKeepFirstButtonWhenEnabled();
-        actionGroupsKeepFirstButtonWhenEnabled();
+        drawingGroupButtonsFollowActiveToolWhenEnabled();
+        actionGroupButtonsFollowActiveToolWhenEnabled();
         commandGroupsKeepFirstButtonWhenEnabled();
         return 0;
     }
@@ -22733,8 +22777,8 @@ int main(int argc, char** argv) {
     groupedDrawingOptionsShowShortcutTooltips();
     groupedActionOptionsShowShortcutTooltips();
     screenshotActionTooltipsFollowStorageChangesWithoutRetranslation();
-    toolbarGroupsKeepFirstButtonWhenEnabled();
-    actionGroupsKeepFirstButtonWhenEnabled();
+    drawingGroupButtonsFollowActiveToolWhenEnabled();
+    actionGroupButtonsFollowActiveToolWhenEnabled();
     commandGroupsKeepFirstButtonWhenEnabled();
     configurableToolbarLayoutSupportsArbitraryPopoverGroups();
     selectToolAndBothSeparatorsFollowCustomLayout();
