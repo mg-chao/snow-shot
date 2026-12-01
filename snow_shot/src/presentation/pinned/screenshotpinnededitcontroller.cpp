@@ -339,8 +339,8 @@ void ScreenshotPinnedEditController::reloadDrawingShortcuts() {
 void ScreenshotPinnedEditController::registerScreenshotShortcuts() {
     const auto shortcuts = snow_shot::storage::ScreenshotShortcutSettings().allShortcuts();
     for (const QString& actionId :
-         {QStringLiteral("text_recognition_copy"), QStringLiteral("table_recognition"),
-          QStringLiteral("qr_code_recognition"), QStringLiteral("text_translation")}) {
+         {QStringLiteral("table_recognition"), QStringLiteral("qr_code_recognition"),
+          QStringLiteral("text_translation")}) {
         if (!shortcuts.contains(actionId)) {
             continue;
         }
@@ -348,22 +348,15 @@ void ScreenshotPinnedEditController::registerScreenshotShortcuts() {
         binding.id = QStringLiteral("pinned.screenshot.") + actionId;
         binding.priority =
             snow_shot::presentation::WindowShortcutManager::StandardPriority::ScreenshotShortcut;
-        const bool copySource = actionId == QStringLiteral("text_recognition_copy");
-        binding.canActivate = [this, copySource](const auto& context) {
+        binding.canActivate = [this](const auto& context) {
             return m_editMode && !m_pinnedWindow.m_closing && !m_pinnedWindow.m_printPending &&
                    !m_pinnedWindow.property("saveDialogOpen").toBool() &&
                    !snow_shot::presentation::WindowShortcutManager::focusAcceptsTextInput(
                        context.focusWidget) &&
                    !m_canvas.hasActiveTextEditing() && m_toolbarWindow != nullptr &&
-                   m_toolbarWindow->palette() != nullptr &&
-                   (!copySource || m_toolbarWindow->palette()->canActivateScreenshotShortcut(
-                                       QStringLiteral("text_recognition")));
+                   m_toolbarWindow->palette() != nullptr;
         };
-        binding.activate = [this, actionId, copySource](const auto&) {
-            if (copySource) {
-                m_pinnedWindow.copyRecognizedSourceText();
-                return true;
-            }
+        binding.activate = [this, actionId](const auto&) {
             return m_toolbarWindow->palette()->activateScreenshotShortcut(actionId);
         };
         m_screenshotShortcutBindings.insert(actionId,

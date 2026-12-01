@@ -26,6 +26,7 @@ class ScreenshotInteractionState;
 class ScreenshotIntelligentSelectionModel;
 class ScreenshotOverlayWindow;
 class ScreenshotSelectionModel;
+class QKeyEvent;
 class QWidget;
 class SnowCanvasWidget;
 struct ScreenshotCaptureState;
@@ -149,6 +150,7 @@ struct ScreenshotOverlayInputActions {
     std::function<bool()> selectNextPreviousSelection = [] { return false; };
     std::function<bool()> canNavigateHistoryPrevious = [] { return true; };
     std::function<bool()> regionOperationAvailable = [] { return true; };
+    std::function<bool(const QKeyEvent&)> recognitionCopyInputAllowed = {};
 };
 
 struct ScreenshotOverlayInputHandlerContext {

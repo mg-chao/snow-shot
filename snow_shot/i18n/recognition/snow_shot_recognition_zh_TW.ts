@@ -196,6 +196,10 @@
             <translation>正在準備文字辨識元件（%1%）</translation>
         </message>
         <message>
+            <source>Preparing text to copy…</source>
+            <translation>正在準備要複製的文字…</translation>
+        </message>
+        <message>
             <source>Recognition service changed. Retry to use the updated settings</source>
             <translation>辨識服務已變更。請重試以使用更新後的設定</translation>
         </message>

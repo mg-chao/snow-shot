@@ -12,7 +12,6 @@
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
-#include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotanimationplayback.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
@@ -503,34 +502,6 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     const auto recognitionMode = m_recognitionSession
                                      ? m_recognitionSession->mode()
                                      : ScreenshotRecognitionSessionController::Mode::Text;
-    auto results = recognitionSnapshot();
-    if (bakedStyle)
-        results = transformedRecognitionSnapshot(std::move(results), m_canvasSourceRect,
-                                                 m_originalPixelSize, m_imageTransform,
-                                                 m_transformedImage.size(), m_backgroundCanvasRect);
-    const QPointF offset = bakedStyle ? QPointF()
-                                      : canvas.topLeft() - m_canvasSourceRect.topLeft() -
-                                            QPointF(pixels.x() * ux, pixels.y() * uy);
-    const auto translatePresentation =
-        [&offset](std::shared_ptr<ScreenshotOcrPresentation>& value) {
-            if (!value)
-                return;
-            value = std::make_shared<ScreenshotOcrPresentation>(*value);
-            value->selection.translate(offset.toPoint());
-            for (auto& line : value->lines) {
-                for (auto& point : line.quad)
-                    point += offset;
-                for (auto& quad : line.sourceLineQuads)
-                    for (auto& point : quad)
-                        point += offset;
-            }
-            value->prepareForRendering();
-        };
-    if (results.text) {
-        translatePresentation(results.text->presentation);
-        results.text->filteredImage = {};
-    }
-    translatePresentation(results.translatedText);
     if (isLiveWindow()) {
         const QRectF previous =
             m_liveAppliedCrop.isEmpty() ? QRectF(0, 0, 1, 1) : m_liveAppliedCrop;
@@ -546,6 +517,15 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     ++m_contentReplacementGeneration;
     if (!isLiveWindow())
         ++m_persistenceSourceRevision;
+    m_recognitionTargetReady = false;
+    stopRecognition();
+    m_recognitionResults = {};
+    m_originalOcrPresentation.reset();
+    m_displayOcrPresentation.reset();
+    m_ocrReady = false;
+    m_initialRecognitionVisible = false;
+    m_initialTranslationVisible = false;
+    m_translateAfterRecognition = false;
     m_originalClipboardContent = {};
     m_formattedTextDocument.reset();
     m_formattedPlainText.clear();
@@ -569,8 +549,6 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     m_initialWindowSize = baseline.toSize().expandedTo(QSize(1, 1));
     m_imageSource = ScreenshotImageSource::fromImage(
         isLiveWindow() ? m_originalImage : m_transformedImage, canvas);
-    m_recognitionResults = std::move(results);
-    m_recognitionTargetReady = false;
     refreshColorSwatch();
     m_animationSource = std::move(animation);
     if (isLiveWindow())
@@ -581,11 +559,15 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     if (m_animationPlayback) {
         static_cast<void>(m_animationPlayback->adoptCroppedSource(m_animationSource, original,
                                                                   transformed, transform));
-    } else if (!isLiveWindow()) {
-        configureRecognitionSession();
+    } else if (m_recognitionSession) {
         configureRecognitionTarget();
-        if (recognitionVisible)
-            activateRecognitionMode(static_cast<int>(recognitionMode), std::nullopt);
+        if (recognitionVisible) {
+            if (recognitionMode == ScreenshotRecognitionSessionController::Mode::Text)
+                activateSelectedTextResults();
+            else
+                activateRecognitionMode(static_cast<int>(recognitionMode), std::nullopt);
+        }
+        scheduleAutomaticTextRecognition();
     }
     updateCropPresentation();
     schedulePersistence();

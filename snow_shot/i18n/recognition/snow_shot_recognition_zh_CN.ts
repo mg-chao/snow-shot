@@ -196,6 +196,10 @@
             <translation>正在准备文本识别组件（%1%）</translation>
         </message>
         <message>
+            <source>Preparing text to copy…</source>
+            <translation>正在准备要复制的文本…</translation>
+        </message>
+        <message>
             <source>Recognition service changed. Retry to use the updated settings</source>
             <translation>识别服务已更改。请重试以使用更新后的设置</translation>
         </message>

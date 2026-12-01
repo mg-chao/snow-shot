@@ -587,6 +587,30 @@ void readOnlyTextSurfacesRemainCommandRoutable() {
             "focus inside a read-only result surface must remain command-routable");
 }
 
+void textEditorAllowsOnlyNonEditingShortcuts() {
+    const auto allows = [](Qt::Key key, Qt::KeyboardModifiers modifiers, const QString& text = {}) {
+        return WindowShortcutManager::shortcutPreservesTextEditing(
+            PhysicalKeyEvent(QEvent::KeyPress, key, modifiers, text));
+    };
+    require(allows(Qt::Key_F8, Qt::NoModifier) &&
+                allows(Qt::Key_Y, Qt::ControlModifier | Qt::ShiftModifier),
+            "function keys and unused modifier chords may invoke editor commands");
+    require(!allows(Qt::Key_D, Qt::ShiftModifier, QStringLiteral("D")) &&
+                !allows(Qt::Key_Q, Qt::ControlModifier | Qt::AltModifier, QStringLiteral("@")) &&
+                !allows(Qt::Key_Left, Qt::ControlModifier),
+            "typing, including AltGr, and navigation stay with the editor");
+    for (const auto standard : {QKeySequence::Cut, QKeySequence::Copy, QKeySequence::Paste,
+                                QKeySequence::SelectAll, QKeySequence::Undo, QKeySequence::Redo}) {
+        for (const auto& sequence : QKeySequence::keyBindings(standard)) {
+            if (sequence.count() == 1) {
+                const auto key = sequence[0];
+                require(!allows(key.key(), key.keyboardModifiers()),
+                        "standard commands stay with the editor");
+            }
+        }
+    }
+}
+
 void dispatchSurvivesBindingRemovalFromCallbacks() {
     QWidget window;
     WindowShortcutManager manager;
@@ -1989,6 +2013,7 @@ int main(int argc, char** argv) {
     bindingsCanExplicitlyHandleTransientToolWindows();
     textGuardsLeaveInputUntouched();
     readOnlyTextSurfacesRemainCommandRoutable();
+    textEditorAllowsOnlyNonEditingShortcuts();
     dispatchSurvivesBindingRemovalFromCallbacks();
     canvasFocusAdoptsOnlyConfiguredHeldKeys();
     heldBindingsReleaseByTriggerKey();

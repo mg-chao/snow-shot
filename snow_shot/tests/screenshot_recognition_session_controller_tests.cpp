@@ -1121,6 +1121,71 @@ void paragraphFailuresAndStaleEdits() {
             "invalid grouping never invokes heuristic merging");
 }
 
+void fullTextCopySettlesWhenParagraphProviderIsDestroyed() {
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const auto previousFormatting = settings.defaultFormatting();
+    const auto previousPunctuation = settings.defaultPunctuation();
+    const auto restore = qScopeGuard([&] {
+        settings.setDefaultFormatting(previousFormatting);
+        settings.setDefaultPunctuation(previousPunctuation);
+    });
+    require(settings.setDefaultFormatting(QStringLiteral("smart")) &&
+                settings.setDefaultPunctuation(QStringLiteral("full")),
+            "configure Smart Typesetting and punctuation for full-text copy");
+
+    auto* clipboard = QApplication::clipboard();
+    for (const bool superseded : {false, true}) {
+        auto recognition = std::make_unique<ControllableOcrRecognition>();
+        recognition->holdParagraphs = true;
+        QString progress;
+        ScreenshotRecognitionSessionActions actions;
+        actions.setFullTextCopyMessage = [&](const QString& message) { progress = message; };
+        ScreenshotRecognitionSessionController session(recognition.get(), nullptr, nullptr,
+                                                       std::move(actions));
+        const QString key = QStringLiteral("session");
+        const QRect bounds(0, 0, 64, 64);
+        QImage image(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        session.setTarget({key, image, QRectF(bounds)});
+        auto presentation = std::make_shared<ScreenshotOcrPresentation>();
+        presentation->selection = bounds;
+        presentation->lines = {
+            {QStringLiteral("First!"), 1, {{0, 0}, {40, 0}, {40, 10}, {0, 10}}},
+            {QStringLiteral("Second."), 1, {{0, 15}, {40, 15}, {40, 25}, {0, 25}}},
+        };
+        presentation->prepareForRendering();
+        ScreenshotRecognitionResults cached;
+        cached.key = key;
+        cached.text = ScreenshotOcrRecognitionResult{presentation};
+        session.seedRecognitionResults(cached);
+
+        QList<bool> results;
+        auto previous = QStringLiteral("Previous clipboard");
+        clipboard->setText(previous);
+        const auto publication = ScreenshotClipboardService::reservePublication(clipboard);
+        session.copyFullTextToClipboard(
+            ScreenshotRecognitionSessionController::FullTextResult::Recognition, publication,
+            [&](bool published) { results.append(published); });
+        require(recognition->paragraphRequests == 1 && results.isEmpty() && !progress.isEmpty(),
+                "the copy waits for the pending paragraph request");
+        if (superseded) {
+            previous = QStringLiteral("Newer clipboard");
+            clipboard->setText(previous);
+        }
+        auto late = std::move(recognition->pendingParagraph);
+        recognition.reset();
+        QCoreApplication::processEvents();
+        const auto expected =
+            snow_shot::presentation::convertOcrPunctuation(QStringLiteral("First!\nSecond."), true);
+        require(results == QList<bool>{!superseded} && progress.isEmpty() &&
+                    clipboard->text() == (superseded ? previous : expected),
+                "provider loss settles the copy once and preserves a newer clipboard write");
+        late({{{0, 1}}, {}});
+        require(results.size() == 1 && clipboard->text() == (superseded ? previous : expected),
+                "late paragraph results cannot publish after provider loss");
+    }
+}
+
 void recognizedTextDefaultsApplyOnFirstEditAndOriginalCopy() {
     const snow_shot::storage::TextRecognitionSettings settings;
     const snow_shot::storage::ScreenshotTranslationSettings translationSettings;
@@ -2368,6 +2433,7 @@ int main(int argc, char** argv) {
         // The competing write needs the offscreen clipboard to avoid native clipboard locks.
         smartTypesettingShortcutWaitsForClipboard();
         paragraphFailuresAndStaleEdits();
+        fullTextCopySettlesWhenParagraphProviderIsDestroyed();
         recognizedTextDefaultsApplyOnFirstEditAndOriginalCopy();
         snow_shot::storage::ApplicationStorage::instance().shutdown();
         return 0;

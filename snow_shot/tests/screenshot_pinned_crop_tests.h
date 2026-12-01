@@ -682,7 +682,8 @@ void textAndRecognition() {
             "repeated applied crop composes pixel offsets");
 
     ScreenshotPinnedWindow recognized;
-    auto recognitionConfig = cachedOcrPinConfig(nullptr);
+    IdleOcrRecognition recognition;
+    auto recognitionConfig = cachedOcrPinConfig(&recognition);
     auto* session = Access::hiddenSelectionOffscreen(recognized, recognitionConfig);
     const auto full = recognized.recognitionSnapshot();
     require(Access::crop(recognized, {700, 420, 100, 70}), "crop recognized content");
@@ -692,12 +693,9 @@ void textAndRecognition() {
     session->activate(ScreenshotRecognitionSessionController::Mode::Text);
     Access::applyCrop(recognized);
     const auto applied = recognized.recognitionSnapshot();
-    require(applied.text &&
-                applied.text->presentation->lines.size() == full.text->presentation->lines.size() &&
-                applied.text->presentation->lines.first().quad ==
-                    full.text->presentation->lines.first().quad &&
-                Access::recognition(recognized)->active(),
-            "applied crop keeps full recognition geometry and active text presentation");
+    require(!applied.text && !applied.translatedText && session->active() &&
+                recognition.requests == 1,
+            "an applied crop refreshes visible text from a new target with empty caches");
     recognized.hide();
 }
 

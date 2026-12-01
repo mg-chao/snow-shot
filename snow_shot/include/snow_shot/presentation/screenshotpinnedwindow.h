@@ -592,6 +592,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void configureRecognitionTarget();
     void scheduleDeferredPresentationSetup();
     void finishDeferredPresentationSetup(quint64 generation);
+    void scheduleAutomaticTextRecognition();
     void finishPresentation(bool succeeded, QImage image = {});
     void commitClipboardPayload(ScreenshotClipboardPayload payload,
                                 ScreenshotClipboardService::PublicationId publicationId);
@@ -627,10 +628,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     void beginAuxiliaryWindowInteraction();
     void endAuxiliaryWindowInteraction();
     bool activateRecognitionMode(int mode,
-                                 std::optional<Transition> openToolbar = Transition::Animated,
-                                 ScreenshotClipboardService::PublicationId copySourceOnReady = 0);
+                                 std::optional<Transition> openToolbar = Transition::Animated);
     void toggleTextRecognitionResults();
-    void copyRecognizedSourceText();
+    void copyRecognizedText();
     void initializeTextType(const Config& config);
     void updateTextType(snow_shot::storage::PinnedTextType type);
     void setTextType(snow_shot::storage::PinnedTextType type);
