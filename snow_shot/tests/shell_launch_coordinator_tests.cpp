@@ -107,6 +107,14 @@ void classicActionsSurviveDeferredReplay() {
     const auto annotate = QStringLiteral("--explorer-file=pin_to_screen_and_annotate");
     const auto first = Coordinator::parse({stitch, image, stitch, document});
     const auto second = Coordinator::parse({annotate, document});
+    const auto text = QDir::temp().filePath(QStringLiteral("notes.TXT"));
+    const auto compress = QStringLiteral("--explorer-file=compress_images");
+    const auto skipped = Coordinator::parse({compress, text});
+    const auto mixed = Coordinator::parse({compress, image, compress, text});
+    require(skipped.valid && skipped.filesRequested && !skipped.foreground &&
+                skipped.fileArguments.isEmpty() && !mixed.foreground &&
+                mixed.fileArguments == QStringList{compress, image},
+            "compression silently skips text and only dispatches the selected PNG");
     require(first.valid && first.paths == QStringList{image} &&
                 first.unsupportedPaths == QStringList{document} &&
                 second.paths == QStringList{document},

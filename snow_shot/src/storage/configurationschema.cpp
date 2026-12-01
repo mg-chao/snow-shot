@@ -955,6 +955,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
 #endif
     {u"system/context_menu_mode", stringDefault(u"image_files"), ConfigurationValueKind::String,
      nullptr, &kSchemaAllowed7},
+    {u"system/context_menu_merge", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"system/context_menu_options", stringsDefault(kMenuDefaults),
      ConfigurationValueKind::StringList, nullptr, &kAllowedMenuActions},
     {u"system/launch_as_administrator", booleanDefault(false), ConfigurationValueKind::Boolean},

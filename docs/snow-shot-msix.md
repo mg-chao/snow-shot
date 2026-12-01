@@ -192,11 +192,13 @@ Before submission:
   19041 and Windows 11. Check launch, all three languages, offline Small OCR,
   shortcuts, capture, annotation, pinning and recording.
 - Check denied microphone/camera access, startup enable/disable, user-disabled and
-  policy-disabled startup, and Explorer's Edit action. Right-click supported image
-  and text files with another app set as their default: check Edit with Snow Shot
-  in Windows 10's classic menu and Windows 11's modern menu and Show more options.
-  Test multiple selections, Unicode paths and paths containing spaces; unsupported
-  files and folders must not offer the command. Verify the MCP alias with a
+  policy-disabled startup, and Explorer actions. Right-click supported image
+  and text files with another app set as their default. Check the merge toggle in
+  Windows 10's classic menu and Windows 11's Show more options. Check that the modern
+  Windows 11 menu lists each checked action once with either toggle setting.
+  Test one and several checked actions on a TXT file and a mixed PNG/TXT selection.
+  Compress images must skip the TXT silently. Check Unicode paths, spaces, and selections
+  containing an out-of-scope file or folder. Verify the MCP alias with a
   real stdin/stdout initialization handshake from two simultaneous clients.
 - Test coexistence with a standalone installation. Upgrade from a lower package
   version and verify that Store settings/data are preserved. Check quiet restart
@@ -214,12 +216,12 @@ scripts do not run WACK, upload to Partner Center or complete publisher review.
 ## Store behavior and recovery limits
 
 Startup is initially disabled. Users can enable it in Settings, subject to Windows
-policy. The package declares supported file types and six Explorer actions
+policy. The package declares supported file types, six Explorer actions and a submenu parent
 without changing the user's default file associations. The native
 `SnowShotExplorerCommand.dll` implements `IExplorerCommand` and is registered by
 the MSIX manifest for both classic menus and the Windows 11 modern menu. Windows
 manages registration and removes it when the package is uninstalled. Snow Shot
-stores the chosen scope, visible actions and access keys in the package's local
+stores the chosen scope, menu layout, visible actions and access keys in the package's local
 settings. See Microsoft's
 [packaged Explorer command guidance](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer).
 MCP uses the console alias

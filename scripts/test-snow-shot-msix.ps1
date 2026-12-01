@@ -353,13 +353,12 @@ endif()
         $association.MultiSelectModel -ceq 'Document') 'Open with and default file activation must retain typed file arguments.'
     Require ($manifest.SelectNodes('//uap2:SupportedVerbs', $ns).Count -eq 0) 'Only the native Explorer command should contribute an edit menu entry, including when Snow Shot is the default app.'
     $commands = @($manifest.SelectNodes('//desktop4:FileExplorerContextMenus/desktop5:ItemType', $ns))
-    Require (($commands.Type -join ',') -ceq ($types -join ',')) 'Explorer commands must use the same supported file extensions as file activation.'
+    Require ($commands.Count -eq 1 -and $commands[0].Type -ceq '*') 'One packaged association exposes the scoped commands on mixed selections without duplicate modern actions.'
     $classes = @($manifest.SelectNodes('//com:SurrogateServer/com:Class', $ns))
-    Require ($classes.Count -eq 6) 'Each action needs a distinct registered class.'
-    $imageTypes = @(Get-SnowMsixFileExtensions -ImagesOnly)
+    Require ($classes.Count -eq 7) 'Each action and the submenu parent need a distinct registered class.'
     foreach ($command in $commands) {
         $verbs = @($command.SelectNodes('desktop5:Verb', $ns))
-        $expectedIds = if ($imageTypes -contains $command.Type) { 'Pin,Annotate,Stitch,Split,Edit,Compress' } else { 'Pin,Annotate' }
+        $expectedIds = 'Pin,Annotate,Stitch,Split,Edit,Compress,Menu'
         Require (($verbs.Id -join ',') -ceq $expectedIds) "Unexpected Explorer actions for $($command.Type)."
         for ($index = 0; $index -lt $verbs.Count; $index++) {
             Require ($verbs[$index].Clsid -ceq "3F1E90A2-7D4B-4F21-9D8A-6B0C5E2F70A$index") 'Each file action must resolve to its own Explorer command.'

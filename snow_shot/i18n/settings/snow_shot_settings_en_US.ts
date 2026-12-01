@@ -3322,6 +3322,10 @@
             <translation>Group recognized text before translating</translation>
         </message>
         <message>
+            <source>Group two or more checked actions in a submenu in the classic File Explorer context menu</source>
+            <translation>Group two or more checked actions in a submenu in the classic File Explorer context menu</translation>
+        </message>
+        <message>
             <source>H.264</source>
             <translation>H.264</translation>
         </message>
@@ -3760,6 +3764,10 @@
         <message>
             <source>Menu options</source>
             <translation>Menu options</translation>
+        </message>
+        <message>
+            <source>Merge Windows context menu items</source>
+            <translation>Merge Windows context menu items</translation>
         </message>
         <message>
             <source>Microphone</source>

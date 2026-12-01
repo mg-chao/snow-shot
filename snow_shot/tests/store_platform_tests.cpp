@@ -100,6 +100,10 @@ int main(int argc, char** argv) {
     require(shell.change(prefs).success &&
                 packaged_context_menu::readPreference(preferencePath) == prefs,
             "every action persists its own visibility and key");
+    prefs.merge = true;
+    require(shell.change(prefs).success &&
+                packaged_context_menu::readPreference(preferencePath).grouped(),
+            "Store preferences publish the merged layout");
     const auto before = prefs;
     prefs.actions.fill('-');
     require(!shell.change(prefs, [] { return false; }).success &&
@@ -120,8 +124,9 @@ int main(int argc, char** argv) {
                     preference.actions[1] == (bytes.size() == 2 ? 'E' : '.'),
                 "legacy and image-only payloads preserve scope and optional access keys");
     }
-    for (const QByteArray bytes : {QByteArray(), QByteArray("invalid"), QByteArray("1Eextra"),
-                                   QByteArray("1&"), QByteArray("1e"), QByteArray("3E")}) {
+    for (const QByteArray bytes :
+         {QByteArray(), QByteArray("invalid"), QByteArray("1Eextra"), QByteArray("1&"),
+          QByteArray("1e"), QByteArray("3E"), QByteArray("1......X"), QByteArray("1......10")}) {
         require(malformed.open(QIODevice::WriteOnly) && malformed.write(bytes) == bytes.size(),
                 "create an invalid preference");
         malformed.close();

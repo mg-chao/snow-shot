@@ -592,6 +592,16 @@
       "valueKind": "String"
     },
     {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": false,
+      "integerRange": null,
+      "key": "system/context_menu_merge",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
       "allowedStringValues": [
         "pin_to_screen",
         "pin_to_screen_and_annotate",
@@ -5239,6 +5249,20 @@
         1
       ],
       "key": "screenshot_selection/background_opacity_percent",
+      "maximumListItems": -1,
+      "valueKind": "Integer"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 2,
+      "defaultStringIsNull": false,
+      "defaultValue": 0,
+      "integerRange": [
+        0,
+        100,
+        1
+      ],
+      "key": "screenshot_selection/background_blur_percent",
       "maximumListItems": -1,
       "valueKind": "Integer"
     },

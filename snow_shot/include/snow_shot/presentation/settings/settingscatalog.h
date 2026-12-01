@@ -183,6 +183,7 @@ enum class SettingsSwitchBinding {
     ScreenRecordingNotifyAfterExportCompletes,
     ScreenRecordingDeleteFilesOnRecordingClose,
     DisableShortcutsOnFocusedFullscreen,
+    ContextMenuMerge,
     McpEnabled,
     AutoStartAtBoot,
     LaunchAsAdministrator,

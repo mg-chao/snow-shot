@@ -128,11 +128,16 @@ void settingsTransactions(const QString& directory) {
     const auto& catalog = settings::builtInSettingsRegistry();
     require(catalog.isValid() && catalog.field(kId) &&
                 catalog.field(QStringLiteral("system.context-menu-options")) &&
+                catalog.field(QStringLiteral("system.context-menu-merge")) &&
                 !catalog.field(QStringLiteral("system.annotation-mode-when-opening-for-editing")),
             "catalog exposes options and scope");
     const auto before = config.value(kKey);
     require(config.value(kOptions) == QJsonArray{QStringLiteral("pin_to_screen")},
             "a new profile offers only plain pin");
+    const auto merge = settings::SettingsSwitchBinding::ContextMenuMerge;
+    require(!backend.switchValue(merge) && backend.applySwitchValue(merge, true) &&
+                backend.switchValue(merge) && !shell.preferences(config.snapshot()).grouped(),
+            "enabling merge with one action saves the toggle and shows the action directly");
     using snow_shot::shortcuts::ShortcutBinding;
     const auto edit = QStringLiteral("edit_images");
     const auto split = QStringLiteral("split_images");
@@ -148,7 +153,8 @@ void settingsTransactions(const QString& directory) {
                 backend.applySelectValue(kBinding, QStringLiteral("images_only")),
             "enable image tools");
     const auto prefs = shell.preferences(config.snapshot());
-    require(prefs.actions[0] == '-' && prefs.actions[4] == 'E' && prefs.actions[3] == '.',
+    require(prefs.grouped() && prefs.actions[0] == '-' && prefs.actions[4] == 'E' &&
+                prefs.actions[3] == '.',
             "published menu contains only visible access keys");
     if (snow_shot::app::distribution::isStoreManaged()) {
         require(windows::packaged_context_menu::readPreference(
@@ -200,7 +206,8 @@ void settingsTransactions(const QString& directory) {
                                                 nullptr, &explicitlySupplied) &&
                 origins.value(kOptions) == storage::ConfigurationWriteOrigin::Import &&
                 origins.value(editKey) == storage::ConfigurationWriteOrigin::ImportDefaults &&
-                shell.preferences(config.snapshot()).actions[5] == '.',
+                shell.preferences(config.snapshot()).actions[5] == '.' &&
+                backend.switchValue(merge) && !shell.preferences(config.snapshot()).grouped(),
             "imports publish the selected actions and preserve the origin of omitted shortcuts");
     require(backend.resetSection(settings::SettingsSectionReset::WindowsContextMenuShortcuts) &&
                 origins.value(editKey) == storage::ConfigurationWriteOrigin::Reset,
