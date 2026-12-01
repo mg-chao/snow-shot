@@ -890,6 +890,17 @@ SettingsItemDefinition pinShowBorderByDefaultItem() {
         SettingsSwitchDefinition{SettingsSwitchBinding::PinShowBorderByDefault}};
 }
 
+SettingsItemDefinition pinBorderWidthItem() {
+    return {QStringLiteral("interface.pin-to-screen.border-width"),
+            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Border width")),
+            settingsText(QT_TRANSLATE_NOOP(
+                "SettingsCatalog", "Set the border width of pinned windows in logical pixels")),
+            {},
+            QStringLiteral("pin_to_screen/border_width"),
+            SettingsSliderDefinition{SettingsSliderBinding::PinBorderWidth,
+                                     settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "px"))}};
+}
+
 SettingsItemDefinition pinShowShadowByDefaultItem() {
     return {
         QStringLiteral("interface.pin-to-screen.show-shadow-by-default"),
@@ -4562,9 +4573,9 @@ constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenSettingsI
 };
 
 constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenItems[] = {
-    {pinShowBorderByDefaultItem}, {pinBorderColorItem},         {pinBorderActiveColorItem},
-    {pinLockedBorderColorItem},   {pinShowShadowByDefaultItem}, {pinShadowColorItem},
-    {pinShadowActiveColorItem},   {pinLockedShadowColorItem},
+    {pinShowBorderByDefaultItem}, {pinBorderWidthItem},       {pinBorderColorItem},
+    {pinBorderActiveColorItem},   {pinLockedBorderColorItem}, {pinShowShadowByDefaultItem},
+    {pinShadowColorItem},         {pinShadowActiveColorItem}, {pinLockedShadowColorItem},
 };
 
 constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenToolbarItems[] = {
@@ -7030,6 +7041,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSliderBinding::SkinMaskOpacity:
                         expectedKey = QStringLiteral("interface/skin_mask_opacity");
+                        break;
+                    case SettingsSliderBinding::PinBorderWidth:
+                        expectedKey = QStringLiteral("pin_to_screen/border_width");
                         break;
                     case SettingsSliderBinding::PinMouseWheelOpacityStep:
                         expectedKey = QStringLiteral("pin_to_screen/mouse_wheel_opacity_step");

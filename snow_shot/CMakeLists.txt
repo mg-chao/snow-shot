@@ -14196,6 +14196,14 @@ if(SNOW_SHOT_BUILD_TESTS)
                 LABELS "unit" RUN_SERIAL TRUE TIMEOUT 90
                 ENVIRONMENT "QT_SCALE_FACTOR=${_snow_pinned_toolbar_dpr};${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
         endforeach()
+        foreach(_border_width_dpr IN ITEMS 1 1.25 3)
+            set(_border_width_test "snow-shot-pinned-border-width-${_border_width_dpr}-tests")
+            add_test(NAME ${_border_width_test}
+                COMMAND snow-shot-pinned-window-tests --border-width-only -platform offscreen)
+            set_tests_properties(${_border_width_test} PROPERTIES
+                LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60
+                ENVIRONMENT "QT_SCALE_FACTOR=${_border_width_dpr};${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+        endforeach()
         add_test(NAME snow-shot-pinned-show-shadow-tests
             COMMAND snow-shot-pinned-window-tests --show-shadow-only -platform offscreen)
         foreach(_snow_pinned_filter_alpha_dpr IN ITEMS 1 1.25 2)

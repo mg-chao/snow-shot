@@ -82,6 +82,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "pin_to_screen/confirm_before_closing_window",
     "pin_to_screen/confirm_before_destroying_window",
     "pin_to_screen/show_border_by_default",
+    "pin_to_screen/border_width",
     "pin_to_screen/show_shadow_by_default",
     "pin_to_screen/border_color",
     "pin_to_screen/border_active_color",

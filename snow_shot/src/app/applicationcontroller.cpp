@@ -108,6 +108,7 @@
 
 namespace snow_shot::app {
 namespace {
+const QString kPinBorderWidthKey = QStringLiteral("pin_to_screen/border_width");
 const QString kPinBorderColorKey = QStringLiteral("pin_to_screen/border_color");
 const QString kPinBorderActiveColorKey = QStringLiteral("pin_to_screen/border_active_color");
 const QString kPinLockedBorderColorKey = QStringLiteral("pin_to_screen/locked_border_color");
@@ -624,6 +625,7 @@ class ApplicationController::Impl {
             handoffInput->active = false;
             QApplication::quit();
         });
+        applyRuntimeConfiguration(configuration.value(kPinBorderWidthKey), kPinBorderWidthKey);
         applyRuntimeConfiguration(configuration.value(kPinBorderColorKey), kPinBorderColorKey);
         applyRuntimeConfiguration(configuration.value(kPinBorderActiveColorKey),
                                   kPinBorderActiveColorKey);
@@ -1664,6 +1666,8 @@ class ApplicationController::Impl {
             updates->setProxyConfiguration(
                 configuration.value(QStringLiteral("network/proxy")).toString(),
                 configuration.value(QStringLiteral("network/http_proxy")).toString());
+        } else if (key == kPinBorderWidthKey) {
+            ScreenshotPinnedWindow::setRuntimeBorderWidth(value.toInt(1));
         } else if (key == kPinBorderColorKey) {
             QColor color = storage::colorFromRgbaString(value.toString());
             if (!color.isValid()) {

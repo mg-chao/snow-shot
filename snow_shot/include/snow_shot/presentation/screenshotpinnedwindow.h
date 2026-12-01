@@ -344,6 +344,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void cancelDeferredInactiveGroupClose();
 
   public:
+    static void setRuntimeBorderWidth(int logicalWidth);
     static void setRuntimeBorderColor(const QColor& color);
     static void setRuntimeBorderActiveColor(const QColor& color);
     static void setRuntimeLockedBorderColor(const QColor& color);

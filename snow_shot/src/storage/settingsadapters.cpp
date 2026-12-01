@@ -3020,6 +3020,14 @@ bool PinToScreenSettings::setShowBorderByDefault(bool enabled) const {
     return cache().setValue(QStringLiteral("pin_to_screen/show_border_by_default"), enabled);
 }
 
+int PinToScreenSettings::borderWidth() const {
+    return cache().value(QStringLiteral("pin_to_screen/border_width")).toInt(1);
+}
+
+bool PinToScreenSettings::setBorderWidth(int value) const {
+    return cache().setValue(QStringLiteral("pin_to_screen/border_width"), value);
+}
+
 bool PinToScreenSettings::showShadowByDefault() const {
     return cache().value(QStringLiteral("pin_to_screen/show_shadow_by_default")).toBool(false);
 }
