@@ -134,6 +134,10 @@ community first to agree on the next steps. Read [CONTRIBUTING.md](CONTRIBUTING.
 
 [![LINUX DO community](https://img.shields.io/badge/LINUX%20DO-Community-1677FF?style=flat-square)](https://linux.do)
 
+## 🙏 Acknowledgments
+
+Thanks to Bilibili for providing its free translation API, [Index Translate](https://index-translate.bilibili.com/).
+
 ## 📄 License
 
 Snow Shot is licensed under [GPL-3.0-or-later](snow_shot/COPYRIGHT).

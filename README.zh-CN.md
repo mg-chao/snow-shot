@@ -126,6 +126,10 @@ cd snow-shot
 
 [![LINUX DO 社区](https://img.shields.io/badge/LINUX%20DO-Community-1677FF?style=flat-square)](https://linux.do)
 
+## 🙏 致谢
+
+感谢哔哩哔哩提供免费的翻译 API，[Index Translate](https://index-translate.bilibili.com/)
+
 ## 📄 许可证
 
 Snow Shot 基于 [GPL-3.0-or-later](snow_shot/COPYRIGHT) 开源。
