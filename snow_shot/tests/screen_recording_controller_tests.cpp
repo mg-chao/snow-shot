@@ -4891,6 +4891,10 @@ void recordingSettingsDialog() {
     require(form != nullptr, "recording preferences must use Ant Design Qt Form");
     require(form->formLayout() == AdForm::FormLayout::Vertical,
             "recording preferences must place ordinary form labels above their controls");
+    const auto* frameRate =
+        form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"));
+    require(frameRate && frameRate->currentValue().toInt() == 24,
+            "video recording preferences must default to 24 fps");
     const auto& registry = settings::builtInSettingsRegistry();
     const QStringList mainPageOnly{
         QStringLiteral("screen-recording.auto-hide-toolbar"),
@@ -5122,8 +5126,8 @@ void recordingSettingsDialog() {
     waitForRecording(controller);
     require(!button->isEnabled() && (retired.isNull() || !retired->isOpen()),
             "recording must disable and dismiss the preferences window");
-    require(lastDirectConfig.capture_fps == 30 && lastDirectConfig.maximum_width == 3840 &&
-                lastDirectConfig.maximum_height == 2160 &&
+    require(lastDirectConfig.capture_fps == 30 && lastDirectConfig.output_fps == 30 &&
+                lastDirectConfig.maximum_width == 3840 && lastDirectConfig.maximum_height == 2160 &&
                 lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
                 lastDirectConfig.encoder_preference == SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE &&
                 lastDirectConfig.preset == SNOW_CAPTURE_VIDEO_ENCODING_PRESET_MEDIUM &&

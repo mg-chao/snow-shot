@@ -1181,7 +1181,7 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"screen_recording/clarity", stringDefault(u"1080p"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed21},
-    {u"screen_recording/frame_rate", integerDefault(30), ConfigurationValueKind::Integer},
+    {u"screen_recording/frame_rate", integerDefault(24), ConfigurationValueKind::Integer},
     {u"screen_recording/animated_image_clarity", stringDefault(u"720p"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed22},
     {u"screen_recording/animated_image_frame_rate", integerDefault(10),

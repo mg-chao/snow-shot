@@ -44,6 +44,7 @@
 #include "../capture/windowcaptureexclusion.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/presentation/screenrecordingfolder.h"
@@ -180,7 +181,11 @@ struct RecordingOutputSettings {
 };
 
 int validRecordingFrameRate(int frameRate) {
-    return frameRate > 0 ? frameRate : 30;
+    if (frameRate > 0)
+        return frameRate;
+    return snow_shot::storage::ConfigurationSchema::defaultValue(
+               QStringLiteral("screen_recording/frame_rate"))
+        .toInt();
 }
 
 int validAnimatedImageFrameRate(int frameRate) {
