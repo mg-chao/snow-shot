@@ -1569,7 +1569,7 @@ QImage ScreenshotResultCompositor::compose(const QImage& content,
     const auto layout = layoutForContent(normalizedContent.size(), normalized, devicePixelRatio);
     if (!layout.isValid())
         return {};
-    if (normalized.backgroundOpacityPercent > 0 && !background.isNull()) {
+    if (normalized.shouldRenderBackground() && !background.isNull()) {
         auto selectedStyle = normalized;
         selectedStyle.backgroundOpacityPercent = 0;
         QImage result = compose(normalizedContent, selectedStyle, devicePixelRatio);

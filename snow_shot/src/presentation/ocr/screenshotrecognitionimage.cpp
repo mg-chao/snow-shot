@@ -143,16 +143,14 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
             style = compactedScreenshotResultStyle(style, *plan);
         }
     }
-    const auto background = style.backgroundOpacityPercent > 0
-                                ? renderScreenshotSelectionBackground(
-                                      snapshot.backgroundSources.isEmpty()
-                                          ? QList<CanvasExportSource>{{snapshot.image, rect}}
-                                          : snapshot.backgroundSources,
-                                      rect, sourcePixelSize, style, backgroundPlan.get(), cancelled)
-                                : QImage{};
-    if (style.backgroundOpacityPercent > 0 && background.isNull())
-        return {};
-    return stopped() ? QImage{}
-                     : ScreenshotResultCompositor::compose(image, style, 1.0,
-                                                           snapshot.outputOpacity, background);
+    if (!style.shouldRenderBackground())
+        return stopped()
+                   ? QImage{}
+                   : ScreenshotResultCompositor::compose(image, style, 1.0, snapshot.outputOpacity);
+    const auto sources = snapshot.backgroundSources.isEmpty()
+                             ? QList<CanvasExportSource>{{snapshot.image, rect}}
+                             : snapshot.backgroundSources;
+    return composeScreenshotSelectionWithBackground(image, sources, rect, sourcePixelSize, style,
+                                                    backgroundPlan.get(), cancelled,
+                                                    snapshot.outputOpacity);
 }

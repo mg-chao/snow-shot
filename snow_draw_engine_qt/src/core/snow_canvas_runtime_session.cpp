@@ -384,23 +384,7 @@ bool RuntimeSession::restoreDocumentSession(const QByteArray& payload) {
 }
 
 QByteArray RuntimeSession::serializeDocumentHistory() const {
-    if (m_runtime.get() == nullptr) {
-        return {};
-    }
-    std::size_t size = 0;
-    if (snow_runtime_serialize_document_history(m_runtime.get(), nullptr, 0, &size) != SNOW_OK ||
-        size == 0 || size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
-        return {};
-    }
-    QByteArray payload(static_cast<int>(size), Qt::Uninitialized);
-    std::size_t written = 0;
-    if (snow_runtime_serialize_document_history(m_runtime.get(),
-                                                reinterpret_cast<std::uint8_t*>(payload.data()),
-                                                size, &written) != SNOW_OK ||
-        written != size) {
-        return {};
-    }
-    return payload;
+    return serializedRuntimeBytes(m_runtime.get(), &snow_runtime_serialize_document_history_bytes);
 }
 
 bool RuntimeSession::restoreDocumentHistory(const QByteArray& payload) {

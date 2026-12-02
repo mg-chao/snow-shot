@@ -469,6 +469,25 @@ void completedRenderingReleasesCompositorCaches() {
     std::async(std::launch::async, verify).get();
 }
 
+void plainRectangleSkipsBackgroundSampling() {
+    auto snapshot = fixture();
+    int cancellationChecks = 0;
+    const auto cancelled = [&] {
+        ++cancellationChecks;
+        return false;
+    };
+    const auto plain = renderScreenshotRecognitionImage(snapshot, cancelled);
+    const int plainChecks = cancellationChecks;
+
+    snapshot.resultStyle.backgroundOpacityPercent = 75;
+    snapshot.resultStyle.backgroundBlurPercent = 100;
+    cancellationChecks = 0;
+    const auto styled = renderScreenshotRecognitionImage(snapshot, cancelled);
+    require(!plain.isNull() && styled == plain, "invisible background effects preserve the crop");
+    require(cancellationChecks == plainChecks,
+            "plain recognition rectangles must skip cancellable background sampling and blur");
+}
+
 void retainedBackgroundUsesOriginalCapture() {
     for (bool compact : {false, true}) {
         auto snapshot = fixture();
@@ -627,6 +646,7 @@ int main(int argc, char** argv) {
         compoundSelectionClipsRecognizedText();
         compactionFollowsRecognitionRendering();
         completedRenderingReleasesCompositorCaches();
+        plainRectangleSkipsBackgroundSampling();
         retainedBackgroundUsesOriginalCapture();
         layoutModesAndTransformsRenderOnWorkers();
         sourceRowsSurviveImageExportOnWorkers();

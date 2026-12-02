@@ -20,6 +20,35 @@ QImage pattern(const QSize& size) {
     return image;
 }
 
+void plainRectangleKeepsItsRasterWithoutBackground() {
+    auto content = pattern({32, 24});
+    content.setPixelColor(0, 0, Qt::transparent);
+    content.setPixelColor(1, 1, QColor(40, 80, 120, 128));
+    const auto background = pattern(content.size());
+    ScreenshotResultStyle style;
+    style.backgroundOpacityPercent = 75;
+    style.backgroundBlurPercent = 100;
+    style.borderWidth = 4; // This width is inactive in shadow mode.
+    require(!style.shouldRenderBackground(), "a plain rectangle has no visible background");
+    const auto result = ScreenshotResultCompositor::compose(content, style, 1, 1, background);
+    require(result.cacheKey() == content.cacheKey(),
+            "a plain rectangle must reuse the foreground raster, including its alpha");
+
+    style.cornerRadius = 6;
+    require(style.shouldRenderBackground(), "round corners leave room for the background");
+    style.cornerRadius = 0;
+    style.shadowWidth = 4;
+    require(style.shouldRenderBackground(), "shadow padding leaves room for the background");
+    style.shadowWidth = 0;
+    style.borderType = ScreenshotSelectionBorderType::Border;
+    require(style.shouldRenderBackground(), "border padding leaves room for the background");
+    style.borderWidth = 0;
+    style.region = QRegion(QRect(0, 0, 8, 24)) + QRect(24, 0, 8, 24);
+    require(style.shouldRenderBackground(), "a compound selection can expose background gaps");
+    style.backgroundOpacityPercent = 0;
+    require(!style.shouldRenderBackground(), "zero opacity disables the selection background");
+}
+
 void opacityPreservesForegroundAndShadow() {
     const auto capture = pattern({100, 90});
     const QRect selection(15, 18, 60, 50);
@@ -390,6 +419,7 @@ void compactedBlurUsesRemappedCapture() {
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     try {
+        plainRectangleKeepsItsRasterWithoutBackground();
         opacityPreservesForegroundAndShadow();
         compressionExtendsCropsIntoSpacing();
         middleCropClipsOverlappingLayers();

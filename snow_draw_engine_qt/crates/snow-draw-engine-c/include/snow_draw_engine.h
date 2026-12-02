@@ -48,6 +48,8 @@ SnowError snow_runtime_serialize_document_session_bytes(SnowRuntime runtime,
 // Retains the persisted-session limit of 16 MiB for current content.
 SnowError snow_runtime_serialize_document_snapshot_bytes(SnowRuntime runtime,
                                                          SnowSerializedBytes* out_bytes);
+SnowError snow_runtime_serialize_document_history_bytes(SnowRuntime runtime,
+                                                        SnowSerializedBytes* out_bytes);
 // Canonical current-document JSON bytes, not a hash or a restorable session.
 // Excludes history, editor defaults, revisions and unused trailing element slots.
 // Both functions return owned handles released with snow_serialized_bytes_destroy.

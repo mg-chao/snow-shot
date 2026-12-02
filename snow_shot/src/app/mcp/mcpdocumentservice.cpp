@@ -271,11 +271,8 @@ QImage renderDocumentResult(Document& document, const QSize& size, qreal scale,
         image = document.runtime.renderToImage(document.selection.pixelSelection(), size,
                                                document.sources);
     }
-    const auto background = renderScreenshotSelectionBackground(
-        document.sources, document.selection.pixelSelection(), size, style, plan.get());
-    if (style.backgroundOpacityPercent > 0 && background.isNull())
-        return {};
-    return ScreenshotResultCompositor::compose(image, style, 1.0, 1.0, background);
+    return composeScreenshotSelectionWithBackground(
+        image, document.sources, document.selection.pixelSelection(), size, style, plan.get());
 }
 
 struct WorkerResult {

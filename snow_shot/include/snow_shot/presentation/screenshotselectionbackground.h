@@ -195,3 +195,21 @@ inline QImage renderScreenshotSelectionBackground(
     painter.end();
     return result;
 }
+
+inline QImage composeScreenshotSelectionWithBackground(
+    const QImage& content, const QList<CanvasExportSource>& sources, const QRectF& selection,
+    const QSize& sourcePixelSize, const ScreenshotResultStyle& outputStyle,
+    const ScreenshotLayoutCompactionPlan* plan = nullptr,
+    const std::function<bool()>& cancelled = {}, qreal outputOpacity = 1.0) {
+    if (cancelled && cancelled())
+        return {};
+    QImage background;
+    if (outputStyle.shouldRenderBackground()) {
+        background = renderScreenshotSelectionBackground(sources, selection, sourcePixelSize,
+                                                         outputStyle, plan, cancelled);
+        if (background.isNull() || (cancelled && cancelled()))
+            return {};
+    }
+    return ScreenshotResultCompositor::compose(content, outputStyle, 1.0, outputOpacity,
+                                               background);
+}
