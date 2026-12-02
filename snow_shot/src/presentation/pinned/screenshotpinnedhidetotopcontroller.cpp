@@ -3,6 +3,9 @@
 #include "screenshotpinnedopacity.h"
 #include "screenshotpinnedpointerpresence.h"
 #include "pinnedwindowplatform.h"
+#ifdef Q_OS_MACOS
+#include "snow_shot/platform/screenshotnative.h"
+#endif
 
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "theme/theme_color_utils.h"
@@ -36,6 +39,9 @@ class Handle final : public QWidget {
                                Qt::WindowDoesNotAcceptFocus),
           m_owner(owner), m_controller(controller) {
         setObjectName(QStringLiteral("screenshotPinnedHideToTopHandle"));
+#ifdef Q_OS_MACOS
+        snow_shot::platform::configureControlledWindowGeometry(this);
+#endif
         setAttribute(Qt::WA_ShowWithoutActivating);
         setAttribute(Qt::WA_TranslucentBackground);
         setFocusPolicy(Qt::NoFocus);

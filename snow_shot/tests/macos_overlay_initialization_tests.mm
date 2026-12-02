@@ -183,13 +183,26 @@ void recordingOwnsNativeGeometry() {
     }
 }
 
-void captureInteractionSurvivesNativeUpdates() {
+void captureInteractionSurvivesNativeUpdates(bool cocoa) {
     using namespace snow_shot::platform;
-    for (auto configure : {configureScreenshotOverlayWindow, configureGlobalCanvasWindow,
-                           configureScreenRecordingAreaWindow}) {
+    using Configure = void (*)(QWidget*);
+    const Configure configurations[]{
+        configureScreenRecordingToolbarWindow,
+        configureScreenshotToolbarWindow,
+        [](QWidget* widget) { configureFloatingToolbarWindow(widget); },
+        configureScreenshotOverlayWindow,
+        configureGlobalCanvasWindow,
+        configureScreenRecordingAreaWindow};
+    for (auto configure : configurations) {
         ToolFixture tool;
         configure(&tool);
         tool.show();
+        const QRect placement(120, 120, 160, 48);
+        tool.setGeometry(placement);
+        require(tool.geometry() == placement,
+                "Qt must still be able to move and resize application-controlled windows");
+        if (!cocoa)
+            continue;
         QWindow* handle = tool.windowHandle();
         const WId identity = tool.internalWinId();
         auto verify = [&] {
@@ -215,6 +228,8 @@ void captureInteractionSurvivesNativeUpdates() {
         verify();
         [previous release];
     }
+    if (!cocoa)
+        return;
     ToolFixture toolbar;
     configureScreenshotToolbarWindow(&toolbar);
     auto* auxiliary = snow_shot::presentation::configurePinnedAuxiliary(&toolbar);
@@ -932,8 +947,7 @@ int main(int argc, char** argv) {
         captureFamiliesFollowOwnership();
         if (cocoa)
             screenshotLayersSurviveNativeViewDetachment();
-        if (cocoa)
-            captureInteractionSurvivesNativeUpdates();
+        captureInteractionSurvivesNativeUpdates(cocoa);
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--overlay-animation-only"))) {
@@ -1021,9 +1035,9 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         captureFamiliesFollowOwnership();
         captureWindowAnimationPolicy();
+        captureInteractionSurvivesNativeUpdates(cocoa);
         if (cocoa) {
             screenshotLayersSurviveNativeViewDetachment();
-            captureInteractionSurvivesNativeUpdates();
             recordingOwnsNativeGeometry();
             captureFamiliesKeepNativeOrder();
             screenshotNativeSettingsFollowOwnership();

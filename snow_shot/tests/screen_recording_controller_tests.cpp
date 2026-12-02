@@ -103,6 +103,7 @@
 #ifdef Q_OS_MACOS
 #include "macos_capture_exclusion_probe.h"
 #include "macos_recording_modal_probe.h"
+#include <QtCore/qtestsupport_core.h>
 #endif
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -7143,6 +7144,44 @@ void recoveredVideoTrimsWithM4aSelected(const QString& directory) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+#ifdef Q_OS_MACOS
+void recordingNativeSavePanel(const QString& directory) {
+    const QDir output(directory);
+    const auto source = output.filePath(QStringLiteral("recording.mp4"));
+    const auto destination = output.filePath(QStringLiteral("saved.mp4"));
+    require(snow_shot::storage::RecordingSettings().setVideoFilenameFormat(QStringLiteral("saved")),
+            "use a predictable suggested filename for the native sheet");
+    recordingFileFixture = true;
+    ScreenRecordingController controller(testEffectsSource);
+    QString error;
+    require(controller.startAutomation(
+                QRect(80, 80, 320, 240),
+                {{QStringLiteral("path"), source}, {QStringLiteral("post_processing"), false}},
+                &error),
+            "start a recording for the native save panel");
+    waitForRecording(controller);
+    auto* area = recordingAreaWindow();
+    auto* save = recordingToolbarButton("Save to file");
+    auto* toolbar = save->window();
+    save->click();
+    require(QTest::qWaitFor([&] { return macosFinishRecordingSavePanel(area, toolbar, false); }),
+            "Save during recording presents an interactive native sheet above the toolbar");
+    require(
+        QTest::qWaitFor([&] { return !QApplication::activeModalWidget() && save->isEnabled(); }),
+        "canceling the native save sheet releases the recording controls");
+    require(!QFileInfo::exists(destination), "canceling the native sheet leaves the file unsaved");
+    save->click();
+    require(QTest::qWaitFor([&] { return macosFinishRecordingSavePanel(area, toolbar, true); }),
+            "Save from the trim editor reopens the native sheet");
+    require(QTest::qWaitFor([&] { return QFileInfo::exists(destination) && save->isEnabled(); }),
+            "accepting the native save sheet publishes the selected file");
+    QFile saved(destination);
+    require(saved.open(QIODevice::ReadOnly) && saved.readAll() == QByteArray("finalized recording"),
+            "the selected file contains the original recording");
+    recordingToolbarButton("Close recording")->click();
+}
+#endif
+
 void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
     auto& diagnostics = snow_shot::diagnostics::DiagnosticsService::instance();
     snow_shot::diagnostics::DiagnosticsOptions diagnosticOptions;
@@ -7729,6 +7768,11 @@ void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
                     !dialog->testOption(QFileDialog::DontConfirmOverwrite) &&
                     !dialog->testOption(QFileDialog::DontUseNativeDialog),
                 "trim Save preserves its native chooser, extension and overwrite confirmation");
+#ifdef Q_OS_MACOS
+        require(dialog->windowModality() == Qt::WindowModal &&
+                    dialog->parentWidget() == recordingAreaWindow(),
+                "asynchronous macOS Save uses a sheet owned by the recording area");
+#endif
         return dialog;
     };
     const auto chooseSavePath = [&](adqt::widgets::AdButton* save, const QString& path) {
@@ -9607,6 +9651,12 @@ template <typename Application> int runRecordingControllerTests(Application& app
         return 0;
     }
     const bool trimUiOnly = app.arguments().contains(QStringLiteral("--trim-ui-only"));
+#ifdef Q_OS_MACOS
+    if (app.arguments().contains(QStringLiteral("--native-save-panel-only"))) {
+        recordingNativeSavePanel(temporary.path());
+        return 0;
+    }
+#endif
     if (app.arguments().contains(QStringLiteral("--export-naming-only"))) {
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
         recordingExportNamingTests(temporary.path());

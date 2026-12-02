@@ -609,7 +609,7 @@ void ScreenshotOriginalImagePreviewWindow::refreshStacking() {
 #ifdef Q_OS_MACOS
     if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
         snow_shot::platform::macos::configureWindowCursorUpdates(this);
-        snow_shot::platform::configureControlledWindowDragging(this, true);
+        snow_shot::platform::configureControlledWindowGeometry(this);
         if (m_pinned) {
             if (auto* platform = snow_shot::presentation::configurePinnedAuxiliary(this)) {
                 static_cast<void>(platform->setInputTransparent(false));

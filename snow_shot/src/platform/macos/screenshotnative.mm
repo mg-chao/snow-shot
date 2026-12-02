@@ -494,37 +494,27 @@ void registerScreenshotLayer(QWidget* widget, int layer,
     synchronizeScreenshotLayers();
 }
 
-// Custom Qt drags must be the only owner of window movement. AppKit's
-// server-side drag loop otherwise applies its own screen-relative frame change
-// after QWidget::move(), causing a second translation at display boundaries.
-class ControlledWindowDragging final : public QObject {
+// AppKit's native drag loop can move a Qt-controlled window twice at a display
+// boundary. Its resize zones also intercept edge and corner input on frameless tools.
+class ControlledWindowGeometry final : public QObject {
   public:
-    explicit ControlledWindowDragging(QWidget* widget)
+    explicit ControlledWindowGeometry(QWidget* widget)
         : QObject(widget), m_widget(widget),
           m_observer(widget, [this] { apply(); }, this, [this] { m_policy.reset(); }) {}
 
-    void configure(bool controlResizing) {
-        m_controlResizing |= controlResizing;
-        apply();
-    }
-
-  private:
     void apply() {
         if (!m_widget->internalWinId())
             return;
         NSWindow* window = reinterpret_cast<NSView*>(m_widget->internalWinId()).window;
-        // Frameless Qt windows are still resizable NSPanels. AppKit's resize
-        // hit zones consume corner presses before Qt can deliver them to the
-        // canvas. Capture owns its geometry and all selection resize gestures.
         adqt::widgets::detail::NativeWindowConstraints constraints;
-        if (m_controlResizing)
-            constraints.excludedStyleMask = NSWindowStyleMaskResizable;
+        constraints.excludedStyleMask = NSWindowStyleMaskResizable;
         constraints.movable = false;
         constraints.movableByWindowBackground = false;
         m_policy.apply(window, constraints);
     }
+
+  private:
     QWidget* m_widget;
-    bool m_controlResizing = false;
     adqt::widgets::detail::MacNativeWindowPolicy m_policy;
     adqt::widgets::detail::WindowSurfaceObserver m_observer;
 };
@@ -640,29 +630,29 @@ void detail::releaseNativeWindowLayer(NSWindow* window) {
     releaseNativeWindowPolicy(window);
 }
 
-void configureControlledWindowDragging(QWidget* widget, bool controlResizing) {
+void configureControlledWindowGeometry(QWidget* widget) {
     if (!widget || QGuiApplication::platformName() != QStringLiteral("cocoa"))
         return;
     for (QObject* child : widget->children()) {
-        if (auto* policy = dynamic_cast<ControlledWindowDragging*>(child)) {
-            policy->configure(controlResizing);
+        if (auto* policy = dynamic_cast<ControlledWindowGeometry*>(child)) {
+            policy->apply();
             return;
         }
     }
-    auto* policy = new ControlledWindowDragging(widget);
-    policy->configure(controlResizing);
+    auto* policy = new ControlledWindowGeometry(widget);
+    policy->apply();
 }
 
 void configureGlobalCanvasWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     registerScreenshotLayer(widget, kOverlayLayer, CaptureFamily::GlobalCanvas);
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
 }
 
 void configureScreenshotOverlayWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     registerScreenshotLayer(widget, kOverlayLayer);
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
 }
 
 void flushScreenshotPresentationTransactions(const QWidget& widget) {
@@ -715,7 +705,7 @@ void configureScreenshotColorPickerWindow(QWidget* widget) {
 
 void configureRadialMenuWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Screenshot, true);
 }
 
@@ -723,13 +713,13 @@ void configureScreenRecordingAreaWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     // The recording controller owns minimum extents and edge crossing. AppKit's
     // resize loop would consume border presses before that controller sees them.
-    configureControlledWindowDragging(widget, true);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kOverlayLayer, CaptureFamily::Recording);
 }
 
 void configureScreenRecordingToolbarWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kToolbarLayer, CaptureFamily::Recording);
 }
 
@@ -771,13 +761,13 @@ void setScreenshotInputTransparent(QWidget* widget, bool transparent) {
 
 void configureScreenshotToolbarWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kToolbarLayer);
 }
 
 void configureFloatingToolbarWindow(QWidget* widget, bool captureActive) {
     macos::configureWindowCursorUpdates(widget);
-    configureControlledWindowDragging(widget);
+    configureControlledWindowGeometry(widget);
     registerScreenshotLayer(widget, kToolbarLayer,
                             captureActive ? CaptureFamily::Screenshot
                                           : CaptureFamily::DesktopToolbar);

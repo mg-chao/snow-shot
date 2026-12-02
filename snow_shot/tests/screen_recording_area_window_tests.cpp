@@ -445,7 +445,8 @@ void recordingBorderInput(bool native) {
         };
         std::unique_ptr<MacMouseDrag> drag;
         if (native) {
-            // WindowServer commits the preceding frame change asynchronously.
+            // Interior pixels pass through until the pointer enters the resize band.
+            macPostMove(start);
             QElapsedTimer timer;
             timer.start();
             while (!macWindowReceivesPoint(&area, start) && timer.elapsed() < 1000) {
@@ -2767,6 +2768,7 @@ int main(int argc, char** argv) {
             result = 77;
         } else {
             try {
+                MacCursorRestore restore;
                 recordingBorderInput(true);
             } catch (const std::exception& error) {
                 std::cerr << error.what() << '\n';

@@ -161,6 +161,7 @@ void nativeRecordingWindowPoliciesSurviveInputAndVisibilityChanges() {
     ScreenRecordingAreaWindow area;
     ScreenRecordingToolbarWindow toolbar;
     area.setRecordingRegion(QRect(40, 40, 321, 239));
+    area.setWebcamOverlay(QRectF(20, 20, 100, 100), area.recordingRegion().size());
     toolbar.setTransientOwnerWindow(&area);
     toolbar.placeForRecordingRegion(area.recordingRegion());
     for (int iteration = 0; iteration < 2; ++iteration) {
@@ -171,6 +172,15 @@ void nativeRecordingWindowPoliciesSurviveInputAndVisibilityChanges() {
         NSWindow* toolbarWindow = reinterpret_cast<NSView*>(toolbar.winId()).window;
         require(areaWindow && toolbarWindow && toolbarWindow.level > areaWindow.level,
                 "the native recording toolbar must remain above its drawing area");
+        QWidget* webcamTools =
+            area.findChild<QWidget*>(QStringLiteral("screenRecordingWebcamOrientationToolbar"));
+        require(webcamTools, "the webcam preview must have an orientation toolbar");
+        for (QWidget* control :
+             {static_cast<QWidget*>(&toolbar), toolbar.autoHideControlWindow(), webcamTools}) {
+            NSWindow* window = reinterpret_cast<NSView*>(control->winId()).window;
+            require(window && !(window.styleMask & NSWindowStyleMaskResizable),
+                    "recording toolbar edges must not offer native window resizing");
+        }
         const auto spaces = NSWindowCollectionBehaviorCanJoinAllSpaces |
                             NSWindowCollectionBehaviorFullScreenAuxiliary;
         require((areaWindow.collectionBehavior & spaces) == spaces &&
