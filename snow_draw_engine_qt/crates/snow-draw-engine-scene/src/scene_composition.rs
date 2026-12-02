@@ -297,11 +297,6 @@ fn compose_scene_candidates(
             ElementCreationPreview::SpeechBubble(value) => {
                 items.push(scene_item_from_speech_bubble(id, value));
             }
-            ElementCreationPreview::Magnifier(value)
-                if bounds_visible(snow_draw_engine_document::magnifier_bounds(value), viewport) =>
-            {
-                items.push(scene_item_from_magnifier(id, *value));
-            }
             ElementCreationPreview::Rectangle(rect)
                 if !rect.is_spotlight() && bounds_visible(rect_bounds(*rect), viewport) =>
             {

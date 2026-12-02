@@ -1316,9 +1316,9 @@ void magnifierHoverAndSelectionReuseCreationGuidesAtEveryShapeZoomAndDpr() {
             pointer(runtime.get(), viewport.get(), SNOW_POINTER_EVENT_DOWN, {70, 55});
             pointer(runtime.get(), viewport.get(), SNOW_POINTER_EVENT_MOVE, {130, 85});
             SnowCanvasDisplayCache cache;
-            require(cache.sync(runtime.get(), viewport.get()) && cache.sceneItemCount() == 1 &&
+            require(cache.sync(runtime.get(), viewport.get()) && cache.sceneItemCount() == 0 &&
                         cache.overlayItemCount() == 1,
-                    "creation must publish one lens and one source guide");
+                    "dragging to create a magnifier must publish only the source guide");
             const SnowCanvasOverlayItem creationGuide(cache.overlayItems()[0]);
             require(creationGuide.kind == SNOW_OVERLAY_DISPLAY_ITEM_FOCUS_CONNECTION &&
                         creationGuide.arrow_stroke_style == SNOW_STROKE_STYLE_DASHED &&
@@ -1335,7 +1335,9 @@ void magnifierHoverAndSelectionReuseCreationGuidesAtEveryShapeZoomAndDpr() {
                         "source contours must have visible dashes and gaps at every shape and DPR");
             }
             pointer(runtime.get(), viewport.get(), SNOW_POINTER_EVENT_UP, {130, 85});
-            require(cache.sync(runtime.get(), viewport.get()), "sync committed magnifier");
+            require(cache.sync(runtime.get(), viewport.get()) && cache.sceneItemCount() == 1 &&
+                        cache.sceneItems()[0].kind == SNOW_SCENE_DISPLAY_ITEM_MAGNIFIER,
+                    "releasing the pointer must publish the magnifier lens");
             const auto id = cache.sceneItems()[0].element_id;
             require(snow_viewport_set_active_tool_ex(runtime.get(), viewport.get(),
                                                      SNOW_ACTIVE_TOOL_SELECT,
