@@ -580,7 +580,8 @@ if(ADQT_BUILD_TESTS)
     if(APPLE)
         set_source_files_properties(packages/ant_design_qt/tests/tst_modal_window.cpp
             PROPERTIES LANGUAGE OBJCXX)
-        target_link_libraries(adqt-modal-window-tests PRIVATE "-framework AppKit")
+        target_link_libraries(adqt-modal-window-tests PRIVATE
+            "-framework AppKit" "-framework CoreGraphics")
     endif()
     set_target_properties(adqt-modal-window-tests PROPERTIES AUTOMOC ON)
     target_link_libraries(adqt-modal-window-tests PRIVATE adqt::widgets Qt6::Test)

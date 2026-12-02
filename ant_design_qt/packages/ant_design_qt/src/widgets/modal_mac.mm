@@ -54,6 +54,23 @@ void installNativeOrdering(NSWindow* window) {
           receiver.animationBehavior = NSWindowAnimationBehaviorDefault;
     });
     class_replaceMethod(windowClass, selector, replacement, method_getTypeEncoding(method));
+
+    // AppKit can order a window to the front without calling orderWindow:relativeTo:.
+    const SEL frontSelector = @selector(orderFrontRegardless);
+    const Method frontMethod = class_getInstanceMethod(windowClass, frontSelector);
+    const IMP originalFront = method_getImplementation(frontMethod);
+    const IMP constrainedFront = imp_implementationWithBlock(^(NSWindow* receiver) {
+      NSWindowOrderingMode mode = NSWindowAbove;
+      NSInteger relative = 0;
+      constrainOrdering(receiver, mode, relative);
+      if (mode == NSWindowAbove && relative == 0) {
+          reinterpret_cast<void (*)(id, SEL)>(originalFront)(receiver, frontSelector);
+      } else {
+          [receiver orderWindow:mode relativeTo:relative];
+      }
+    });
+    class_replaceMethod(windowClass, frontSelector, constrainedFront,
+                        method_getTypeEncoding(frontMethod));
     installed.insert(windowClass);
 }
 
@@ -101,6 +118,7 @@ class CocoaModalSession final : public MacModalSession {
                                                     case NSEventTypeLeftMouseDown:
                                                     case NSEventTypeRightMouseDown:
                                                     case NSEventTypeOtherMouseDown:
+                                                        attachToNativeOwner();
                                                         NSBeep();
                                                         [[fallthrough]];
                                                     case NSEventTypeKeyDown:
@@ -122,6 +140,7 @@ class CocoaModalSession final : public MacModalSession {
     }
 
     ~CocoaModalSession() override {
+        beginHide();
         [NSNotificationCenter.defaultCenter removeObserver:resizeStartedObserver_];
         [NSNotificationCenter.defaultCenter removeObserver:resizeFinishedObserver_];
         if (eventMonitor_)
@@ -138,10 +157,13 @@ class CocoaModalSession final : public MacModalSession {
             if (owner->isWindow())
                 installNativeOrdering(nativeWindow(owner));
         }
+        if (attachedSurface_)
+            attachToNativeOwner();
     }
 
     void beginHide() override {
         closing_ = true;
+        detachFromNativeOwner();
     }
 
     bool isClosing() const {
@@ -173,6 +195,26 @@ class CocoaModalSession final : public MacModalSession {
     }
 
   private:
+    void attachToNativeOwner() {
+        NSWindow* owner = nativeOwner();
+        NSWindow* surface = nativeSurface();
+        if (closing_ || !owner.visible || !surface.visible ||
+            (attachedSurface_ == surface && surface.parentWindow == owner))
+            return;
+        // WindowServer can put the clicked owner in front without calling any
+        // of NSWindow's ordering methods. Group the windows when blocked input
+        // first reaches the owner so the initial presentation can still animate.
+        detachFromNativeOwner();
+        attachedSurface_ = [surface retain];
+        [owner addChildWindow:surface ordered:NSWindowAbove];
+    }
+
+    void detachFromNativeOwner() {
+        [attachedSurface_.parentWindow removeChildWindow:attachedSurface_];
+        [attachedSurface_ release];
+        attachedSurface_ = nil;
+    }
+
     bool blocks(NSWindow* native) const {
         if (closing_ || !native || !surface_ || !surface_->isVisible() || !blocker_)
             return false;
@@ -198,6 +240,7 @@ class CocoaModalSession final : public MacModalSession {
     id activationObserver_ = nil;
     id resizeStartedObserver_ = nil;
     id resizeFinishedObserver_ = nil;
+    NSWindow* attachedSurface_ = nil;
     bool activating_ = false;
     bool closing_ = false;
 };
