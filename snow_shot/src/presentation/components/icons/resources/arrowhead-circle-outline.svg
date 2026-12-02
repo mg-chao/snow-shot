@@ -1,1 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><g stroke="currentColor" fill="none" stroke-width="2" > <path d="M26 10L6 10" /> <circle r="4" transform="matrix(-1 0 0 1 30 10)" /> </g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round">
+  <path d="M108 512h450"/>
+  <circle cx="734" cy="512" r="174"/>
+</svg>

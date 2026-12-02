@@ -2993,8 +2993,7 @@ void globalShortcutActionsHaveStableContracts() {
                 QString::fromLatin1(translationItem->title.source) ==
                     QStringLiteral("Text translation") &&
                 translationShortcut != nullptr && translationShortcut->iconFactory &&
-                translationShortcut->iconFactory() ==
-                    snow_shot::presentation::icons::custom::outlined::OcrTranslate() &&
+                translationShortcut->iconFactory() == adqt::icons::antd::outlined::Translation() &&
                 screenshotSection != nullptr && screenshotSection->items.size() >= 5 &&
                 screenshotSection->items.at(3).id == QStringLiteral("quick.screenshot-ocr") &&
                 screenshotSection->items.at(4).id == QStringLiteral("quick.screenshot-ocr-copy") &&

@@ -99,35 +99,32 @@ constexpr IconDescriptor kEntries[] = {
     {std::string_view("snow-draw-engine-qt"), std::string_view("toolbar"),
      std::string_view("serial-decrease"),
      std::string_view(
-         R"ADQT_SVG_1(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="__ADQT_SLOT_PRIMARY__">
-  <rect x="3" y="6" width="8" height="2" rx="1"/>
+         R"ADQT_SVG_1(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+  <rect x="148" y="508" width="744" height="80" rx="8" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
 )ADQT_SVG_1"),
-     std::string_view("f71a26eb9ca2dc3293232cfa260f849a578b5c5cce9494c121934d11948f8267"),
+     std::string_view("d05605e5fd53e73739e53e95deeb52fdbb93f8308e903115c6ff0b0fe9a235ea"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-draw-engine-qt"), std::string_view("toolbar"),
      std::string_view("serial-increase"),
      std::string_view(
-         R"ADQT_SVG_2(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="__ADQT_SLOT_PRIMARY__">
-  <rect x="3" y="6" width="8" height="2" rx="1"/>
-  <rect x="6" y="3" width="2" height="8" rx="1"/>
+         R"ADQT_SVG_2(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+  <rect x="148" y="508" width="744" height="80" rx="8" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
+  <rect x="508" y="176" width="80" height="744" rx="8" fill="__ADQT_SLOT_PRIMARY__" stroke="none"/>
 </svg>
 )ADQT_SVG_2"),
-     std::string_view("237f6c9bb0ca45b8449b32d109a819df9b9a8bc80a79b4e98d9ef40d7431d43f"),
+     std::string_view("026a6d17377df74e0c0b8569dc3e5697cef1f89861a21c97a9be3d956d334b2a"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-draw-engine-qt"), std::string_view("toolbar"),
      std::string_view("serial-text-fields"),
      std::string_view(
-         R"ADQT_SVG_3(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="__ADQT_SLOT_PRIMARY__">
-  <rect x="1" y="2" width="8" height="2"/>
-  <rect x="4" y="4" width="2" height="8"/>
-  <rect x="8" y="6" width="5" height="2"/>
-  <rect x="10" y="8" width="2" height="4"/>
+         R"ADQT_SVG_3(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="80" stroke-linejoin="round">
+  <path d="M100 248h552M376 248v568M620 494h304M778 494v322"/>
 </svg>
 )ADQT_SVG_3"),
-     std::string_view("d5797d954453ddbe172a04997417f04e1b4e419f330fcdd3ef58e4f675f9214f"),
+     std::string_view("b8454f25a127177fa5fa03c42abac17f221c693b5958757dc5a37c5a2fdb4c68"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
 };
@@ -135,7 +132,7 @@ constexpr IconDescriptor kEntries[] = {
 constexpr IconPack kStaticPack{
     std::string_view("snow-draw-engine-qt"),
     std::string_view("snow_draw_engine_qt project-owned static SVG assets"),
-    std::string_view("d003b55189541865771a30bf350e655b0ee6e7a97be4bc93cc21752878f750f2"), kEntries,
+    std::string_view("41dab523f015aeb9b0a8c8753fb9ac9e10820f5b479abf5cd3469fdc76fbe162"), kEntries,
     sizeof(kEntries) / sizeof(kEntries[0])};
 
 } // namespace

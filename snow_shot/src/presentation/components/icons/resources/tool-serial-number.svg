@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="80.64" stroke-linejoin="round">
-  <circle cx="512" cy="512" r="407.68"/>
-  <path d="m381.92 381.92 147.84-85.12v430.08M377.6 727.04h304.64"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor">
+  <circle cx="512" cy="512" r="396" fill="none" stroke="currentColor" stroke-width="72"/>
+  <path d="M494 285q5-5 12-5h48q8 0 8 8v372h73q8 0 8 8v44q0 8-8 8H419q-8 0-8-8v-44q0-8 8-8h71V375q-35 31-84 56-6 3-10-4l-24-40q-4-7 3-11 65-35 119-91Z"/>
 </svg>

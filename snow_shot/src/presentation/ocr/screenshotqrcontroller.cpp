@@ -6,8 +6,8 @@
 
 #include "snow_draw_engine_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/pointerhoverevents.h"
+#include "antd_icons.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/scroll_area.h"
@@ -58,8 +58,7 @@ class ScreenshotQrMarker final : public QAbstractButton {
         painter.setPen(QPen(theme.colorBgElevated, hasFocus() ? 3.0 : 2.0));
         painter.drawEllipse(QRectF(rect()).adjusted(1, 1, -1, -1));
         const auto glyph = snow_shot::presentation::icons::renderTintedIconPixmap(
-            snow_shot::presentation::icons::custom::outlined::ScanQrcode(), QSize(14, 14),
-            devicePixelRatioF(), Qt::white);
+            adqt::icons::antd::outlined::Qrcode(), QSize(14, 14), devicePixelRatioF(), Qt::white);
         painter.drawPixmap(QPoint(5, 5), glyph);
     }
     void keyPressEvent(QKeyEvent* event) override {

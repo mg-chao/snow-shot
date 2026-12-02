@@ -151,6 +151,17 @@ void primaryOverridesPreserveFixedDefaultSecondaryColors() {
           "a state primary color should override the primary slot");
   require(containsOpaqueColor(stateImage, fixedSecondary),
           "a state primary override should preserve a pack's fixed default secondary color");
+
+  for (const int accentAlpha : {64, 255}) {
+    const auto colors =
+        adqt::icons::IconColors::twoTone(QColor(0, 0, 0, 64), QColor(255, 255, 255, accentAlpha));
+    palette.set(QIcon::Disabled, QIcon::Off, colors);
+    request.mode = QIcon::Disabled;
+    const QImage disabled = renderer.renderIconPixmap(uncoloredRef, request, palette).toImage();
+    require(disabled.pixelColor(5, 5) == QColor(0, 0, 0, 64) &&
+                disabled.pixelColor(15, 5) == QColor(255, 255, 255, accentAlpha),
+            "two-tone paints must respect the control's foreground and accent opacity");
+  }
 }
 
 void staticDefaultColorsPreserveAlpha() {

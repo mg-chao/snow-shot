@@ -733,6 +733,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setFilterStrength(double strength);
     void setBrushFilterStrokeWidth(double width);
     void setBrushEraserStrokeWidth(double width);
+    bool event(QEvent* event) override;
     void changeEvent(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
@@ -817,6 +818,7 @@ class ScreenshotToolPalette final : public QWidget,
     void updateRecordingDrawingControls();
     void refreshRecordingExportSettingsText();
     void refreshRecordingEffectSettingsModalText();
+    void refreshRecordingMouseEffectIcons();
     void refreshRecordingMouseOptions();
     void refreshRecordingKeyboardOptions();
     void refreshRecordingFollowMouseOptions();

@@ -4,6 +4,7 @@
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QSet>
 #include <QSvgRenderer>
 #include <QWaitCondition>
@@ -231,12 +232,35 @@ ResolvedColors resolveColors(const IconDescriptor& descriptor, const IconRef& re
   return result;
 }
 
-QByteArray coloredSvg(const IconDescriptor& descriptor, const ResolvedColors& colors) {
+// Qt SVG accepts RGB paint colors. A solidColor paint server also carries an
+// independent alpha and composes with the artwork's own fill/stroke opacity.
+void applySlotPaint(QString& svg, QString& definitions, const char* placeholder,
+                    const QColor& color, bool sharedOpacity) {
+  const QString slot = QString::fromLatin1(placeholder);
+  if (!sharedOpacity && color.alpha() < 255 && svg.contains(slot)) {
+    QString id = QStringLiteral("adqt") + slot.toLower();
+    while (svg.contains(id)) id += QLatin1Char('_');
+    const QRegularExpression paint(
+        QStringLiteral(R"((\s(?:fill|stroke)\s*=\s*["'])%1(["']))").arg(slot));
+    svg.replace(paint, QStringLiteral("\\1url(#%1)\\2").arg(id));
+    definitions += QStringLiteral("<solidColor id=\"%1\" solid-color=\"%2\" solid-opacity=\"%3\"/>")
+                       .arg(id, svgColor(color), QString::number(color.alpha() / 255.0));
+  }
+  svg.replace(slot, svgColor(color));
+}
+
+QByteArray coloredSvg(const IconDescriptor& descriptor, const ResolvedColors& colors,
+                      bool sharedOpacity) {
   if (descriptor.colorModel == IconColorModel::FullColor) return bytesFromView(descriptor.svg);
   QString svg = stringFromView(descriptor.svg);
-  svg.replace(QString::fromLatin1(kPrimaryPlaceholder), svgColor(colors.primary));
-  svg.replace(QString::fromLatin1(kSecondaryPlaceholder), svgColor(colors.secondary));
-  svg.replace(QString::fromLatin1(kTertiaryPlaceholder), svgColor(colors.tertiary));
+  QString definitions;
+  applySlotPaint(svg, definitions, kPrimaryPlaceholder, colors.primary, sharedOpacity);
+  applySlotPaint(svg, definitions, kSecondaryPlaceholder, colors.secondary, sharedOpacity);
+  applySlotPaint(svg, definitions, kTertiaryPlaceholder, colors.tertiary, sharedOpacity);
+  if (!definitions.isEmpty()) {
+    svg.insert(svg.lastIndexOf(QStringLiteral("</svg>")),
+               QStringLiteral("<defs>") + definitions + QStringLiteral("</defs>"));
+  }
   return svg.toUtf8();
 }
 
@@ -352,7 +376,12 @@ int kilobytesFor(qint64 bytes) {
 
 QImage rasterize(const IconDescriptor& descriptor, const ResolvedColors& colors,
                  const QSize& physical, IconFit fit, Qt::Alignment alignment) {
-  QSvgRenderer renderer(coloredSvg(descriptor, colors));
+  const bool sharedOpacity = descriptor.colorModel == IconColorModel::Monochrome ||
+                             (descriptor.colorModel != IconColorModel::FullColor &&
+                              colors.primary.alpha() == colors.secondary.alpha() &&
+                              (descriptor.colorModel != IconColorModel::ThreeTone ||
+                               colors.primary.alpha() == colors.tertiary.alpha()));
+  QSvgRenderer renderer(coloredSvg(descriptor, colors, sharedOpacity));
   if (!renderer.isValid()) return {};
   QImage image(physical, QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::transparent);
@@ -363,7 +392,7 @@ QImage rasterize(const IconDescriptor& descriptor, const ResolvedColors& colors,
                             ? bounds
                             : alignedContainedRect(renderer.viewBoxF().size(), bounds, alignment);
   renderer.render(&painter, target);
-  if (descriptor.colorModel == IconColorModel::Monochrome && colors.primary.alpha() < 255) {
+  if (sharedOpacity && colors.primary.alpha() < 255) {
     painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
     painter.fillRect(bounds, QColor(0, 0, 0, colors.primary.alpha()));
   }

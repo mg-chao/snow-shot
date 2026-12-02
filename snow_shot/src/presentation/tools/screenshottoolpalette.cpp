@@ -1976,6 +1976,23 @@ void ScreenshotToolPalette::updateFilterIntensityIcon(FilterEditor& editor) {
         custom_outlined_icons::Blur(), QSize(iconSize, iconSize), devicePixelRatioF(), iconColor));
 }
 
+void ScreenshotToolPalette::refreshRecordingMouseEffectIcons() {
+    if (!m_recordMouseTrailIcon || !m_recordMouseClickIcon) {
+        return;
+    }
+    const auto metrics = styleButtonMetrics(m_physicalScale);
+    const int controlSize = scaledMetric(metrics.buttonSize);
+    const int iconSize = scaledMetric(metrics.iconSize);
+    const QColor color = snow_shot::presentation::styles::generateThemeColorScheme().map.colorText;
+    const auto updateLabel = [&](QLabel* label, const adqt::icons::IconRef& icon) {
+        label->setFixedSize(controlSize, controlSize);
+        label->setPixmap(snow_shot::presentation::icons::renderTintedIconPixmap(
+            icon, QSize(iconSize, iconSize), label->devicePixelRatioF(), color));
+    };
+    updateLabel(m_recordMouseTrailIcon, custom_outlined_icons::LaserPointer());
+    updateLabel(m_recordMouseClickIcon, custom_outlined_icons::RecordingClick());
+}
+
 void ScreenshotToolPalette::refreshThemeDependentIcons() {
     updateSelectionOpacityIcon();
     updateFilterIntensityIcon(m_filterEditor);
@@ -2000,17 +2017,7 @@ void ScreenshotToolPalette::refreshThemeDependentIcons() {
         m_recordResumeButton->setIconRef(snow_shot::presentation::icons::withPrimaryColor(
             custom_outlined_icons::RecordingResume(), scheme.map.colorPrimary));
     }
-    const auto refreshRecordingExportIcon = [this, &scheme](QLabel* label,
-                                                            const adqt::icons::IconRef& iconRef) {
-        if (label == nullptr) {
-            return;
-        }
-        const int iconSize = scaledMetric(actionButtonMetrics(m_physicalScale).iconSize);
-        label->setPixmap(snow_shot::presentation::icons::renderTintedIconPixmap(
-            iconRef, QSize(iconSize, iconSize), devicePixelRatioF(), scheme.map.colorText));
-    };
-    refreshRecordingExportIcon(m_recordMouseTrailIcon, custom_outlined_icons::LaserPointer());
-    refreshRecordingExportIcon(m_recordMouseClickIcon, custom_outlined_icons::RecordingClick());
+    refreshRecordingMouseEffectIcons();
 
     updateRecordingControls();
     updateRecordingExportSettingsControls();
@@ -2352,7 +2359,7 @@ void ScreenshotToolPalette::refreshTableQrTrigger() {
         table ? QStringLiteral("table_recognition") : QStringLiteral("qr_code_recognition"));
     setScreenshotToolPaletteToolButtonIcon(m_tableButton,
                                            table ? custom_outlined_icons::TableRecognition()
-                                                 : custom_outlined_icons::ScanQrcode());
+                                                 : outlined_icons::Qrcode());
     updateTableQrEnabled();
 }
 
@@ -4259,21 +4266,7 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
             presets->refreshMetrics(styleButtonMetrics(m_physicalScale));
         }
     }
-    const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
-    const auto scaleRecordingExportIcon = [this, &scheme](QLabel* label,
-                                                          const adqt::icons::IconRef& iconRef) {
-        if (label == nullptr) {
-            return;
-        }
-        const auto metrics = styleButtonMetrics(m_physicalScale);
-        const int controlSize = scaledMetric(metrics.buttonSize);
-        const int iconSize = scaledMetric(metrics.iconSize);
-        label->setFixedSize(controlSize, controlSize);
-        label->setPixmap(snow_shot::presentation::icons::renderTintedIconPixmap(
-            iconRef, QSize(iconSize, iconSize), devicePixelRatioF(), scheme.map.colorText));
-    };
-    scaleRecordingExportIcon(m_recordMouseTrailIcon, custom_outlined_icons::LaserPointer());
-    scaleRecordingExportIcon(m_recordMouseClickIcon, custom_outlined_icons::RecordingClick());
+    refreshRecordingMouseEffectIcons();
     if (m_recordCursorButton != nullptr) {
         configureScreenshotToolPaletteStyleButton(m_recordCursorButton, "Show cursor in recording",
                                                   styleButtonMetrics(m_physicalScale));
@@ -5031,6 +5024,14 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
         return true;
     }
     return QWidget::eventFilter(watched, event);
+}
+
+bool ScreenshotToolPalette::event(QEvent* event) {
+    const bool handled = QWidget::event(event);
+    if (event->type() == QEvent::DevicePixelRatioChange) {
+        refreshRecordingMouseEffectIcons();
+    }
+    return handled;
 }
 
 void ScreenshotToolPalette::changeEvent(QEvent* event) {
@@ -7021,7 +7022,7 @@ bool ScreenshotToolPalette::addMainSecondaryButtons(const Options& options, QBox
                 [this]() { activateActionTool(QStringLiteral("table-recognition")); });
     } else if ((options.showQrTool && snow_shot::app::edition::qrRecognition)) {
         m_tableQrEntryTool = Tool::Qr;
-        m_tableButton = addToolButton("Barcode recognition", custom_outlined_icons::ScanQrcode());
+        m_tableButton = addToolButton("Barcode recognition", outlined_icons::Qrcode());
         applyScreenshotShortcutTooltip(m_tableButton, QStringLiteral("Barcode recognition"),
                                        QStringLiteral("qr_code_recognition"));
         m_tableButton->setBusyIndicatorPresentation(
@@ -7111,8 +7112,7 @@ bool ScreenshotToolPalette::addMainSecondaryButtons(const Options& options, QBox
     }
 
     if ((options.showTextTranslationTool && snow_shot::app::edition::textTranslation)) {
-        m_textTranslationButton =
-            addToolButton("Text translation", custom_outlined_icons::OcrTranslate());
+        m_textTranslationButton = addToolButton("Text translation", outlined_icons::Translation());
         applyScreenshotShortcutTooltip(m_textTranslationButton, QStringLiteral("Text translation"),
                                        QStringLiteral("text_translation"));
         m_textTranslationButton->setObjectName(QStringLiteral("screenshotTextTranslationButton"));
@@ -7706,18 +7706,10 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     };
     addSeparator(QStringLiteral("screenRecordingExportFormatSeparator"));
 
-    const auto addIcon = [this, layout](const QString& objectName,
-                                        const adqt::icons::IconRef& iconRef) {
+    const auto addEffectLabel = [this, layout](const QString& objectName) {
         auto* label = new QLabel(m_recordExportSettingsPanel);
         label->setObjectName(objectName);
-        const auto metrics = styleButtonMetrics(m_physicalScale);
-        const int controlSize = scaledMetric(metrics.buttonSize);
-        const int iconSize = scaledMetric(metrics.iconSize);
-        const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
-        label->setFixedSize(controlSize, controlSize);
         label->setAlignment(Qt::AlignCenter);
-        label->setPixmap(snow_shot::presentation::icons::renderTintedIconPixmap(
-            iconRef, QSize(iconSize, iconSize), devicePixelRatioF(), scheme.map.colorText));
         layout->addWidget(label);
         return label;
     };
@@ -7768,8 +7760,7 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
         return presets;
     };
 
-    m_recordMouseTrailIcon = addIcon(QStringLiteral("screenRecordingMouseTrailIcon"),
-                                     custom_outlined_icons::LaserPointer());
+    m_recordMouseTrailIcon = addEffectLabel(QStringLiteral("screenRecordingMouseTrailIcon"));
     m_recordMouseTrailColorPicker =
         createPicker(QStringLiteral("screenRecordingMouseTrailColor"),
                      QStringLiteral("Mouse trail color"), m_recordingMouseTrailColor);
@@ -7778,8 +7769,8 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
                    "Mouse trail color transparent");
     addSeparator(QStringLiteral("screenRecordingExportTrailSeparator"));
 
-    m_recordMouseClickIcon = addIcon(QStringLiteral("screenRecordingMouseClickIcon"),
-                                     custom_outlined_icons::RecordingClick());
+    m_recordMouseClickIcon = addEffectLabel(QStringLiteral("screenRecordingMouseClickIcon"));
+    refreshRecordingMouseEffectIcons();
     m_recordMouseClickColorPicker =
         createPicker(QStringLiteral("screenRecordingMouseClickColor"),
                      QStringLiteral("Mouse click color"), m_recordingMouseClickColor);
@@ -9609,7 +9600,7 @@ void ScreenshotToolPalette::createTextRecognitionActionFamily() {
         addButton("Edit", outlined_icons::Edit(), QStringLiteral("screenshotOcrTextEditButton"));
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     m_textActionSpacers.push_back(addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING));
-    m_textTranslateButton = addButton("Text translation", custom_outlined_icons::OcrTranslate(),
+    m_textTranslateButton = addButton("Text translation", outlined_icons::Translation(),
                                       QStringLiteral("screenshotOcrTextTranslateButton"));
     m_jumpToTranslationPageLeadingSpacer =
         addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING);
@@ -10221,7 +10212,7 @@ void ScreenshotToolPalette::createMoveActionFamily() {
     layout->addWidget(m_recaptureButton);
     addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
     m_showQrCodeButton = createScreenshotToolPaletteStyleActionButton(
-        m_moveActionControls, "Show QR code", custom_outlined_icons::ScanQrcode(),
+        m_moveActionControls, "Show QR code", outlined_icons::Qrcode(),
         actionButtonMetrics(m_physicalScale));
     m_showQrCodeButton->setObjectName(QStringLiteral("screenshotShowQrCodeButton"));
     layout->addWidget(m_showQrCodeButton);

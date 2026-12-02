@@ -1,7 +1,9 @@
 #include "recordingwebcamcontrol.h"
 #include "snow_shot/presentation/components/canvasactiontoolbar.h"
+#include "snow_shot/presentation/components/icons/iconrenderutils.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "antd_icons.h"
+#include "theme/theme_manager.h"
 #ifdef Q_OS_MACOS
 #include "snow_shot/platform/screenshotnative.h"
 #endif
@@ -34,12 +36,15 @@ class ResizeButton final : public QToolButton {
         painter.setPen(Qt::NoPen);
         painter.setBrush(QColor(0, 0, 0, isDown() ? 210 : underMouse() ? 180 : 150));
         painter.drawEllipse(rect());
-        painter.translate(width() / 2.0, height() / 2.0);
-        painter.scale(width() / 32.0, height() / 32.0);
-        painter.setPen(QPen(Qt::white, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawLine(QPointF(-6, 6), QPointF(6, -6));
-        painter.drawPolyline(QPolygonF{QPointF(0, -6), QPointF(6, -6), QPointF(6, 0)});
-        painter.drawPolyline(QPolygonF{QPointF(-6, 0), QPointF(-6, 6), QPointF(0, 6)});
+        const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
+        QColor ink = theme.colorTextLightSolid;
+        if (!isEnabled())
+            ink.setAlpha(theme.colorTextDisabled.alpha());
+        const int size = qRound(qMin(width(), height()) * 0.625);
+        painter.drawPixmap((width() - size) / 2, (height() - size) / 2,
+                           snow_shot::presentation::icons::renderTintedIconPixmap(
+                               adqt::icons::antd::outlined::ArrowsAlt(), QSize(size, size),
+                               devicePixelRatioF(), ink));
     }
 };
 } // namespace

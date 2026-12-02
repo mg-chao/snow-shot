@@ -329,29 +329,12 @@ class StrokeStylePreviewButton final : public adqt::widgets::AdButton {
     explicit StrokeStylePreviewButton(QWidget* parent = nullptr);
 
     void setStrokeStyle(SnowCanvasStrokeStyle strokeStyle);
-    void setPhysicalScale(qreal scale);
-    void commitControlScale(const adqt::widgets::AdControlScaleContext& context) override;
-
-  protected:
-    void paintEvent(QPaintEvent* event) override;
-
-  private:
-    SnowCanvasStrokeStyle m_strokeStyle = SnowCanvasStrokeStyle::Solid;
-    qreal m_physicalScale = 1.0;
 };
 
 class StrokeRenderingStylePreviewButton final : public adqt::widgets::AdButton {
   public:
     explicit StrokeRenderingStylePreviewButton(SnowCanvasStrokeRenderingStyle style,
                                                QWidget* parent = nullptr);
-    void commitControlScale(const adqt::widgets::AdControlScaleContext& context) override;
-
-  protected:
-    void paintEvent(QPaintEvent* event) override;
-
-  private:
-    SnowCanvasStrokeRenderingStyle m_style;
-    qreal m_physicalScale = 1.0;
 };
 
 class FillStylePreviewButton final : public adqt::widgets::AdButton {
@@ -368,6 +351,7 @@ class FillStylePreviewButton final : public adqt::widgets::AdButton {
     void paintEvent(QPaintEvent* event) override;
 
   private:
+    void refreshIcon();
     QColor m_color;
     SnowCanvasFillStyle m_fillStyle = SnowCanvasFillStyle::Solid;
     qreal m_physicalScale = 1.0;
