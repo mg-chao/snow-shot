@@ -1172,7 +1172,7 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
             defaultValue("pin_to_screen/automatic_text_recognition").toBool() &&
             defaultValue("pin_to_screen/auto_resize_window").toBool() &&
             defaultValue("screen_recording/clarity").toString() == QStringLiteral("1080p") &&
-            defaultValue("screen_recording/frame_rate").toInt() == 30 &&
+            defaultValue("screen_recording/frame_rate").toInt() == 24 &&
             defaultValue("screen_recording/animated_image_clarity").toString() ==
                 QStringLiteral("720p") &&
             defaultValue("screen_recording/animated_image_frame_rate").toInt() == 10 &&
@@ -3203,7 +3203,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
     const storage::RecordingSettings recording;
 
     require(recording.screenRecordingClarity() == QStringLiteral("1080p") &&
-                recording.frameRate() == 30 &&
+                recording.frameRate() == 24 &&
                 recording.animatedImageClarity() == QStringLiteral("720p") &&
                 recording.animatedImageFrameRate() == 10 && recording.loopAnimatedImages() &&
                 recording.outputFormat() == QStringLiteral("mp4") &&

@@ -1382,7 +1382,7 @@
       "allowedStringValues": [],
       "defaultJsonType": 2,
       "defaultStringIsNull": false,
-      "defaultValue": 30,
+      "defaultValue": 24,
       "integerRange": null,
       "key": "screen_recording/frame_rate",
       "maximumListItems": -1,
