@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor" data-adqt-slot="primary">
-  <path d="M176 320H248V704H176ZM176 184H248V256H176Z"/>
-  <path d="M400 704V320H472V364Q512 312 584 312Q728 312 728 472V704H656V480Q656 384 576 384Q472 384 472 504V704Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor">
+  <path d="M176 320H248V704H176ZM176 184H248V256H176Z" fill-rule="evenodd" transform="matrix(1.0417 0 0 1.055 87.67 -26)"/>
+  <path d="M400 704V320H472V364Q512 312 584 312Q728 312 728 472V704H656V480Q656 384 576 384Q472 384 472 504V704Z" fill-rule="evenodd" transform="matrix(0.9543 0 0 1.055 58.29 -26)"/>
 </svg>

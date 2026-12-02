@@ -1759,6 +1759,42 @@ void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
             exportLayout->indexOf(clickSeparator) < exportLayout->indexOf(cursor),
         "export settings should use compact, separated format, trail, click, and cursor groups");
 
+    {
+        namespace icons = snow_shot::presentation::icons;
+        using snow_shot::presentation::styles::ThemeMode;
+        auto& theme = snow_shot::presentation::styles::ThemeManager::instance();
+        const auto originalMode = theme.themeMode();
+        const auto restoreTheme = qScopeGuard([&] { theme.setThemeMode(originalMode); });
+        const auto effects = {std::pair{trailIcon, icons::custom::outlined::LaserPointer()},
+                              std::pair{clickIcon, icons::custom::outlined::RecordingClick()}};
+        const auto renderEffect = [&](const adqt::icons::IconRef& icon, qreal dpr) {
+            return icons::renderTintedIconPixmap(icon, preferences->iconSize(), dpr,
+                                                 theme.themeColorScheme().map.colorText);
+        };
+        const auto verifyEffects = [&] {
+            for (const auto& [label, icon] : effects) {
+                const auto expected = renderEffect(icon, label->devicePixelRatioF());
+                const auto actual = label->pixmap();
+                require(
+                    actual.deviceIndependentSize() == expected.deviceIndependentSize() &&
+                        actual.toImage() == expected.toImage(),
+                    "mouse effects must use the current tint, toolbar size and display density");
+            }
+        };
+        for (const auto mode : {ThemeMode::Dark, ThemeMode::Light}) {
+            theme.setThemeMode(mode);
+            verifyEffects();
+        }
+        // Reproduce the cached rasters from the previous display with no logical scale change.
+        for (const auto& [label, icon] : effects) {
+            const qreal previousDpr = label->devicePixelRatioF() > 1.0 ? 1.0 : 2.0;
+            label->setPixmap(renderEffect(icon, previousDpr));
+        }
+        QEvent displayChange(QEvent::DevicePixelRatioChange);
+        QApplication::sendEvent(&palette, &displayChange);
+        verifyEffects();
+    }
+
     for (const qreal scale : {1.0, 0.75, 1.25, 1.5, 2.0, 1.0}) {
         palette.setPhysicalScale(scale);
         palette.prepareForDisplay();
@@ -5152,10 +5188,7 @@ void tableQrPopoverSharesOneEntryAndRemembersTheSelectedMode() {
     require(qrRequests == 1 && tableRequests == 1 &&
                 palette.activeToolForTests() == ScreenshotToolPalette::Tool::Qr &&
                 trigger->accessibleName() == QStringLiteral("Barcode recognition") &&
-                adqt::icons::describeIcon(trigger->iconRef()).key.name ==
-                    adqt::icons::describeIcon(
-                        snow_shot::presentation::icons::custom::outlined::ScanQrcode())
-                        .key.name,
+                trigger->iconRef() == adqt::icons::antd::outlined::Qrcode(),
             "choosing QR recognition should replace and activate the shared trigger");
     trigger->click();
     require(qrRequests == 1 && tableRequests == 1 &&
@@ -5454,12 +5487,18 @@ void actionStacksKeepEnabledAlternativesReachable() {
 
 void sharedToolbarLayoutModelOperationsAreDeterministic() {
     using snow_shot::presentation::toolbar_layout::defaultOrder;
+    using snow_shot::presentation::toolbar_layout::Icon;
+    using snow_shot::presentation::toolbar_layout::icon;
     using snow_shot::presentation::toolbar_layout::moveItemToHidden;
     using snow_shot::presentation::toolbar_layout::moveItemToPosition;
     using snow_shot::presentation::toolbar_layout::normalizedLayout;
     using snow_shot::presentation::toolbar_layout::stackItemInPosition;
     using snow_shot::storage::ScreenshotToolbarLayout;
     using snow_shot::storage::ScreenshotToolbarLayoutKind;
+
+    require(icon(Icon::TextTranslation) == adqt::icons::antd::outlined::Translation() &&
+                icon(Icon::BarcodeRecognition) == adqt::icons::antd::outlined::Qrcode(),
+            "toolbar layouts should use the Ant Design translation and QR glyphs");
 
     const auto exercise = [&](ScreenshotToolbarLayoutKind kind, const QString& first,
                               const QString& second, const QString& third) {
@@ -17935,6 +17974,13 @@ void fillStyleButtonsFollowFillColorPickerTrigger() {
     require(lineFill != nullptr, "line fill control should be present");
     require(crossLineFill != nullptr, "cross-line fill control should be present");
     require(solidFill != nullptr, "solid fill control should be present");
+    require(lineFill->iconRef().isValid() &&
+                lineFill->iconRef().descriptor()->name == "fill-hatched" &&
+                crossLineFill->iconRef().isValid() &&
+                crossLineFill->iconRef().descriptor()->name == "fill-crosshatched" &&
+                solidFill->iconRef().isValid() &&
+                solidFill->iconRef().descriptor()->name == "fill-solid",
+            "toolbar fill options should use their shared theme-aware glyphs");
 
     QLayout* toolbarLayout = fillPicker->parentWidget()->layout();
     require(toolbarLayout != nullptr, "fill color picker should have a toolbar layout");
@@ -19920,6 +19966,17 @@ void requireStrokeRenderingBesidePatterns(QWidget* row) {
         styleRow->findChildren<adqt::widgets::AdButton*>(QString(), Qt::FindDirectChildrenOnly);
     require(patterns.size() == 3, "rendering styles should share a row with three stroke patterns");
     const auto rendering = strokeRenderingButtons(row);
+    constexpr std::array patternsInOrder{"stroke-solid", "stroke-dashed", "stroke-dotted"};
+    constexpr std::array renderingInOrder{"stroke-architect", "stroke-artist", "stroke-cartoonist"};
+    for (qsizetype i = 0; i < patterns.size(); ++i) {
+        const auto index = static_cast<std::size_t>(i);
+        require(
+            patterns.at(i)->iconRef().isValid() &&
+                patterns.at(i)->iconRef().descriptor()->name == patternsInOrder[index] &&
+                rendering.at(i)->iconRef().isValid() &&
+                rendering.at(i)->iconRef().descriptor()->name == renderingInOrder[index],
+            "stroke patterns and rendering previews should use their shared theme-aware glyphs");
+    }
     const QRect firstRendering(rendering.first()->mapTo(styleRow, QPoint()),
                                rendering.first()->size());
     const QRect lastPattern = patterns.last()->geometry();
@@ -20256,6 +20313,8 @@ void strokeRenderingSelectionEditUsesHistoryAndRemembersOnlyItsProperty() {
         return content;
     };
     const QJsonValue before = document();
+    auto expectedPalette = palette.creationStyleDefaults();
+    expectedPalette.rectangle.strokeRenderingStyle = SnowCanvasStrokeRenderingStyle::Artist;
     strokeRenderingButtons(row).at(1)->click();
     auto expected = defaults;
     expected.rectangle.strokeRenderingStyle = SnowCanvasStrokeRenderingStyle::Artist;
@@ -20265,7 +20324,7 @@ void strokeRenderingSelectionEditUsesHistoryAndRemembersOnlyItsProperty() {
             canvas.canvasStyleToolbarState().shapeStyle.strokeRenderingStyle ==
                 SnowCanvasStrokeRenderingStyle::Artist &&
             canvas.canvasStyleToolbarState().shapeStyle.strokeWidth == 7 &&
-            palette.creationStyleDefaults() == expected &&
+            palette.creationStyleDefaults() == expectedPalette &&
             screenshotCanvasToolStyleDefaults() == expected,
         "selected rendering edit should preserve appearance and remember only the edited property");
     const bool undone = canvas.undo();

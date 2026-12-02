@@ -1,18 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor">
-  <circle cx="404.48" cy="404.48" r="87.36"/>
-  <circle cx="619.52" cy="404.48" r="87.36"/>
-  <circle cx="404.48" cy="619.52" r="87.36"/>
-  <circle cx="619.52" cy="619.52" r="87.36"/>
-  <circle cx="189.44" cy="404.48" r="53.76"/>
-  <circle cx="189.44" cy="619.52" r="53.76"/>
-  <circle cx="834.56" cy="404.48" r="53.76"/>
-  <circle cx="834.56" cy="619.52" r="53.76"/>
-  <circle cx="404.48" cy="189.44" r="53.76"/>
-  <circle cx="619.52" cy="189.44" r="53.76"/>
-  <circle cx="404.48" cy="834.56" r="53.76"/>
-  <circle cx="619.52" cy="834.56" r="53.76"/>
-  <circle cx="189.44" cy="189.44" r="33.6"/>
-  <circle cx="834.56" cy="189.44" r="33.6"/>
-  <circle cx="189.44" cy="834.56" r="33.6"/>
-  <circle cx="834.56" cy="834.56" r="33.6"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round">
+  <circle cx="204" cy="204" r="32" fill="currentColor" stroke="none"/>
+  <circle cx="404" cy="204" r="40" fill="currentColor" stroke="none"/>
+  <circle cx="604" cy="204" r="48" fill="currentColor" stroke="none"/>
+  <circle cx="804" cy="204" r="56" fill="currentColor" stroke="none"/>
+  <circle cx="204" cy="404" r="40" fill="currentColor" stroke="none"/>
+  <circle cx="404" cy="404" r="48" fill="currentColor" stroke="none"/>
+  <circle cx="604" cy="404" r="60" fill="currentColor" stroke="none"/>
+  <circle cx="804" cy="404" r="70" fill="currentColor" stroke="none"/>
+  <circle cx="204" cy="604" r="48" fill="currentColor" stroke="none"/>
+  <circle cx="404" cy="604" r="60" fill="currentColor" stroke="none"/>
+  <circle cx="604" cy="604" r="72" fill="currentColor" stroke="none"/>
+  <circle cx="804" cy="604" r="82" fill="currentColor" stroke="none"/>
+  <circle cx="204" cy="804" r="56" fill="currentColor" stroke="none"/>
+  <circle cx="404" cy="804" r="70" fill="currentColor" stroke="none"/>
+  <circle cx="604" cy="804" r="82" fill="currentColor" stroke="none"/>
+  <circle cx="804" cy="804" r="94" fill="currentColor" stroke="none"/>
 </svg>

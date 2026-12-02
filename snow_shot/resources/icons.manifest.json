@@ -735,6 +735,22 @@
     },
     {
       "variant": "outlined",
+      "symbol": "FillCrosshatched",
+      "name": "fill-crosshatched",
+      "source": "../src/presentation/components/icons/resources/fill-crosshatched.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "FillHatched",
+      "name": "fill-hatched",
+      "source": "../src/presentation/components/icons/resources/fill-hatched.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "FillSolid",
       "name": "fill-solid",
       "source": "../src/presentation/components/icons/resources/fill-solid.svg",
@@ -986,14 +1002,6 @@
       "symbol": "MoveSelectionVertical",
       "name": "move-selection-vertical",
       "source": "../src/presentation/components/icons/resources/move-selection-vertical.svg",
-      "colorModel": "monochrome",
-      "fit": "contain"
-    },
-    {
-      "variant": "outlined",
-      "symbol": "OcrTranslate",
-      "name": "ocr-translate",
-      "source": "../src/presentation/components/icons/resources/ocr-translate.svg",
       "colorModel": "monochrome",
       "fit": "contain"
     },
@@ -1287,14 +1295,6 @@
     },
     {
       "variant": "outlined",
-      "symbol": "ScanQrcode",
-      "name": "scan-qrcode",
-      "source": "../src/presentation/components/icons/resources/scan-qrcode.svg",
-      "colorModel": "monochrome",
-      "fit": "contain"
-    },
-    {
-      "variant": "outlined",
       "symbol": "ScreenshotCopy",
       "name": "screenshot-copy",
       "source": "../src/presentation/components/icons/resources/screenshot-copy.svg",
@@ -1567,6 +1567,54 @@
     },
     {
       "variant": "outlined",
+      "symbol": "StrokeArchitect",
+      "name": "stroke-architect",
+      "source": "../src/presentation/components/icons/resources/stroke-architect.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "StrokeArtist",
+      "name": "stroke-artist",
+      "source": "../src/presentation/components/icons/resources/stroke-artist.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "StrokeCartoonist",
+      "name": "stroke-cartoonist",
+      "source": "../src/presentation/components/icons/resources/stroke-cartoonist.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "StrokeDashed",
+      "name": "stroke-dashed",
+      "source": "../src/presentation/components/icons/resources/stroke-dashed.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "StrokeDotted",
+      "name": "stroke-dotted",
+      "source": "../src/presentation/components/icons/resources/stroke-dotted.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "StrokeSolid",
+      "name": "stroke-solid",
+      "source": "../src/presentation/components/icons/resources/stroke-solid.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "TableRecognition",
       "name": "table-recognition",
       "source": "../src/presentation/components/icons/resources/table-recognition.svg",
@@ -1594,6 +1642,22 @@
       "symbol": "ToolArrow",
       "name": "tool-arrow",
       "source": "../src/presentation/components/icons/resources/tool-arrow.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "ToolCheckMark",
+      "name": "tool-check-mark",
+      "source": "../src/presentation/components/icons/resources/tool-check-mark.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
+      "symbol": "ToolCrossMark",
+      "name": "tool-cross-mark",
+      "source": "../src/presentation/components/icons/resources/tool-cross-mark.svg",
       "colorModel": "monochrome",
       "fit": "contain"
     },

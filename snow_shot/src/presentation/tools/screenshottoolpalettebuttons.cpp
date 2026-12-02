@@ -718,61 +718,19 @@ void drawCompactValueText(QPainter* painter, const QRect& rect, const QFont& bas
     painter->drawText(textRect, Qt::AlignCenter, text);
 }
 
-void drawFillStyleIcon(QPainter* painter, const QRectF& iconRect, SnowCanvasFillStyle fillStyle,
-                       const QColor& color) {
-    if (painter == nullptr || iconRect.isEmpty()) {
-        return;
+adqt::icons::IconRef fillStyleIcon(SnowCanvasFillStyle style) {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    switch (style) {
+    case SnowCanvasFillStyle::Border:
+        return icons::FillBorder();
+    case SnowCanvasFillStyle::Solid:
+        return icons::FillSolid();
+    case SnowCanvasFillStyle::Line:
+        return icons::FillHatched();
+    case SnowCanvasFillStyle::CrossLine:
+        return icons::FillCrosshatched();
     }
-
-    if (fillStyle == SnowCanvasFillStyle::Border) {
-        const QPixmap icon = snow_shot::presentation::icons::renderTintedIconPixmap(
-            snow_shot::presentation::icons::custom::outlined::FillBorder(),
-            iconRect.size().toSize(), painter->device()->devicePixelRatioF(), color);
-        painter->drawPixmap(iconRect.toRect(), icon);
-        return;
-    }
-
-    painter->save();
-    painter->translate(iconRect.topLeft());
-    painter->scale(iconRect.width() / 20.0, iconRect.height() / 20.0);
-
-    const QRectF shapeRect(2.625, 2.625, 14.75, 14.75);
-    QPainterPath shape;
-    shape.addRoundedRect(shapeRect, fillStyle == SnowCanvasFillStyle::Solid ? 2.284 : 3.254,
-                         fillStyle == SnowCanvasFillStyle::Solid ? 2.284 : 3.254);
-
-    QPen pen(color, 1.25);
-    pen.setCapStyle(Qt::RoundCap);
-    pen.setJoinStyle(Qt::RoundJoin);
-    painter->setPen(pen);
-    if (fillStyle == SnowCanvasFillStyle::Solid) {
-        painter->fillPath(shape, color);
-        painter->drawPath(shape);
-        painter->restore();
-        return;
-    }
-
-    painter->setBrush(Qt::NoBrush);
-    painter->drawPath(shape);
-    painter->save();
-    painter->setClipPath(shape);
-    if (fillStyle == SnowCanvasFillStyle::Line) {
-        painter->drawLine(QPointF(2.258, 15.156), QPointF(15.156, 2.258));
-        painter->drawLine(QPointF(7.324, 20.222), QPointF(20.222, 7.325));
-        painter->drawLine(QPointF(-0.222, 12.675), QPointF(12.675, -0.222));
-        painter->drawLine(QPointF(4.518, 18.118), QPointF(17.416, 5.220));
-    } else {
-        painter->drawLine(QPointF(2.426, 15.044), QPointF(15.044, 2.426));
-        painter->drawLine(QPointF(7.383, 20.000), QPointF(20.000, 7.383));
-        painter->drawLine(QPointF(0.000, 12.617), QPointF(12.617, 0.000));
-        painter->drawLine(QPointF(4.637, 17.941), QPointF(17.256, 5.324));
-        painter->drawLine(QPointF(15.045, 17.574), QPointF(2.426, 4.956));
-        painter->drawLine(QPointF(20.000, 12.617), QPointF(7.383, 0.000));
-        painter->drawLine(QPointF(12.617, 20.000), QPointF(0.000, 7.383));
-        painter->drawLine(QPointF(17.941, 15.363), QPointF(5.324, 2.745));
-    }
-    painter->restore();
-    painter->restore();
+    return {};
 }
 
 void drawColorSwatch(QPainter* painter, const QRectF& swatchRect, qreal physicalScale,
@@ -825,41 +783,17 @@ void drawColorSwatch(QPainter* painter, const QRectF& swatchRect, qreal physical
     }
 }
 
-void drawStrokeStyleIcon(QPainter* painter, const QRectF& iconRect,
-                         SnowCanvasStrokeStyle strokeStyle, const QColor& color) {
-    if (painter == nullptr || iconRect.isEmpty()) {
-        return;
+adqt::icons::IconRef strokeStyleIcon(SnowCanvasStrokeStyle style) {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    switch (style) {
+    case SnowCanvasStrokeStyle::Solid:
+        return icons::StrokeSolid();
+    case SnowCanvasStrokeStyle::Dashed:
+        return icons::StrokeDashed();
+    case SnowCanvasStrokeStyle::Dotted:
+        return icons::StrokeDotted();
     }
-
-    painter->save();
-    painter->translate(iconRect.topLeft());
-
-    if (strokeStyle == SnowCanvasStrokeStyle::Solid) {
-        painter->scale(iconRect.width() / 20.0, iconRect.height() / 20.0);
-        QPen pen(color, 1.25);
-        pen.setCapStyle(Qt::RoundCap);
-        pen.setJoinStyle(Qt::RoundJoin);
-        painter->setPen(pen);
-        painter->drawLine(QPointF(4.167, 10.0), QPointF(15.833, 10.0));
-        painter->restore();
-        return;
-    }
-
-    painter->scale(iconRect.width() / 24.0, iconRect.height() / 24.0);
-    QPen pen(color, 2.0);
-    pen.setCapStyle(Qt::RoundCap);
-    pen.setJoinStyle(Qt::RoundJoin);
-    painter->setPen(pen);
-    if (strokeStyle == SnowCanvasStrokeStyle::Dashed) {
-        painter->drawLine(QPointF(5.0, 12.0), QPointF(7.0, 12.0));
-        painter->drawLine(QPointF(11.0, 12.0), QPointF(13.0, 12.0));
-        painter->drawLine(QPointF(17.0, 12.0), QPointF(19.0, 12.0));
-    } else {
-        for (qreal x : {4.0, 8.0, 12.0, 16.0, 20.0}) {
-            painter->drawLine(QPointF(x, 12.0), QPointF(x, 12.01));
-        }
-    }
-    painter->restore();
+    return {};
 }
 
 void applySharedButtonAccessibility(adqt::widgets::AdButton* button, const char* tooltip) {
@@ -913,86 +847,26 @@ void drawMixedValueMark(QPainter* painter, const QRectF& bounds, const QColor& c
     painter->restore();
 }
 
-void drawStrokeStylePreview(QPainter* painter, const QWidget* widget, const QColor& color,
-                            SnowCanvasStrokeStyle strokeStyle, qreal physicalScale,
-                            bool highlighted, bool outerBorderVisible) {
-    if (painter == nullptr || widget == nullptr) {
-        return;
-    }
-
-    const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
-    QColor contentColor;
-    if (color.isValid()) {
-        contentColor = color;
-    } else if (highlighted) {
-        contentColor = scheme.map.colorPrimary;
-    } else {
-        contentColor = scheme.map.colorTextSecondary;
-    }
-    if (!contentColor.isValid()) {
-        contentColor = QColor(QStringLiteral("#595959"));
-    }
-    if (!widget->isEnabled()) {
-        contentColor.setAlphaF(static_cast<float>(contentColor.alphaF() * 0.45F));
-    }
-
-    const qreal inset = std::max<qreal>(1.0, 4.0 * physicalScale);
-    const qreal iconSide = qMin<qreal>(STYLE_PREVIEW_ICON_SIZE * physicalScale,
-                                       qMin(widget->width(), widget->height()) - inset);
-    const QRectF iconRect(QRectF(widget->rect()).center().x() - iconSide / 2.0,
-                          QRectF(widget->rect()).center().y() - iconSide / 2.0, iconSide, iconSide);
-
-    if (outerBorderVisible) {
-        drawNeutralButtonBorder(painter, widget);
-    }
-    drawStrokeStyleIcon(painter, iconRect, strokeStyle, contentColor);
+QRect previewIconRect(const QWidget* widget, int size, qreal scale) {
+    const int side = std::min({qRound(size * scale), widget->width() - qRound(4 * scale),
+                               widget->height() - qRound(4 * scale)});
+    return QRect((widget->width() - side) / 2, (widget->height() - side) / 2, side, side);
 }
 
-void drawFillStylePreview(QPainter* painter, const QWidget* widget, const QColor& color,
-                          SnowCanvasFillStyle fillStyle, qreal physicalScale, bool highlighted,
-                          bool outerBorderVisible) {
-    if (painter == nullptr || widget == nullptr) {
-        return;
-    }
-
-    const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
-    const bool borderStyle = fillStyle == SnowCanvasFillStyle::Border;
-    const bool showTransparentColor = !borderStyle && color.isValid() && color.alpha() == 0;
-    QColor contentColor;
-    if (!borderStyle && color.isValid() && !showTransparentColor) {
-        contentColor = color;
-    } else if (highlighted) {
-        contentColor = scheme.map.colorPrimary;
-    } else {
-        contentColor = scheme.map.colorTextSecondary;
-    }
-    if (!contentColor.isValid()) {
-        contentColor = QColor(QStringLiteral("#595959"));
+void drawColorPreviewIcon(QPainter& painter, const QWidget* widget, const adqt::icons::IconRef& ref,
+                          QColor color, qreal scale) {
+    if (!color.isValid()) {
+        color = snow_shot::presentation::styles::generateThemeColorScheme().map.colorTextSecondary;
     }
     if (!widget->isEnabled()) {
-        contentColor.setAlphaF(static_cast<float>(contentColor.alphaF() * 0.45F));
+        color.setAlphaF(color.alphaF() * 0.45F);
     }
-
-    const qreal inset = std::max<qreal>(1.0, 4.0 * physicalScale);
-    const int iconSize = showTransparentColor ? STYLE_ICON_SIZE : STYLE_PREVIEW_ICON_SIZE;
-    const qreal iconSide =
-        qMin<qreal>(iconSize * physicalScale, qMin(widget->width(), widget->height()) - inset);
-    const QRectF iconRect(QRectF(widget->rect()).center().x() - iconSide / 2.0,
-                          QRectF(widget->rect()).center().y() - iconSide / 2.0, iconSide, iconSide);
-
-    if (outerBorderVisible) {
-        drawNeutralButtonBorder(painter, widget);
-    }
-    if (showTransparentColor) {
-        QColor border = scheme.map.colorBorder;
-        if (!border.isValid()) {
-            border = QColor(QStringLiteral("#d9d9d9"));
-        }
-        drawColorSwatch(painter, iconRect, physicalScale, Qt::transparent, border, true);
-    } else {
-        drawFillStyleIcon(painter, iconRect, fillStyle, contentColor);
-    }
+    const QRect target = previewIconRect(widget, STYLE_PREVIEW_ICON_SIZE, scale);
+    const auto icon = snow_shot::presentation::icons::renderTintedIconPixmap(
+        ref, target.size(), painter.device()->devicePixelRatioF(), color);
+    painter.drawPixmap(target, icon);
 }
+
 QString strokeWidthText(double width) {
     const double rounded = std::round(width);
     if (qFuzzyCompare(rounded + 1.0, width + 1.0)) {
@@ -1426,109 +1300,55 @@ void ColorPickerTrigger::paintEvent(QPaintEvent* event) {
         return;
     }
     if (m_preview == Preview::Stroke) {
-        drawStrokeStylePreview(&painter, this, swatchColor(), m_strokeStyle, scale, false, false);
+        drawColorPreviewIcon(painter, this, strokeStyleIcon(m_strokeStyle), swatchColor(), scale);
     }
 }
 
 StrokeStylePreviewButton::StrokeStylePreviewButton(QWidget* parent)
-    : adqt::widgets::AdButton(parent) {}
-
-void StrokeStylePreviewButton::setStrokeStyle(SnowCanvasStrokeStyle strokeStyle) {
-    if (m_strokeStyle == strokeStyle) {
-        return;
-    }
-    m_strokeStyle = strokeStyle;
-    update();
+    : adqt::widgets::AdButton(parent) {
+    setStrokeStyle(SnowCanvasStrokeStyle::Solid);
 }
 
-void StrokeStylePreviewButton::setPhysicalScale(qreal scale) {
-    if (!std::isfinite(scale) || scale <= 0.0) {
-        scale = 1.0;
-    }
-    scale = std::clamp<qreal>(scale, 0.25, 4.0);
-    if (qFuzzyCompare(m_physicalScale + 1.0, scale + 1.0)) {
-        return;
-    }
-    m_physicalScale = scale;
-    update();
-}
-
-void StrokeStylePreviewButton::paintEvent(QPaintEvent* event) {
-    adqt::widgets::AdButton::paintEvent(event);
-
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    drawStrokeStylePreview(&painter, this, QColor(), m_strokeStyle, m_physicalScale,
-                           buttonStyle() != adqt::widgets::AdButton::ButtonStyle::Text &&
-                               accentRole() == adqt::widgets::AdButton::AccentRole::Primary,
-                           false);
+void StrokeStylePreviewButton::setStrokeStyle(SnowCanvasStrokeStyle style) {
+    setIconRef(strokeStyleIcon(style));
 }
 
 StrokeRenderingStylePreviewButton::StrokeRenderingStylePreviewButton(
     SnowCanvasStrokeRenderingStyle style, QWidget* parent)
-    : adqt::widgets::AdButton(parent), m_style(style) {}
+    : adqt::widgets::AdButton(parent) {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    switch (style) {
+    case SnowCanvasStrokeRenderingStyle::Architect:
+        setIconRef(icons::StrokeArchitect());
+        break;
+    case SnowCanvasStrokeRenderingStyle::Artist:
+        setIconRef(icons::StrokeArtist());
+        break;
+    case SnowCanvasStrokeRenderingStyle::Cartoonist:
+        setIconRef(icons::StrokeCartoonist());
+        break;
+    }
+}
 
-void StrokeRenderingStylePreviewButton::commitControlScale(
-    const adqt::widgets::AdControlScaleContext& context) {
-    adqt::widgets::AdButton::commitControlScale(context);
-    m_physicalScale = context.logicalScale;
+FillStylePreviewButton::FillStylePreviewButton(QWidget* parent) : adqt::widgets::AdButton(parent) {
+    refreshIcon();
+}
+
+void FillStylePreviewButton::refreshIcon() {
+    // Let AdButton resolve every interaction state for a plain style choice.
+    // A color sample also needs to represent explicit and transparent drawing colors.
+    setIconRef(m_color.isValid() && m_fillStyle != SnowCanvasFillStyle::Border
+                   ? adqt::icons::IconRef{}
+                   : fillStyleIcon(m_fillStyle));
     update();
 }
-
-void StrokeRenderingStylePreviewButton::paintEvent(QPaintEvent* event) {
-    adqt::widgets::AdButton::paintEvent(event);
-    const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
-    const bool active = buttonStyle() != adqt::widgets::AdButton::ButtonStyle::Text &&
-                        accentRole() == adqt::widgets::AdButton::AccentRole::Primary;
-    QColor color = active ? scheme.map.colorPrimary : scheme.map.colorTextSecondary;
-    if (!isEnabled()) {
-        color.setAlphaF(color.alphaF() * 0.45F);
-    }
-    const qreal side = std::min<qreal>(STYLE_PREVIEW_ICON_SIZE * m_physicalScale,
-                                       std::min(width(), height()) - 4.0 * m_physicalScale);
-    if (side <= 0.0) {
-        return;
-    }
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.translate((width() - side) / 2.0, (height() - side) / 2.0);
-    painter.scale(side / 20.0, side / 20.0);
-    painter.setPen(QPen(color, 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-    painter.setBrush(Qt::NoBrush);
-    QPainterPath path;
-    path.moveTo(2.5, 13.0);
-    if (m_style == SnowCanvasStrokeRenderingStyle::Architect) {
-        path.lineTo(10.7, 7.0);
-        path.lineTo(10.7, 12.0);
-        path.lineTo(17.5, 8.5);
-    } else if (m_style == SnowCanvasStrokeRenderingStyle::Artist) {
-        path.cubicTo(5.5, 11.3, 8.5, 7.3, 11.0, 7.2);
-        path.cubicTo(12.0, 7.0, 9.5, 12.1, 11.0, 12.0);
-        path.cubicTo(12.8, 12.0, 15.2, 9.9, 17.5, 8.5);
-        path.moveTo(3.0, 12.3);
-        path.cubicTo(6.0, 11.0, 8.8, 6.5, 10.5, 7.0);
-        path.cubicTo(11.8, 7.3, 9.8, 11.3, 11.5, 11.6);
-        path.cubicTo(13.0, 12.0, 15.5, 9.4, 17.0, 8.2);
-    } else {
-        path.cubicTo(6.0, 12.0, 10.1, 5.6, 12.0, 6.5);
-        path.cubicTo(13.2, 7.1, 9.8, 13.0, 11.4, 12.8);
-        path.cubicTo(13.5, 12.6, 15.4, 9.0, 17.5, 8.5);
-        path.moveTo(2.8, 11.0);
-        path.cubicTo(6.0, 9.7, 8.8, 5.8, 10.2, 6.8);
-        path.cubicTo(11.5, 7.8, 9.4, 10.9, 11.7, 11.5);
-        path.cubicTo(13.8, 12.1, 15.0, 8.3, 17.0, 7.8);
-    }
-    painter.drawPath(path);
-}
-
-FillStylePreviewButton::FillStylePreviewButton(QWidget* parent) : adqt::widgets::AdButton(parent) {}
 
 void FillStylePreviewButton::setFillColor(const QColor& color) {
     if (m_color == color) {
         return;
     }
     m_color = color;
-    update();
+    refreshIcon();
 }
 
 void FillStylePreviewButton::setFillStyle(SnowCanvasFillStyle fillStyle) {
@@ -1536,7 +1356,7 @@ void FillStylePreviewButton::setFillStyle(SnowCanvasFillStyle fillStyle) {
         return;
     }
     m_fillStyle = fillStyle;
-    update();
+    refreshIcon();
 }
 
 void FillStylePreviewButton::setOuterBorderVisible(bool visible) {
@@ -1561,13 +1381,25 @@ void FillStylePreviewButton::setPhysicalScale(qreal scale) {
 
 void FillStylePreviewButton::paintEvent(QPaintEvent* event) {
     adqt::widgets::AdButton::paintEvent(event);
+    if (iconRef().isValid() && !m_outerBorderVisible) {
+        return;
+    }
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    drawFillStylePreview(&painter, this, m_color, m_fillStyle, m_physicalScale,
-                         buttonStyle() != adqt::widgets::AdButton::ButtonStyle::Text &&
-                             accentRole() == adqt::widgets::AdButton::AccentRole::Primary,
-                         m_outerBorderVisible);
+    if (m_outerBorderVisible) {
+        drawNeutralButtonBorder(&painter, this);
+    }
+    if (iconRef().isValid()) {
+        return;
+    }
+    if (m_color.alpha() == 0) {
+        const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
+        drawColorSwatch(&painter, previewIconRect(this, STYLE_ICON_SIZE, m_physicalScale),
+                        m_physicalScale, Qt::transparent, scheme.map.colorBorder, true);
+    } else {
+        drawColorPreviewIcon(painter, this, fillStyleIcon(m_fillStyle), m_color, m_physicalScale);
+    }
 }
 
 IconNumericValuePreviewButton::IconNumericValuePreviewButton(QWidget* parent)
@@ -2546,12 +2378,6 @@ void ColorSwatchButton::commitControlScale(const adqt::widgets::AdControlScaleCo
 }
 
 void IconValuePreviewTrigger::commitControlScale(
-    const adqt::widgets::AdControlScaleContext& context) {
-    adqt::widgets::AdButton::commitControlScale(context);
-    setPhysicalScale(context.logicalScale);
-}
-
-void StrokeStylePreviewButton::commitControlScale(
     const adqt::widgets::AdControlScaleContext& context) {
     adqt::widgets::AdButton::commitControlScale(context);
     setPhysicalScale(context.logicalScale);

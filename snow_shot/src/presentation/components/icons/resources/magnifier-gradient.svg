@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
   <defs>
-    <linearGradient id="bridge" x1="304" y1="720" x2="696" y2="344" gradientUnits="userSpaceOnUse">
-      <stop stop-color="currentColor" stop-opacity="0.12"/>
-      <stop offset="1" stop-color="currentColor" stop-opacity="0.42"/>
+    <linearGradient id="bridge" x1="280" y1="780" x2="700" y2="300" gradientUnits="userSpaceOnUse">
+      <stop stop-color="currentColor" stop-opacity=".14"/>
+      <stop offset="1" stop-color="currentColor" stop-opacity=".42"/>
     </linearGradient>
   </defs>
-  <path d="M160 600 472 144V600H864L400 864V600Z" fill="url(#bridge)" stroke="none"/>
-  <rect x="160" y="600" width="240" height="264" rx="72"/>
-  <rect x="472" y="144" width="392" height="456" rx="72"/>
+  <path d="M144 612 496 152v440h374L388 862V612Z" stroke="none" fill="url(#bridge)"/>
+  <rect x="144" y="612" width="244" height="250" rx="38"/>
+  <rect x="496" y="152" width="374" height="440" rx="38"/>
 </svg>

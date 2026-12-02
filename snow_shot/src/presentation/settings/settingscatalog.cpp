@@ -154,7 +154,7 @@ SettingsItemDefinition screenshotTranslationItem() {
                           "Translate text in the confirmed screenshot selection"),
         {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Translate text"))},
         GlobalShortcutAction::ScreenshotTranslation,
-        []() { return custom_outlined_icons::OcrTranslate(); });
+        []() { return outlined_icons::Translation(); });
 }
 #endif
 
@@ -1347,7 +1347,7 @@ SettingsItemDefinition translateSelectedTextItem() {
         QT_TRANSLATE_NOOP("SettingsCatalog", "Translate selected text"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "Capture selected text and open it in translation"),
         {}, GlobalShortcutAction::TranslateSelectedText,
-        []() { return custom_outlined_icons::OcrTranslate(); });
+        []() { return outlined_icons::Translation(); });
 }
 #endif
 
@@ -2889,7 +2889,7 @@ QVector<SettingsItemDefinition> screenshotOtherShortcutItems() {
         localShortcutItem(SettingsLocalShortcutScope::Screenshot,
                           QStringLiteral("qr_code_recognition"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Barcode recognition"),
-                          []() { return custom_outlined_icons::ScanQrcode(); }),
+                          []() { return outlined_icons::Qrcode(); }),
 #endif
         localShortcutItem(SettingsLocalShortcutScope::Screenshot,
                           QStringLiteral("text_recognition"),
@@ -2903,7 +2903,7 @@ QVector<SettingsItemDefinition> screenshotOtherShortcutItems() {
         localShortcutItem(SettingsLocalShortcutScope::Screenshot,
                           QStringLiteral("text_translation"),
                           QT_TRANSLATE_NOOP("SettingsCatalog", "Text translation"),
-                          []() { return custom_outlined_icons::OcrTranslate(); }),
+                          []() { return outlined_icons::Translation(); }),
 #endif
     };
 }
@@ -6098,7 +6098,7 @@ TrayCommandManifest buildBuiltInTrayCommandManifest() {
           quick(QStringLiteral("quick.screenshot-translation"),
                 QT_TRANSLATE_NOOP("SettingsCatalog", "Text translation"),
                 GlobalShortcutAction::ScreenshotTranslation,
-                []() { return custom_outlined_icons::OcrTranslate(); }),
+                []() { return outlined_icons::Translation(); }),
           quick(QStringLiteral("quick.screenshot-scrolling"),
                 QT_TRANSLATE_NOOP("SettingsCatalog", "Scrolling screenshot"),
                 GlobalShortcutAction::ScreenshotScrolling,
@@ -6189,7 +6189,7 @@ TrayCommandManifest buildBuiltInTrayCommandManifest() {
           quick(QStringLiteral("quick.translate-selected-text"),
                 QT_TRANSLATE_NOOP("SettingsCatalog", "Translate selected text"),
                 GlobalShortcutAction::TranslateSelectedText,
-                []() { return custom_outlined_icons::OcrTranslate(); }),
+                []() { return outlined_icons::Translation(); }),
 #ifdef Q_OS_WIN
           quick(QStringLiteral("quick.toggle-window-under-cursor-always-on-top"),
                 QT_TRANSLATE_NOOP("SettingsCatalog",

@@ -7,6 +7,7 @@
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/presentation/styles/mainwindowcomponenttoken.h"
 
+#include "antd_icons.h"
 #include "widgets/form.h"
 #include "widgets/modal.h"
 #include "widgets/select.h"
@@ -43,7 +44,7 @@ adqt::icons::IconRef actionIcon(settings::SettingsGlobalMouseAction action) {
     case settings::SettingsGlobalMouseAction::ScreenshotOcrCopy:
         return custom_outlined_icons::TextRecognition();
     case settings::SettingsGlobalMouseAction::ScreenshotTranslation:
-        return custom_outlined_icons::OcrTranslate();
+        return adqt::icons::antd::outlined::Translation();
     case settings::SettingsGlobalMouseAction::ScreenshotSave:
         return custom_outlined_icons::Save();
     case settings::SettingsGlobalMouseAction::ScreenshotQuickSave:

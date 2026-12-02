@@ -1,3 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M704 288V736 M704 464C704 368 640 288 528 288H496C384 288 304 368 304 480V544C304 656 384 736 496 736H528C640 736 704 656 704 560"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor">
+  <path d="M659 290h71v444h-71v-62c-32 47-83 75-148 75-125 0-218-99-218-235s93-235 218-235c64 0 116 28 148 75Zm-143 57c-88 0-148 65-148 165s60 165 148 165c86 0 145-65 145-165s-59-165-145-165Z" fill-rule="evenodd"/>
 </svg>

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="currentColor" data-adqt-slot="primary">
-  <path d="M389.56 395 Q386.56 386.56 395 389.56 L933.64 580.68 Q942.08 583.68 934.62 588.65 L788.26 686.23 Q780.8 691.2 787.14 697.54 L962.62 873.02 Q968.96 879.36 962.62 885.7 L885.7 962.62 Q879.36 968.96 873.02 962.62 L697.54 787.14 Q691.2 780.8 686.23 788.26 L588.65 934.62 Q583.68 942.08 580.68 933.64Z"/>
-  <path d="M386.56 81.92v143.36M81.92 386.56h143.36M171.52 171.52l98.56 98.56M530.24 243.2l98.56-98.56M144.64 628.48l98.56-98.56" fill="none" stroke="currentColor" stroke-width="80.64"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round">
+  <path d="M350 90v138M90 350h138M157 157l99 99m192-14 99-99M143 547l99-99"/>
+  <path d="M145 145 835 389 637 505l238 238-132 132-238-238-116 198Z" transform="translate(243 243) scale(.735)" stroke-width="94"/>
 </svg>
