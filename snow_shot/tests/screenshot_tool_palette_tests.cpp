@@ -11684,13 +11684,15 @@ void watermarkTextPopoverCommitsOneUndoStepPerSession() {
     const QPointer<QWidget> firstSurface(popup->surfaceWidget());
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QApplication::sendEvent(editor, &enter);
-    editor->insertPlainText(QStringLiteral("Next\n"));
-    const QString firstDraft = QStringLiteral("Initial\nNext\n");
+    editor->insertPlainText(QStringLiteral("Next\\n\n"));
+    const QString firstDraft = QStringLiteral("Initial\nNext\\n\n");
+    const QString firstSummary = QStringLiteral(R"(Initial\nNext\\n\n)");
+    const QString templateSummary = QStringLiteral(R"({text}\n{YYYY})");
     auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
     auto* select = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotWatermarkTemplateSelect"));
-    require(editor->plainText() == firstDraft && field->text() == QStringLiteral("Initial↵Next↵") &&
-                select->lineEdit()->text() == QStringLiteral("{text}↵{YYYY}") && commits == 0 &&
+    require(editor->plainText() == firstDraft && field->text() == firstSummary &&
+                select->lineEdit()->text() == templateSummary && commits == 0 &&
                 canvas.canvasWatermarkConfig() == initial,
             "Enter should insert a newline and update the summary with a transient draft");
     auto& languageManager = snow_shot::presentation::LanguageManager::instance();
@@ -11699,9 +11701,9 @@ void watermarkTextPopoverCommitsOneUndoStepPerSession() {
     QApplication::processEvents();
     require(editor->accessibleName() == QStringLiteral("水印文本") &&
                 field->toolTip().contains(QStringLiteral("水印文本")) &&
-                field->toolTip().contains(QStringLiteral("Initial↵Next↵")) &&
+                field->toolTip().contains(firstSummary) &&
                 select->toolTip().contains(QStringLiteral("模板")) &&
-                select->toolTip().contains(QStringLiteral("{text}↵{YYYY}")),
+                select->toolTip().contains(templateSummary),
             "the editor and toolbar should retranslate while preserving the full values");
     require(languageManager.setLanguage(QStringLiteral("en_US")), "restore English");
     click(&outside);
@@ -12066,9 +12068,10 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     valueInput->moveCursor(QTextCursor::End);
     QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QApplication::sendEvent(valueInput, &enter);
-    valueInput->insertPlainText(QStringLiteral("{DD} ↵ \\\\server  "));
-    const QString multilineTemplate = QStringLiteral("  {text}\n{DD} ↵ \\\\server  ");
-    const QString toolbarTemplate = QStringLiteral("  {text}↵{DD} \\↵ \\\\server  ");
+    const QString templateTail = QStringLiteral(R"({DD} \n ↵ \\server  )");
+    valueInput->insertPlainText(templateTail);
+    const QString multilineTemplate = QStringLiteral("  {text}\n") + templateTail;
+    const QString toolbarTemplate = QStringLiteral(R"(  {text}\n{DD} \\n ↵ \\server  )");
     require(createModal->isOpen() && valueInput->plainText() == multilineTemplate,
             "Return should insert a line break in the template value");
     createModal->acceptButton()->click();
@@ -12154,28 +12157,63 @@ void watermarkTemplateLibraryAndEditorApplySnapshotsDeterministically() {
     require(applied.templateValue == multilineTemplate &&
                 select->lineEdit()->text() == toolbarTemplate,
             "selecting a saved multiline template should restore every line");
-    select->lineEdit()->setCursorPosition(
-        static_cast<int>(select->lineEdit()->text().indexOf(u'↵')));
+    const int lineBreakPosition = static_cast<int>(toolbarTemplate.indexOf(QStringLiteral("\\n")));
+    select->lineEdit()->setSelection(lineBreakPosition, 2);
     QKeyEvent removeMarker(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
     QApplication::sendEvent(select->lineEdit(), &removeMarker);
-    require(applied.templateValue == QStringLiteral("  {text}{DD} ↵ \\\\server  ") &&
-                select->lineEdit()->text() == QStringLiteral("  {text}{DD} \\↵ \\\\server  ") &&
+    require(applied.templateValue == QStringLiteral("  {text}") + templateTail &&
+                select->lineEdit()->text() == QStringLiteral(R"(  {text}{DD} \\n ↵ \\server  )") &&
                 templateSettings.templates().at(0).value == multilineTemplate,
             "deleting the inline line-break marker should join the lines of the applied template");
 
+    QKeyEvent backslash(QEvent::KeyPress, Qt::Key_Backslash, Qt::NoModifier, QStringLiteral("\\"));
+    QApplication::sendEvent(select->lineEdit(), &backslash);
+    require(applied.templateValue == QStringLiteral("  {text}\\") + templateTail &&
+                select->lineEdit()->cursorPosition() == lineBreakPosition + 1,
+            "typing the first half of a newline should preserve the backslash and caret");
+    QKeyEvent letterN(QEvent::KeyPress, Qt::Key_N, Qt::NoModifier, QStringLiteral("n"));
+    QApplication::sendEvent(select->lineEdit(), &letterN);
+    require(applied.templateValue == multilineTemplate &&
+                select->lineEdit()->text() == toolbarTemplate &&
+                select->lineEdit()->cursorPosition() == lineBreakPosition + 2,
+            "typing n after the backslash should restore the newline at the caret");
+
+    auto* templateEditor = select->lineEdit();
+    templateEditor->setSelection(lineBreakPosition, 2);
+    QApplication::clipboard()->setText(QStringLiteral("one\\\r\ntwo\nthree"));
+    templateEditor->paste();
+    const QString pastedPrefix = QStringLiteral(R"(  {text}one\\\ntwo\nthree)");
+    require(templateEditor->text() == pastedPrefix + toolbarTemplate.mid(lineBreakPosition + 2) &&
+                templateEditor->cursorPosition() == pastedPrefix.size(),
+            "the caret should follow the entire multiline paste in the escaped toolbar text");
+    QKeyEvent exclamation(QEvent::KeyPress, Qt::Key_Exclam, Qt::NoModifier, QStringLiteral("!"));
+    QApplication::sendEvent(templateEditor, &exclamation);
+    require(
+        applied.templateValue == QStringLiteral("  {text}one\\\ntwo\nthree!") + templateTail,
+        "typing after a multiline paste should insert between the paste and the original suffix");
+
     auto escaped = applied;
-    escaped.templateValue = QStringLiteral("line\\\narrow\\↵");
+    escaped.templateValue = QStringLiteral("line\\\n\n") + QStringLiteral(R"(C:\notes\\new\)");
     palette.setWatermarkConfig(escaped);
-    const QString escapedSummary = QStringLiteral(R"(line\\↵arrow\\\↵)");
+    const QString escapedSummary = QStringLiteral(R"(line\\\n\nC:\\notes\\\\new\)");
     require(select->lineEdit()->text() == escapedSummary,
-            "a backslash before a line break or a literal arrow must survive toolbar encoding");
+            "the toolbar must distinguish consecutive newlines and literal path backslashes");
     select->lineEdit()->setCursorPosition(static_cast<int>(escapedSummary.size()));
     QKeyEvent append(QEvent::KeyPress, Qt::Key_Period, Qt::NoModifier, QStringLiteral("."));
     QApplication::sendEvent(select->lineEdit(), &append);
-    require(
-        applied.templateValue == escaped.templateValue + u'.' &&
-            select->lineEdit()->text() == escapedSummary + u'.',
-        "editing the toolbar value should round-trip backslashes, newlines, and literal arrows");
+    require(applied.templateValue == escaped.templateValue + u'.' &&
+                select->lineEdit()->text() == escapedSummary + u'.',
+            "editing the toolbar should preserve path backslashes and consecutive newlines");
+
+    const QString longPrefix(32765, u'a');
+    auto longConfig = applied;
+    longConfig.text = longPrefix + QStringLiteral("\nZ");
+    longConfig.templateValue = longConfig.text;
+    palette.setWatermarkConfig(longConfig);
+    const QString longSummary = longPrefix + QStringLiteral(R"(\nZ)");
+    auto* field = palette.findChild<QLineEdit*>(QStringLiteral("screenshotWatermarkTextEdit"));
+    require(field && field->text() == longSummary && select->lineEdit()->text() == longSummary,
+            "escaped summaries must retain the suffix past QLineEdit's default maximum length");
 
     require(templateSettings.setTemplates({}), "empty watermark-template library should persist");
     select->hidePopup();

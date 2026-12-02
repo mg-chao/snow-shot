@@ -2433,7 +2433,7 @@ void floatingToolbarInputsAcquireKeyboardFocus() {
     click(&owner);
     settleQueuedRefreshes();
     require(!watermarkPopup->isVisible() && owner.isActiveWindow() &&
-                watermarkField->text() == QStringLiteral("42↵"),
+                watermarkField->text() == QStringLiteral(R"(42\n)"),
             "dismissing the popup should restore focus and display the committed text");
 
     for (const auto tool :

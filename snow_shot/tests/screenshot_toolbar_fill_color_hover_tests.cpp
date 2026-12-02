@@ -472,7 +472,7 @@ void hoveringFillColorTriggerShowsPicker() {
             "Return should insert a newline in the focused popup");
     pressSystemEscape();
     require(!watermarkPopup->isVisible() &&
-                watermarkText->text() == QStringLiteral("typed watermark↵"),
+                watermarkText->text() == QStringLiteral(R"(typed watermark\n)"),
             "dismissing the popup should commit its multiline value");
 #if defined(Q_OS_WIN) || defined(_WIN32)
     require((GetWindowLongPtr(toolbarHwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0,
