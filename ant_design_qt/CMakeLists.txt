@@ -74,6 +74,18 @@ file(GLOB_RECURSE ADQT_WIDGET_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src/*.h"
 )
+# Canvas controls share the widget theme without depending on the widget or image libraries.
+file(GLOB ADQT_THEME_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src/theme/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src/theme/*.h"
+)
+list(REMOVE_ITEM ADQT_WIDGET_SOURCES ${ADQT_THEME_SOURCES})
+add_library(ant_design_qt_theme STATIC ${ADQT_THEME_SOURCES})
+add_library(adqt::theme ALIAS ant_design_qt_theme)
+snow_apply_release_options(ant_design_qt_theme)
+target_include_directories(ant_design_qt_theme SYSTEM PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src")
+target_link_libraries(ant_design_qt_theme PUBLIC Qt6::Widgets)
 # Window DPI support needs only Qt. Keep it usable by passive auxiliary windows without
 # pulling in icon rendering and image codecs, while the widget library shares its implementation.
 set(ADQT_WINDOW_DPI_SOURCES
@@ -146,7 +158,7 @@ add_library(adqt::widgets ALIAS ant_design_qt)
 target_include_directories(ant_design_qt SYSTEM PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src"
 )
-target_link_libraries(ant_design_qt PUBLIC adqt::dpi_window adqt::icon_core adqt::icons
+target_link_libraries(ant_design_qt PUBLIC adqt::theme adqt::dpi_window adqt::icon_core adqt::icons
     Qt6::Widgets Qt6::Svg Qt6::Network snow_image::snow_image_static)
 target_precompile_headers(ant_design_qt PRIVATE
     <algorithm>
@@ -187,6 +199,7 @@ if(WIN32)
     target_link_libraries(ant_design_qt PUBLIC comctl32 dwmapi user32)
 endif()
 if(MSVC)
+    target_compile_options(ant_design_qt_theme PRIVATE /utf-8)
     target_compile_options(adqt_icon_core PRIVATE /utf-8)
     target_compile_options(ant_design_icons_qt PRIVATE /utf-8)
     target_compile_options(ant_design_qt PRIVATE /utf-8)

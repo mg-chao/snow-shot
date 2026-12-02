@@ -1,6 +1,7 @@
 #include "snow_draw_engine_qt/snow_canvas_widget.h"
 #include "icons/draw_engine_icons.h"
 #include "icon_renderer.h"
+#include "theme/theme_manager.h"
 
 #include "snow_canvas_commands.h"
 #include "snow_canvas_cursor_controller.h"
@@ -35,7 +36,6 @@
 #include "snow_draw_engine_qt/snow_canvas_image.h"
 #include "snow_draw_engine_qt/snow_canvas_wheel_input.h"
 
-#include <QBitmap>
 #include <QByteArray>
 #include <QApplication>
 #include <QCursor>
@@ -241,16 +241,21 @@ class SerialToolbarButton final : public QToolButton {
   public:
     SerialToolbarButton(QWidget* parent, const adqt::icons::IconRef& glyph)
         : QToolButton(parent), m_glyph(glyph) {
-        refreshIcon();
+        setAttribute(Qt::WA_Hover);
+        connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
+                this, &SerialToolbarButton::refreshAppearance);
+        refreshAppearance();
+    }
+
+    QColor feedbackFill() const {
+        if (isEnabled() && (underMouse() || isDown()))
+            return isDown() ? m_pressedFill : m_hoverFill;
+        return {};
     }
 
   protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
-        if (isEnabled() && (underMouse() || isDown())) {
-            painter.fillRect(rect(),
-                             palette().color(isDown() ? QPalette::Mid : QPalette::Midlight));
-        }
         const auto mode = !isEnabled()   ? QIcon::Disabled
                           : underMouse() ? QIcon::Active
                                          : QIcon::Normal;
@@ -264,17 +269,26 @@ class SerialToolbarButton final : public QToolButton {
     void changeEvent(QEvent* event) override {
         QToolButton::changeEvent(event);
         if (event->type() == QEvent::PaletteChange) {
-            refreshIcon();
+            refreshAppearance();
         }
     }
 
   private:
-    void refreshIcon() {
+    void refreshAppearance() {
         const auto colors = palette();
+        auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
+        // Standalone canvases can override the palette independently of the application theme.
+        const auto surface = colors.color(QPalette::Active, QPalette::Button);
+        const auto ink = colors.color(QPalette::Active, QPalette::ButtonText);
+        const auto scheme = surface.lightness() < ink.lightness() ? adqt::theme::ThemeScheme::Dark
+                                                                  : adqt::theme::ThemeScheme::Light;
+        if (scheme != theme.scheme) {
+            theme = adqt::theme::resolveThemeValues(adqt::theme::defaultThemeConfig(scheme));
+        }
+        m_hoverFill = theme.colorFillTertiary;
+        m_pressedFill = theme.colorFill;
         adqt::icons::IconStatePalette states;
-        states.set(
-            QIcon::Normal, QIcon::Off,
-            adqt::icons::IconColors::primary(colors.color(QPalette::Active, QPalette::ButtonText)));
+        states.set(QIcon::Normal, QIcon::Off, adqt::icons::IconColors::primary(ink));
         states.set(QIcon::Disabled, QIcon::Off,
                    adqt::icons::IconColors::primary(
                        colors.color(QPalette::Disabled, QPalette::ButtonText)));
@@ -282,41 +296,66 @@ class SerialToolbarButton final : public QToolButton {
     }
 
     adqt::icons::IconRef m_glyph;
+    QColor m_hoverFill;
+    QColor m_pressedFill;
 };
 
-void applySerialToolbarMask(QWidget* toolbar) {
-    if (toolbar == nullptr || toolbar->size().isEmpty()) {
-        return;
+class SerialNumberToolbar final : public QWidget {
+  public:
+    explicit SerialNumberToolbar(QWidget* parent) : QWidget(parent) {
+        setFixedSize(kSerialToolbarWidth, kSerialToolbarHeight);
+        setMouseTracking(true);
+        m_shape.addRoundedRect(QRectF(rect()), kSerialToolbarRadius, kSerialToolbarRadius);
+
+        // The integer mask is only for hit testing. Paint the surface and feedback together
+        // on this widget so the input row cannot clip the antialiased outer corners.
+        auto* row = new QWidget(this);
+        row->setGeometry(rect());
+        row->setMask(QRegion(m_shape.toFillPolygon().toPolygon()));
+        m_layout = new QHBoxLayout(row);
+        m_layout->setContentsMargins(0, 0, 0, 0);
+        m_layout->setSpacing(0);
     }
 
-    QBitmap mask(toolbar->size());
-    mask.fill(Qt::color0);
+    QToolButton* addButton(const QString& objectName, const adqt::icons::IconRef& icon,
+                           const QString& toolTip) {
+        auto* button = new SerialToolbarButton(m_layout->parentWidget(), icon);
+        button->setObjectName(objectName);
+        button->setText(QString());
+        button->setIconSize(QSize(kSerialToolbarIconSize, kSerialToolbarIconSize));
+        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        button->setToolTip(toolTip);
+        button->setToolTipDuration(-1);
+        button->setAccessibleName(toolTip);
+        button->setAutoRaise(true);
+        button->setCursor(Qt::ArrowCursor);
+        button->setFixedSize(kSerialToolbarButtonSize, kSerialToolbarButtonSize);
+        button->setFocusPolicy(Qt::NoFocus);
+        m_layout->addWidget(button);
+        return button;
+    }
 
-    QPainter painter(&mask);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(Qt::color1);
-    painter.drawRoundedRect(QRectF(0.0, 0.0, toolbar->width(), toolbar->height()),
-                            kSerialToolbarRadius, kSerialToolbarRadius);
-    toolbar->setMask(mask);
-}
+  protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.fillPath(m_shape, palette().button());
+        // Keep the alpha coverage of the rounded surface when applying translucent tokens.
+        painter.setCompositionMode(QPainter::CompositionMode_SourceAtop);
+        for (int i = 0; i < m_layout->count(); ++i) {
+            const auto* button = static_cast<SerialToolbarButton*>(m_layout->itemAt(i)->widget());
+            const QColor fill = button->feedbackFill();
+            if (fill.isValid()) {
+                painter.setClipRect(button->geometry());
+                painter.fillPath(m_shape, fill);
+            }
+        }
+    }
 
-QToolButton* createSerialToolbarButton(QWidget* parent, const QString& objectName,
-                                       const adqt::icons::IconRef& icon, const QString& toolTip) {
-    auto* button = new SerialToolbarButton(parent, icon);
-    button->setObjectName(objectName);
-    button->setText(QString());
-    button->setIconSize(QSize(kSerialToolbarIconSize, kSerialToolbarIconSize));
-    button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    button->setToolTip(toolTip);
-    button->setToolTipDuration(-1);
-    button->setAccessibleName(toolTip);
-    button->setAutoRaise(true);
-    button->setCursor(Qt::ArrowCursor);
-    button->setFixedSize(kSerialToolbarButtonSize, kSerialToolbarButtonSize);
-    button->setFocusPolicy(Qt::NoFocus);
-    return button;
-}
+  private:
+    QPainterPath m_shape;
+    QHBoxLayout* m_layout;
+};
 
 bool displayCacheHasSynced(const SnowCanvasDisplayCache& displayCache) {
     const SnowPatchCursor& cursor = displayCache.patchCursor();
@@ -678,7 +717,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     SnowModifiers cursorPointerModifiers{};
     SnowCanvasWidgetInputHandler inputHandler;
     SnowCanvasWidgetDisplayState displayState;
-    QWidget* serialNumberToolbar = nullptr;
+    SerialNumberToolbar* serialNumberToolbar = nullptr;
     QToolButton* serialNumberDecreaseButton = nullptr;
     QToolButton* serialNumberIncreaseButton = nullptr;
     QToolButton* serialNumberCreateTextButton = nullptr;
@@ -950,12 +989,8 @@ void SnowCanvasWidget::Impl::initializeViewport() {
 }
 
 void SnowCanvasWidget::Impl::initializeSerialNumberToolbar() {
-    serialNumberToolbar = new QWidget(&widget);
+    serialNumberToolbar = new SerialNumberToolbar(&widget);
     serialNumberToolbar->setObjectName(QStringLiteral("snowSerialNumberToolbar"));
-    serialNumberToolbar->setBackgroundRole(QPalette::Button);
-    serialNumberToolbar->setAutoFillBackground(true);
-    serialNumberToolbar->setFixedSize(kSerialToolbarWidth, kSerialToolbarHeight);
-    applySerialToolbarMask(serialNumberToolbar);
 
     auto* shadow = new QGraphicsDropShadowEffect(serialNumberToolbar);
     shadow->setBlurRadius(10.0);
@@ -963,23 +998,15 @@ void SnowCanvasWidget::Impl::initializeSerialNumberToolbar() {
     shadow->setColor(QColor(0, 0, 0, 48));
     serialNumberToolbar->setGraphicsEffect(shadow);
 
-    auto* layout = new QHBoxLayout(serialNumberToolbar);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    serialNumberDecreaseButton = createSerialToolbarButton(
-        serialNumberToolbar, QStringLiteral("snowSerialNumberToolbarDecreaseButton"),
+    serialNumberDecreaseButton = serialNumberToolbar->addButton(
+        QStringLiteral("snowSerialNumberToolbarDecreaseButton"),
         snow::draw_engine::icons::toolbar::SerialDecrease(), QStringLiteral("Decrease"));
-    serialNumberIncreaseButton = createSerialToolbarButton(
-        serialNumberToolbar, QStringLiteral("snowSerialNumberToolbarIncreaseButton"),
+    serialNumberIncreaseButton = serialNumberToolbar->addButton(
+        QStringLiteral("snowSerialNumberToolbarIncreaseButton"),
         snow::draw_engine::icons::toolbar::SerialIncrease(), QStringLiteral("Increase"));
-    serialNumberCreateTextButton = createSerialToolbarButton(
-        serialNumberToolbar, QStringLiteral("snowSerialNumberToolbarCreateTextButton"),
+    serialNumberCreateTextButton = serialNumberToolbar->addButton(
+        QStringLiteral("snowSerialNumberToolbarCreateTextButton"),
         snow::draw_engine::icons::toolbar::SerialTextFields(), QStringLiteral("Create Text"));
-
-    layout->addWidget(serialNumberDecreaseButton);
-    layout->addWidget(serialNumberIncreaseButton);
-    layout->addWidget(serialNumberCreateTextButton);
 
     QObject::connect(serialNumberDecreaseButton, &QToolButton::clicked, &widget, [this]() {
         adjustSelectedSerialNumbers(-1);
@@ -1013,7 +1040,6 @@ void SnowCanvasWidget::Impl::refreshSerialNumberToolbar() {
     serialNumberIncreaseButton->setEnabled(enabled && state.canIncrease);
     serialNumberCreateTextButton->setEnabled(enabled && state.canCreateText);
     serialNumberToolbar->setGeometry(state.geometry.toAlignedRect());
-    applySerialToolbarMask(serialNumberToolbar);
     serialNumberToolbar->raise();
     serialNumberToolbar->show();
 }
