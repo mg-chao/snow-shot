@@ -692,6 +692,18 @@ impl EditorSession {
         self.editor.serial_number_style(document)
     }
 
+    pub fn symbol_cursor_preview(
+        &self,
+        document: &DocumentModel,
+        view: &EditorViewportState,
+        position: Point<f64>,
+        modifiers: snow_draw_engine_interaction::Modifiers,
+    ) -> Option<crate::SymbolCursorPreview> {
+        self.editor.with_view(view, |editor| {
+            editor.symbol_cursor_preview(document, position, modifiers)
+        })
+    }
+
     pub fn serial_number_cursor_preview(
         &self,
         document: &DocumentModel,

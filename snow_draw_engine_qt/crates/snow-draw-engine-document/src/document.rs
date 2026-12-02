@@ -1047,7 +1047,7 @@ impl ElementData {
                 filter.x + filter.width,
                 filter.y + filter.height,
             ),
-            Self::Arrow(arrow) if arrow.is_angle() || arrow.is_bracket() => {
+            Self::Arrow(arrow) if arrow.is_angle() || arrow.symbol_type().is_some() => {
                 let bounds = arrow_bounds(arrow);
                 let half_stroke = arrow.stroke_width.max(0.0) / 2.0;
                 DrawRect::new(

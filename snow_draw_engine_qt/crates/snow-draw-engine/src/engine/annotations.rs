@@ -1,7 +1,6 @@
 //! Validated automation transactions, separate from internal document recovery JSON.
 use super::*;
 use serde::Deserialize;
-use snow_draw_engine_core::arrow::{ArrowType, StrokeStyle};
 use snow_draw_engine_core::{ColorRgba8, CornerRadii};
 use snow_draw_engine_document::{
     ArrowData, ElementMeta, FillStyle, FilterData, FreeDrawData, FreeDrawStyle, HighlightShape,
@@ -60,6 +59,8 @@ enum Annotation {
         #[serde(default)]
         style: Style,
     },
+    CheckMark(SymbolMarkAnnotation),
+    Cross(SymbolMarkAnnotation),
     Bracket {
         points: [[f64; 2]; 3],
         #[serde(default)]
@@ -140,6 +141,32 @@ enum Annotation {
 fn default_distance_pixel_scale() -> [f64; 2] {
     [1.0, 1.0]
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymbolMarkAnnotation {
+    center: [f64; 2],
+    width: f64,
+    #[serde(default)]
+    style: BracketAnnotationStyle,
+}
+
+impl SymbolMarkAnnotation {
+    fn into_arrow(self, kind: crate::SymbolType) -> Result<ArrowData, ErrorCode> {
+        let [x, y] = self.center;
+        let arrow = snow_draw_engine_document::new_symbol_mark(
+            kind,
+            Point::new(x, y),
+            self.width,
+            0.0,
+            rgba(self.style.stroke),
+            self.style.stroke_width,
+        )
+        .ok_or(ErrorCode::InvalidArgument)?;
+        snow_draw_engine_document::validate_arrow(&arrow)?;
+        Ok(arrow)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct BracketAnnotationStyle {
@@ -583,23 +610,19 @@ impl Engine {
                     .ok_or(ErrorCode::InvalidArgument)?;
                     tx.insert_free_draw(id, meta, data);
                 }
+                Annotation::CheckMark(mark) => {
+                    tx.insert_arrow(id, meta, mark.into_arrow(crate::SymbolType::CheckMark)?);
+                }
+                Annotation::Cross(mark) => {
+                    tx.insert_arrow(id, meta, mark.into_arrow(crate::SymbolType::Cross)?);
+                }
                 Annotation::Bracket { points, style } => {
-                    let mut data = ArrowData::from_global_points(
-                        &points.map(|p| Point::new(p[0], p[1])),
+                    let data = snow_draw_engine_document::new_symbol_bracket(
+                        points.map(|p| Point::new(p[0], p[1])),
                         rgba(style.stroke),
                         style.stroke_width,
-                        StrokeStyle::Solid,
-                        ArrowType::Straight,
-                        None,
-                        None,
                     )
                     .ok_or(ErrorCode::InvalidArgument)?;
-                    snow_draw_engine_editor::BracketStyle {
-                        stroke: rgba(style.stroke),
-                        stroke_width: style.stroke_width,
-                    }
-                    .apply_to_arrow(&mut data);
-                    snow_draw_engine_document::validate_arrow(&data)?;
                     tx.insert_arrow(id, meta, data);
                 }
                 Annotation::Angle {
@@ -712,7 +735,9 @@ impl Engine {
                         LinearElementKind::Arrow
                         | LinearElementKind::Distance
                         | LinearElementKind::Angle
-                        | LinearElementKind::Bracket => data,
+                        | LinearElementKind::Bracket
+                        | LinearElementKind::CheckMark
+                        | LinearElementKind::Cross => data,
                     };
                     tx.insert_arrow(id, meta, data);
                 }

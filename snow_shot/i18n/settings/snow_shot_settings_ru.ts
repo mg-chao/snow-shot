@@ -880,10 +880,6 @@
             <translation>Стрелка</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>Скобка</translation>
-        </message>
-        <message>
             <source>Brush</source>
             <translation>Кисть</translation>
         </message>
@@ -958,6 +954,10 @@
         <message>
             <source>Spotlight</source>
             <translation>Прожектор</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Аннотация символом</translation>
         </message>
         <message>
             <source>Text</source>
@@ -2204,10 +2204,6 @@
         <message>
             <source>Bottom right</source>
             <translation>Справа снизу</translation>
-        </message>
-        <message>
-            <source>Bracket annotation</source>
-            <translation>Разметка скобкой</translation>
         </message>
         <message>
             <source>Browse</source>
@@ -5352,6 +5348,10 @@
         <message>
             <source>Switch window group</source>
             <translation>Переключить группу окон</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Аннотация символом</translation>
         </message>
         <message>
             <source>Sync tool colors</source>

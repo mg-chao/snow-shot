@@ -100,6 +100,25 @@ impl Editor {
         }
         let uses_stroke_cursor = self.state.active_tool.uses_stroke_cursor();
         let mut output = match &self.state.interaction {
+            InteractionState::PlacedSymbol(id) => {
+                if *id != event.pointer_id {
+                    return Ok(InteractionOutput::default());
+                }
+                let finished = event.event_type == PointerEventType::Cancel
+                    || (event.event_type == PointerEventType::Up
+                        && event.button == Some(PointerButton::Primary));
+                let capture = if finished {
+                    self.cancel_interaction();
+                    self.release_capture_command()
+                } else {
+                    PointerCaptureCommand::NoChange
+                };
+                Ok(InteractionOutput {
+                    consumed: true,
+                    capture,
+                    cursor: CursorCommand::NoChange,
+                })
+            }
             InteractionState::EditingMagnifier(_) => {
                 self.process_magnifier_pointer_event(document, event)
             }
@@ -218,6 +237,13 @@ impl Editor {
     ) -> Result<InteractionOutput, ErrorCode> {
         match event.event_type {
             PointerEventType::Down => self.handle_idle_pointer_down(document, event),
+            PointerEventType::DoubleClick
+                if self.state.active_tool == ActiveTool::Bracket
+                    && self.state.default_bracket_style.symbol_type
+                        != snow_draw_engine_document::SymbolType::Bracket =>
+            {
+                self.handle_idle_pointer_down(document, event)
+            }
             PointerEventType::DoubleClick => self.handle_line_double_click(document, event),
             PointerEventType::Move | PointerEventType::Enter => {
                 self.handle_idle_pointer_hover(document, event)
@@ -547,19 +573,11 @@ mod stroke_cursor_tests {
         let bounds = editor.selection_bounds_snapshot(&document).unwrap();
         let selected_elements = editor.selected_document_elements_snapshot(&document);
         let selected_arrows = editor.selected_arrows_snapshot(&document);
-        let frame_padding = editor.selection_frame_padding_for_selected_members(
-            &document,
-            &selected_elements,
-            &selected_arrows,
-        );
+        let frame = editor.selection_frame_style(&document, &selected_elements, &selected_arrows);
         let handle_position = selection_resize_handle_center(
             &bounds,
-            frame_padding,
-            selection_corner_handle_outset_for_members(
-                editor.camera().zoom,
-                selected_elements.len(),
-                selected_arrows.len(),
-            ),
+            frame.padding(editor.camera().zoom),
+            frame.corner_handle_outset(editor.camera().zoom),
             RectCorner::TopRight,
         );
         let handle_view_position = Point::new(

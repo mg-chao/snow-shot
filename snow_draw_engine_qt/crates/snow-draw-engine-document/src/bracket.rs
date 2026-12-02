@@ -4,6 +4,26 @@ use snow_draw_engine_core::{DrawRect, Point, arrow::ArrowPathCommand};
 
 type Cubic = [Point<f64>; 4];
 
+pub fn new_symbol_bracket(
+    points: [Point<f64>; 3],
+    stroke: snow_draw_engine_core::ColorRgba8,
+    stroke_width: f64,
+) -> Option<ArrowData> {
+    use snow_draw_engine_core::arrow::{ArrowType, StrokeStyle};
+    let mut bracket = ArrowData::from_global_points(
+        &points,
+        stroke,
+        stroke_width,
+        StrokeStyle::Solid,
+        ArrowType::Straight,
+        None,
+        None,
+    )?;
+    bracket.linear_kind = crate::LinearElementKind::Bracket;
+    crate::validate_arrow(&bracket).ok()?;
+    Some(bracket)
+}
+
 /// The two endpoints and middle tip in canvas coordinates, without stroke overflow.
 pub fn bracket_snap_points(arrow: &ArrowData) -> Option<[Point<f64>; 3]> {
     if !arrow.is_bracket() || arrow.points.len() != 3 {
@@ -75,26 +95,34 @@ pub fn bracket_path_commands(arrow: &ArrowData) -> Vec<ArrowPathCommand> {
     path
 }
 
-pub fn bracket_bounds(arrow: &ArrowData) -> DrawRect {
+pub fn bracket_geometry_bounds(arrow: &ArrowData) -> DrawRect {
     let Some(segments) = bracket_segments(arrow) else {
         return DrawRect::default();
     };
     // Bounds need only the cubic extrema, not path chunks, arc lengths or allocation.
     let bounds = segments.map(|[a, b, c, d]| snow_draw_engine_core::cubic_bounds(a, b, c, d));
-    let r = arrow.stroke_width.max(0.0) * 0.5;
     DrawRect::new(
-        bounds.iter().map(|b| b.min_x).fold(f64::INFINITY, f64::min) - r,
-        bounds.iter().map(|b| b.min_y).fold(f64::INFINITY, f64::min) - r,
+        bounds.iter().map(|b| b.min_x).fold(f64::INFINITY, f64::min),
+        bounds.iter().map(|b| b.min_y).fold(f64::INFINITY, f64::min),
         bounds
             .iter()
             .map(|b| b.max_x)
-            .fold(f64::NEG_INFINITY, f64::max)
-            + r,
+            .fold(f64::NEG_INFINITY, f64::max),
         bounds
             .iter()
             .map(|b| b.max_y)
-            .fold(f64::NEG_INFINITY, f64::max)
-            + r,
+            .fold(f64::NEG_INFINITY, f64::max),
+    )
+}
+
+pub fn bracket_bounds(arrow: &ArrowData) -> DrawRect {
+    let bounds = bracket_geometry_bounds(arrow);
+    let r = arrow.stroke_width.max(0.0) * 0.5;
+    DrawRect::new(
+        bounds.min_x - r,
+        bounds.min_y - r,
+        bounds.max_x + r,
+        bounds.max_y + r,
     )
 }
 
@@ -174,6 +202,9 @@ pub fn bracket_with_moved_points(
         None,
     )?;
     let mut next = arrow.clone();
+    if indices.len() != 3 {
+        next.symbol_reference_width = None;
+    }
     next.x = normalized.x;
     next.y = normalized.y;
     next.width = normalized.width;

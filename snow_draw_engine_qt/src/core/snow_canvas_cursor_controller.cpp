@@ -47,6 +47,12 @@ void SnowCanvasCursorController::applyResolvedCursor(qreal devicePixelRatio) {
         applyResolvedCursorToWidget(*m_hostCursor, devicePixelRatio);
         return;
     }
+    if (m_symbolHoverCursor) {
+        applyResolvedCursorToWidget(
+            snow_canvas_input::cursorForSnowCursor(*m_symbolHoverCursor, devicePixelRatio),
+            devicePixelRatio);
+        return;
+    }
     if (m_canvasToolCursor.has_value()) {
         applyResolvedCursorToWidget(*m_canvasToolCursor, devicePixelRatio);
         return;
@@ -76,6 +82,13 @@ void SnowCanvasCursorController::applyResolvedCursorToWidget(const QCursor& curs
         return;
     }
     m_widget.setCursor(resolvedCursor);
+}
+
+void SnowCanvasCursorController::setSymbolHoverCursor(std::optional<SnowCursorStyle> style) {
+    if (m_symbolHoverCursor == style)
+        return;
+    m_symbolHoverCursor = style;
+    applyResolvedCursor(m_widget.devicePixelRatioF());
 }
 
 void SnowCanvasCursorController::setEngineCursor(SnowCursorStyle style) {

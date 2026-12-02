@@ -109,6 +109,13 @@ impl DocumentModel {
         self.document.document_revision()
     }
 
+    /// Identifies this document snapshot even across clone, replacement, or restoration
+    /// of a different document at the same revision.
+    pub fn query_cache_key(&self) -> (u64, DocumentRevision) {
+        // Every model instance receives a unique region generation on construction.
+        (self.auto_filter_generation, self.document_revision())
+    }
+
     pub fn allocate_element_id(&mut self) -> ElementId {
         self.document.allocate_element_id()
     }

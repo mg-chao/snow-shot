@@ -364,6 +364,9 @@ constexpr char kSignatureMagnifierSourceOutline[] = "toggle:magnifier-source-out
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Leader line arrowhead"),
 };
 constexpr char kRoleAngleColor[] = "angle-color";
+constexpr char kRoleSymbolType[] = "symbol-type";
+constexpr char kSignatureSymbolType[] = "radio:symbol-type";
+constexpr char kRoleSymbolSize[] = "symbol-size";
 constexpr char kRoleBracketColor[] = "bracket-color";
 constexpr char kRoleAngleType[] = "angle-type";
 constexpr char kSignatureAngleType[] = "radio:angle-type";
@@ -381,10 +384,14 @@ constexpr quint32 bracketProperty(SnowCanvasBracketStyleProperty property) {
 }
 
 [[maybe_unused]] constexpr const char* kAngleTranslationSources[] = {
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket annotation"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke color"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke width %1"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol annotation"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol type"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Check Mark"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Cross"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol stroke color"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol stroke color %1"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol stroke width %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle annotation"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle stroke color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Angle stroke color %1"),
@@ -428,7 +435,7 @@ QVector<QByteArray> styleEditorRoles(ScreenshotToolPalette::Tool tool) {
         return {kRoleAngleColor, kRoleOutlineWidth, kRoleAngleType, kRoleAngleUnit,
                 kRoleAngleDecimals};
     case Tool::Bracket:
-        return {kRoleBracketColor, kRoleOutlineWidth};
+        return {kRoleSymbolType, kRoleBracketColor, kRoleOutlineWidth, kRoleSymbolSize};
     case Tool::Arrow:
         return {kRoleOutlineStroke, kRoleOutlineWidth, "arrow-type",   kRoleArrowRatio,
                 "start-arrowhead",  kRoleArrowShaft,   "end-arrowhead"};
@@ -1128,6 +1135,7 @@ void ScreenshotToolPaletteStyleControls::rebuildRegisteredComponents() {
     append(m_bracketColorEditor);
     append(m_angleWidthEditor);
     append(m_bracketWidthEditor);
+    append(m_symbolSizeEditor);
     append(m_arrowStrokeWidthEditor);
     append(m_arrowStrokeEditor);
     append(m_arrowOutlineEditor);
@@ -1194,6 +1202,7 @@ void ScreenshotToolPaletteStyleControls::parkStyleEditors(int tool, QWidget* con
     case Tool::Bracket:
         park(kRoleBracketColor, kSignatureForegroundColor, m_bracketColorEditor);
         park(kRoleOutlineWidth, kSignatureStrokeWidth, m_bracketWidthEditor);
+        park(kRoleSymbolSize, kRoleSymbolSize, m_symbolSizeEditor);
         break;
     case Tool::Arrow:
         park(kRoleOutlineStroke, kSignatureStroke, m_arrowStrokeEditor);
@@ -1289,8 +1298,13 @@ void ScreenshotToolPaletteStyleControls::restoreStyleEditors(int tool, QWidget* 
         restore(kRoleOutlineWidth, m_angleWidthEditor);
         break;
     case Tool::Bracket:
+        if (auto* root = editorRootForRole(controls, kRoleSymbolType))
+            m_symbolTypeGroup = root->findChild<adqt::widgets::AdRadioButtonGroup*>();
         restore(kRoleBracketColor, m_bracketColorEditor);
         restore(kRoleOutlineWidth, m_bracketWidthEditor);
+        restore(kRoleSymbolSize, m_symbolSizeEditor);
+        m_symbolSizeSeparator =
+            controls->findChild<QFrame*>(QStringLiteral("screenshotSymbolSizeSeparator"));
         break;
     case Tool::Arrow:
         restore(kRoleOutlineStroke, m_arrowStrokeEditor);
@@ -1641,6 +1655,8 @@ void ScreenshotToolPaletteStyleControls::stageDestinationStyleEditors(
         stageWidget(kRoleAngleDecimals);
         break;
     case Tool::Bracket:
+        stageWidget(kRoleSymbolType);
+        stageComponent(kRoleSymbolSize, kRoleSymbolSize, m_symbolSizeEditor);
         stageComponent(kRoleBracketColor, kSignatureForegroundColor, m_bracketColorEditor);
         stageComponent(kRoleOutlineWidth, kSignatureStrokeWidth, m_bracketWidthEditor);
         break;
@@ -2838,14 +2854,54 @@ QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     QWidget* controls =
         createRowWidget(panel, QStringLiteral("screenshotBracketStyleControls"), host);
     auto* layout = static_cast<QHBoxLayout*>(controls->layout());
+    QWidget* selector = takeReusableWidget(kRoleSymbolType, kSignatureSymbolType, layout, controls);
+    if (!selector) {
+        ScreenshotToolPaletteRadioEditorConfig config;
+        config.objectName = QStringLiteral("screenshotSymbolTypeButtonGroup");
+        config.cycleWithAnnotationShortcut = true;
+        config.options = {
+            {static_cast<int>(SnowCanvasSymbolType::Bracket), QStringLiteral("Bracket"),
+             custom_outlined_icons::BracketAnnotation()},
+            {static_cast<int>(SnowCanvasSymbolType::CheckMark), QStringLiteral("Check Mark"),
+             custom_outlined_icons::ToolCheckMark()},
+            {static_cast<int>(SnowCanvasSymbolType::Cross), QStringLiteral("Cross"),
+             custom_outlined_icons::ToolCrossMark()},
+        };
+        auto editor = createScreenshotToolPaletteRadioEditor(controls, config, metrics);
+        selector = editor.container;
+        m_symbolTypeGroup = editor.group;
+        selector->setProperty("screenshotStyleEditorRoot", true);
+        selector->setProperty("screenshotStyleEditorRole", kRoleSymbolType);
+        selector->setProperty("screenshotStyleEditorSignature", kSignatureSymbolType);
+        layout->addWidget(selector);
+    } else {
+        m_symbolTypeGroup = selector->findChild<adqt::widgets::AdRadioButtonGroup*>();
+    }
+    setScreenshotToolPaletteAccessibleNameSource(selector, "Symbol type");
+    selector->setAccessibleName(ScreenshotToolPaletteTranslationText("Symbol type").translated());
+    QObject::disconnect(m_symbolTypeGroup, &adqt::widgets::AdRadioButtonGroup::checkedIdChanged,
+                        nullptr, nullptr);
+    QObject::connect(m_symbolTypeGroup, &adqt::widgets::AdRadioButtonGroup::checkedIdChanged,
+                     controlCallbackContext(controls), [this](int id) {
+                         if (id < 0 || id > static_cast<int>(SnowCanvasSymbolType::Cross))
+                             return;
+                         commitBracketProperty(
+                             bracketProperty(SnowCanvasBracketStyleProperty::Type),
+                             [id](SnowCanvasBracketStyle& style) {
+                                 style.symbolType = static_cast<SnowCanvasSymbolType>(id);
+                             });
+                     });
+    if (host.addGroupSeparator)
+        host.addGroupSeparator(layout);
+
     ScreenshotToolPaletteColorEditorConfig colorConfig;
-    colorConfig.accessibleName = QStringLiteral("Bracket stroke color");
+    colorConfig.accessibleName = QStringLiteral("Symbol stroke color");
     colorConfig.pickerObjectName = QStringLiteral("screenshotBracketColorPicker");
     colorConfig.presetValues = style_presets::strokeColors();
     colorConfig.presetSource =
         snow_shot::presentation::ScreenshotToolPaletteColorPresetSource::Stroke;
     colorConfig.presetTooltip = [](const QColor& color) {
-        return ScreenshotToolPaletteTranslationText("Bracket stroke color %1").arg(color.name());
+        return ScreenshotToolPaletteTranslationText("Symbol stroke color %1").arg(color.name());
     };
     const auto setColor = [this](const QColor& color) {
         if (!color.isValid())
@@ -2872,12 +2928,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     ScreenshotToolPaletteNumericPresetEditorConfig widthConfig;
     widthConfig.slider =
         numericSlider(NumericProperty::BracketWidth,
-                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Bracket stroke width"), 1, 72);
+                      QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol stroke width"), 1, 72);
     widthConfig.values = style_presets::strokePresetWidths();
     widthConfig.strokePreview = true;
     widthConfig.presetTooltip = [](int, double value) {
-        return ScreenshotToolPaletteTranslationText("Bracket stroke width %1")
-            .arg(value, 0, 'g', 2);
+        return ScreenshotToolPaletteTranslationText("Symbol stroke width %1").arg(value, 0, 'g', 2);
     };
     const auto cycleWidth = [this]() {
         const auto values = style_presets::strokePresetWidths();
@@ -2904,6 +2959,37 @@ QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     }
     tagEditor(m_bracketWidthEditor.get(), kRoleOutlineWidth, kSignatureStrokeWidth);
     registerEditor(m_bracketWidthEditor.get());
+
+    m_symbolSizeSeparator = nullptr;
+    if (host.createSeparator) {
+        m_symbolSizeSeparator =
+            host.createSeparator(controls, QStringLiteral("screenshotSymbolSizeSeparator"));
+        layout->addWidget(m_symbolSizeSeparator);
+    }
+    auto sizeConfig = snow_shot::presentation::screenshotToolPaletteSizePresetEditorConfig(
+        QStringLiteral("screenshotSymbolSize"),
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol width %1 (%2px)"));
+    sizeConfig.slider = numericSlider(
+        NumericProperty::SymbolWidth, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol width"),
+        snow_canvas_style_limits::minimumSymbolWidth, kFontSizeSliderMaximum);
+    const auto setSize = [this](double value) { setSymbolWidth(value); };
+    const auto cycleSize = [this] {
+        const auto& values = style_presets::fontSizes();
+        const auto it =
+            std::upper_bound(values.cbegin(), values.cend(), m_state.bracketStyle.symbolWidth);
+        setSymbolWidth(it == values.cend() ? values.first() : *it);
+    };
+    if (auto reused = takeReusableEditor(kRoleSymbolSize, kRoleSymbolSize, layout, controls)) {
+        m_symbolSizeEditor.reset(
+            static_cast<ScreenshotToolPaletteNumericPresetEditor*>(reused.release()));
+        m_symbolSizeEditor->rebind(sizeConfig, cycleSize, setSize);
+    } else {
+        m_symbolSizeEditor = std::make_unique<ScreenshotToolPaletteNumericPresetEditor>();
+        m_symbolSizeEditor->build(layout, controls, controls, sizeConfig,
+                                  m_state.bracketStyle.symbolWidth, cycleSize, setSize, metrics);
+    }
+    tagEditor(m_symbolSizeEditor.get(), kRoleSymbolSize, kRoleSymbolSize);
+    registerEditor(m_symbolSizeEditor.get());
 
     registerBracketEntries();
     updateBracketStyleControls();
@@ -5102,11 +5188,39 @@ void ScreenshotToolPaletteStyleControls::registerBracketEntries() {
                (m_state.bracketStyleMixed & bracketProperty(property)) != 0;
     };
     m_bracketEntries = {
+        {bracketProperty(SnowCanvasBracketStyleProperty::Type),
+         [this, mixed]() {
+             if (m_symbolSizeEditor && m_symbolSizeEditor->rootWidget()) {
+                 QWidget* editor = m_symbolSizeEditor->rootWidget();
+                 const bool show = m_state.bracketStyle.symbolType != SnowCanvasSymbolType::Bracket;
+                 if (editor->isHidden() == show ||
+                     (m_symbolSizeSeparator && m_symbolSizeSeparator->isHidden() == show)) {
+                     editor->setVisible(show);
+                     if (m_symbolSizeSeparator)
+                         m_symbolSizeSeparator->setVisible(show);
+                     if (m_state.bracketControlsActive && m_callbacks.visibleContentChanged)
+                         m_callbacks.visibleContentChanged();
+                 }
+             }
+             if (m_symbolTypeGroup) {
+                 const QSignalBlocker blocker(m_symbolTypeGroup);
+                 m_symbolTypeGroup->setCheckedId(
+                     mixed(SnowCanvasBracketStyleProperty::Type)
+                         ? -1
+                         : static_cast<int>(m_state.bracketStyle.symbolType));
+             }
+         }},
         {bracketProperty(SnowCanvasBracketStyleProperty::Stroke),
          [this, mixed]() {
              if (m_bracketColorEditor != nullptr)
                  m_bracketColorEditor->update(m_state.bracketStyle.stroke,
                                               mixed(SnowCanvasBracketStyleProperty::Stroke));
+         }},
+        {bracketProperty(SnowCanvasBracketStyleProperty::Width),
+         [this, mixed] {
+             if (m_symbolSizeEditor)
+                 m_symbolSizeEditor->update(m_state.bracketStyle.symbolWidth,
+                                            mixed(SnowCanvasBracketStyleProperty::Width));
          }},
         {bracketProperty(SnowCanvasBracketStyleProperty::StrokeWidth),
          [this, mixed]() {
@@ -5635,9 +5749,11 @@ void ScreenshotToolPaletteStyleControls::releaseControlBindings() {
     m_magnifierConnectionGroup = nullptr;
     m_magnifierSourceOutlineToggle = nullptr;
     m_angleColorEditor.reset();
+    m_symbolTypeGroup = nullptr;
     m_bracketColorEditor.reset();
     m_angleWidthEditor.reset();
     m_bracketWidthEditor.reset();
+    m_symbolSizeEditor.reset();
     m_angleTypeGroup = nullptr;
     m_angleUnitGroup = nullptr;
     m_angleDecimalsEditor = {};
@@ -5750,9 +5866,12 @@ void ScreenshotToolPaletteStyleControls::discardBindingsExcept(int destinationTo
         m_magnifierSourceOutlineToggle = nullptr;
     }
     resetUnless(keepAngle, m_angleColorEditor);
+    if (!keepBracket)
+        m_symbolTypeGroup = nullptr;
     resetUnless(keepBracket, m_bracketColorEditor);
     resetUnless(keepAngle, m_angleWidthEditor);
     resetUnless(keepBracket, m_bracketWidthEditor);
+    resetUnless(keepBracket, m_symbolSizeEditor);
     resetUnless(keepArrow, m_arrowStrokeWidthEditor);
     resetUnless(keepArrow, m_arrowStrokeEditor);
     resetUnless(keepArrow, m_arrowOutlineEditor);
@@ -6124,6 +6243,13 @@ SnowCanvasStyleEdit ScreenshotToolPaletteStyleControls::numericStyleEdit(Numeric
         }
         return SnowCanvasMagnifierEdit{style, field, target(m_state.showingSelectedMagnifier)};
     }
+    case NumericProperty::SymbolWidth: {
+        auto style = m_state.bracketStyle;
+        style.symbolWidth = value;
+        return SnowCanvasBracketStyleEdit{style,
+                                          bracketProperty(SnowCanvasBracketStyleProperty::Width),
+                                          target(m_state.showingSelectedBracket)};
+    }
     case NumericProperty::BracketWidth: {
         auto style = m_state.bracketStyle;
         style.strokeWidth = value;
@@ -6188,6 +6314,16 @@ SnowCanvasStyleEdit ScreenshotToolPaletteStyleControls::numericStyleEdit(Numeric
     }
     }
     Q_UNREACHABLE();
+}
+
+bool ScreenshotToolPaletteStyleControls::handleSymbolSizeWheel(
+    const ScreenshotToolPaletteWheelPosition& position, int direction) {
+    if (!m_state.bracketControlsActive || !m_symbolSizeEditor ||
+        !position.isOver(m_symbolSizeEditor->summary()))
+        return false;
+    if (const auto next = snowCanvasSteppedSymbolWidth(m_state.bracketStyle.symbolWidth, direction))
+        setSymbolWidth(*next);
+    return true;
 }
 
 bool ScreenshotToolPaletteStyleControls::handleAngleStrokeWidthWheel(
@@ -6619,6 +6755,7 @@ void ScreenshotToolPaletteStyleControls::refreshToolbarMetrics(
     configureScreenshotToolPaletteSelectEditor(m_distanceDecimalsEditor, metrics);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_angleTypeGroup, metrics, true);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_angleUnitGroup, metrics, true);
+    configureScreenshotToolPaletteStyleRadioButtonGroup(m_symbolTypeGroup, metrics);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_magnifierShapeGroup, metrics);
     configureScreenshotToolPaletteStyleRadioButtonGroup(m_magnifierConnectionGroup, metrics);
     configureScreenshotToolPaletteSelectEditor(m_angleDecimalsEditor, metrics);
@@ -6788,8 +6925,13 @@ void ScreenshotToolPaletteStyleControls::commitBracketProperty(quint32 property,
         return;
     m_state.bracketStyleMixed &= ~property;
     updateBracketStyleControls(property);
-    if (m_callbacks.bracketStyleChanged)
-        m_callbacks.bracketStyleChanged(m_state.bracketStyle, property);
+    if (m_callbacks.bracketStyleChanged &&
+        !m_callbacks.bracketStyleChanged(m_state.bracketStyle, property)) {
+        m_state.bracketStyle = previous;
+        if (wasMixed)
+            m_state.bracketStyleMixed |= property;
+        updateBracketStyleControls(property);
+    }
 }
 
 void ScreenshotToolPaletteStyleControls::setAngleStrokeWidth(double width) {
@@ -6798,6 +6940,15 @@ void ScreenshotToolPaletteStyleControls::setAngleStrokeWidth(double width) {
     width = std::clamp(width, 1.0, 72.0);
     commitAngleProperty(angleProperty(SnowCanvasAngleStyleProperty::StrokeWidth),
                         [width](SnowCanvasAngleStyle& style) { style.strokeWidth = width; });
+}
+
+void ScreenshotToolPaletteStyleControls::setSymbolWidth(double width) {
+    if (!std::isfinite(width))
+        return;
+    width = std::clamp(width, snow_canvas_style_limits::minimumSymbolWidth,
+                       snow_canvas_style_limits::maximumSymbolWidth);
+    commitBracketProperty(bracketProperty(SnowCanvasBracketStyleProperty::Width),
+                          [width](SnowCanvasBracketStyle& style) { style.symbolWidth = width; });
 }
 
 void ScreenshotToolPaletteStyleControls::setBracketStrokeWidth(double width) {
@@ -7881,8 +8032,12 @@ void ScreenshotToolPaletteStyleControls::setStyleToolbarState(
         quint32 changed = m_state.bracketStyleMixed ^ mixed;
         if (m_state.m_styleSource != state.source)
             changed = bracketProperty(SnowCanvasBracketStyleProperty::All);
+        if (m_state.bracketStyle.symbolType != displayed.symbolType)
+            changed |= bracketProperty(SnowCanvasBracketStyleProperty::Type);
         if (m_state.bracketStyle.stroke != displayed.stroke)
             changed |= bracketProperty(SnowCanvasBracketStyleProperty::Stroke);
+        if (m_state.bracketStyle.symbolWidth != displayed.symbolWidth)
+            changed |= bracketProperty(SnowCanvasBracketStyleProperty::Width);
         if (m_state.bracketStyle.strokeWidth != displayed.strokeWidth)
             changed |= bracketProperty(SnowCanvasBracketStyleProperty::StrokeWidth);
         m_state.m_styleSource = state.source;

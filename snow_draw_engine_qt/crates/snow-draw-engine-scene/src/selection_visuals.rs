@@ -1,9 +1,6 @@
 use super::*;
 
-const SELECTION_FRAME_PADDING_PX: f64 = 4.0;
-const TEXT_SELECTION_FRAME_PADDING_PX: f64 = 14.0;
 const SELECTION_HANDLE_SIZE_PX: f64 = 8.0;
-const SELECTION_ARROW_CORNER_HANDLE_OUTSET_PX: f64 = 8.0;
 const ARROW_POINT_HANDLE_SIZE_PX: f64 = 10.0;
 const FOCUS_POINT_HANDLE_SIZE_PX: f64 = 9.0;
 const SELECTION_HANDLE_CORNER_RADIUS_PX: f64 = 2.0;
@@ -86,8 +83,22 @@ pub(crate) fn selection_outline_for_rect(rect: RectangleData, zoom: f64) -> Rect
             rotation: rect.rotation,
         },
         zoom,
-        selection_frame_padding(zoom),
+        SelectionFrameStyle::Shape.padding(zoom),
     )
+}
+
+pub(crate) fn selection_member_frame_for_arrow(
+    member: &SelectionArrowState,
+    zoom: f64,
+) -> RectangleData {
+    if member.arrow.is_fixed_symbol() {
+        return selection_outline_bounds(
+            member.bounds(),
+            zoom,
+            SelectionFrameStyle::Shape.padding(zoom),
+        );
+    }
+    selection_outline_for_arrow_bounds(arrow_bounds(&member.arrow), zoom)
 }
 
 pub(crate) fn selection_outline_for_arrow_bounds(bounds: DrawRect, zoom: f64) -> RectangleData {
@@ -99,7 +110,7 @@ pub(crate) fn selection_outline_for_arrow_bounds(bounds: DrawRect, zoom: f64) ->
             rotation: 0.0,
         },
         zoom,
-        selection_frame_padding_for_members(zoom, 0, 1),
+        SelectionFrameStyle::Linear.padding(zoom),
     )
 }
 
@@ -172,38 +183,6 @@ pub(crate) fn selection_outline_bounds(
         stroke_style: StrokeStyle::Solid,
         corner_radii: CornerRadii::default(),
         opacity: 1.0,
-    }
-}
-
-fn selection_frame_padding(zoom: f64) -> f64 {
-    SELECTION_FRAME_PADDING_PX / zoom.max(0.0001)
-}
-
-pub(crate) fn text_selection_frame_padding(zoom: f64) -> f64 {
-    TEXT_SELECTION_FRAME_PADDING_PX / zoom.max(0.0001)
-}
-
-pub(crate) fn selection_frame_padding_for_members(
-    zoom: f64,
-    selected_rect_count: usize,
-    selected_arrow_count: usize,
-) -> f64 {
-    if selected_rect_count == 0 && selected_arrow_count > 0 {
-        0.0
-    } else {
-        selection_frame_padding(zoom)
-    }
-}
-
-pub(crate) fn selection_corner_handle_outset_for_members(
-    zoom: f64,
-    selected_rect_count: usize,
-    selected_arrow_count: usize,
-) -> f64 {
-    if selected_rect_count == 0 && selected_arrow_count > 0 {
-        SELECTION_ARROW_CORNER_HANDLE_OUTSET_PX / zoom.max(0.0001)
-    } else {
-        0.0
     }
 }
 

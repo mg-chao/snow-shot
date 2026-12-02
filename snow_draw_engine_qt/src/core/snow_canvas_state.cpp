@@ -157,7 +157,8 @@ bool gridConfigsEqual(const SnowGridConfig& lhs, const SnowGridConfig& rhs) {
 Changes diffSnapshots(const Snapshot& previous, const Snapshot& next) {
     return Changes{
         previous.activeTool != next.activeTool,
-        !styleToolbarStatesEqual(previous.styleToolbarState, next.styleToolbarState) ||
+        previous.symbolType != next.symbolType || previous.symbolWidth != next.symbolWidth ||
+            !styleToolbarStatesEqual(previous.styleToolbarState, next.styleToolbarState) ||
             !watermarkConfigsEqual(previous.watermarkConfig, next.watermarkConfig) ||
             !spotlightConfigsEqual(previous.spotlightConfig, next.spotlightConfig),
         !historyStatesEqual(previous.historyState, next.historyState),
@@ -175,8 +176,9 @@ bool readSnapshot(SnowRuntime runtime, SnowViewport viewport, Snapshot* outSnaps
     if (snow_viewport_get_active_tool(runtime, viewport, &snapshot.activeTool) != SNOW_OK) {
         return false;
     }
-    if (snow_viewport_get_style_toolbar_state(runtime, viewport, &snapshot.styleToolbarState) !=
-        SNOW_OK) {
+    if (snow_viewport_get_style_toolbar_state_v3(runtime, viewport, &snapshot.styleToolbarState,
+                                                 &snapshot.symbolType,
+                                                 &snapshot.symbolWidth) != SNOW_OK) {
         return false;
     }
     if (snow_viewport_get_watermark_config(runtime, viewport, &snapshot.watermarkConfig) !=

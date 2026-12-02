@@ -727,7 +727,7 @@ QString drawingShortcutToolIdForItemId(const QString& itemId) {
 }
 
 QString drawingShortcutToolIdForTooltipSource(const QString& source) {
-    if (source == QStringLiteral("Bracket annotation")) {
+    if (source == QStringLiteral("Symbol annotation")) {
         return QStringLiteral("bracket");
     }
     if (source == QStringLiteral("Angle annotation")) {
@@ -1081,8 +1081,7 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                     const auto target = m_styleControls->styleState().showingSelectedBracket
                                             ? SnowCanvasStyleEditTarget::Selection
                                             : SnowCanvasStyleEditTarget::Creation;
-                    static_cast<void>(
-                        submitStyleEdit(SnowCanvasBracketStyleEdit{style, properties, target}));
+                    return submitStyleEdit(SnowCanvasBracketStyleEdit{style, properties, target});
                 },
                 [this](const SnowCanvasTextStyle& style, quint32 properties) {
                     static_cast<void>(submitStyleEdit(SnowCanvasTextEdit{style, properties}));
@@ -1108,6 +1107,7 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                     emit watermarkPreviewChanged(config);
                 },
                 [this]() {
+                    applyCumulativeStyleLayoutMetrics(m_activeStyleControlsWidget);
                     updateToolbarGeometry();
                     emit visibleContentChanged();
                 },
@@ -4712,6 +4712,10 @@ bool ScreenshotToolPalette::handleToolbarWheel(QWheelEvent* event, const QWidget
     const bool angleTarget =
         m_activeTool == Tool::Angle || source == SnowCanvasStyleToolbarSource::SelectedAngle;
     const auto modifiers = event->modifiers();
+    if (m_styleControls->handleSymbolSizeWheel(position, direction)) {
+        event->accept();
+        return true;
+    }
     if (angleTarget && m_styleControls->handleAngleStrokeWidthWheel(position, direction)) {
         m_angleWheelSteps.reset();
         event->accept();
@@ -6788,7 +6792,7 @@ bool ScreenshotToolPalette::addMainToolButtons(const Options& options, QBoxLayou
     }
     if (options.showBracketTool) {
         m_bracketButton =
-            addToolButton("Bracket annotation", custom_outlined_icons::BracketAnnotation());
+            addToolButton("Symbol annotation", custom_outlined_icons::BracketAnnotation());
         m_bracketButton->setObjectName(QStringLiteral("screenshotBracketButton"));
         addButton(m_bracketButton);
         connect(m_bracketButton, &adqt::widgets::AdButton::clicked, this,

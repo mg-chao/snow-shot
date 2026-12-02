@@ -377,13 +377,24 @@ inline bool operator!=(const SnowCanvasCornerRadii& lhs, const SnowCanvasCornerR
     return !(lhs == rhs);
 }
 
-enum class SnowCanvasBracketStyleProperty : quint32 { Stroke = 1, StrokeWidth = 2, All = 3 };
+enum class SnowCanvasSymbolType { Bracket, CheckMark, Cross };
+enum class SnowCanvasBracketStyleProperty : quint32 {
+    Stroke = 1,
+    StrokeWidth = 2,
+    Type = 4,
+    Width = 8,
+    All = 15
+};
 struct SnowCanvasBracketStyle {
     QColor stroke = QColor(0xf5, 0x22, 0x2d);
     double strokeWidth = 2.0;
+    SnowCanvasSymbolType symbolType = SnowCanvasSymbolType::Bracket;
+    double symbolWidth = 24.0;
 };
 inline bool operator==(const SnowCanvasBracketStyle& lhs, const SnowCanvasBracketStyle& rhs) {
-    return lhs.stroke == rhs.stroke && snowCanvasExactDoubleEqual(lhs.strokeWidth, rhs.strokeWidth);
+    return lhs.symbolType == rhs.symbolType && lhs.stroke == rhs.stroke &&
+           snowCanvasExactDoubleEqual(lhs.symbolWidth, rhs.symbolWidth) &&
+           snowCanvasExactDoubleEqual(lhs.strokeWidth, rhs.strokeWidth);
 }
 inline bool operator!=(const SnowCanvasBracketStyle& lhs, const SnowCanvasBracketStyle& rhs) {
     return !(lhs == rhs);

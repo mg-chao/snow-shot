@@ -14164,9 +14164,33 @@ void bracketSettingsAndIcons() {
                 palette.activeTool() == ScreenshotToolPalette::Tool::Bracket,
             "assignable bracket shortcut activates the toolbar tool");
     QCoreApplication::processEvents();
-    require(palette.findChild<QWidget*>(QStringLiteral("screenshotBracketStyleControls")) &&
-                !palette.findChild<QWidget*>(QStringLiteral("screenshotBracketUnitButtonGroup")),
-            "bracket exposes only stroke color and width controls");
+    auto* row = palette.findChild<QWidget*>(QStringLiteral("screenshotBracketStyleControls"));
+    auto* selector = palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolTypeButtonGroup"));
+    auto* types = selector ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
+    QList<QWidget*> rowWidgets;
+    if (row) {
+        for (int i = 0; i < row->layout()->count(); ++i) {
+            if (auto* widget = row->layout()->itemAt(i)->widget())
+                rowWidgets.append(widget);
+        }
+    }
+    auto* separator = palette.findChild<QFrame*>(QStringLiteral("screenshotSymbolSizeSeparator"));
+    auto* size = dynamic_cast<NumericValuePreviewButton*>(
+        palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolSize")));
+    require(separator && size && rowWidgets.last() == size->parentWidget() &&
+                rowWidgets.value(rowWidgets.size() - 2) == separator && separator->isHidden() &&
+                !size->isVisible(),
+            "the trailing size group includes its separator and hides for Bracket");
+    require(selector && types && rowWidgets.value(0) == selector &&
+                qobject_cast<QFrame*>(rowWidgets.value(1)) && types->buttons().size() == 3 &&
+                types->checkedId() == 0,
+            "symbol selector leads the row with Bracket checked");
+    const QStringList labels{QStringLiteral("Bracket"), QStringLiteral("Check Mark"),
+                             QStringLiteral("Cross")};
+    for (int id = 0; id < labels.size(); ++id)
+        require(types->buttons().at(id) == types->button(id) &&
+                    types->button(id)->accessibleName() == labels[id],
+                "symbol buttons follow the declared order and have accessible names");
     require(palette.creationStyleDefaults().bracket.stroke == QColor("#f5222d") &&
                 palette.creationStyleDefaults().bracket.strokeWidth == 2,
             "bracket starts with independent red two-unit strokes");
@@ -14180,14 +14204,78 @@ void bracketSettingsAndIcons() {
         palette.rememberStyleEdit(edit);
         return true;
     });
-    clickStyleControl(palette, "Bracket stroke width 4");
+    types->button(1)->click();
+    require(mask == 4 && emitted.symbolType == SnowCanvasSymbolType::CheckMark &&
+                types->checkedId() == 1,
+            "choosing a symbol sends only its type");
+    require(separator->isVisible() && size->isVisible() && size->value() == 24,
+            "Check Mark starts at 24 px");
+    auto* sizePopup = popoverForTrigger(size);
+    require(sizePopup, "symbol size offers the numeric slider");
+    sizePopup->show();
+    auto* slider = numericSlider(sizePopup->contentWidget());
+    require(slider && slider->minimum() == 6 && slider->maximum() == 83 && slider->value() == 24,
+            "symbol size uses the sequence number slider range");
+    sizePopup->hide();
+    for (double expected : {30., 42., 54., 24.}) {
+        size->click();
+        require(emitted.symbolWidth == expected && emitted.strokeWidth == 2 && mask == 8,
+                "size summary cycles through the sequence-number presets");
+    }
+    clickStyleControl(palette, "Symbol width L (42px)");
+    const QPoint sizeCenter = size->rect().center();
+    QWheelEvent wheel(sizeCenter, size->mapToGlobal(sizeCenter), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    require(palette.handleToolbarWheel(&wheel) && emitted.symbolWidth == 43 &&
+                emitted.strokeWidth == 2,
+            "wheel over the size summary changes only the symbol frame");
+    types->button(0)->click();
+    require(separator->isHidden() && !size->isVisible(),
+            "switching to Bracket hides the separator and controls together");
+    types->button(2)->click();
+    require(separator->isVisible() && size->isVisible() && size->value() == 43,
+            "Cross shares the remembered width");
+    require(types->checkedId() == 2 && !types->button(1)->isChecked(),
+            "symbol selection is exclusive");
+    clickStyleControl(palette, "Symbol stroke width 4");
     require(emitted.strokeWidth == 4 && mask == 2, "width preset only changes width");
-    clickStyleControl(palette, "Bracket stroke color #1677ff");
+    clickStyleControl(palette, "Symbol stroke color #1677ff");
     require(emitted.stroke == QColor("#1677ff") && mask == 1, "color preset only changes color");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Angle);
     palette.setActiveTool(ScreenshotToolPalette::Tool::Bracket);
     require(palette.creationStyleDefaults().bracket == emitted,
             "reused controls retain independent bracket defaults");
+    SnowCanvasStyleToolbarState mixed;
+    mixed.source = SnowCanvasStyleToolbarSource::SelectedBracket;
+    mixed.selectedElementCount = 2;
+    mixed.bracketStyleMixed = static_cast<quint32>(SnowCanvasBracketStyleProperty::Type);
+    palette.setStyleToolbarState(mixed);
+    selector = palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolTypeButtonGroup"));
+    types = selector ? selector->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
+    require(types && types->checkedId() == -1, "mixed symbol selection clears the checked button");
+    types->button(1)->click();
+    require(mask == 4 && types->checkedId() == 1, "one type click resolves mixed symbols");
+    for (const double width : {3.0, 800.0}) {
+        SnowCanvasStyleToolbarState selected;
+        selected.source = SnowCanvasStyleToolbarSource::SelectedBracket;
+        selected.selectedElementCount = 1;
+        selected.bracketStyle.symbolType = SnowCanvasSymbolType::Cross;
+        selected.bracketStyle.symbolWidth = width;
+        palette.setStyleToolbarState(selected);
+        auto* summary = palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolSize"));
+        require(summary && summary->isVisible(), "selected cross shows its width control");
+        const QPoint center = summary->rect().center();
+        const auto step = [&](int direction) {
+            QWheelEvent event(center, summary->mapToGlobal(center), {}, {0, direction * 120},
+                              Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            return palette.handleToolbarWheel(&event);
+        };
+        const int outward = width < 6.0 ? -1 : 1;
+        mask = 0;
+        require(step(outward) && mask == 0, "outward wheel preserves an out-of-range width");
+        require(step(-outward) && mask == 8 && emitted.symbolWidth == (width < 6.0 ? 6.0 : 512.0),
+                "inward wheel returns the selected width to the editable range");
+    }
     auto* bracket =
         palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotBracketButton"));
     auto* angle =
@@ -14200,7 +14288,7 @@ void bracketSettingsAndIcons() {
     const auto svg = bracket->iconRef().descriptor()->svg;
     require(svg.find("1024 1024") != std::string_view::npos &&
                 svg.find("stroke-width=\"72\"") != std::string_view::npos &&
-                svg.find("stroke-linecap=\"round\"") != std::string_view::npos,
+                svg.find("stroke-linejoin=\"round\"") != std::string_view::npos,
             "bracket follows the Ant icon grid, stroke, and rounded detail rules");
     QImage sheet(400, 280, QImage::Format_ARGB32_Premultiplied);
     sheet.fill(Qt::white);
@@ -14246,7 +14334,7 @@ void bracketSettingsAndIcons() {
         require(language.setLanguage(locale), "load bracket translations");
         QCoreApplication::processEvents();
         require(bracket->accessibleName() ==
-                    QCoreApplication::translate("ScreenshotToolPalette", "Bracket annotation"),
+                    QCoreApplication::translate("ScreenshotToolPalette", "Symbol annotation"),
                 "bracket accessible name retranslates with the toolbar");
     }
     require(language.setLanguage(QStringLiteral("en_US")), "restore test language");
@@ -17357,7 +17445,7 @@ void numericSlidersCoverToolbarControls() {
     checkSlider(Tool::Magnifier, "Magnification factor", 1, 10);
     checkSlider(Tool::Magnifier, "Corner radius", 0, 83);
     checkSlider(Tool::Magnifier, "Arrowhead scale", 0.5, 3);
-    checkSlider(Tool::Bracket, "Bracket stroke width", 1, 72);
+    checkSlider(Tool::Bracket, "Symbol stroke width", 1, 72);
     checkSlider(Tool::Angle, "Angle stroke width", 1, 72);
     checkSlider(Tool::Distance, "Distance stroke width", 1, 72);
     checkSlider(Tool::Distance, "Endpoint scale", 0.5, 3);

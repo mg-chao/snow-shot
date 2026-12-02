@@ -536,6 +536,49 @@ pub struct EditorPresentationState {
     pub binding_highlight: Option<BindingHighlightPresentation>,
 }
 
+/// Screen-space layout shared by selection rendering and handle hit testing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionFrameStyle {
+    Shape,
+    Linear,
+    Text,
+}
+
+impl SelectionFrameStyle {
+    pub fn for_members(
+        elements: &[SelectionRectState],
+        arrows: &[SelectionArrowState],
+        single_text: bool,
+    ) -> Self {
+        if single_text && elements.len() == 1 && arrows.is_empty() {
+            Self::Text
+        } else if elements.is_empty()
+            && !arrows.is_empty()
+            && arrows.iter().all(|member| !member.arrow.is_fixed_symbol())
+        {
+            Self::Linear
+        } else {
+            Self::Shape
+        }
+    }
+
+    pub fn padding(self, zoom: f64) -> f64 {
+        let pixels = match self {
+            Self::Shape => 4.0,
+            Self::Linear => 0.0,
+            Self::Text => 14.0,
+        };
+        pixels / zoom.max(0.0001)
+    }
+
+    pub fn corner_handle_outset(self, zoom: f64) -> f64 {
+        match self {
+            Self::Linear => 8.0 / zoom.max(0.0001),
+            Self::Shape | Self::Text => 0.0,
+        }
+    }
+}
+
 /// Whether the generic selection frame and its controls apply to these members.
 pub fn selection_box_visible_for_members(
     selection_elements: &[SelectionRectState],
@@ -545,7 +588,7 @@ pub fn selection_box_visible_for_members(
     selected_item_count != 1
         || !matches!(
             selection_arrows,
-            [arrow] if arrow.arrow.points.len() == 2 || arrow.arrow.is_bracket()
+            [arrow] if (arrow.arrow.points.len() == 2 && !arrow.arrow.is_fixed_symbol()) || arrow.arrow.is_bracket()
         )
 }
 

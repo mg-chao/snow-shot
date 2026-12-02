@@ -960,6 +960,10 @@ bool ScreenshotOverlayInputHandler::handleWheel(ScreenshotOverlayWindow* overlay
         return canvas->adjustMagnifierFromWheel(event);
     const int deltaY =
         !event.pixelDelta().isNull() ? event.pixelDelta().y() : event.angleDelta().y();
+    if (deltaY && canvas && m_context.interaction.activeTool() == ScreenshotActiveTool::Bracket &&
+        canvas->canvasBracketStyle().symbolType != SnowCanvasSymbolType::Bracket)
+        return event.modifiers() == Qt::NoModifier &&
+               m_context.actions.stepStrokeWidth(deltaY > 0 ? 1 : -1);
     if (deltaY != 0 &&
         snow_shot::presentation::strokeWidthWheelTarget(m_context.interaction.activeTool())) {
         return m_context.actions.stepStrokeWidth(deltaY > 0 ? 1 : -1);

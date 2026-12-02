@@ -102,17 +102,21 @@ pub(crate) fn resize_snap_anchors_for_sign(sign: f64) -> Vec<SnapAxisAnchor> {
     }
 }
 
-pub(crate) fn square_constrained_rectangle_end(start: Point<f64>, end: Point<f64>) -> Point<f64> {
+pub(crate) fn aspect_constrained_rectangle_end(
+    start: Point<f64>,
+    end: Point<f64>,
+    ratio: f64,
+) -> Point<f64> {
     let dx = end.x - start.x;
     let dy = end.y - start.y;
-    let side = dx.abs().max(dy.abs());
-    if side <= 0.0 {
+    let width = dx.abs().max(dy.abs() * ratio);
+    if width <= 0.0 {
         return end;
     }
 
     Point {
-        x: start.x + constraint_axis_sign(dx, dy) * side,
-        y: start.y + constraint_axis_sign(dy, dx) * side,
+        x: start.x + constraint_axis_sign(dx, dy) * width,
+        y: start.y + constraint_axis_sign(dy, dx) * (width / ratio),
     }
 }
 
@@ -175,7 +179,7 @@ pub(crate) fn selection_outline(rect: &RectangleData, zoom: f64) -> RectangleDat
 }
 
 pub(crate) fn selection_outline_bounds(bounds: &SelectionBounds, zoom: f64) -> RectangleData {
-    let padding = selection_frame_padding(zoom);
+    let padding = SelectionFrameStyle::Shape.padding(zoom);
     RectangleData {
         text_element_id: None,
         stroke_rendering_seed: 0,

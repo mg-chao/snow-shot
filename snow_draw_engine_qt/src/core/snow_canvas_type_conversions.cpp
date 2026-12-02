@@ -575,11 +575,15 @@ SnowShapeStyle toEngineShapeStyle(const SnowCanvasShapeStyle& style) {
 }
 
 bool validBracketStyle(const SnowCanvasBracketStyle& style) {
-    return style.stroke.isValid() && std::isfinite(style.strokeWidth) && style.strokeWidth >= 1.0 &&
+    return enumInRange(style.symbolType, SnowCanvasSymbolType::Bracket,
+                       SnowCanvasSymbolType::Cross) &&
+           style.stroke.isValid() && std::isfinite(style.strokeWidth) && style.strokeWidth >= 1.0 &&
            style.strokeWidth <= 72.0;
 }
-SnowCanvasBracketStyle toCanvasBracketStyle(const SnowBracketStyle& style) {
-    return {toQColor(style.stroke), style.stroke_width};
+SnowCanvasBracketStyle toCanvasBracketStyle(const SnowBracketStyle& style,
+                                            SnowSymbolType symbolType, double symbolWidth) {
+    return {toQColor(style.stroke), style.stroke_width,
+            static_cast<SnowCanvasSymbolType>(symbolType), symbolWidth};
 }
 SnowBracketStyle toEngineBracketStyle(const SnowCanvasBracketStyle& style) {
     return {toEngineColor(style.stroke), style.strokeWidth};
@@ -764,7 +768,9 @@ SnowSerialNumberStyle toEngineSerialNumberStyle(const SnowCanvasSerialNumberStyl
     return engineStyle;
 }
 
-SnowCanvasStyleToolbarState toCanvasStyleToolbarState(const SnowStyleToolbarState& state) {
+SnowCanvasStyleToolbarState toCanvasStyleToolbarState(const SnowStyleToolbarState& state,
+                                                      SnowSymbolType symbolType,
+                                                      double symbolWidth) {
     return SnowCanvasStyleToolbarState{
         toCanvasStyleToolbarSource(state.source),
         state.selected_element_count,
@@ -786,7 +792,7 @@ SnowCanvasStyleToolbarState toCanvasStyleToolbarState(const SnowStyleToolbarStat
         toCanvasDistanceStyle(state.distance_style),
         state.distance_style_mixed,
         toCanvasAngleStyle(state.angle_style),
-        toCanvasBracketStyle(state.bracket_style),
+        toCanvasBracketStyle(state.bracket_style, symbolType, symbolWidth),
         state.angle_style_mixed,
         state.bracket_style_mixed,
         state.distance_measured_length,

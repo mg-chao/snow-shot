@@ -8,7 +8,7 @@ use snow_draw_engine_document::{
 use snow_draw_engine_interaction::{CursorStyle, Modifiers};
 
 use crate::{
-    SelectionArrowState, SelectionBounds, SelectionRectState,
+    SelectionArrowState, SelectionBounds, SelectionFrameStyle, SelectionRectState,
     state::{
         ArrowEditMode, ArrowHitTarget, AxisAlignedBounds, RectCorner, ResizeHandle,
         SelectionEditMode, SelectionHitTarget,

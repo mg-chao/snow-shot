@@ -7,6 +7,8 @@ namespace snow_canvas_state {
 struct Snapshot {
     SnowActiveTool activeTool = SNOW_ACTIVE_TOOL_SHAPE;
     SnowStyleToolbarState styleToolbarState{};
+    SnowSymbolType symbolType = SNOW_SYMBOL_BRACKET;
+    double symbolWidth = 24.0;
     SnowWatermarkConfig watermarkConfig{};
     SnowSpotlightConfig spotlightConfig{};
     SnowHistoryState historyState{};

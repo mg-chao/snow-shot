@@ -56,19 +56,20 @@ impl Editor {
                 });
             }
 
-            self.state.interaction = InteractionState::EditingSelection(
-                self.begin_selection_edit_state(BeginSelectionEditRequest {
-                    original_magnifiers: state.original_magnifiers,
-                    pointer_id: event.pointer_id,
-                    button: state.button,
-                    original_elements: state.original_elements,
-                    original_arrows: state.original_arrows,
-                    original_bounds: state.original_bounds,
-                    target: SelectionHitTarget::Move,
-                    canvas_point: state.start_canvas_position,
-                    frame_padding_override: None,
-                }),
-            );
+            self.state.interaction =
+                InteractionState::EditingSelection(self.begin_selection_edit_state(
+                    document,
+                    BeginSelectionEditRequest {
+                        original_magnifiers: state.original_magnifiers,
+                        pointer_id: event.pointer_id,
+                        button: state.button,
+                        original_elements: state.original_elements,
+                        original_arrows: state.original_arrows,
+                        original_bounds: state.original_bounds,
+                        target: SelectionHitTarget::Move,
+                        canvas_point: state.start_canvas_position,
+                    },
+                ));
             if let InteractionState::EditingSelection(active) = &mut self.state.interaction {
                 active.duplicate = state.duplicate;
             }

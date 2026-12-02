@@ -226,8 +226,8 @@ impl Editor {
         } else {
             None
         };
-        let mut transaction = Transaction::new(if arrow.is_bracket() {
-            "create bracket"
+        let mut transaction = Transaction::new(if arrow.symbol_type().is_some() {
+            "create symbol"
         } else if arrow.is_angle() {
             "create angle"
         } else if arrow.is_distance() {
@@ -1021,7 +1021,7 @@ impl Editor {
         event: PointerEvent,
     ) -> Result<InteractionOutput, ErrorCode> {
         if self.state.active_tool == ActiveTool::Bracket {
-            return self.process_bracket_creation_pointer_event(document, event);
+            return self.process_symbol_creation_pointer_event(document, event);
         }
         if self.state.active_tool == ActiveTool::Angle {
             return self.process_angle_creation_pointer_event(document, event);

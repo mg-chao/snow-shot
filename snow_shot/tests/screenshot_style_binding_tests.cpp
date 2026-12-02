@@ -1877,6 +1877,19 @@ void runBracketStyleBindingTests() {
                 "bracket boundary wheel is consumed without duplicate edits or saves");
     }
 
+    auto mark = canvas.canvasBracketStyle();
+    mark.symbolType = SnowCanvasSymbolType::CheckMark;
+    require(canvas.commitStyleEdit(
+                SnowCanvasBracketStyleEdit{mark, 4, SnowCanvasStyleEditTarget::Selection}),
+            "convert the selected bracket to a check mark");
+    const auto markWidth = canvas.canvasBracketStyle().symbolWidth;
+    const int previousSaves = saves;
+    require(hostWheel(0, 120) && canvas.canvasBracketStyle().symbolWidth == markWidth + 1 &&
+                canvas.canvasBracketStyle().strokeWidth == mark.strokeWidth &&
+                palette.creationStyleDefaults().bracket.symbolWidth == markWidth + 1 &&
+                saves == previousSaves + 1,
+            "a host wheel updates selected and future mark widths once");
+
     require(canvas.setCanvasTool(SnowCanvasTool::Select), "select bracket opacity");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Select);
     require(canvas.setSelectedOpacity(0.25), "change bracket opacity independently of stroke");

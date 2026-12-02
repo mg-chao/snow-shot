@@ -21,6 +21,10 @@ class SnowCanvasCursorController final {
     using CrosshairCursorFactory = std::function<QCursor(qreal devicePixelRatio)>;
     void setCrosshairCursorFactory(CrosshairCursorFactory factory);
     void setEngineCursor(SnowCursorStyle style);
+    void setSymbolHoverCursor(std::optional<SnowCursorStyle> style);
+    bool hasHostCursor() const {
+        return m_hostCursor.has_value();
+    }
     void configureStrokeCursor(double diameter, const std::optional<QColor>& color);
     void configureSerialNumberCursor(const SnowCanvasSceneItem* preview, double zoom = 1.0);
     void refreshDevicePixelRatio(qreal devicePixelRatio);
@@ -33,6 +37,7 @@ class SnowCanvasCursorController final {
 
     QWidget& m_widget;
     std::optional<SnowCursorStyle> m_engineCursorStyle;
+    std::optional<SnowCursorStyle> m_symbolHoverCursor;
     double m_strokeDiameter = 2.0;
     std::optional<QColor> m_strokeColor;
     qreal m_cursorDevicePixelRatio = 0.0;

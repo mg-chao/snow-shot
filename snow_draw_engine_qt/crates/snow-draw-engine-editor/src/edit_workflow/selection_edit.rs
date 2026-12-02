@@ -20,27 +20,22 @@ struct SelectionResizePolicy {
 impl Editor {
     pub(crate) fn begin_selection_edit_state(
         &self,
+        document: &DocumentModel,
         request: BeginSelectionEditRequest,
     ) -> EditSelectionState {
-        let original_element_count = request.original_elements.len();
-        let original_arrow_count = request.original_arrows.len();
         let mode = match request.target {
             SelectionHitTarget::Move => SelectionEditMode::Move {
                 start_canvas_position: request.canvas_point,
             },
             SelectionHitTarget::Resize(handle) => {
-                let frame_padding = request.frame_padding_override.unwrap_or_else(|| {
-                    selection_frame_padding_for_members(
-                        self.camera().zoom,
-                        original_element_count,
-                        original_arrow_count,
-                    )
-                });
-                let corner_handle_outset = selection_corner_handle_outset_for_members(
-                    self.camera().zoom,
-                    original_element_count,
-                    original_arrow_count,
+                let frame = self.selection_frame_style(
+                    document,
+                    &request.original_elements,
+                    &request.original_arrows,
                 );
+                let zoom = self.camera().zoom;
+                let frame_padding = frame.padding(zoom);
+                let corner_handle_outset = frame.corner_handle_outset(zoom);
                 let handle_center = selection_resize_handle_center_for_handle(
                     &request.original_bounds,
                     frame_padding,
@@ -785,10 +780,22 @@ impl Editor {
             })
             .fold(0.0, f64::max);
 
+        // Use the mark's own axes so rotating it cannot change its minimum resize scale.
+        let mark_minimum_scale = arrows
+            .iter()
+            .filter_map(|member| {
+                let arrow = &member.arrow;
+                let ratio = arrow.symbol_type()?.aspect_ratio()?;
+                let width = point_distance(arrow.start(), arrow.end());
+                let shorter_side = width.min(width / ratio);
+                Some(MIN_RECT_SIZE / shorter_side.max(MIN_RECT_SIZE))
+            })
+            .reduce(f64::max);
+        let contains_mark = mark_minimum_scale.is_some();
         SelectionResizePolicy {
-            force_aspect_lock: contains_serial_number || scales_text,
+            force_aspect_lock: contains_serial_number || scales_text || contains_mark,
             allow_flip: !contains_text && !contains_serial_number,
-            minimum_scale,
+            minimum_scale: minimum_scale.max(mark_minimum_scale.unwrap_or(0.0)),
             derive_bounds_from_members: contains_text
                 || contains_serial_number
                 || !arrows.is_empty(),

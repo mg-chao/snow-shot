@@ -406,6 +406,18 @@ impl Engine {
             .serial_number_toolbar_state(&self.model, &slot.view))
     }
 
+    pub fn viewport_symbol_cursor_preview(
+        &self,
+        id: ViewportId,
+        position: Point<f64>,
+        modifiers: snow_draw_engine_interaction::Modifiers,
+    ) -> Result<Option<snow_draw_engine_editor::SymbolCursorPreview>, ErrorCode> {
+        let slot = self.viewport_slot(id)?;
+        Ok(self
+            .editor
+            .symbol_cursor_preview(&self.model, &slot.view, position, modifiers))
+    }
+
     pub fn viewport_serial_number_cursor_preview(
         &self,
         id: ViewportId,

@@ -235,24 +235,8 @@
             <translation>Bold</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>Bracket annotation</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color</source>
-            <translation>Bracket stroke color</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color %1</source>
-            <translation>Bracket stroke color %1</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width</source>
-            <translation>Bracket stroke width</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width %1</source>
-            <translation>Bracket stroke width %1</translation>
+            <source>Bracket</source>
+            <translation>Bracket</translation>
         </message>
         <message>
             <source>Brightness</source>
@@ -339,6 +323,10 @@
             <translation>Center vertically</translation>
         </message>
         <message>
+            <source>Check Mark</source>
+            <translation>Check Mark</translation>
+        </message>
+        <message>
             <source>Chinese numerals</source>
             <translation>Chinese numerals</translation>
         </message>
@@ -405,6 +393,10 @@
         <message>
             <source>Could not save the annotation template</source>
             <translation>Could not save the annotation template</translation>
+        </message>
+        <message>
+            <source>Cross</source>
+            <translation>Cross</translation>
         </message>
         <message>
             <source>Crosshatched fill</source>
@@ -1465,6 +1457,38 @@
         <message>
             <source>Subtract screenshot region</source>
             <translation>Subtract screenshot region</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Symbol annotation</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color</source>
+            <translation>Symbol stroke color</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color %1</source>
+            <translation>Symbol stroke color %1</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width</source>
+            <translation>Symbol stroke width</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width %1</source>
+            <translation>Symbol stroke width %1</translation>
+        </message>
+        <message>
+            <source>Symbol type</source>
+            <translation>Symbol type</translation>
+        </message>
+        <message>
+            <source>Symbol width</source>
+            <translation>Symbol width</translation>
+        </message>
+        <message>
+            <source>Symbol width %1 (%2px)</source>
+            <translation>Symbol width %1 (%2px)</translation>
         </message>
         <message>
             <source>Table recognition</source>

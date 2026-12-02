@@ -800,6 +800,9 @@ impl Editor {
         arrow_id: ElementId,
         arrow: &ArrowData,
     ) -> Vec<ArrowHandleState> {
+        if arrow.is_fixed_symbol() {
+            return Vec::new();
+        }
         let mut handles = Vec::new();
         let points = arrow.global_points();
         let hovered = self
@@ -923,6 +926,9 @@ impl Editor {
         arrow: &ArrowData,
         canvas_point: Point<f64>,
     ) -> Option<ArrowHitTarget> {
+        if arrow.is_fixed_symbol() {
+            return None;
+        }
         let handle_tolerance = selection_handle_hit_size(self.camera().zoom) / 2.0;
         let visual_radius = selection_handle_size(self.camera().zoom) * 1.25 / 2.0;
         let points = arrow.global_points();

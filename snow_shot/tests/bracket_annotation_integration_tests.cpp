@@ -23,7 +23,10 @@ void integration() {
     auto style = defaults.bracket;
     style.stroke = QColor(20, 70, 190, 160);
     style.strokeWidth = 6;
-    require(persistScreenshotCanvasStyleEdit(SnowCanvasBracketStyleEdit{style, 3}),
+    style.symbolWidth = 42;
+    style.symbolType = SnowCanvasSymbolType::CheckMark;
+    require(persistScreenshotCanvasStyleEdit(SnowCanvasBracketStyleEdit{
+                style, static_cast<quint32>(SnowCanvasBracketStyleProperty::All)}),
             "persist independent bracket defaults");
     const auto restored = screenshotCanvasToolStyleDefaults();
     require(restored.bracket == style && restored.angle == defaults.angle &&
@@ -68,18 +71,32 @@ void integration() {
             "bracket accepts an assigned shortcut");
     require(screenshotQuickSelectionDisabledTools({"bracket"}).contains(SnowCanvasTool::Bracket),
             "quick selection policy supports bracket");
-    SnowCanvasRuntime runtime;
+    SnowCanvasRuntimeConfig config;
+    config.styleDefaults = restored;
+    SnowCanvasRuntime runtime(config);
     SnowCanvasRuntimeEditor editor(runtime, SnowCanvasTool::Bracket);
     require(editor.isValid(), "headless bracket editor");
+    require(editor.canvasStyleToolbarState().bracketStyle == style,
+            "runtime inherits the saved symbol type and stroke");
     const auto patch = [&](const QJsonObject& value) {
         return app::mcp::mcpStylePatch(editor, editor, {{"target", "bracket"}, {"style", value}});
     };
+    require(patch({{"symbol_type", "cross"}}) &&
+                editor.canvasStyleToolbarState().bracketStyle.symbolType ==
+                    SnowCanvasSymbolType::Cross,
+            "MCP switches symbol type");
+    require(patch({{"symbol_width", 512}}) &&
+                editor.canvasStyleToolbarState().bracketStyle.symbolWidth == 512 &&
+                editor.canvasStyleToolbarState().bracketStyle.strokeWidth == 6,
+            "MCP updates only symbol width");
     require(patch({{"stroke_width", 72}}) &&
                 editor.canvasStyleToolbarState().bracketStyle.strokeWidth == 72,
             "MCP style reaches bracket defaults");
     for (const auto& invalid :
-         {QJsonObject{{"stroke_width", 0}}, QJsonObject{{"stroke_width", 73}},
-          QJsonObject{{"unit", "degrees"}}, QJsonObject{{"fill", QJsonArray{0, 0, 0, 255}}}})
+         {QJsonObject{{"symbol_width", 5}}, QJsonObject{{"symbol_width", 513}},
+          QJsonObject{{"symbol_type", "unknown"}}, QJsonObject{{"stroke_width", 0}},
+          QJsonObject{{"stroke_width", 73}}, QJsonObject{{"unit", "degrees"}},
+          QJsonObject{{"fill", QJsonArray{0, 0, 0, 255}}}})
         require(!patch(invalid), "invalid bracket properties reject atomically");
 }
 } // namespace

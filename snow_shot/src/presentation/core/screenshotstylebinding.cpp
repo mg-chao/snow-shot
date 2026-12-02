@@ -171,6 +171,9 @@ bool stepScreenshotStyle(ScreenshotToolPalette& palette, SnowCanvasWidget& canva
         canvas.canvasStyleToolbarState().source == SnowCanvasStyleToolbarSource::SelectedAngle) {
         return canvas.adjustAngleValue(direction * (fine ? 0.1 : 1.0) * std::numbers::pi / 180.0);
     }
+    if (canvas.canvasTool() == SnowCanvasTool::Bracket &&
+        canvas.canvasBracketStyle().symbolType != SnowCanvasSymbolType::Bracket)
+        return canvas.stepSymbolWidth(direction);
     const auto activeTool = activeToolForCanvasTool(canvas.canvasTool());
     if (activeTool && strokeWidthWheelTarget(*activeTool))
         return palette.stepStrokeWidth(direction);

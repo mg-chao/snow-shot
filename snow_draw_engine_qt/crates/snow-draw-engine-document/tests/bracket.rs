@@ -162,3 +162,81 @@ fn bracket_edits_preserve_unmoved_points_and_reject_coincident_endpoints() {
     let serialized = serde_json::to_string(&b).unwrap();
     assert_eq!(serde_json::from_str::<ArrowData>(&serialized).unwrap(), b);
 }
+
+#[test]
+fn symbol_conversion_uses_curve_extrema_and_carries_only_an_unedited_brackets_width() {
+    for controls in [
+        [point(0., 0.), point(80., 100.), point(0., 200.)],
+        [point(10., -20.), point(-105., 135.), point(190., 80.)],
+    ] {
+        let mut bracket = brace(controls);
+        bracket.rotation = 0.9;
+        bracket.opacity = 0.65;
+        let bounds = bracket_geometry_bounds(&bracket);
+        let width = bounds.width().min(bounds.height());
+        for stroke in [1., 72.] {
+            bracket.stroke_width = stroke;
+            let check = converted_symbol(&bracket, SymbolType::CheckMark).unwrap();
+            validate_arrow(&check).unwrap();
+            let rect = ElementData::Arrow(check.clone()).state_rect();
+            assert!(
+                (rect.center_x() - bounds.center_x()).abs() < 1e-8
+                    && (rect.center_y() - bounds.center_y()).abs() < 1e-8
+            );
+            assert!(
+                (rect.width() - width).abs() < 1e-8 && (rect.height() - width * 0.75).abs() < 1e-8
+            );
+            assert_eq!(check.rotation, 0.);
+            assert_eq!(check.opacity, 0.65);
+            let fitted = converted_symbol(&check, SymbolType::Bracket).unwrap();
+            let fitted: ArrowData =
+                serde_json::from_slice(&serde_json::to_vec(&fitted).unwrap()).unwrap();
+            let moved = bracket_with_moved_points(&fitted, &[0, 1, 2], point(11., -7.)).unwrap();
+            let cross = converted_symbol(&moved, SymbolType::Cross).unwrap();
+            assert!((ElementData::Arrow(cross).state_rect().width() - width).abs() < 1e-8);
+            let edited = bracket_with_moved_points(&moved, &[1], point(14., 5.)).unwrap();
+            assert_eq!(edited.symbol_reference_width, None);
+            let updated = bracket_geometry_bounds(&edited);
+            let cross = converted_symbol(&edited, SymbolType::Cross).unwrap();
+            assert!(
+                (ElementData::Arrow(cross).state_rect().width()
+                    - updated.width().min(updated.height()))
+                .abs()
+                    < 1e-8
+            );
+        }
+    }
+    let flat = brace([point(0., 0.), point(0., 30.), point(0., 80.)]);
+    assert!(converted_symbol(&flat, SymbolType::Cross).is_none());
+}
+
+#[test]
+fn symbol_cross_hits_only_its_two_visible_diagonals() {
+    let cross = new_symbol_mark(
+        SymbolType::Cross,
+        point(0., 0.),
+        80.,
+        0.,
+        ColorRgba8 {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+        2.,
+    )
+    .unwrap();
+    for x in [-32., 0., 32.] {
+        for y in [x, -x] {
+            assert!(arrow_hit_test(&cross, point(x, y), 0.));
+        }
+    }
+    for p in [
+        point(0., -40.),
+        point(0., 40.),
+        point(-40., 0.),
+        point(40., 0.),
+    ] {
+        assert!(!arrow_hit_test(&cross, p, 1.));
+    }
+}
