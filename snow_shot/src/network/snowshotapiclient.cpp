@@ -134,6 +134,11 @@ void applyCustomReasoning(QJsonObject& body, const QString& provider, bool enabl
         body.insert(QStringLiteral("thinking"),
                     QJsonObject{{QStringLiteral("type"), enabled ? QStringLiteral("enabled")
                                                                  : QStringLiteral("disabled")}});
+    } else if (!enabled &&
+               (provider == QStringLiteral("kimi") || provider == QStringLiteral("gemini") ||
+                provider == QStringLiteral("glm"))) {
+        // These providers' current models always reason, so Off requests their minimum effort.
+        body.insert(QStringLiteral("reasoning_effort"), QStringLiteral("low"));
     }
 }
 
@@ -591,7 +596,7 @@ struct SnowShotApiClient::Request {
     ReasoningProgress reasoningProgress;
     bool reasoningActive = false;
     bool reasoningEnded = false;
-    std::shared_ptr<SnowShotTableVisionConversation> expertTableConversation;
+    std::shared_ptr<SnowShotTableVisionConversation> preservedReasoningConversation;
     QString reasoningContent;
     QPointer<QNetworkReply> reply;
     void retainReply(QNetworkReply* value) {
@@ -1818,8 +1823,12 @@ SnowShotApiClient::RequestToken SnowShotApiClient::streamImageRequest(
     state->absoluteDeadline = absoluteDeadline;
     state->model = model;
     state->format = format;
-    if (custom == nullptr && snowShotExpertModelId(model) && !correction)
-        state->expertTableConversation = conversation;
+    const bool preserveReasoning = custom == nullptr
+                                       ? snowShotExpertModelId(model)
+                                       : custom->provider == QStringLiteral("kimi") ||
+                                             custom->provider == QStringLiteral("glm");
+    if (!correction && preserveReasoning)
+        state->preservedReasoningConversation = conversation;
     m_requests.insert(token, state);
     auto* deadline = new QTimer(this);
     deadline->setSingleShot(true);
@@ -2291,10 +2300,10 @@ void SnowShotApiClient::drainChatStream(RequestToken token) {
                 return;
             }
             content += deltaContent.toString();
-            if (current->expertTableConversation || current->reasoningProgress) {
+            if (current->preservedReasoningConversation || current->reasoningProgress) {
                 const QString reasoning =
                     delta.value(QStringLiteral("reasoning_content")).toString();
-                if (current->expertTableConversation)
+                if (current->preservedReasoningConversation)
                     current->reasoningContent += reasoning;
                 hasReasoning |= !reasoning.isEmpty();
             }
@@ -2530,8 +2539,9 @@ void SnowShotApiClient::finishTranslation(RequestToken token, SnowShotTranslatio
     }
     if (request->freeTranslation && !result.cancelled && !result.succeeded())
         result.error = snow_shot::translation::freeTranslationErrorText();
-    if (request->expertTableConversation && result.succeeded())
-        request->expertTableConversation->m_reasoningContent = std::move(request->reasoningContent);
+    if (request->preservedReasoningConversation && result.succeeded())
+        request->preservedReasoningConversation->m_reasoningContent =
+            std::move(request->reasoningContent);
     request->report(result.cancelled     ? QStringLiteral("cancelled")
                     : result.succeeded() ? QStringLiteral("succeeded")
                                          : QStringLiteral("failed"),

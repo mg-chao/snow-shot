@@ -21,6 +21,7 @@
 #include <QNetworkReply>
 #include <memory>
 #include <QEvent>
+#include <QHash>
 #include <QApplication>
 #include "antd_icons.h"
 #include <QLabel>
@@ -627,6 +628,7 @@ void CustomAiModelsSettingsWidget::translateModal() {
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget", "Reasoning support"),
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget", "Concurrency"),
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget", "Provider type")};
+        const QString provider = m_provider->currentValue().toString();
         const char* descriptions[] = {
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget",
                               "The model name displayed in Snow Shot"),
@@ -640,22 +642,26 @@ void CustomAiModelsSettingsWidget::translateModal() {
                               "API URL"),
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget",
                               "Allow this model to convert images to Markdown and HTML"),
-            m_provider->currentValue() == QStringLiteral("openai")
+            provider == QStringLiteral("openai")
                 ? QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget",
                                     "Reasoning is controlled by the model for the OpenAI provider")
                 : QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget",
-                                    "Explicitly enable or disable reasoning in model requests"),
+                                    "Allow reasoning when on. When off, disable reasoning or use "
+                                    "the lowest supported effort"),
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget",
                               "Maximum simultaneous translation and image conversion requests "
                               "for this model (1-16)"),
             QT_TRANSLATE_NOOP("CustomAiModelsSettingsWidget",
                               "Select the provider whose reasoning controls this API uses")};
-        m_formFields[5]->setFieldEnabled(m_provider->currentValue() != QStringLiteral("openai"));
+        m_formFields[5]->setFieldEnabled(provider != QStringLiteral("openai"));
         const QSignalBlocker providerBlocker(m_provider);
         m_formFields[7]->setChoices({{QStringLiteral("openai"), {}, tr("OpenAI")},
                                      {QStringLiteral("qwen"), {}, tr("Qwen")},
                                      {QStringLiteral("deepseek"), {}, tr("DeepSeek")},
-                                     {QStringLiteral("doubao"), {}, tr("Doubao")}});
+                                     {QStringLiteral("doubao"), {}, tr("Doubao")},
+                                     {QStringLiteral("kimi"), {}, tr("Kimi")},
+                                     {QStringLiteral("gemini"), {}, tr("Gemini")},
+                                     {QStringLiteral("glm"), {}, tr("GLM")}});
         for (size_t i = 0; i < m_fields.size(); ++i) {
             auto metadata = m_formFields[i]->metadata();
             metadata.label = {"CustomAiModelsSettingsWidget", labels[i]};
@@ -666,7 +672,13 @@ void CustomAiModelsSettingsWidget::translateModal() {
                                                           "Enter or select a model ID")};
             m_formFields[i]->setMetadata(metadata);
         }
-        m_inputs[1]->setPlaceholderText(QStringLiteral("https://api.openai.com/v1"));
+        static const QHash<QString, QString> baseUrlHints{
+            {QStringLiteral("kimi"), QStringLiteral("https://api.moonshot.ai/v1")},
+            {QStringLiteral("gemini"),
+             QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai")},
+            {QStringLiteral("glm"), QStringLiteral("https://api.z.ai/api/paas/v4")}};
+        m_inputs[1]->setPlaceholderText(
+            baseUrlHints.value(provider, QStringLiteral("https://api.openai.com/v1")));
         m_modelFetchStatus->setText(
             m_modelFetchStatus->property("fetchFailed").toBool()
                 ? tr("Unable to fetch models. Enter a model ID or reopen the list to retry")

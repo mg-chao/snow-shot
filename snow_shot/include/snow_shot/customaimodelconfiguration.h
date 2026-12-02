@@ -61,7 +61,9 @@ inline CustomAiModelUrlError customAiModelUrlError(const QString& value) {
 inline bool validCustomAiModel(const CustomAiModelConfiguration& value) {
     const bool providerValid =
         value.provider == QStringLiteral("openai") || value.provider == QStringLiteral("qwen") ||
-        value.provider == QStringLiteral("deepseek") || value.provider == QStringLiteral("doubao");
+        value.provider == QStringLiteral("deepseek") ||
+        value.provider == QStringLiteral("doubao") || value.provider == QStringLiteral("kimi") ||
+        value.provider == QStringLiteral("gemini") || value.provider == QStringLiteral("glm");
     return providerValid && !QUuid(value.id).isNull() &&
            QUuid(value.id).toString(QUuid::WithoutBraces) == value.id && !value.name.isEmpty() &&
            !value.model.isEmpty() && !value.apiKey.contains(u'\r') &&

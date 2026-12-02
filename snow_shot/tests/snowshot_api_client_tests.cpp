@@ -1610,13 +1610,47 @@ void customProvidersControlReasoningAcrossWorkflows() {
     image.setDevicePixelRatio(2.0);
     const QByteArray expectedPng = snow_shot::image_codec::encodePng(image, 6);
     const auto pngPrefix = QStringLiteral("data:image/png;base64,");
-    for (const auto& provider : {QStringLiteral("openai"), QStringLiteral("qwen"),
-                                 QStringLiteral("deepseek"), QStringLiteral("doubao")}) {
+    const QJsonObject lowEffort{{QStringLiteral("reasoning_effort"), QStringLiteral("low")}};
+    const QJsonObject thinkingOn{
+        {QStringLiteral("thinking"),
+         QJsonObject{{QStringLiteral("type"), QStringLiteral("enabled")}}}};
+    const QJsonObject thinkingOff{
+        {QStringLiteral("thinking"),
+         QJsonObject{{QStringLiteral("type"), QStringLiteral("disabled")}}}};
+    struct ProviderCase {
+        const char* provider;
+        const char* modelId;
+        QJsonObject on;
+        QJsonObject off;
+        bool preservesReasoning = false;
+    };
+    const ProviderCase cases[] = {{"openai", "provider-model", {}, {}},
+                                  {"qwen",
+                                   "provider-model",
+                                   {{QStringLiteral("enable_thinking"), true}},
+                                   {{QStringLiteral("enable_thinking"), false}}},
+                                  {"deepseek", "provider-model", thinkingOn, thinkingOff},
+                                  {"doubao", "provider-model", thinkingOn, thinkingOff},
+                                  {"kimi", "kimi-k3.1-pro", {}, lowEffort, true},
+                                  {"gemini", "gemini-4-argon", {}, lowEffort},
+                                  {"gemini", "gemini-4-carbon", {}, lowEffort},
+                                  {"gemini", "gemini-4-hydrogen", {}, lowEffort},
+                                  {"gemini", "gemini-4-neon", {}, lowEffort},
+                                  {"glm", "glm-5.4", {}, lowEffort, true},
+                                  {"kimi", "deployment-alias", {}, lowEffort, true},
+                                  {"gemini", "deployment-alias", {}, lowEffort},
+                                  {"glm", "deployment-alias", {}, lowEffort, true}};
+    enum Workflow { Translation, Markdown, Html, Table, TableCorrection, Formula };
+    for (const auto& test : cases) {
+        model.provider = QString::fromLatin1(test.provider);
+        model.model = QString::fromLatin1(test.modelId);
         for (const bool enabled : {false, true}) {
-            model.provider = provider;
             model.supportsReasoning = enabled;
             client.setCustomModels({model});
-            for (int workflow = 0; workflow < 5; ++workflow) {
+            auto conversation = std::make_shared<SnowShotTableVisionConversation>();
+            QString firstAnswer;
+            for (const auto workflow :
+                 {Translation, Markdown, Html, Table, TableCorrection, Formula}) {
                 bool done = false;
                 const auto finished = [&](const auto& result) {
                     require(result.succeeded(), "provider matrix request completes successfully");
@@ -1624,19 +1658,23 @@ void customProvidersControlReasoningAcrossWorkflows() {
                 };
                 const auto index = static_cast<int>(server.streams.size());
                 SnowShotApiClient::RequestToken token = 0;
-                if (workflow == 0) {
+                if (workflow == Translation) {
                     token = client.streamTranslation(
                         {model.selectionId(), {}, {}, QStringLiteral("Hello")}, &client,
                         [](const QString&) {}, finished);
-                } else if (workflow <= 2) {
+                } else if (workflow == Markdown || workflow == Html) {
                     token = client.streamImageConversion(
                         {model.selectionId(), image,
-                         workflow == 1 ? SnowShotImageConversionFormat::Markdown
-                                       : SnowShotImageConversionFormat::Html},
+                         workflow == Markdown ? SnowShotImageConversionFormat::Markdown
+                                              : SnowShotImageConversionFormat::Html},
                         &client, [](const QString&) {}, finished);
-                } else if (workflow == 3) {
-                    token =
-                        client.extractTableVision(image, model.selectionId(), &client, finished);
+                } else if (workflow == Table) {
+                    token = client.streamTableVision(
+                        image, model.selectionId(), conversation, &client,
+                        [&](const QString& text) { firstAnswer += text; }, finished);
+                } else if (workflow == TableCorrection) {
+                    token = client.correctTableVision(
+                        conversation, firstAnswer, &client, [](const QString&) {}, finished);
                 } else {
                     token =
                         client.extractLatexVision(image, model.selectionId(), &client, finished);
@@ -1645,29 +1683,24 @@ void customProvidersControlReasoningAcrossWorkflows() {
                 translation_tests::waitUntil([&] { return server.streams.size() == index + 1; },
                                              "provider matrix request reaches the server");
                 const auto body = server.streams[index].body;
-                require(body.value(QStringLiteral("model")) == model.model &&
-                            body.value(QStringLiteral("stream")).toBool() &&
-                            !body.contains(QStringLiteral("temperature")) &&
-                            !body.contains(QStringLiteral("max_tokens")) &&
-                            !body.contains(QStringLiteral("reasoning_effort")),
-                        "custom providers retain streaming and omit optional tuning parameters");
-                if (provider == QStringLiteral("qwen")) {
-                    require(body.value(QStringLiteral("enable_thinking")) == QJsonValue(enabled) &&
-                                !body.contains(QStringLiteral("thinking")),
-                            "Qwen sends only the enable_thinking boolean");
-                } else if (provider == QStringLiteral("openai")) {
-                    require(!body.contains(QStringLiteral("enable_thinking")) &&
-                                !body.contains(QStringLiteral("thinking")),
-                            "OpenAI leaves reasoning to the model for either switch value");
-                } else {
-                    require(!body.contains(QStringLiteral("enable_thinking")) &&
-                                body.value(QStringLiteral("thinking")) ==
-                                    QJsonObject{{QStringLiteral("type"),
-                                                 enabled ? QStringLiteral("enabled")
-                                                         : QStringLiteral("disabled")}},
-                            "DeepSeek and Doubao send only the explicit thinking type");
+                auto options = body;
+                const auto messages = options.take(QStringLiteral("messages")).toArray();
+                require(
+                    options.take(QStringLiteral("model")) == model.model &&
+                        options.take(QStringLiteral("stream")) == QJsonValue(true) &&
+                        options == (enabled ? test.on : test.off),
+                    "streaming request sends exactly the selected provider's reasoning settings");
+                if (workflow == TableCorrection) {
+                    const auto assistant = messages.at(2).toObject();
+                    require(assistant.value(QStringLiteral("content")) ==
+                                    QStringLiteral("unusable table") &&
+                                assistant.value(QStringLiteral("reasoning_content")) ==
+                                    (test.preservesReasoning
+                                         ? QJsonValue(QStringLiteral("part 1 part 2"))
+                                         : QJsonValue(QJsonValue::Undefined)),
+                            "correction replays reasoning only for providers that preserve it");
                 }
-                if (workflow != 0) {
+                if (workflow != Translation) {
                     const QString url = visionImageUrl(body);
                     require(url.startsWith(pngPrefix), "custom vision uses a PNG data URL");
                     const QByteArray png =
@@ -1678,9 +1711,13 @@ void customProvidersControlReasoningAcrossWorkflows() {
                     require(uploaded.size() == image.size(),
                             "custom vision uploads physical pixels without resizing");
                 }
-                server.delta(index, workflow == 3
-                                        ? QStringLiteral("<table><tr><td>cell</td></tr></table>")
-                                        : QStringLiteral("x^2"));
+                if (workflow == Table) {
+                    server.reasoning(index, QStringLiteral("part 1 "));
+                    server.reasoning(index, QStringLiteral("part 2"));
+                    server.delta(index, QStringLiteral("unusable table"));
+                } else {
+                    server.delta(index, QStringLiteral("x^2"));
+                }
                 server.finish(index);
                 translation_tests::waitUntil([&] { return done; },
                                              "provider matrix response completes");
