@@ -181,7 +181,7 @@ class DropSurface final : public QWidget {
         setAttribute(Qt::WA_Hover);
 #ifdef Q_OS_MACOS
         setAttribute(Qt::WA_MacAlwaysShowToolWindow);
-        platform::configureControlledWindowDragging(this);
+        platform::configureControlledWindowGeometry(this);
 #endif
         setAcceptDrops(true);
     }

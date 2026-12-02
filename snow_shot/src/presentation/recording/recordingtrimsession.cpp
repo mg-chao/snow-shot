@@ -337,7 +337,12 @@ void RecordingTrimSession::chooseSavePath() {
                         nextOutput(m_outputPath, m_exportContext), filter);
     m_saveDialog = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
+#ifdef Q_OS_MACOS
+    // Cocoa presents a window-modal sheet on show(), but defers application-modal panels to exec().
+    dialog->setWindowModality(Qt::WindowModal);
+#else
     dialog->setWindowModality(Qt::ApplicationModal);
+#endif
     dialog->setAcceptMode(QFileDialog::AcceptSave);
     dialog->setDefaultSuffix(suffix);
     connect(dialog, &QDialog::finished, this, [this, dialog](int result) {

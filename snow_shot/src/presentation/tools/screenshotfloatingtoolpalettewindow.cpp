@@ -57,7 +57,7 @@ ScreenshotFloatingToolPaletteWindow::ScreenshotFloatingToolPaletteWindow(
     [[maybe_unused]] bool attachToMacOwner)
     : QWidget(parent, native::windowFlags()) {
 #ifdef Q_OS_MACOS
-    snow_shot::platform::configureControlledWindowDragging(this);
+    snow_shot::platform::configureControlledWindowGeometry(this);
     // Qt's transient parent alone cannot keep equal-level Cocoa tools above
     // their owner. Track native child ownership across show/hide and recreation.
     if (attachToMacOwner)

@@ -4,5 +4,6 @@
 class QWidget;
 
 bool macosRecordingModalAboveControls(QWidget* modal, QWidget* area, QWidget* toolbar);
+bool macosFinishRecordingSavePanel(QWidget* area, QWidget* toolbar, bool accept);
 
 #endif

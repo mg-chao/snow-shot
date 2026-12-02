@@ -142,9 +142,9 @@ These checks do not replace physical-pointer validation on the affected machine.
 Floating palettes and recording regions own movement through Qt pointer events.
 AppKit server-side dragging must be disabled on their NSWindows; otherwise its
 screen-relative adjustment can move the frame a second time at a display seam.
-`configureControlledWindowDragging` retains this policy across native surface
-recreation and also covers pinned-image drawing palettes independently of their
-stacking owner. Dialogs and unrelated windows retain their native drag policy.
+`configureControlledWindowGeometry` also disables AppKit's edge resize zones so
+Qt receives pointer input at toolbar edges. The policy survives native surface
+recreation and covers pinned-image drawing palettes independently of their stacking owner.
 
 The native toolbar and recording cases drag diagonally to every attached display
 and back, checking the cursor anchor, logical size, and final display. They need

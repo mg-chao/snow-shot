@@ -5,8 +5,8 @@ class QWidget;
 namespace snow_shot::platform {
 using ScrollInputResult = windows::ScrollInputResult;
 #ifdef Q_OS_MACOS
-// Give Qt exclusive drag ownership, including after native surface recreation.
-void configureControlledWindowDragging(QWidget* widget, bool controlResizing = false);
+// Keep window moves and resizes under Qt's control across native surface recreation.
+void configureControlledWindowGeometry(QWidget* widget);
 void configureScreenshotOverlayWindow(QWidget* widget);
 // Flush the GUI thread's implicit Core Animation transaction after the first
 // complete overlay frame has been painted and raised.

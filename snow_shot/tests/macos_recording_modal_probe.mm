@@ -20,3 +20,19 @@ bool macosRecordingModalAboveControls(QWidget* modal, QWidget* area, QWidget* to
     }
     return true;
 }
+
+bool macosFinishRecordingSavePanel(QWidget* area, QWidget* toolbar, bool accept) {
+    NSWindow* owner = reinterpret_cast<NSView*>(area->winId()).window;
+    NSWindow* sheet = owner.attachedSheet;
+    if (![sheet isKindOfClass:[NSSavePanel class]] || !sheet.visible || !sheet.keyWindow ||
+        sheet.ignoresMouseEvents ||
+        sheet.level <= reinterpret_cast<NSView*>(toolbar->winId()).window.level)
+        return false;
+
+    auto* panel = static_cast<NSSavePanel*>(sheet);
+    if (accept)
+        [owner endSheet:panel returnCode:NSModalResponseOK];
+    else
+        [panel cancel:nil];
+    return true;
+}

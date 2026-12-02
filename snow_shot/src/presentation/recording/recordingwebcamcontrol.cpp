@@ -2,6 +2,9 @@
 #include "snow_shot/presentation/components/canvasactiontoolbar.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "antd_icons.h"
+#ifdef Q_OS_MACOS
+#include "snow_shot/platform/screenshotnative.h"
+#endif
 
 #include <QApplication>
 #include <QEvent>
@@ -52,6 +55,9 @@ RecordingWebcamControl::RecordingWebcamControl(QWidget* parent)
     m_toolbar->setObjectName(QStringLiteral("screenRecordingWebcamOrientationToolbar"));
     m_toolbar->setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
                               Qt::NoDropShadowWindowHint);
+#ifdef Q_OS_MACOS
+    snow_shot::platform::configureControlledWindowGeometry(m_toolbar);
+#endif
     m_toolbar->setAttribute(Qt::WA_TranslucentBackground);
     m_toolbar->setAttribute(Qt::WA_ShowWithoutActivating);
     m_toolbar->setCursor(Qt::ArrowCursor);
