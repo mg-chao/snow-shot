@@ -156,7 +156,10 @@ choices!(ModelProvider {
     Openai,
     Qwen,
     Deepseek,
-    Doubao
+    Doubao,
+    Kimi,
+    Gemini,
+    Glm
 });
 #[cfg(not(feature = "mini"))]
 input!(Model { id: String, name: String, base_url: String, model: String, supports_vision: Option<bool>, supports_reasoning: Option<bool>, api_key: Option<String>, credential_set: Option<bool>, provider: Option<ModelProvider> });

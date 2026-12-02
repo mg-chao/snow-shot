@@ -1169,7 +1169,9 @@ mod tests {
             "base_url":"https://example.invalid/v1","model":"test-model"
         }]});
         assert!(schema("snow_shot_models_update", Some(legacy.clone())).is_ok());
-        for provider in ["openai", "qwen", "deepseek", "doubao"] {
+        for provider in [
+            "openai", "qwen", "deepseek", "doubao", "kimi", "gemini", "glm",
+        ] {
             let mut input = legacy.clone();
             input["models"][0]["provider"] = json!(provider);
             assert!(

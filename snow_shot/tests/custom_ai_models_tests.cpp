@@ -183,8 +183,10 @@ void storageContracts() {
     require(customAiModelsFromJson(QJsonArray{legacy}, &valid) == CustomAiModels{legacyModel} &&
                 valid,
             "existing models default to Qwen, disabled reasoning, and four concurrent requests");
-    for (const auto& provider : {QStringLiteral("openai"), QStringLiteral("qwen"),
-                                 QStringLiteral("deepseek"), QStringLiteral("doubao")}) {
+    for (const auto& provider :
+         {QStringLiteral("openai"), QStringLiteral("qwen"), QStringLiteral("deepseek"),
+          QStringLiteral("doubao"), QStringLiteral("kimi"), QStringLiteral("gemini"),
+          QStringLiteral("glm")}) {
         auto configured = model;
         configured.provider = provider;
         require(customAiModelsFromJson(customAiModelsToJson({configured}), &valid) ==
@@ -237,7 +239,7 @@ void storageContracts() {
                 "models survive reopening");
         model.supportsReasoning = true;
         model.concurrency = 16;
-        model.provider = QStringLiteral("deepseek");
+        model.provider = QStringLiteral("kimi");
         require(store.setValue(key, customAiModelsToJson({model})) && store.flushNow().success,
                 "reasoning support and concurrency save");
     }
@@ -381,17 +383,22 @@ void widgetContracts(QApplication& application) {
                 "reasoning support starts disabled");
         auto* provider =
             modal->contentWidget()->findChild<AdComboBox*>(QStringLiteral("providerType"));
-        require(provider && !provider->editable() && provider->options().size() == 4 &&
+        const QStringList providerIds{QStringLiteral("openai"),   QStringLiteral("qwen"),
+                                      QStringLiteral("deepseek"), QStringLiteral("doubao"),
+                                      QStringLiteral("kimi"),     QStringLiteral("gemini"),
+                                      QStringLiteral("glm")};
+        const QStringList providerLabels{QStringLiteral("OpenAI"),   QStringLiteral("Qwen"),
+                                         QStringLiteral("DeepSeek"), QStringLiteral("Doubao"),
+                                         QStringLiteral("Kimi"),     QStringLiteral("Gemini"),
+                                         QStringLiteral("GLM")};
+        require(provider && !provider->editable() &&
+                    provider->options().size() == providerIds.size() &&
                     provider->currentValue() == QStringLiteral("openai") && !reasoning->isEnabled(),
                 "provider defaults to OpenAI with model-controlled reasoning");
-        const QStringList providerIds{QStringLiteral("openai"), QStringLiteral("qwen"),
-                                      QStringLiteral("deepseek"), QStringLiteral("doubao")};
-        const QStringList providerLabels{QStringLiteral("OpenAI"), QStringLiteral("Qwen"),
-                                         QStringLiteral("DeepSeek"), QStringLiteral("Doubao")};
         for (qsizetype i = 0; i < providerIds.size(); ++i)
             require(provider->options()[i].value == providerIds[i] &&
                         provider->options()[i].label == providerLabels[i],
-                    "provider selector offers the four named providers in order");
+                    "provider selector offers the named providers in order");
         require(position(provider).x() > position(concurrency).x() &&
                     position(provider).y() == position(concurrency).y(),
                 "provider selector sits beside concurrency");
@@ -404,15 +411,33 @@ void widgetContracts(QApplication& application) {
         provider->setCurrentValue(QStringLiteral("doubao"));
         require(reasoning->isEnabled() && reasoning->isChecked(),
                 "switching providers restores editable reasoning without discarding the value");
-        for (const auto& locale :
-             {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
+        provider->setCurrentValue(QStringLiteral("kimi"));
+        require(url->text().isEmpty() &&
+                    url->placeholderText() == QStringLiteral("https://api.moonshot.ai/v1") &&
+                    reasoning->isEnabled() && reasoning->isChecked(),
+                "Kimi shows its official URL as a hint and retains the editable switch");
+        const QString typedUrl = QStringLiteral("https://example.invalid/custom");
+        url->setText(typedUrl);
+        provider->setCurrentValue(QStringLiteral("gemini"));
+        require(url->text() == typedUrl &&
+                    url->placeholderText() ==
+                        QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai") &&
+                    reasoning->isEnabled() && reasoning->isChecked(),
+                "Gemini changes the URL hint and preserves the typed URL and switch");
+        provider->setCurrentValue(QStringLiteral("glm"));
+        require(url->text() == typedUrl &&
+                    url->placeholderText() == QStringLiteral("https://api.z.ai/api/paas/v4") &&
+                    reasoning->isEnabled() && reasoning->isChecked(),
+                "GLM changes the URL hint and preserves the typed URL and switch");
+        for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                                   QStringLiteral("ru"), QStringLiteral("en_US")}) {
             require(presentation::LanguageManager::instance().setLanguage(locale),
                     "switch language with the model editor open");
             flush();
             require(
-                provider->currentValue() == QStringLiteral("doubao") &&
+                provider->currentValue() == QStringLiteral("glm") &&
                     provider->options().last().label ==
-                        QCoreApplication::translate("CustomAiModelsSettingsWidget", "Doubao") &&
+                        QCoreApplication::translate("CustomAiModelsSettingsWidget", "GLM") &&
                     reasoning->isEnabled() && reasoning->isChecked(),
                 "provider labels retranslate without changing the selected provider or reasoning");
         }
@@ -640,7 +665,7 @@ void widgetContracts(QApplication& application) {
         }
         require(original.apiKey == QStringLiteral("portable-secret") && original.supportsVision &&
                     original.supportsReasoning && original.model == QStringLiteral("local-id") &&
-                    original.concurrency == 2 && original.provider == QStringLiteral("doubao"),
+                    original.concurrency == 2 && original.provider == QStringLiteral("glm"),
                 "key, capabilities, and concurrency persist");
         QPointer<QWidget> originalRow(row);
         auto* editAction = row->findChild<AdButton*>(QStringLiteral("edit:") + original.id);
