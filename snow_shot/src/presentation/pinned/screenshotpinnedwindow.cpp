@@ -1133,7 +1133,9 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
     if (applicationStorage.isInitialized()) {
         connect(&applicationStorage.configuration(),
                 &snow_shot::storage::ConfigurationStore::valueChanged, this,
-                [this](const QString& key, const QJsonValue&) {
+                [this](const QString& key, const QJsonValue& value) {
+                    if (key == QStringLiteral("pin_to_screen/mouse_wheel_zoom_mode"))
+                        m_mouseWheelZoomMode = value.toString();
                     if (key ==
                         QStringLiteral("pin_to_screen/text_selection_on_recognition_results")) {
                         synchronizeHiddenTextSelection();

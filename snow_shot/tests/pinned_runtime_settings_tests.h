@@ -22,28 +22,28 @@ void verifyWheelAnchor(ScreenshotPinnedWindow& window, const QString& mode) {
     const QRect after = window.currentNativeGeometry();
     require(wheel.isAccepted() && ScreenshotPinnedWindowTestAccess::scale(window) == scale + 10 &&
                 after.width() > before.width() && after.height() > before.height(),
-            "a restored pin must continue to handle wheel zoom");
+            "the pin must apply one wheel zoom step");
     if (mode == QStringLiteral("top_left")) {
         require(after.topLeft() == before.topLeft(),
-                "restoration must preserve the configured top-left wheel anchor");
+                "wheel zoom must preserve the top-left corner in top-left mode");
     } else if (mode == QStringLiteral("top_right")) {
         require(after.topRight() == before.topRight(),
-                "restoration must preserve the configured top-right wheel anchor");
+                "wheel zoom must preserve the top-right corner in top-right mode");
     } else if (mode == QStringLiteral("bottom_left")) {
         require(after.bottomLeft() == before.bottomLeft(),
-                "restoration must preserve the configured bottom-left wheel anchor");
+                "wheel zoom must preserve the bottom-left corner in bottom-left mode");
     } else if (mode == QStringLiteral("bottom_right")) {
         require(after.bottomRight() == before.bottomRight(),
-                "restoration must preserve the configured bottom-right wheel anchor");
+                "wheel zoom must preserve the bottom-right corner in bottom-right mode");
     } else if (mode == QStringLiteral("center")) {
         require((after.center() - before.center()).manhattanLength() <= 1,
-                "restoration must preserve the configured center wheel anchor");
+                "wheel zoom must preserve the center in center mode");
     } else {
         require(after.topLeft() != before.topLeft() && after.topRight() != before.topRight() &&
                     after.bottomLeft() != before.bottomLeft() &&
                     after.bottomRight() != before.bottomRight() &&
                     (after.center() - before.center()).manhattanLength() > 1,
-                "restoration must retain mouse-position zoom at an off-center pointer");
+                "mouse-position mode must zoom around the off-center pointer");
     }
 }
 
@@ -165,6 +165,16 @@ void exerciseRestorationPaths(const QString& mode, bool verifyZoom) {
     // Startup uses this same entry point for all non-closed pins in the active group.
     services.restorePersistedWindows();
     verify("startup must finish restoring the pin");
+
+    if (verifyZoom) {
+        const QPointer<ScreenshotPinnedWindow> window(groups.liveWindow(id));
+        const QRect geometry = window->currentNativeGeometry();
+        require(settings.setMouseWheelZoomMode(mode), "change the anchor while the pin is open");
+        require(window && groups.liveWindow(id) == window.data() && window->isVisible() &&
+                    window->currentNativeGeometry() == geometry,
+                "changing the wheel anchor must keep the same pin open at its current geometry");
+        verifyWheelAnchor(*window, mode);
+    }
 }
 
 void zoom() {
