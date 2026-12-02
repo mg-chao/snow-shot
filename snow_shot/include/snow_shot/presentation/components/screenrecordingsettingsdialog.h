@@ -8,6 +8,8 @@ class AdModal;
 }
 
 namespace snow_shot::presentation {
+inline constexpr int kScreenRecordingSettingsWidth = 660;
+
 // Creates the shared feature/system recording preferences on demand.
 // The caller owns opening and closing the window; finished dialogs delete themselves.
 adqt::widgets::AdModal* createScreenRecordingSettingsDialog(QWidget* owner, QObject* parent);

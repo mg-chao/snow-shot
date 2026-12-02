@@ -296,6 +296,7 @@
         "mouse_highlight_radius",
         "post_processing",
         "post_processing_effect",
+        "progress_bar_size",
         "progress_bar_color"
       ],
       "validation": {
@@ -504,6 +505,11 @@
             "progress_bar",
             "playback_time"
           ]
+        },
+        "progress_bar_size": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 32
         },
         "progress_bar_color": {
           "type": "string",

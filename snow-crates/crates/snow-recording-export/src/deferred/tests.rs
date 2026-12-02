@@ -1673,6 +1673,7 @@ fn fixture_with_source_timing(
             output_fps: fps,
             effects: EffectsConfig::default(),
             playback_overlay: PlaybackOverlay::ProgressBar {
+                height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                 rgba: [255, 0, 0, 255],
             },
         },
@@ -2295,9 +2296,14 @@ fn hdr_history_swaps_owned_pixels_and_recaches_after_animation() {
 }
 
 #[test]
-fn playback_progress_keeps_fixed_pixel_height_across_export_dimensions() {
-    for size in [(96, 72), (192, 144), (384, 288)] {
-        let fixture = fixture_with_source(
+fn playback_progress_uses_selected_pixel_height_across_export_dimensions() {
+    for (size, bar_height) in [
+        ((96, 72), 3),
+        ((192, 144), 12),
+        ((384, 288), 32),
+        ((32, 24), 32),
+    ] {
+        let mut fixture = fixture_with_source(
             crate::ExportFormat::Apng,
             crate::VideoCodec::H264,
             size,
@@ -2306,6 +2312,10 @@ fn playback_progress_keeps_fixed_pixel_height_across_export_dimensions() {
             (0, 15),
             false,
         );
+        fixture.metadata.render.playback_overlay = PlaybackOverlay::ProgressBar {
+            rgba: [255, 0, 0, 255],
+            height: bar_height,
+        };
         let result = render_bundle(
             &fixture.bundle,
             fixture.config.clone(),
@@ -2329,7 +2339,7 @@ fn playback_progress_keeps_fixed_pixel_height_across_export_dimensions() {
             .collect();
         assert_eq!(
             red_rows,
-            (height - 12..height).collect::<Vec<_>>(),
+            (height.saturating_sub(bar_height)..height).collect::<Vec<_>>(),
             "export {size:?}"
         );
     }

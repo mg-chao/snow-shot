@@ -130,8 +130,8 @@ adqt::widgets::AdModal* createScreenRecordingSettingsDialog(QWidget* owner, QObj
     using namespace adqt::widgets;
     auto* modal = snow_shot::presentation::createScreenRecordingModal(parent, owner);
     modal->setObjectName(QStringLiteral("screenRecordingSettingsModal"));
-    modal->setPreferredWidth(660);
     modal->setStandardButtons(AdModal::StandardButton::Ok);
+    modal->setPreferredWidth(kScreenRecordingSettingsWidth);
     modal->setContentWidget(new ScreenRecordingSettingsBody(*modal));
     QObject::connect(modal, &AdModal::finished, modal, &QObject::deleteLater);
     return modal;

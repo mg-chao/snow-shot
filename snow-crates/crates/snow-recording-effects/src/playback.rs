@@ -6,12 +6,12 @@ use snow_recording_model::{FinalizedTimeline, PlaybackOverlay, RenderFrame};
 use crate::keyboard_overlay::{Keycap, KeycapRasterizer, blend_keycap_to};
 use crate::surface::Surface;
 
-const PROGRESS_BAR_HEIGHT: u32 = 12;
 const TIMER_FONT_SIZE: f32 = 24.0;
 const TIMER_MARGIN: u32 = 20;
 
+/// Height of the default progress bar, clipped to the canvas.
 pub fn progress_bar_height(height: u32) -> u32 {
-    PROGRESS_BAR_HEIGHT.min(height)
+    PlaybackOverlay::DEFAULT_BAR_HEIGHT.min(height)
 }
 
 /// The filled width is also the cache key for a static source with a progress overlay.
@@ -47,8 +47,17 @@ pub fn playback_content_key(
 }
 
 pub fn draw_progress_bar(surface: &mut impl Surface, progress: f64, rgba: [u8; 4]) {
+    draw_progress_bar_with_height(surface, progress, rgba, PlaybackOverlay::DEFAULT_BAR_HEIGHT);
+}
+
+fn draw_progress_bar_with_height(
+    surface: &mut impl Surface,
+    progress: f64,
+    rgba: [u8; 4],
+    bar_height: u32,
+) {
     let (width, height) = surface.size();
-    let top = height - progress_bar_height(height);
+    let top = height.saturating_sub(bar_height);
     let filled = progress_bar_width(width, progress);
     // Only the uncovered track is blended: translucent fill retains its chosen opacity.
     for y in top..height {
@@ -126,6 +135,7 @@ impl PlaybackRenderer {
         output: (u32, u32),
         mut rasterizer: Option<Box<dyn KeycapRasterizer>>,
     ) -> Result<Self, String> {
+        overlay.validate()?;
         let font = TIMER_FONT_SIZE;
         let padding = (font / 3.0).round() as u32;
         let mut result = Self {
@@ -228,8 +238,8 @@ impl PlaybackRenderer {
     ) -> Result<(), String> {
         match self.overlay {
             PlaybackOverlay::None => {}
-            PlaybackOverlay::ProgressBar { rgba } => {
-                draw_progress_bar(surface, frame.progress, rgba)
+            PlaybackOverlay::ProgressBar { rgba, height } => {
+                draw_progress_bar_with_height(surface, frame.progress, rgba, height)
             }
             PlaybackOverlay::PlaybackTime { .. } => {
                 let timeline = timeline.ok_or("playback time requires a finalized timeline")?;
@@ -246,8 +256,8 @@ impl PlaybackRenderer {
     pub fn draw_zero_preview(&mut self, surface: &mut impl Surface) -> Result<(), String> {
         match self.overlay {
             PlaybackOverlay::None => Ok(()),
-            PlaybackOverlay::ProgressBar { rgba } => {
-                draw_progress_bar(surface, 0.0, rgba);
+            PlaybackOverlay::ProgressBar { rgba, height } => {
+                draw_progress_bar_with_height(surface, 0.0, rgba, height);
                 Ok(())
             }
             PlaybackOverlay::PlaybackTime { .. } => self.draw_time(surface, 0, 0),
@@ -461,6 +471,7 @@ mod tests {
             let mut surface = crate::surface::TileSurface::new(size);
             let mut progress = PlaybackRenderer::new(
                 PlaybackOverlay::ProgressBar {
+                    height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                     rgba: [22, 119, 255, 255],
                 },
                 size,
@@ -931,6 +942,56 @@ mod tests {
                 expected,
                 "output height {height}"
             );
+        }
+    }
+
+    #[test]
+    fn preview_and_recording_draw_only_the_selected_bottom_rows() {
+        for (width, height) in [(16, 48), (16, 5)] {
+            for bar_height in [3, 12, 32] {
+                let color = [10, 20, 30, 255];
+                let overlay = PlaybackOverlay::ProgressBar {
+                    rgba: color,
+                    height: bar_height,
+                };
+                let mut renderer = PlaybackRenderer::new(overlay, (width, height), None).unwrap();
+                for preview in [true, false] {
+                    let mut pixels = vec![255; (width * height * 4) as usize];
+                    let mut surface = RgbaSurface {
+                        pixels: &mut pixels,
+                        dimensions: (width, height),
+                    };
+                    if preview {
+                        renderer.draw_zero_preview(&mut surface).unwrap();
+                    } else {
+                        renderer
+                            .draw_to(
+                                &mut surface,
+                                RenderFrame {
+                                    index: 0,
+                                    pts: 0,
+                                    timestamp_ms: 0,
+                                    progress: 0.5,
+                                },
+                                None,
+                            )
+                            .unwrap();
+                    }
+                    for y in 0..height {
+                        for x in 0..width {
+                            let offset = ((y * width + x) * 4) as usize;
+                            let expected = if y < height.saturating_sub(bar_height) {
+                                [255; 4]
+                            } else if !preview && x < width / 2 {
+                                color
+                            } else {
+                                [191, 191, 191, 255]
+                            };
+                            assert_eq!(pixels[offset..offset + 4], expected);
+                        }
+                    }
+                }
+            }
         }
     }
     #[test]

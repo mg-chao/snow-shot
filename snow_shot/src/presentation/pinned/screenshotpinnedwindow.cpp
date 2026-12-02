@@ -818,9 +818,19 @@ class PinnedOpacityEditor final : public OverlaySlider {
             slider(), QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust opacity"));
         setScreenshotToolPaletteAccessibleNameSource(slider(), name);
         slider()->setAccessibleName(iconLabel()->accessibleName());
+        connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
+                this, [this] { update(); });
     }
 
   protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(capsuleColor(this));
+        painter.drawRoundedRect(rect(), height() / 2.0, height() / 2.0);
+    }
+
     void changeEvent(QEvent* event) override {
         OverlaySlider::changeEvent(event);
         if (event->type() == QEvent::LanguageChange) {

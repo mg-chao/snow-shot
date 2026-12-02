@@ -6,7 +6,7 @@ use snow_screen_recorder::{
 };
 use std::sync::Arc;
 
-const OPTIONS_VERSION: u32 = 1;
+const OPTIONS_VERSION: u32 = 2;
 const PROGRESS_VERSION: u32 = 1;
 
 #[repr(C)]
@@ -17,6 +17,7 @@ pub struct SnowRecordingDeferredOptions {
     overlay: u32,
     progress_bar_rgba: u32,
     working_directory_utf8: *const c_char,
+    progress_bar_size: u32,
 }
 
 #[repr(C)]
@@ -56,23 +57,34 @@ unsafe fn parse_options(
     }
     let header =
         unsafe { ptr::read_unaligned(options.cast::<SnowCaptureDirectRecordingConfigHeader>()) };
-    if header.version != OPTIONS_VERSION {
-        return Err("unsupported deferred recording options version".into());
-    }
-    if (header.struct_size as usize) < std::mem::size_of::<SnowRecordingDeferredOptions>() {
+    let required = match header.version {
+        1 => std::mem::offset_of!(SnowRecordingDeferredOptions, progress_bar_size),
+        OPTIONS_VERSION => std::mem::size_of::<SnowRecordingDeferredOptions>(),
+        _ => return Err("unsupported deferred recording options version".into()),
+    };
+    if (header.struct_size as usize) < required {
         return Err("deferred recording options are too small".into());
     }
-    let options = unsafe { ptr::read_unaligned(options) };
+    // Read just the supplied prefix. Version 1 ends after the directory pointer.
+    let mut value: SnowRecordingDeferredOptions = unsafe { std::mem::zeroed() };
+    unsafe { ptr::copy_nonoverlapping(options.cast::<u8>(), (&raw mut value).cast(), required) };
+    let options = value;
     let playback_overlay = match options.overlay {
         0 => PlaybackOverlay::None,
         1 => PlaybackOverlay::ProgressBar {
             rgba: packed_rgba(options.progress_bar_rgba),
+            height: if options.progress_bar_size == 0 {
+                PlaybackOverlay::DEFAULT_BAR_HEIGHT
+            } else {
+                options.progress_bar_size
+            },
         },
         2 => PlaybackOverlay::PlaybackTime {
             rgba: [255, 255, 255, 255],
         },
         _ => return Err("invalid playback overlay".into()),
     };
+    playback_overlay.validate()?;
     let working_directory = if options.working_directory_utf8.is_null() {
         None
     } else {
@@ -437,6 +449,7 @@ mod tests {
                 struct_size: std::mem::size_of::<SnowRecordingDeferredOptions>() as u32,
                 overlay: 2,
                 progress_bar_rgba: 0x1677ffff,
+                progress_bar_size: 0,
                 working_directory_utf8: ptr::null(),
             };
             let mut session = ptr::null_mut();
@@ -561,6 +574,7 @@ mod tests {
             struct_size: std::mem::size_of::<SnowRecordingDeferredOptions>() as u32,
             overlay: 1,
             progress_bar_rgba: 0x1677ff80,
+            progress_bar_size: 29,
             working_directory_utf8: directory.as_ptr(),
         };
         let parsed = unsafe { parse_options(&raw) }.unwrap();
@@ -572,9 +586,29 @@ mod tests {
         assert!(matches!(
             parsed.playback_overlay,
             PlaybackOverlay::ProgressBar {
-                rgba: [22, 119, 255, 128]
+                rgba: [22, 119, 255, 128],
+                height: 29
             }
         ));
+        let legacy = SnowRecordingDeferredOptions {
+            version: 1,
+            struct_size: std::mem::offset_of!(SnowRecordingDeferredOptions, progress_bar_size)
+                as u32,
+            working_directory_utf8: ptr::null(),
+            ..raw
+        };
+        assert!(matches!(
+            unsafe { parse_options(&legacy) }.unwrap().playback_overlay,
+            PlaybackOverlay::ProgressBar { height: 12, .. }
+        ));
+        for size in [2, 33] {
+            let invalid = SnowRecordingDeferredOptions {
+                progress_bar_size: size,
+                working_directory_utf8: ptr::null(),
+                ..raw
+            };
+            assert!(unsafe { parse_options(&invalid) }.is_err());
+        }
         let invalid = SnowRecordingDeferredOptions {
             overlay: 99,
             working_directory_utf8: ptr::null(),

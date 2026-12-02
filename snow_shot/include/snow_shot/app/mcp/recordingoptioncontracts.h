@@ -205,6 +205,11 @@ inline const QJsonObject& recordingAutomationOptionContracts() {
              {QStringLiteral("enum"), QJsonArray{
                  QStringLiteral("progress_bar"),
                  QStringLiteral("playback_time")}}}},
+        {QStringLiteral("progress_bar_size"),
+         QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("integer")},
+             {QStringLiteral("minimum"), 3},
+             {QStringLiteral("maximum"), 32}}},
         {QStringLiteral("progress_bar_color"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("string")},

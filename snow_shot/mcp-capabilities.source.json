@@ -466,6 +466,11 @@
               "playback_time"
             ]
           },
+          "progress_bar_size": {
+            "type": "integer",
+            "minimum": 3,
+            "maximum": 32
+          },
           "progress_bar_color": {
             "type": "string",
             "format": "qt-color"

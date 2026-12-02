@@ -1067,6 +1067,10 @@
             <translation>進度條顏色</translation>
         </message>
         <message>
+            <source>Progress bar size</source>
+            <translation>進度條大小</translation>
+        </message>
+        <message>
             <source>Punctuation</source>
             <translation>標點符號</translation>
         </message>

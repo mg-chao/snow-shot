@@ -262,7 +262,7 @@ typedef struct SnowCaptureDirectRecordingConfig {
     uint32_t audio_bitrate_kbps;
 } SnowCaptureDirectRecordingConfig;
 
-#define SNOW_RECORDING_DEFERRED_OPTIONS_VERSION 1u
+#define SNOW_RECORDING_DEFERRED_OPTIONS_VERSION 2u
 #define SNOW_RECORDING_RENDER_PROGRESS_VERSION 1u
 
 typedef enum SnowRecordingPlaybackOverlay {
@@ -279,6 +279,7 @@ typedef struct SnowRecordingDeferredOptions {
     uint32_t overlay;
     uint32_t progress_bar_rgba;
     const char* working_directory_utf8;
+    uint32_t progress_bar_size; /* Final output pixels, 3..32. Zero selects the default (12). */
 } SnowRecordingDeferredOptions;
 
 typedef enum SnowRecordingRenderState {

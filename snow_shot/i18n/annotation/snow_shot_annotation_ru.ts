@@ -1067,6 +1067,10 @@
             <translation>Цвет индикатора выполнения</translation>
         </message>
         <message>
+            <source>Progress bar size</source>
+            <translation>Размер индикатора выполнения</translation>
+        </message>
+        <message>
             <source>Punctuation</source>
             <translation>Знаки препинания</translation>
         </message>

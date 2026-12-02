@@ -130,6 +130,7 @@ pub(crate) fn run() -> Result<()> {
     let playback_overlay = match overlay.as_str() {
         "none" => PlaybackOverlay::None,
         "bar" => PlaybackOverlay::ProgressBar {
+            height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
             rgba: [255, 85, 0, 255],
         },
         "time" => PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
@@ -768,6 +769,7 @@ mod tests {
                 output_fps: fps,
                 effects: EffectsConfig::default(),
                 playback_overlay: PlaybackOverlay::ProgressBar {
+                    height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                     rgba: [255, 85, 0, 255],
                 },
             },

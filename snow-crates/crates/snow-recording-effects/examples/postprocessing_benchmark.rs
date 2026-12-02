@@ -345,6 +345,7 @@ fn main() -> Result<(), String> {
                 "bar",
                 false,
                 PlaybackOverlay::ProgressBar {
+                    height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                     rgba: [22, 119, 255, 255],
                 },
             )?;
@@ -361,6 +362,7 @@ fn main() -> Result<(), String> {
                 "combined-bar",
                 true,
                 PlaybackOverlay::ProgressBar {
+                    height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                     rgba: [22, 119, 255, 255],
                 },
             )?;

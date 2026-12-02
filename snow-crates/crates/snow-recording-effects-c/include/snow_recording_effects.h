@@ -104,6 +104,10 @@ SnowRecordingEffectsFrame* snow_recording_effects_acquire_frame(SnowRecordingEff
 SnowRecordingEffectsFrame* snow_recording_effects_playback_preview(
     uint32_t width, uint32_t height, double canvas_scale, uint32_t overlay, uint32_t progress_rgba,
     const char* font_family_utf8, const char* cjk_font_family_utf8, uint32_t font_weight);
+SnowRecordingEffectsFrame* snow_recording_effects_playback_preview_with_size(
+    uint32_t width, uint32_t height, double canvas_scale, uint32_t overlay, uint32_t progress_rgba,
+    uint32_t progress_bar_size, const char* font_family_utf8, const char* cjk_font_family_utf8,
+    uint32_t font_weight);
 int32_t snow_recording_effects_frame_info(const SnowRecordingEffectsFrame* frame,
                                           SnowRecordingEffectsFrameInfo* info);
 // Both layers use physical display pixels and fixed pixel styles. FrameInfo width/height

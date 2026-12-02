@@ -1322,6 +1322,7 @@ mod tests {
     fn playback_bar_advances_when_source_is_static_and_replay_is_idempotent() {
         let mut effects = RecordedEffects::new(
             config(PlaybackOverlay::ProgressBar {
+                height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
                 rgba: [22, 119, 255, 255],
             }),
             (120, 100),
