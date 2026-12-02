@@ -238,8 +238,9 @@ class McpMediaService::Impl {
                 ++recordingArtifactRevision;
                 if (fileArtifactWriter) {
                     const auto format = state.value(QStringLiteral("format")).toString();
-                    const auto mime = format == QStringLiteral("mp4")
-                                          ? QStringLiteral("video/mp4")
+                    const auto mime = format == QStringLiteral("mp4") ? QStringLiteral("video/mp4")
+                                      : format == QStringLiteral("m4a")
+                                          ? QStringLiteral("audio/mp4")
                                           : QStringLiteral("image/") + format;
                     const QPointer<McpMediaService> guard(&q);
                     fileArtifactWriter(artifactOwner, path, mime,
@@ -564,7 +565,8 @@ void McpMediaService::request(const ScreenshotMcpRequest& r,
     }
     if (r.method == QStringLiteral("snow_shot_recording_start")) {
         QRect region;
-        if (!parseRect(p.value(QStringLiteral("region")), &region)) {
+        if (p.contains(QStringLiteral("region")) &&
+            !parseRect(p.value(QStringLiteral("region")), &region)) {
             reply({}, QStringLiteral("invalid_region"));
             return;
         }

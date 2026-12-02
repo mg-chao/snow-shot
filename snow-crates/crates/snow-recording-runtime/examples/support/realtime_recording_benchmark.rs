@@ -1152,6 +1152,7 @@ fn run_sample(
             })
             .transpose()?,
         audio_mode: Default::default(),
+        audio_bitrate_kbps: 160,
         system_audio_gain_db: 0,
         microphone_gain_db: 0,
         mouse_highlight_radius: snow_recording_model::render::DEFAULT_MOUSE_HIGHLIGHT_RADIUS,

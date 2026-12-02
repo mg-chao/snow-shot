@@ -333,12 +333,10 @@ void routingPolicy() {
           A::ScreenshotFullScreen, A::ScreenshotFocusedWindow})
         require(requiredPermissions(action, true) == AppPermissions{P::ScreenRecording},
                 "capture must not require optional smart-selection access");
-    for (auto action : {A::ScreenRecord, A::ScreenRecordCopy}) {
-        require(requiredPermissions(action, false) == AppPermissions{P::ScreenRecording},
-                "recording without microphone");
-        require(requiredPermissions(action, true) == AppPermissions({P::ScreenRecording}),
-                "recording selection defers microphone access until actual recording");
-    }
+    for (auto action : {A::ScreenRecord, A::ScreenRecordCopy})
+        require(requiredPermissions(action, true).isEmpty(),
+                "the recording owner admits audio-only launch or screen selection after resolving "
+                "the format");
     require(requiredPermissions(A::TranslateSelectedText, false) ==
                 AppPermissions{P::Accessibility},
             "selected text needs Accessibility");

@@ -105,7 +105,7 @@ class ScreenshotController : public QObject {
     // Accepted handoffs report the editor's load result through the completion callback.
     using ImageEditingPresenter = std::function<bool(QImage, std::function<void(bool)>)>;
     void setImageEditingPresenter(ImageEditingPresenter presenter);
-    void setRecordingPermissionCheck(std::function<bool(bool, bool, bool)> check);
+    void setRecordingPermissionCheck(std::function<bool(bool, bool, bool, bool)> check);
 #ifdef Q_OS_MACOS
     void setRecordingPreviewPermissionSnapshot(
         const snow_shot::presentation::AppPermissionSnapshot& snapshot);

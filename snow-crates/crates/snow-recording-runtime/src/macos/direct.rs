@@ -115,6 +115,7 @@ pub(super) fn native_config(
     Ok(NativeRecordingConfig {
         webcam: config.webcam.clone(),
         audio_mode: config.audio_mode,
+        audio_bitrate_kbps: config.audio_bitrate_kbps,
         capture,
         output,
         output_path: config.output_path,
@@ -152,11 +153,7 @@ pub(super) fn native_config(
         },
     })
 }
-enum Command {
-    Pause(Instant),
-    Resume(Instant),
-    Finish(Instant),
-}
+use crate::direct::ControlCommand as Command;
 pub struct DirectSession {
     capture_viewport: crate::capture_viewport::CaptureViewportState,
     config: Option<DirectRecordingConfig>,
@@ -175,11 +172,13 @@ impl DirectSession {
         config
             .validate()
             .map_err(ScreenRecorderError::InvalidConfig)?;
-        capture_config(&config)?;
-        if config.capture_fps > 240 || config.output_fps > 240 {
-            return Err(ScreenRecorderError::InvalidConfig(
-                "macOS recording requires 1..240 fps".into(),
-            ));
+        if config.format != ExportFormat::M4a {
+            capture_config(&config)?;
+            if config.capture_fps > 240 || config.output_fps > 240 {
+                return Err(ScreenRecorderError::InvalidConfig(
+                    "macOS recording requires 1..240 fps".into(),
+                ));
+            }
         }
         let audio_control = AudioControlHandle::new();
         audio_control.set_gain_db(
@@ -208,6 +207,29 @@ impl DirectSession {
         let config = self.config.take().ok_or_else(|| {
             ScreenRecorderError::InvalidConfig("recording already started".into())
         })?;
+        if config.format == ExportFormat::M4a {
+            let (commands, worker) = crate::direct::audio_only::AudioWorker {
+                controls: self.audio_control.clone(),
+                state: self.state.clone(),
+                control_clock: self.control_clock.clone(),
+                stop_boundary: self.stop_boundary.clone(),
+                cancellation: self.cancellation.clone(),
+            }
+            .start(config, |encoder| NativeRecordingReport {
+                encoder,
+                media: snow_recording_model::media::RecordedMedia::new(
+                    snow_media::ColorDescription::SRGB,
+                    snow_media::CursorMode::Hidden,
+                    vec![],
+                ),
+                geometry_changes: vec![],
+                interruptions: vec![],
+                cpu_readbacks: 0,
+            })?;
+            self.commands = Some(commands);
+            self.worker = Some(worker);
+            return Ok(());
+        }
         let (tx, rx) = crossbeam_channel::bounded(64);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let state = self.state.clone();
@@ -257,10 +279,11 @@ impl DirectSession {
                             Some(Command::Resume(_)) => {
                                 recording.resume_capture();
                             }
-                            Some(Command::Finish(at)) => {
+                            Some(Command::Stop(at)) => {
                                 recording.freeze_source(at);
                                 return recording.finish();
                             }
+                            Some(_) => return Err(ScreenRecorderError::ExportCanceled),
                             None => {}
                         }
                         match recording.step(Duration::from_millis(20)) {
@@ -368,8 +391,7 @@ impl DirectSession {
             }
         }
         self.send(command)?;
-        self.state.store(to, Ordering::Release);
-        Ok(())
+        crate::direct::commit_transition(&self.state, from, to)
     }
     pub fn state(&self) -> RecordingState {
         match self.state.load(Ordering::Acquire) {
@@ -396,7 +418,7 @@ impl DirectSession {
                 clock.controller().mark_pause(at);
             }
             *self.stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
-            let _ = self.send(Command::Finish(at));
+            let _ = self.send(Command::Stop(at));
         }
         Ok(())
     }
@@ -438,6 +460,7 @@ mod tests {
             keyboard_filter: Default::default(),
             webcam: None,
             audio_mode: Default::default(),
+            audio_bitrate_kbps: 160,
             system_audio_gain_db: 0,
             microphone_gain_db: 0,
             loop_animated_images: true,

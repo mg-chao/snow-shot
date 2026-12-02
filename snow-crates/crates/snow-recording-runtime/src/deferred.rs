@@ -155,6 +155,9 @@ impl DeferredRecordingSession {
         config
             .validate()
             .map_err(ScreenRecorderError::InvalidConfig)?;
+        if config.format == snow_recording_export::ExportFormat::M4a {
+            return Err(invalid("M4A uses direct audio recording"));
+        }
         if options
             .working_directory
             .as_ref()
@@ -2134,6 +2137,7 @@ mod tests {
             enable_microphone: false,
             enable_system_audio: false,
             audio_mode: Default::default(),
+            audio_bitrate_kbps: 160,
             system_audio_gain_db: 0,
             microphone_gain_db: 0,
             show_cursor: false,

@@ -1244,6 +1244,23 @@ void builtInCatalogIsCompleteAndValid() {
                 std::get<settings::SettingsSliderDefinition>(videoQuality->payload).binding ==
                     settings::SettingsSliderBinding::ScreenRecordingVideoQuality,
             "Function settings must expose the MP4 quality slider");
+    const auto& recordingItems = catalog
+                                     .section(QStringLiteral("screen-recording"),
+                                              QStringLiteral("screen-recording-settings"))
+                                     ->items;
+    const auto videoQualityPosition =
+        std::find_if(recordingItems.cbegin(), recordingItems.cend(),
+                     [&](const auto& item) { return item.id == videoQuality->id; });
+    require(std::distance(videoQualityPosition, recordingItems.cend()) >= 3 &&
+                std::next(videoQualityPosition)->configurationKey ==
+                    QStringLiteral("screen_recording/audio_quality") &&
+                std::next(videoQualityPosition, 2)->configurationKey ==
+                    QStringLiteral("screen_recording/separate_audio_tracks") &&
+                storage::ConfigurationSchema::defaultValue(
+                    std::next(videoQualityPosition)->configurationKey)
+                        .toString() == QStringLiteral("high"),
+            "recording settings place audio quality and track layout after video quality and "
+            "default to High");
     const auto& encodingPresetOptions =
         std::get<settings::SettingsSelectDefinition>(encodingPreset->payload).options;
     require(encodingPresetOptions.size() == 5 &&

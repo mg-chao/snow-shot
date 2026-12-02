@@ -87,7 +87,9 @@ class RecordingStatusPrompt final : public QWidget {
 
   private:
     void refresh() {
-        m_text = m_format == QStringLiteral("gif")    ? tr("GIF")
+        m_text = m_format == QStringLiteral("m4a")    ? tr("M4A")
+                 : m_format == QStringLiteral("gif")  ? tr("GIF")
+                 : m_format == QStringLiteral("apng") ? tr("APNG")
                  : m_format == QStringLiteral("webp") ? tr("WebP")
                                                       : tr("MP4");
         setAccessibleName(
@@ -140,6 +142,8 @@ RecordingEffectPreview::RecordingEffectPreview(ScreenRecordingAreaWindow& area,
     m_readout->setObjectName(QStringLiteral("screenRecordingMotionPreviewLabel"));
     m_readout->setMessage(CanvasStatusReadout::Message::MotionPreview);
     area.canvas()->setCustomRenderer(this);
+    connect(&area, &ScreenRecordingAreaWindow::selectionLayoutChanged, this,
+            &RecordingEffectPreview::updateReadout);
     qApp->installEventFilter(this);
     m_configurationTimer.setSingleShot(true);
     m_configurationTimer.setInterval(0);
@@ -233,7 +237,8 @@ void RecordingEffectPreview::configure(
 }
 
 void RecordingEffectPreview::setStatusPrompts(bool enabled, const QString& format, bool microphone,
-                                              bool systemAudio) {
+                                              bool systemAudio, bool showWithoutPreview) {
+    m_showStatusWithoutPreview = showWithoutPreview;
     m_showStatusPrompts = enabled;
     m_statusPrompt->setStatus(format, microphone, systemAudio);
     updateReadout();
@@ -391,9 +396,8 @@ void RecordingEffectPreview::stopAndClear(bool present) {
     m_source->stop();
     clearFrame();
     clearPlaybackFrame();
-    m_readout->dismiss();
     m_previewVisible = false;
-    m_statusPrompt->present(m_area.selectionRect(), false);
+    updateReadout();
     if (present && m_area.isVisible()) {
         m_area.repaint();
         m_area.canvas()->repaint();
@@ -516,7 +520,8 @@ void RecordingEffectPreview::updateWebcamControl() {
 }
 
 void RecordingEffectPreview::updateReadout() {
-    m_statusPrompt->present(m_area.selectionRect(), m_previewVisible && m_showStatusPrompts);
+    const bool showPrompt = m_showStatusPrompts && (m_previewVisible || m_showStatusWithoutPreview);
+    m_statusPrompt->present(m_area.selectionRect(), showPrompt);
     if (!m_running || !m_frame) {
         m_readout->dismiss();
         return;
@@ -549,7 +554,6 @@ bool RecordingEffectPreview::eventFilter(QObject* watched, QEvent* event) {
             break;
         case QEvent::Resize:
             updateWebcamControl();
-            updateReadout();
             break;
         case QEvent::DevicePixelRatioChange:
         case QEvent::ScreenChangeInternal:

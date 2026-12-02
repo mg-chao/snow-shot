@@ -28,9 +28,10 @@ settings::SettingsRegistry recordingRegistry() {
             continue;
         }
         auto recordingPage = page;
-        // The feature page owns all ordinary recording preferences, independent
-        // of how its sections are grouped or reset. Toolbar editors stay on the
-        // main settings page; the compact dialog has no navigation.
+        // Recording interaction preferences belong on the main settings page.
+        recordingPage.sections.removeIf([](const settings::SettingsSectionDefinition& section) {
+            return section.id == QStringLiteral("screen-recording-interaction");
+        });
         recordingPage.relatedLinks.clear();
         pages.append(std::move(recordingPage));
     }
@@ -70,10 +71,16 @@ class ScreenRecordingSettingsBody final : public QWidget {
         }
         // Adding a field rebuilds AdForm's default layout. Arrange the complete
         // set only after registration so those rebuilds cannot undo the grid.
-        for (int index = 0; index < m_fields.size(); ++index) {
-            auto* item = m_fields[index]->controller()->item();
+        int cell = 0;
+        for (auto* field : m_fields) {
+            auto* item = field->controller()->item();
             m_form->layout()->removeWidget(item);
-            grid->addWidget(item, index / 2, index % 2, Qt::AlignTop);
+            const bool ownRow =
+                field->descriptor().id == QStringLiteral("screen-recording.video-quality");
+            if (ownRow && cell % 2)
+                ++cell;
+            grid->addWidget(item, cell / 2, cell % 2, Qt::AlignTop);
+            cell += ownRow ? 2 : 1;
         }
         static_cast<QVBoxLayout*>(m_form->layout())->addLayout(grid);
         m_form->setAutoFillBackground(false);

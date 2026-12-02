@@ -43,7 +43,7 @@ pub use deferred::{
 pub use direct::{
     DirectRecordingConfig, DirectRecordingReport, DirectRecordingSession, RecordingAudioMode,
 };
-pub use error::{MediaPermission, ScreenRecorderError};
+pub use error::{AudioInputFailure, AudioInputIssue, MediaPermission, ScreenRecorderError};
 #[cfg(feature = "legacy-capture")]
 pub use recording::RecordingSession;
 mod state;

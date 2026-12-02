@@ -555,8 +555,11 @@ constexpr SchemaString kSchemaStrings25[] = {u"4k", u"2k", u"1080p", u"720p", u"
 constexpr SchemaAllowedValues kSchemaAllowed21 = {kSchemaStrings25, std::size(kSchemaStrings25)};
 constexpr SchemaString kSchemaStrings26[] = {u"1080p", u"720p", u"480p"};
 constexpr SchemaAllowedValues kSchemaAllowed22 = {kSchemaStrings26, std::size(kSchemaStrings26)};
-constexpr SchemaString kSchemaStrings27[] = {u"mp4", u"gif", u"apng", u"webp"};
+constexpr SchemaString kSchemaStrings27[] = {u"mp4", u"m4a", u"gif", u"apng", u"webp"};
 constexpr SchemaAllowedValues kSchemaAllowed23 = {kSchemaStrings27, std::size(kSchemaStrings27)};
+constexpr SchemaString kRecordingAudioQualities[] = {u"medium", u"high", u"highest"};
+constexpr SchemaAllowedValues kRecordingAudioQualityAllowed = {kRecordingAudioQualities,
+                                                               std::size(kRecordingAudioQualities)};
 constexpr ConfigurationIntegerRange kSchemaRange6{100, 2000, 100};
 constexpr ConfigurationIntegerRange kSchemaRange7{32, 128, 8};
 constexpr ConfigurationIntegerRange kSchemaRange8{0, 7, 1};
@@ -1242,6 +1245,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Integer, &kSchemaRange11},
     {u"screen_recording/encoder", stringDefault(u"h264"), ConfigurationValueKind::String, nullptr,
      &kSchemaAllowed26},
+    {u"screen_recording/audio_quality", stringDefault(u"high"), ConfigurationValueKind::String,
+     nullptr, &kRecordingAudioQualityAllowed},
     {u"screen_recording/video_quality", integerDefault(80), ConfigurationValueKind::Integer,
      &kSchemaRange3},
     {u"screen_recording/encoding_preset", stringDefault(u"veryfast"),

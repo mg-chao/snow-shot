@@ -18,6 +18,7 @@ pub(crate) fn choose_video_codec_id(
             VideoCodec::H264 => ffmpeg::codec::Id::H264,
             VideoCodec::H265 => ffmpeg::codec::Id::HEVC,
         },
+        ExportFormat::M4a => ffmpeg::codec::Id::None,
         ExportFormat::Avi => ffmpeg::codec::Id::MPEG4,
         ExportFormat::Gif => ffmpeg::codec::Id::GIF,
         ExportFormat::Apng => ffmpeg::codec::Id::APNG,
@@ -34,6 +35,7 @@ pub(crate) fn choose_video_pixel_format(
     mode: ExportExecutionMode,
 ) -> ffmpeg::format::Pixel {
     let preferred = match format {
+        ExportFormat::M4a => return ffmpeg::format::Pixel::None,
         // Standalone FFmpeg GIF encoding accepts palette indices; the streaming
         // backend instead encodes RGB24 directly without an FFmpeg codec.
         ExportFormat::Gif => return ffmpeg::format::Pixel::PAL8,
@@ -87,6 +89,7 @@ pub(crate) fn choose_video_pixel_format(
     }
 
     source_hint.unwrap_or(match format {
+        ExportFormat::M4a => ffmpeg::format::Pixel::None,
         ExportFormat::Gif => ffmpeg::format::Pixel::PAL8,
         ExportFormat::Apng => ffmpeg::format::Pixel::RGBA,
         ExportFormat::Webp => ffmpeg::format::Pixel::YUVA420P,
@@ -96,7 +99,7 @@ pub(crate) fn choose_video_pixel_format(
 
 pub(crate) fn choose_audio_codec(format: ExportFormat) -> Option<ffmpeg::Codec> {
     match format {
-        ExportFormat::Mp4 => ffmpeg::encoder::find(ffmpeg::codec::Id::AAC),
+        ExportFormat::Mp4 | ExportFormat::M4a => ffmpeg::encoder::find(ffmpeg::codec::Id::AAC),
         ExportFormat::Avi => ffmpeg::encoder::find_by_name("libmp3lame")
             .or_else(|| ffmpeg::encoder::find_by_name("libshine"))
             .or_else(|| ffmpeg::encoder::find(ffmpeg::codec::Id::MP3))

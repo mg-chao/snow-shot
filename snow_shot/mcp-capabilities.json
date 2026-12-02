@@ -270,6 +270,7 @@
         "system_audio",
         "microphone_gain_db",
         "system_audio_gain_db",
+        "audio_quality",
         "separate_audio_tracks",
         "frame_rate",
         "animated_frame_rate",
@@ -314,6 +315,7 @@
           "type": "string",
           "enum": [
             "mp4",
+            "m4a",
             "gif",
             "apng",
             "webp"
@@ -339,6 +341,14 @@
           "type": "integer",
           "minimum": -24,
           "maximum": 24
+        },
+        "audio_quality": {
+          "type": "string",
+          "enum": [
+            "medium",
+            "high",
+            "highest"
+          ]
         },
         "separate_audio_tracks": {
           "type": "boolean"

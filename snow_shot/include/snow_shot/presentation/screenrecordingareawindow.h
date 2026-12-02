@@ -61,6 +61,8 @@ class ScreenRecordingAreaWindow final : public QWidget {
     // Focus the effective input owner; pass-through and blocked areas cannot activate.
     bool activateInput();
     void setDrawingBlocked(bool blocked);
+    void setAudioOnly(bool audioOnly);
+    [[nodiscard]] bool audioOnly() const;
     void setTrimming(bool enabled);
     void setWebcamOverlay(const QRectF& bounds, const QSize& region = {}, int size = 150,
                           const QPoint& offset = {}, const QPoint& fittedOffset = {},
@@ -87,6 +89,7 @@ class ScreenRecordingAreaWindow final : public QWidget {
     void webcamLayoutCommitted(int size, const QPoint& offset);
     void webcamOrientationRequested(int action);
     void recordingRegionChanged(const QRect& region);
+    void selectionLayoutChanged();
     void captureSurfaceChanged();
     void regionInteractionStarted();
     void regionInteractionFinished();
@@ -153,6 +156,7 @@ class ScreenRecordingAreaWindow final : public QWidget {
     bool m_drawingBlocked = false;
     bool m_windowBlocked = false;
     bool m_trimming = false;
+    bool m_audioOnly = false;
     QImage m_previewFrame;
     Qt::MouseButton m_gestureButton = Qt::NoButton;
     bool m_cancellingRegionInteraction = false;

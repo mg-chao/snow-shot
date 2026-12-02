@@ -118,10 +118,10 @@ fn segment(
     fallback_threads: Option<u8>,
     #[cfg(windows)] gpu: Option<crate::gpu::GpuInputConfig>,
 ) -> Result<StreamingEncoder> {
-    let path = create_staging_path(&config.output_path)?;
-    match StreamingEncoder::create_at_path(
+    let staging = StagedOutput::in_directory(&config.output_path)?;
+    StreamingEncoder::create_at_path(
         config,
-        path.clone(),
+        staging,
         false,
         fallback_threads,
         purpose,
@@ -133,16 +133,7 @@ fn segment(
         None,
         false,
         true,
-    ) {
-        Ok(mut encoder) => {
-            encoder.staging_path = Some(path);
-            Ok(encoder)
-        }
-        Err(error) => {
-            let _ = fs::remove_file(path);
-            Err(error)
-        }
-    }
+    )
 }
 
 impl StreamingEncoder {
@@ -213,13 +204,13 @@ impl StreamingEncoder {
             }
         }
         let path = self
-            .staging_path
+            .staging
             .take()
             .ok_or_else(|| error("missing video segment"))?;
         let state = self.recovery.as_mut().expect("recovery state");
         // Keep the owned staging file directly; it is never published to the user.
         state.segments.push(Segment {
-            path,
+            path: path.into_segment(),
             start: state.current_start.unwrap_or(0),
             packets: self.report.video_packets,
         });
@@ -268,7 +259,7 @@ impl StreamingEncoder {
         endpoint: Option<i64>,
     ) -> Option<RecordingExportError> {
         self.recovery.as_ref()?;
-        if self.staging_path.is_some() {
+        if self.staging.is_some() {
             let _ = self.seal_segment(false);
         }
         if let Some(output) = self.audio_output.as_mut() {

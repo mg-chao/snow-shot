@@ -13,6 +13,24 @@ pub enum MediaPermission {
     InputMonitoring,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioInputIssue {
+    PermissionDenied,
+    Unavailable,
+    TimedOut,
+}
+
+/// Startup and live failures keep independent reasons for the two selected inputs.
+#[derive(Debug, Error)]
+#[error("audio input failed (system: {system:?}, microphone: {microphone:?}, cause: {cause:?})")]
+pub struct AudioInputFailure {
+    pub system: Option<AudioInputIssue>,
+    pub microphone: Option<AudioInputIssue>,
+    #[source]
+    pub cause: Option<snow_audio_recorder::AudioError>,
+    pub saved_path: Option<std::path::PathBuf>,
+}
+
 #[derive(Debug, Error)]
 pub enum ScreenRecorderError {
     #[error("{0} permission is required")]
@@ -33,6 +51,9 @@ pub enum ScreenRecorderError {
         cause: snow_capture::error::CaptureError,
         recovery: Box<Self>,
     },
+
+    #[error(transparent)]
+    AudioInput(#[from] AudioInputFailure),
 
     #[error("audio error: {0}")]
     Audio(#[from] snow_audio_recorder::error::AudioError),

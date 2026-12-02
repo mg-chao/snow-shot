@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshotcapturecommands.h"
 #include "snow_shot/presentation/screenshotcanvastoolmapping.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
@@ -804,7 +805,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     QSet<SnowCanvasTool> m_quickSelectionDisabledTools;
     ScreenshotUiPreferences m_uiPreferences;
     ScreenshotGuideVisibilityState m_guideVisibility;
-    std::function<bool(bool, bool, bool)> m_recordingPermissionCheck;
+    std::function<bool(bool, bool, bool, bool)> m_recordingPermissionCheck;
 #ifdef Q_OS_MACOS
     std::optional<snow_shot::presentation::AppPermissionSnapshot> m_recordingPreviewPermissions;
 #endif
@@ -7335,7 +7336,7 @@ void ScreenshotController::captureAndCopySelection() {
 }
 
 void ScreenshotController::setRecordingPermissionCheck(
-    std::function<bool(bool, bool, bool)> check) {
+    std::function<bool(bool, bool, bool, bool)> check) {
     m_impl->m_recordingPermissionCheck = std::move(check);
     if (m_impl->m_screenRecordingController)
         m_impl->m_screenRecordingController->setPermissionCheck(m_impl->m_recordingPermissionCheck);
@@ -7365,6 +7366,21 @@ void ScreenshotController::offerRecordingRecovery() {
 }
 
 void ScreenshotController::captureAndStartScreenRecording() {
+    using namespace snow_shot::presentation;
+    if (!m_impl->canBeginCapture())
+        return;
+    if (recordingMedia(snow_shot::storage::RecordingSettings().outputFormat()) ==
+        RecordingMedia::AudioOnly) {
+        if (m_impl->ensureRecordingFeature() && m_impl->canBeginCapture())
+            m_impl->m_screenRecordingController->openAudioRecorder();
+        return;
+    }
+    const QPointer<ScreenshotController> lifetime(this);
+    if (m_impl->m_recordingPermissionCheck &&
+        !m_impl->m_recordingPermissionCheck(true, false, false, true))
+        return;
+    if (!lifetime)
+        return;
     static_cast<void>(m_impl->beginCapture(Impl::PendingSelectionAction::StartVideo));
 }
 

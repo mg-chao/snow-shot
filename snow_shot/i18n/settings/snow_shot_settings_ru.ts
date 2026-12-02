@@ -2030,6 +2030,10 @@
             <translation>Запрашивать подтверждение при использовании горячей клавиши отмены скриншота</translation>
         </message>
         <message>
+            <source>Audio quality</source>
+            <translation>Качество звука</translation>
+        </message>
+        <message>
             <source>Auto</source>
             <translation>Авто</translation>
         </message>
@@ -3402,6 +3406,10 @@
             <translation>Высокий</translation>
         </message>
         <message>
+            <source>Highest</source>
+            <translation>Наивысшее</translation>
+        </message>
+        <message>
             <source>Highlight</source>
             <translation>Подсветка</translation>
         </message>
@@ -4602,8 +4610,8 @@
             <translation>Места сохранения, работа с буфером обмена, история и очистка</translation>
         </message>
         <message>
-            <source>Save system audio and microphone audio as separate MP4 tracks for independent editing. Most players play one track at a time</source>
-            <translation>Сохранять системный звук и звук микрофона отдельными дорожками MP4 для независимого редактирования. Большинство проигрывателей воспроизводят только одну дорожку за раз</translation>
+            <source>Save system audio and microphone audio as separate MP4 or M4A tracks for independent editing. Most players play one track at a time</source>
+            <translation>Сохранять системный звук и звук микрофона на отдельных дорожках MP4 или M4A для независимого редактирования. Большинство проигрывателей воспроизводят одну дорожку за раз</translation>
         </message>
         <message>
             <source>Save the confirmed screenshot selection to a file</source>
@@ -4954,6 +4962,10 @@
             <translation>Задать цвет тени закреплённых изображений в фокусе</translation>
         </message>
         <message>
+            <source>Set the target bitrate for each MP4 or M4A audio track</source>
+            <translation>Задать целевой битрейт каждой звуковой дорожки MP4 или M4A</translation>
+        </message>
+        <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
             <translation>Задать уровни масштаба в процентах для колеса мыши</translation>
         </message>
@@ -5122,16 +5134,16 @@
             <translation>Показывать плавающую панель инструментов на рабочем столе</translation>
         </message>
         <message>
+            <source>Show the recording format and audio source states in the recording region</source>
+            <translation>Показывать формат записи и состояние источников звука в области записи</translation>
+        </message>
+        <message>
             <source>Show the shadow on new pinned windows</source>
             <translation>Показывать тень у новых закреплённых окон</translation>
         </message>
         <message>
             <source>Show the sub-toolbar for the edit selection tool</source>
             <translation>Показывать дополнительную панель инструмента редактирования выделенной области</translation>
-        </message>
-        <message>
-            <source>Show the video format and microphone and system audio status in the center of the motion preview area</source>
-            <translation>Показывать формат видео, а также состояние микрофона и системного звука в центре области предпросмотра анимации</translation>
         </message>
         <message>
             <source>Show toolbar</source>

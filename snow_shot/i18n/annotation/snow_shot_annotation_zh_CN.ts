@@ -855,6 +855,10 @@
             <translation>小写字母</translation>
         </message>
         <message>
+            <source>M4A</source>
+            <translation>M4A</translation>
+        </message>
+        <message>
             <source>Magnification factor</source>
             <translation>放大倍数</translation>
         </message>

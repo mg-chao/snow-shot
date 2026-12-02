@@ -1569,15 +1569,17 @@ class ApplicationController::Impl {
                                      floatingToolbar.setCaptureActive(source, active);
                              });
 #ifdef Q_OS_MACOS
-            screenshotController->setRecordingPermissionCheck([this](bool microphone, bool input,
-                                                                     bool notify) {
-                presentation::AppPermissions required{presentation::AppPermission::ScreenRecording};
-                if (microphone)
-                    required.append(presentation::AppPermission::Microphone);
-                if (input)
-                    required.append(presentation::AppPermission::InputMonitoring);
-                return notify ? allowPermissions(required) : permissions.allow(required);
-            });
+            screenshotController->setRecordingPermissionCheck(
+                [this](bool screen, bool microphone, bool input, bool notify) {
+                    presentation::AppPermissions required;
+                    if (screen)
+                        required.append(presentation::AppPermission::ScreenRecording);
+                    if (microphone)
+                        required.append(presentation::AppPermission::Microphone);
+                    if (input)
+                        required.append(presentation::AppPermission::InputMonitoring);
+                    return notify ? allowPermissions(required) : permissions.allow(required);
+                });
             screenshotController->setRecordingPreviewPermissionSnapshot(permissions.snapshot());
             QObject::connect(&permissions, &presentation::AppPermissionService::changed,
                              screenshotController.get(), [this] {
@@ -1586,7 +1588,7 @@ class ApplicationController::Impl {
                              });
 #else
             screenshotController->setRecordingPermissionCheck(
-                [](bool, bool, bool) { return true; });
+                [](bool, bool, bool, bool) { return true; });
 #endif
             QObject::connect(
                 screenshotController.get(), &ScreenshotController::accessibilityPermissionRequested,

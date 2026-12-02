@@ -69,6 +69,7 @@ pub enum ExportFormat {
     Gif,
     Apng,
     Webp,
+    M4a,
 }
 
 impl ExportFormat {
@@ -82,6 +83,7 @@ impl ExportFormat {
     pub const fn file_extension(self) -> &'static str {
         match self {
             Self::Mp4 => "mp4",
+            Self::M4a => "m4a",
             Self::Avi => "avi",
             Self::Gif => "gif",
             Self::Apng => "apng",

@@ -75,8 +75,19 @@ struct Controls {
     origin: Instant,
 }
 
-#[derive(Clone, Debug)]
-pub struct AudioControlHandle(Arc<Controls>);
+#[derive(Clone)]
+pub struct AudioControlHandle {
+    shared: Arc<Controls>,
+    status_observer: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl std::fmt::Debug for AudioControlHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AudioControlHandle")
+            .field(&self.shared)
+            .finish()
+    }
+}
 
 pub(crate) fn source_index(source: AudioSourceKind) -> usize {
     usize::from(source == AudioSourceKind::Microphone)
@@ -90,14 +101,34 @@ impl Default for AudioControlHandle {
 
 impl AudioControlHandle {
     pub fn new() -> Self {
-        Self(Arc::new(Controls {
-            sources: std::array::from_fn(|_| SourceControl {
-                gain_db: AtomicI32::new(0),
-                meter: AtomicU64::new(0),
+        Self {
+            shared: Arc::new(Controls {
+                sources: std::array::from_fn(|_| SourceControl {
+                    gain_db: AtomicI32::new(0),
+                    meter: AtomicU64::new(0),
+                }),
+                metering: AtomicU8::new(0),
+                origin: Instant::now(),
             }),
-            metering: AtomicU8::new(0),
-            origin: Instant::now(),
-        }))
+            status_observer: None,
+        }
+    }
+
+    /// Share gains and meters while notifying this stream's consumer of status transitions.
+    pub fn with_status_observer(&self, notify: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            status_observer: Some(Arc::new(notify)),
+        }
+    }
+
+    /// Read readiness without consuming the UI's peak measurement.
+    pub fn source_status(&self, source: AudioSourceKind) -> AudioSourceStatus {
+        AudioSourceStatus::from_word(
+            self.shared.sources[source_index(source)]
+                .meter
+                .load(Ordering::Acquire),
+        )
     }
 
     pub fn set_gain_db(&self, source: AudioSourceKind, gain_db: i32) -> AudioResult<()> {
@@ -106,14 +137,14 @@ impl AudioControlHandle {
                 "audio gain must be in -24..=24 dB".into(),
             ));
         }
-        self.0.sources[source_index(source)]
+        self.shared.sources[source_index(source)]
             .gain_db
             .store(gain_db, Ordering::Release);
         Ok(())
     }
 
     pub fn gain_db(&self, source: AudioSourceKind) -> i32 {
-        self.0.sources[source_index(source)]
+        self.shared.sources[source_index(source)]
             .gain_db
             .load(Ordering::Acquire)
     }
@@ -121,32 +152,32 @@ impl AudioControlHandle {
     pub fn set_metering(&self, source: AudioSourceKind, enabled: bool) {
         let bit = 1 << source_index(source);
         if enabled {
-            if self.0.metering.load(Ordering::Acquire) & bit == 0 {
-                self.0.sources[source_index(source)]
+            if self.shared.metering.load(Ordering::Acquire) & bit == 0 {
+                self.shared.sources[source_index(source)]
                     .meter
                     .fetch_and(!(INTERVAL_MASK | HAS_PACKET), Ordering::AcqRel);
             }
-            self.0.metering.fetch_or(bit, Ordering::Release);
+            self.shared.metering.fetch_or(bit, Ordering::Release);
         } else {
-            self.0.metering.fetch_and(!bit, Ordering::AcqRel);
-            self.0.sources[source_index(source)]
+            self.shared.metering.fetch_and(!bit, Ordering::AcqRel);
+            self.shared.sources[source_index(source)]
                 .meter
                 .fetch_and(!(INTERVAL_MASK | HAS_PACKET), Ordering::AcqRel);
         }
     }
 
     pub(crate) fn metering_enabled(&self, source: AudioSourceKind) -> bool {
-        self.0.metering.load(Ordering::Acquire) & (1 << source_index(source)) != 0
+        self.shared.metering.load(Ordering::Acquire) & (1 << source_index(source)) != 0
     }
 
     pub(crate) fn any_metering(&self) -> bool {
-        self.0.metering.load(Ordering::Acquire) != 0
+        self.shared.metering.load(Ordering::Acquire) != 0
     }
 
     /// Publish backend readiness even when a silent endpoint emits no packets.
     pub fn set_source_status(&self, source: AudioSourceKind, status: AudioSourceStatus) {
-        let meter = &self.0.sources[source_index(source)].meter;
-        let _ = meter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let meter = &self.shared.sources[source_index(source)].meter;
+        let changed = meter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             if AudioSourceStatus::from_word(old) == status {
                 return None;
             }
@@ -155,6 +186,11 @@ impl AudioControlHandle {
                     | ((status as u64) << STATUS_SHIFT),
             )
         });
+        if changed.is_ok()
+            && let Some(notify) = &self.status_observer
+        {
+            notify();
+        }
     }
 
     pub(crate) fn initialize_sources(&self, system: bool, microphone: bool) {
@@ -175,11 +211,7 @@ impl AudioControlHandle {
 
     pub fn mark_stopped(&self) {
         for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-            let status = AudioSourceStatus::from_word(
-                self.0.sources[source_index(source)]
-                    .meter
-                    .load(Ordering::Acquire),
-            );
+            let status = self.source_status(source);
             if matches!(
                 status,
                 AudioSourceStatus::Starting
@@ -200,17 +232,13 @@ impl AudioControlHandle {
             AudioSourceStatus::Unavailable
         };
         for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-            let current = AudioSourceStatus::from_word(
-                self.0.sources[source_index(source)]
-                    .meter
-                    .load(Ordering::Acquire),
-            );
-            if current != AudioSourceStatus::Disabled {
-                if current == AudioSourceStatus::PermissionDenied
-                    && status == AudioSourceStatus::Unavailable
-                {
-                    continue;
-                }
+            // The backend can report distinct terminal reasons before the stream closes.
+            if matches!(
+                self.source_status(source),
+                AudioSourceStatus::Starting
+                    | AudioSourceStatus::Ready
+                    | AudioSourceStatus::Reconnecting
+            ) {
                 self.set_source_status(source, status);
             }
         }
@@ -225,11 +253,7 @@ impl AudioControlHandle {
             _ => AudioSourceStatus::Unavailable,
         };
         for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-            let current = AudioSourceStatus::from_word(
-                self.0.sources[source_index(source)]
-                    .meter
-                    .load(Ordering::Acquire),
-            );
+            let current = self.source_status(source);
             if current == AudioSourceStatus::Starting {
                 self.set_source_status(source, status);
             }
@@ -241,11 +265,11 @@ impl AudioControlHandle {
             return;
         }
         let millis = at
-            .saturating_duration_since(self.0.origin)
+            .saturating_duration_since(self.shared.origin)
             .as_millis()
             .min(u128::from(TIME_MAX)) as u64;
-        let meter = &self.0.sources[source_index(source)].meter;
-        let _ = meter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        let meter = &self.shared.sources[source_index(source)].meter;
+        let previous = meter.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             if !self.metering_enabled(source) {
                 return None;
             }
@@ -258,6 +282,12 @@ impl AudioControlHandle {
                     | (old & PEAK_MASK).max(u64::from(peak)),
             )
         });
+        if let Some(notify) = &self.status_observer
+            && previous
+                .is_ok_and(|old| AudioSourceStatus::from_word(old) != AudioSourceStatus::Ready)
+        {
+            notify();
+        }
     }
 
     /// Consumes interval peaks. Use one consumer and distribute its snapshot to all views.
@@ -267,13 +297,13 @@ impl AudioControlHandle {
 
     fn take_levels_at(&self, now: Instant) -> AudioLevelsSnapshot {
         let millis = now
-            .saturating_duration_since(self.0.origin)
+            .saturating_duration_since(self.shared.origin)
             .as_millis()
             .min(u128::from(TIME_MAX)) as u64;
         let take = |source| {
             // CAS updates merge peak and clipping together; fetch_and is the matching
             // linearization point, so a racing packet remains in this or the next interval.
-            let word = self.0.sources[source_index(source)]
+            let word = self.shared.sources[source_index(source)]
                 .meter
                 .fetch_and(!INTERVAL_MASK, Ordering::AcqRel);
             let status = AudioSourceStatus::from_word(word);
@@ -406,6 +436,22 @@ mod tests {
             data: samples,
             metadata: AudioPacketMetadata::default(),
         }
+    }
+
+    #[test]
+    fn source_status_notifies_only_on_change_and_preserves_meter_peaks() {
+        let controls = AudioControlHandle::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stream = controls.with_status_observer(move || tx.send(()).unwrap());
+        let source = AudioSourceKind::Microphone;
+        stream.set_metering(source, true);
+        stream.set_source_status(source, AudioSourceStatus::Starting);
+        stream.set_source_status(source, AudioSourceStatus::Starting);
+        stream.publish(source, 16384, false, Instant::now());
+        stream.publish(source, 256, false, Instant::now());
+        assert_eq!(rx.try_iter().count(), 2);
+        assert_eq!(controls.source_status(source), AudioSourceStatus::Ready);
+        assert_eq!(controls.take_levels().microphone.peak, 0.5);
     }
 
     #[test]
