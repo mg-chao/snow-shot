@@ -285,26 +285,7 @@ pub unsafe extern "C" fn snow_runtime_create_from_document_session_with_config(
     config: *const SnowRuntimeConfig,
     out_runtime: *mut SnowRuntime,
 ) -> SnowError {
-    ffi_error(|| {
-        if bytes.is_null() || size == 0 || config.is_null() || out_runtime.is_null() {
-            return SnowError::InvalidArgument;
-        }
-        let config = match runtime_config_from_c(unsafe { config.as_ref() }) {
-            Ok(config) => config,
-            Err(error) => return error,
-        };
-        let bytes = unsafe { std::slice::from_raw_parts(bytes, size) };
-        match Runtime::from_serialized_document_session_with_config(bytes, config) {
-            Ok(runtime) => {
-                write_out(
-                    out_runtime,
-                    Box::into_raw(Box::new(SnowRuntimeImpl { runtime })),
-                );
-                SnowError::Ok
-            }
-            Err(error) => SnowError::from(error),
-        }
-    })
+    unsafe { snow_runtime_create_from_drawing(bytes, size, config, 0, None, out_runtime) }
 }
 
 /// Serializes only the document elements and undo/redo history. Call with a
@@ -346,6 +327,21 @@ pub unsafe extern "C" fn snow_runtime_create_from_document_history_with_config(
     config: *const SnowRuntimeConfig,
     out_runtime: *mut SnowRuntime,
 ) -> SnowError {
+    unsafe { snow_runtime_create_from_drawing(bytes, size, config, 1, None, out_runtime) }
+}
+
+/// # Safety
+/// `bytes` and `config` must be readable, `out_runtime` writable, and the optional
+/// callback must consume the borrowed text and write the measurement synchronously.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_create_from_drawing(
+    bytes: *const u8,
+    size: usize,
+    config: *const SnowRuntimeConfig,
+    history_only: u8,
+    measure: Option<SnowTextLayoutMeasurer>,
+    out_runtime: *mut SnowRuntime,
+) -> SnowError {
     ffi_error(|| {
         if bytes.is_null() || size == 0 || config.is_null() || out_runtime.is_null() {
             return SnowError::InvalidArgument;
@@ -355,7 +351,16 @@ pub unsafe extern "C" fn snow_runtime_create_from_document_history_with_config(
             Err(error) => return error,
         };
         let bytes = unsafe { std::slice::from_raw_parts(bytes, size) };
-        match Runtime::from_serialized_document_history_with_config(bytes, config) {
+        let mut measure = measure.map(|callback| {
+            move |text: &snow_draw_engine::TextData| measure_restored_text(callback, text)
+        });
+        let measure = measure.as_mut().map(|callback| callback as &mut _);
+        let result = match history_only {
+            0 => Runtime::restore_session_with_text_layouts(bytes, config, measure),
+            1 => Runtime::restore_history_with_text_layouts(bytes, config, measure),
+            _ => return SnowError::InvalidArgument,
+        };
+        match result {
             Ok(runtime) => {
                 write_out(
                     out_runtime,

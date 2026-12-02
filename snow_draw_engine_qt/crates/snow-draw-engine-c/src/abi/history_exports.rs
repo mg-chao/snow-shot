@@ -160,6 +160,28 @@ pub unsafe extern "C" fn snow_runtime_restore_document_history_preserving_editor
     size: usize,
     out_changed_viewports: *mut SnowChangedViewportList,
 ) -> SnowError {
+    unsafe {
+        snow_runtime_replace_history_with_text_layouts(
+            runtime,
+            bytes,
+            size,
+            None,
+            out_changed_viewports,
+        )
+    }
+}
+
+/// # Safety
+/// As for `snow_runtime_restore_document_history_preserving_editor_styles`. The
+/// optional callback must consume the borrowed text and write the measurement synchronously.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_replace_history_with_text_layouts(
+    runtime: SnowRuntime,
+    bytes: *const u8,
+    size: usize,
+    measure: Option<SnowTextLayoutMeasurer>,
+    out_changed_viewports: *mut SnowChangedViewportList,
+) -> SnowError {
     ffi_error(|| {
         if bytes.is_null() || size == 0 || out_changed_viewports.is_null() {
             return SnowError::InvalidArgument;
@@ -167,9 +189,17 @@ pub unsafe extern "C" fn snow_runtime_restore_document_history_preserving_editor
         let bytes = unsafe { std::slice::from_raw_parts(bytes, size) };
 
         ffi_status(with_runtime_impl_mut(runtime, |state| {
+            let mut measure = measure.map(|callback| {
+                move |text: &snow_draw_engine::TextData| {
+                    crate::abi::convert::measure_restored_text(callback, text)
+                }
+            });
             let result = state
                 .runtime
-                .restore_document_history_preserving_editor_styles(bytes)
+                .replace_history_with_text_layouts(
+                    bytes,
+                    measure.as_mut().map(|callback| callback as &mut _),
+                )
                 .map_err(SnowError::from)?;
             write_changed_viewports(out_changed_viewports, result.changed_viewports);
             Ok(())

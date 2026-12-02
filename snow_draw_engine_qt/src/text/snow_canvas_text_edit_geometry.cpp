@@ -95,9 +95,9 @@ int cursorPositionForViewPoint(const SnowSceneDisplayItem& item, const QFont& ba
     const double sine = std::sin(radians);
     const QPointF local(delta.x() * cosine - delta.y() * sine,
                         delta.x() * sine + delta.y() * cosine);
-    const QPointF documentPoint((local.x() + layout.itemWidth / 2.0) / layout.resolution.scale,
-                                (local.y() + layout.itemHeight / 2.0 - layout.topOffset) /
-                                    layout.resolution.scale);
+    const double scale = layout.documentToViewScale();
+    const QPointF documentPoint((local.x() + layout.itemWidth / 2.0) / scale,
+                                (local.y() + layout.itemHeight / 2.0 - layout.topOffset) / scale);
 
     int cursorPosition =
         layout.textDocument().documentLayout()->hitTest(documentPoint, Qt::FuzzyHit);
@@ -135,8 +135,8 @@ QRectF cursorRectForTextPosition(const SnowSceneDisplayItem& item, const QFont& 
 bool viewPointInsideTextItem(const SnowSceneDisplayItem& item, const QPointF& centerView,
                              double zoom, const QPointF& viewPosition) {
     const double safeZoom = qMax(0.0001, zoom);
-    const double itemWidth = qMax(1.0, item.width * safeZoom);
-    const double itemHeight = qMax(1.0, item.height * safeZoom);
+    const double itemWidth = qMax(1.0, item.width) * safeZoom;
+    const double itemHeight = qMax(1.0, item.height) * safeZoom;
     const QPointF delta = viewPosition - centerView;
     const double cosine = std::cos(-item.rotation);
     const double sine = std::sin(-item.rotation);

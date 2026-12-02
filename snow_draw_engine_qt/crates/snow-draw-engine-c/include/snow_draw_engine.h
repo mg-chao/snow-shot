@@ -1504,6 +1504,15 @@ typedef struct SnowSceneDisplayItem {
     double arrow_outline_width;
 } SnowSceneDisplayItem;
 
+/* Synchronous measurement of restored text. The item supplies its full UTF-8
+   text, font and saved wrap width. Return nonzero after writing the layout. */
+typedef uint8_t (*SnowTextLayoutMeasurer)(const SnowSceneDisplayItem*, SnowTextLayoutSize*);
+
+SnowError snow_runtime_create_from_drawing(const uint8_t* bytes, size_t size,
+                                           const SnowRuntimeConfig* config, uint8_t history_only,
+                                           SnowTextLayoutMeasurer measure,
+                                           SnowRuntime* out_runtime);
+
 /* Conservative ink (fill padding plus text stroke halo) for dirty regions. */
 SnowTextPaintOutset snow_scene_text_paint_outset(const SnowSceneDisplayItem* item);
 /* Fill-pill padding only. The host text painter must consume this instead of
@@ -1731,6 +1740,11 @@ snow_runtime_clear_document_preserving_viewports(SnowRuntime runtime,
 SnowError snow_runtime_restore_document_history_preserving_editor_styles(
     SnowRuntime runtime, const uint8_t* bytes, size_t size,
     SnowChangedViewportList* out_changed_viewports);
+
+SnowError
+snow_runtime_replace_history_with_text_layouts(SnowRuntime runtime, const uint8_t* bytes,
+                                               size_t size, SnowTextLayoutMeasurer measure,
+                                               SnowChangedViewportList* out_changed_viewports);
 
 SnowError snow_runtime_undo_ex(SnowRuntime runtime, SnowChangedViewportList* out_changed_viewports);
 

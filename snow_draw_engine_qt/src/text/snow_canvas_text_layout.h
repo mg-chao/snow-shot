@@ -28,9 +28,12 @@ struct DocumentLayout {
     double itemWidth = 1.0;
     double itemHeight = 1.0;
     double topOffset = 0.0;
-    FontResolution resolution;
+    double documentToCanvasScale = 1.0;
     std::unique_ptr<QTextDocument> document;
 
+    double documentToViewScale() const {
+        return documentToCanvasScale * safeZoom;
+    }
     QTextDocument& textDocument() {
         return *document;
     }
@@ -60,7 +63,7 @@ FontResolution resolveFont(QFont baseFont, const SnowSceneDisplayItem& item, dou
 QFont fontForItem(QFont baseFont, const SnowSceneDisplayItem& item, double zoom);
 void applyFontPixelSize(QFont& font, double pixelSize);
 
-// A text measurement: the stored layout rectangle (wrap or natural width plus
+// A text measurement in canvas units: the stored layout rectangle (wrap or natural width plus
 // the auto-resize safety margin, document height) together with the painted
 // ink box (widest laid-out line, document height). Serial connectors and dirty
 // regions anchor to the ink box aligned inside the layout rectangle, so both
@@ -71,21 +74,18 @@ struct TextMeasuredLayout {
 };
 
 QSizeF measureNaturalText(const QString& text, const QFont& baseFont,
-                          const SnowSceneDisplayItem& item, double zoom = 1.0);
+                          const SnowSceneDisplayItem& item);
 TextMeasuredLayout measureNaturalTextLayout(const QString& text, const QFont& baseFont,
-                                            const SnowSceneDisplayItem& item, double zoom = 1.0);
+                                            const SnowSceneDisplayItem& item);
 // Resolves natural width and optional wrapping with one QTextDocument layout.
 TextMeasuredLayout measureAutomaticTextLayout(const QString& text, const QFont& baseFont,
                                               const SnowSceneDisplayItem& item,
-                                              std::optional<double> maximumWidth = std::nullopt,
-                                              double zoom = 1.0);
+                                              std::optional<double> maximumWidth = std::nullopt);
 QSizeF measureWrappedText(const QString& text, const QFont& baseFont,
-                          const SnowSceneDisplayItem& item, double width, double zoom = 1.0);
+                          const SnowSceneDisplayItem& item, double width);
 TextMeasuredLayout measureWrappedTextLayout(const QString& text, const QFont& baseFont,
-                                            const SnowSceneDisplayItem& item, double width,
-                                            double zoom = 1.0);
-double measureMinimumWrappedWidth(const QFont& baseFont, const SnowSceneDisplayItem& item,
-                                  double zoom = 1.0);
+                                            const SnowSceneDisplayItem& item, double width);
+double measureMinimumWrappedWidth(const QFont& baseFont, const SnowSceneDisplayItem& item);
 
 struct GraphemeMetrics {
     double minimumWidth = 1.0;

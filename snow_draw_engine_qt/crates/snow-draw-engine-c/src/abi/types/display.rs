@@ -1,5 +1,8 @@
 use super::*;
 
+pub type SnowTextLayoutMeasurer =
+    unsafe extern "C" fn(*const SnowSceneDisplayItem, *mut SnowTextLayoutSize) -> u8;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnowSceneDisplayItemKind {

@@ -64,7 +64,6 @@ struct SelectedTextLayoutMeasurementRequest {
 struct ResizeLayoutMeasurementRequest {
     SnowTextElementInfo info{};
     QFont baseFont;
-    double zoom = 1.0;
     std::optional<QRectF> textEditingBounds;
     std::optional<QString> completeText;
 };
