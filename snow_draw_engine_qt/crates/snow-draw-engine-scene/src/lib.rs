@@ -54,8 +54,8 @@ use snow_draw_engine_document::{
 };
 use snow_draw_engine_editor::{
     ArrowHandleKind, ArrowHandleState, EditorPresentationState, EditorSession, EditorViewportState,
-    ElementCreationPreview, SelectionArrowState, SelectionBounds, SelectionRectState,
-    selection_box_visible_for_members,
+    ElementCreationPreview, SelectionArrowState, SelectionBounds, SelectionFrameStyle,
+    SelectionRectState, selection_box_visible_for_members,
 };
 use snow_draw_engine_model::DocumentModel;
 use std::collections::HashMap;

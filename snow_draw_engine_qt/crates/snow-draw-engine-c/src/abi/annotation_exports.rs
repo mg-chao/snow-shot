@@ -1,5 +1,58 @@
 use crate::abi::{handles::*, types::*};
 
+/// # Safety
+/// Handles must be live and the output pointer writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_viewport_get_symbol_cursor_preview(
+    runtime: SnowRuntime,
+    viewport: SnowViewport,
+    view_x: f64,
+    view_y: f64,
+    modifiers: SnowModifiers,
+    out_preview: *mut SnowSymbolCursorPreview,
+) -> SnowError {
+    ffi_error(|| {
+        if !view_x.is_finite() || !view_y.is_finite() || out_preview.is_null() {
+            return SnowError::InvalidArgument;
+        }
+        ffi_status(with_runtime_viewport_ref(
+            runtime,
+            viewport,
+            |runtime, id| {
+                let result = runtime
+                    .viewport_symbol_cursor_preview(
+                        id,
+                        snow_draw_engine::Point::new(view_x, view_y),
+                        crate::abi::convert::snow_modifiers_to_rust(modifiers),
+                    )
+                    .map_err(SnowError::from)?;
+                let mut preview = SnowSymbolCursorPreview {
+                    has_cursor: 0,
+                    cursor: SnowCursorStyle::Default,
+                    symbol_type: 0,
+                    points: [[0.0; 2]; 4],
+                    stroke: Default::default(),
+                    stroke_width: 0.0,
+                };
+                if let Some(hover) = result {
+                    preview.has_cursor = 1;
+                    preview.cursor = crate::abi::convert::snow_cursor_style_from_rust(hover.cursor);
+                    if let Some(mark) = hover.mark
+                        && let Some([a, b]) = snow_draw_engine_document::mark_segments(&mark)
+                    {
+                        preview.symbol_type = mark.symbol_type().unwrap_or_default() as u32;
+                        preview.points = [a[0], a[1], b[0], b[1]].map(|p| [p.x, p.y]);
+                        preview.stroke = mark.stroke.into();
+                        preview.stroke_width = mark.stroke_width;
+                    }
+                }
+                write_out(out_preview, preview);
+                Ok(())
+            },
+        ))
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_viewport_visit_serial_number_cursor_preview(
     runtime: SnowRuntime,

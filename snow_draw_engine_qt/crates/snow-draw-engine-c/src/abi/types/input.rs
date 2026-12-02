@@ -162,3 +162,14 @@ pub struct SnowInteractionOutput {
     pub cursor_kind: SnowCursorCommandKind,
     pub cursor_style: SnowCursorStyle,
 }
+
+/// The two stroke segments of a placement preview in canvas coordinates.
+#[repr(C)]
+pub struct SnowSymbolCursorPreview {
+    pub has_cursor: u8,
+    pub cursor: SnowCursorStyle,
+    pub symbol_type: u32,
+    pub points: [[f64; 2]; 4],
+    pub stroke: super::SnowColorRgba8,
+    pub stroke_width: f64,
+}

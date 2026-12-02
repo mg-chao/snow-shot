@@ -31,15 +31,10 @@ impl Editor {
                 self.selected_arrows_snapshot(document),
             ),
         };
-        let selection_frame_padding = self.selection_frame_padding_for_selected_members(
-            document,
+        let frame = SelectionFrameStyle::for_members(
             &selected_elements,
             &selected_arrows,
-        );
-        let selection_corner_handle_outset = selection_corner_handle_outset_for_members(
-            self.camera().zoom,
-            selected_elements.len(),
-            selected_arrows.len(),
+            single_text_rect.is_some(),
         );
         let selection_box_visible =
             selection_box_visible_for_members(&selected_elements, &selected_arrows);
@@ -58,8 +53,8 @@ impl Editor {
                     &bounds,
                     single_rect.as_ref(),
                     single_text_rect.as_ref(),
-                    selection_frame_padding,
-                    selection_corner_handle_outset,
+                    frame.padding(self.camera().zoom),
+                    frame.corner_handle_outset(self.camera().zoom),
                     self.camera().zoom,
                     canvas_point,
                 )
@@ -1089,7 +1084,7 @@ mod tests {
         let resize_position = selection_resize_handle_center(
             &bounds,
             0.0,
-            selection_corner_handle_outset_for_members(zoom, 0, 1),
+            SelectionFrameStyle::Linear.corner_handle_outset(zoom),
             RectCorner::TopLeft,
         );
         let rotation_position = selection_rotation_handle_center(&bounds, 0.0, zoom);
@@ -1118,6 +1113,47 @@ mod tests {
     }
 
     #[test]
+    fn fixed_symbol_handles_are_hit_at_the_shape_frame() {
+        use snow_draw_engine_document::{SymbolType, new_symbol_mark};
+
+        for kind in [SymbolType::CheckMark, SymbolType::Cross] {
+            let mut document = DocumentModel::new();
+            let mark = new_symbol_mark(
+                kind,
+                Point::default(),
+                80.0,
+                0.0,
+                ColorRgba8::default(),
+                8.0,
+            )
+            .unwrap();
+            let id = insert_arrow(&mut document, mark);
+            let editor = selected_arrow_editor(&document, id);
+            let bounds = editor.selection_bounds_snapshot(&document).unwrap();
+            let zoom = editor.camera().zoom;
+            let padding = SelectionFrameStyle::Shape.padding(zoom);
+            let corner = selection_resize_handle_center(&bounds, padding, 0.0, RectCorner::TopLeft);
+            let rotation = selection_rotation_handle_center(&bounds, padding, zoom);
+            for (position, target) in [
+                // The inside corner of the visible eight-pixel handle must start a corner drag.
+                (
+                    Point::new(corner.x + 3.5 / zoom, corner.y + 3.5 / zoom),
+                    SelectionHitTarget::Resize(ResizeHandle::TopLeft),
+                ),
+                (
+                    Point::new(rotation.x, rotation.y - 3.5 / zoom),
+                    SelectionHitTarget::Rotate,
+                ),
+            ] {
+                assert_eq!(
+                    editor.resolve_canvas_hit(&document, editor.tool_policy(), position, true),
+                    CanvasHit::SelectionHandle(target)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn multi_point_selected_arrow_keeps_selection_box_hits() {
         let mut document = DocumentModel::new();
         let arrow_id = insert_arrow(
@@ -1133,7 +1169,7 @@ mod tests {
         let resize_position = selection_resize_handle_center(
             &bounds,
             0.0,
-            selection_corner_handle_outset_for_members(editor.camera().zoom, 0, 1),
+            SelectionFrameStyle::Linear.corner_handle_outset(editor.camera().zoom),
             RectCorner::TopLeft,
         );
 

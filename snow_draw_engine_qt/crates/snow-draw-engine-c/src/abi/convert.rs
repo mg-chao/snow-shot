@@ -717,9 +717,21 @@ impl From<CornerRadii> for SnowCornerRadii {
     }
 }
 
+pub(crate) fn symbol_type_from_c(raw: u32) -> Result<snow_draw_engine::SymbolType, SnowError> {
+    use snow_draw_engine::SymbolType;
+    match raw {
+        0 => Ok(SymbolType::Bracket),
+        1 => Ok(SymbolType::CheckMark),
+        2 => Ok(SymbolType::Cross),
+        _ => Err(SnowError::InvalidArgument),
+    }
+}
+
 impl From<SnowBracketStyle> for BracketStyle {
     fn from(value: SnowBracketStyle) -> Self {
         Self {
+            symbol_width: BracketStyle::default().symbol_width,
+            symbol_type: Default::default(),
             stroke: value.stroke.into(),
             stroke_width: value.stroke_width,
         }
@@ -1266,6 +1278,17 @@ unsafe fn runtime_style_default_enums_are_valid(defaults: *const SnowStyleDefaul
                 (*defaults).serial_number.serial_number_type
             ))
     }
+}
+
+pub(crate) fn runtime_config_with_symbol(
+    config: Option<&SnowRuntimeConfig>,
+    symbol_type: u32,
+    symbol_width: f64,
+) -> Result<RuntimeConfig, SnowError> {
+    let mut config = runtime_config_from_c(config)?;
+    config.style_defaults.editor.bracket.symbol_width = symbol_width;
+    config.style_defaults.editor.bracket.symbol_type = symbol_type_from_c(symbol_type)?;
+    Ok(config)
 }
 
 pub(crate) fn runtime_config_from_c(

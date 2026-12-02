@@ -880,10 +880,6 @@
             <translation>箭头</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>括号标注</translation>
-        </message>
-        <message>
             <source>Brush</source>
             <translation>画笔</translation>
         </message>
@@ -958,6 +954,10 @@
         <message>
             <source>Spotlight</source>
             <translation>聚光灯</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>符号标注</translation>
         </message>
         <message>
             <source>Text</source>
@@ -2204,10 +2204,6 @@
         <message>
             <source>Bottom right</source>
             <translation>右下角</translation>
-        </message>
-        <message>
-            <source>Bracket annotation</source>
-            <translation>括号标注</translation>
         </message>
         <message>
             <source>Browse</source>
@@ -5352,6 +5348,10 @@
         <message>
             <source>Switch window group</source>
             <translation>切换窗口分组</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>符号标注</translation>
         </message>
         <message>
             <source>Sync tool colors</source>

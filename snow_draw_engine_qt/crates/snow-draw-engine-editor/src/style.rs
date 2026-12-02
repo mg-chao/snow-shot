@@ -1049,7 +1049,7 @@ impl Editor {
             .any(|id| document.arrow(*id).is_ok_and(ArrowData::is_distance))
         {
             StyleToolbarSource::SelectedDistance
-        } else if self.has_homogeneous_bracket_selection(document) {
+        } else if self.has_symbol_only_selection(document) {
             StyleToolbarSource::SelectedBracket
         } else if self.has_homogeneous_angle_selection(document) {
             StyleToolbarSource::SelectedAngle

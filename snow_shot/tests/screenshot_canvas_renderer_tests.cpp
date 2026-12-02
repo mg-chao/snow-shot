@@ -8775,7 +8775,7 @@ void resettingDisplaySessionEditingStateResetsEveryCanvas() {
     displays.appendDisplay(reusableDisplay, &reusableOverlay);
 
     ScreenshotOverlayCanvasPresenter presenter({});
-    require(presenter.resetEditingState(displays),
+    require(presenter.resetEditingState(displays, /*preserveTool=*/false),
             "resetting display editing state should succeed");
     require(activeCanvas->canvasTool() == SnowCanvasTool::Select &&
                 reusableCanvas->canvasTool() == SnowCanvasTool::Select,

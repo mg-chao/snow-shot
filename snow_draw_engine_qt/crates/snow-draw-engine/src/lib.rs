@@ -16,8 +16,8 @@ pub use snow_draw_engine_core::*;
 pub use snow_draw_engine_display::*;
 pub use snow_draw_engine_document::{
     AngleAnnotation, AngleType, AngleUnit, CanvasFilterType, DistanceAnnotation, DistanceUnit,
-    ElementId, FillStyle, HighlightShape, InkBox, SerialNumberType, SpotlightConfig, TextData,
-    TextHorizontalAlign, TextLayoutSize, TextVerticalAlign, WatermarkConfig,
+    ElementId, FillStyle, HighlightShape, InkBox, SerialNumberType, SpotlightConfig, SymbolType,
+    TextData, TextHorizontalAlign, TextLayoutSize, TextVerticalAlign, WatermarkConfig,
     WatermarkTemplateApplicationTime, normalize_font_family,
 };
 pub use snow_draw_engine_editor::{
@@ -27,8 +27,9 @@ pub use snow_draw_engine_editor::{
     ANGLE_STYLE_PROPERTY_STROKE_WIDTH, ANGLE_STYLE_PROPERTY_TYPE, ANGLE_STYLE_PROPERTY_UNIT,
     ActiveTextDraftPresentation, ActiveTextDraftTarget, ActiveTool, AngleStyle,
     ApplyTransactionCommand, ArrowStyle, BRACKET_STYLE_PROPERTY_ALL, BRACKET_STYLE_PROPERTY_STROKE,
-    BRACKET_STYLE_PROPERTY_STROKE_WIDTH, BRUSH_ERASER_STYLE_PROPERTY_STROKE_WIDTH, BracketStyle,
-    BrushEraserStyle, DISTANCE_STYLE_MIXED_DECIMAL_PLACES, DISTANCE_STYLE_MIXED_ENDPOINT_RATIO,
+    BRACKET_STYLE_PROPERTY_STROKE_WIDTH, BRACKET_STYLE_PROPERTY_TYPE, BRACKET_STYLE_PROPERTY_WIDTH,
+    BRUSH_ERASER_STYLE_PROPERTY_STROKE_WIDTH, BracketStyle, BrushEraserStyle,
+    DISTANCE_STYLE_MIXED_DECIMAL_PLACES, DISTANCE_STYLE_MIXED_ENDPOINT_RATIO,
     DISTANCE_STYLE_MIXED_ENDPOINT_STYLE, DISTANCE_STYLE_MIXED_FACTOR, DISTANCE_STYLE_MIXED_STROKE,
     DISTANCE_STYLE_MIXED_STROKE_WIDTH, DISTANCE_STYLE_MIXED_UNIT, DISTANCE_STYLE_PROPERTY_ALL,
     DISTANCE_STYLE_PROPERTY_DECIMAL_PLACES, DISTANCE_STYLE_PROPERTY_ENDPOINT_RATIO,

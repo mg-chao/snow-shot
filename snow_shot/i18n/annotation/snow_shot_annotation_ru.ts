@@ -235,24 +235,8 @@
             <translation>Полужирный</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>Скобка</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color</source>
-            <translation>Цвет линии скобки</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color %1</source>
-            <translation>Цвет линии скобки %1</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width</source>
-            <translation>Толщина линии скобки</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width %1</source>
-            <translation>Толщина линии скобки %1</translation>
+            <source>Bracket</source>
+            <translation>Фигурная скобка</translation>
         </message>
         <message>
             <source>Brightness</source>
@@ -339,6 +323,10 @@
             <translation>Центрировать по вертикали</translation>
         </message>
         <message>
+            <source>Check Mark</source>
+            <translation>Галочка</translation>
+        </message>
+        <message>
             <source>Chinese numerals</source>
             <translation>Китайские цифры</translation>
         </message>
@@ -405,6 +393,10 @@
         <message>
             <source>Could not save the annotation template</source>
             <translation>Не удалось сохранить шаблон разметки</translation>
+        </message>
+        <message>
+            <source>Cross</source>
+            <translation>Крестик</translation>
         </message>
         <message>
             <source>Crosshatched fill</source>
@@ -1465,6 +1457,38 @@
         <message>
             <source>Subtract screenshot region</source>
             <translation>Вычесть область скриншота</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Аннотация символом</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color</source>
+            <translation>Цвет обводки символа</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color %1</source>
+            <translation>Цвет обводки символа %1</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width</source>
+            <translation>Толщина обводки символа</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width %1</source>
+            <translation>Толщина обводки символа %1</translation>
+        </message>
+        <message>
+            <source>Symbol type</source>
+            <translation>Тип символа</translation>
+        </message>
+        <message>
+            <source>Symbol width</source>
+            <translation>Ширина символа</translation>
+        </message>
+        <message>
+            <source>Symbol width %1 (%2px)</source>
+            <translation>Ширина символа %1 (%2 пикс.)</translation>
         </message>
         <message>
             <source>Table recognition</source>

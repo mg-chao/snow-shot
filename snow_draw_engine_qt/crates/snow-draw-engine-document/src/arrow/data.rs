@@ -21,6 +21,8 @@ pub enum LinearElementKind {
     Distance,
     Angle,
     Bracket,
+    CheckMark,
+    Cross,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +59,12 @@ impl From<ArrowEndpointBinding> for FixedPointBinding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArrowData {
     pub linear_kind: LinearElementKind,
+    /// Width carried through a type-only switch from a fixed-ratio mark to a bracket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol_reference_width: Option<f64>,
+    /// A fixed mark's local Y axis points clockwise from its stored X axis unless reflected.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub symbol_reflected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<crate::DistanceAnnotation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +147,8 @@ impl ArrowData {
             stroke_rendering_seed: 0,
             stroke_rendering_style: Default::default(),
             linear_kind: LinearElementKind::Arrow,
+            symbol_reference_width: None,
+            symbol_reflected: false,
             distance: None,
             angle: None,
             text_element_id: None,
@@ -203,6 +213,8 @@ impl ArrowData {
         self.stroke_rendering_style = source.stroke_rendering_style;
         self.stroke_rendering_seed = source.stroke_rendering_seed;
         self.linear_kind = source.linear_kind;
+        self.symbol_reference_width = source.symbol_reference_width;
+        self.symbol_reflected = source.symbol_reflected;
         self.distance = source.distance;
         self.angle = source.angle;
         self.text_element_id = source.text_element_id;
@@ -233,7 +245,9 @@ impl ArrowData {
             LinearElementKind::PenHighlight => ElementKind::PenHighlight,
             LinearElementKind::Distance => ElementKind::Distance,
             LinearElementKind::Angle => ElementKind::Angle,
-            LinearElementKind::Bracket => ElementKind::Bracket,
+            LinearElementKind::Bracket
+            | LinearElementKind::CheckMark
+            | LinearElementKind::Cross => ElementKind::Bracket,
         }
     }
 
@@ -255,7 +269,7 @@ impl ArrowData {
 
     /// Linear annotations share selection appearance, including brackets without labels.
     pub fn is_linear_annotation(&self) -> bool {
-        self.is_generated_annotation() || self.is_bracket()
+        self.is_generated_annotation() || self.symbol_type().is_some()
     }
 
     pub fn is_regular_arrow(&self) -> bool {
@@ -332,6 +346,9 @@ impl ArrowData {
     }
 
     pub fn path_commands(&self) -> Vec<ArrowPathCommand> {
+        if self.is_fixed_symbol() {
+            return crate::mark_path_commands(self);
+        }
         if self.is_bracket() {
             return crate::bracket_path_commands(self);
         }
@@ -369,6 +386,8 @@ impl ArrowData {
             stroke_rendering_seed: self.stroke_rendering_seed,
             stroke_rendering_style: self.stroke_rendering_style,
             linear_kind: self.linear_kind,
+            symbol_reference_width: self.symbol_reference_width,
+            symbol_reflected: self.symbol_reflected,
             distance: self.distance,
             angle: self.angle,
             text_element_id: self.text_element_id,
@@ -473,6 +492,9 @@ pub fn arrow_is_degenerate(arrow: &ArrowData) -> bool {
     if arrow.is_bracket() {
         return crate::bracket_segments(arrow).is_none();
     }
+    if arrow.is_fixed_symbol() {
+        return crate::mark_segments(arrow).is_none();
+    }
     if arrow.is_angle() {
         return crate::angle_geometry(arrow).is_none();
     }
@@ -487,6 +509,12 @@ pub fn arrow_is_degenerate(arrow: &ArrowData) -> bool {
 }
 
 pub fn arrow_length(arrow: &ArrowData) -> f64 {
+    if let Some(segments) = crate::mark_segments(arrow) {
+        return segments
+            .into_iter()
+            .map(|[a, b]| point_distance(a, b))
+            .sum();
+    }
     arrow_visual_points(arrow)
         .windows(2)
         .map(|segment| point_distance(segment[0], segment[1]))
@@ -644,7 +672,7 @@ pub fn arrow_text_max_width(arrow: &ArrowData, font_size: f64) -> f64 {
 }
 
 pub fn arrow_segment_midpoints(arrow: &ArrowData) -> Vec<(usize, Point<f64>)> {
-    if arrow.is_bracket() {
+    if arrow.symbol_type().is_some() {
         return Vec::new();
     }
     if arrow.is_angle() {
@@ -684,8 +712,16 @@ pub fn arrow_segment_midpoints(arrow: &ArrowData) -> Vec<(usize, Point<f64>)> {
 }
 
 pub fn validate_arrow(arrow: &ArrowData) -> Result<(), ErrorCode> {
-    if arrow.is_bracket()
-        && (crate::bracket_segments(arrow).is_none()
+    if (arrow.symbol_reflected && !arrow.is_fixed_symbol())
+        || arrow
+            .symbol_reference_width
+            .is_some_and(|width| !arrow.is_bracket() || !width.is_finite() || width <= 0.0)
+    {
+        return Err(ErrorCode::InvalidArgument);
+    }
+    if arrow.symbol_type().is_some()
+        && ((arrow.is_bracket() && crate::bracket_segments(arrow).is_none())
+            || (arrow.is_fixed_symbol() && crate::mark_segments(arrow).is_none())
             || arrow.arrow_type != ArrowType::Straight
             || arrow.start_arrowhead.is_some()
             || arrow.end_arrowhead.is_some()
@@ -828,6 +864,15 @@ pub fn arrow_bounds(arrow: &ArrowData) -> DrawRect {
     if arrow.is_bracket() {
         return crate::bracket_bounds(arrow);
     }
+    if let Some(segments) = crate::mark_segments(arrow) {
+        let radius = arrow.stroke_width.max(0.0) * 0.5;
+        return segments
+            .into_iter()
+            .flatten()
+            .map(|p| union_point_bounds(None, p, radius))
+            .reduce(union_draw_rect)
+            .unwrap_or_default();
+    }
     let mut global_points = arrow_visual_points(arrow);
     if let Some(shaft) = crate::tapered_arrow_geometry(arrow) {
         global_points.extend(
@@ -862,6 +907,16 @@ pub fn arrow_bounds(arrow: &ArrowData) -> DrawRect {
 }
 
 pub fn arrow_hit_test(arrow: &ArrowData, point: Point<f64>, hit_tolerance: f64) -> bool {
+    if arrow.is_fixed_symbol() {
+        return arrow.stroke.a != 0
+            && arrow.opacity > 0.0
+            && crate::mark_segments(arrow).is_some_and(|segments| {
+                segments.into_iter().any(|[a, b]| {
+                    distance_point_to_segment(point, a, b)
+                        <= arrow.stroke_width * 0.5 + hit_tolerance.max(0.0)
+                })
+            });
+    }
     if arrow.is_bracket() {
         return crate::bracket_hit_test(arrow, point, hit_tolerance);
     }

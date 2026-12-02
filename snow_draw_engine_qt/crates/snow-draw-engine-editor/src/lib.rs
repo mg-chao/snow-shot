@@ -70,14 +70,14 @@ pub use api::{
     SHAPE_STYLE_PROPERTY_RECTANGLE, SHAPE_STYLE_PROPERTY_SHAPE,
     SHAPE_STYLE_PROPERTY_START_ARROWHEAD, SHAPE_STYLE_PROPERTY_STROKE,
     SHAPE_STYLE_PROPERTY_STROKE_RENDERING_STYLE, SHAPE_STYLE_PROPERTY_STROKE_STYLE,
-    SHAPE_STYLE_PROPERTY_STROKE_WIDTH, SelectionArrowState, SelectionBounds, SelectionRectState,
-    SerialNumberToolbarState, ShapeKind, ShapeStyle, ShapeStylePatch, SnapGuideTargets,
-    StyleToolbarSource, StyleToolbarState, TEXT_STYLE_ALL_PROPERTIES, TEXT_STYLE_MIXED_BOLD,
-    TEXT_STYLE_MIXED_COLOR, TEXT_STYLE_MIXED_CORNER_RADII, TEXT_STYLE_MIXED_FILL,
-    TEXT_STYLE_MIXED_FILL_STYLE, TEXT_STYLE_MIXED_FONT_FAMILY, TEXT_STYLE_MIXED_FONT_SIZE,
-    TEXT_STYLE_MIXED_HORIZONTAL_ALIGN, TEXT_STYLE_MIXED_ITALIC, TEXT_STYLE_MIXED_OPACITY,
-    TEXT_STYLE_MIXED_STROKE, TEXT_STYLE_MIXED_STROKE_WIDTH, TEXT_STYLE_MIXED_VERTICAL_ALIGN,
-    selection_box_visible_for_members,
+    SHAPE_STYLE_PROPERTY_STROKE_WIDTH, SelectionArrowState, SelectionBounds, SelectionFrameStyle,
+    SelectionRectState, SerialNumberToolbarState, ShapeKind, ShapeStyle, ShapeStylePatch,
+    SnapGuideTargets, StyleToolbarSource, StyleToolbarState, TEXT_STYLE_ALL_PROPERTIES,
+    TEXT_STYLE_MIXED_BOLD, TEXT_STYLE_MIXED_COLOR, TEXT_STYLE_MIXED_CORNER_RADII,
+    TEXT_STYLE_MIXED_FILL, TEXT_STYLE_MIXED_FILL_STYLE, TEXT_STYLE_MIXED_FONT_FAMILY,
+    TEXT_STYLE_MIXED_FONT_SIZE, TEXT_STYLE_MIXED_HORIZONTAL_ALIGN, TEXT_STYLE_MIXED_ITALIC,
+    TEXT_STYLE_MIXED_OPACITY, TEXT_STYLE_MIXED_STROKE, TEXT_STYLE_MIXED_STROKE_WIDTH,
+    TEXT_STYLE_MIXED_VERTICAL_ALIGN, selection_box_visible_for_members,
 };
 pub use api::{SHAPE_STYLE_MIXED_BRUSH_MODE, SHAPE_STYLE_PROPERTY_BRUSH_MODE};
 pub use defaults::{EditorStyleDefaults, editor_style_defaults};
@@ -187,6 +187,9 @@ pub struct Editor {
     captured_pointer: Option<u32>,
     pending_capture_release: bool,
     endpoint_snap_generation: u64,
+    symbol_hover: Option<bracket::SymbolHover>,
+    #[cfg(test)]
+    primary_intent_resolutions: std::cell::Cell<u64>,
 }
 
 impl Editor {
@@ -217,6 +220,9 @@ impl Editor {
             captured_pointer: None,
             pending_capture_release: false,
             endpoint_snap_generation: 0,
+            symbol_hover: None,
+            #[cfg(test)]
+            primary_intent_resolutions: Default::default(),
         })
     }
 

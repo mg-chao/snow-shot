@@ -54,7 +54,7 @@ pub(crate) fn selection_bounds_from_selection(
         return selection_bounds_from_elements(elements);
     }
     if elements.is_empty() && arrows.len() == 1 {
-        return Some(selection_bounds_from_arrow(&arrows[0].arrow));
+        return Some(arrows[0].bounds());
     }
 
     let mut min_x = f64::INFINITY;
@@ -80,7 +80,7 @@ pub(crate) fn selection_bounds_from_selection(
 
     for arrow in arrows {
         found_any = true;
-        let bounds = selection_bounds_to_draw_rect(&selection_bounds_from_arrow(&arrow.arrow));
+        let bounds = selection_bounds_to_draw_rect(&arrow.bounds());
         min_x = min_x.min(bounds.min_x);
         min_y = min_y.min(bounds.min_y);
         max_x = max_x.max(bounds.max_x);
@@ -119,6 +119,12 @@ pub(crate) fn selection_bounds_include_local_rect(
         width: max_x - min_x,
         height: max_y - min_y,
         rotation: bounds.rotation,
+    }
+}
+
+impl SelectionArrowState {
+    pub fn bounds(&self) -> SelectionBounds {
+        selection_bounds_from_arrow(&self.arrow)
     }
 }
 

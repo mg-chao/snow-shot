@@ -880,10 +880,6 @@
             <translation>Arrow</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>Bracket annotation</translation>
-        </message>
-        <message>
             <source>Brush</source>
             <translation>Brush</translation>
         </message>
@@ -958,6 +954,10 @@
         <message>
             <source>Spotlight</source>
             <translation>Spotlight</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Symbol annotation</translation>
         </message>
         <message>
             <source>Text</source>
@@ -2204,10 +2204,6 @@
         <message>
             <source>Bottom right</source>
             <translation>Bottom right</translation>
-        </message>
-        <message>
-            <source>Bracket annotation</source>
-            <translation>Bracket annotation</translation>
         </message>
         <message>
             <source>Browse</source>
@@ -5352,6 +5348,10 @@
         <message>
             <source>Switch window group</source>
             <translation>Switch window group</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>Symbol annotation</translation>
         </message>
         <message>
             <source>Sync tool colors</source>

@@ -681,10 +681,12 @@ bool SnowCanvasRuntimeEditor::succeeded() const {
 }
 SnowCanvasStyleToolbarState SnowCanvasRuntimeEditor::canvasStyleToolbarState() const {
     SnowStyleToolbarState state{};
+    SnowSymbolType symbolType = SNOW_SYMBOL_BRACKET;
+    double symbolWidth = 24.0;
     if (isValid())
-        static_cast<void>(snow_viewport_get_style_toolbar_state(m_impl->viewport.runtime(),
-                                                                m_impl->viewport.get(), &state));
-    return snow_canvas_types::toCanvasStyleToolbarState(state);
+        static_cast<void>(snow_viewport_get_style_toolbar_state_v3(
+            m_impl->viewport.runtime(), m_impl->viewport.get(), &state, &symbolType, &symbolWidth));
+    return snow_canvas_types::toCanvasStyleToolbarState(state, symbolType, symbolWidth);
 }
 SnowCanvasWatermarkConfig SnowCanvasRuntimeEditor::canvasWatermarkConfig() const {
     SnowWatermarkConfig state{};
@@ -725,7 +727,9 @@ bool SnowCanvasRuntimeEditor::setBracketStyleFromToolbar(const SnowCanvasBracket
         return false;
     const auto value = snow_canvas_types::toEngineBracketStyle(style);
     return m_impl->mutate([&](auto r, auto v, auto changed) {
-        return snow_viewport_set_bracket_style_patch_ex(r, v, &value, properties, changed);
+        return snow_viewport_set_symbol_style_patch_v2_ex(
+            r, v, &value, static_cast<SnowSymbolType>(style.symbolType), style.symbolWidth,
+            properties, changed);
     });
 }
 

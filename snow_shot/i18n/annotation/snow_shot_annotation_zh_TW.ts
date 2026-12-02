@@ -235,24 +235,8 @@
             <translation>粗體</translation>
         </message>
         <message>
-            <source>Bracket annotation</source>
-            <translation>括號標註</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color</source>
-            <translation>括號描邊顏色</translation>
-        </message>
-        <message>
-            <source>Bracket stroke color %1</source>
-            <translation>括號描邊顏色 %1</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width</source>
-            <translation>括號描邊寬度</translation>
-        </message>
-        <message>
-            <source>Bracket stroke width %1</source>
-            <translation>括號描邊寬度 %1</translation>
+            <source>Bracket</source>
+            <translation>大括號</translation>
         </message>
         <message>
             <source>Brightness</source>
@@ -339,6 +323,10 @@
             <translation>垂直置中</translation>
         </message>
         <message>
+            <source>Check Mark</source>
+            <translation>勾號</translation>
+        </message>
+        <message>
             <source>Chinese numerals</source>
             <translation>中文數字</translation>
         </message>
@@ -405,6 +393,10 @@
         <message>
             <source>Could not save the annotation template</source>
             <translation>無法儲存標註範本</translation>
+        </message>
+        <message>
+            <source>Cross</source>
+            <translation>叉號</translation>
         </message>
         <message>
             <source>Crosshatched fill</source>
@@ -1465,6 +1457,38 @@
         <message>
             <source>Subtract screenshot region</source>
             <translation>減去截圖區域</translation>
+        </message>
+        <message>
+            <source>Symbol annotation</source>
+            <translation>符號標註</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color</source>
+            <translation>符號描邊顏色</translation>
+        </message>
+        <message>
+            <source>Symbol stroke color %1</source>
+            <translation>符號描邊顏色 %1</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width</source>
+            <translation>符號描邊寬度</translation>
+        </message>
+        <message>
+            <source>Symbol stroke width %1</source>
+            <translation>符號描邊寬度 %1</translation>
+        </message>
+        <message>
+            <source>Symbol type</source>
+            <translation>符號類型</translation>
+        </message>
+        <message>
+            <source>Symbol width</source>
+            <translation>符號寬度</translation>
+        </message>
+        <message>
+            <source>Symbol width %1 (%2px)</source>
+            <translation>符號寬度 %1（%2 像素）</translation>
         </message>
         <message>
             <source>Table recognition</source>

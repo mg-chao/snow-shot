@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <cstdlib>
 #include <iostream>
 namespace {
@@ -104,6 +105,171 @@ void controlsAndExport() {
             "one history operation per creation or edit");
 }
 
+void symbolPlacementAndCursor() {
+    SnowCanvasRuntime runtime;
+    require(runtime.setAutomaticallySelectNewlyCreatedElements(false),
+            "disable automatic selection");
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(360, 240);
+    canvas.show();
+    QApplication::processEvents();
+    require(canvas.setViewportCamera(0, 0, 1) && canvas.setCanvasTool(SnowCanvasTool::Bracket),
+            "activate symbol placement");
+    auto snap = canvas.canvasSnapConfig();
+    snap.enabled = false;
+    require(canvas.setCanvasSnapConfig(snap), "disable placement snapping");
+    const QPointF pos(180, 120);
+    const auto hover = [&](QPointF at) {
+        QMouseEvent move(QEvent::MouseMove, at, at, canvas.mapToGlobal(at), Qt::NoButton,
+                         Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &move);
+    };
+    const auto capture = [&] { return canvas.grab(QRect(120, 60, 120, 120)).toImage(); };
+    hover(pos);
+    const auto blank = capture();
+    auto style = canvas.canvasBracketStyle();
+    style.symbolType = SnowCanvasSymbolType::CheckMark;
+    require(canvas.setCanvasBracketStyle(style), "activate check at the stationary pointer");
+    auto check = capture();
+    require(check != blank && canvas.cursor().shape() == Qt::BlankCursor &&
+                !runtime.hasDocumentContent(),
+            "check preview replaces the pointer and stays out of the document");
+    style.stroke.setAlpha(0);
+    require(canvas.setCanvasBracketStyle(style, 1) && capture() == blank &&
+                canvas.cursor().shape() == Qt::CrossCursor,
+            "a transparent mark keeps the placement crosshair visible");
+    style.stroke = QColor(32, 120, 215, 190);
+    require(canvas.setCanvasBracketStyle(style, 1), "recolor stationary preview");
+    auto blue = capture();
+    require(blue != check && canvas.cursor().shape() == Qt::BlankCursor,
+            "visible stroke restores the mark cursor without pointer motion");
+    style.strokeWidth = 5;
+    require(canvas.setCanvasBracketStyle(style, 2), "thicken stationary preview");
+    auto thick = capture();
+    require(thick != blue, "stroke refreshes without pointer motion");
+    style.symbolType = SnowCanvasSymbolType::Cross;
+    require(canvas.setCanvasBracketStyle(style, 4), "switch stationary preview to cross");
+    auto cross = capture();
+    require(cross != thick, "symbol type refreshes without pointer motion");
+    QWheelEvent wheel(pos, canvas.mapToGlobal(pos), {}, {0, 120}, Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(&canvas, &wheel);
+    require(wheel.isAccepted() && canvas.canvasBracketStyle().symbolWidth == 25 &&
+                canvas.canvasBracketStyle().strokeWidth == 5,
+            "canvas wheel changes frame width independently");
+    auto preview = capture();
+    require(preview != cross, "canvas wheel refreshes stationary preview");
+    require(canvas.setViewportCamera(0, 0, 2) && capture() != preview,
+            "preview follows viewport zoom");
+    preview = capture();
+    mouse(canvas, QEvent::MouseButtonPress, pos);
+    const auto placed = owner(runtime);
+    require(point(placed, 0) == QPointF(-12.5, 0) && point(placed, 1) == QPointF(12.5, 0),
+            "press places a centered frame in canvas coordinates");
+    mouse(canvas, QEvent::MouseMove, {300, 200});
+    mouse(canvas, QEvent::MouseButtonRelease, {300, 200});
+    require(owner(runtime) == placed && capture() == preview,
+            "placed pixels match the preview and held motion leaves geometry alone");
+    hover(pos);
+    require(canvas.cursor().shape() == Qt::SizeAllCursor ||
+                canvas.cursor().shape() == Qt::OpenHandCursor,
+            "hovering the placed cross uses its editing cursor");
+    require(canvas.undo() && !runtime.hasDocumentContent(), "the press creates one undo step");
+    canvas.setContentClip(QRectF(40, 40, 30, 30));
+    hover(pos);
+    require(canvas.cursor().shape() != Qt::BlankCursor, "preview clears outside the content clip");
+    mouse(canvas, QEvent::MouseButtonPress, pos);
+    mouse(canvas, QEvent::MouseButtonRelease, pos);
+    require(!runtime.hasDocumentContent(), "press outside the clip creates no symbol");
+    canvas.setContentClip(std::nullopt);
+    require(canvas.cursor().shape() == Qt::BlankCursor, "removing the clip restores the preview");
+    for (const double limit : {6.0, 512.0}) {
+        style.symbolWidth = limit;
+        require(canvas.setCanvasBracketStyle(
+                    style, static_cast<quint32>(SnowCanvasBracketStyleProperty::Width)),
+                "set symbol width at a wheel limit");
+        QWheelEvent beyond(pos, canvas.mapToGlobal(pos), {}, {0, limit == 6.0 ? -120 : 120},
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(&canvas, &beyond);
+        require(beyond.isAccepted() && canvas.canvasBracketStyle().symbolWidth == limit &&
+                    canvas.canvasBracketStyle().strokeWidth == 5,
+                "wheel at a size limit preserves width and stroke");
+    }
+}
+
+void wheelOnOutOfRangeSelection() {
+    for (const double width : {3.0, 800.0}) {
+        SnowCanvasRuntime runtime;
+        const auto payload =
+            QByteArray(R"({"version":1,"operations":[{"type":"cross","center":[0,0],"width":)") +
+            QByteArray::number(width) + "}]}";
+        require(QJsonDocument::fromJson(runtime.applyAnnotationTransaction(payload))
+                        .object()
+                        .value("created_element_ids")
+                        .toArray()
+                        .size() == 1,
+                "import cross outside the creation width range");
+        SnowCanvasWidget canvas(runtime);
+        canvas.resize(360, 240);
+        canvas.show();
+        QApplication::processEvents();
+        require(canvas.setViewportCamera(0, 0, 1) && canvas.setCanvasTool(SnowCanvasTool::Bracket),
+                "activate symbol tool for imported cross");
+        const QPointF center(180, 120);
+        mouse(canvas, QEvent::MouseButtonPress, center);
+        mouse(canvas, QEvent::MouseButtonRelease, center);
+        require(canvas.canvasBracketStyle().symbolWidth == width, "select imported cross");
+        const int outward = width < 6.0 ? -1 : 1;
+        const auto checkpoint = runtime.documentCheckpoint();
+        require(canvas.stepSymbolWidth(outward) && runtime.documentCheckpoint() == checkpoint,
+                "stepping outward preserves the selected width");
+        require(canvas.stepSymbolWidth(-outward) &&
+                    canvas.canvasBracketStyle().symbolWidth == (width < 6.0 ? 6.0 : 512.0),
+                "stepping inward brings the cross back into the control range");
+    }
+}
+
+void symbolConversionAndExport() {
+    SnowCanvasRuntime runtime;
+    require(runtime.setAutomaticallySelectNewlyCreatedElements(true), "select created symbols");
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(600, 360);
+    canvas.show();
+    QApplication::processEvents();
+    require(canvas.setViewportCamera(0, 0, 1) && canvas.setCanvasTool(SnowCanvasTool::Bracket),
+            "activate Symbol annotation");
+    drag(canvas, {200, 80}, {280, 280});
+    const auto original = owner(runtime);
+    const auto convert = [&](SnowCanvasSymbolType kind) {
+        auto style = canvas.canvasBracketStyle();
+        style.symbolType = kind;
+        require(canvas.commitStyleEdit(SnowCanvasBracketStyleEdit{
+                    style, static_cast<quint32>(SnowCanvasBracketStyleProperty::Type),
+                    SnowCanvasStyleEditTarget::Selection}),
+                "convert selected symbol");
+        require(canvas.canvasBracketStyle().symbolType == kind, "selection reports new type");
+    };
+    convert(SnowCanvasSymbolType::CheckMark);
+    const auto check = runtime.renderToImage({-300, -180, 600, 360}, {600, 360}, {});
+    require(!check.isNull() && check.pixelColor(200, 180).alpha() &&
+                check.pixelColor(279, 150).alpha() && !check.pixelColor(240, 150).alpha(),
+            "check occupies centered 80 by 60 geometry");
+    drag(canvas, {284, 180}, {124, 180});
+    const auto mirrored = runtime.renderToImage({-300, -180, 600, 360}, {600, 360}, {});
+    require(mirrored.pixelColor(120, 150).alpha() && mirrored.pixelColor(200, 180).alpha() &&
+                !mirrored.pixelColor(279, 150).alpha(),
+            "dragging the right edge across the left edge exports a horizontally mirrored check");
+    require(canvas.undo(), "undo the mirrored resize");
+    convert(SnowCanvasSymbolType::Bracket);
+    convert(SnowCanvasSymbolType::Cross);
+    const auto cross = runtime.renderToImage({-300, -180, 600, 360}, {600, 360}, {});
+    require(cross.pixelColor(210, 150).alpha() && cross.pixelColor(269, 150).alpha() &&
+                !cross.pixelColor(240, 150).alpha() && !cross.pixelColor(240, 219).alpha(),
+            "80-wide cross exports two independent diagonals");
+    require(canvas.undo() && canvas.undo() && canvas.undo() && owner(runtime) == original,
+            "type changes undo to exact original geometry");
+}
+
 void otherElementsSnapToBracketControls() {
     SnowCanvasRuntime runtime;
     const auto result = QJsonDocument::fromJson(runtime.applyAnnotationTransaction(
@@ -151,6 +317,9 @@ void otherElementsSnapToBracketControls() {
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
     controlsAndExport();
+    symbolPlacementAndCursor();
+    wheelOnOutOfRangeSelection();
+    symbolConversionAndExport();
     otherElementsSnapToBracketControls();
     return 0;
 }

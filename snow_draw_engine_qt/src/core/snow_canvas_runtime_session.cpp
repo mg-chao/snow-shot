@@ -72,6 +72,17 @@ QByteArray serializedRuntimeBytes(SnowRuntime runtime,
     return QByteArray(reinterpret_cast<const char*>(data), static_cast<int>(size));
 }
 
+SnowSymbolType defaultSymbolType(const SnowCanvasRuntimeConfig& config) {
+    return config.styleDefaults
+               ? static_cast<SnowSymbolType>(config.styleDefaults->bracket.symbolType)
+               : SNOW_SYMBOL_BRACKET;
+}
+
+double defaultSymbolWidth(const SnowCanvasRuntimeConfig& config) {
+    return config.styleDefaults ? config.styleDefaults->bracket.symbolWidth
+                                : SnowCanvasBracketStyle{}.symbolWidth;
+}
+
 bool toEngineRuntimeConfig(const SnowCanvasRuntimeConfig& config, SnowStyleDefaults& styleDefaults,
                            SnowRuntimeConfig& engineConfig) {
     engineConfig = SnowRuntimeConfig{};
@@ -129,7 +140,9 @@ ScopedRuntimeHandle createRuntime(const SnowCanvasRuntimeConfig& config) {
     SnowStyleDefaults styleDefaults{};
     SnowRuntimeConfig engineConfig{};
     if (!toEngineRuntimeConfig(config, styleDefaults, engineConfig) ||
-        snow_runtime_create_with_config(&engineConfig, runtime.outParam()) != SNOW_OK ||
+        snow_runtime_create_with_config_v3(&engineConfig, defaultSymbolType(config),
+                                           defaultSymbolWidth(config),
+                                           runtime.outParam()) != SNOW_OK ||
         !applyInitialBoundStyles(runtime.get(), config)) {
         runtime.reset();
     }
@@ -147,8 +160,9 @@ ScopedRuntimeHandle cloneRuntimeFrom(SnowRuntime source, const SnowCanvasRuntime
     SnowStyleDefaults styleDefaults{};
     SnowRuntimeConfig engineConfig{};
     if (!toEngineRuntimeConfig(config, styleDefaults, engineConfig) ||
-        snow_runtime_clone_document_session_with_config(source, &engineConfig,
-                                                        runtime.outParam()) != SNOW_OK) {
+        snow_runtime_clone_document_session_with_config_v3(
+            source, &engineConfig, defaultSymbolType(config), defaultSymbolWidth(config),
+            runtime.outParam()) != SNOW_OK) {
         runtime.reset();
     }
     if (runtime.get() != nullptr) {
@@ -167,10 +181,10 @@ ScopedRuntimeHandle runtimeFromSerializedSession(const QByteArray& payload,
                  static_cast<long long>(payload.size()));
         return runtime;
     }
-    const auto status =
-        snow_runtime_create_from_drawing(reinterpret_cast<const std::uint8_t*>(payload.constData()),
-                                         static_cast<std::size_t>(payload.size()), &engineConfig, 0,
-                                         restoredTextMeasurer(), runtime.outParam());
+    const auto status = snow_runtime_create_from_drawing_v3(
+        reinterpret_cast<const std::uint8_t*>(payload.constData()),
+        static_cast<std::size_t>(payload.size()), &engineConfig, 0, restoredTextMeasurer(),
+        defaultSymbolType(config), defaultSymbolWidth(config), runtime.outParam());
     if (status != SNOW_OK) {
         qWarning("Canvas session restoration failed: stage=deserialize status=%d bytes=%lld",
                  static_cast<int>(status), static_cast<long long>(payload.size()));
@@ -188,9 +202,10 @@ ScopedRuntimeHandle runtimeFromSerializedHistory(const QByteArray& payload,
     SnowStyleDefaults styleDefaults{};
     SnowRuntimeConfig engineConfig{};
     if (payload.isEmpty() || !toEngineRuntimeConfig(config, styleDefaults, engineConfig) ||
-        snow_runtime_create_from_drawing(reinterpret_cast<const std::uint8_t*>(payload.constData()),
-                                         static_cast<std::size_t>(payload.size()), &engineConfig, 1,
-                                         restoredTextMeasurer(), runtime.outParam()) != SNOW_OK ||
+        snow_runtime_create_from_drawing_v3(
+            reinterpret_cast<const std::uint8_t*>(payload.constData()),
+            static_cast<std::size_t>(payload.size()), &engineConfig, 1, restoredTextMeasurer(),
+            defaultSymbolType(config), defaultSymbolWidth(config), runtime.outParam()) != SNOW_OK ||
         !applyInitialBoundStyles(runtime.get(), config)) {
         runtime.reset();
     }

@@ -357,13 +357,14 @@ MutationResult setAngleStylePatch(SnowRuntime runtime, SnowViewport viewport,
 }
 
 MutationResult setBracketStylePatch(SnowRuntime runtime, SnowViewport viewport,
-                                    const SnowBracketStyle& style, std::uint32_t properties) {
+                                    const SnowBracketStyle& style, SnowSymbolType symbolType,
+                                    double symbolWidth, std::uint32_t properties) {
     MutationResult result;
     if (!hasViewport(runtime, viewport))
         return result;
-    result.success =
-        snow_viewport_set_bracket_style_patch_ex(runtime, viewport, &style, properties,
-                                                 result.changedViewports.outParam()) == SNOW_OK;
+    result.success = snow_viewport_set_symbol_style_patch_v2_ex(
+                         runtime, viewport, &style, symbolType, symbolWidth, properties,
+                         result.changedViewports.outParam()) == SNOW_OK;
     return result;
 }
 

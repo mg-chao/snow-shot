@@ -2,6 +2,8 @@
 
 #include "snow_draw_engine_qt/snow_canvas_types.h"
 
+#include <algorithm>
+#include <optional>
 #include <variant>
 #include <type_traits>
 
@@ -10,7 +12,18 @@ inline constexpr double minimumFontSize = 6.0;
 inline constexpr double maximumTextFontSize = 256.0;
 inline constexpr double maximumBadgeFontSize = 512.0;
 inline constexpr double maximumWatermarkFontSize = 512.0;
+inline constexpr double minimumSymbolWidth = 6.0;
+inline constexpr double maximumSymbolWidth = 512.0;
 } // namespace snow_canvas_style_limits
+
+inline std::optional<double> snowCanvasSteppedSymbolWidth(double width, int direction) {
+    using namespace snow_canvas_style_limits;
+    // A handle resize or imported annotation may exceed the creation control's limits.
+    if (direction == 0 || (direction > 0 && width > maximumSymbolWidth) ||
+        (direction < 0 && width < minimumSymbolWidth))
+        return std::nullopt;
+    return std::clamp(width + (direction > 0 ? 1.0 : -1.0), minimumSymbolWidth, maximumSymbolWidth);
+}
 
 // Explicit user intent. Display synchronization and programmatic setters do not create edits.
 enum SnowCanvasWatermarkProperty : quint32 {
@@ -178,6 +191,10 @@ inline std::optional<QColor> snowCanvasCreationColorEdit(const SnowCanvasStyleEd
 
 inline void snowCanvasMergeStyle(SnowCanvasBracketStyle& target,
                                  const SnowCanvasBracketStyle& value, quint32 properties) {
+    if (properties & static_cast<quint32>(SnowCanvasBracketStyleProperty::Width))
+        target.symbolWidth = value.symbolWidth;
+    if (properties & static_cast<quint32>(SnowCanvasBracketStyleProperty::Type))
+        target.symbolType = value.symbolType;
     if (properties & 1u)
         target.stroke = value.stroke;
     if (properties & 2u)

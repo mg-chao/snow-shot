@@ -9,6 +9,9 @@ impl Editor {
         canvas_point: Point<f64>,
         modifiers: Modifiers,
     ) -> PrimaryPointerIntent {
+        #[cfg(test)]
+        self.primary_intent_resolutions
+            .set(self.primary_intent_resolutions.get() + 1);
         if modifiers.shift && self.state.active_tool == ActiveTool::SerialNumber {
             // Transform handles keep their Shift modifiers; only the badge body starts an arrow.
             if let CanvasHit::SelectionHandle(target) =

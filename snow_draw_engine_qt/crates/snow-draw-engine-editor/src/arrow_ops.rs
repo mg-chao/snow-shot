@@ -451,9 +451,16 @@ pub(crate) fn resized_arrow_for_selection(
         })
         .collect::<Vec<_>>();
     let mut next = transformed_arrow_from_points(arrow, transformed_points)?;
+    if arrow.is_fixed_symbol() && (scale_x < 0.0) != (scale_y < 0.0) {
+        // A single-axis reflection reverses the orientation of the mark's local axes.
+        // This can change the path even if both stored endpoints stay in place.
+        next.symbol_reflected = !arrow.symbol_reflected;
+        next.rotation = normalize_rotation(2.0 * original_bounds.rotation - arrow.rotation);
+    }
     if &next == arrow {
         return Some(next);
     }
+    next.symbol_reference_width = None;
     if let Some(radius) = arrow.angle.and_then(|angle| angle.arc_radius) {
         let old_geometry = snow_draw_engine_document::angle_geometry(arrow)?;
         let new_geometry = snow_draw_engine_document::angle_geometry(&next)?;
@@ -488,6 +495,61 @@ mod tests {
         ColorRgba8,
         arrow::{ArrowType, StrokeStyle},
     };
+
+    #[test]
+    fn reflected_group_resize_preserves_a_rotated_marks_geometry_through_type_switches() {
+        use snow_draw_engine_document::{
+            SymbolType, converted_symbol, mark_segments, new_symbol_mark,
+        };
+
+        let check = new_symbol_mark(
+            SymbolType::CheckMark,
+            Point::new(24.0, -17.0),
+            80.0,
+            0.7,
+            ColorRgba8::default(),
+            3.0,
+        )
+        .unwrap();
+        let group = SelectionBounds {
+            center: Point::new(-20.0, 43.0),
+            width: 360.0,
+            height: 260.0,
+            rotation: 0.25,
+        };
+        let anchor = Point::new(-group.width / 2.0, -group.height / 2.0);
+        for (scale_x, scale_y) in [(-1.5, 1.5), (1.5, -1.5), (-1.5, -1.5)] {
+            let mirrored =
+                resized_arrow_for_selection(&check, &group, anchor, scale_x, scale_y).unwrap();
+            let transform = SelectionTransform::Resize {
+                anchor_local: anchor,
+                scale_x,
+                scale_y,
+            };
+            let expected = mark_segments(&check)
+                .unwrap()
+                .map(|segment| segment.map(|p| transform.map_point(&group, p)));
+            let cross = converted_symbol(&mirrored, SymbolType::Cross).unwrap();
+            let fitted = converted_symbol(&cross, SymbolType::Bracket).unwrap();
+            let check_again = converted_symbol(&fitted, SymbolType::CheckMark).unwrap();
+            for result in [mirrored, check_again] {
+                let bounds = SelectionArrowState {
+                    id: ElementId::default(),
+                    arrow: result.clone(),
+                }
+                .bounds();
+                assert!((bounds.width - 120.0).abs() < 1e-8 && (bounds.height - 90.0).abs() < 1e-8);
+                for (actual, expected) in mark_segments(&result)
+                    .unwrap()
+                    .into_iter()
+                    .flatten()
+                    .zip(expected.into_iter().flatten())
+                {
+                    assert!(point_distance(actual, expected) < 1e-8);
+                }
+            }
+        }
+    }
 
     #[test]
     fn rotating_diagonal_arrow_keeps_a_rotation_aligned_selection_frame() {

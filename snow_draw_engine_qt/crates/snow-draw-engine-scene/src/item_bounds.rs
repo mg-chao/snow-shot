@@ -574,6 +574,8 @@ fn display_arrow_to_document_arrow(
         stroke_rendering_seed: 0,
         stroke_rendering_style: Default::default(),
         linear_kind: LinearElementKind::Arrow,
+        symbol_reference_width: None,
+        symbol_reflected: false,
         distance: None,
         angle: None,
         text_element_id: None,
