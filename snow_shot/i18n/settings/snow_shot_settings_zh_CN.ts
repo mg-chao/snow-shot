@@ -2018,6 +2018,10 @@
             <translation>使用“取消截图”快捷键时请求确认</translation>
         </message>
         <message>
+            <source>Audio quality</source>
+            <translation>音频质量</translation>
+        </message>
+        <message>
             <source>Auto</source>
             <translation>自动</translation>
         </message>
@@ -3390,6 +3394,10 @@
             <translation>高</translation>
         </message>
         <message>
+            <source>Highest</source>
+            <translation>最高</translation>
+        </message>
+        <message>
             <source>Highlight</source>
             <translation>高亮</translation>
         </message>
@@ -4590,8 +4598,8 @@
             <translation>保存位置、剪贴板行为、历史与清理</translation>
         </message>
         <message>
-            <source>Save system audio and microphone audio as separate MP4 tracks for independent editing. Most players play one track at a time</source>
-            <translation>将系统音频和麦克风音频保存为独立的 MP4 音轨，以便分别编辑。大多数播放器一次只播放一个音轨</translation>
+            <source>Save system audio and microphone audio as separate MP4 or M4A tracks for independent editing. Most players play one track at a time</source>
+            <translation>将系统音频和麦克风音频保存为 MP4 或 M4A 文件中的独立音轨，方便分别编辑。大多数播放器每次只播放一条音轨</translation>
         </message>
         <message>
             <source>Save the confirmed screenshot selection to a file</source>
@@ -4942,6 +4950,10 @@
             <translation>设置固定到屏幕的截图获得焦点时的阴影颜色</translation>
         </message>
         <message>
+            <source>Set the target bitrate for each MP4 or M4A audio track</source>
+            <translation>设置每条 MP4 或 M4A 音轨的目标比特率</translation>
+        </message>
+        <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
             <translation>设置鼠标滚轮使用的缩放百分比档位</translation>
         </message>
@@ -5110,16 +5122,16 @@
             <translation>在桌面上显示悬浮工具栏</translation>
         </message>
         <message>
+            <source>Show the recording format and audio source states in the recording region</source>
+            <translation>在录制区域内显示录制格式和音频源状态</translation>
+        </message>
+        <message>
             <source>Show the shadow on new pinned windows</source>
             <translation>在新建的固定到屏幕窗口中显示阴影</translation>
         </message>
         <message>
             <source>Show the sub-toolbar for the edit selection tool</source>
             <translation>显示编辑选区工具的子工具栏</translation>
-        </message>
-        <message>
-            <source>Show the video format and microphone and system audio status in the center of the motion preview area</source>
-            <translation>在动效预览区域中央显示视频格式以及麦克风和系统音频状态</translation>
         </message>
         <message>
             <source>Show toolbar</source>

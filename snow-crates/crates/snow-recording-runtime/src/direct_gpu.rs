@@ -849,6 +849,7 @@ mod tests {
             keyboard_filter: Default::default(),
             webcam: None,
             audio_mode: Default::default(),
+            audio_bitrate_kbps: 160,
             system_audio_gain_db: 0,
             microphone_gain_db: 0,
             excluded_windows: Default::default(),

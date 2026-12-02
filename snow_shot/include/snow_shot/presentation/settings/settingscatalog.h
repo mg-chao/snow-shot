@@ -99,6 +99,7 @@ enum class SettingsSelectBinding {
     PinDoubleClickAction,
     PinMiddleClickAction,
     ScreenRecordingClarity,
+    ScreenRecordingAudioQuality,
     ScreenRecordingFrameRate,
     AnimatedImageClarity,
     AnimatedImageFrameRate,

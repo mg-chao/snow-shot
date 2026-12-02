@@ -813,6 +813,7 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] bool ensureRecordingEffectSettingsModal();
     void setRecordingExportSettingsVisible(bool visible);
     void updateRecordingExportSettingsControls();
+    [[nodiscard]] bool recordingDrawingBlocked() const;
     void updateRecordingDrawingControls();
     void refreshRecordingExportSettingsText();
     void refreshRecordingEffectSettingsModalText();

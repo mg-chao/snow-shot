@@ -75,53 +75,52 @@ pub unsafe extern "C" fn snow_recording_clip_open(
                 return Err("unsupported clip options".into());
             }
             let options = unsafe { &*options };
-            if options.quality > 100
-                || options.fps == 0
-                || options.fps > 1000
-                || options.hardware > 1
-                || options.loop_images > 1
-            {
-                return Err("invalid clip settings".into());
-            }
-            Some(StreamingEncoderConfig {
-                output_path: file.clone(),
-                format: match options.format {
-                    0 => ExportFormat::Mp4,
-                    1 => ExportFormat::Gif,
-                    2 => ExportFormat::Apng,
-                    3 => ExportFormat::Webp,
-                    _ => return Err("invalid clip format".into()),
-                },
-                codec: match options.codec {
-                    0 => VideoCodec::H264,
-                    1 => VideoCodec::H265,
-                    _ => return Err("invalid clip codec".into()),
-                },
-                video: VideoEncodeConfig {
-                    quality: options.quality as u8,
-                    speed: match options.preset {
-                        0 => VideoEncodingSpeed::UltraFast,
-                        1 => VideoEncodingSpeed::VeryFast,
-                        2 => VideoEncodingSpeed::Medium,
-                        3 => VideoEncodingSpeed::VerySlow,
-                        4 => VideoEncodingSpeed::Placebo,
-                        _ => return Err("invalid clip preset".into()),
+            let format = parse_output_format(options.format)?;
+            if format == ExportFormat::M4a {
+                Some(StreamingEncoderConfig::audio_only(file.clone(), Vec::new()))
+            } else {
+                if options.quality > 100
+                    || options.fps == 0
+                    || options.fps > 1000
+                    || options.hardware > 1
+                    || options.loop_images > 1
+                {
+                    return Err("invalid clip settings".into());
+                }
+                Some(StreamingEncoderConfig {
+                    output_path: file.clone(),
+                    format,
+                    codec: match options.codec {
+                        0 => VideoCodec::H264,
+                        1 => VideoCodec::H265,
+                        _ => return Err("invalid clip codec".into()),
                     },
-                },
-                width: 1,
-                height: 1,
-                fps: options.fps,
-                prefer_hardware_h264: options.hardware != 0,
-                execution_mode: if options.hardware != 0 {
-                    ExportExecutionMode::HardwarePreferred
-                } else {
-                    ExportExecutionMode::SoftwareOnly
-                },
-                software_h264_priority: SoftwareH264Priority::X264First,
-                encode_threads: 0,
-                audio: Vec::new(),
-                loop_animated_images: options.loop_images != 0,
-            })
+                    video: VideoEncodeConfig {
+                        quality: options.quality as u8,
+                        speed: match options.preset {
+                            0 => VideoEncodingSpeed::UltraFast,
+                            1 => VideoEncodingSpeed::VeryFast,
+                            2 => VideoEncodingSpeed::Medium,
+                            3 => VideoEncodingSpeed::VerySlow,
+                            4 => VideoEncodingSpeed::Placebo,
+                            _ => return Err("invalid clip preset".into()),
+                        },
+                    },
+                    width: 1,
+                    height: 1,
+                    fps: options.fps,
+                    prefer_hardware_h264: options.hardware != 0,
+                    execution_mode: if options.hardware != 0 {
+                        ExportExecutionMode::HardwarePreferred
+                    } else {
+                        ExportExecutionMode::SoftwareOnly
+                    },
+                    software_h264_priority: SoftwareH264Priority::X264First,
+                    encode_threads: 0,
+                    audio: Vec::new(),
+                    loop_animated_images: options.loop_images != 0,
+                })
+            }
         };
         let source = ClipSource::open(&file, config).map_err(|e| e.to_string())?;
         let playback = Playback::open(source.clone()).map_err(|e| e.to_string())?;
@@ -220,7 +219,11 @@ pub unsafe extern "C" fn snow_recording_clip_acquire(
         revision: frame.revision,
         position_us: frame.position_us,
         playing: u32::from(frame.playing),
-        rgba: frame.pixels.as_ptr(),
+        rgba: if frame.pixels.is_empty() {
+            ptr::null()
+        } else {
+            frame.pixels.as_ptr()
+        },
         byte_count: frame.pixels.len(),
     };
     Box::into_raw(Box::new(SnowRecordingClipFrameImpl {

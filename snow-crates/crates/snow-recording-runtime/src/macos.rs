@@ -43,6 +43,7 @@ pub struct NativeRecordingConfig {
     pub execution: ExportExecutionMode,
     pub audio: Option<AudioStreamConfig>,
     pub audio_mode: crate::RecordingAudioMode,
+    pub audio_bitrate_kbps: u16,
     pub effects: NativeEffectsConfig,
     pub webcam: Option<snow_webcam::Config>,
 }
@@ -241,7 +242,11 @@ impl NativeRecordingSession {
                     } else {
                         crate::RecordingAudioMode::Mixed
                     };
-                    mode.tracks(audio.system.enabled, audio.microphone.enabled, 192)
+                    mode.tracks(
+                        audio.system.enabled,
+                        audio.microphone.enabled,
+                        config.audio_bitrate_kbps,
+                    )
                 })
                 .unwrap_or_default(),
         };

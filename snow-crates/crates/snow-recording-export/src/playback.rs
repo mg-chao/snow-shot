@@ -182,7 +182,9 @@ fn run(
     clock: &impl Fn() -> Duration,
     mut sink: Option<Box<dyn AudioSink>>,
 ) -> Result<()> {
-    let mut video = VideoReader::open(source.clone(), true)?;
+    let mut video = (source.config.format != crate::ExportFormat::M4a)
+        .then(|| VideoReader::open(source.clone(), true))
+        .transpose()?;
     if source.config.audio.is_empty() {
         sink = None;
     }
@@ -308,8 +310,10 @@ fn run(
         let frame = source.frame_at(at);
         let render = (|| -> Result<()> {
             if last_frame != Some(frame) {
-                video.read(source.boundary(frame), &token)?;
-                video.copy_rgba_buffer(&mut pixels)?;
+                if let Some(video) = &mut video {
+                    video.read(source.boundary(frame), &token)?;
+                    video.copy_rgba_buffer(&mut pixels)?;
+                }
                 if last_frame.is_none() {
                     started = clock();
                     audio_advanced = started;
@@ -372,7 +376,7 @@ fn run(
                 origin
             };
             snapshot.playing = playing;
-            if last_frame != Some(frame) {
+            if video.is_some() && last_frame != Some(frame) {
                 // Swap an unshared retired buffer back into the decoder when possible.
                 let retired =
                     std::mem::replace(&mut snapshot.pixels, Arc::new(std::mem::take(&mut pixels)));
@@ -484,28 +488,7 @@ mod tests {
     }
     fn fixture_with_audio(has_audio: bool) -> (tempfile::TempDir, ClipSource) {
         let directory = tempfile::tempdir().unwrap();
-        let config = StreamingEncoderConfig {
-            output_path: directory.path().join("preview.mp4"),
-            format: ExportFormat::Mp4,
-            width: 32,
-            height: 24,
-            fps: 10,
-            codec: VideoCodec::H264,
-            prefer_hardware_h264: false,
-            execution_mode: ExportExecutionMode::SoftwareOnly,
-            software_h264_priority: SoftwareH264Priority::X264First,
-            video: VideoEncodeConfig {
-                quality: 90,
-                speed: VideoEncodingSpeed::UltraFast,
-            },
-            encode_threads: 1,
-            audio: if has_audio {
-                vec![Default::default()]
-            } else {
-                Vec::new()
-            },
-            loop_animated_images: false,
-        };
+        let config = playback_config(directory.path(), ExportFormat::Mp4, has_audio);
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
         for index in 0..10 {
             encoder
@@ -536,6 +519,34 @@ mod tests {
         encoder.finish_at_duration_ms(1000).unwrap();
         let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
         (directory, source)
+    }
+    fn playback_config(
+        dir: &std::path::Path,
+        format: ExportFormat,
+        has_audio: bool,
+    ) -> StreamingEncoderConfig {
+        StreamingEncoderConfig {
+            output_path: dir.join(format!("preview.{}", format.file_extension())),
+            format,
+            width: 32,
+            height: 24,
+            fps: 10,
+            codec: VideoCodec::H264,
+            prefer_hardware_h264: false,
+            execution_mode: ExportExecutionMode::SoftwareOnly,
+            software_h264_priority: SoftwareH264Priority::X264First,
+            video: VideoEncodeConfig {
+                quality: 90,
+                speed: VideoEncodingSpeed::UltraFast,
+            },
+            encode_threads: 1,
+            audio: if has_audio {
+                vec![Default::default()]
+            } else {
+                Vec::new()
+            },
+            loop_animated_images: false,
+        }
     }
     fn wait(playback: &Playback, predicate: impl Fn(&PreviewSnapshot) -> bool) -> PreviewSnapshot {
         let deadline = Instant::now();
@@ -721,6 +732,44 @@ mod tests {
         wait(&playback, |_| audio.dropped.load(Ordering::SeqCst));
         clock.store(1_200_000, Ordering::SeqCst);
         wait(&playback, |s| !s.playing && s.position_us == 500_000);
+    }
+
+    #[test]
+    fn m4a_preview_seeks_and_plays_audio_only_on_the_device_clock() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = playback_config(directory.path(), ExportFormat::M4a, true);
+        let mut encoder = crate::streaming::AudioOnlyEncoder::create(&config).unwrap();
+        let samples: Vec<i16> = (0..48_000)
+            .flat_map(|i| {
+                let amplitude =
+                    (6000.0 * (i as f64 * std::f64::consts::TAU * 440.0 / 48_000.0).sin()) as i16;
+                [amplitude; 2]
+            })
+            .collect();
+        encoder
+            .push(&config.audio[0].track_id, 0, &samples)
+            .unwrap();
+        encoder.finish(1_000_000, None).unwrap();
+        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let audio = Arc::new(SinkState::default());
+        let worker_audio = audio.clone();
+        let playback = Playback::open_with(
+            source,
+            || Duration::ZERO,
+            move || Some(Box::new(FakeSink(worker_audio))),
+        )
+        .unwrap();
+        let seek = playback.seek(120_000, 800_000, false);
+        let paused = wait(&playback, |s| s.revision == seek && !s.playing);
+        assert!(paused.pixels.is_empty());
+        assert_eq!(paused.position_us, 120_000);
+        playback.set_speed(PlaybackSpeed::from_percent(200).unwrap());
+        let play = playback.seek(120_000, 800_000, true);
+        wait(&playback, |s| s.revision == play && s.playing);
+        assert!(audio.peak.load(Ordering::SeqCst) > 1000);
+        audio.played.store(960, Ordering::SeqCst);
+        let advanced = wait(&playback, |s| s.position_us == 160_000);
+        assert!(advanced.pixels.is_empty());
     }
 
     #[test]

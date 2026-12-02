@@ -680,6 +680,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::PinToScreenSettings().textSelectionOnRecognitionResults();
     case SettingsSelectBinding::PinMouseWheelZoomMode:
         return storage::PinToScreenSettings().mouseWheelZoomMode();
+    case SettingsSelectBinding::ScreenRecordingAudioQuality:
+        return storage::RecordingSettings().audioQuality();
     case SettingsSelectBinding::ScreenRecordingClarity:
         return storage::RecordingSettings().screenRecordingClarity();
     case SettingsSelectBinding::ScreenRecordingFrameRate:
@@ -956,6 +958,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
             value.toString());
     case SettingsSelectBinding::PinMouseWheelZoomMode:
         return storage::PinToScreenSettings().setMouseWheelZoomMode(value.toString());
+    case SettingsSelectBinding::ScreenRecordingAudioQuality:
+        return storage::RecordingSettings().setAudioQuality(value.toString());
     case SettingsSelectBinding::ScreenRecordingClarity:
         return storage::RecordingSettings().setScreenRecordingClarity(value.toString());
     case SettingsSelectBinding::ScreenRecordingFrameRate:
@@ -3256,6 +3260,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/encoding_preset"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/encoding_preset"))},
+            {QStringLiteral("screen_recording/audio_quality"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/audio_quality"))},
             {QStringLiteral("screen_recording/video_quality"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/video_quality"))},

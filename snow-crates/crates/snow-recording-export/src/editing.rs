@@ -7155,6 +7155,7 @@ mod tests {
 
             match format {
                 ExportFormat::Mp4 => assert_eq!(&bytes[4..8], b"ftyp"),
+                ExportFormat::M4a => unreachable!("video fixtures"),
                 ExportFormat::Avi => {
                     assert_eq!(&bytes[0..4], b"RIFF");
                     assert_eq!(&bytes[8..12], b"AVI ");

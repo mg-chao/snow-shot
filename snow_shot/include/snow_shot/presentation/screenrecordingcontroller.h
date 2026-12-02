@@ -27,7 +27,9 @@ class ScreenRecordingController final : public QObject {
 
     // The region is in desktop points on macOS and physical pixels on Windows.
     void open(const QRect& recordingRegion);
-    using PermissionCheck = std::function<bool(bool microphone, bool input, bool notify)>;
+    void openAudioRecorder();
+    using PermissionCheck =
+        std::function<bool(bool screen, bool microphone, bool input, bool notify)>;
     void setPermissionCheck(PermissionCheck check);
 #ifdef Q_OS_MACOS
     void
@@ -54,6 +56,7 @@ class ScreenRecordingController final : public QObject {
     void setCaptureExclusionSetterForTests(std::function<bool(QWidget*, bool)> setter);
     void setFollowClockForTests(std::function<std::chrono::steady_clock::time_point()> clock);
     void pollCaptureViewportForTests();
+    void offerRecordingRecoveryForTests(const QString& marker);
 #endif
 
   signals:

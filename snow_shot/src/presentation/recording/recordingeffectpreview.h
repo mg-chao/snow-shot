@@ -35,7 +35,8 @@ class RecordingEffectPreview final : public QObject, public SnowCanvasCustomRend
                    bool recordLettersAndSymbols = true, bool recordControlKeys = true,
                    bool preserveKeyboardShortcuts = true);
     void setEligible(bool eligible);
-    void setStatusPrompts(bool enabled, const QString& format, bool microphone, bool systemAudio);
+    void setStatusPrompts(bool enabled, const QString& format, bool microphone, bool systemAudio,
+                          bool showWithoutPreview = false);
     void stopAndClear(bool present = false);
     void prepareForSessionEnd();
     [[nodiscard]] bool active() const;
@@ -62,6 +63,7 @@ class RecordingEffectPreview final : public QObject, public SnowCanvasCustomRend
     CanvasStatusReadout* m_readout;
     RecordingStatusPrompt* m_statusPrompt;
     bool m_showStatusPrompts = true;
+    bool m_showStatusWithoutPreview = false;
     bool m_previewVisible = false;
     QTimer m_configurationTimer;
     QRect m_capture;

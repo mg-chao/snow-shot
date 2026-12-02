@@ -1425,6 +1425,7 @@
     {
       "allowedStringValues": [
         "mp4",
+        "m4a",
         "gif",
         "apng",
         "webp"
@@ -1773,6 +1774,20 @@
       "defaultValue": "h264",
       "integerRange": null,
       "key": "screen_recording/encoder",
+      "maximumListItems": -1,
+      "valueKind": "String"
+    },
+    {
+      "allowedStringValues": [
+        "medium",
+        "high",
+        "highest"
+      ],
+      "defaultJsonType": 3,
+      "defaultStringIsNull": false,
+      "defaultValue": "high",
+      "integerRange": null,
+      "key": "screen_recording/audio_quality",
       "maximumListItems": -1,
       "valueKind": "String"
     },

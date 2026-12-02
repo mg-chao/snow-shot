@@ -126,12 +126,20 @@
     <context>
         <name>RecordingStatusPrompt</name>
         <message>
+            <source>APNG</source>
+            <translation>APNG</translation>
+        </message>
+        <message>
             <source>Format: %1; %2; %3</source>
             <translation>Формат: %1; %2; %3</translation>
         </message>
         <message>
             <source>GIF</source>
             <translation>GIF</translation>
+        </message>
+        <message>
+            <source>M4A</source>
+            <translation>M4A</translation>
         </message>
         <message>
             <source>MP4</source>
@@ -242,12 +250,32 @@
     <context>
         <name>ScreenRecordingController</name>
         <message>
+            <source>%1 access was denied.</source>
+            <translation>Доступ запрещён (%1).</translation>
+        </message>
+        <message>
+            <source>%1 could not start in time.</source>
+            <translation>Истекло время ожидания запуска (%1).</translation>
+        </message>
+        <message>
+            <source>%1 is unavailable.</source>
+            <translation>Источник недоступен (%1).</translation>
+        </message>
+        <message>
             <source>A recording was interrupted when Windows ended the session. Recover the saved recording or open its folder</source>
             <translation>Запись была прервана, когда Windows завершила сеанс. Восстановите сохранённую запись или откройте её папку</translation>
         </message>
         <message>
+            <source>Enable the microphone or system audio before starting an M4A recording.</source>
+            <translation>Чтобы начать запись в M4A, включите микрофон или системный звук.</translation>
+        </message>
+        <message>
             <source>Keyboard recording failed: %1</source>
             <translation>Не удалось записать нажатия клавиш: %1</translation>
+        </message>
+        <message>
+            <source>Microphone</source>
+            <translation>Микрофон</translation>
         </message>
         <message>
             <source>Motion preview unavailable: %1</source>
@@ -256,6 +284,10 @@
         <message>
             <source>Open folder</source>
             <translation>Открыть папку</translation>
+        </message>
+        <message>
+            <source>Recorded audio was saved to %1.</source>
+            <translation>Записанный звук сохранён в %1.</translation>
         </message>
         <message>
             <source>Recover</source>
@@ -270,6 +302,10 @@
             <translation>Восстановление записи экрана</translation>
         </message>
         <message>
+            <source>System audio</source>
+            <translation>Системный звук</translation>
+        </message>
+        <message>
             <source>The recording could not be finalized. Recoverable media and its timeline were saved in:
 %1
 
@@ -278,6 +314,10 @@ Keep this folder to recover the recording</source>
 %1
 
 Не удаляйте эту папку, чтобы можно было восстановить запись</translation>
+        </message>
+        <message>
+            <source>The recording could not be finalized. Recoverable media was saved to %1.</source>
+            <translation>Не удалось завершить запись. Медиафайл для восстановления сохранён в %1.</translation>
         </message>
         <message>
             <source>The recording operation failed</source>

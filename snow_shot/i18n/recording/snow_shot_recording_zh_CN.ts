@@ -126,12 +126,20 @@
     <context>
         <name>RecordingStatusPrompt</name>
         <message>
+            <source>APNG</source>
+            <translation>APNG</translation>
+        </message>
+        <message>
             <source>Format: %1; %2; %3</source>
             <translation>格式：%1；%2；%3</translation>
         </message>
         <message>
             <source>GIF</source>
             <translation>GIF</translation>
+        </message>
+        <message>
+            <source>M4A</source>
+            <translation>M4A</translation>
         </message>
         <message>
             <source>MP4</source>
@@ -242,12 +250,32 @@
     <context>
         <name>ScreenRecordingController</name>
         <message>
+            <source>%1 access was denied.</source>
+            <translation>未获准访问%1。</translation>
+        </message>
+        <message>
+            <source>%1 could not start in time.</source>
+            <translation>等待%1启动超时。</translation>
+        </message>
+        <message>
+            <source>%1 is unavailable.</source>
+            <translation>%1不可用。</translation>
+        </message>
+        <message>
             <source>A recording was interrupted when Windows ended the session. Recover the saved recording or open its folder</source>
             <translation>Windows 结束会话时中断了屏幕录制。您可以恢复已保存的录制内容或打开其文件夹</translation>
         </message>
         <message>
+            <source>Enable the microphone or system audio before starting an M4A recording.</source>
+            <translation>请先启用麦克风或系统音频，再开始录制 M4A。</translation>
+        </message>
+        <message>
             <source>Keyboard recording failed: %1</source>
             <translation>键盘录制失败：%1</translation>
+        </message>
+        <message>
+            <source>Microphone</source>
+            <translation>麦克风</translation>
         </message>
         <message>
             <source>Motion preview unavailable: %1</source>
@@ -256,6 +284,10 @@
         <message>
             <source>Open folder</source>
             <translation>打开文件夹</translation>
+        </message>
+        <message>
+            <source>Recorded audio was saved to %1.</source>
+            <translation>已将录制的音频保存到 %1。</translation>
         </message>
         <message>
             <source>Recover</source>
@@ -270,6 +302,10 @@
             <translation>屏幕录制恢复</translation>
         </message>
         <message>
+            <source>System audio</source>
+            <translation>系统音频</translation>
+        </message>
+        <message>
             <source>The recording could not be finalized. Recoverable media and its timeline were saved in:
 %1
 
@@ -278,6 +314,10 @@ Keep this folder to recover the recording</source>
 %1
 
 请保留此文件夹，以便恢复录制内容</translation>
+        </message>
+        <message>
+            <source>The recording could not be finalized. Recoverable media was saved to %1.</source>
+            <translation>无法完成录制。可恢复的媒体文件已保存到 %1。</translation>
         </message>
         <message>
             <source>The recording operation failed</source>

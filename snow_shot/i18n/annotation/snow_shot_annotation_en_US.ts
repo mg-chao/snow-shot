@@ -855,6 +855,10 @@
             <translation>Lowercase letters</translation>
         </message>
         <message>
+            <source>M4A</source>
+            <translation>M4A</translation>
+        </message>
+        <message>
             <source>Magnification factor</source>
             <translation>Magnification factor</translation>
         </message>

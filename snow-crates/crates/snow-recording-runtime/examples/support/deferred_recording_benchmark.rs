@@ -163,6 +163,7 @@ pub(crate) fn run() -> Result<()> {
         enable_system_audio: system,
         enable_microphone: microphone,
         audio_mode: mode,
+        audio_bitrate_kbps: 160,
         system_audio_gain_db: 0,
         microphone_gain_db: 0,
         show_cursor: effects,

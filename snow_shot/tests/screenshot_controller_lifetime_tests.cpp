@@ -1,4 +1,6 @@
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/screenrecordingcontroller.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
 #include "snow_shot/app/applicationcontroller.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
@@ -41,6 +43,50 @@ snow_shot::storage::StorageInitializationOptions isolatedStorageOptions(const QS
     snow_shot::storage::StorageInitializationOptions options{root, root, 60000};
     options.isolateAuxiliaryStorage = true;
     return options;
+}
+
+void audioShortcutOpensWithoutCapturingTheDesktop() {
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setMicrophoneEnabled(true) && settings.setSystemAudioEnabled(false) &&
+                settings.setStartDelaySeconds(0),
+            "prepare microphone-only recording");
+    for (bool copy : {false, true}) {
+        require(settings.setOutputFormat(QStringLiteral("m4a")), "select audio recording");
+        ScreenshotController controller;
+        int checks = 0;
+        controller.setRecordingPermissionCheck([&](bool screen, bool mic, bool input, bool) {
+            ++checks;
+            require(!screen && mic && !input,
+                    "starting microphone audio only requests microphone access");
+            return false;
+        });
+        controller.setCaptureSuspended(true);
+        controller.captureAndStartScreenRecording();
+        require(!controller.automationRecordingController()->isOpen() && checks == 0,
+                "audio launch observes capture suspension without querying permissions");
+        controller.setCaptureSuspended(false);
+        if (copy)
+            controller.startOrStopScreenRecordingAndCopy();
+        else
+            controller.captureAndStartScreenRecording();
+        auto* recorder = controller.automationRecordingController();
+        require(recorder && recorder->isOpen() && checks == 0,
+                "the real recording shortcut opens controls without admitting a screen capture");
+        recorder->startRecording();
+        require(checks == 1 && !recorder->isRecording(),
+                "denied microphone access prevents recording");
+    }
+    require(settings.setOutputFormat(QStringLiteral("mp4")), "select video recording");
+    ScreenshotController controller;
+    int checks = 0;
+    controller.setRecordingPermissionCheck([&](bool screen, bool mic, bool input, bool) {
+        ++checks;
+        require(screen && !mic && !input, "only screen access is needed for region selection");
+        return false;
+    });
+    controller.captureAndStartScreenRecording();
+    require(checks == 1 && !controller.automationRecordingController()->isOpen(),
+            "denying screen access keeps the video selector closed");
 }
 
 void drainRetiredCaptureSurfaces() {
@@ -537,6 +583,11 @@ int runScreenshotControllerLifetimeTests(int argc, char** argv) {
     require(temporary.isValid() &&
                 storage.initialize(isolatedStorageOptions(temporary.path())).success,
             "controller lifetime tests require isolated storage");
+
+    if (application.arguments().contains(QStringLiteral("--recording-shortcut-launch-tests"))) {
+        audioShortcutOpensWithoutCapturingTheDesktop();
+        return 0;
+    }
 
     directCaptureDestructionKeepsControllerAvailableToActivityObservers();
     refusedPreparationPublishesCurrentAvailabilityAfterUnwinding();

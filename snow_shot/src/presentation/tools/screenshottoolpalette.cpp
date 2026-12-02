@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshotcapturecommands.h"
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
@@ -2102,7 +2103,9 @@ bool ScreenshotToolPalette::finishStyleControlsActivation(Tool destinationTool) 
 
 void ScreenshotToolPalette::setActiveTool(Tool tool) {
     m_angleWheelSteps.reset();
-    if (m_recordTrimPanel)
+    if (m_recordTrimPanel || (m_options.recordingDrawingMode &&
+                              snow_shot::presentation::recordingMedia(m_recordingOutputFormat) ==
+                                  snow_shot::presentation::RecordingMedia::AudioOnly))
         return;
     if (!snow_shot::app::editionActionToolAvailable(actionToolItemId(tool)))
         return;
@@ -2515,7 +2518,7 @@ void ScreenshotToolPalette::setRecordingTrimPanel(QWidget* panel, bool busy) {
         panel->show();
     }
     updateRecordingControls();
-    if (changed && !panel && m_recordingFollowMouseEnabled)
+    if (changed && !panel && recordingDrawingBlocked())
         updateRecordingDrawingControls();
     if (changed) {
         markLayoutDirty(true);
@@ -2566,15 +2569,18 @@ void ScreenshotToolPalette::setRecordingSystemAudioEnabled(bool enabled) {
 
 void ScreenshotToolPalette::setRecordingOutputFormat(const QString& format) {
     const QString normalized = format.trimmed().toLower();
-    const QString value = normalized == QStringLiteral("gif") ||
-                                  normalized == QStringLiteral("apng") ||
-                                  normalized == QStringLiteral("webp")
-                              ? normalized
-                              : QStringLiteral("mp4");
+    const QString value =
+        normalized == QStringLiteral("m4a") || normalized == QStringLiteral("gif") ||
+                normalized == QStringLiteral("apng") || normalized == QStringLiteral("webp")
+            ? normalized
+            : QStringLiteral("mp4");
     if (m_recordingOutputFormat == value) {
         return;
     }
     m_recordingOutputFormat = value;
+    if (recordingDrawingBlocked())
+        setRecordingExportSettingsVisible(true);
+    updateRecordingDrawingControls();
     if (m_recordOutputFormatSelect != nullptr) {
         const QSignalBlocker blocker(m_recordOutputFormatSelect);
         m_recordOutputFormatSelect->setCurrentValue(value);
@@ -2637,8 +2643,15 @@ void ScreenshotToolPalette::setRecordingFollowMouseEnabled(bool enabled) {
     updateRecordingDrawingControls();
 }
 
+bool ScreenshotToolPalette::recordingDrawingBlocked() const {
+    return m_options.recordingDrawingMode &&
+           (m_recordingFollowMouseEnabled ||
+            snow_shot::presentation::recordingMedia(m_recordingOutputFormat) ==
+                snow_shot::presentation::RecordingMedia::AudioOnly);
+}
+
 void ScreenshotToolPalette::updateRecordingDrawingControls() {
-    const bool blocked = m_options.recordingDrawingMode && m_recordingFollowMouseEnabled;
+    const bool blocked = recordingDrawingBlocked();
     for (int index = 0; index < m_drawingToolGroups.size(); ++index) {
         auto& group = m_drawingToolGroups[index];
         if (blocked && group.popover)
@@ -5616,7 +5629,7 @@ adqt::widgets::AdButton* ScreenshotToolPalette::toolEntryButton(Tool tool) const
 }
 
 bool ScreenshotToolPalette::canActivateToolShortcut(Tool tool) const {
-    if (m_recordTrimPanel || (m_options.recordingDrawingMode && m_recordingFollowMouseEnabled))
+    if (m_recordTrimPanel || recordingDrawingBlocked())
         return false;
     tool = rememberedDrawingMode(tool);
     const QString actionId = actionToolItemId(tool);
@@ -5671,8 +5684,7 @@ void ScreenshotToolPalette::activateDefaultToolbarTool() {
 }
 
 bool ScreenshotToolPalette::historyActionEnabled(const QString& itemId) const {
-    if ((m_options.recordingDrawingMode && m_recordingFollowMouseEnabled) ||
-        !m_options.showHistoryActions ||
+    if (recordingDrawingBlocked() || !m_options.showHistoryActions ||
         (itemId != QStringLiteral("undo") && itemId != QStringLiteral("redo"))) {
         return false;
     }
@@ -5747,7 +5759,7 @@ void ScreenshotToolPalette::refreshDrawingToolGroup(int groupIndex) {
     if (group.trigger == nullptr || descriptor == definitions.cend()) {
         return;
     }
-    const bool blocked = m_options.recordingDrawingMode && m_recordingFollowMouseEnabled;
+    const bool blocked = recordingDrawingBlocked();
     configureScreenshotToolPaletteTooltip(group.trigger, descriptor->label);
     if (itemId == QStringLiteral("undo") || itemId == QStringLiteral("redo")) {
         applyScreenshotShortcutTooltip(group.trigger, QString::fromUtf8(descriptor->label), itemId);
@@ -7182,7 +7194,7 @@ ScreenshotToolPalette::drawingShortcutTool(const QString& toolId) {
 
 bool ScreenshotToolPalette::annotationOptionsActive() const {
     return m_activeTool && m_activeTool == m_activeStyleTool && m_styleToolbarTargetVisible &&
-           m_activeStyleControlsWidget && !m_recordTrimPanel && !m_recordingFollowMouseEnabled;
+           m_activeStyleControlsWidget && !m_recordTrimPanel && !recordingDrawingBlocked();
 }
 
 QAbstractButton* ScreenshotToolPalette::nextAnnotationOptionButton() const {
@@ -8454,6 +8466,7 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
         {QStringLiteral("gif"), QStringLiteral("GIF")},
         {QStringLiteral("apng"), QStringLiteral("APNG")},
         {QStringLiteral("webp"), QStringLiteral("WebP")},
+        {QStringLiteral("m4a"), tr("M4A")},
     });
     m_recordOutputFormatSelect->setCurrentValue(m_recordingOutputFormat);
     m_recordOutputFormatSelect->setToolTip(tr("Recording format"));
@@ -8520,44 +8533,50 @@ void ScreenshotToolPalette::setRecordingExportSettingsVisible(bool visible) {
 
 void ScreenshotToolPalette::updateRecordingExportSettingsControls() {
     const bool editable = m_recordingSession.state() == RecordingState::Idle && !recordingBusy();
+    const bool visualEditable =
+        editable && snow_shot::presentation::recordingMedia(m_recordingOutputFormat) !=
+                        snow_shot::presentation::RecordingMedia::AudioOnly;
     if (m_recordFollowMouseButton) {
         const QSignalBlocker blocker(m_recordFollowMouseButton);
-        m_recordFollowMouseButton->setEnabled(editable);
+        m_recordFollowMouseButton->setEnabled(visualEditable);
         m_recordFollowMouseButton->setChecked(m_recordingFollowMouseEnabled);
         setScreenshotToolPaletteButtonActive(m_recordFollowMouseButton,
                                              m_recordingFollowMouseEnabled);
     }
     if (m_recordWebcamButton) {
-        m_recordWebcamButton->setEnabled(editable);
+        m_recordWebcamButton->setEnabled(visualEditable);
         setScreenshotToolPaletteButtonActive(m_recordWebcamButton, m_recordingWebcamEnabled);
     }
     if (m_recordPostProcessingPopover) {
-        m_recordPostProcessingPopover->setEnabled(editable);
-        if (!editable) {
+        m_recordPostProcessingPopover->setEnabled(visualEditable);
+        if (!visualEditable) {
             m_recordPostProcessingPopover->hide();
         }
     }
     if (m_recordCursorPopover) {
-        m_recordCursorPopover->setEnabled(editable);
-        if (!editable) {
+        m_recordCursorPopover->setEnabled(visualEditable);
+        if (!visualEditable) {
             m_recordCursorPopover->hide();
         }
     }
     if (m_recordKeyboardPopover) {
-        m_recordKeyboardPopover->setEnabled(editable);
-        if (!editable) {
+        m_recordKeyboardPopover->setEnabled(visualEditable);
+        if (!visualEditable) {
             m_recordKeyboardPopover->hide();
         }
     }
     if (m_recordFollowMousePopover) {
-        m_recordFollowMousePopover->setEnabled(editable);
-        if (!editable) {
+        m_recordFollowMousePopover->setEnabled(visualEditable);
+        if (!visualEditable) {
             m_recordFollowMousePopover->hide();
         }
     }
+    if (m_recordSettingsButton) {
+        m_recordSettingsButton->setEnabled(visualEditable);
+    }
     if (m_recordSettingsForm != nullptr) {
-        m_recordSettingsForm->setDisabled(!editable);
-        if (!editable) {
+        m_recordSettingsForm->setDisabled(!visualEditable);
+        if (!visualEditable) {
             if (m_recordHighlightColorPicker) {
                 m_recordHighlightColorPicker->setPopupVisible(false);
             }
@@ -8576,12 +8595,12 @@ void ScreenshotToolPalette::updateRecordingExportSettingsControls() {
         m_recordOutputFormatSelect->setDisabled(!editable);
     }
     if (m_recordMouseTrailColorPicker != nullptr) {
-        m_recordMouseTrailColorPicker->setDisabled(!editable);
+        m_recordMouseTrailColorPicker->setDisabled(!visualEditable);
         static_cast<ColorSwatchButton*>(m_recordMouseTrailColorPicker->triggerContent())
             ->setSwatchColor(m_recordingMouseTrailColor);
     }
     if (m_recordMouseClickColorPicker != nullptr) {
-        m_recordMouseClickColorPicker->setDisabled(!editable);
+        m_recordMouseClickColorPicker->setDisabled(!visualEditable);
         static_cast<ColorSwatchButton*>(m_recordMouseClickColorPicker->triggerContent())
             ->setSwatchColor(m_recordingMouseClickColor);
     }
@@ -8592,15 +8611,15 @@ void ScreenshotToolPalette::updateRecordingExportSettingsControls() {
         m_recordMouseClickColorPresets->update(m_recordingMouseClickColor, false);
     }
     if (m_recordCursorButton != nullptr) {
-        m_recordCursorButton->setEnabled(editable);
+        m_recordCursorButton->setEnabled(visualEditable);
         setScreenshotToolPaletteButtonActive(m_recordCursorButton, m_recordingCursorVisible);
     }
     if (m_recordKeyboardButton != nullptr) {
-        m_recordKeyboardButton->setEnabled(editable);
+        m_recordKeyboardButton->setEnabled(visualEditable);
         setScreenshotToolPaletteButtonActive(m_recordKeyboardButton, m_recordingKeyboardVisible);
     }
     if (m_recordPostProcessingButton != nullptr) {
-        m_recordPostProcessingButton->setEnabled(editable);
+        m_recordPostProcessingButton->setEnabled(visualEditable);
         setScreenshotToolPaletteButtonActive(m_recordPostProcessingButton,
                                              m_recordPostProcessingButton->isChecked());
     }
@@ -11462,7 +11481,8 @@ void ScreenshotToolPalette::updateRecordingControls() {
     const auto allowed = [this](RecordingCommand command) {
         return m_recordingSession.allows(command, m_recordTrimPanel != nullptr, m_recordTrimBusy);
     };
-    const bool animatedFormat = m_recordingOutputFormat != QStringLiteral("mp4");
+    const bool animatedFormat = snow_shot::presentation::recordingMedia(m_recordingOutputFormat) ==
+                                snow_shot::presentation::RecordingMedia::Animation;
     updateRecordingExportSettingsControls();
     const auto directlyVisible = [this](const adqt::widgets::AdButton* button, bool phaseVisible) {
         return button != nullptr && phaseVisible && m_mainPanel != nullptr &&

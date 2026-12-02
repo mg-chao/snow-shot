@@ -100,6 +100,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "screen_recording/clarity",
     "screen_recording/frame_rate",
     "screen_recording/video_quality",
+    "screen_recording/audio_quality",
     "screen_recording/separate_audio_tracks",
     "screen_recording/encoding_preset",
     "screen_recording/animated_image_clarity",

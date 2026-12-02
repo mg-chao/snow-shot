@@ -1,6 +1,7 @@
 use crate::{
     AudioControlHandle, AudioSourceStatus,
     backend::{AudioBackend, AudioRecorderEngine, EngineEvent},
+    control::source_index,
     convert::{AudioConverter, NativeAudioFormat, NativeSampleFormat},
     device::{AudioDeviceInfo, DeviceFlow, DeviceSelector},
     error::{AudioError, AudioResult},
@@ -201,9 +202,16 @@ impl MacAudioBackend {
             sequence: [0, 0],
             device_check_at: Instant::now(),
             microphone_restarted: false,
+            microphone_retry: None,
         }))
     }
 }
+
+struct MicrophoneRetry {
+    started_at: Instant,
+    attempts: u32,
+}
+
 struct Engine {
     config: AudioStreamConfig,
     system: Option<SystemAudioStream>,
@@ -214,6 +222,7 @@ struct Engine {
     sequence: [u64; 2],
     device_check_at: Instant,
     microphone_restarted: bool,
+    microphone_retry: Option<MicrophoneRetry>,
 }
 impl Engine {
     fn refresh_microphone(&mut self) -> AudioResult<Option<AudioEvent>> {
@@ -221,19 +230,29 @@ impl Engine {
             return Ok(None);
         }
         self.device_check_at = Instant::now();
-        let Some(current) = &self.microphone else {
+        if self.microphone.is_none() && self.microphone_retry.is_none() {
             return Ok(None);
-        };
+        }
         if !snow_macos::microphone::microphone_authorized() {
             return Err(AudioError::AccessDenied);
         }
         let devices = snow_macos::microphone::input_devices().map_err(map_error)?;
         let selected = selected_input(&devices, &self.config.microphone.device)?;
-        if current.device_uid() == selected.uid && current.is_running() {
+        if self
+            .microphone
+            .as_ref()
+            .is_some_and(|current| current.device_uid() == selected.uid && current.is_running())
+        {
             return Ok(None);
         }
-        let old_device_id = Some(current.device_uid().to_owned());
-        let begin = Instant::now();
+        let old_device_id = self
+            .microphone
+            .as_ref()
+            .map(|current| current.device_uid().to_owned());
+        let begin = self
+            .microphone_retry
+            .as_ref()
+            .map_or_else(Instant::now, |retry| retry.started_at);
         self.microphone.take();
         self.microphone = Some(
             MicrophoneStream::start_cancelable(Some(&selected.uid), &self.config.cancellation)
@@ -242,6 +261,8 @@ impl Engine {
         self.formats[1] = None;
         self.converters[1] = None;
         self.microphone_restarted = true;
+        self.microphone_retry = None;
+        self.source_states[1] = AudioSourceStatus::Ready;
         Ok(Some(AudioEvent::SourceRestarted {
             source: AudioSourceKind::Microphone,
             old_device_id,
@@ -249,6 +270,76 @@ impl Engine {
             downtime: begin.elapsed(),
         }))
     }
+
+    fn collect_source_event(
+        &mut self,
+        source: AudioSourceKind,
+        result: AudioResult<Option<AudioEvent>>,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
+        let error = match result {
+            Ok(event) => {
+                events.extend(event);
+                return Ok(());
+            }
+            Err(error) => error,
+        };
+        let required = match source {
+            AudioSourceKind::System => self.config.system.required,
+            AudioSourceKind::Microphone => self.config.microphone.required,
+        };
+        if self.config.cancellation.is_canceled() {
+            return Err(AudioError::Canceled);
+        }
+        if required {
+            return Err(error);
+        }
+
+        let status = &mut self.source_states[source_index(source)];
+        match source {
+            AudioSourceKind::System => {
+                self.system.take();
+            }
+            AudioSourceKind::Microphone => {
+                self.microphone.take();
+                if error.is_retryable() {
+                    // The periodic device check can try another input while system PCM flows.
+                    let retry = self
+                        .microphone_retry
+                        .get_or_insert_with(|| MicrophoneRetry {
+                            started_at: Instant::now(),
+                            attempts: 0,
+                        });
+                    if retry.attempts < self.config.restart_policy.max_attempts {
+                        retry.attempts += 1;
+                        *status = AudioSourceStatus::Reconnecting;
+                        return Ok(());
+                    }
+                }
+                self.microphone_retry = None;
+            }
+        }
+        *status = if matches!(error, AudioError::AccessDenied) {
+            AudioSourceStatus::PermissionDenied
+        } else {
+            AudioSourceStatus::Unavailable
+        };
+        if self.source_states.iter().any(|status| {
+            matches!(
+                status,
+                AudioSourceStatus::Ready | AudioSourceStatus::Reconnecting
+            )
+        }) {
+            return Ok(());
+        }
+        // The engine has exhausted its recovery options. Close the stream immediately.
+        Err(if error.is_retryable() {
+            AudioError::DeviceUnavailable(error.to_string())
+        } else {
+            error
+        })
+    }
+
     fn packet(&mut self, input: AudioSamples, index: usize) -> AudioResult<AudioEvent> {
         let output = if index == 0 {
             self.config.system.output_format
@@ -324,22 +415,24 @@ impl AudioRecorderEngine for Engine {
                 return Err(AudioError::Canceled);
             }
             let mut events = Vec::with_capacity(3);
-            if let Some(event) = self.refresh_microphone()? {
-                events.push(event);
-            }
-            for index in 0..2 {
-                let result = if index == 0 {
-                    self.system.as_ref().map(|s| s.next_samples(Duration::ZERO))
-                } else {
-                    self.microphone
+            let refresh = self.refresh_microphone();
+            self.collect_source_event(AudioSourceKind::Microphone, refresh, &mut events)?;
+            for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
+                let samples = match source {
+                    AudioSourceKind::System => {
+                        self.system.as_ref().map(|s| s.next_samples(Duration::ZERO))
+                    }
+                    AudioSourceKind::Microphone => self
+                        .microphone
                         .as_ref()
-                        .map(|s| s.next_samples(Duration::ZERO))
+                        .map(|s| s.next_samples(Duration::ZERO)),
                 };
-                match result {
-                    Some(Ok(sample)) => events.push(self.packet(sample, index)?),
-                    Some(Err(MacError::Timeout)) | None => {}
-                    Some(Err(error)) => return Err(map_error(error)),
-                }
+                let result = match samples {
+                    Some(Ok(sample)) => self.packet(sample, source_index(source)).map(Some),
+                    Some(Err(MacError::Timeout)) | None => Ok(None),
+                    Some(Err(error)) => Err(map_error(error)),
+                };
+                self.collect_source_event(source, result, &mut events)?;
             }
             if !events.is_empty() {
                 return Ok(EngineEvent::Events(events));
@@ -357,6 +450,114 @@ impl AudioRecorderEngine for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn engine_with_optional_sources() -> Engine {
+        let mut config = AudioStreamConfig::default();
+        config.system.required = false;
+        config.microphone.required = false;
+        Engine {
+            config,
+            system: None,
+            microphone: None,
+            source_states: [AudioSourceStatus::Ready; 2],
+            converters: [None, None],
+            formats: [None, None],
+            sequence: [0, 0],
+            device_check_at: Instant::now(),
+            microphone_restarted: false,
+            microphone_retry: None,
+        }
+    }
+
+    #[test]
+    fn a_failed_optional_input_leaves_the_other_live_and_keeps_both_failure_reasons() {
+        use AudioSourceKind::{Microphone, System};
+        use AudioSourceStatus::{PermissionDenied, Ready, Unavailable};
+        for (first, second, first_error, second_error, first_status) in [
+            (
+                Microphone,
+                System,
+                AudioError::AccessDenied,
+                AudioError::DeviceLost,
+                PermissionDenied,
+            ),
+            (
+                System,
+                Microphone,
+                AudioError::DeviceLost,
+                AudioError::AccessDenied,
+                Unavailable,
+            ),
+        ] {
+            let mut engine = engine_with_optional_sources();
+            let mut events = Vec::new();
+            engine
+                .collect_source_event(first, Err(first_error), &mut events)
+                .unwrap();
+            assert_eq!(engine.source_states[source_index(first)], first_status);
+            assert_eq!(engine.source_states[source_index(second)], Ready);
+
+            let packet = AudioPacket {
+                source: second,
+                format: crate::AudioFormat::new(48_000, 2),
+                frames: 1,
+                data: vec![100, 100],
+                metadata: Default::default(),
+            };
+            engine
+                .collect_source_event(second, Ok(Some(AudioEvent::Packet(packet))), &mut events)
+                .unwrap();
+            assert!(
+                matches!(events.as_slice(), [AudioEvent::Packet(packet)] if packet.source == second && packet.data == [100, 100])
+            );
+
+            let terminal = engine
+                .collect_source_event(second, Err(second_error), &mut events)
+                .unwrap_err();
+            assert!(!terminal.is_retryable());
+            let controls = AudioControlHandle::new();
+            controls.set_source_status(System, engine.source_states[0]);
+            controls.set_source_status(Microphone, engine.source_states[1]);
+            controls.mark_error(&terminal);
+            assert_eq!(controls.source_status(System), Unavailable);
+            assert_eq!(controls.source_status(Microphone), PermissionDenied);
+        }
+    }
+
+    #[test]
+    fn optional_microphone_reconnect_is_bounded_and_keeps_system_audio_ready() {
+        let mut engine = engine_with_optional_sources();
+        engine.config.restart_policy.max_attempts = 2;
+        for expected in [
+            AudioSourceStatus::Reconnecting,
+            AudioSourceStatus::Reconnecting,
+            AudioSourceStatus::Unavailable,
+        ] {
+            engine
+                .collect_source_event(
+                    AudioSourceKind::Microphone,
+                    Err(AudioError::DeviceLost),
+                    &mut Vec::new(),
+                )
+                .unwrap();
+            assert_eq!(engine.source_states, [AudioSourceStatus::Ready, expected]);
+        }
+        assert!(engine.microphone_retry.is_none());
+    }
+
+    #[test]
+    fn required_input_failure_still_propagates() {
+        let mut engine = engine_with_optional_sources();
+        engine.config.microphone.required = true;
+        assert!(matches!(
+            engine.collect_source_event(
+                AudioSourceKind::Microphone,
+                Err(AudioError::AccessDenied),
+                &mut Vec::new()
+            ),
+            Err(AudioError::AccessDenied)
+        ));
+    }
 
     #[test]
     fn optional_startup_retains_denied_and_unavailable_source_states() {

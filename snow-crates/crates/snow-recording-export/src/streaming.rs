@@ -30,7 +30,11 @@ use crate::video_quality::smart_quality_bitrate_bps;
 
 pub const DIRECT_STAGING_PREFIX: &str = ".snow-recording-direct-";
 const STALE_STAGING_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+mod audio_only;
 mod recovery;
+mod staged_output;
+pub use audio_only::AudioOnlyEncoder;
+use staged_output::StagedOutput;
 
 /// Reuse policy for fully composed RGBA input. Coalescing retains presentation
 /// time by extending the pending image until the next changed image or endpoint.
@@ -246,6 +250,11 @@ impl StreamingEncoderBuilder {
     }
 
     pub fn create(self) -> Result<StreamingEncoder> {
+        if self.config.format == ExportFormat::M4a {
+            return Err(RecordingExportError::InvalidConfig(
+                "M4A requires the audio-only encoder".into(),
+            ));
+        }
         #[cfg(not(feature = "hdr-encoding"))]
         {
             let hdr_input = self.cpu_hdr_input;
@@ -310,6 +319,9 @@ pub fn scaled_output_dimensions(
     maximum_height: Option<u32>,
     format: ExportFormat,
 ) -> (u32, u32) {
+    if format == ExportFormat::M4a {
+        return (0, 0);
+    }
     crate::editing::output_dimensions(
         source_width,
         source_height,
@@ -320,6 +332,24 @@ pub fn scaled_output_dimensions(
 }
 
 impl StreamingEncoderConfig {
+    pub fn audio_only(output_path: PathBuf, audio: Vec<StreamingAudioConfig>) -> Self {
+        Self {
+            output_path,
+            audio,
+            format: ExportFormat::M4a,
+            width: 0,
+            height: 0,
+            fps: 0,
+            encode_threads: 0,
+            codec: VideoCodec::H264,
+            video: Default::default(),
+            prefer_hardware_h264: false,
+            execution_mode: ExportExecutionMode::SoftwareOnly,
+            software_h264_priority: SoftwareH264Priority::X264First,
+            loop_animated_images: false,
+        }
+    }
+
     pub fn validate(&self) -> std::result::Result<(), String> {
         if self.output_path.as_os_str().is_empty() {
             return Err("output_path must not be empty".to_string());
@@ -335,7 +365,10 @@ impl StreamingEncoderConfig {
                 self.format.file_extension()
             ));
         }
-        if self.width == 0 || self.height == 0 {
+        if self.format == ExportFormat::M4a && self.audio.is_empty() {
+            return Err("M4A requires at least one audio track".into());
+        }
+        if self.format != ExportFormat::M4a && (self.width == 0 || self.height == 0) {
             return Err("streaming output dimensions must be non-zero".to_string());
         }
         if self.format.requires_even_dimensions()
@@ -343,8 +376,11 @@ impl StreamingEncoderConfig {
         {
             return Err("selected streaming format requires even dimensions".to_string());
         }
-        if self.fps == 0 {
-            return Err("streaming output fps must be greater than zero".to_string());
+        if self.format != ExportFormat::M4a {
+            if self.fps == 0 {
+                return Err("streaming output fps must be greater than zero".to_string());
+            }
+            self.video.validate("video")?;
         }
         for audio in &self.audio {
             if self.format.is_animated_image() {
@@ -361,7 +397,6 @@ impl StreamingEncoderConfig {
         if self.audio.iter().filter(|track| track.default).count() > 1 {
             return Err("only one streaming audio track may be the default".into());
         }
-        self.video.validate("video")?;
         Ok(())
     }
 }
@@ -532,9 +567,7 @@ pub struct StreamingEncoder {
     spare_rgba: RasterBuffer,
     pending_timed_durations: VideoPacketDurations,
     audio: Vec<StreamingAudioState>,
-    staging_path: Option<PathBuf>,
-    retain_failed_output: bool,
-    final_path: PathBuf,
+    staging: Option<StagedOutput>,
     report: StreamingEncoderReport,
     finished: bool,
     final_duration_us: Option<u64>,
@@ -623,17 +656,10 @@ impl StreamingEncoder {
             .map_err(RecordingExportError::InvalidConfig)?;
         ensure_ffmpeg_initialized()?;
 
-        let output_directory = config
-            .output_path
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(output_directory)?;
-        cleanup_stale_staging_files(output_directory)?;
-        let staging_path = create_staging_path(&config.output_path)?;
-        match Self::create_at_path(
+        let staging = StagedOutput::create(&config.output_path)?;
+        Self::create_at_path(
             config,
-            staging_path.clone(),
+            staging,
             force_hardware_failure,
             software_fallback_threads,
             purpose,
@@ -645,21 +671,12 @@ impl StreamingEncoder {
             native_input,
             cpu_hdr_input,
             false,
-        ) {
-            Ok(mut encoder) => {
-                encoder.staging_path = Some(staging_path);
-                Ok(encoder)
-            }
-            Err(error) => {
-                let _ = fs::remove_file(staging_path);
-                Err(error)
-            }
-        }
+        )
     }
 
     fn create_at_path(
         config: StreamingEncoderConfig,
-        staging_path: PathBuf,
+        staging: StagedOutput,
         force_hardware_failure: bool,
         software_fallback_threads: Option<u8>,
         purpose: VideoEncoderPurpose,
@@ -673,6 +690,7 @@ impl StreamingEncoder {
         // Make HDR-only encoder selection, conversion and fallback branches
         // unreachable in SDR builds, including callers inside recovery.
         let cpu_hdr_input = cfg!(feature = "hdr-encoding") && cpu_hdr_input;
+        let staging_path = staging.path();
         let mut output = ffmpeg::format::output(&staging_path).map_err(|error| {
             RecordingExportError::Encode(format!(
                 "failed to create streaming output context {}: {error}",
@@ -720,7 +738,7 @@ impl StreamingEncoder {
         } else {
             let mut video_codec = select_video_codec(
                 &output,
-                &staging_path,
+                staging_path,
                 config.format,
                 config.codec,
                 config.prefer_hardware_h264,
@@ -987,7 +1005,7 @@ impl StreamingEncoder {
                         }
                         video_codec = select_video_codec(
                             &output,
-                            &staging_path,
+                            staging_path,
                             config.format,
                             config.codec,
                             false,
@@ -1049,7 +1067,7 @@ impl StreamingEncoder {
         };
         let mut audio = create_audio_states(
             &mut output,
-            &staging_path,
+            staging_path,
             config.format,
             global_header,
             &config.audio,
@@ -1082,7 +1100,7 @@ impl StreamingEncoder {
                     "1"
                 },
             ),
-            ExportFormat::Mp4 | ExportFormat::Avi => {}
+            ExportFormat::Mp4 | ExportFormat::Avi | ExportFormat::M4a => {}
         }
         if fragmented {
             options.set("movflags", "frag_every_frame+empty_moov+default_base_moof");
@@ -1233,9 +1251,7 @@ impl StreamingEncoder {
             spare_rgba: RasterBuffer::new(),
             pending_timed_durations: VideoPacketDurations::default(),
             audio,
-            staging_path: None,
-            retain_failed_output: false,
-            final_path: config.output_path,
+            staging: Some(staging),
             report: StreamingEncoderReport {
                 requested_video_encoder,
                 video_encoder,
@@ -2092,7 +2108,9 @@ impl StreamingEncoder {
     /// Preserve a native recording's staging media if final muxing fails.
     /// Explicit cancellation still removes staging files.
     pub fn retain_failed_output(&mut self) {
-        self.retain_failed_output = true;
+        if let Some(staging) = &mut self.staging {
+            staging.retain_on_failure = true;
+        }
     }
 
     /// Preserve failed capture media according to the storage layout that owns it.
@@ -2123,11 +2141,11 @@ impl StreamingEncoder {
     }
 
     fn preserve_staging_failure(&mut self, cause: &str) -> Option<RecordingExportError> {
-        if !self.retain_failed_output || (self.report.encoded_frames == 0 && self.pending.is_none())
+        if !self.staging.as_ref()?.retain_on_failure
+            || (self.report.encoded_frames == 0 && self.pending.is_none())
         {
             return None;
         }
-        let path = self.staging_path.as_ref()?.clone();
         // A static recording may have only a pending image. Seal its complete
         // observed interval before dropping the staging lease, even if no frame
         // has reached the codec yet.
@@ -2156,25 +2174,12 @@ impl StreamingEncoder {
             let _ = output.write_trailer();
         }
         self.output.take();
-        let directory = path.with_extension("recovery");
-        fs::create_dir_all(&directory).ok()?;
-        let destination = directory.join(self.final_path.file_name()?);
-        fs::rename(&path, &destination).ok()?;
-        self.staging_path.take();
-        let _ = fs::write(
-            directory.join("timeline.txt"),
-            format!(
-                "fps={}\nframes={}\nmedia={}\nerror={}\n",
-                self.fps(),
-                self.report.encoded_frames,
-                destination.display(),
-                cause
-            ),
+        let timeline = format!(
+            "fps={}\nframes={}\n",
+            self.fps(),
+            self.report.encoded_frames
         );
-        Some(RecordingExportError::Encode(format!(
-            "{cause}; recoverable media is retained in {}",
-            directory.display()
-        )))
+        Some(self.staging.take()?.retain(cause, &timeline))
     }
 
     pub fn finish(self) -> Result<StreamingEncoderReport> {
@@ -2390,8 +2395,9 @@ impl StreamingEncoder {
         }
         self.output.take();
         crate::animation::preserve_timing(
-            self.staging_path
-                .as_deref()
+            self.staging
+                .as_ref()
+                .map(StagedOutput::path)
                 .ok_or_else(|| RecordingExportError::Encode("missing staging path".into()))?,
             self.format,
             (self.width, self.height),
@@ -2399,17 +2405,16 @@ impl StreamingEncoder {
                 .unwrap_or_else(|| endpoint.max(1) as u64 * 1_000_000 / u64::from(self.fps)),
             self.loop_images,
         )?;
-        let staging_path = self.staging_path.take().ok_or_else(|| {
-            RecordingExportError::Encode("streaming staging path is unavailable".to_string())
-        })?;
-        if let Err(error) = publish_unless_canceled(&staging_path, &self.final_path, cancellation) {
-            if self.retain_failed_output && !cancellation.is_some_and(|token| token.is_canceled()) {
-                self.staging_path = Some(staging_path);
-            } else {
-                let _ = fs::remove_file(&staging_path);
-            }
-            return Err(error);
-        }
+        self.staging
+            .take()
+            .expect("open streaming output")
+            .publish(cancellation, || {
+                format!(
+                    "fps={}\nframes={}\n",
+                    self.fps(),
+                    self.report.encoded_frames
+                )
+            })?;
         self.finished = true;
         #[cfg(feature = "bench-timing")]
         self.report
@@ -3090,13 +3095,11 @@ impl Drop for StreamingEncoder {
         if !self.finished {
             self.output.take();
             self.audio_output.take();
-            if let Some(path) = self.staging_path.take() {
-                let _ = fs::remove_file(path);
-            }
         }
     }
 }
 
+/// Remove abandoned empty stages. A stage containing media may be the only recovery copy.
 pub fn cleanup_stale_staging_files(directory: &Path) -> std::io::Result<usize> {
     let now = SystemTime::now();
     let mut removed = 0usize;
@@ -3109,10 +3112,11 @@ pub fn cleanup_stale_staging_files(directory: &Path) -> std::io::Result<usize> {
         if !is_direct_staging_name(file_name) {
             continue;
         }
-        let modified = entry
-            .metadata()?
-            .modified()
-            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() || metadata.len() != 0 {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
         if now.duration_since(modified).unwrap_or_default() < STALE_STAGING_AGE {
             continue;
         }
@@ -3186,7 +3190,7 @@ fn is_direct_staging_name(name: &str) -> bool {
         && uuid.bytes().all(|byte| byte.is_ascii_hexdigit())
         && matches!(
             extension.to_ascii_lowercase().as_str(),
-            "mp4" | "gif" | "apng" | "webp"
+            "mp4" | "m4a" | "gif" | "apng" | "webp"
         )
 }
 
@@ -3886,7 +3890,7 @@ mod tests {
                         assert_eq!(loops, Some(u16::from(!enabled)));
                         assert_eq!(frames, 3);
                     }
-                    ExportFormat::Mp4 | ExportFormat::Avi => unreachable!(),
+                    ExportFormat::Mp4 | ExportFormat::Avi | ExportFormat::M4a => unreachable!(),
                 }
                 normalized_files.push(bytes);
             }

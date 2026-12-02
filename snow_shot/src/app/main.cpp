@@ -181,7 +181,8 @@ int main(int argc, char* argv[]) {
     if (argc == 2 && QString::fromLocal8Bit(argv[1]) == u"--ocr-proxy-startup-tests") {
         return runOcrProxyStartupTests(argc, argv);
     }
-    if (argc == 2 && QString::fromLocal8Bit(argv[1]) == u"--controller-lifetime-tests") {
+    if (argc == 2 && (QString::fromLocal8Bit(argv[1]) == u"--controller-lifetime-tests" ||
+                      QString::fromLocal8Bit(argv[1]) == u"--recording-shortcut-launch-tests")) {
         return runScreenshotControllerLifetimeTests(argc, argv);
     }
 #ifdef Q_OS_MACOS
@@ -304,6 +305,7 @@ int main(int argc, char* argv[]) {
             config.output_format = suffix == u"gif"    ? SNOW_RECORDING_OUTPUT_FORMAT_GIF
                                    : suffix == u"apng" ? SNOW_RECORDING_OUTPUT_FORMAT_APNG
                                    : suffix == u"webp" ? SNOW_RECORDING_OUTPUT_FORMAT_WEBP
+                                   : suffix == u"m4a"  ? SNOW_RECORDING_OUTPUT_FORMAT_M4A
                                                        : SNOW_RECORDING_OUTPUT_FORMAT_MP4;
             config.capture_fps = 30;
             config.output_fps = 15;

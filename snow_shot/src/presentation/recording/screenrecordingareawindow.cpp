@@ -186,6 +186,23 @@ ScreenRecordingAreaWindow::~ScreenRecordingAreaWindow() {
         releaseMouse();
 }
 
+void ScreenRecordingAreaWindow::setAudioOnly(bool audioOnly) {
+    if (m_audioOnly == audioOnly)
+        return;
+    cancelRegionInteraction();
+    cancelWebcamInteraction();
+    m_audioOnly = audioOnly;
+    m_previewFrame = {};
+    m_canvas->setVisible(!m_audioOnly && !m_trimming && !m_followCaptureActive);
+    if (m_audioOnly && m_inputMode == InputMode::Drawing)
+        m_inputMode = InputMode::RegionEditing;
+    applyInputMode();
+}
+
+bool ScreenRecordingAreaWindow::audioOnly() const {
+    return m_audioOnly;
+}
+
 void ScreenRecordingAreaWindow::setTrimming(bool enabled) {
     if (m_trimming == enabled)
         return;
@@ -199,7 +216,7 @@ void ScreenRecordingAreaWindow::setTrimming(bool enabled) {
     if (enabled) {
         setFixedSize(size());
     }
-    m_canvas->setVisible(!enabled && !m_followCaptureActive);
+    m_canvas->setVisible(!m_audioOnly && !enabled && !m_followCaptureActive);
     if (!enabled)
         m_previewFrame = {};
     applyInputMode();
@@ -232,7 +249,7 @@ void ScreenRecordingAreaWindow::setFollowCaptureActive(bool active, InputActivat
         layoutCaptureViewport();
     } else {
         placeRecordingRegion(m_recordingRegion, restoreScreen);
-        m_canvas->setVisible(!m_trimming);
+        m_canvas->setVisible(!m_audioOnly && !m_trimming);
     }
     applyInputMode(activation);
 }
@@ -335,6 +352,7 @@ void ScreenRecordingAreaWindow::synchronizeCaptureViewport() {
         m_selectionRect = selection;
         m_frameRect = frame;
         m_paddingWidth = padding;
+        emit selectionLayoutChanged();
         update(damage);
     }
 }
@@ -406,6 +424,7 @@ void ScreenRecordingAreaWindow::placeRecordingRegion(const QRect& region, bool r
     }
     layoutCountdownOverlay();
     layoutRegionDragHandle();
+    emit selectionLayoutChanged();
     update();
 }
 
@@ -448,7 +467,7 @@ void ScreenRecordingAreaWindow::setDrawingBlocked(bool blocked) {
 }
 
 bool ScreenRecordingAreaWindow::drawingBlocked() const {
-    return m_drawingBlocked || m_followCaptureActive;
+    return m_drawingBlocked || m_followCaptureActive || m_audioOnly;
 }
 
 void ScreenRecordingAreaWindow::startCountdown(int seconds) {
@@ -804,8 +823,8 @@ void ScreenRecordingAreaWindow::setRegionCursor(Qt::Edges edges) {
 
 bool ScreenRecordingAreaWindow::regionEditingEnabled() const {
     return !m_followCaptureActive && !m_windowBlocked &&
-           (m_trimming ||
-            (m_inputMode == InputMode::RegionEditing &&
+           ((m_trimming && !m_audioOnly) ||
+            (!m_trimming && m_inputMode == InputMode::RegionEditing &&
              m_state == ScreenshotToolPalette::RecordingState::Idle && !m_drawingBlocked));
 }
 
@@ -952,6 +971,7 @@ void ScreenRecordingAreaWindow::layoutSelection() {
     m_canvas->setGeometry(m_selectionRect.toAlignedRect());
     layoutCountdownOverlay();
     layoutRegionDragHandle();
+    emit selectionLayoutChanged();
     update();
 }
 
@@ -1231,7 +1251,7 @@ void ScreenRecordingAreaWindow::paintEvent(QPaintEvent* event) {
         painter.restore();
     }
     painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    if (m_trimming) {
+    if (m_trimming && !m_audioOnly) {
         painter.fillRect(m_selectionRect, Qt::black);
         if (!m_previewFrame.isNull()) {
             const QSizeF fitted =

@@ -2549,6 +2549,14 @@ bool RecordingSettings::setEncoder(const QString& encoder) const {
     return cache().setValue(QStringLiteral("screen_recording/encoder"), encoder);
 }
 
+QString RecordingSettings::audioQuality() const {
+    return cache().value(QStringLiteral("screen_recording/audio_quality")).toString();
+}
+
+bool RecordingSettings::setAudioQuality(const QString& quality) const {
+    return cache().setValue(QStringLiteral("screen_recording/audio_quality"), quality);
+}
+
 int RecordingSettings::videoQuality() const {
     return cache().value(QStringLiteral("screen_recording/video_quality")).toInt();
 }

@@ -2018,6 +2018,10 @@
             <translation>Ask for confirmation when using the cancel screenshot shortcut</translation>
         </message>
         <message>
+            <source>Audio quality</source>
+            <translation>Audio quality</translation>
+        </message>
+        <message>
             <source>Auto</source>
             <translation>Auto</translation>
         </message>
@@ -3390,6 +3394,10 @@
             <translation>High</translation>
         </message>
         <message>
+            <source>Highest</source>
+            <translation>Highest</translation>
+        </message>
+        <message>
             <source>Highlight</source>
             <translation>Highlight</translation>
         </message>
@@ -4590,8 +4598,8 @@
             <translation>Save locations, clipboard behavior, history and cleanup</translation>
         </message>
         <message>
-            <source>Save system audio and microphone audio as separate MP4 tracks for independent editing. Most players play one track at a time</source>
-            <translation>Save system audio and microphone audio as separate MP4 tracks for independent editing. Most players play one track at a time</translation>
+            <source>Save system audio and microphone audio as separate MP4 or M4A tracks for independent editing. Most players play one track at a time</source>
+            <translation>Save system audio and microphone audio as separate MP4 or M4A tracks for independent editing. Most players play one track at a time</translation>
         </message>
         <message>
             <source>Save the confirmed screenshot selection to a file</source>
@@ -4942,6 +4950,10 @@
             <translation>Set the shadow color of pinned screenshots while they have focus</translation>
         </message>
         <message>
+            <source>Set the target bitrate for each MP4 or M4A audio track</source>
+            <translation>Set the target bitrate for each MP4 or M4A audio track</translation>
+        </message>
+        <message>
             <source>Set the zoom percentage levels used by the mouse wheel</source>
             <translation>Set the zoom percentage levels used by the mouse wheel</translation>
         </message>
@@ -5110,16 +5122,16 @@
             <translation>Show the floating toolbar on the desktop</translation>
         </message>
         <message>
+            <source>Show the recording format and audio source states in the recording region</source>
+            <translation>Show the recording format and audio source states in the recording region</translation>
+        </message>
+        <message>
             <source>Show the shadow on new pinned windows</source>
             <translation>Show the shadow on new pinned windows</translation>
         </message>
         <message>
             <source>Show the sub-toolbar for the edit selection tool</source>
             <translation>Show the sub-toolbar for the edit selection tool</translation>
-        </message>
-        <message>
-            <source>Show the video format and microphone and system audio status in the center of the motion preview area</source>
-            <translation>Show the video format and microphone and system audio status in the center of the motion preview area</translation>
         </message>
         <message>
             <source>Show toolbar</source>

@@ -112,6 +112,7 @@ void RecordingTrimSession::open(const QString& sourcePath, const QString& output
                                 const SnowRecordingClipOptions& options, bool deferred,
                                 bool saveWhenReady,
                                 snow_shot::storage::ScreenshotExportContext exportContext) {
+    m_area->setAudioOnly(!deferred && options.format == SNOW_RECORDING_OUTPUT_FORMAT_M4A);
     m_area->setTrimming(true);
     m_mediaActivity = snow_shot::runtime::RuntimeActivityTracker::shared().acquire();
     m_sourcePath = sourcePath;
@@ -226,6 +227,7 @@ void RecordingTrimSession::poll() {
                                 .arg(result.error));
             return;
         }
+        m_area->setAudioOnly(m_info.width == 0 && m_info.height == 0);
         m_end = m_info.frame_count;
         m_panel->setTimeline(static_cast<int>(m_end), m_info.duration_us, [this](int frame) {
             return snow_recording_clip_boundary(m_clip, static_cast<quint64>(frame));
@@ -282,14 +284,18 @@ void RecordingTrimSession::poll() {
     auto* lease = snow_recording_clip_acquire(m_clip, &preview);
     if (lease && preview.revision >= m_revision &&
         preview.byte_count == static_cast<size_t>(m_info.width) * m_info.height * 4) {
-        const QImage frame(
-            preview.rgba, static_cast<int>(m_info.width), static_cast<int>(m_info.height),
-            static_cast<qsizetype>(m_info.width) * 4, QImage::Format_RGBA8888,
-            [](void* value) {
-                snow_recording_clip_frame_destroy(static_cast<SnowRecordingClipFrame*>(value));
-            },
-            lease);
-        m_area->setPreviewFrame(frame);
+        if (preview.byte_count) {
+            const QImage frame(
+                preview.rgba, static_cast<int>(m_info.width), static_cast<int>(m_info.height),
+                static_cast<qsizetype>(m_info.width) * 4, QImage::Format_RGBA8888,
+                [](void* value) {
+                    snow_recording_clip_frame_destroy(static_cast<SnowRecordingClipFrame*>(value));
+                },
+                lease);
+            m_area->setPreviewFrame(frame);
+        } else {
+            snow_recording_clip_frame_destroy(lease);
+        }
         m_position = preview.position_us;
         m_playing = preview.playing != 0;
         m_panel->setPosition(preview.position_us);

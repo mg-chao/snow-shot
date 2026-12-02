@@ -40,7 +40,7 @@ impl Mailbox {
 enum Command {
     Pause(Sender<()>),
     Resume(Sender<()>),
-    Finish(u64, Option<u64>),
+    Finish(u64, Option<u64>, CancellationToken),
     Fail(ScreenRecorderError, Instant),
     Cancel,
 }
@@ -144,7 +144,12 @@ impl OwnedEncoder {
         })
     }
 
-    fn finish(mut self, endpoint: u64, duration_ms: Option<u64>) -> Result<StreamingEncoderReport> {
+    fn finish(
+        mut self,
+        endpoint: u64,
+        duration_ms: Option<u64>,
+        cancellation: CancellationToken,
+    ) -> Result<StreamingEncoderReport> {
         // Device shutdown can take time after the accepted video boundary.
         // RecordingClock::finalize closes pauses; it does not freeze elapsed time.
         // Flush audio to the same integer PTS boundary as video, independently
@@ -164,6 +169,9 @@ impl OwnedEncoder {
             }
             dropped_audio = stats.snapshot().frames_dropped;
         }
+        if cancellation.is_canceled() {
+            return Err(ScreenRecorderError::ExportCanceled);
+        }
         if let Some(mixer) = self.mixer.as_mut() {
             if let Err(error) = mixer.emit_ready(audio_endpoint, true, &mut self.encoder) {
                 return Err(self
@@ -175,9 +183,11 @@ impl OwnedEncoder {
             dropped_audio += mixer.dropped_frames;
         }
         let mut report = if let Some(duration) = duration_ms {
-            self.encoder.finish_at_duration_ms(duration)?
+            self.encoder
+                .finish_at_duration_ms_cancelable(duration, &cancellation)?
         } else {
-            self.encoder.finish_at_pts(endpoint)?
+            self.encoder
+                .finish_at_pts_cancelable(endpoint, &cancellation)?
         };
         report.dropped_audio_frames = report.dropped_audio_frames.saturating_add(dropped_audio);
         Ok(report)
@@ -424,8 +434,12 @@ impl RecordingEncoder {
                                             owned.resume();
                                             let _ = ack.send(());
                                         }
-                                        Command::Finish(endpoint, duration_ms) => {
-                                            let mut report = owned.finish(endpoint, duration_ms)?;
+                                        Command::Finish(endpoint, duration_ms, cancellation) => {
+                                            let mut report = owned.finish(
+                                                endpoint,
+                                                duration_ms,
+                                                cancellation,
+                                            )?;
                                             report.queued_video_replacements = worker_mailbox
                                                 .lock()
                                                 .unwrap_or_else(|e| e.into_inner())
@@ -589,22 +603,28 @@ impl RecordingEncoder {
 
     #[cfg(test)]
     pub(super) fn finish_at_pts(self, endpoint: u64) -> Result<StreamingEncoderReport> {
-        self.finish(endpoint, None)
+        self.finish(endpoint, None, CancellationToken::default())
     }
     pub(super) fn finish_at_duration_ms(
         self,
         endpoint: u64,
         duration_ms: u64,
+        cancellation: CancellationToken,
     ) -> Result<StreamingEncoderReport> {
-        self.finish(endpoint, Some(duration_ms))
+        self.finish(endpoint, Some(duration_ms), cancellation)
     }
-    fn finish(mut self, endpoint: u64, duration_ms: Option<u64>) -> Result<StreamingEncoderReport> {
+    fn finish(
+        mut self,
+        endpoint: u64,
+        duration_ms: Option<u64>,
+        cancellation: CancellationToken,
+    ) -> Result<StreamingEncoderReport> {
         match self.driver.take().expect("encoder driver") {
-            Driver::Inline(owned) => owned.finish(endpoint, duration_ms),
+            Driver::Inline(owned) => owned.finish(endpoint, duration_ms, cancellation),
             #[cfg(any(test, feature = "bench-synthetic-input"))]
             Driver::Threaded(threaded) => {
                 // Join even if the channel closed after a worker failure.
-                let _ = threaded.command(Command::Finish(endpoint, duration_ms));
+                let _ = threaded.command(Command::Finish(endpoint, duration_ms, cancellation));
                 threaded.worker.join().map_err(|_| {
                     ScreenRecorderError::Encode("recording encoder worker panicked".into())
                 })?
@@ -701,7 +721,9 @@ mod tests {
                             .push_owned_rgba_frame_at_pts(u64::from(fps / 2), vec![90; 16 * 16 * 4])
                             .unwrap();
                     }
-                    let report = owned.finish(u64::from(fps) + 1, Some(1001)).unwrap();
+                    let report = owned
+                        .finish(u64::from(fps) + 1, Some(1001), CancellationToken::default())
+                        .unwrap();
                     assert_eq!(report.encoded_audio_frames, 48_048 * track_count as u64);
                     assert_eq!(report.recovery_count, u32::from(recover));
                     let mut media = ffmpeg_next::format::input(&path).unwrap();
@@ -758,7 +780,10 @@ mod tests {
             .push_owned_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4])
             .unwrap();
         owned.mixer = Some(LiveAudioMixer::new(true, false));
-        let error = owned.finish(100, None).unwrap_err().to_string();
+        let error = owned
+            .finish(100, None, CancellationToken::default())
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("unknown streaming audio track: system"),
             "{error}"
@@ -855,7 +880,10 @@ mod tests {
         // Inject a failed audio sink: the mixer has data but the encoder has no
         // audio track. The stop boundary must retain already emitted video.
         owned.mixer = Some(LiveAudioMixer::new(true, false));
-        let error = owned.finish(100, None).unwrap_err().to_string();
+        let error = owned
+            .finish(100, None, CancellationToken::default())
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("unknown streaming audio track: system"),
             "{error}"
@@ -1092,6 +1120,35 @@ mod tests {
         assert!(encoder.finish_at_pts(1).is_err());
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn cancellation_reaches_final_publication_in_both_encoder_drivers() {
+        for threaded in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("previous.mp4");
+            std::fs::write(&path, b"prior output").unwrap();
+            let mut encoder = RecordingEncoder::new(
+                config(path.clone()),
+                None,
+                (false, false),
+                RecordingClock::new(Instant::now()),
+                threaded,
+                (0, false),
+            )
+            .unwrap();
+            encoder
+                .push_owned_rgba_frame_at_pts(0, vec![0; 16 * 16 * 4].into())
+                .unwrap();
+            let token = CancellationToken::default();
+            token.cancel();
+            assert!(matches!(
+                encoder.finish_at_duration_ms(1, 100, token),
+                Err(ScreenRecorderError::ExportCanceled)
+            ));
+            assert_eq!(std::fs::read(path).unwrap(), b"prior output");
+            assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+        }
     }
 
     #[test]

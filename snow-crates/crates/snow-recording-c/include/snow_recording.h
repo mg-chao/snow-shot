@@ -16,10 +16,13 @@ typedef struct SnowRecordingClipOptions {
     uint32_t version, struct_size;
     uint32_t format, codec, preset, quality, fps, hardware, loop;
 } SnowRecordingClipOptions;
+/* For M4A, width and height are zero and timeline boundaries are millisecond ticks.
+ * Use snow_recording_clip_boundary for the exact presentation time of each boundary. */
 typedef struct SnowRecordingClipInfo {
     uint32_t width, height;
     uint64_t duration_us, frame_count;
 } SnowRecordingClipInfo;
+/* Audio-only clips publish position and playing state with null rgba and zero bytes. */
 typedef struct SnowRecordingClipPreview {
     uint64_t revision, position_us;
     uint32_t playing;
@@ -98,6 +101,7 @@ typedef enum SnowRecordingOutputFormat {
     SNOW_RECORDING_OUTPUT_FORMAT_GIF = 1,
     SNOW_RECORDING_OUTPUT_FORMAT_APNG = 2,
     SNOW_RECORDING_OUTPUT_FORMAT_WEBP = 3,
+    SNOW_RECORDING_OUTPUT_FORMAT_M4A = 4,
 } SnowRecordingOutputFormat;
 
 typedef enum SnowRecordingExportFormat {
@@ -156,7 +160,7 @@ typedef struct SnowCaptureExclusions {
 } SnowCaptureExclusions;
 #endif
 
-#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 19u
+#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 20u
 
 /* Strings are bounded UTF-8 key names, copied during session creation. */
 typedef struct SnowCaptureKeyboardLabel {
@@ -165,7 +169,7 @@ typedef struct SnowCaptureKeyboardLabel {
     uint32_t utf8_len;
 } SnowCaptureKeyboardLabel;
 
-/* Separate MP4 tracks use speaker audio as the default when both sources are enabled. */
+/* Separate MP4 and M4A tracks use speaker audio as the default when both sources are enabled. */
 typedef enum SnowCaptureRecordingAudioMode {
     SNOW_CAPTURE_RECORDING_AUDIO_MIXED = 0,
     SNOW_CAPTURE_RECORDING_AUDIO_SEPARATE = 1
@@ -254,6 +258,8 @@ typedef struct SnowCaptureDirectRecordingConfig {
     /* Version 19: follow motion options, each 0 or 1. Older callers use immediate centering. */
     uint32_t follow_mouse_smooth_movement;
     uint32_t follow_mouse_reduce_jitter;
+    /* Version 20: AAC target per track. 0 or older versions use 160 kbps. */
+    uint32_t audio_bitrate_kbps;
 } SnowCaptureDirectRecordingConfig;
 
 #define SNOW_RECORDING_DEFERRED_OPTIONS_VERSION 1u
@@ -333,7 +339,7 @@ size_t snow_recording_render_task_output_path(const SnowRecordingRenderTask* tas
 void snow_recording_render_task_destroy(SnowRecordingRenderTask* task);
 
 /* Worker-thread query. macOS region coordinates are points; output is pixels.
- * Uses the same display transform and sizing policy as native recording startup. */
+ * Uses the native recording display transform. M4A returns 0 x 0 without querying displays. */
 int32_t snow_recording_region_output_dimensions(int32_t x, int32_t y, uint32_t width,
                                                 uint32_t height, uint32_t maximum_width,
                                                 uint32_t maximum_height, uint32_t format,
@@ -342,7 +348,7 @@ int32_t snow_recording_region_output_dimensions(int32_t x, int32_t y, uint32_t w
 // Compatibility constructor: available when Cargo feature legacy-capture is enabled.
 // Snow Shot disables it; direct/deferred capture and old-bundle readers remain available.
 SnowRecordingSession* snow_recording_session_create(const SnowRecordingConfig* config);
-/* Pure output sizing shared by recording and effects preview. Zero maximums mean uncapped. */
+/* Pure output sizing. Zero maximums mean uncapped. Audio-only output has zero dimensions. */
 int32_t snow_recording_output_dimensions(uint32_t width, uint32_t height, uint32_t maximum_width,
                                          uint32_t maximum_height, uint32_t format,
                                          uint32_t* output_width, uint32_t* output_height);
@@ -471,6 +477,19 @@ uint8_t snow_recording_session_exclusion_status(const SnowRecordingSession* sess
                                                 SnowRecordingExclusionStatus* status);
 
 const char* snow_recording_last_error_message(void);
+typedef enum SnowRecordingAudioInputIssue {
+    SNOW_RECORDING_AUDIO_INPUT_OK = 0,
+    SNOW_RECORDING_AUDIO_INPUT_PERMISSION_DENIED = 1,
+    SNOW_RECORDING_AUDIO_INPUT_UNAVAILABLE = 2,
+    SNOW_RECORDING_AUDIO_INPUT_TIMED_OUT = 3
+} SnowRecordingAudioInputIssue;
+typedef struct SnowRecordingAudioInputError {
+    uint32_t system;
+    uint32_t microphone;
+    const char* saved_file_utf8;
+} SnowRecordingAudioInputError;
+/* Available for audio input failures on the calling thread. The saved path can be empty. */
+uint8_t snow_recording_last_audio_input_error(SnowRecordingAudioInputError* out);
 typedef enum SnowRecordingErrorStatus {
     SNOW_RECORDING_ERROR_OTHER = 0,
     SNOW_RECORDING_ERROR_FIRST_FRAME_TIMEOUT = 1,

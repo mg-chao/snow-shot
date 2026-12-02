@@ -30,6 +30,72 @@ pub(crate) fn check_cancel(token: &CancellationToken) -> Result<()> {
     }
 }
 
+fn read_audio_tracks(input: &ffmpeg::format::context::Input, config: &mut StreamingEncoderConfig) {
+    let recorded_rates: Vec<_> = input
+        .metadata()
+        .get(crate::codec::AUDIO_BITRATES_METADATA)
+        .map(|rates| {
+            rates
+                .split(',')
+                .take(input.nb_streams() as usize)
+                .map(|rate| {
+                    rate.parse::<u16>()
+                        .ok()
+                        .filter(|value| (8..=192).contains(value))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    config.audio = input
+        .streams()
+        .filter(|s| s.parameters().medium() == ffmpeg::media::Type::Audio)
+        .enumerate()
+        .map(|(index, stream)| {
+            let parameters = stream.parameters();
+            // Prefer the recorded target; average bitrate underestimates sparse
+            // speech. Legacy files fall back to their container bitrate.
+            let (bitrate, channels) = unsafe {
+                let audio = &*parameters.as_ptr();
+                (audio.bit_rate, audio.ch_layout.nb_channels)
+            };
+            crate::StreamingAudioConfig {
+                track_id: format!("clip-audio-{index}"),
+                bitrate_kbps: recorded_rates
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or_else(|| {
+                        config.audio.get(index).map(|track| {
+                            crate::codec::effective_audio_bitrate_kbps(track.bitrate_kbps)
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        if bitrate > 0 {
+                            ((bitrate.saturating_add(500) / 1000).clamp(8, 192)) as u16
+                        } else {
+                            crate::StreamingAudioConfig::default().bitrate_kbps
+                        }
+                    }),
+                // Replay normalizes multichannel material to stereo, but a mono
+                // recording must not become a larger stereo encode after trimming.
+                channels: if channels == 1 { 1 } else { 2 },
+                title: {
+                    let metadata = stream.metadata();
+                    metadata
+                        .get("title")
+                        .or_else(|| metadata.get("handler_name"))
+                        .unwrap_or("Audio")
+                        .into()
+                },
+                default: stream
+                    .disposition()
+                    .contains(ffmpeg::format::stream::Disposition::DEFAULT),
+                ..Default::default()
+            }
+        })
+        .collect();
+}
+
 #[derive(Clone)]
 pub struct ClipSource {
     pub path: PathBuf,
@@ -60,6 +126,45 @@ impl ClipSource {
             None => crate::read_deferred_output_settings(path)?,
         };
         let mut input = open_input(path)?;
+        if metadata.is_none() {
+            read_audio_tracks(&input, &mut config);
+        }
+        if config.format == crate::ExportFormat::M4a {
+            if input
+                .streams()
+                .any(|s| s.parameters().medium() != ffmpeg::media::Type::Audio)
+            {
+                return Err(media_error("unexpected non-audio stream in M4A"));
+            }
+            // Use the audio presentation endpoint, including a partial final millisecond.
+            let stream = input
+                .streams()
+                .filter(|s| s.duration() > 0)
+                .max_by_key(|s| s.duration().rescale(s.time_base(), (1, 1_000_000)))
+                .ok_or_else(|| media_error("recording has no audio duration"))?;
+            let base = stream.time_base();
+            config.width = 0;
+            config.height = 0;
+            config.fps = 0;
+            const AUDIO_TIMELINE_TICKS_PER_SECOND: u32 = 1000;
+            config.validate().map_err(Error::InvalidConfig)?;
+            let timeline = FixedFrameTimeline::from_time_base(
+                stream.duration() as u64,
+                base.numerator() as u32,
+                base.denominator() as u32,
+                AUDIO_TIMELINE_TICKS_PER_SECOND,
+            )
+            .map_err(media_error)?;
+            return Ok(Self {
+                path: path.into(),
+                config,
+                duration_us: timeline.duration_us(),
+                metadata: None,
+                hdr: false,
+                boundaries: Arc::default(),
+                fixed_timeline: Some(timeline),
+            });
+        }
         let stream = input
             .streams()
             .best(ffmpeg::media::Type::Video)
@@ -99,69 +204,6 @@ impl ClipSource {
         if metadata.is_none() {
             config.width = width;
             config.height = height;
-            let recorded_rates: Vec<_> = input
-                .metadata()
-                .get(crate::codec::AUDIO_BITRATES_METADATA)
-                .map(|rates| {
-                    rates
-                        .split(',')
-                        .take(input.nb_streams() as usize)
-                        .map(|rate| {
-                            rate.parse::<u16>()
-                                .ok()
-                                .filter(|value| (8..=192).contains(value))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            config.audio = input
-                .streams()
-                .filter(|s| s.parameters().medium() == ffmpeg::media::Type::Audio)
-                .enumerate()
-                .map(|(index, stream)| {
-                    let parameters = stream.parameters();
-                    // Prefer the recorded target; average bitrate underestimates sparse
-                    // speech. Legacy files fall back to their container bitrate.
-                    let (bitrate, channels) = unsafe {
-                        let audio = &*parameters.as_ptr();
-                        (audio.bit_rate, audio.ch_layout.nb_channels)
-                    };
-                    crate::StreamingAudioConfig {
-                        track_id: format!("clip-audio-{index}"),
-                        bitrate_kbps: recorded_rates
-                            .get(index)
-                            .copied()
-                            .flatten()
-                            .or_else(|| {
-                                config.audio.get(index).map(|track| {
-                                    crate::codec::effective_audio_bitrate_kbps(track.bitrate_kbps)
-                                })
-                            })
-                            .unwrap_or_else(|| {
-                                if bitrate > 0 {
-                                    ((bitrate.saturating_add(500) / 1000).clamp(8, 192)) as u16
-                                } else {
-                                    crate::StreamingAudioConfig::default().bitrate_kbps
-                                }
-                            }),
-                        // Replay normalizes multichannel material to stereo, but a mono
-                        // recording must not become a larger stereo encode after trimming.
-                        channels: if channels == 1 { 1 } else { 2 },
-                        title: {
-                            let metadata = stream.metadata();
-                            metadata
-                                .get("title")
-                                .or_else(|| metadata.get("handler_name"))
-                                .unwrap_or("Audio")
-                                .into()
-                        },
-                        default: stream
-                            .disposition()
-                            .contains(ffmpeg::format::stream::Disposition::DEFAULT),
-                        ..Default::default()
-                    }
-                })
-                .collect();
         }
         let mut boundaries = Vec::new();
         let mut duration_us = metadata.as_ref().map_or(
@@ -337,6 +379,26 @@ impl ClipSource {
                 })
                 .map_err(|_| Error::ExportCanceled)??;
             progress(100.0);
+            return Ok(());
+        }
+        if config.format == crate::ExportFormat::M4a {
+            let mut reader = crate::tempo::RetimedAudioReader::open(self, range, speed)?;
+            let mut encoder = crate::streaming::AudioOnlyEncoder::create(&config)?;
+            let total = reader.total_samples();
+            while reader.position() < total {
+                let start = reader.position();
+                let count = (total - start).min(4096) as usize;
+                let tracks = reader.read(count, token)?;
+                for (track, pcm) in config.audio.iter().zip(tracks) {
+                    encoder.push(&track.track_id, start, pcm)?;
+                }
+                progress(100.0 * reader.position() as f32 / total as f32);
+            }
+            let duration = self
+                .output_timing(range, speed)?
+                .duration_us()
+                .map_err(Error::InvalidConfig)?;
+            encoder.finish(duration, Some(token))?;
             return Ok(());
         }
         let animated = config.format.is_animated_image();
@@ -857,6 +919,147 @@ mod tests {
             encode_threads: 1,
             audio: Vec::new(),
             loop_animated_images: true,
+        }
+    }
+
+    #[test]
+    fn m4a_failed_publication_retains_only_live_recordings() {
+        for live in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut config = fixture(directory.path(), ExportFormat::M4a);
+            config.audio = vec![crate::StreamingAudioConfig::default()];
+            let mut encoder = crate::streaming::AudioOnlyEncoder::create(&config).unwrap();
+            if live {
+                encoder.retain_failed_output();
+            }
+            encoder.push("mixed", 0, &vec![123; 4800 * 2]).unwrap();
+            std::fs::create_dir(&config.output_path).unwrap();
+            let error = encoder.finish(100_000, None).unwrap_err();
+            assert!(config.output_path.is_dir());
+            if live {
+                let message = error.to_string();
+                let retained = Path::new(
+                    message
+                        .split_once("recoverable media is retained in ")
+                        .unwrap()
+                        .1,
+                );
+                let path = retained.join(config.output_path.file_name().unwrap());
+                let source = ClipSource::open(&path, Some(config)).unwrap();
+                assert_eq!(source.duration_us, 100_000);
+                assert_eq!(source.config.fps, 0);
+                assert!(retained.join("timeline.txt").is_file());
+            } else {
+                assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn m4a_tracks_survive_trimming_and_tempo_changes() {
+        fn amplitude(stereo: &[i16], hz: f64) -> f64 {
+            let mut sin = 0.0;
+            let mut cos = 0.0;
+            for (i, sample) in stereo.iter().step_by(2).enumerate() {
+                let phase = i as f64 * std::f64::consts::TAU * hz / 48_000.0;
+                sin += f64::from(*sample) * phase.sin();
+                cos += f64::from(*sample) * phase.cos();
+            }
+            sin.hypot(cos) / (stereo.len() / 2) as f64
+        }
+        for (bitrate, separate) in [(128, false), (160, true), (192, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut config = fixture(dir.path(), ExportFormat::M4a);
+            let names: &[&str] = if separate {
+                &["Speaker audio", "Microphone"]
+            } else {
+                &["Audio"]
+            };
+            config.audio = names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| crate::StreamingAudioConfig {
+                    track_id: name.to_string(),
+                    title: name.to_string(),
+                    bitrate_kbps: bitrate,
+                    default: index == 0,
+                    ..Default::default()
+                })
+                .collect();
+            let mut encoder = crate::streaming::AudioOnlyEncoder::create(&config).unwrap();
+            for (track, name) in names.iter().enumerate() {
+                let pcm: Vec<_> = (0..48_000)
+                    .flat_map(|i| {
+                        let tone = |hz: f64| {
+                            6000.0 * (i as f64 * std::f64::consts::TAU * hz / 48_000.0).sin()
+                        };
+                        let value = if !separate {
+                            tone(440.0) + tone(880.0)
+                        } else if track == 0 {
+                            tone(440.0)
+                        } else {
+                            tone(880.0)
+                        };
+                        [value as i16; 2]
+                    })
+                    .collect();
+                encoder.push(name, 0, &pcm).unwrap();
+            }
+            encoder.finish(1_000_000, None).unwrap();
+            let token = CancellationToken::default();
+            let inspect = |path: &Path| {
+                let input = open_input(path).unwrap();
+                assert_eq!(input.metadata().get("major_brand"), Some("M4A "));
+                let rates = vec![bitrate.to_string(); names.len()].join(",");
+                assert_eq!(
+                    input.metadata().get(crate::codec::AUDIO_BITRATES_METADATA),
+                    Some(rates.as_str())
+                );
+                assert_eq!(input.nb_streams() as usize, names.len());
+                assert!(
+                    input
+                        .streams()
+                        .all(|s| s.parameters().id() == ffmpeg::codec::Id::AAC)
+                );
+            };
+            inspect(&config.output_path);
+            let original = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+            assert_eq!(original.frame_count(), 1000);
+            assert_eq!(original.boundary(137), 137_000);
+            for speed in [100, 200] {
+                let dest = dir.path().join(format!("trim-{speed}.m4a"));
+                original
+                    .export_with_speed(
+                        original.range(137, 937).unwrap(),
+                        PlaybackSpeed::from_percent(speed).unwrap(),
+                        &dest,
+                        &token,
+                        |_| {},
+                    )
+                    .unwrap();
+                inspect(&dest);
+                let clip = ClipSource::open(&dest, Some(config.clone())).unwrap();
+                assert_eq!((clip.config.width, clip.config.height), (0, 0));
+                assert_eq!(clip.duration_us, 800_000 * 100 / u64::from(speed));
+                let mut reader = AudioReader::open(&clip).unwrap();
+                let pcm = reader.read(4800, 4800, &token).unwrap();
+                for (i, track) in clip.config.audio.iter().enumerate() {
+                    assert_eq!(track.bitrate_kbps, bitrate);
+                    assert_eq!(track.title, names[i]);
+                    assert_eq!(track.default, i == 0);
+                    for (source, hz) in [440.0, 880.0].into_iter().enumerate() {
+                        let amplitude = amplitude(&pcm[i], hz);
+                        if !separate || i == source {
+                            assert!(
+                                amplitude > 1500.0,
+                                "missing {hz} Hz at {speed}%: {amplitude}"
+                            );
+                        } else {
+                            assert!(amplitude < 150.0, "leaked {hz} Hz at {speed}%: {amplitude}");
+                        }
+                    }
+                }
+            }
         }
     }
 
