@@ -299,6 +299,7 @@ fn render(
     metadata.render.playback_overlay = match case {
         "none" | "trail" => PlaybackOverlay::None,
         "bar" | "combined" => PlaybackOverlay::ProgressBar {
+            height: PlaybackOverlay::DEFAULT_BAR_HEIGHT,
             rgba: [22, 119, 255, 255],
         },
         "time" => PlaybackOverlay::PlaybackTime { rgba: [255; 4] },

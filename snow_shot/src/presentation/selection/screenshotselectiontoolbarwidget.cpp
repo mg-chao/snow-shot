@@ -6,6 +6,7 @@
 #include "snow_shot/presentation/components/pointerhoverevents.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
+#include "theme/theme_manager.h"
 #include "widgets/detail/popup_geometry.h"
 #include "widgets/popover.h"
 #include "widgets/select.h"
@@ -170,7 +171,13 @@ struct ScreenshotSelectionToolbarWidget::EffectSliderPopover : QObject {
         popup.setPlacement(AdPopover::Placement::Top);
         popup.setPopupLayerMode(AdPopover::PopupLayerMode::QtTool);
         popup.setArrowVisible(false);
-        popup.setBackgroundColor(Qt::transparent);
+        // Paint the capsule on the surface, outside the integer mask applied to its children.
+        const auto updateBackground = [this] {
+            popup.setBackgroundColor(OverlaySlider::capsuleColor(popup.sourceWidget()));
+        };
+        updateBackground();
+        QObject::connect(&adqt::theme::ThemeManager::instance(),
+                         &adqt::theme::ThemeManager::themeChanged, &popup, updateBackground);
         popup.setBorderWidth(0);
         popup.setCornerRadius(editor->height() / 2);
         popup.setContentMargins({});

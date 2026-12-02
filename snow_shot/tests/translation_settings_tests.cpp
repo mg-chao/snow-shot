@@ -732,10 +732,12 @@ int main(int argc, char** argv) {
         const storage::RecordingSettings recording;
         require(recording.setPostProcessingEnabled(true) &&
                     recording.setPostProcessingEffect(QStringLiteral("playback_time")) &&
+                    recording.setProgressBarSize(32) &&
                     recording.setProgressBarColor(QColor(12, 34, 56, 78)) &&
                     backend.resetSection(settings::SettingsSectionReset::ScreenRecording) &&
                     !recording.postProcessingEnabled() &&
                     recording.postProcessingEffect() == QStringLiteral("progress_bar") &&
+                    recording.progressBarSize() == 12 &&
                     recording.progressBarColor() == QColor(22, 119, 255),
                 "screen recording reset restores automatic real-time mode and overlay defaults");
         const auto loopImages = settings::SettingsSwitchBinding::LoopAnimatedImages;

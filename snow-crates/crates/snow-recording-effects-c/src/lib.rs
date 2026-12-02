@@ -407,12 +407,40 @@ pub unsafe extern "C" fn snow_recording_effects_playback_preview(
     cjk_font_family_utf8: *const c_char,
     font_weight: u32,
 ) -> *mut SnowRecordingEffectsFrame {
+    unsafe {
+        snow_recording_effects_playback_preview_with_size(
+            width,
+            height,
+            canvas_scale,
+            overlay,
+            progress_rgba,
+            snow_recording_effects::PlaybackOverlay::DEFAULT_BAR_HEIGHT,
+            font_family_utf8,
+            cjk_font_family_utf8,
+            font_weight,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_effects_playback_preview_with_size(
+    width: u32,
+    height: u32,
+    canvas_scale: f64,
+    overlay: u32,
+    progress_rgba: u32,
+    progress_bar_size: u32,
+    font_family_utf8: *const c_char,
+    cjk_font_family_utf8: *const c_char,
+    font_weight: u32,
+) -> *mut SnowRecordingEffectsFrame {
     let render = || -> Result<_, String> {
         use snow_recording_effects::{KeyboardOverlayFont, PlaybackOverlay};
         let output = preview_canvas_dimensions(width, height, canvas_scale)?;
         let overlay = match overlay {
             1 => PlaybackOverlay::ProgressBar {
                 rgba: progress_rgba.to_be_bytes(),
+                height: progress_bar_size,
             },
             2 => PlaybackOverlay::PlaybackTime { rgba: [255; 4] },
             _ => return Err("invalid playback preview overlay".into()),

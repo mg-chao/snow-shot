@@ -24,6 +24,7 @@
 #include "snow_shot/presentation/components/icons/iconrenderutils.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/formfields.h"
+#include "snow_shot/presentation/components/screenrecordingsettingsdialog.h"
 #include "snow_shot/presentation/screenshottoolbarlayoutmodel.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/presentation/styles/thememanager.h"
@@ -42,6 +43,7 @@
 #include "widgets/slider.h"
 #include "widgets/popover.h"
 #include "widgets/form.h"
+#include "widgets/scroll_area.h"
 #include "widgets/modal.h"
 #include "widgets/input_number.h"
 #include "widgets/input_line_edit.h"
@@ -50,12 +52,14 @@
 
 #include <QAbstractItemDelegate>
 #include <QAbstractButton>
+#include <QApplication>
 #include <QColor>
 #include <QEvent>
 #include <QFrame>
 #include <QFontMetricsF>
 #include <QBoxLayout>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QLabel>
 #include <QListView>
 #include <QLayout>
@@ -64,6 +68,7 @@
 #include <QPaintEvent>
 #include <QPainter>
 #include <QScopeGuard>
+#include <QScrollArea>
 #include <QSizePolicy>
 #include <QSignalBlocker>
 #include <QSpacerItem>
@@ -91,6 +96,41 @@ QString toolbarGroupEntryItemId(const Group& group, const QString& activeItemId)
     return group.itemIds.contains(activeItemId) ? activeItemId : group.popoverItemIds.value(0);
 }
 
+// Let the modal measure the form itself. QScrollArea normally caps its size hint
+// even when the screen has room for all the fields.
+class RecordingEffectSettingsScrollArea final : public QScrollArea {
+  public:
+    explicit RecordingEffectSettingsScrollArea(QWidget* form) {
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        adqt::widgets::AdScrollArea::applyThemedScrollBar(verticalScrollBar());
+        setWidgetResizable(true);
+        // Wrapped labels use the viewport width to determine the form's minimum height.
+        form->setSizePolicy(form->sizePolicy().horizontalPolicy(), QSizePolicy::Ignored);
+        setWidget(form);
+        viewport()->setAutoFillBackground(false);
+        form->setAutoFillBackground(false);
+        // Focus transfers from the modal buttons bypass QScrollArea's Tab handling.
+        connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* focused) {
+            if (auto* content = widget(); focused && content && content->isAncestorOf(focused)) {
+                ensureWidgetVisible(focused, 0, 0);
+            }
+        });
+    }
+
+    QSize sizeHint() const override {
+        return viewportSizeHint();
+    }
+
+    bool hasHeightForWidth() const override {
+        return widget() && widget()->hasHeightForWidth();
+    }
+
+    int heightForWidth(int width) const override {
+        return widget() ? widget()->heightForWidth(width) : -1;
+    }
+};
+
 class ScrollingSettingsBody final : public QWidget {
   public:
     std::function<void()> retranslate;
@@ -104,11 +144,7 @@ class ScrollingSettingsBody final : public QWidget {
     }
 };
 
-// Match the selection-area editor's modal and two-column form dimensions.
-constexpr int kRecordingSettingsModalWidth = 500;
-constexpr int kRecordingSettingsContentWidth = 452;
-constexpr int kRecordingSettingsColumnWidth = 218;
-constexpr int kRecordingSettingsColumnGap = 16;
+// Match the color picker triggers in the selection-area editor.
 constexpr int kRecordingSettingsColorPickerWidth = 154;
 [[maybe_unused]] constexpr const char* kScreenshotToolPaletteTranslations[] = {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Print"),
@@ -2904,6 +2940,17 @@ QString ScreenshotToolPalette::recordingPostProcessingEffect() const {
     return m_recordPlaybackTimeSelected ? QStringLiteral("playback_time")
                                         : QStringLiteral("progress_bar");
 }
+void ScreenshotToolPalette::setRecordingProgressBarSize(int size) {
+    m_recordProgressBarSize = std::clamp(size, 3, 32);
+    if (m_recordProgressBarSizeInput) {
+        const QSignalBlocker blocker(m_recordProgressBarSizeInput);
+        m_recordProgressBarSizeInput->setValue(m_recordProgressBarSize);
+    }
+}
+int ScreenshotToolPalette::recordingProgressBarSize() const {
+    return m_recordProgressBarSize;
+}
+
 void ScreenshotToolPalette::setRecordingProgressBarColor(const QColor& color) {
     m_recordProgressBarColor = color.isValid() ? color : QColor(22, 119, 255);
     if (m_recordProgressBarColorPicker) {
@@ -8110,7 +8157,6 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     // the early return above instead of building a second dialog.
     m_recordSettingsModal = modal;
     modal->setObjectName(QStringLiteral("screenRecordingEffectSettingsModal"));
-    modal->setPreferredWidth(kRecordingSettingsModalWidth);
     modal->setStandardButtons(adqt::widgets::AdModal::StandardButton::Ok);
     connect(modal, &adqt::widgets::AdModal::finished, this,
             [this, modal](adqt::widgets::AdModal::DialogCode) {
@@ -8134,6 +8180,7 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 if (m_recordProgressBarColorPicker) {
                     m_recordProgressBarColorPicker->setPopupVisible(false);
                 }
+                m_recordProgressBarSizeInput = nullptr;
                 m_recordProgressBarColorPicker = nullptr;
                 m_recordHighlightColorPicker = nullptr;
                 m_recordHighlightRadiusInput = nullptr;
@@ -8156,68 +8203,30 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     // the modal owns its window, focus and wheel handling.
     auto* form = new adqt::widgets::AdForm;
     form->setObjectName(QStringLiteral("screenRecordingEffectSettingsForm"));
-    form->setFormLayout(adqt::widgets::AdForm::FormLayout::Inline);
-    form->setLabelAlign(adqt::widgets::AdForm::LabelAlign::Left);
-    form->setRequiredMark(adqt::widgets::AdForm::RequiredMark::Hidden);
-    form->setControlSize(adqt::widgets::AdForm::ControlSize::Medium);
-    form->setVariant(adqt::widgets::AdForm::Variant::Outlined);
-    form->setColon(false);
+    namespace fields = snow_shot::presentation::components::form_fields;
+    fields::configureForm(form);
     form->setScrollToFirstError(true);
-    m_recordTrailDurationInput = new adqt::widgets::AdInputNumber;
-    m_recordTrailDurationInput->setObjectName(QStringLiteral("screenRecordingMouseTrailDuration"));
-    m_recordTrailDurationInput->setMinimum(100);
-    m_recordTrailDurationInput->setMaximum(2000);
-    m_recordTrailDurationInput->setSingleStep(100);
-    m_recordTrailDurationInput->setDecimals(0);
-    m_recordTrailDurationInput->setControlSize(adqt::widgets::AdInputNumber::ControlSize::Medium);
-    m_recordTrailDurationInput->setVariant(adqt::widgets::AdInputNumber::Variant::Outlined);
-    m_recordTrailDurationInput->setStepButtonLayout(
-        adqt::widgets::AdInputNumber::StepButtonLayout::Compact);
+    const auto addNumber = [form](const QString& name, const QString& label, const QString& key,
+                                  int minimum, int maximum, int step, int value) {
+        auto* input = new adqt::widgets::AdInputNumber(form);
+        input->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        input->setObjectName(name);
+        input->setMinimum(minimum);
+        input->setMaximum(maximum);
+        input->setSingleStep(step);
+        input->setDecimals(0);
+        input->setStepButtonLayout(adqt::widgets::AdInputNumber::StepButtonLayout::Compact);
+        input->setValue(value);
+        form->addField(label, input, key);
+        return input;
+    };
+    m_recordTrailDurationInput =
+        addNumber(QStringLiteral("screenRecordingMouseTrailDuration"), tr("Mouse trail duration"),
+                  QStringLiteral("duration"), 100, 2000, 100, m_recordingMouseTrailDurationMs);
     m_recordTrailDurationInput->setWheelStepEnabled(true);
-    // Reserve the complete first row, with the input occupying one normal form column.
-    m_recordTrailDurationInput->setFixedWidth(kRecordingSettingsColumnWidth);
-    {
-        // Seed from cached state before wiring valueChanged; rebuilding the
-        // dialog must not emit recording* change signals.
-        const QSignalBlocker blocker(m_recordTrailDurationInput);
-        m_recordTrailDurationInput->setValue(m_recordingMouseTrailDurationMs);
-    }
-    form->addField(tr("Mouse trail duration"), m_recordTrailDurationInput,
-                   QStringLiteral("duration"));
-    m_recordKeyboardSizeInput = new adqt::widgets::AdInputNumber;
-    m_recordKeyboardSizeInput->setObjectName(QStringLiteral("screenRecordingKeyboardSize"));
-    m_recordKeyboardSizeInput->setMinimum(32);
-    m_recordKeyboardSizeInput->setMaximum(128);
-    m_recordKeyboardSizeInput->setSingleStep(8);
-    m_recordKeyboardSizeInput->setDecimals(0);
-    m_recordKeyboardSizeInput->setFixedWidth(kRecordingSettingsColumnWidth);
-    {
-        const QSignalBlocker blocker(m_recordKeyboardSizeInput);
-        m_recordKeyboardSizeInput->setValue(m_recordingKeyboardSize);
-    }
-    m_recordKeyboardSizeInput->setStepButtonLayout(
-        adqt::widgets::AdInputNumber::StepButtonLayout::Compact);
-    form->addField(tr("Keyboard size"), m_recordKeyboardSizeInput, QStringLiteral("keyboardSize"))
-        ->setFixedWidth(kRecordingSettingsContentWidth);
-    connect(m_recordKeyboardSizeInput, &adqt::widgets::AdInputNumber::valueChanged, this,
-            [this](double value) {
-                const int previous = m_recordingKeyboardSize;
-                setRecordingKeyboardSize(qRound(value));
-                if (previous != m_recordingKeyboardSize) {
-                    emit recordingKeyboardSizeChanged(m_recordingKeyboardSize);
-                }
-            });
-    m_recordWebcamSizeInput = new adqt::widgets::AdInputNumber;
-    m_recordWebcamSizeInput->setObjectName(QStringLiteral("screenRecordingWebcamSize"));
-    m_recordWebcamSizeInput->setMinimum(50);
-    m_recordWebcamSizeInput->setMaximum(500);
-    m_recordWebcamSizeInput->setSingleStep(1);
-    m_recordWebcamSizeInput->setDecimals(0);
-    m_recordWebcamSizeInput->setFixedWidth(kRecordingSettingsColumnWidth);
-    m_recordWebcamSizeInput->setValue(m_recordingWebcamSize);
-    m_recordWebcamSizeInput->setStepButtonLayout(
-        adqt::widgets::AdInputNumber::StepButtonLayout::Compact);
-    form->addField(tr("Webcam size"), m_recordWebcamSizeInput, QStringLiteral("webcamSize"));
+    m_recordWebcamSizeInput =
+        addNumber(QStringLiteral("screenRecordingWebcamSize"), tr("Webcam size"),
+                  QStringLiteral("webcamSize"), 50, 500, 1, m_recordingWebcamSize);
     connect(m_recordWebcamSizeInput, &adqt::widgets::AdInputNumber::valueChanged, this,
             [this](double value) {
                 const int previous = m_recordingWebcamSize;
@@ -8225,14 +8234,8 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 if (previous != m_recordingWebcamSize)
                     emit recordingWebcamSizeChanged(m_recordingWebcamSize);
             });
-    auto* webcamSpacer = new QWidget(form);
-    webcamSpacer->setFixedSize(kRecordingSettingsColumnGap, 1);
-    auto* webcamSpacerItem = form->addField(QString(), webcamSpacer);
-    webcamSpacerItem->setNoStyle(true);
-    webcamSpacerItem->setFixedWidth(kRecordingSettingsColumnGap);
     m_recordWebcamShapeSelect = new adqt::widgets::AdSelect;
     m_recordWebcamShapeSelect->setObjectName(QStringLiteral("screenRecordingWebcamShape"));
-    m_recordWebcamShapeSelect->setFixedWidth(kRecordingSettingsColumnWidth);
     m_recordWebcamShapeSelect->setOptions(
         {{QStringLiteral("square"), tr("Square")}, {QStringLiteral("circle"), tr("Circle")}});
     m_recordWebcamShapeSelect->setCurrentValue(m_recordingWebcamShape);
@@ -8244,8 +8247,19 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 if (previous != m_recordingWebcamShape)
                     emit recordingWebcamShapeChanged(m_recordingWebcamShape);
             });
-    const auto addKeyboardPicker = [form](const QString& name, const QString& label,
-                                          const QString& key, const QColor& color) {
+    m_recordKeyboardSizeInput =
+        addNumber(QStringLiteral("screenRecordingKeyboardSize"), tr("Keyboard size"),
+                  QStringLiteral("keyboardSize"), 32, 128, 8, m_recordingKeyboardSize);
+    connect(m_recordKeyboardSizeInput, &adqt::widgets::AdInputNumber::valueChanged, this,
+            [this](double value) {
+                const int previous = m_recordingKeyboardSize;
+                setRecordingKeyboardSize(qRound(value));
+                if (previous != m_recordingKeyboardSize) {
+                    emit recordingKeyboardSizeChanged(m_recordingKeyboardSize);
+                }
+            });
+    const auto addColorPicker = [form](const QString& name, const QString& label,
+                                       const QString& key, const QColor& color) {
         auto* picker = new adqt::widgets::AdColorPicker(form);
         picker->setPopupPrewarmEnabled(false);
         picker->setObjectName(name);
@@ -8264,34 +8278,18 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
         form->addField(label, picker, key);
         return picker;
     };
-    m_recordKeyboardBackgroundPicker = addKeyboardPicker(
+    m_recordKeyboardBackgroundPicker = addColorPicker(
         QStringLiteral("screenRecordingKeyboardBackgroundColor"), tr("Keyboard background color"),
         QStringLiteral("background"), m_recordingKeyboardBackgroundColor);
-    auto* columnSpacer = new QWidget(form);
-    columnSpacer->setFixedSize(kRecordingSettingsColumnGap, 1);
-    auto* spacerItem = form->addField(QString(), columnSpacer);
-    spacerItem->setNoStyle(true);
-    spacerItem->setFixedWidth(kRecordingSettingsColumnGap);
-    m_recordKeyboardForegroundPicker = addKeyboardPicker(
+    m_recordKeyboardForegroundPicker = addColorPicker(
         QStringLiteral("screenRecordingKeyboardForegroundColor"), tr("Keyboard foreground color"),
         QStringLiteral("foreground"), m_recordingKeyboardForegroundColor);
-    m_recordHighlightRadiusInput = new adqt::widgets::AdInputNumber;
-    m_recordHighlightRadiusInput->setObjectName(
-        QStringLiteral("screenRecordingMouseHighlightRadius"));
-    m_recordHighlightRadiusInput->setMinimum(8);
-    m_recordHighlightRadiusInput->setMaximum(128);
-    m_recordHighlightRadiusInput->setSingleStep(1);
-    m_recordHighlightRadiusInput->setDecimals(0);
-    m_recordHighlightRadiusInput->setFixedWidth(kRecordingSettingsColumnWidth);
-    m_recordHighlightRadiusInput->setStepButtonLayout(
-        adqt::widgets::AdInputNumber::StepButtonLayout::Compact);
-    {
-        const QSignalBlocker blocker(m_recordHighlightRadiusInput);
-        m_recordHighlightRadiusInput->setValue(m_recordingMouseHighlightRadius);
-    }
-    form->addField(tr("Mouse highlight radius"), m_recordHighlightRadiusInput,
-                   QStringLiteral("highlightRadius"))
-        ->setFixedWidth(kRecordingSettingsContentWidth);
+    m_recordHighlightColorPicker = addColorPicker(
+        QStringLiteral("screenRecordingMouseHighlightColor"), tr("Mouse highlight color"),
+        QStringLiteral("highlightColor"), m_recordingMouseHighlightColor);
+    m_recordHighlightRadiusInput = addNumber(
+        QStringLiteral("screenRecordingMouseHighlightRadius"), tr("Mouse highlight radius"),
+        QStringLiteral("highlightRadius"), 8, 128, 1, m_recordingMouseHighlightRadius);
     connect(m_recordHighlightRadiusInput, &adqt::widgets::AdInputNumber::valueChanged, this,
             [this](double value) {
                 const int previous = m_recordingMouseHighlightRadius;
@@ -8300,14 +8298,6 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                     emit recordingMouseHighlightRadiusChanged(m_recordingMouseHighlightRadius);
                 }
             });
-    m_recordHighlightColorPicker = addKeyboardPicker(
-        QStringLiteral("screenRecordingMouseHighlightColor"), tr("Mouse highlight color"),
-        QStringLiteral("highlightColor"), m_recordingMouseHighlightColor);
-    auto* highlightSpacer = new QWidget(form);
-    highlightSpacer->setFixedSize(kRecordingSettingsColumnGap, 1);
-    auto* highlightSpacerItem = form->addField(QString(), highlightSpacer);
-    highlightSpacerItem->setNoStyle(true);
-    highlightSpacerItem->setFixedWidth(kRecordingSettingsColumnGap);
     m_recordHighlightSwatch = new QLabel(form);
     m_recordHighlightSwatch->setObjectName(QStringLiteral("screenRecordingMouseHighlightSwatch"));
     m_recordHighlightSwatch->setAccessibleName(tr("Mouse highlight preview"));
@@ -8322,9 +8312,20 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                     emit recordingMouseHighlightColorChanged(m_recordingMouseHighlightColor);
                 }
             });
-    m_recordProgressBarColorPicker = addKeyboardPicker(
-        QStringLiteral("screenRecordingProgressBarColor"), tr("Progress bar color"),
-        QStringLiteral("progressBarColor"), m_recordProgressBarColor);
+    m_recordProgressBarSizeInput =
+        addNumber(QStringLiteral("screenRecordingProgressBarSize"), tr("Progress bar size"),
+                  QStringLiteral("progressBarSize"), 3, 32, 1, m_recordProgressBarSize);
+    connect(m_recordProgressBarSizeInput, &adqt::widgets::AdInputNumber::valueChanged, this,
+            [this](double value) {
+                const int size = qRound(value);
+                if (m_recordProgressBarSize != size) {
+                    setRecordingProgressBarSize(size);
+                    emit recordingProgressBarSizeChanged(m_recordProgressBarSize);
+                }
+            });
+    m_recordProgressBarColorPicker =
+        addColorPicker(QStringLiteral("screenRecordingProgressBarColor"), tr("Progress bar color"),
+                       QStringLiteral("progressBarColor"), m_recordProgressBarColor);
     connect(m_recordProgressBarColorPicker, &adqt::widgets::AdColorPicker::valueChanged, this,
             [this](const adqt::widgets::AdColorValue& value) {
                 if (value.isSolid() && value.solidColor.isValid()) {
@@ -8332,17 +8333,28 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                     emit recordingProgressBarColorChanged(m_recordProgressBarColor);
                 }
             });
-    for (auto* item : form->items()) {
-        item->setItemLayout(adqt::widgets::AdFormItem::ItemLayout::Vertical);
-    }
-    form->setFixedWidth(kRecordingSettingsContentWidth);
-    form->field(QStringLiteral("duration"))->setFixedWidth(kRecordingSettingsContentWidth);
-    form->field(QStringLiteral("background"))->setFixedWidth(kRecordingSettingsColumnWidth);
-    form->field(QStringLiteral("foreground"))->setFixedWidth(kRecordingSettingsColumnWidth);
-    form->field(QStringLiteral("highlightColor"))->setFixedWidth(kRecordingSettingsColumnWidth);
-    form->field(QStringLiteral("highlightPreview"))->setFixedWidth(kRecordingSettingsColumnWidth);
-    form->field(QStringLiteral("progressBarColor"))->setFixedWidth(kRecordingSettingsContentWidth);
-    modal->setContentWidget(form);
+    // AdForm rebuilds its layout on registration. Place the items once all fields exist.
+    auto* grid = new QGridLayout;
+    fields::configureTwoColumnGrid(grid);
+    const auto place = [&](const QString& key, int row, int column) {
+        auto* item = form->field(key);
+        form->layout()->removeWidget(item);
+        grid->addWidget(item, row, column, Qt::AlignTop);
+    };
+    place(QStringLiteral("duration"), 0, 0);
+    place(QStringLiteral("webcamSize"), 1, 0);
+    place(QStringLiteral("webcamShape"), 1, 1);
+    place(QStringLiteral("keyboardSize"), 2, 0);
+    place(QStringLiteral("background"), 2, 1);
+    place(QStringLiteral("foreground"), 3, 0);
+    place(QStringLiteral("highlightColor"), 4, 0);
+    place(QStringLiteral("highlightRadius"), 4, 1);
+    place(QStringLiteral("highlightPreview"), 5, 0);
+    place(QStringLiteral("progressBarSize"), 6, 0);
+    place(QStringLiteral("progressBarColor"), 6, 1);
+    static_cast<QVBoxLayout*>(form->layout())->addLayout(grid);
+    modal->setPreferredWidth(snow_shot::presentation::kScreenRecordingSettingsWidth);
+    modal->setContentWidget(new RecordingEffectSettingsScrollArea(form));
     modal->setInitialFocusWidget(m_recordTrailDurationInput);
     m_recordSettingsForm = form;
     connect(m_recordTrailDurationInput, &adqt::widgets::AdInputNumber::valueChanged, this,
@@ -8398,6 +8410,8 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
     m_recordSettingsForm->field(QStringLiteral("highlightPreview"))
         ->setLabel(tr("Mouse highlight preview"));
     m_recordSettingsModal->setWindowTitle(tr("Effect settings"));
+    m_recordSettingsModal->setAcceptText(
+        QCoreApplication::translate("ScreenRecordingSettingsDialog", "Done"));
     m_recordWebcamSizeInput->setAccessibleName(tr("Webcam size"));
     m_recordWebcamSizeInput->setSuffixText(tr("px"));
     m_recordWebcamShapeSelect->setAccessibleName(tr("Webcam shape"));
@@ -8415,6 +8429,10 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
     m_recordTrailDurationInput->setAccessibleName(tr("Mouse trail duration"));
     m_recordKeyboardBackgroundPicker->setAccessibleName(tr("Keyboard background color"));
     m_recordKeyboardForegroundPicker->setAccessibleName(tr("Keyboard foreground color"));
+    m_recordProgressBarSizeInput->setAccessibleName(tr("Progress bar size"));
+    m_recordProgressBarSizeInput->setSuffixText(tr("px"));
+    m_recordSettingsForm->field(QStringLiteral("progressBarSize"))
+        ->setLabel(tr("Progress bar size"));
     m_recordProgressBarColorPicker->setAccessibleName(tr("Progress bar color"));
     m_recordSettingsForm->field(QStringLiteral("progressBarColor"))
         ->setLabel(tr("Progress bar color"));

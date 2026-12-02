@@ -8,7 +8,6 @@
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPainter>
 
 namespace snow_shot::presentation::components {
 
@@ -43,8 +42,11 @@ class OverlaySlider : public QWidget {
         m_slider->setComponentTokens(tokens);
         layout->addWidget(m_slider);
         setFixedSize(layout->sizeHint());
-        connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
-                this, [this] { update(); });
+    }
+
+    static QColor capsuleColor(const QWidget* widget) {
+        const auto color = adqt::theme::ThemeManager::instance().resolveTheme(widget).colorBgMask;
+        return color.isValid() ? color : QColor(0, 0, 0, 115);
     }
 
     QLabel* iconLabel() const {
@@ -61,15 +63,6 @@ class OverlaySlider : public QWidget {
             refreshIcon();
         }
         return result;
-    }
-
-    void paintEvent(QPaintEvent*) override {
-        const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(theme.colorBgMask.isValid() ? theme.colorBgMask : QColor(0, 0, 0, 115));
-        painter.drawRoundedRect(rect(), height() / 2.0, height() / 2.0);
     }
 
   private:

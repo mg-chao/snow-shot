@@ -579,6 +579,8 @@ class RecordingSettings final {
     bool setPostProcessingEnabled(bool enabled) const;
     [[nodiscard]] QString postProcessingEffect() const;
     bool setPostProcessingEffect(const QString& effect) const;
+    [[nodiscard]] int progressBarSize() const;
+    bool setProgressBarSize(int size) const;
     [[nodiscard]] QColor progressBarColor() const;
     bool setProgressBarColor(const QColor& color) const;
     [[nodiscard]] int mouseTrailDurationMs() const;

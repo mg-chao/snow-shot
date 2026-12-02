@@ -2334,6 +2334,12 @@ QString RecordingSettings::postProcessingEffect() const {
 bool RecordingSettings::setPostProcessingEffect(const QString& effect) const {
     return cache().setValue(QStringLiteral("screen_recording/post_processing_effect"), effect);
 }
+int RecordingSettings::progressBarSize() const {
+    return cache().value(QStringLiteral("screen_recording/progress_bar_size")).toInt();
+}
+bool RecordingSettings::setProgressBarSize(int size) const {
+    return cache().setValue(QStringLiteral("screen_recording/progress_bar_size"), size);
+}
 QColor RecordingSettings::progressBarColor() const {
     return colorValue(QStringLiteral("screen_recording/progress_bar_color"));
 }

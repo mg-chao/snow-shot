@@ -465,6 +465,7 @@ struct ScreenRecordingController::Impl {
         startDelaySeconds = settings.startDelaySeconds();
         postProcessingEnabled = settings.postProcessingEnabled();
         postProcessingEffect = settings.postProcessingEffect();
+        progressBarSize = settings.progressBarSize();
         progressBarColor = settings.progressBarColor();
         QObject::connect(
             &snow_shot::storage::ApplicationStorage::instance().configuration(),
@@ -508,6 +509,8 @@ struct ScreenRecordingController::Impl {
                     setOption(postProcessingEnabled, saved.postProcessingEnabled());
                 else if (key == QStringLiteral("screen_recording/post_processing_effect"))
                     setOption(postProcessingEffect, saved.postProcessingEffect());
+                else if (key == QStringLiteral("screen_recording/progress_bar_size"))
+                    setOption(progressBarSize, saved.progressBarSize());
                 else if (key == QStringLiteral("screen_recording/progress_bar_color"))
                     setOption(progressBarColor, saved.progressBarColor());
                 else
@@ -1170,6 +1173,12 @@ struct ScreenRecordingController::Impl {
                              snow_shot::storage::RecordingSettings().setPostProcessingEffect(value);
                              syncPreview();
                          });
+        QObject::connect(palette, &ScreenshotToolPalette::recordingProgressBarSizeChanged,
+                         uiSession->connections.get(), [this](int value) {
+                             setOption(progressBarSize, value);
+                             snow_shot::storage::RecordingSettings().setProgressBarSize(value);
+                             syncPreview();
+                         });
         QObject::connect(palette, &ScreenshotToolPalette::recordingProgressBarColorChanged,
                          uiSession->connections.get(), [this](const QColor& value) {
                              setOption(progressBarColor, value);
@@ -1495,6 +1504,7 @@ struct ScreenRecordingController::Impl {
             startDelaySeconds = settings.startDelaySeconds();
             postProcessingEnabled = settings.postProcessingEnabled();
             postProcessingEffect = settings.postProcessingEffect();
+            progressBarSize = settings.progressBarSize();
             progressBarColor = settings.progressBarColor();
             // Restore saved follow options while startup is still editable.
             syncUi();
@@ -1703,6 +1713,7 @@ struct ScreenRecordingController::Impl {
             const uint32_t overlay = postProcessingEffect == QStringLiteral("playback_time")
                                          ? SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME
                                          : SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR;
+            const auto barSize = static_cast<uint32_t>(progressBarSize);
             const uint32_t barColor = packedRgba(progressBarColor);
             std::optional<RecordingKeyboardFont> keyboardFont;
             areaCaptureExcluded = followsMouse();
@@ -1802,7 +1813,7 @@ struct ScreenRecordingController::Impl {
                     [config, excludedWindowIds, directoryTemplate, filenameTemplate,
                      outputTimestamp, context = sessionExportContext, extension, keyboard,
                      keyboardFont, requestedPath, previewRetirement, deferred = sessionDeferred,
-                     overlay, barColor, recovery = startupRecovery,
+                     overlay, barColor, barSize, recovery = startupRecovery,
                      webcamLease = config.webcam_source ? webcam : nullptr,
                      areaHistory = pendingAreaHistory]() mutable -> StartAttemptResult {
                         Q_UNUSED(webcamLease);
@@ -1850,7 +1861,11 @@ struct ScreenRecordingController::Impl {
                         SnowRecordingSession* created = nullptr;
                         const SnowRecordingDeferredOptions deferredOptions{
                             SNOW_RECORDING_DEFERRED_OPTIONS_VERSION,
-                            sizeof(SnowRecordingDeferredOptions), overlay, barColor, nullptr};
+                            sizeof(SnowRecordingDeferredOptions),
+                            overlay,
+                            barColor,
+                            nullptr,
+                            barSize};
                         const SnowRecordingResult createResult =
                             deferred ? snow_recording_session_create_deferred(
                                            &config, &deferredOptions, &created)
@@ -2542,6 +2557,7 @@ struct ScreenRecordingController::Impl {
             {QStringLiteral("format"), outputFormat},
             {QStringLiteral("post_processing"), postProcessingEnabled},
             {QStringLiteral("post_processing_effect"), postProcessingEffect},
+            {QStringLiteral("progress_bar_size"), progressBarSize},
             {QStringLiteral("progress_bar_color"),
              snow_shot::storage::colorToRgbaString(progressBarColor)},
             {QStringLiteral("microphone"), microphoneEnabled},
@@ -3039,7 +3055,8 @@ struct ScreenRecordingController::Impl {
             : postProcessingEffect == QStringLiteral("playback_time")
                 ? SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME
                 : SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR,
-            progressBarColor, webcamEnabled && !webcamFailed ? webcam.get() : nullptr, webcamSize,
+            progressBarColor, progressBarSize,
+            webcamEnabled && !webcamFailed ? webcam.get() : nullptr, webcamSize,
             webcamShape == QStringLiteral("circle") ? 1u : 0u, webcamOffset, recordMouseScrolling,
             static_cast<uint32_t>(webcamOrientation), recordNumberKeys, recordLettersAndSymbols,
             recordControlKeys, preserveKeyboardShortcuts);
@@ -3083,6 +3100,7 @@ struct ScreenRecordingController::Impl {
             palette->setRecordingOutputFormat(outputFormat);
             palette->setRecordingPostProcessingEnabled(!audioOnly() && postProcessingEnabled);
             palette->setRecordingPostProcessingEffect(postProcessingEffect);
+            palette->setRecordingProgressBarSize(progressBarSize);
             palette->setRecordingProgressBarColor(progressBarColor);
             palette->setRecordingMouseTrailColor(mouseTrailColor);
             palette->setRecordingMouseTrailDurationMs(mouseTrailDurationMs);
@@ -3228,6 +3246,7 @@ struct ScreenRecordingController::Impl {
     bool sessionDeferred = false;
     bool postProcessingEnabled = false;
     QString postProcessingEffect = QStringLiteral("progress_bar");
+    int progressBarSize = 12;
     QColor progressBarColor{22, 119, 255};
     std::future<StartAttemptResult> startFuture;
     std::shared_ptr<RecordingAreaHistoryCommit> pendingAreaHistory;
@@ -3720,6 +3739,8 @@ bool ScreenRecordingController::startAutomation(const QRect& region, const QJson
                    ? QColor(options.value(QLatin1String(key)).toString())
                    : fallback;
     };
+    s.progressBarSize =
+        options.value(QStringLiteral("progress_bar_size")).toInt(settings.progressBarSize());
     s.progressBarColor = options.contains(QStringLiteral("progress_bar_color"))
                              ? progressBarColorFromString(
                                    options.value(QStringLiteral("progress_bar_color")).toString())

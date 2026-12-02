@@ -1976,6 +1976,20 @@
     },
     {
       "allowedStringValues": [],
+      "defaultJsonType": 2,
+      "defaultStringIsNull": false,
+      "defaultValue": 12,
+      "integerRange": [
+        3,
+        32,
+        1
+      ],
+      "key": "screen_recording/progress_bar_size",
+      "maximumListItems": -1,
+      "valueKind": "Integer"
+    },
+    {
+      "allowedStringValues": [],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,
       "defaultValue": "#1677FFFF",

@@ -569,6 +569,7 @@ constexpr SchemaString kSchemaStrings28[] = {u"square", u"circle"};
 constexpr SchemaAllowedValues kSchemaAllowed24 = {kSchemaStrings28, std::size(kSchemaStrings28)};
 constexpr SchemaString kSchemaStrings29[] = {u"progress_bar", u"playback_time"};
 constexpr SchemaAllowedValues kSchemaAllowed25 = {kSchemaStrings29, std::size(kSchemaStrings29)};
+constexpr ConfigurationIntegerRange kRecordingProgressBarSizeRange{3, 32, 1};
 constexpr ConfigurationIntegerRange kSchemaRange11{8, 128, 1};
 constexpr SchemaString kSchemaStrings30[] = {u"h264_hw", u"h265_hw", u"h264", u"h265"};
 constexpr SchemaAllowedValues kSchemaAllowed26 = {kSchemaStrings30, std::size(kSchemaStrings30)};
@@ -1230,6 +1231,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"screen_recording/post_processing_effect", stringDefault(u"progress_bar"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed25},
+    {u"screen_recording/progress_bar_size", integerDefault(12), ConfigurationValueKind::Integer,
+     &kRecordingProgressBarSizeRange},
     {u"screen_recording/progress_bar_color", stringDefault(u"#1677FFFF"),
      ConfigurationValueKind::String},
     {u"screen_recording/show_cursor", booleanDefault(true), ConfigurationValueKind::Boolean},

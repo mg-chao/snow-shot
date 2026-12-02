@@ -1870,10 +1870,10 @@ void playbackPreviewAtZero() {
     preview.reportError = [&](const QString& error) { previewError = error; };
     area.show();
     pumpPreview();
-    const auto configure = [&](uint32_t overlay, const QSize& output) {
+    const auto configure = [&](uint32_t overlay, const QSize& output, int size = 12) {
         preview.configure(area.recordingRegion(), output, Qt::transparent, Qt::transparent, false,
                           500, QColor(0, 0, 0, 204), Qt::white, 64, Qt::transparent, false, 41,
-                          overlay);
+                          overlay, QColor(22, 119, 255), size);
         preview.setEligible(true);
         pumpPreview();
         require(previewError.isEmpty(),
@@ -1898,6 +1898,11 @@ void playbackPreviewAtZero() {
                     bounds |= QRect(x, y, 1, 1);
         return bounds;
     };
+    for (int height : {3, 32, 12}) {
+        configure(SNOW_RECORDING_PLAYBACK_OVERLAY_PROGRESS_BAR, QSize(320, 240), height);
+        require(qAbs(visibleBounds(render()).height() - height) <= 1,
+                "changing the configured height redraws the preview in display pixels");
+    }
     QImage referenceProgress;
     QImage referenceTime;
     for (const QSize output :
@@ -4329,7 +4334,7 @@ void webcamPreviewRetainsFramesAcrossLayoutUpdates() {
     const auto configure = [&](int size, const QPoint& offset, uint32_t shape, SnowWebcam* source) {
         preview.configure(area.recordingRegion(), QSize(640, 480), Qt::transparent, Qt::transparent,
                           false, 500, QColor(0, 0, 0, 204), Qt::white, 64, Qt::transparent, false,
-                          41, 0, QColor(22, 119, 255), source, size, shape, offset);
+                          41, 0, QColor(22, 119, 255), 12, source, size, shape, offset);
     };
     area.show();
     configure(150, QPoint(48, 48), 0, &camera);
@@ -5067,6 +5072,7 @@ void recordingSettingsDialog() {
                         ->currentValue()
                         .toString() == QStringLiteral("medium"),
             "an open recording form must follow settings changed elsewhere");
+    const int preferencesWidth = modal->contentWidget()->window()->width();
     QPointer<AdModal> retired(modal);
     require(saved.setAutoHideToolbar(true),
             "enable auto-hide before closing recording preferences");
@@ -5088,6 +5094,9 @@ void recordingSettingsDialog() {
                 recordingArea->testAttribute(Qt::WA_TransparentForMouseEvents) &&
                 !moveHandle->isVisible(),
             "effect settings must suspend the same recording input and region controls");
+    require(effects->contentWidget()->window()->width() == preferencesWidth &&
+                !effects->windowPreferredSize().isValid(),
+            "effect settings share the preferences width and choose their height independently");
     require(saved.setAutoHideToolbar(true), "enable auto-hide while effect settings are open");
     setRecordingToolbarAutoHideTestCursor(*recordingToolbar, outside);
     require(recordingToolbar->isVisible() && !retreat->isActive(),
@@ -5650,16 +5659,20 @@ void recordingPostProcessingLifecycle() {
         require(withTime != withoutPlayback &&
                     withTime.pixelColor(trackPoint) == withoutPlayback.pixelColor(trackPoint),
                 "selecting play time must immediately replace the track with the zero timer");
+        controls->recordingProgressBarSizeChanged(25);
         controls->recordingProgressBarColorChanged(QColor(20, 100, 200, 128));
         require(settings.postProcessingEnabled() &&
                     settings.postProcessingEffect() == QStringLiteral("playback_time") &&
+                    settings.progressBarSize() == 25 &&
                     settings.progressBarColor() == QColor(20, 100, 200, 128),
                 "controller must persist every post-processing control");
         require(settings.setPostProcessingEnabled(false) &&
                     settings.setPostProcessingEffect(QStringLiteral("progress_bar")) &&
+                    settings.setProgressBarSize(12) &&
                     settings.setProgressBarColor(QColor(22, 119, 255)) &&
                     !controls->recordingPostProcessingEnabled() &&
                     controls->recordingPostProcessingEffect() == QStringLiteral("progress_bar") &&
+                    controls->recordingProgressBarSize() == 12 &&
                     controls->recordingProgressBarColor() == QColor(22, 119, 255),
                 "an open toolbar follows externally reset post-processing preferences");
         pumpPreview();
@@ -5667,11 +5680,13 @@ void recordingPostProcessingLifecycle() {
                 "disabling post processing through settings must clear the preview overlay");
         controls->recordingPostProcessingEnabledChanged(true);
         controls->recordingPostProcessingEffectChanged(QStringLiteral("playback_time"));
+        controls->recordingProgressBarSizeChanged(25);
         controls->recordingProgressBarColorChanged(QColor(20, 100, 200, 128));
         const int oldStarts = renderStarts.load();
         controller.startRecording();
         waitForRecording(controller);
         require(lastDeferredOptions.overlay == SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME &&
+                    lastDeferredOptions.progress_bar_size == 25 &&
                     lastDeferredOptions.progress_bar_rgba == 0x1464c880 &&
                     !controls->recordingBusy(),
                 "automatic mode snapshots playback effect and RGBA color");
@@ -5940,11 +5955,18 @@ void recordingPostProcessingLifecycle() {
                     QRect(80, 80, 320, 240),
                     {{QStringLiteral("post_processing"), true},
                      {QStringLiteral("post_processing_effect"), QStringLiteral("progress_bar")},
+                     {QStringLiteral("progress_bar_size"), 31},
                      {QStringLiteral("progress_bar_color"), QStringLiteral("#1464C880")}},
                     &error),
                 "automation supports isolated post-processing options");
         waitForRecording(controller);
-        require(lastDeferredOptions.progress_bar_rgba == 0x1464c880 &&
+        require(lastDeferredOptions.progress_bar_size == 31 &&
+                    controller.automationState()
+                            .value(QStringLiteral("options"))
+                            .toObject()
+                            .value(QStringLiteral("progress_bar_size"))
+                            .toInt() == 31 &&
+                    lastDeferredOptions.progress_bar_rgba == 0x1464c880 &&
                     controller.automationState()
                             .value(QStringLiteral("options"))
                             .toObject()

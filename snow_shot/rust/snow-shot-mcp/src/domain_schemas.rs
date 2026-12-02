@@ -77,6 +77,7 @@ limited_integer!(HistoryPageSize, 1, 200);
 limited_integer!(TrailDuration, 100, 2000);
 limited_integer!(KeyboardSize, 32, 128);
 limited_integer!(WebcamSize, 50, 500);
+limited_integer!(ProgressBarSize, 3, 32);
 limited_integer!(MouseHighlightRadius, 8, 128);
 limited_integer!(Percentage, 0, 100);
 limited_integer!(PinnedOpacityPercent, 10, 100);
@@ -410,6 +411,7 @@ recording_options! {
     capture_toolbar: bool,
     post_processing: bool,
     post_processing_effect: PostProcessingEffect,
+    progress_bar_size: ProgressBarSize,
     progress_bar_color: String,
     show_cursor: bool,
     follow_mouse: bool,

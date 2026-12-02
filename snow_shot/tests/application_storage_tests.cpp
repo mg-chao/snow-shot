@@ -2814,6 +2814,9 @@ void recordingPostProcessingPreferencesPersistAndValidate() {
     const storage::RecordingSettings recording;
     require(!recording.postProcessingEnabled() &&
                 recording.postProcessingEffect() == QStringLiteral("progress_bar") &&
+                recording.progressBarSize() == 12 && recording.setProgressBarSize(3) &&
+                recording.progressBarSize() == 3 && recording.setProgressBarSize(32) &&
+                !recording.setProgressBarSize(2) && !recording.setProgressBarSize(33) &&
                 recording.progressBarColor() == QColor(22, 119, 255) &&
                 recording.setPostProcessingEnabled(true) &&
                 recording.setPostProcessingEffect(QStringLiteral("playback_time")) &&
@@ -2834,6 +2837,7 @@ void recordingPostProcessingPreferencesPersistAndValidate() {
                 recording.postProcessingEffect() == QStringLiteral("playback_time") &&
                 recording.progressBarColor() == QColor(12, 34, 56, 78),
             "post-processing preferences survive storage restart");
+    require(recording.progressBarSize() == 32, "bar height survives storage restart");
     applicationStorage.shutdown();
 }
 

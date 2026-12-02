@@ -1067,6 +1067,10 @@
             <translation>Progress bar color</translation>
         </message>
         <message>
+            <source>Progress bar size</source>
+            <translation>Progress bar size</translation>
+        </message>
+        <message>
             <source>Punctuation</source>
             <translation>Punctuation</translation>
         </message>

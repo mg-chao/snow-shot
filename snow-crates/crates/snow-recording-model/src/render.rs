@@ -100,6 +100,7 @@ pub enum PlaybackOverlay {
     None,
     ProgressBar {
         rgba: [u8; 4],
+        height: u32,
     },
     PlaybackTime {
         rgba: [u8; 4],
@@ -107,6 +108,17 @@ pub enum PlaybackOverlay {
 }
 
 impl PlaybackOverlay {
+    pub const DEFAULT_BAR_HEIGHT: u32 = 12;
+
+    pub fn validate(self) -> Result<(), String> {
+        if let Self::ProgressBar { height, .. } = self
+            && !(3..=32).contains(&height)
+        {
+            return Err("progress bar height must be between 3 and 32 pixels".into());
+        }
+        Ok(())
+    }
+
     pub fn enabled(self) -> bool {
         !matches!(self, Self::None)
     }
@@ -133,6 +145,7 @@ impl RenderConfig {
         if self.output_fps == 0 || self.output_fps > 1000 {
             return Err("render frame rate must be between 1 and 1000".into());
         }
+        self.playback_overlay.validate()?;
         self.effects.validate()
     }
 }
@@ -241,7 +254,8 @@ impl RenderMetadata {
 
 const LEGACY_RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x01";
 const V2_RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x02";
-const RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x03";
+const V3_RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x03";
+const RENDER_METADATA_MAGIC: &[u8] = b"SNOWRENDER\0\x04";
 const MAX_RENDER_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
 // Bincode encodes fields positionally. Keep the version-1 layout explicit so adding
@@ -258,48 +272,74 @@ struct LegacyEffectsConfig {
     mouse_highlight_rgba: [u8; 4],
 }
 
-#[derive(Serialize, Deserialize)]
-struct LegacyRenderConfig {
-    output_width: u32,
-    output_height: u32,
-    output_fps: u32,
-    effects: LegacyEffectsConfig,
-    playback_overlay: PlaybackOverlay,
+// Versions 1 through 3 stored only the bar color.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum LegacyPlaybackOverlay {
+    None,
+    ProgressBar { rgba: [u8; 4] },
+    PlaybackTime { rgba: [u8; 4] },
+}
+
+impl From<LegacyPlaybackOverlay> for PlaybackOverlay {
+    fn from(overlay: LegacyPlaybackOverlay) -> Self {
+        match overlay {
+            LegacyPlaybackOverlay::None => Self::None,
+            LegacyPlaybackOverlay::ProgressBar { rgba } => Self::ProgressBar {
+                rgba,
+                height: Self::DEFAULT_BAR_HEIGHT,
+            },
+            LegacyPlaybackOverlay::PlaybackTime { rgba } => Self::PlaybackTime { rgba },
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
-struct LegacyRenderMetadata {
-    render: LegacyRenderConfig,
+struct LegacyRenderConfig<E> {
+    output_width: u32,
+    output_height: u32,
+    output_fps: u32,
+    effects: E,
+    playback_overlay: LegacyPlaybackOverlay,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LegacyRenderMetadata<E> {
+    render: LegacyRenderConfig<E>,
     timeline: FinalizedTimeline,
     coded_width: u32,
     coded_height: u32,
 }
 
-impl From<LegacyRenderMetadata> for RenderMetadata {
-    fn from(legacy: LegacyRenderMetadata) -> Self {
-        let effects = legacy.render.effects;
+impl<E: Into<EffectsConfig>> From<LegacyRenderMetadata<E>> for RenderMetadata {
+    fn from(legacy: LegacyRenderMetadata<E>) -> Self {
         Self {
             render: RenderConfig {
                 output_width: legacy.render.output_width,
                 output_height: legacy.render.output_height,
                 output_fps: legacy.render.output_fps,
-                playback_overlay: legacy.render.playback_overlay,
-                effects: EffectsConfig {
-                    show_cursor: effects.show_cursor,
-                    keyboard: effects.keyboard,
-                    show_keyboard: effects.show_keyboard,
-                    record_mouse_clicks: effects.record_mouse_clicks,
-                    record_mouse_scrolling: false,
-                    mouse_trail_rgba: effects.mouse_trail_rgba,
-                    mouse_trail_duration_ms: effects.mouse_trail_duration_ms,
-                    mouse_click_rgba: effects.mouse_click_rgba,
-                    mouse_highlight_rgba: effects.mouse_highlight_rgba,
-                    mouse_highlight_radius: DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
-                },
+                playback_overlay: legacy.render.playback_overlay.into(),
+                effects: legacy.render.effects.into(),
             },
             timeline: legacy.timeline,
             coded_width: legacy.coded_width,
             coded_height: legacy.coded_height,
+        }
+    }
+}
+
+impl From<LegacyEffectsConfig> for EffectsConfig {
+    fn from(effects: LegacyEffectsConfig) -> Self {
+        Self {
+            show_cursor: effects.show_cursor,
+            keyboard: effects.keyboard,
+            show_keyboard: effects.show_keyboard,
+            record_mouse_clicks: effects.record_mouse_clicks,
+            record_mouse_scrolling: false,
+            mouse_trail_rgba: effects.mouse_trail_rgba,
+            mouse_trail_duration_ms: effects.mouse_trail_duration_ms,
+            mouse_click_rgba: effects.mouse_click_rgba,
+            mouse_highlight_rgba: effects.mouse_highlight_rgba,
+            mouse_highlight_radius: DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
         }
     }
 }
@@ -316,46 +356,19 @@ struct V2EffectsConfig {
     mouse_highlight_rgba: [u8; 4],
     mouse_highlight_radius: u32,
 }
-#[derive(Serialize, Deserialize)]
-struct V2RenderConfig {
-    output_width: u32,
-    output_height: u32,
-    output_fps: u32,
-    effects: V2EffectsConfig,
-    playback_overlay: PlaybackOverlay,
-}
-#[derive(Serialize, Deserialize)]
-struct V2RenderMetadata {
-    render: V2RenderConfig,
-    timeline: FinalizedTimeline,
-    coded_width: u32,
-    coded_height: u32,
-}
-impl From<V2RenderMetadata> for RenderMetadata {
-    fn from(old: V2RenderMetadata) -> Self {
-        let e = old.render.effects;
+impl From<V2EffectsConfig> for EffectsConfig {
+    fn from(e: V2EffectsConfig) -> Self {
         Self {
-            render: RenderConfig {
-                output_width: old.render.output_width,
-                output_height: old.render.output_height,
-                output_fps: old.render.output_fps,
-                playback_overlay: old.render.playback_overlay,
-                effects: EffectsConfig {
-                    show_cursor: e.show_cursor,
-                    keyboard: e.keyboard,
-                    show_keyboard: e.show_keyboard,
-                    record_mouse_clicks: e.record_mouse_clicks,
-                    record_mouse_scrolling: false,
-                    mouse_trail_rgba: e.mouse_trail_rgba,
-                    mouse_trail_duration_ms: e.mouse_trail_duration_ms,
-                    mouse_click_rgba: e.mouse_click_rgba,
-                    mouse_highlight_rgba: e.mouse_highlight_rgba,
-                    mouse_highlight_radius: e.mouse_highlight_radius,
-                },
-            },
-            timeline: old.timeline,
-            coded_width: old.coded_width,
-            coded_height: old.coded_height,
+            show_cursor: e.show_cursor,
+            keyboard: e.keyboard,
+            show_keyboard: e.show_keyboard,
+            record_mouse_clicks: e.record_mouse_clicks,
+            record_mouse_scrolling: false,
+            mouse_trail_rgba: e.mouse_trail_rgba,
+            mouse_trail_duration_ms: e.mouse_trail_duration_ms,
+            mouse_click_rgba: e.mouse_click_rgba,
+            mouse_highlight_rgba: e.mouse_highlight_rgba,
+            mouse_highlight_radius: e.mouse_highlight_radius,
         }
     }
 }
@@ -406,6 +419,7 @@ fn decode_render_metadata(input: impl std::io::Read) -> crate::Result<RenderMeta
     input.read_exact(&mut magic)?;
     if magic != RENDER_METADATA_MAGIC
         && magic != LEGACY_RENDER_METADATA_MAGIC
+        && magic != V3_RENDER_METADATA_MAGIC
         && magic != V2_RENDER_METADATA_MAGIC
     {
         return Err(crate::RecordingModelError::Decode(
@@ -417,11 +431,15 @@ fn decode_render_metadata(input: impl std::io::Read) -> crate::Result<RenderMeta
         .with_limit(MAX_RENDER_METADATA_BYTES);
     let metadata: RenderMetadata = if magic == LEGACY_RENDER_METADATA_MAGIC {
         options
-            .deserialize_from::<_, LegacyRenderMetadata>(&mut input)
+            .deserialize_from::<_, LegacyRenderMetadata<LegacyEffectsConfig>>(&mut input)
             .map(RenderMetadata::from)
     } else if magic == V2_RENDER_METADATA_MAGIC {
         options
-            .deserialize_from::<_, V2RenderMetadata>(&mut input)
+            .deserialize_from::<_, LegacyRenderMetadata<V2EffectsConfig>>(&mut input)
+            .map(RenderMetadata::from)
+    } else if magic == V3_RENDER_METADATA_MAGIC {
+        options
+            .deserialize_from::<_, LegacyRenderMetadata<EffectsConfig>>(&mut input)
             .map(RenderMetadata::from)
     } else {
         options.deserialize_from(&mut input)
@@ -464,13 +482,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn version_two_metadata_disables_scrolling_and_v3_preserves_it() {
-        let old = V2RenderMetadata {
-            render: V2RenderConfig {
+    fn version_two_metadata_disables_scrolling_and_current_metadata_preserves_it() {
+        let old = LegacyRenderMetadata {
+            render: LegacyRenderConfig {
                 output_width: 640,
                 output_height: 480,
                 output_fps: 30,
-                playback_overlay: PlaybackOverlay::None,
+                playback_overlay: LegacyPlaybackOverlay::None,
                 effects: V2EffectsConfig {
                     show_cursor: true,
                     keyboard: None,
@@ -572,13 +590,53 @@ mod tests {
     }
 
     #[test]
+    fn v3_progress_bars_restore_the_original_height_and_v4_keeps_the_selection() {
+        let legacy = LegacyRenderMetadata {
+            render: LegacyRenderConfig {
+                output_width: 640,
+                output_height: 480,
+                output_fps: 30,
+                effects: EffectsConfig::default(),
+                playback_overlay: LegacyPlaybackOverlay::ProgressBar { rgba: [1, 2, 3, 4] },
+            },
+            timeline: FinalizedTimeline::new(1000, 30).unwrap(),
+            coded_width: 640,
+            coded_height: 480,
+        };
+        let mut bytes = V3_RENDER_METADATA_MAGIC.to_vec();
+        bincode::serialize_into(&mut bytes, &legacy).unwrap();
+        let mut metadata = decode_render_metadata(bytes.as_slice()).unwrap();
+        assert_eq!(
+            metadata.render.playback_overlay,
+            PlaybackOverlay::ProgressBar {
+                rgba: [1, 2, 3, 4],
+                height: 12
+            }
+        );
+        for height in [2, 3, 32, 33] {
+            metadata.render.playback_overlay = PlaybackOverlay::ProgressBar {
+                rgba: [1, 2, 3, 4],
+                height,
+            };
+            let mut bytes = RENDER_METADATA_MAGIC.to_vec();
+            bincode::serialize_into(&mut bytes, &metadata).unwrap();
+            let decoded = decode_render_metadata(bytes.as_slice());
+            if (3..=32).contains(&height) {
+                assert_eq!(decoded.unwrap(), metadata);
+            } else {
+                assert!(decoded.is_err());
+            }
+        }
+    }
+
+    #[test]
     fn version_one_metadata_keeps_original_highlight_geometry() {
         let legacy = LegacyRenderMetadata {
             render: LegacyRenderConfig {
                 output_width: 1920,
                 output_height: 1080,
                 output_fps: 30,
-                playback_overlay: PlaybackOverlay::ProgressBar { rgba: [1, 2, 3, 4] },
+                playback_overlay: LegacyPlaybackOverlay::ProgressBar { rgba: [1, 2, 3, 4] },
                 effects: LegacyEffectsConfig {
                     show_cursor: true,
                     keyboard: None,
@@ -604,7 +662,10 @@ mod tests {
         );
         assert_eq!(
             decoded.render.playback_overlay,
-            legacy.render.playback_overlay
+            PlaybackOverlay::ProgressBar {
+                rgba: [1, 2, 3, 4],
+                height: 12
+            }
         );
         assert_eq!(decoded.timeline, legacy.timeline);
         for radius in [0, 7, 129, u32::MAX] {

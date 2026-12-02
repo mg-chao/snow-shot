@@ -182,10 +182,13 @@ void sendHide(QWidget* widget) {
     QCoreApplication::sendEvent(widget, &event);
 }
 
-QImage renderWidget(QWidget* widget, QWidget::RenderFlags flags = QWidget::DrawWindowBackground |
-                                                                  QWidget::DrawChildren) {
+QImage renderWidget(QWidget* widget,
+                    QWidget::RenderFlags flags = QWidget::DrawWindowBackground |
+                                                 QWidget::DrawChildren,
+                    qreal dpr = 1.0) {
     require(widget != nullptr, "render target should exist");
-    QImage image(widget->size(), QImage::Format_ARGB32_Premultiplied);
+    QImage image(widget->size() * dpr, QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(dpr);
     image.fill(Qt::transparent);
     QPainter painter(&image);
     widget->render(&painter, QPoint(), QRegion(), flags);
@@ -879,6 +882,38 @@ void prepareRatioPointerFixture(QWidget& host, adqt::widgets::AdSelect* select,
     commands.popupVisibility.clear();
 }
 
+void requireSmoothSliderCapsule(adqt::widgets::AdPopover* popup) {
+    QWidget* surface = popup->surfaceWidget();
+    QWidget* editor = popup->contentWidget();
+    auto* body = surface->findChild<QWidget*>(QStringLiteral("adpopover-popup"));
+    require(body != nullptr, "the slider popover must have a content host");
+    const QRegion contentMask = body->mask();
+    const QPoint origin = editor->mapTo(surface, QPoint());
+    for (const qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
+        const QImage actual = renderWidget(surface, QWidget::DrawChildren, dpr);
+        body->clearMask();
+        const QImage unclipped = renderWidget(surface, QWidget::DrawChildren, dpr);
+        body->setMask(contentMask);
+        require(actual == unclipped, "the content mask must preserve the antialiased capsule edge");
+
+        const QColor fill = actual.pixelColor((origin + QPoint(editor->width() / 2, 2)) * dpr);
+        require(fill.alpha() > 0 && fill.alpha() < 255 && fill.lightness() < 128,
+                "the popup surface must preserve the slider's translucent dark background");
+        const QPoint corner = origin * dpr;
+        require(actual.pixelColor(corner).alpha() < fill.alpha() / 4,
+                "the slider capsule must leave the outer corner clear");
+        bool hasPartialCoverage = false;
+        for (int y = corner.y(); y < corner.y() + qRound(editor->height() / 2.0 * dpr); ++y) {
+            // The left padding is free of slider and icon pixels.
+            for (int x = corner.x(); x < corner.x() + qRound(12 * dpr); ++x) {
+                const int alpha = qAlpha(actual.pixel(x, y));
+                hasPartialCoverage |= alpha > fill.alpha() / 4 && alpha < fill.alpha() * 3 / 4;
+            }
+        }
+        require(hasPartialCoverage, "the rounded edge must contain partially covered pixels");
+    }
+}
+
 void selectionEffectSliderPopoversFollowTheirControls() {
     using adqt::widgets::AdPopover;
     using adqt::widgets::AdSlider;
@@ -940,11 +975,7 @@ void selectionEffectSliderPopoversFollowTheirControls() {
                     editor->mapToGlobal(editor->rect().bottomLeft()).y() <
                         trigger->mapToGlobal(QPoint()).y(),
                 "the click-through slider capsule must open above the triggering field");
-        QWidget* surface = popup->surfaceWidget();
-        const QPoint sample = editor->mapTo(surface, QPoint(editor->width() / 2, 2));
-        const QColor background = renderWidget(surface, QWidget::DrawChildren).pixelColor(sample);
-        require(background.alpha() > 0 && background.alpha() < 255 && background.lightness() < 128,
-                "the popup surface must preserve the slider's translucent dark background");
+        requireSmoothSliderCapsule(popup);
         require(
             toolbar.containsInteractiveGlobalPoint(slider->mapToGlobal(slider->rect().center())) &&
                 commands.toolbarHovered && !commands.popupVisibility.empty() &&

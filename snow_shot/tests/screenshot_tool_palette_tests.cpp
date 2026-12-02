@@ -1,4 +1,5 @@
 #include <QVBoxLayout>
+#include <QScrollArea>
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "palette_style_edit_test_support.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
@@ -76,6 +77,7 @@
 #include <QTemporaryDir>
 #include <QTextDocument>
 #include <QTimer>
+#include <QToolButton>
 #include <QTranslator>
 #include <QWindow>
 #include <QSlider>
@@ -1182,6 +1184,7 @@ void recordingEffectSettingsModal() {
         adqt::widgets::AdInputNumber* keyboardSize = nullptr;
         adqt::widgets::AdColorPicker* background = nullptr;
         adqt::widgets::AdColorPicker* foreground = nullptr;
+        adqt::widgets::AdInputNumber* progressSize = nullptr;
         adqt::widgets::AdColorPicker* progressBar = nullptr;
     };
     // Every open rebuilds the dialog, so pointers must be re-acquired and never
@@ -1225,7 +1228,8 @@ void recordingEffectSettingsModal() {
         require(settings.modal == palette.findChild<adqt::widgets::AdModal*>(
                                       QStringLiteral("screenRecordingEffectSettingsModal")),
                 "the rebuilt modal must keep its object name");
-        settings.form = qobject_cast<adqt::widgets::AdForm*>(settings.modal->contentWidget());
+        settings.form = settings.modal->contentWidget()->findChild<adqt::widgets::AdForm*>(
+            QStringLiteral("screenRecordingEffectSettingsForm"));
         require(settings.form != nullptr, "settings must use the Ant Design form");
         settings.duration = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingMouseTrailDuration"));
@@ -1235,10 +1239,12 @@ void recordingEffectSettingsModal() {
             QStringLiteral("screenRecordingKeyboardBackgroundColor"));
         settings.foreground = settings.form->findChild<adqt::widgets::AdColorPicker*>(
             QStringLiteral("screenRecordingKeyboardForegroundColor"));
+        settings.progressSize = settings.form->findChild<adqt::widgets::AdInputNumber*>(
+            QStringLiteral("screenRecordingProgressBarSize"));
         settings.progressBar = settings.form->findChild<adqt::widgets::AdColorPicker*>(
             QStringLiteral("screenRecordingProgressBarColor"));
         require(settings.duration && settings.keyboardSize && settings.background &&
-                    settings.foreground && settings.progressBar,
+                    settings.foreground && settings.progressSize && settings.progressBar,
                 "the rebuilt form must expose every effect control");
         return settings;
     };
@@ -1325,15 +1331,103 @@ void recordingEffectSettingsModal() {
     if (!snapshotPath.isEmpty()) {
         require(form->window()->grab().save(snapshotPath), "settings snapshot must save");
     }
-    const QRect first = form->field(QStringLiteral("duration"))->geometry();
-    const QRect left = form->field(QStringLiteral("background"))->geometry();
-    const QRect right = form->field(QStringLiteral("foreground"))->geometry();
-    const QRect progressBar = form->field(QStringLiteral("progressBarColor"))->geometry();
-    require(progressBar.top() > form->field(QStringLiteral("highlightColor"))->geometry().top() &&
-                progressBar.width() == form->width() && opened.progressBar->width() == 154 &&
-                opened.progressBar->triggerTextVisible() &&
+    const QList<QStringList> rows{
+        {QStringLiteral("duration")},
+        {QStringLiteral("webcamSize"), QStringLiteral("webcamShape")},
+        {QStringLiteral("keyboardSize"), QStringLiteral("background")},
+        {QStringLiteral("foreground")},
+        {QStringLiteral("highlightColor"), QStringLiteral("highlightRadius")},
+        {QStringLiteral("highlightPreview")},
+        {QStringLiteral("progressBarSize"), QStringLiteral("progressBarColor")},
+    };
+    int previousBottom = -1;
+    const QRect first = form->field(rows.first().first())->geometry();
+    for (const auto& row : rows) {
+        const QRect left = form->field(row.first())->geometry();
+        require(left.top() > previousBottom && left.left() == first.left() &&
+                    left.width() == first.width() && left.width() < form->width() / 2,
+                "each effect row starts in the same single-width left column");
+        previousBottom = left.bottom();
+        if (row.size() == 2) {
+            const QRect right = form->field(row.last())->geometry();
+            require(right.top() == left.top() && right.left() > left.right() &&
+                        qAbs(right.width() - left.width()) <= 1 && form->rect().contains(right),
+                    "paired effects share one row with equal column widths");
+            previousBottom = qMax(previousBottom, right.bottom());
+        }
+    }
+    QStringList expectedFocusOrder;
+    for (const auto& row : rows)
+        expectedFocusOrder.append(row);
+    expectedFocusOrder.removeAll(QStringLiteral("highlightPreview"));
+    QStringList focusOrder;
+    for (auto* next = form->nextInFocusChain(); next != form; next = next->nextInFocusChain()) {
+        if (!next->isVisible() || !(next->focusPolicy() & Qt::TabFocus))
+            continue;
+        for (auto* item : form->items()) {
+            if (item->isAncestorOf(next) && !focusOrder.contains(item->fieldKey()))
+                focusOrder.append(item->fieldKey());
+        }
+    }
+    require(focusOrder == expectedFocusOrder,
+            qPrintable(QStringLiteral("effect tab order: %1").arg(focusOrder.join(u','))));
+    auto* scroll = qobject_cast<QScrollArea*>(modal->contentWidget());
+    require(scroll != nullptr, "the settings body supports scrolling");
+    const QSize naturalSize = form->window()->size();
+    const int formHeight = form->hasHeightForWidth()
+                               ? form->heightForWidth(scroll->viewport()->width())
+                               : form->sizeHint().height();
+    if (naturalSize.height() < form->window()->screen()->availableGeometry().height() - 32) {
+        require(form->height() == formHeight && scroll->viewport()->height() == formHeight &&
+                    scroll->viewport()->rect().contains(
+                        QRect(opened.progressBar->mapTo(scroll->viewport(), QPoint()),
+                              opened.progressBar->rect().size())),
+                "the effects window fits the form's natural height when the screen has room");
+    }
+    modal->setWindowPreferredSize(QSize(naturalSize.width(), 360));
+    flushLayout();
+    scroll->ensureWidgetVisible(duration);
+    auto* close = modal->closeButton();
+    require(close != nullptr && close->isVisible(), "the short dialog must expose Close");
+    form->window()->activateWindow();
+    close->setFocus(Qt::OtherFocusReason);
+    flushLayout();
+    const auto progressPickerBounds = [&] {
+        return QRect(opened.progressBar->mapTo(scroll->viewport(), QPoint()),
+                     opened.progressBar->rect().size());
+    };
+    require(close->hasFocus() && !scroll->viewport()->rect().intersects(progressPickerBounds()),
+            "the picker must be outside the viewport before navigating back from Close");
+    QKeyEvent backtab(QEvent::KeyPress, Qt::Key_Backtab, Qt::ShiftModifier);
+    QCoreApplication::sendEvent(close, &backtab);
+    flushLayout();
+    require(opened.progressBar->isAncestorOf(QApplication::focusWidget()) &&
+                scroll->viewport()->rect().contains(progressPickerBounds()),
+            "Shift+Tab from Close must reveal and focus the final color picker");
+    auto* done = modal->acceptButton();
+    require(done->text() == QStringLiteral("Done") && done->isVisible() &&
+                form->window()->rect().contains(
+                    QRect(done->mapTo(form->window(), QPoint()), done->size())),
+            "Done remains reachable in a short window");
+    modal->setWindowPreferredSize({});
+    flushLayout();
+    require(form->window()->size() == naturalSize,
+            "restoring content-based sizing fits the form again");
+    require(opened.progressBar->triggerTextVisible() &&
                 opened.progressBar->value().solidColor == QColor(22, 119, 255),
-            "progress bar color must use a final full-width form row with the existing picker");
+            "the progress bar color picker shows the saved color");
+    require(opened.progressSize->minimum() == 3 && opened.progressSize->maximum() == 32 &&
+                opened.progressSize->singleStep() == 1 && opened.progressSize->decimals() == 0 &&
+                opened.progressSize->suffixText() == QStringLiteral("px") &&
+                opened.progressSize->value() == 12,
+            "bar size is an integer pixel height");
+    int progressSizeChanges = 0;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingProgressBarSizeChanged, &palette,
+                     [&](int) { ++progressSizeChanges; });
+    opened.progressSize->setValue(3);
+    opened.progressSize->setValue(32);
+    require(progressSizeChanges == 2 && palette.recordingProgressBarSize() == 32,
+            "both size limits apply immediately");
     const auto configuration =
         snow_shot::storage::ApplicationStorage::instance().configuration().snapshot();
     opened.progressBar->commitValue(adqt::widgets::AdColorValue::solid(QColor(20, 100, 200, 128)));
@@ -1350,6 +1444,11 @@ void recordingEffectSettingsModal() {
         require(form->field(QStringLiteral("progressBarColor"))->label() == label &&
                     opened.progressBar->accessibleName() == label,
                 "progress bar color label and accessible name must retranslate in place");
+        const auto sizeLabel =
+            QCoreApplication::translate("ScreenshotToolPalette", "Progress bar size");
+        require(form->field(QStringLiteral("progressBarSize"))->label() == sizeLabel &&
+                    opened.progressSize->accessibleName() == sizeLabel,
+                "progress bar size retranslates while open");
         const auto radiusLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Mouse highlight radius");
         require(form->field(QStringLiteral("highlightRadius"))->label() == radiusLabel &&
@@ -1367,26 +1466,6 @@ void recordingEffectSettingsModal() {
                     webcamShape->accessibleName() == webcamShapeLabel &&
                     webcamShape->currentValue().toString() == QStringLiteral("circle"),
                 "webcam controls retranslate in place without changing the selected shape");
-    }
-    const QRect webcamLeft = form->field(QStringLiteral("webcamSize"))->geometry();
-    const QRect webcamRight = form->field(QStringLiteral("webcamShape"))->geometry();
-    require(webcamLeft.top() == webcamRight.top() &&
-                webcamRight.left() - webcamLeft.right() - 1 == 16,
-            "webcam controls retain the standard 16px column gutter");
-    require(first.width() == form->width() && left.top() > first.top() &&
-                left.top() == right.top() && left.width() == right.width() &&
-                right.left() - left.right() - 1 == 16 && left.width() == 218 &&
-                form->width() == 452 && duration->width() == 218,
-            "settings must use the selection editor's field widths, single-column number input and "
-            "16px gutter");
-    for (const auto& key : {QStringLiteral("background"), QStringLiteral("foreground")}) {
-        auto* field = form->field(key);
-        auto* labelHost = field->findChild<QWidget*>(QStringLiteral("ad-form-item-label-host"));
-        auto* controlHost = field->findChild<QWidget*>(QStringLiteral("ad-form-item-control"));
-        require(labelHost && controlHost && labelHost->height() == 30 && controlHost->y() == 30 &&
-                    controlHost->height() == 32 && field->height() == 86,
-                "keyboard colors must use the selection editor's 30px label row and 32px controls "
-                "without extra vertical space");
     }
     require(background->width() == 154 && foreground->width() == 154 &&
                 background->triggerTextVisible() && foreground->triggerTextVisible() &&
@@ -1468,6 +1547,7 @@ void recordingEffectSettingsModal() {
     require(reopened.duration->value() == 1200 && reopened.keyboardSize->value() == 48 &&
                 reopened.background->value().solidColor == QColor(40, 80, 120, 128) &&
                 reopened.foreground->value().solidColor == QColor(Qt::white) &&
+                reopened.progressSize->value() == 32 && progressSizeChanges == 2 &&
                 reopened.progressBar->value().solidColor == QColor(20, 100, 200, 128),
             "reopening settings must re-seed every value from the palette state");
     require(changes == changesBeforeRebuild && sizeChanges == sizeChangesBeforeRebuild &&

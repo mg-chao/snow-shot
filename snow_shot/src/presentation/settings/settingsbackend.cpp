@@ -3152,6 +3152,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/post_processing_effect"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/post_processing_effect"))},
+            {QStringLiteral("screen_recording/progress_bar_size"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/progress_bar_size"))},
             {QStringLiteral("screen_recording/progress_bar_color"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/progress_bar_color"))},
