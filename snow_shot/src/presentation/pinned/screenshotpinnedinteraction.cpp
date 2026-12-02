@@ -692,6 +692,17 @@ bool ScreenshotPinnedWindow::handleMouseOperation(QObject* watched, QEvent* even
     if (!event || !m_presented || m_closing || m_destroying)
         return false;
     const auto type = event->type();
+    if (type == QEvent::ContextMenu &&
+        static_cast<QContextMenuEvent*>(event)->reason() == QContextMenuEvent::Mouse) {
+        const auto* widget = qobject_cast<QWidget*>(watched);
+        if (watched == this ||
+            (widget && m_recognitionContent &&
+             (widget == m_recognitionContent || m_recognitionContent->isAncestorOf(widget)))) {
+            // The release matcher owns mouse menus. OCR also filters context events on its host.
+            event->accept();
+            return true;
+        }
+    }
     auto& clickSequence = topHandle ? m_topHandleClickSequence : m_clickSequence;
     if ((watched == this || topHandle) &&
         (type == QEvent::WindowDeactivate || type == QEvent::Hide || type == QEvent::Close)) {
@@ -702,16 +713,6 @@ bool ScreenshotPinnedWindow::handleMouseOperation(QObject* watched, QEvent* even
     }
     if (m_startingMouseDrag)
         return false;
-    if (type == QEvent::ContextMenu && m_recognitionContent &&
-        static_cast<QContextMenuEvent*>(event)->reason() == QContextMenuEvent::Mouse) {
-        const auto* widget = qobject_cast<QWidget*>(watched);
-        if (widget &&
-            (widget == m_recognitionContent || m_recognitionContent->isAncestorOf(widget))) {
-            // The release matcher owns mouse menus. Keep keyboard context menus local to OCR.
-            event->accept();
-            return true;
-        }
-    }
     if (m_controlledEscapeRelease && type == QEvent::KeyRelease &&
         isGestureEscape(*static_cast<QKeyEvent*>(event))) {
         m_controlledEscapeRelease = false;
