@@ -1,5 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linecap="round" stroke-linejoin="round">
-  <path d="M304 608C224 644 144 584 152 504C80 456 104 344 176 312C152 224 232 156 312 180C360 92 480 88 544 148C624 100 728 140 752 220C840 204 912 276 888 356C952 428 904 528 824 540C800 620 704 648 640 604C576 660 472 652 424 604C384 636 336 632 304 608Z"/>
-  <circle cx="328" cy="748" r="68"/>
-  <circle cx="184" cy="876" r="40"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
+  <path d="M306 606c-78 32-154-14-154-91-67-49-50-149 24-184-14-84 57-151 141-133 48-78 149-89 215-38 75-45 170-13 203 64 86-14 156 49 145 131 57 60 34 149-40 181-25 80-111 113-186 77-62 53-164 48-223 3-39 28-87 27-125-10Z"/>
+  <path d="M330 654a96 96 0 1 1 0 192 96 96 0 1 1 0-192Zm0 59a37 37 0 1 0 0 74 37 37 0 1 0 0-74ZM176 811a67 67 0 1 1 0 134 67 67 0 1 1 0-134Zm0 48a19 19 0 1 0 0 38 19 19 0 1 0 0-38Z" fill="currentColor" stroke="none" fill-rule="evenodd"/>
 </svg>

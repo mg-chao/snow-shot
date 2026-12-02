@@ -1,6 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
-  <g transform="rotate(90 512 512)" stroke="currentColor" stroke-width="72" stroke-linecap="round" data-adqt-slot="primary">
-    <path d="M164 312V208a72 72 0 0 1 72-72h552a72 72 0 0 1 72 72v104M164 712v104a72 72 0 0 0 72 72h552a72 72 0 0 0 72-72V712"/>
-    <path d="M164 444h154m388 0h154M164 580h154m388 0h154M418 512h188m-94-94v188"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round">
+  <g transform="rotate(90 512 512)">
+    <path d="M160 334V208a48 48 0 0 1 48-48h608a48 48 0 0 1 48 48v126M160 690v126a48 48 0 0 0 48 48h608a48 48 0 0 0 48-48V690"/>
+    <path d="M128 512h176m416 0h176"/>
+    <path d="M408 512h208M512 404v216"/>
   </g>
 </svg>

@@ -1,6 +1,8 @@
 #include "snow_shot/presentation/windowcloseshortcut.h"
 #include "widgets/detail/window_modality.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
+#include "snow_shot/presentation/components/icons/iconrenderutils.h"
+#include "antd_icons.h"
 
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
@@ -131,16 +133,15 @@ class RecordingToolbarEdgeControl final : public QAbstractButton {
                                         : colors.colorBgContainer);
         painter.setPen(QPen(underMouse() ? colors.colorPrimary : colors.colorBorderSecondary, 1));
         painter.drawPath(surface);
-        const QPointF center(width() / 2.0, height() / 2.0);
-        const qreal direction = m_side == auto_hide::Side::Left ? 1.0 : -1.0;
-        QPainterPath chevron;
-        chevron.moveTo(center + QPointF(-direction * 2 * scale, -4 * scale));
-        chevron.lineTo(center + QPointF(direction * 2 * scale, 0));
-        chevron.lineTo(center + QPointF(-direction * 2 * scale, 4 * scale));
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(underMouse() ? colors.colorPrimary : colors.colorTextSecondary,
-                            1.7 * scale, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(chevron);
+        const auto glyph = m_side == auto_hide::Side::Left ? adqt::icons::antd::outlined::Right()
+                                                           : adqt::icons::antd::outlined::Left();
+        const int size = qRound(14 * scale);
+        const QColor ink = !isEnabled()               ? colors.colorTextDisabled
+                           : underMouse() || isDown() ? colors.colorPrimary
+                                                      : colors.colorTextSecondary;
+        painter.drawPixmap((width() - size) / 2, (height() - size) / 2,
+                           snow_shot::presentation::icons::renderTintedIconPixmap(
+                               glyph, QSize(size, size), devicePixelRatioF(), ink));
     }
 
   private:

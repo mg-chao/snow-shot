@@ -13128,8 +13128,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-qr-controller-tests
         tests/screenshot_qr_controller_tests.cpp
         src/presentation/ocr/screenshotqrcontroller.cpp
-        include/snow_shot/presentation/screenshotqrcontroller.h
-        src/presentation/components/icons/snowshoticons.cpp)
+        include/snow_shot/presentation/screenshotqrcontroller.h)
     target_include_directories(snow-shot-qr-controller-tests PRIVATE include)
     target_link_libraries(snow-shot-qr-controller-tests PRIVATE snow_shot_shortcuts snow_draw_engine_qt_canvas
         ant_design_qt Qt6::Widgets)

@@ -1,9 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"
-     fill="none" stroke="currentColor" stroke-width="72"
-     stroke-linecap="round" stroke-linejoin="round" data-adqt-slot="primary">
-  <path d="M512 100A412 412 0 0 1 924 512H664A152 152 0 0 0 512 360Z"
-        fill="currentColor" stroke="none"/>
-  <circle cx="512" cy="512" r="412"/>
-  <circle cx="512" cy="512" r="152"/>
-  <path d="M512 100V360M924 512H664M512 924V664M100 512H360"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round">
+  <circle cx="512" cy="512" r="386"/>
+  <circle cx="512" cy="512" r="142"/>
+  <path d="M512 130v238m0 288v238M130 512h238m288 0h238" stroke-width="64"/>
+  <path d="M512 128a384 384 0 0 1 384 384H654a142 142 0 0 0-142-142Z" fill="currentColor" stroke="none"/>
 </svg>

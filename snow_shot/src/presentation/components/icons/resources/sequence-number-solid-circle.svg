@@ -1,7 +1,3 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-  <mask id="number-cutout-circle">
-    <rect width="24" height="24" fill="white"/>
-    <path d="M10.5 9.25 12.75 7.5V16.5" fill="none" stroke="black" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-  </mask>
-  <circle cx="12" cy="12" r="9.25" fill="currentColor" mask="url(#number-cutout-circle)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round">
+  <path d="M512 148a364 364 0 1 0 0 728 364 364 0 1 0 0-728Z M378 422 510 306h58v428h-76V409l-76 70Z" fill="currentColor" stroke="none" fill-rule="evenodd"/>
 </svg>

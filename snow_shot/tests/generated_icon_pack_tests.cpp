@@ -7,11 +7,13 @@
 #include <QApplication>
 #include <QColor>
 #include <QImage>
+#include <QLine>
 #include <QPainter>
 #include <QSet>
 #include <QStringList>
 #include <QXmlStreamReader>
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -99,8 +101,8 @@ void everySnowShotEntryRenders() {
     const auto registered = icons::registerWith(renderer);
     require(registered.ok(), "Snow Shot pack registration should succeed");
     const adqt::icons::IconPack* staticPack = icons::pack().staticPack();
-    require(staticPack != nullptr && staticPack->entryCount == 229,
-            "Snow Shot pack should contain all 229 project-owned assets");
+    require(staticPack != nullptr && staticPack->entryCount == 237,
+            "Snow Shot pack should contain all project-owned icon entries");
     require(adqt::icons::describeIcon(icons::outlined::FitToWindow()).key.name ==
                 QStringLiteral("fit-to-window"),
             "fit to window should resolve to its project-owned icon");
@@ -170,6 +172,60 @@ void everySnowShotEntryRenders() {
         std::cerr << warning.toStdString() << '\n';
     require(renderWarnings.isEmpty(),
             "every Snow Shot icon must render without missing images or undefined references");
+}
+
+void outlinedGlyphsInheritControlStates() {
+    using namespace adqt::icons;
+    const auto* pack = snow_shot::presentation::icons::custom::pack().staticPack();
+    IconRenderer renderer;
+    const std::array modes{QIcon::Normal, QIcon::Active, QIcon::Selected, QIcon::Disabled};
+    const std::array light{QColor("#262626"), QColor("#4096ff"), QColor("#1677ff"),
+                           QColor(0, 0, 0, 64)};
+    const std::array dark{QColor("#f0f0f0"), QColor("#3c89e8"), QColor("#1668dc"),
+                          QColor(255, 255, 255, 64)};
+    for (std::size_t index = 0; index < pack->entryCount; ++index) {
+        const auto ref = pack->icon(index);
+        if (ref.descriptor()->variant != "outlined") {
+            continue;
+        }
+        require(ref.descriptor()->svg.find("viewBox=\"0 0 1024 1024\"") != std::string_view::npos,
+                "outlined UI glyphs use the Ant Design grid");
+        IconRenderRequest request;
+        request.logicalSize = QSize(14, 14);
+        const auto mask =
+            renderer.renderIconPixmap(ref.withColors(IconColors::primary(Qt::white)), request)
+                .toImage();
+        int peakAlpha = 0;
+        for (int y = 0; y < mask.height(); ++y)
+            for (int x = 0; x < mask.width(); ++x)
+                peakAlpha = std::max(peakAlpha, qAlpha(mask.pixel(x, y)));
+        require(peakAlpha > 100, "a small default glyph must have visible foreground ink");
+        for (const auto& colors : {light, dark}) {
+            IconStatePalette palette;
+            for (std::size_t i = 0; i < modes.size(); ++i) {
+                request.mode = modes[i];
+                request.state = modes[i] == QIcon::Selected ? QIcon::On : QIcon::Off;
+                palette.set(request.mode, request.state, IconColors::primary(colors[i]));
+                const auto image = renderer.renderIconPixmap(ref, request, palette)
+                                       .toImage()
+                                       .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+                for (int y = 0; y < image.height(); ++y) {
+                    for (int x = 0; x < image.width(); ++x) {
+                        const auto pixel = image.pixel(x, y);
+                        const int alpha =
+                            (qAlpha(mask.pixel(x, y)) * colors[i].alpha() + 127) / 255;
+                        const auto expected = qPremultiply(
+                            qRgba(colors[i].red(), colors[i].green(), colors[i].blue(), alpha));
+                        require(qAbs(qAlpha(pixel) - alpha) <= 1 &&
+                                    qAbs(qRed(pixel) - qRed(expected)) <= 2 &&
+                                    qAbs(qGreen(pixel) - qGreen(expected)) <= 2 &&
+                                    qAbs(qBlue(pixel) - qBlue(expected)) <= 2,
+                                "each control state must tint the same small glyph silhouette");
+                    }
+                }
+            }
+        }
+    }
 }
 
 void followMouseIconFollowsThemeAndToolbarMetrics() {
@@ -387,14 +443,25 @@ void projectIconColorsAndModelsArePreserved() {
         }
     }
 
-    const QImage screenshot = snow_shot::presentation::icons::renderTintedIconPixmap(
-                                  icons::twotone::ScreenshotFeature(), QSize(32, 32), 1.0, primary)
-                                  .toImage();
-    const QRect upperRight(screenshot.width() / 2, 0, screenshot.width() - screenshot.width() / 2,
-                           screenshot.height() / 2);
-    require(containsOpaqueColor(screenshot, primary) &&
-                containsOpaqueColorInRect(screenshot, brandPurple, upperRight),
-            "screenshot feature should preserve its upper-right purple accent when tinted");
+    const auto screenshotRef = icons::twotone::ScreenshotFeature();
+    for (const int size : {16, 32}) {
+        const QRect upperRight(size / 2, 0, size / 2, size / 2);
+        const int inset = size / 16;
+        for (const QColor& ink : {primary, QColor("#f5f5f5")}) {
+            const QImage screenshot = snow_shot::presentation::icons::renderTintedIconPixmap(
+                                          screenshotRef, QSize(size, size), 1.0, ink)
+                                          .toImage();
+            require(screenshot.rect()
+                        .adjusted(inset, inset, -inset, -inset)
+                        .contains(alphaBounds(screenshot)),
+                    "the redrawn screenshot frame should retain its inset at menu sizes");
+            require(containsOpaqueColor(screenshot, ink) &&
+                        containsOpaqueColorInRect(screenshot, brandPurple, upperRight) &&
+                        !containsOpaqueColorInRect(screenshot, ink, upperRight),
+                    "tinting the main screenshot frame should keep the upper-right corner "
+                    "solid purple");
+        }
+    }
 
     const auto appRef = icons::app::ApplicationIcon();
     const auto appMetadata = adqt::icons::describeIcon(appRef);
@@ -450,17 +517,135 @@ void miniLogoPreservesTheWordmarkAndAddsRoundedVectorLettering() {
     }
 }
 
-void ocrTranslateIconUsesTheSuppliedProjectAsset() {
-    namespace icons = snow_shot::presentation::icons::custom;
-    const QColor primary(0, 166, 90);
-    const auto translateRef =
-        icons::outlined::OcrTranslate(adqt::icons::IconColors::primary(primary));
-    const auto translateMetadata = adqt::icons::describeIcon(translateRef);
-    const QImage translate = render(translateRef, QSize(32, 32)).toImage();
-    require(translateMetadata.key.pack == QStringLiteral("snow-shot") &&
-                translateMetadata.key.name == QStringLiteral("ocr-translate") &&
-                containsOpaqueColor(translate, primary) && !alphaBounds(translate).isEmpty(),
-            "OCR Translate should render the supplied project asset with its primary color");
+void recognitionIconsComeFromAntDesign() {
+    const auto* pack = snow_shot::presentation::icons::custom::pack().staticPack();
+    require(pack->find("outlined", "ocr-translate") == nullptr &&
+                pack->find("outlined", "scan-qrcode") == nullptr,
+            "translation and QR recognition should have a single source in the Ant Design pack");
+    const QColor tint(0, 166, 90);
+    for (const auto& ref :
+         {adqt::icons::antd::outlined::Translation(), adqt::icons::antd::outlined::Qrcode()}) {
+        const QImage image =
+            snow_shot::presentation::icons::renderTintedIconPixmap(ref, QSize(14, 14), 2.0, tint)
+                .toImage();
+        require(containsOpaqueColor(image, tint),
+                "recognition glyphs should render with the control tint at marker size");
+    }
+}
+
+void serialNumberIsBalancedInsideItsRing() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    const QImage serial = render(icons::ToolSerialNumber(), QSize(16, 16)).toImage();
+    require(qAlpha(serial.pixel(8, 1)) > 100 && qAlpha(serial.pixel(8, 3)) < 30 &&
+                qAlpha(serial.pixel(8, 8)) > 100 && qAlpha(serial.pixel(6, 10)) > 60 &&
+                qAlpha(serial.pixel(9, 10)) > 60 && qAlpha(serial.pixel(8, 12)) < 30,
+            "the numeral stem and foot should stay separate from the ring at toolbar size");
+
+    for (const int size : {14, 16, 20, 24, 32}) {
+        const QImage image = render(icons::ToolSerialNumber(), QSize(size, size)).toImage();
+        // Measure the digit in the open center. The circular rim would mask a misplaced numeral.
+        const QRect digit = image.rect().adjusted(size / 3, size / 4, -size / 3, -size / 4);
+        const QPointF center(size / 2.0, size / 2.0);
+        QPointF moment;
+        int ink = 0;
+        for (int y = digit.top(); y <= digit.bottom(); ++y) {
+            for (int x = digit.left(); x <= digit.right(); ++x) {
+                const int alpha = qAlpha(image.pixel(x, y));
+                moment += (QPointF(x + 0.5, y + 0.5) - center) * alpha;
+                ink += alpha;
+            }
+        }
+        require(ink > 0 && qAbs(moment.x()) <= ink * size / 80.0 &&
+                    qAbs(moment.y()) <= ink * size / 80.0,
+                "the numeral's visual weight should stay centered at menu and toolbar sizes");
+    }
+}
+
+void watermarkPreservesItsOriginalStripeLayout() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    const QImage pattern = render(icons::ToolWatermark(), QSize(256, 256)).toImage();
+    // Centerline endpoints of the six strokes in the original artwork, on a 256 px grid.
+    const std::array originalStripes{QLine(25, 61, 61, 25),     QLine(25, 144, 144, 25),
+                                     QLine(25, 231, 108, 148),  QLine(148, 108, 231, 25),
+                                     QLine(112, 231, 231, 112), QLine(195, 231, 231, 195)};
+    constexpr qreal layoutScale = 7.0 / 8.0;
+    const QPoint center(pattern.width() / 2, pattern.height() / 2);
+    const QPoint along(2, -2);
+    for (const QLine& stripe : originalStripes) {
+        const QPoint start = center + (stripe.p1() - center) * layoutScale;
+        const QPoint end = center + (stripe.p2() - center) * layoutScale;
+        require(qAlpha(pattern.pixel(start + along)) > 200 &&
+                    qAlpha(pattern.pixel(end - along)) > 200 &&
+                    qAlpha(pattern.pixel(start - along)) < 30 &&
+                    qAlpha(pattern.pixel(end + along)) < 30,
+                "all six watermark strokes should scale together about the icon center");
+    }
+
+    const QImage toolbar = render(icons::ToolWatermark(), QSize(24, 24)).toImage();
+    require(toolbar.rect().adjusted(3, 3, -3, -3).contains(alphaBounds(toolbar)),
+            "the watermark should leave a three-pixel margin in the 24 px toolbar slot");
+
+    const QImage watermark = render(icons::ToolWatermark(), QSize(14, 14)).toImage();
+    require(qAlpha(watermark.pixel(3, 10)) > 120 && qAlpha(watermark.pixel(10, 3)) > 120 &&
+                qAlpha(watermark.pixel(6, 7)) < 30 && qAlpha(watermark.pixel(7, 6)) < 30 &&
+                qAlpha(watermark.pixel(3, 8)) < 30,
+            "the middle watermark stripe should have a clear break and space beside it");
+}
+
+void recordingOptionsShareTheToolbarIconScale() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    const auto alphaSum = [](const QImage& image) {
+        int sum = 0;
+        for (int y = 0; y < image.height(); ++y) {
+            for (int x = 0; x < image.width(); ++x) {
+                sum += qAlpha(image.pixel(x, y));
+            }
+        }
+        return sum;
+    };
+    const QSize slot(18, 18);
+    for (const qreal dpr : {1.0, 2.0}) {
+        const QImage gear = render(adqt::icons::antd::outlined::Setting(), slot, dpr).toImage();
+        const QSize gearBounds = alphaBounds(gear).size();
+        const int gearSpan = std::max(gearBounds.width(), gearBounds.height());
+        const int gearInk = alphaSum(gear);
+        for (const auto& icon :
+             {icons::LaserPointer(), icons::RecordingClick(), icons::RecordingCursor(),
+              icons::RecordingKeyboard(), icons::RecordingFollowMouse(), icons::RecordingCamera(),
+              icons::RecordingPostProcessing(), icons::RecorderDelay(),
+              icons::RecordingRenderSettings()}) {
+            const QImage image = render(icon, slot, dpr).toImage();
+            const QSize bounds = alphaBounds(image).size();
+            const int span = std::max(bounds.width(), bounds.height());
+            const int ink = alphaSum(image);
+            // Open pointers naturally use less ink than the gear or a frame with internal details.
+            require(span >= gearSpan - qRound(2.5 * dpr) && span <= gearSpan + qRound(dpr) &&
+                        ink >= gearInk * 0.60 && ink <= gearInk * 1.10,
+                    "recording glyphs should occupy a similar span and weight to Settings");
+        }
+    }
+    const QImage click = render(icons::RecordingClick(), slot).toImage();
+    require(qAlpha(click.pixel(9, 9)) < 35 && qAlpha(click.pixel(6, 6)) > 120,
+            "the click pointer should retain its open center and visible tip at toolbar size");
+}
+
+void annotationCheckAndCrossAreDistinctInOneColor() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    for (const int size : {14, 16, 24}) {
+        const auto ink = adqt::icons::IconColors::primary(Qt::black);
+        const QImage check = render(icons::ToolCheckMark(ink), QSize(size, size)).toImage();
+        const QImage cross = render(icons::ToolCrossMark(ink), QSize(size, size)).toImage();
+        const int third = size / 3;
+        const QRect upperLeft(0, 0, third, third);
+        const QRect lowerRight(size - third, size - third, third, third);
+        const QRect leftArm(0, size / 2 - 1, third, 3);
+        require(opaquePixelCount(check, leftArm) > 0 && opaquePixelCount(check, upperLeft) == 0 &&
+                    opaquePixelCount(check, lowerRight) == 0,
+                "the check mark should retain its short left arm and open corners");
+        require(opaquePixelCount(cross, upperLeft) > 0 && opaquePixelCount(cross, lowerRight) > 0 &&
+                    qAlpha(cross.pixel(size / 2, size / 2)) > 120,
+                "the cross mark should retain both diagonals and a solid intersection");
+    }
 }
 
 void flipIconsShowMirroredShapesWithoutDividers() {
@@ -531,6 +716,36 @@ void conversionIconsUseTheSuppliedProjectAssets() {
     }
 }
 
+void fileLabelsShareTheOriginalFoldedPage() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    const std::array formats{icons::Markdown(), icons::Html(), icons::DocumentRecognition()};
+    for (const int side : {16, 32}) {
+        const QRect fold(0, 0, side, side * 3 / 8);
+        const QRect foot(0, side * 13 / 16, side, side * 3 / 16);
+        const QRect ribbon(0, side * 7 / 16, side, side / 4);
+        const QImage page = render(formats.front(), QSize(side, side)).toImage();
+        QList<QImage> labels;
+        for (const auto& format : formats) {
+            const QImage image = render(format, QSize(side, side)).toImage();
+            require(image.copy(fold) == page.copy(fold) && image.copy(foot) == page.copy(foot),
+                    "the three format labels should share the original fold and page foot");
+            require(qAlpha(image.pixel(side / 10, side * 9 / 16)) > 180 &&
+                        qAlpha(image.pixel(side - 1 - side / 10, side * 9 / 16)) > 180,
+                    "the format ribbon should extend past both edges of the sheet");
+            const QImage label = image.copy(ribbon);
+            for (const auto& other : labels) {
+                int differences = 0;
+                for (int y = 0; y < label.height(); ++y)
+                    for (int x = 0; x < label.width(); ++x)
+                        if (qAbs(qAlpha(label.pixel(x, y)) - qAlpha(other.pixel(x, y))) >= 64)
+                            ++differences;
+                require(differences >= 4, "file format lettering should differ at menu size");
+            }
+            labels.append(label);
+        }
+    }
+}
+
 void scrollingIconsUseTheRequestedOrientations() {
     namespace icons = snow_shot::presentation::icons::custom;
     const QColor tint(0, 166, 90);
@@ -558,15 +773,62 @@ void scrollingIconsUseTheRequestedOrientations() {
             "scrolling mode icons should inherit their requested primary color");
 }
 
+void circularArrowheadsFollowTheirArcs() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    struct Arrowhead {
+        adqt::icons::IconRef icon;
+        QPoint tip;
+        QPoint tangent;
+    };
+    const std::array<Arrowhead, 6> heads{{
+        {icons::AutoScroll(), {864, 338}, {1, 1}},
+        {icons::AutoScroll(), {160, 686}, {-1, -1}},
+        {icons::RecordingReplay(), {160, 338}, {-1, 1}},
+        {icons::RefreshCapture(), {686, 485}, {1, 1}},
+        {icons::RefreshCapture(), {338, 607}, {-1, -1}},
+        {icons::Restart(), {683, 199}, {-1, -1}},
+    }};
+    for (const auto& [icon, tip, tangent] : heads) {
+        const QImage image = render(icon, QSize(256, 256)).toImage();
+        const QPoint center = tip - 24 * tangent;
+        const QPoint normal(-tangent.y(), tangent.x());
+        for (const int side : {-1, 1}) {
+            // Sample on both sides of the tangent, inside and just outside the arrowhead.
+            const QPoint inside = center + side * 12 * normal;
+            const QPoint outside = center + side * 40 * normal;
+            require(qAlpha(image.pixel(inside.x() / 4, inside.y() / 4)) > 190 &&
+                        qAlpha(image.pixel(outside.x() / 4, outside.y() / 4)) < 60,
+                    "both sides of each circular arrowhead should taper towards its tangent");
+        }
+    }
+    const QImage restart = render(icons::Restart(), QSize(16, 16)).toImage();
+    require(qAlpha(restart.pixel(8, 3)) > 100 && qAlpha(restart.pixel(9, 3)) < 40 &&
+                qAlpha(restart.pixel(11, 3)) > 100,
+            "the restart arrow and power stem should remain separate at menu size");
+}
+
 void arrowheadIconsFaceTheirRespectiveEndpoints() {
     namespace icons = snow_shot::presentation::icons::custom;
     const auto* pack = icons::pack().staticPack();
+    QList<QImage> smallMarkers;
     for (const char* name :
          {"standard", "bar", "dot", "circle", "circle-outline", "indented-triangle", "triangle",
           "triangle-outline", "diamond", "diamond-outline", "crowfoot-one", "crowfoot-many",
           "crowfoot-one-or-many", "none"}) {
         const std::string endName = std::string("arrowhead-") + name;
         const std::string startName = endName + "-start";
+        const auto small = render(pack->icon("outlined", endName), QSize(14, 14)).toImage();
+        for (const auto& previous : smallMarkers) {
+            int distinctPixels = 0;
+            for (int y = 0; y < small.height(); ++y) {
+                for (int x = small.width() / 2; x < small.width(); ++x) {
+                    if (qAbs(qAlpha(small.pixel(x, y)) - qAlpha(previous.pixel(x, y))) >= 48)
+                        ++distinctPixels;
+                }
+            }
+            require(distinctPixels >= 2, "each small arrowhead should retain a distinct marker");
+        }
+        smallMarkers.append(small);
         for (const qreal dpr : {1.0, 1.5, 2.0}) {
             const auto end = render(pack->icon("outlined", endName), QSize(40, 20), dpr).toImage();
             const auto start =
@@ -597,6 +859,25 @@ void arrowheadIconsFaceTheirRespectiveEndpoints() {
                     "end arrowhead should place its marker on the right of the tail");
             require(opaquePixelCount(start, leftHalf) > opaquePixelCount(start, rightHalf),
                     "start arrowhead should place its marker on the left of the tail");
+        }
+    }
+}
+
+void filledDiamondsWidenFromTheirShafts() {
+    namespace icons = snow_shot::presentation::icons::custom::outlined;
+    for (const bool start : {false, true}) {
+        const auto ref = start ? icons::ArrowheadDiamondStart() : icons::ArrowheadDiamond();
+        const QImage image = render(ref, QSize(256, 256)).toImage();
+        int previousCoverage = 0;
+        // Walk from the shaft towards the widest part of the diamond.
+        for (int offset = image.width() / 8; offset < image.width() * 2 / 3; ++offset) {
+            const int x = start ? image.width() - 1 - offset : offset;
+            int coverage = 0;
+            for (int y = 0; y < image.height(); ++y)
+                coverage += qAlpha(image.pixel(x, y));
+            require(coverage + 32 >= previousCoverage,
+                    "a solid diamond should widen continuously where it meets the shaft");
+            previousCoverage = coverage;
         }
     }
 }
@@ -916,6 +1197,22 @@ void cropIconsFollowAntDesign() {
         }
     }
     painter.end();
+    for (const int size : {14, 16}) {
+        const auto crop = render(refs[0], QSize(size, size)).toImage();
+        const auto expand = render(refs[2], QSize(size, size)).toImage();
+        const int mid = size / 2;
+        const int gap = size * 35 / 100;
+        require(qAlpha(crop.pixel(size / 5, mid)) > 70 && qAlpha(crop.pixel(mid, mid)) > 70 &&
+                    qAlpha(crop.pixel(size - 1 - size / 5, mid)) > 70 &&
+                    qAlpha(crop.pixel(gap, mid)) < 38 &&
+                    qAlpha(crop.pixel(size - 1 - gap, mid)) < 38,
+                "three dashes should remain separated at the smallest crop sizes");
+        require(crop.copy(0, 0, size, mid - 2) == expand.copy(0, 0, size, mid - 2) &&
+                    crop.copy(0, mid + 2, size, mid - 2) ==
+                        expand.copy(0, mid + 2, size, mid - 2) &&
+                    qAlpha(expand.pixel(mid, mid - 2)) > qAlpha(crop.pixel(mid, mid - 2)) + 45,
+                "expand should add a clear cross to the shared crop frame");
+    }
     require(render(refs[0], QSize(24, 24)).toImage() != render(refs[1], QSize(24, 24)).toImage(),
             "crop directions are visually distinct at toolbar size");
     require(
@@ -1181,27 +1478,47 @@ void borderFillIconMatchesToolbarGeometry() {
 
 void distanceUnitIconsFollowThemeAtToolbarSizes() {
     namespace icons = snow_shot::presentation::icons::custom::outlined;
-    const QList<adqt::icons::IconRef> refs{icons::DistanceUnitPx(), icons::DistanceUnitPt(),
-                                           icons::DistanceUnitIn(), icons::DistanceUnitFt(),
-                                           icons::DistanceUnitUm()};
-    QImage preview(400, 160, QImage::Format_ARGB32_Premultiplied);
+    const QList<adqt::icons::IconRef> refs{
+        icons::DistanceUnitPx(), icons::DistanceUnitPt(), icons::DistanceUnitUm(),
+        icons::DistanceUnitMm(), icons::DistanceUnitCm(), icons::DistanceUnitM(),
+        icons::DistanceUnitKm(), icons::DistanceUnitIn(), icons::DistanceUnitFt()};
+    const int columnWidth = 104;
+    QImage preview(columnWidth * static_cast<int>(refs.size()), 160,
+                   QImage::Format_ARGB32_Premultiplied);
     preview.fill(Qt::white);
     QPainter painter(&preview);
     for (int row = 0; row < 2; ++row) {
         const QColor foreground = row ? QColor("#f0f0f0") : QColor("#262626");
-        painter.fillRect(QRect(0, row * 80, 400, 80), row ? QColor("#141414") : QColor("#ffffff"));
+        painter.fillRect(QRect(0, row * 80, preview.width(), 80),
+                         row ? QColor("#141414") : QColor("#ffffff"));
         for (int index = 0; index < refs.size(); ++index) {
             const auto ref = refs[index].withColors(adqt::icons::IconColors::primary(foreground));
             require(adqt::icons::describeIcon(ref).colorModel ==
                         adqt::icons::IconColorModel::Monochrome,
                     "distance unit icons use theme colors");
-            for (int size : {16, 20, 32}) {
+            int offset = 2;
+            for (int size : {14, 16, 20, 32}) {
                 const auto pixmap = render(ref, QSize(size, size));
-                require(!alphaBounds(pixmap.toImage()).isEmpty() &&
-                            containsOpaqueColor(pixmap.toImage(), foreground),
+                const QImage image = pixmap.toImage();
+                require(!alphaBounds(image).isEmpty() &&
+                            (size == 14 || containsOpaqueColor(image, foreground)),
                         "each unit icon renders clearly in light and dark themes");
-                painter.drawPixmap(index * 80 + (size == 32 ? 40 : 8),
-                                   row * 80 + (size == 20 ? 44 : 12), pixmap);
+                int letters = 0;
+                bool previousColumnHasInk = false;
+                for (int x = 0; x < size; ++x) {
+                    bool hasInk = false;
+                    for (int y = 0; y < size; ++y)
+                        hasInk |= qAlpha(image.pixel(x, y)) >= 85;
+                    if (hasInk && !previousColumnHasInk)
+                        ++letters;
+                    previousColumnHasInk = hasInk;
+                }
+                const bool meters = ref.descriptor()->name == "distance-unit-m";
+                require(letters == (meters ? 1 : 2),
+                        "neighboring letters in each unit should have a visible gap");
+                painter.drawPixmap(index * columnWidth + offset, row * 80 + (80 - size) / 2,
+                                   pixmap);
+                offset += size + 4;
             }
         }
     }
@@ -1308,7 +1625,7 @@ int main(int argc, char** argv) {
         }
         recaptureIconUsesThemeColor();
         if (application.arguments().contains(QStringLiteral("--ocr-translate-only"))) {
-            ocrTranslateIconUsesTheSuppliedProjectAsset();
+            recognitionIconsComeFromAntDesign();
             return 0;
         }
         if (application.arguments().contains(QStringLiteral("--all-entries-only"))) {
@@ -1317,14 +1634,22 @@ int main(int argc, char** argv) {
         }
         liveWindowStatusIconsRetainWindowFrame();
         everySnowShotEntryRenders();
+        outlinedGlyphsInheritControlStates();
         distanceUnitIconsFollowThemeAtToolbarSizes();
         arrowheadIconsFaceTheirRespectiveEndpoints();
+        filledDiamondsWidenFromTheirShafts();
         indentedTriangleCornersAreSymmetric();
         conversionIconsUseTheSuppliedProjectAssets();
+        fileLabelsShareTheOriginalFoldedPage();
         projectIconColorsAndModelsArePreserved();
         miniLogoPreservesTheWordmarkAndAddsRoundedVectorLettering();
-        ocrTranslateIconUsesTheSuppliedProjectAsset();
+        recognitionIconsComeFromAntDesign();
+        serialNumberIsBalancedInsideItsRing();
+        watermarkPreservesItsOriginalStripeLayout();
+        recordingOptionsShareTheToolbarIconScale();
+        annotationCheckAndCrossAreDistinctInOneColor();
         scrollingIconsUseTheRequestedOrientations();
+        circularArrowheadsFollowTheirArcs();
         flipIconsShowMirroredShapesWithoutDividers();
         return 0;
     } catch (const std::exception& error) {

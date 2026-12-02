@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-17.5 -17.5 35 35" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <path transform="rotate(0)" d="M0 0V-14M0-8.5l-4-2.5M0-8.5l4-2.5"/>
+  <path transform="rotate(60)" d="M0 0V-14M0-8.5l-4-2.5M0-8.5l4-2.5"/>
+  <path transform="rotate(120)" d="M0 0V-14M0-8.5l-4-2.5M0-8.5l4-2.5"/>
+  <path transform="rotate(180)" d="M0 0V-14M0-8.5l-4-2.5M0-8.5l4-2.5"/>
+  <path transform="rotate(240)" d="M0 0V-14M0-8.5l-4-2.5M0-8.5l4-2.5"/>
+  <path transform="rotate(300)" d="M0 0V-14M0-8.5l-4-2.5M0-8.5l4-2.5"/>
+</svg>

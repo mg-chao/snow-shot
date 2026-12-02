@@ -30,6 +30,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QToolButton>
 
 #include <algorithm>
 #include <atomic>
@@ -1569,16 +1570,40 @@ void serialToolbarGlyphsMatchTheirApprovedGeometry() {
     require(!increase.isNull() && increase.pixelColor(4, 7).rgb() == color.rgb() &&
                 increase.pixelColor(7, 4).rgb() == color.rgb(),
             "serial increase should retain the approved plus geometry");
-    require(!textFields.isNull() && textFields.pixelColor(2, 3).rgb() == color.rgb() &&
-                textFields.pixelColor(5, 10).rgb() == color.rgb() &&
-                textFields.pixelColor(11, 7).rgb() == color.rgb() &&
-                textFields.pixelColor(11, 10).rgb() == color.rgb(),
-            "serial text-fields should retain the approved paired-letter geometry");
+    require(!textFields.isNull() && textFields.pixelColor(2, 3).alpha() > 100 &&
+                textFields.pixelColor(5, 10).alpha() > 100 &&
+                textFields.pixelColor(11, 6).alpha() > 100 &&
+                textFields.pixelColor(10, 10).alpha() > 100 &&
+                textFields.pixelColor(8, 10).alpha() == 0,
+            "the two letters should retain separate caps and stems at 14 pixels");
 
     const adqt::icons::IconPack* staticPack = snow::draw_engine::icons::pack().staticPack();
     require(staticPack != nullptr && staticPack->packName == "snow-draw-engine-qt" &&
                 staticPack->entryCount == 4,
             "draw-engine pack should contain its cursor and three toolbar glyphs");
+
+    SnowCanvasWidget canvas;
+    auto* button =
+        canvas.findChild<QToolButton*>(QStringLiteral("snowSerialNumberToolbarIncreaseButton"));
+    require(button && button->iconSize() == QSize(14, 14), "sequence controls use a 14 pixel icon");
+    const auto glyph = snow::draw_engine::icons::toolbar::SerialIncrease();
+    for (const auto& ink : {QColor("#262626"), QColor("#f0f0f0")}) {
+        QColor disabled = ink;
+        disabled.setAlpha(64);
+        QPalette palette = canvas.palette();
+        palette.setColor(QPalette::Active, QPalette::ButtonText, ink);
+        palette.setColor(QPalette::Disabled, QPalette::ButtonText, disabled);
+        canvas.setPalette(palette);
+        canvas.ensurePolished();
+        button->ensurePolished();
+        QApplication::processEvents();
+        for (const auto mode : {QIcon::Normal, QIcon::Active, QIcon::Disabled}) {
+            const auto image = button->icon().pixmap(button->iconSize(), 1.0, mode).toImage();
+            require(image ==
+                        renderSerialToolbarIcon(glyph, mode == QIcon::Disabled ? disabled : ink),
+                    "the sequence toolbar should pick up its host palette whenever it changes");
+        }
+    }
 }
 
 void rotationHandleCursorMatchesTheReferencePlatformBehavior() {
@@ -1602,6 +1627,10 @@ void rotationHandleCursorMatchesTheReferencePlatformBehavior() {
 
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
+    if (application.arguments().contains(QStringLiteral("--serial-toolbar-icons-only"))) {
+        serialToolbarGlyphsMatchTheirApprovedGeometry();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--crosshair-factory-only"))) {
         customCrosshairFactoryPreservesLayersAndLifecycle();
         customCrosshairFactoryRefreshesHostDisplayScaleWithoutCursorChurn();

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linecap="round" stroke-linejoin="round" data-adqt-slot="primary">
-  <path d="M812 412V248a72 72 0 0 0-72-72H172a72 72 0 0 0-72 72v528a72 72 0 0 0 72 72h568a72 72 0 0 0 72-72V612"/>
-  <path d="m700 300 112 112 112-112M700 724l112-112 112 112"/>
-  <path d="m100 704 192-192 336 336"/>
-  <circle cx="292" cy="344" r="48" fill="currentColor" stroke="none" data-adqt-slot="primary"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="currentColor" stroke-width="72" stroke-linejoin="round" stroke-linecap="round">
+  <path d="M809 405V253a61 61 0 0 0-61-61H178a61 61 0 0 0-61 61v518a61 61 0 0 0 61 61h570a61 61 0 0 0 61-61V619"/>
+  <path d="m704 299 105 106 105-106M704 725l105-106 105 106" stroke-width="68"/>
+  <path d="m119 690 177-172 321 312" stroke-width="67"/>
+  <circle cx="302" cy="356" r="48" fill="currentColor" stroke="none"/>
 </svg>

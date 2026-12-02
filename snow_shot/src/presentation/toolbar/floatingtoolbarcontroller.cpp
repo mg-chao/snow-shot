@@ -2,6 +2,8 @@
 
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/floatingtoolbarplacement.h"
+#include "snow_shot/presentation/components/icons/iconrenderutils.h"
+#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/pointerhoverevents.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
 #include "snow_shot/presentation/floatingtoolbardescriptors.h"
@@ -122,17 +124,16 @@ class SnowflakeButton final : public QAbstractButton {
             p.setBrush(Qt::NoBrush);
             p.drawRoundedRect(QRectF(2.5, 2.5, 43, 43), 10, 10);
         }
-        p.translate(24, 24);
-        if (m_dropReady)
-            p.scale(1.08, 1.08);
-        p.setPen(QPen(m_dropReady ? colors.colorSuccess : colors.colorPrimary, 1.8, Qt::SolidLine,
-                      Qt::RoundCap, Qt::RoundJoin));
-        for (int arm = 0; arm < 6; ++arm) {
-            p.drawLine(QPointF(0, 0), QPointF(0, -14));
-            p.drawLine(QPointF(0, -8.5), QPointF(-4, -11));
-            p.drawLine(QPointF(0, -8.5), QPointF(4, -11));
-            p.rotate(60);
-        }
+        p.resetTransform();
+        const int size = qRound(qMin(width(), height()) * (m_dropReady ? 0.78 : 0.72));
+        const QColor ink = !isEnabled()   ? colors.colorTextQuaternary
+                           : m_dropReady  ? colors.colorSuccess
+                           : isDown()     ? colors.colorPrimaryActive
+                           : underMouse() ? colors.colorPrimaryHover
+                                          : colors.colorPrimary;
+        p.drawPixmap((width() - size) / 2, (height() - size) / 2,
+                     icons::renderTintedIconPixmap(icons::custom::outlined::CreditsCoin(),
+                                                   QSize(size, size), devicePixelRatioF(), ink));
     }
 
   private:
