@@ -246,7 +246,7 @@ def run(args, captures):
                     command = [
                         args.worker, "--compare-sizing", policy, stage, backend, "accuracy",
                         model / "PP-OCRv6_det_small.onnx", model / "PP-OCRv6_rec_small.onnx",
-                        model / "ppocrv6_dict.txt", f"{w}x{h}", args.output / f"{name}.bgr",
+                        f"{w}x{h}", args.output / f"{name}.bgr",
                         str(repeats),
                     ]
                     result = subprocess.run(command, capture_output=True, check=False, timeout=timeout)

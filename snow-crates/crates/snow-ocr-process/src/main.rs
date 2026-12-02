@@ -32,7 +32,6 @@ struct Config {
     hardware_acceleration: bool,
     detector_model: PathBuf,
     recognizer_model: PathBuf,
-    dictionary: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -167,7 +166,8 @@ fn session_config(payload: &[u8]) -> io::Result<Config> {
     let hardware_acceleration = wire_boolean(d.u8()?)?;
     let detector_model = PathBuf::from(d.string()?);
     let recognizer_model = PathBuf::from(d.string()?);
-    let dictionary = PathBuf::from(d.string()?);
+    // Protocol 8 retains the historical dictionary path field.
+    d.string()?;
     if !d.done() {
         return Err(io::Error::other("invalid OCR session configuration"));
     }
@@ -176,7 +176,6 @@ fn session_config(payload: &[u8]) -> io::Result<Config> {
         hardware_acceleration,
         detector_model,
         recognizer_model,
-        dictionary,
     })
 }
 fn wire_boolean(value: u8) -> io::Result<bool> {
@@ -234,7 +233,6 @@ enum StartupMode {
     ValidateModelSet {
         detector: PathBuf,
         recognizer: PathBuf,
-        dictionary: PathBuf,
     },
 }
 
@@ -249,16 +247,16 @@ fn parse_startup_mode(arguments: &[std::ffi::OsString]) -> io::Result<StartupMod
         .first()
         .is_some_and(|argument| argument == "--validate-model-set")
     {
-        if arguments.len() != 4 {
+        if !matches!(arguments.len(), 3 | 4) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "usage: snow-ocr-process --validate-model-set <detector> <recognizer> <dictionary>",
+                "usage: snow-ocr-process --validate-model-set <detector> <recognizer>",
             ));
         }
+        // Older packaging tools may still pass a third path.
         return Ok(StartupMode::ValidateModelSet {
             detector: PathBuf::from(&arguments[1]),
             recognizer: PathBuf::from(&arguments[2]),
-            dictionary: PathBuf::from(&arguments[3]),
         });
     }
     Err(io::Error::new(
@@ -290,13 +288,11 @@ fn main() -> io::Result<()> {
     if let StartupMode::ValidateModelSet {
         detector,
         recognizer,
-        dictionary,
     } = startup_mode
     {
         make_engine_for_models(
             &detector,
             &recognizer,
-            &dictionary,
             1,
             TextDetectionProcessing::default(),
             None,
@@ -601,12 +597,16 @@ mod tests {
         assert!(event_rx.recv().is_err());
     }
 
-    fn session_payload(legacy_resize: u8, text_detection_processing: u8) -> Vec<u8> {
+    fn session_payload(
+        legacy_resize: u8,
+        text_detection_processing: u8,
+        reserved: &str,
+    ) -> Vec<u8> {
         let mut payload = Vec::new();
         put_u8(&mut payload, legacy_resize);
         put_u8(&mut payload, text_detection_processing);
         put_u8(&mut payload, 0);
-        for path in ["det.onnx", "rec.onnx", "dict.txt"] {
+        for path in ["det.onnx", "rec.onnx", reserved] {
             put_string(&mut payload, path);
         }
         payload
@@ -614,10 +614,17 @@ mod tests {
 
     #[test]
     fn session_config_ignores_legacy_resize_policy() {
-        let default = session_config(&session_payload(0, 0)).unwrap();
-        let legacy = session_config(&session_payload(1, 0)).unwrap();
+        let default = session_config(&session_payload(0, 0, "")).unwrap();
+        let legacy = session_config(&session_payload(1, 0, "")).unwrap();
         assert!(default == legacy);
-        assert!(session_config(&session_payload(2, 0)).is_err());
+        assert!(session_config(&session_payload(2, 0, "")).is_err());
+    }
+
+    #[test]
+    fn session_config_ignores_legacy_dictionary_path() {
+        let empty = session_config(&session_payload(0, 0, "")).unwrap();
+        let old = session_config(&session_payload(0, 0, "legacy.txt")).unwrap();
+        assert!(empty == old);
     }
 
     #[test]
@@ -626,12 +633,11 @@ mod tests {
             (0, TextDetectionProcessing::AccuracyFirst),
             (1, TextDetectionProcessing::SpeedFirst),
         ] {
-            let mut payload = session_payload(0, wire);
+            let mut payload = session_payload(0, wire, "");
             let config = session_config(&payload).unwrap();
             assert_eq!(config.text_detection_processing, expected);
             assert_eq!(config.detector_model, PathBuf::from("det.onnx"));
             assert_eq!(config.recognizer_model, PathBuf::from("rec.onnx"));
-            assert_eq!(config.dictionary, PathBuf::from("dict.txt"));
             payload[1] = 2;
             assert_eq!(
                 session_config(&payload).err().unwrap().kind(),
@@ -642,7 +648,7 @@ mod tests {
 
     #[test]
     fn session_acceleration_is_explicit_and_strictly_boolean() {
-        let mut payload = session_payload(0, 0);
+        let mut payload = session_payload(0, 0, "");
         assert!(!session_config(&payload).unwrap().hardware_acceleration);
         payload[2] = 1;
         assert!(session_config(&payload).unwrap().hardware_acceleration);
@@ -656,7 +662,7 @@ mod tests {
     #[test]
     fn session_config_rejects_missing_processing_and_truncated_paths() {
         for processing in [0, 1] {
-            let payload = session_payload(0, processing);
+            let payload = session_payload(0, processing, "legacy.txt");
             for length in 0..payload.len() {
                 assert_eq!(
                     session_config(&payload[..length]).err().unwrap().kind(),
@@ -681,20 +687,14 @@ mod tests {
             parse_startup_mode(&arguments(&["--version"])).unwrap(),
             StartupMode::Version
         );
-        assert_eq!(
-            parse_startup_mode(&arguments(&[
-                "--validate-model-set",
-                "det.onnx",
-                "rec.onnx",
-                "dict.txt"
-            ]))
-            .unwrap(),
-            StartupMode::ValidateModelSet {
-                detector: PathBuf::from("det.onnx"),
-                recognizer: PathBuf::from("rec.onnx"),
-                dictionary: PathBuf::from("dict.txt"),
-            }
-        );
+        let validation = StartupMode::ValidateModelSet {
+            detector: PathBuf::from("det.onnx"),
+            recognizer: PathBuf::from("rec.onnx"),
+        };
+        let mut command = arguments(&["--validate-model-set", "det.onnx", "rec.onnx"]);
+        assert_eq!(parse_startup_mode(&command).unwrap(), validation);
+        command.push(OsString::from("dict.txt"));
+        assert_eq!(parse_startup_mode(&command).unwrap(), validation);
         assert_eq!(
             parse_startup_mode(&arguments(&["--validate-model-set", "det.onnx"]))
                 .unwrap_err()

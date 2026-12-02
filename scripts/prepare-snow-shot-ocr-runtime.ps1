@@ -31,7 +31,16 @@ if (-not $SkipBuild) {
 
 # Runtime-only preparation intentionally has no dependency on the application,
 # updater, installer, translations, or application symbol bundles.
-$executable = Join-Path $buildRoot "cargo/$($target.RustTarget)/release/snow-ocr-process.exe"
+$cache = Get-Content -LiteralPath (Join-Path $buildRoot 'CMakeCache.txt')
+if (-not ($cache -cmatch "^SNOW_WINDOWS_ARCHITECTURE:(?:STRING|INTERNAL)=$Architecture$") -or
+    -not ($cache -cmatch "^VCPKG_TARGET_TRIPLET:(?:STRING|INTERNAL)=$([regex]::Escape($target.Triplet))$")) {
+    throw 'Configured OCR target architecture/triplet differs.'
+}
+$cargoTargetEntry = $cache -cmatch '^SNOW_RUST_CARGO_TARGET_DIR:[^=]+=' | Select-Object -First 1
+if ($cargoTargetEntry -cnotmatch '^SNOW_RUST_CARGO_TARGET_DIR:[^=]+=(.+)$') {
+    throw 'Configured OCR Cargo target directory was not found.'
+}
+$executable = Join-Path $Matches[1] "$($target.RustTarget)/release/snow-ocr-process.exe"
 $cargoManifest = Get-Content -LiteralPath (Join-Path $repoRoot 'snow-crates/crates/snow-ocr-process/Cargo.toml') -Raw
 if ($cargoManifest -cnotmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"\s*$') { throw 'OCR package version was not found.' }
 $runtimeVersion = $Matches[1]
@@ -49,11 +58,6 @@ $platform = $target.Platform
 $runtimeName = "snow-ocr-process-$runtimeVersion-$platform.exe"
 $archiveName = "snow-ocr-runtime-$runtimeVersion-$platform.zip"
 $uploadUrl = "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/runtime/$runtimeVersion/$platform/$archiveName"
-$cache = Get-Content -LiteralPath (Join-Path $buildRoot 'CMakeCache.txt')
-if (-not ($cache -cmatch "^SNOW_WINDOWS_ARCHITECTURE:(?:STRING|INTERNAL)=$Architecture$") -or
-    -not ($cache -cmatch "^VCPKG_TARGET_TRIPLET:(?:STRING|INTERNAL)=$([regex]::Escape($target.Triplet))$")) {
-    throw 'Configured OCR target architecture/triplet differs.'
-}
 $dumpbin = (Get-Command dumpbin.exe -ErrorAction Stop).Source
 foreach ($binary in @($executable)) {
     Assert-SnowPeArchitecture -Path $binary -Architecture $Architecture
