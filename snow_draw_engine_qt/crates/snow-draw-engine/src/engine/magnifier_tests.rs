@@ -50,8 +50,18 @@ fn fixture(shape: HighlightShape, factor: f64) -> (Engine, ViewportId, ElementId
             .scene
             .ops
             .iter()
+            .all(|op| op.insert_items.is_empty())
+    );
+    assert!(
+        preview
+            .overlay
+            .ops
+            .iter()
             .flat_map(|op| &op.insert_items)
-            .any(|item| matches!(item, SceneDisplayItem::Magnifier(_)))
+            .any(
+                |item| matches!(item, OverlayDisplayItem::FocusConnection(guide)
+                if guide.stroke_style == StrokeStyle::Dashed)
+            )
     );
     pointer(
         &mut engine,
