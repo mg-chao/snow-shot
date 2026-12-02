@@ -1,6 +1,6 @@
 [package]
 name = "snow-ocr-process"
-version = "1.5.3"
+version = "1.5.4"
 edition = "2024"
 license.workspace = true
 
@@ -20,7 +20,7 @@ snow-diagnostics = { path = "../snow-diagnostics", optional = true }
 memmap2 = "0.9"
 num_cpus = "1.17"
 serde_json = "1"
-# The host supplies raw BGR pixels and verified local model/dictionary paths.
+# The host supplies raw BGR pixels and verified local model paths.
 # Keep image decoders, HTTP model downloads, YAML config and CLI dependencies
 # out of this packaged worker.
 simd-paddle-ocr-rs = { path = "../simd-paddle-ocr-rs", features = ["paragraph"] }

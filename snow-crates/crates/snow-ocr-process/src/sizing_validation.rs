@@ -12,6 +12,9 @@ use std::{
     time::Instant,
 };
 
+const SIZING_USAGE: &str =
+    "expected policy stage backend mode detector recognizer WIDTHxHEIGHT BGR-file repeats";
+
 pub(super) fn run(args: &[OsString]) -> io::Result<()> {
     let [
         policy,
@@ -20,15 +23,13 @@ pub(super) fn run(args: &[OsString]) -> io::Result<()> {
         processing,
         detector,
         recognizer,
-        dictionary,
-        size,
-        file,
-        repeats,
+        input @ ..,
     ] = args
     else {
-        return Err(invalid(
-            "expected policy stage backend mode detector recognizer dictionary WIDTHxHEIGHT BGR-file repeats",
-        ));
+        return Err(invalid(SIZING_USAGE));
+    };
+    let ([size, file, repeats] | [_, size, file, repeats]) = input else {
+        return Err(invalid(SIZING_USAGE));
     };
     let policy = match policy.to_str() {
         Some("native") => DetResizePolicy::Native,
@@ -79,7 +80,6 @@ pub(super) fn run(args: &[OsString]) -> io::Result<()> {
     let mut engine = make_engine_with_policy(
         Path::new(detector),
         Path::new(recognizer),
-        Path::new(dictionary),
         num_cpus::get_physical(),
         processing,
         gpu.clone(),

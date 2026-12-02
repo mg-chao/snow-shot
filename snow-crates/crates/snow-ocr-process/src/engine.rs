@@ -104,7 +104,6 @@ pub(super) fn make_engine(
     make_engine_for_models(
         &config.detector_model,
         &config.recognizer_model,
-        &config.dictionary,
         thread_budget,
         config.text_detection_processing,
         gpu,
@@ -114,7 +113,6 @@ pub(super) fn make_engine(
 pub(super) fn make_engine_for_models(
     detector: &Path,
     recognizer: &Path,
-    dictionary: &Path,
     thread_budget: usize,
     processing: TextDetectionProcessing,
     gpu: Option<Arc<Context>>,
@@ -122,7 +120,6 @@ pub(super) fn make_engine_for_models(
     make_engine_with_policy(
         detector,
         recognizer,
-        dictionary,
         thread_budget,
         processing,
         gpu,
@@ -150,20 +147,20 @@ impl Engine {
 pub(super) fn make_engine_with_policy(
     detector: &Path,
     recognizer: &Path,
-    dictionary: &Path,
     thread_budget: usize,
     processing: TextDetectionProcessing,
     gpu: Option<Arc<Context>>,
     policy: DetResizePolicy,
 ) -> ImageResult<Engine> {
-    let (detection, recognition) = prepare_pair(
+    let (detection, (recognition, dictionary)) = prepare_pair(
         thread_budget > 1,
-        || load_model(detector, "detection"),
-        || load_model(recognizer, "recognition"),
+        || {
+            Model::load_path(detector)
+                .map(Arc::new)
+                .map_err(|error| ImageError::caused_by(error.kind(), "detection model", error))
+        },
+        || load_recognition_model(recognizer),
     )?;
-    let bytes = std::fs::read(dictionary)
-        .map_err(|error| ImageError::caused_by(ErrorKind::Io, "dictionary", error))?;
-    let dictionary = Arc::new(Dictionary::from_utf8(&bytes)?);
     let target = if gpu.is_some() {
         ExecutionTarget::Gpu
     } else {
@@ -191,10 +188,19 @@ pub(super) fn make_engine_with_policy(
     })
 }
 
-fn load_model(path: &Path, stage: &str) -> ImageResult<Arc<Model>> {
-    Model::load_path(path)
-        .map(Arc::new)
-        .map_err(|error| ImageError::caused_by(error.kind(), format!("{stage} model"), error))
+fn load_recognition_model(path: &Path) -> ImageResult<(Arc<Model>, Arc<Dictionary>)> {
+    let (model, characters) = Model::load_path_with_metadata(path, "character")
+        .map_err(|error| ImageError::caused_by(error.kind(), "recognition model", error))?;
+    let characters = characters.ok_or_else(|| {
+        ImageError::with_kind(
+            ErrorKind::InvalidInput,
+            "recognition model is missing character metadata",
+        )
+    })?;
+    let dictionary = Dictionary::from_utf8(characters.as_bytes()).map_err(|error| {
+        ImageError::caused_by(error.kind(), "recognition model character metadata", error)
+    })?;
+    Ok((Arc::new(model), Arc::new(dictionary)))
 }
 
 fn prepare_pair<A: Send, B>(

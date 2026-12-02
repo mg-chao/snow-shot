@@ -18,15 +18,15 @@ fn validation_command_reports_process_success_and_failures() {
 
     let malformed = run(&["--validate-model-set", "detector.onnx"]);
     assert!(!malformed.status.success());
-    assert!(String::from_utf8_lossy(&malformed.stderr).contains(
-        "usage: snow-ocr-process --validate-model-set <detector> <recognizer> <dictionary>"
-    ));
+    assert!(
+        String::from_utf8_lossy(&malformed.stderr)
+            .contains("usage: snow-ocr-process --validate-model-set <detector> <recognizer>")
+    );
 
     let invalid = run(&[
         "--validate-model-set",
         "missing-detector.onnx",
         "missing-recognizer.onnx",
-        "missing-dictionary.txt",
     ]);
     assert!(!invalid.status.success());
     assert!(!invalid.stderr.is_empty());
