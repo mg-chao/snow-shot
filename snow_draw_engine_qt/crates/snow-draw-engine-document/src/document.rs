@@ -1191,6 +1191,9 @@ pub struct Document {
     spotlight: SpotlightConfig,
     #[serde(default)]
     pub(crate) auto_filter_regions: Option<crate::AutoFilterRegionRecord>,
+    // Older Qt hosts could store measurements taken at the current viewport zoom.
+    #[serde(default)]
+    pub canvas_text_layouts: bool,
     /// Full synchronization certifies ownership, generated labels, and canonical
     /// paint order. Deserialized documents must establish these invariants again.
     #[serde(skip)]
@@ -1292,7 +1295,22 @@ impl Document {
     }
 
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            canvas_text_layouts: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn update_text_layouts(
+        &mut self,
+        update: &mut impl FnMut(&mut TextData) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
+        for element in self.slots.iter_mut().flatten() {
+            if let ElementData::Text(text) = &mut element.data {
+                update(text)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn validate_session(&self) -> Result<(), ErrorCode> {

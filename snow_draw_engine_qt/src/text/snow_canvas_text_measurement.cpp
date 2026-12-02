@@ -307,7 +307,6 @@ SnowTextLayoutSize measureResizeLayout(const ResizeLayoutMeasurementRequest& req
     const QString text = request.completeText.has_value()
                              ? *request.completeText
                              : snow_canvas_text::textFromElementInfo(request.info);
-    const double zoom = qMax(0.0001, request.zoom);
     if (request.info.measure_natural_width != 0) {
         auto maximumWidth = !snow_canvas_element_id::hasElementId(request.info.arrow_id)
                                 ? snow_canvas_text_edit_geometry::automaticTextWidthLimit(
@@ -321,7 +320,7 @@ SnowTextLayoutSize measureResizeLayout(const ResizeLayoutMeasurementRequest& req
         }
         const snow_canvas_text_layout::TextMeasuredLayout measured =
             snow_canvas_text_layout::measureAutomaticTextLayout(text, request.baseFont, item,
-                                                                maximumWidth, zoom);
+                                                                maximumWidth);
         return SnowTextLayoutSize{
             qMax(1.0, measured.layout.width()),
             qMax(1.0, measured.layout.height()),
@@ -332,10 +331,10 @@ SnowTextLayoutSize measureResizeLayout(const ResizeLayoutMeasurementRequest& req
 
     const double measuredWidth =
         qMax(request.info.width,
-             snow_canvas_text_layout::measureMinimumWrappedWidth(request.baseFont, item, zoom));
+             snow_canvas_text_layout::measureMinimumWrappedWidth(request.baseFont, item));
     const snow_canvas_text_layout::TextMeasuredLayout measured =
         snow_canvas_text_layout::measureWrappedTextLayout(text, request.baseFont, item,
-                                                          measuredWidth, zoom);
+                                                          measuredWidth);
     return SnowTextLayoutSize{
         qMax(1.0, measuredWidth),
         qMax(1.0, measured.layout.height()),

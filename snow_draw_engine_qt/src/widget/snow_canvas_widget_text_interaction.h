@@ -145,9 +145,8 @@ class SnowCanvasWidgetTextInteraction final {
                                  const SnowCanvasDisplayCache& displayCache);
     ActiveResizeMeasurementState activeResizeMeasurementState(SnowRuntime runtime,
                                                               SnowViewport viewport) const;
-    ActiveResizeMeasurementResult
-    applyActiveResizeMeasurementIfNeeded(SnowRuntime runtime, SnowViewport viewport,
-                                         const SnowCanvasDisplayCache& displayCache);
+    ActiveResizeMeasurementResult applyActiveResizeMeasurementIfNeeded(SnowRuntime runtime,
+                                                                       SnowViewport viewport);
 
     CommitResult commit(SnowRuntime runtime, SnowViewport viewport, bool hasViewport,
                         SnowCanvasDisplayCache& displayCache, bool refocusWidget = true,

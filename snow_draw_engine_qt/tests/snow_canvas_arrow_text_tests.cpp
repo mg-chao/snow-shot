@@ -67,7 +67,7 @@ QImage paintTextContents(const SnowCanvasSceneItem& item, bool cached, double zo
             QColor(item.text_color.r, item.text_color.g, item.text_color.b, item.text_color.a));
         cursor.mergeCharFormat(format);
         painter.translate(rect.left(), rect.top() + layout.topOffset);
-        painter.scale(layout.resolution.scale, layout.resolution.scale);
+        painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
         snow_canvas_text_layout::drawDocument(painter, layout);
     }
     return image;

@@ -797,8 +797,8 @@ SnowCanvasWidgetTextInteraction::activeResizeMeasurementState(SnowRuntime runtim
 }
 
 SnowCanvasWidgetTextInteraction::ActiveResizeMeasurementResult
-SnowCanvasWidgetTextInteraction::applyActiveResizeMeasurementIfNeeded(
-    SnowRuntime runtime, SnowViewport viewport, const SnowCanvasDisplayCache& displayCache) {
+SnowCanvasWidgetTextInteraction::applyActiveResizeMeasurementIfNeeded(SnowRuntime runtime,
+                                                                      SnowViewport viewport) {
     ActiveResizeMeasurementResult result;
     const snow_canvas_commands::TextResizeMeasurementResult measurement =
         snow_canvas_commands::activeTextResizeMeasurement(runtime, viewport);
@@ -823,7 +823,6 @@ SnowCanvasWidgetTextInteraction::applyActiveResizeMeasurementIfNeeded(
         snow_canvas_text_measurement::ResizeLayoutMeasurementRequest{
             measurement.info,
             m_widget.font(),
-            displayCache.sceneInfo().camera_zoom,
             m_session.textEditingBounds(),
             completeText,
         });

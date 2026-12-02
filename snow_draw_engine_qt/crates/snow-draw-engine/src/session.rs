@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use snow_draw_engine_core::ErrorCode;
-use snow_draw_engine_document::Document;
+use snow_draw_engine_document::{
+    Document, TextData, TextLayoutSize, validate_text, validate_text_layout_size,
+};
 use snow_draw_engine_editor::PersistedEditorSession;
 use snow_draw_engine_model::DocumentModel;
 
@@ -13,6 +15,35 @@ const SERIAL_NUMBER_COUNTERS_SESSION_SCHEMA_VERSION: u32 = 9;
 pub const DOCUMENT_SESSION_SCHEMA_VERSION: u32 = 17;
 pub const DOCUMENT_HISTORY_SCHEMA_VERSION: u32 = 12;
 pub const MAX_DOCUMENT_SESSION_BYTES: usize = 16 * 1024 * 1024;
+
+pub type TextLayoutMeasurer<'a> = dyn FnMut(&TextData) -> Result<TextLayoutSize, ErrorCode> + 'a;
+
+fn migrate_text_layouts(
+    document: &mut Document,
+    history: &mut HistoryStore,
+    measure: Option<&mut TextLayoutMeasurer<'_>>,
+) -> Result<(), ErrorCode> {
+    let Some(measure) = measure.filter(|_| !document.canvas_text_layouts) else {
+        return Ok(());
+    };
+    let mut update = |text: &mut TextData| {
+        validate_text(text)?;
+        if text.layout.ink().is_none() || text.width() < 1.0 {
+            return Ok(());
+        }
+        let layout = measure(text)?;
+        // Keep the saved position and wrap width. In particular, bound text must
+        // stay centered on its owner through history replay.
+        text.layout = validate_text_layout_size(
+            layout.with_wrap(text.width(), text.height().max(layout.height())),
+        )?;
+        Ok(())
+    };
+    document.update_text_layouts(&mut update)?;
+    history.update_text_layouts(&mut update)?;
+    document.canvas_text_layouts = true;
+    Ok(())
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -141,11 +172,20 @@ impl Engine {
         bytes: &[u8],
         config: RuntimeEngineConfig,
     ) -> Result<Self, ErrorCode> {
+        Self::restore_session_with_text_layouts(bytes, config, None)
+    }
+
+    pub fn restore_session_with_text_layouts(
+        bytes: &[u8],
+        config: RuntimeEngineConfig,
+        measure: Option<&mut TextLayoutMeasurer<'_>>,
+    ) -> Result<Self, ErrorCode> {
         let mut session: DocumentSession = deserialize_drawing(bytes, DrawingPayloadKind::Session)?;
         if !(1..=DOCUMENT_SESSION_SCHEMA_VERSION).contains(&session.schema_version) {
             return Err(ErrorCode::Unsupported);
         }
 
+        migrate_text_layouts(&mut session.document, &mut session.history, measure)?;
         let model = DocumentModel::from_document(session.document)?;
         session.history.normalize_angle_invariants()?;
         session.history.validate_session(&model)?;
@@ -184,11 +224,20 @@ impl Engine {
         bytes: &[u8],
         config: RuntimeEngineConfig,
     ) -> Result<Self, ErrorCode> {
+        Self::restore_history_with_text_layouts(bytes, config, None)
+    }
+
+    pub fn restore_history_with_text_layouts(
+        bytes: &[u8],
+        config: RuntimeEngineConfig,
+        measure: Option<&mut TextLayoutMeasurer<'_>>,
+    ) -> Result<Self, ErrorCode> {
         let mut history: DocumentHistory = deserialize_drawing(bytes, DrawingPayloadKind::History)?;
         if !(1..=DOCUMENT_HISTORY_SCHEMA_VERSION).contains(&history.schema_version) {
             return Err(ErrorCode::Unsupported);
         }
 
+        migrate_text_layouts(&mut history.document, &mut history.history, measure)?;
         let model = DocumentModel::from_document(history.document)?;
         history.history.normalize_angle_invariants()?;
         history.history.validate_session(&model)?;
@@ -208,8 +257,16 @@ impl Engine {
         &mut self,
         bytes: &[u8],
     ) -> Result<crate::MutationResult, ErrorCode> {
+        self.replace_history_with_text_layouts(bytes, None)
+    }
+
+    pub fn replace_history_with_text_layouts(
+        &mut self,
+        bytes: &[u8],
+        measure: Option<&mut TextLayoutMeasurer<'_>>,
+    ) -> Result<crate::MutationResult, ErrorCode> {
         let replacement =
-            Self::from_serialized_document_history_with_config(bytes, self.config.clone())?;
+            Self::restore_history_with_text_layouts(bytes, self.config.clone(), measure)?;
         self.style_preview = None;
         self.model = replacement.model;
         self.history = replacement.history;

@@ -736,8 +736,8 @@ void SnowCanvasWidget::Impl::applyInputProcessResult(
 
 bool SnowCanvasWidget::Impl::applyActiveTextResizeMeasurementIfNeeded() {
     SnowCanvasWidgetTextInteraction::ActiveResizeMeasurementResult result =
-        textInteraction.applyActiveResizeMeasurementIfNeeded(
-            runtimeBinding.engine(), runtimeBinding.viewportHandle(), displayState.displayCache());
+        textInteraction.applyActiveResizeMeasurementIfNeeded(runtimeBinding.engine(),
+                                                             runtimeBinding.viewportHandle());
     if (!result.success) {
         return false;
     }

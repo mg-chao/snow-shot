@@ -537,6 +537,35 @@ impl From<SnowTextLayoutSize> for TextLayoutSize {
     }
 }
 
+pub(crate) fn measure_restored_text(
+    callback: SnowTextLayoutMeasurer,
+    text: &snow_draw_engine::TextData,
+) -> Result<TextLayoutSize, snow_draw_engine::ErrorCode> {
+    let family = text.font_family.as_deref().unwrap_or_default();
+    let item = SnowSceneDisplayItem {
+        kind: SnowSceneDisplayItemKind::Text,
+        width: text.width(),
+        font_size: text.font_size,
+        text_bold: u8::from(text.bold),
+        text_italic: u8::from(text.italic),
+        text_horizontal_align: snow_document_text_horizontal_align_from_rust(text.horizontal_align),
+        text_utf8: text.text.as_ptr().cast(),
+        text_utf8_len: text.text.len() as u32,
+        font_family_utf8: family.as_ptr().cast(),
+        font_family_utf8_len: family.len() as u32,
+        ..Default::default()
+    };
+    let mut measured = SnowTextLayoutSize::default();
+    if unsafe { callback(&item, &mut measured) } == 0 {
+        return Err(snow_draw_engine::ErrorCode::Internal);
+    }
+    let layout = snow_draw_engine_document::validate_text_layout_size(measured.into())?;
+    if layout.ink().is_none() {
+        return Err(snow_draw_engine::ErrorCode::InvalidArgument);
+    }
+    Ok(layout)
+}
+
 impl From<SnowTextLayoutOverride> for TextLayoutOverride {
     fn from(value: SnowTextLayoutOverride) -> Self {
         Self {

@@ -94,7 +94,7 @@ void renderSelectedText(QPainter& painter, const SnowSceneDisplayItem& item, con
     painter.translate(centerView);
     painter.rotate(item.rotation * kRadiansToDegrees);
     painter.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
-    painter.scale(layout.resolution.scale, layout.resolution.scale);
+    painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
     painter.setOpacity(qBound(0.0, item.opacity, 1.0));
     for (const QRectF& documentRect : documentRects) {
         painter.save();
@@ -132,7 +132,7 @@ void renderCaret(QPainter& painter, const SnowSceneDisplayItem& item, const QStr
     painter.translate(centerView);
     painter.rotate(item.rotation * kRadiansToDegrees);
     painter.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
-    painter.scale(layout.resolution.scale, layout.resolution.scale);
+    painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
     painter.setPen(pen);
     painter.drawLine(QPointF(cursorRect.center().x(), cursorRect.top()),
                      QPointF(cursorRect.center().x(), cursorRect.bottom()));
@@ -159,14 +159,14 @@ void renderPreeditUnderline(QPainter& painter, const SnowSceneDisplayItem& item,
         underlineColor = QColor(0x1e, 0x1e, 0x1e);
     }
     QPen pen(underlineColor);
-    pen.setWidthF(qMax(1.0, layout.safeZoom) / layout.resolution.scale);
+    pen.setWidthF(qMax(1.0, layout.safeZoom) / layout.documentToViewScale());
     pen.setStyle(Qt::DashLine);
 
     painter.save();
     painter.translate(centerView);
     painter.rotate(item.rotation * kRadiansToDegrees);
     painter.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
-    painter.scale(layout.resolution.scale, layout.resolution.scale);
+    painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
     painter.setPen(pen);
     for (const QRectF& documentRect : documentRects) {
         const qreal y = documentRect.bottom() - 1.0;

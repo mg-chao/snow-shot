@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use snow_draw_engine_document::{
     DocumentDelta, ElementData, ElementId, FilterData, ImageStripTransaction, Operation,
-    SerialNumberData, SpotlightConfig, Transaction, WatermarkConfig,
+    SerialNumberData, SpotlightConfig, TextData, Transaction, WatermarkConfig,
 };
 use snow_draw_engine_editor::DocumentSyncSnapshot;
 use snow_draw_engine_model::{ApplyResult, DocumentModel};
@@ -217,6 +217,17 @@ impl HistoryStore {
         for entry in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
             entry.undo.normalize_angle_invariants()?;
             entry.redo.normalize_angle_invariants()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_text_layouts(
+        &mut self,
+        update: &mut impl FnMut(&mut TextData) -> Result<(), ErrorCode>,
+    ) -> Result<(), ErrorCode> {
+        for entry in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
+            entry.undo.update_text_layouts(update)?;
+            entry.redo.update_text_layouts(update)?;
         }
         Ok(())
     }
