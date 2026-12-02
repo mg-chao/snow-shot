@@ -38,6 +38,7 @@
 #include "screenshotpinneddragexport.h"
 #include "screenshotpinnedclickthroughgeometry.h"
 #include "snow_shot/presentation/components/overlaycontrolbutton.h"
+#include "snow_shot/presentation/components/overlayslider.h"
 #include "screenshotpinnedcontrolspresence.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"
@@ -798,78 +799,34 @@ class PinnedDecorationFrame final : public QFrame {
     ScreenshotPinnedShadowCache m_shadowCache;
 };
 
-QColor pinnedControlBackground(const QWidget* widget) {
-    const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(widget);
-    return theme.colorBgMask.isValid() ? theme.colorBgMask : QColor(0, 0, 0, 115);
-}
+using snow_shot::presentation::components::OverlaySlider;
 
-class PinnedOpacityEditor final : public QWidget {
+class PinnedOpacityEditor final : public OverlaySlider {
   public:
-    explicit PinnedOpacityEditor(int value) {
+    explicit PinnedOpacityEditor(int value) : OverlaySlider(custom_outlined_icons::Opacity()) {
         setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacityEditor"));
-        setFixedSize(screenshot_pinned_click_through::kOpacityEditorWidth,
-                     screenshot_pinned_click_through::kControlHeight);
-        auto* layout = new QHBoxLayout(this);
-        layout->setContentsMargins(12, 4, 12, 4);
-        layout->setSpacing(8);
-        layout->setAlignment(Qt::AlignCenter);
-        ScreenshotToolPaletteSliderEditorConfig config;
-        config.iconObjectName = QStringLiteral("screenshotPinnedClickThroughOpacityIcon");
-        config.sliderObjectName = QStringLiteral("screenshotPinnedClickThroughOpacitySlider");
-        config.accessibleName =
-            QString::fromUtf8(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity"));
-        config.sliderTooltip =
-            QString::fromUtf8(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust opacity"));
-        config.iconRef = custom_outlined_icons::Opacity();
-        config.initialValue = value;
-        config.baseIconSize = 18;
-        config.baseSliderWidth = 96;
-        m_editor = createScreenshotToolPaletteSliderEditor(layout, this, config, {24, 18, 1.0});
-        adqt::widgets::AdSlider::ComponentTokens tokens;
-        tokens.railBg = QColor(255, 255, 255, 80);
-        tokens.railHoverBg = QColor(255, 255, 255, 110);
-        tokens.trackBg = QColor(Qt::white);
-        tokens.trackHoverBg = QColor(Qt::white);
-        tokens.handleColor = QColor(Qt::white);
-        tokens.handleActiveColor = QColor(Qt::white);
-        tokens.handleActiveOutlineColor = QColor(255, 255, 255, 90);
-        m_editor.slider->setComponentTokens(tokens);
-        refreshIcon();
-        connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
-                this, [this] { update(); });
-    }
-
-    adqt::widgets::AdSlider* slider() const {
-        return m_editor.slider;
+        iconLabel()->setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacityIcon"));
+        slider()->setObjectName(QStringLiteral("screenshotPinnedClickThroughOpacitySlider"));
+        slider()->setRange(0, 100);
+        slider()->setValue(value);
+        slider()->setTooltipFormatter(
+            [](double percent) { return QStringLiteral("%1%").arg(qRound(percent)); });
+        slider()->setAccessibleDescription(QStringLiteral("%1%").arg(value));
+        const char* name = QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity");
+        configureScreenshotToolPaletteTooltip(iconLabel(), name);
+        configureScreenshotToolPaletteTooltip(
+            slider(), QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust opacity"));
+        setScreenshotToolPaletteAccessibleNameSource(slider(), name);
+        slider()->setAccessibleName(iconLabel()->accessibleName());
     }
 
   protected:
-    bool event(QEvent* event) override {
-        const bool result = QWidget::event(event);
-        if (event->type() == QEvent::DevicePixelRatioChange) {
-            refreshIcon();
-        } else if (event->type() == QEvent::LanguageChange) {
+    void changeEvent(QEvent* event) override {
+        OverlaySlider::changeEvent(event);
+        if (event->type() == QEvent::LanguageChange) {
             retranslateScreenshotToolPalette(this);
         }
-        return result;
     }
-
-    void paintEvent(QPaintEvent*) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(pinnedControlBackground(this));
-        painter.drawRoundedRect(rect(), height() / 2.0, height() / 2.0);
-    }
-
-  private:
-    void refreshIcon() {
-        if (m_editor.icon != nullptr) {
-            m_editor.icon->setPixmap(snow_shot::presentation::icons::renderTintedIconPixmap(
-                m_editor.iconRef, QSize(18, 18), devicePixelRatioF(), Qt::white));
-        }
-    }
-    ScreenshotToolPaletteSliderEditor m_editor;
 };
 
 using snow_shot::presentation::components::OverlayControlButton;

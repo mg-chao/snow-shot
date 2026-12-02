@@ -1,9 +1,12 @@
 #include "screenshotselectiontoolbarwidgets.h"
+#include "snow_shot/presentation/screenshotselectionlimits.h"
 #include "snow_shot/presentation/screenshotselectiontoolbarwidget.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "theme/theme_manager.h"
+#include "widgets/popover.h"
 #include "widgets/select.h"
+#include "widgets/slider.h"
 
 #include <QApplication>
 #include <QAbstractEventDispatcher>
@@ -69,13 +72,16 @@ class NoOpSelectionToolbarCommands final : public ScreenshotSelectionToolbarComm
         lastAdjustment = {minDx, minDy, maxDx, maxDy};
         ++interactionCount;
     }
-    void adjustSelectionEffectsFromWheel(int, int) override {
+    void adjustSelectionEffectsFromWheel(int radius, int width) override {
+        effectWheelEdits.emplace_back(radius, width);
         ++interactionCount;
     }
-    void setSelectionCornerRadiusFromToolbar(int) override {
+    void setSelectionCornerRadiusFromToolbar(int value) override {
+        radiusEdits.push_back(value);
         ++interactionCount;
     }
-    void setSelectionEffectWidthFromToolbar(int) override {
+    void setSelectionEffectWidthFromToolbar(int value) override {
+        widthEdits.push_back(value);
         ++interactionCount;
     }
     void setSelectionToolbarHovered(bool hovered) override {
@@ -90,6 +96,9 @@ class NoOpSelectionToolbarCommands final : public ScreenshotSelectionToolbarComm
     }
 
     std::vector<int> lastAdjustment;
+    std::vector<int> radiusEdits;
+    std::vector<int> widthEdits;
+    std::vector<QPoint> effectWheelEdits;
     int interactionCount = 0;
     int lockToggleCount = 0;
     int resizeModalCount = 0;
@@ -868,6 +877,194 @@ void prepareRatioPointerFixture(QWidget& host, adqt::widgets::AdSelect* select,
     sendLeave(select);
     select->hidePopup();
     commands.popupVisibility.clear();
+}
+
+void selectionEffectSliderPopoversFollowTheirControls() {
+    using adqt::widgets::AdPopover;
+    using adqt::widgets::AdSlider;
+    using namespace snow_shot::presentation;
+    NoOpSelectionToolbarCommands commands;
+    QWidget host(nullptr, Qt::FramelessWindowHint);
+    host.move(QApplication::primaryScreen()->availableGeometry().topLeft());
+    host.resize(640, 300);
+    ScreenshotSelectionToolbarWidget toolbar(commands, &host);
+    const QRect selection(50, 50, 320, 180);
+    toolbar.prewarm();
+    toolbar.setSelectionState(selection, false, 12, 7);
+    toolbar.moveContentTo(QPoint(24, 120));
+    const auto field = [&](const char* name) -> QLabel* {
+        for (QLabel* label : toolbar.findChildren<QLabel*>()) {
+            if (label->accessibleName() == QLatin1String(name))
+                return label;
+        }
+        return nullptr;
+    };
+    auto* radius = field("Corner radius");
+    auto* width = field("Shadow width");
+    require(radius && width && !radius->findChild<AdPopover*>() && !width->findChild<AdPopover*>(),
+            "prewarming and setting the selection must leave both effect popovers unallocated");
+    toolbar.setSelectionEditCapabilities(false, false);
+    toolbar.setCornerRadiusApplicable(false);
+    host.show();
+    host.raise();
+    toolbar.show();
+    QCoreApplication::processEvents();
+    const auto click = [](QWidget* widget) {
+        const QPoint local = widget->rect().center();
+        const QPoint global = widget->mapToGlobal(local);
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(widget, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QApplication::sendEvent(widget, &release);
+    };
+    toolbar.setSelectionEditCapabilities(true, true);
+    sendEnter(radius);
+    click(radius);
+    require(!radius->findChild<AdPopover*>(), "a custom region must not create a radius slider");
+    toolbar.setCornerRadiusApplicable(true);
+    sendEnter(radius);
+    QPointer<AdPopover> radiusPopup = radius->findChild<AdPopover*>();
+    require(radiusPopup && radiusPopup->isVisible() && !width->findChild<AdPopover*>(),
+            "hovering the radius must create only its own popover");
+    const auto checkEditor = [&](AdPopover* popup, QLabel* trigger, int value, int maximum) {
+        auto* editor = popup->contentWidget();
+        auto* slider = editor ? editor->findChild<AdSlider*>() : nullptr;
+        require(slider && slider->value() == value && slider->minimum() == 0 &&
+                    slider->maximum() == maximum && slider->singleStep() == 1 &&
+                    slider->accessibleName() == trigger->accessibleName(),
+                "the slider must reflect the field's name, current value and integer limits");
+        require(editor->size() == QSize(152, 32) && slider->size() == QSize(96, 24) &&
+                    !popup->arrowVisible() && popup->placement() == AdPopover::Placement::Top &&
+                    editor->mapToGlobal(editor->rect().bottomLeft()).y() <
+                        trigger->mapToGlobal(QPoint()).y(),
+                "the click-through slider capsule must open above the triggering field");
+        QWidget* surface = popup->surfaceWidget();
+        const QPoint sample = editor->mapTo(surface, QPoint(editor->width() / 2, 2));
+        const QColor background = renderWidget(surface, QWidget::DrawChildren).pixelColor(sample);
+        require(background.alpha() > 0 && background.alpha() < 255 && background.lightness() < 128,
+                "the popup surface must preserve the slider's translucent dark background");
+        require(
+            toolbar.containsInteractiveGlobalPoint(slider->mapToGlobal(slider->rect().center())) &&
+                commands.toolbarHovered && !commands.popupVisibility.empty() &&
+                commands.popupVisibility.back(),
+            "the popover must count as toolbar input and retain the selection preview");
+        return slider;
+    };
+    QPointer<AdSlider> radiusSlider =
+        checkEditor(radiusPopup, radius, 12, kScreenshotSelectionCornerRadiusMax);
+    const auto wheel = [](QWidget* widget, const QPoint& pixels, const QPoint& angle) {
+        const QPoint local = widget->rect().center();
+        QWheelEvent event(local, widget->mapToGlobal(local), pixels, angle, Qt::NoButton,
+                          Qt::NoModifier, Qt::ScrollUpdate, false);
+        QApplication::sendEvent(widget, &event);
+        require(event.isAccepted(), "the effect slider must consume vertical wheel input");
+    };
+    const auto radiusFeedback =
+        QObject::connect(radiusSlider, &AdSlider::valueChanged, &toolbar, [&](double value) {
+            toolbar.setSelectionState(selection, false, qRound(value), 7);
+        });
+    const int initialLabelWidth = radius->width();
+    const QPoint trackOrigin = radiusSlider->mapToGlobal(QPoint());
+    const QPoint trackCenter = radiusSlider->rect().center();
+    const QPoint pressed = radiusSlider->mapToGlobal(trackCenter);
+    QMouseEvent press(QEvent::MouseButtonPress, trackCenter, pressed, Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(radiusSlider, &press);
+    const int pressedRadius = qRound(radiusSlider->value());
+    require(radiusSlider->sliderDown() &&
+                commands.radiusEdits == std::vector<int>({pressedRadius}) &&
+                radius->width() > initialLabelWidth && commands.widthEdits.empty(),
+            "pressing the track must apply the new radius and widen its label during the drag");
+    radiusPopup->refreshPopupLayout();
+    require(radiusSlider->mapToGlobal(QPoint()) == trackOrigin,
+            "the slider track must stay in place when its trigger grows during a drag");
+    const QPoint moved = pressed + QPoint(1, 0);
+    QMouseEvent move(QEvent::MouseMove, radiusSlider->mapFromGlobal(moved), moved, Qt::NoButton,
+                     Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(radiusSlider, &move);
+    require(commands.radiusEdits.size() == 2 && commands.radiusEdits.back() > pressedRadius,
+            "dragging right after the label grows must continue to increase the radius");
+    QMouseEvent release(QEvent::MouseButtonRelease, radiusSlider->mapFromGlobal(moved), moved,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(radiusSlider, &release);
+    QObject::disconnect(radiusFeedback);
+    require(!radiusSlider->sliderDown() && radiusSlider->mapToGlobal(QPoint()) != trackOrigin,
+            "releasing the slider must align the popup with the resized trigger again");
+    wheel(radiusSlider, QPoint(), QPoint(0, -120));
+    toolbar.setSelectionState(selection, false, 25, 4);
+    require(radiusSlider->value() == 25 && commands.radiusEdits.size() == 2,
+            "external selection updates must move the thumb without sending another edit");
+    click(width);
+    QPointer<AdPopover> widthPopup = width->findChild<AdPopover*>();
+    require(widthPopup && widthPopup->isVisible() && !radiusPopup->isVisible() &&
+                commands.resizeModalCount == 0,
+            "clicking width must switch directly from the radius popover to the width popover");
+    QPointer<AdSlider> widthSlider =
+        checkEditor(widthPopup, width, 4, kScreenshotSelectionShadowWidthMax);
+    wheel(widthSlider, QPoint(0, 5), QPoint());
+    require(commands.effectWheelEdits == std::vector<QPoint>({QPoint(-1, 0), QPoint(0, 1)}) &&
+                commands.widthEdits.empty(),
+            "angle and pixel wheel input must adjust only the effect under the pointer");
+    widthSlider->setValue(31);
+    require(commands.widthEdits == std::vector<int>({31}) && commands.radiusEdits.size() == 2,
+            "the width slider must dispatch only the effect width");
+    toolbar.setBorderType(ScreenshotSelectionBorderType::Border);
+    toolbar.setSelectionState(selection, false, 25, 6);
+    require(widthSlider->accessibleName() == QStringLiteral("Border width") &&
+                widthPopup->surfaceWidget()->accessibleName() == widthSlider->accessibleName() &&
+                widthSlider->value() == 6 && commands.widthEdits.size() == 1,
+            "the open width slider must follow the active border type and its stored width");
+    toolbar.setPointerInteractionEnabled(false);
+    require(!widthPopup->isVisible() && !commands.toolbarHovered &&
+                !commands.popupVisibility.back(),
+            "a selection drag must immediately dismiss its width popover and release input");
+    toolbar.setPointerInteractionEnabled(true);
+    toolbar.setSelectionEditCapabilities(false, false);
+    click(radius);
+    require(!radiusPopup->isVisible(), "read-only selections must not open effect sliders");
+    toolbar.setSelectionEditCapabilities(true, true);
+    toolbar.moveContentTo(QPoint(24, 0));
+    click(radius);
+    require(radiusPopup->isVisible() && radiusPopup->contentWidget()->mapToGlobal(QPoint()).y() >
+                                            radius->mapToGlobal(radius->rect().bottomLeft()).y(),
+            "the popover must flip below its field when there is no room above the toolbar");
+    const QPoint thumb = radiusSlider->rect().center();
+    QMouseEvent drag(QEvent::MouseButtonPress, thumb, radiusSlider->mapToGlobal(thumb),
+                     Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(radiusSlider, &drag);
+    require(radiusSlider->sliderDown(), "the radius slider must accept a drag");
+    QEvent ungrab(QEvent::UngrabMouse);
+    QApplication::sendEvent(radiusSlider, &ungrab);
+    require(!radiusSlider->sliderDown() && !radiusPopup->anchorGlobalRect(),
+            "losing the mouse grab must end the drag and release the track");
+    QApplication::sendEvent(radiusSlider, &drag);
+    require(radiusSlider->sliderDown(), "the slider must accept a new drag after losing its grab");
+    toolbar.setCornerRadiusApplicable(false);
+    require(!radiusPopup->isVisible() && !radiusSlider->sliderDown() &&
+                !radiusPopup->anchorGlobalRect(),
+            "changing to a custom region must dismiss the radius popover and release its track");
+    toolbar.setCornerRadiusApplicable(true);
+    click(width);
+
+    const auto editsBeforeTeardown = commands.widthEdits;
+    QMetaObject::invokeMethod(
+        widthSlider, [widthSlider] { widthSlider->setValue(20); }, Qt::QueuedConnection);
+    toolbar.releaseCapturePopups();
+    require(!radiusPopup && !widthPopup && !commands.popupVisibility.back(),
+            "capture teardown must retire both popovers and release screenshot input");
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(!radiusSlider && !widthSlider && commands.widthEdits == editsBeforeTeardown,
+            "capture teardown must destroy both sliders and discard queued edits");
+    toolbar.resetForNewCapture();
+    toolbar.setSelectionState(selection, false, 3, 0);
+    click(radius);
+    radiusPopup = radius->findChild<AdPopover*>();
+    require(radiusPopup && radiusPopup->contentWidget()->findChild<AdSlider*>()->value() == 3 &&
+                !width->findChild<AdPopover*>(),
+            "the next capture must lazily open a fresh slider at its own value");
 }
 
 void prepareRatioKeyboardFixture(QWidget& host, adqt::widgets::AdSelect* select,
@@ -1805,6 +2002,7 @@ int main(int argc, char* argv[]) {
         return 0;
     }
     if (arguments.contains(QStringLiteral("--popup-regression-tests"))) {
+        selectionEffectSliderPopoversFollowTheirControls();
         aspectRatioPopupRecoversFromHoverMovement();
         aspectRatioTriggerInputStaysWithSelect();
         selectionQuickSetRefreshReleasesPreviousOptionsModel();
@@ -1823,6 +2021,7 @@ int main(int argc, char* argv[]) {
     smartSelectionDefersHiddenFieldsUntilEditing();
     smartSelectionToolbarIsClickThroughAcrossCaptureLifecycles();
     smartSelectionToolbarShedsNativeWindowForcedByNativeSiblingEmbed();
+    selectionEffectSliderPopoversFollowTheirControls();
     aspectRatioSelectSynchronizesWithoutDispatchingCommands();
     aspectRatioPopupFollowsPointerHover();
     aspectRatioPopupRecoversFromHoverMovement();

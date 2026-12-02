@@ -2377,6 +2377,21 @@ void terminalOverlayHideReleasesCapturePopupResources() {
     selectionToolbar->setSelectionEditCapabilities(true, true);
     selectionToolbar->setSelectionState(fixture.selection.pixelSelection(), false, 0, 0);
     fixture.coordinator.showSelectionToolbar();
+    QList<QPointer<QWidget>> effectPopupWidgets;
+    for (auto* label : selectionToolbar->findChildren<QLabel*>()) {
+        if (label->accessibleName() != QStringLiteral("Corner radius") &&
+            label->accessibleName() != QStringLiteral("Shadow width"))
+            continue;
+        const QPoint center = label->rect().center();
+        QMouseEvent press(QEvent::MouseButtonPress, center, label->mapToGlobal(center),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(label, &press);
+        auto* popup = label->findChild<adqt::widgets::AdPopover*>();
+        require(popup && popup->isVisible() && popup->contentWidget() && popup->surfaceWidget(),
+                "the selection effect must open its slider");
+        effectPopupWidgets << popup->contentWidget() << popup->surfaceWidget();
+    }
+    require(effectPopupWidgets.size() == 4, "both selection effect sliders must be exercised");
     select->showPopup();
     QPointer<QListView> ratioView = select->view();
     require(select->popupVisible() && ratioView->isVisible(),
@@ -2418,6 +2433,9 @@ void terminalOverlayHideReleasesCapturePopupResources() {
     require(!ratioView && !groupSurface && !groupNative && !colorSurface && !retiredPicker &&
                 completions == 0,
             "popup content, containers, and native handles must be released before export ends");
+    for (const auto& widget : effectPopupWidgets) {
+        require(!widget, "ending the capture must destroy each selection slider and its window");
+    }
     QEventLoop frameLoop;
     QTimer::singleShot(40, &frameLoop, &QEventLoop::quit);
     frameLoop.exec();
