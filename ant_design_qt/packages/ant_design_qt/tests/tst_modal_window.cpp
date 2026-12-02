@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QLabel>
 #include <QToolButton>
 #include <QWidget>
@@ -17,6 +18,7 @@
 
 #ifdef Q_OS_MACOS
 #import <AppKit/AppKit.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <objc/runtime.h>
 
 // adqt is linked statically. Count its AppKit feedback requests without playing audio.
@@ -658,6 +660,108 @@ class TstModalWindow : public QObject {
       [nativeOwner makeKeyAndOrderFront:nil];
       QVERIFY(orderedAbove(nativeOwner, nativeUnrelated));
     }
+  }
+
+  void macConfirmationStaysAboveStandaloneOwner() {
+    const bool cocoa = QGuiApplication::platformName() == QStringLiteral("cocoa");
+    const auto activationPolicy = NSApp.activationPolicy;
+    const auto restoreActivationPolicy = qScopeGuard([=] {
+      if (cocoa) [NSApp setActivationPolicy:activationPolicy];
+    });
+    if (cocoa) {
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    }
+    AdModal editor;
+    editor.setMode(AdModal::Mode::Window);
+    editor.setWindowModeDetached(true);
+    editor.setWindowModality(Qt::NonModal);
+    editor.setWindowTaskbarVisible(true);
+    editor.setWindowMinimizeButtonVisible(true);
+    editor.setWindowMaximizeButtonVisible(true);
+    editor.setWindowResizable(true);
+    editor.setWindowAlwaysOnTop(true);
+    editor.setWindowPreferredSize(QSize(640, 480));
+    editor.setClosePolicy(AdModal::ClosePolicy::Manual);
+    auto* editorButton = new QPushButton(QStringLiteral("Editor"));
+    editor.setContentWidget(editorButton);
+    editor.present();
+    QWidget* owner = editorButton->window();
+    QVERIFY(QTest::qWaitForWindowExposed(owner));
+
+    AdModal confirmation;
+    confirmation.setOwnerWindow(owner);
+    confirmation.setMode(AdModal::Mode::Window);
+    confirmation.setPreset(AdModal::Preset::Confirm);
+    confirmation.setCentered(true);
+    confirmation.setMaskVisible(false);
+    confirmation.setWindowTitle(QStringLiteral("Discard changes?"));
+    connect(&editor, &AdModal::closeRequested, &confirmation, [&] { confirmation.present(); });
+    owner->close();
+    QWidget* surface = visibleOverlaySurface(confirmation.windowTitle());
+    QVERIFY(surface);
+    QVERIFY(QTest::qWaitForWindowExposed(surface));
+
+    QSignalSpy editorClicks(editorButton, &QPushButton::clicked);
+    QTest::mouseClick(owner->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      editorButton->mapTo(owner, editorButton->rect().center()));
+    QCOMPARE(editorClicks.count(), 0);
+
+    if (cocoa) {
+      NSWindow* window = reinterpret_cast<NSView*>(surface->winId()).window;
+      NSWindow* nativeOwner = reinterpret_cast<NSView*>(owner->winId()).window;
+      QCOMPARE(window.level, nativeOwner.level);
+      QVERIFY(orderedAbove(window, nativeOwner));
+      [nativeOwner orderFrontRegardless];
+      QVERIFY(orderedAbove(window, nativeOwner));
+      QCOMPARE(NSApp.keyWindow, window);
+      QVERIFY(window.parentWindow == nil);
+      if (CGPreflightPostEventAccess()) {
+        const QPoint originalCursor = QCursor::pos();
+        const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(originalCursor); });
+        const QPoint click = owner->mapToGlobal(QPoint(25, owner->height() - 25));
+        QVERIFY(!surface->frameGeometry().contains(click));
+        const auto nativePoint = [](const QPoint& point) {
+          return NSMakePoint(point.x(), NSMaxY(NSScreen.screens.firstObject.frame) - point.y());
+        };
+        const auto topAt = [&](const QPoint& point) {
+          return [NSWindow windowNumberAtPoint:nativePoint(point) belowWindowWithWindowNumber:0];
+        };
+        QTRY_COMPARE(topAt(click), nativeOwner.windowNumber);
+        QTRY_COMPARE(topAt(surface->frameGeometry().center()), window.windowNumber);
+        const auto oldBeeps = blockedClickBeeps;
+        for (CGEventType type : {kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
+          CGEventRef event = CGEventCreateMouseEvent(
+              nullptr, type, CGPointMake(click.x(), click.y()), kCGMouseButtonLeft);
+          QVERIFY(event);
+          CGEventSetIntegerValueField(event, kCGMouseEventClickState, 1);
+          CGEventPost(kCGHIDEventTap, event);
+          CFRelease(event);
+        }
+        QTRY_COMPARE(blockedClickBeeps, oldBeeps + 1);
+        QCOMPARE(editorClicks.count(), 0);
+        QCOMPARE(window.parentWindow, nativeOwner);
+        QTRY_COMPARE(topAt(surface->frameGeometry().center()), window.windowNumber);
+        QCOMPARE(NSApp.keyWindow, window);
+        [nativeOwner orderFrontRegardless];
+        QVERIFY(orderedAbove(window, nativeOwner));
+      }
+    }
+
+    QPushButton independent(QStringLiteral("Independent"));
+    independent.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&independent));
+    QSignalSpy independentClicks(&independent, &QPushButton::clicked);
+    QTest::mouseClick(independent.windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      independent.rect().center());
+    QCOMPARE(independentClicks.count(), 1);
+
+    confirmation.reject();
+    if (cocoa) {
+      QVERIFY(reinterpret_cast<NSView*>(surface->winId()).window.parentWindow == nil);
+    }
+    QTest::mouseClick(owner->windowHandle(), Qt::LeftButton, Qt::NoModifier,
+                      editorButton->mapTo(owner, editorButton->rect().center()));
+    QCOMPARE(editorClicks.count(), 1);
   }
 
   void macBlockedClicksRequestFeedback() {
