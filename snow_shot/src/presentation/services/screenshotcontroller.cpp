@@ -4638,7 +4638,7 @@ ScreenshotSelectionImageOutput ScreenshotController::Impl::selectionImageOutput(
     auto snapshot = m_ocrController ? m_ocrController->imageSnapshot(style) : std::nullopt;
     if (snapshot) {
         snapshot->layoutCompaction = compaction;
-        if (style.backgroundOpacityPercent > 0) {
+        if (style.shouldRenderBackground()) {
             m_displaySession.forEachImageSource([&](qsizetype,
                                                     const CapturedDisplayModel& display) {
                 for (const auto& layer :

@@ -145,6 +145,19 @@ pub unsafe extern "C" fn snow_runtime_serialize_document_snapshot_bytes(
     serialize_runtime_bytes(runtime, out_bytes, Runtime::serialize_document_snapshot)
 }
 
+/// Serializes the document and its undo/redo history into an owned snapshot.
+///
+/// # Safety
+/// `runtime` must be live and `out_bytes` must be writable. Destroy the returned handle
+/// with `snow_serialized_bytes_destroy`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_serialize_document_history_bytes(
+    runtime: SnowRuntime,
+    out_bytes: *mut SnowSerializedBytes,
+) -> SnowError {
+    serialize_runtime_bytes(runtime, out_bytes, Runtime::serialize_document_history)
+}
+
 /// Canonical current-document JSON bytes for comparison, not a hash or a session.
 /// Excludes history, editor defaults, revisions and unused trailing element slots.
 ///
@@ -1042,7 +1055,7 @@ mod session_tests {
     }
 
     #[test]
-    fn current_content_bytes_are_owned_and_reject_bad_input() {
+    fn document_bytes_are_owned_and_reject_bad_input() {
         type Serialize = unsafe extern "C" fn(SnowRuntime, *mut SnowSerializedBytes) -> SnowError;
         unsafe {
             for (serialize, current_bytes) in [
@@ -1054,6 +1067,10 @@ mod session_tests {
                 (
                     snow_runtime_document_checkpoint_bytes as Serialize,
                     Runtime::document_checkpoint,
+                ),
+                (
+                    snow_runtime_serialize_document_history_bytes as Serialize,
+                    Runtime::serialize_document_history,
                 ),
             ] {
                 let mut runtime = std::ptr::null_mut();

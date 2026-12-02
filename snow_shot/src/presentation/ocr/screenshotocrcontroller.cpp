@@ -308,7 +308,7 @@ ScreenshotOcrController::ScreenshotOcrController(ScreenshotOcrControllerContext 
                     m_filteredCanvasRect, m_context.selection.resultStyle(), true);
                 if (snapshot) {
                     snapshot->layoutCompaction = m_context.selection.exportLayoutCompaction();
-                    if (snapshot->resultStyle.backgroundOpacityPercent > 0) {
+                    if (snapshot->resultStyle.shouldRenderBackground()) {
                         m_context.displaySession.forEachImageSource(
                             [&](qsizetype, const CapturedDisplayModel& display) {
                                 for (const auto& layer : screenshotDisplayImageLayers(

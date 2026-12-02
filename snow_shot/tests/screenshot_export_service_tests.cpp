@@ -17,6 +17,9 @@
 #include <QBuffer>
 #include <QEventLoop>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMouseEvent>
 #include <QObject>
 #include <QTimer>
@@ -24,6 +27,7 @@
 #include <QScopeGuard>
 #include <QColorSpace>
 
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <utility>
@@ -783,6 +787,69 @@ void exportWorkerReleasesSharedDerivedContours() {
     }
 }
 
+void flattenedExportsIgnoreOversizedHistory() {
+    ExportFixture fixture;
+    require(fixture.isValid(), "oversized history export fixture must initialize");
+    auto& runtime = fixture.runtime();
+    auto& service = fixture.service();
+    QJsonArray points;
+    for (int i = 0; i < 8192; ++i)
+        points.append(QJsonArray{10.0 + double(i) / 8192 * 50.0, 30.0 + std::sin(i * 0.07) * 20.0});
+    const auto stroke =
+        QJsonDocument(QJsonObject{{QStringLiteral("version"), 1},
+                                  {QStringLiteral("operations"),
+                                   QJsonArray{QJsonObject{
+                                       {QStringLiteral("type"), QStringLiteral("freehand")},
+                                       {QStringLiteral("points"), points}}}}})
+            .toJson(QJsonDocument::Compact);
+    // The deleted strokes remain in the undo history and exceed the full-session limit.
+    for (int round = 0; round < 24; ++round) {
+        require(!runtime.applyAnnotationTransaction(stroke).isEmpty(),
+                "create a historical stroke");
+        SnowCanvasRuntimeEditor editor(runtime);
+        require(editor.deleteAllElements(), "delete the historical stroke");
+    }
+    const auto annotation = QByteArrayLiteral(
+        R"({"version":1,"operations":[{"type":"rectangle","bounds":[12,14,16,10],"style":{"fill":[255,0,255,255],"stroke":[0,0,0,0]}}]})");
+    require(!runtime.applyAnnotationTransaction(annotation).isEmpty(),
+            "commit a visible annotation");
+    require(runtime.serializeDocumentSession().isEmpty() &&
+                !runtime.serializeDocumentSnapshot().isEmpty(),
+            "fixture exceeds the full-session limit with a small current document");
+
+    const QRect selection(5, 6, 40, 30);
+    const auto capture = fixture.displaySnapshot();
+    const auto expected =
+        runtime.renderToImage(selection, selection.size(), {{capture, QRectF(capture.rect())}});
+    require(!expected.isNull() && !hasSamePixels(expected, capture.copy(selection)),
+            "reference image must include the current annotation");
+
+    const auto saved = waitForResult(
+        [&](QObject* receiver, auto callback) {
+            return service.requestSelectionResult(selection, {}, receiver, std::move(callback));
+        },
+        [](QImage image) { return image; });
+    require(hasSamePixels(saved, expected),
+            "image export preserves annotations with large history");
+
+    const auto copied = waitForResult(
+        [&](QObject* receiver, auto callback) {
+            return service.requestSelectionClipboard(selection, {}, receiver, std::move(callback));
+        },
+        [](ScreenshotSelectionClipboardResult result) {
+            require(result.isValid(),
+                    "clipboard export prepares a valid payload with large history");
+            return std::move(result.image);
+        });
+    require(hasSamePixels(copied, expected),
+            "clipboard export preserves annotations with large history");
+
+    const auto pin = service.preparePinnedSelection(selection, {});
+    require(pin.has_value(), "prepare the flattened pin request");
+    require(hasSamePixels(waitForPinnedResult(service, *pin), expected),
+            "flattened pin preserves annotations with large history");
+}
+
 void exportWorkerReleasesDocumentSnapshotsBeforeCompletion() {
     ExportFixture fixture;
     const QRect selection(0, 0, 40, 30);
@@ -1202,6 +1269,7 @@ int main(int argc, char** argv) {
     selectionClipboardSnapshotsExportSettings();
     fractionalDpiExportsPreserveCapturePixels();
     exportWorkerReleasesSharedDerivedContours();
+    flattenedExportsIgnoreOversizedHistory();
     exportWorkerReleasesDocumentSnapshotsBeforeCompletion();
     compoundExportsSnapshotTheirGeometry();
     compoundExportsPreserveAnnotationsInGaps();

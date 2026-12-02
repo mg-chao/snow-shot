@@ -42,6 +42,11 @@ struct ScreenshotResultStyle {
     [[nodiscard]] QColor effectColor() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderColor : shadowColor;
     }
+
+    // A plain rectangle covers the entire result, including transparent selected pixels.
+    [[nodiscard]] bool shouldRenderBackground() const {
+        return backgroundOpacityPercent > 0 && (region || cornerRadius > 0 || effectWidth() > 0);
+    }
 };
 
 inline QByteArray encodeScreenshotResultStyle(const ScreenshotResultStyle& style) {
