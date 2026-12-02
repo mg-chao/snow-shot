@@ -77,7 +77,6 @@ constexpr int kSequenceNumberTrailingSpacing = 4;
 constexpr int kSequenceNumberInputWidth = 64;
 constexpr int kWatermarkTextWidth = 135;
 constexpr int kWatermarkEditorWidth = 320;
-constexpr QChar kWatermarkLineBreak = u'↵';
 constexpr int kWatermarkTemplateActionWidth = 32;
 constexpr int kWatermarkTemplateActionIconSize = 16;
 constexpr int kOpacitySliderWidth = 96;
@@ -87,45 +86,39 @@ constexpr double kFontSizeSliderMaximum = 83.0;
 constexpr double kMinWatermarkFontSize = snow_canvas_style_limits::minimumFontSize;
 constexpr double kMaxWatermarkFontSize = snow_canvas_style_limits::maximumWatermarkFontSize;
 
-QString watermarkToolbarValue(const QString& value) {
-    return snowCanvasNormalizeWatermarkLineBreaks(value).replace(u'\n', kWatermarkLineBreak);
-}
-
-QString watermarkTemplateToolbarValue(const QString& value) {
+QString encodeWatermarkToolbarText(const QString& value) {
     QString summary;
+    summary.reserve(value.size());
     qsizetype backslashes = 0;
     for (QChar character : snowCanvasNormalizeWatermarkLineBreaks(value)) {
-        if (character == u'\\') {
-            ++backslashes;
-        } else {
-            if (character == u'\n' || character == kWatermarkLineBreak) {
-                // Escape only next to a marker so ordinary backslashes stay readable.
-                summary.append(QString(backslashes + (character == kWatermarkLineBreak), u'\\'));
-                character = kWatermarkLineBreak;
-            }
-            backslashes = 0;
+        // Double literal backslashes only before 'n' or a newline so other paths stay readable.
+        if (backslashes > 0 && (character == u'n' || character == u'\n')) {
+            summary.append(QString(backslashes, u'\\'));
         }
-        summary.append(character);
+        if (character == u'\n') {
+            summary.append(QStringLiteral("\\n"));
+        } else {
+            summary.append(character);
+        }
+        backslashes = character == u'\\' ? backslashes + 1 : 0;
     }
     return summary;
 }
 
-QString watermarkTemplateValueFromToolbar(const QString& summary) {
+QString decodeWatermarkToolbarText(const QString& summary) {
     QString value;
+    value.reserve(summary.size());
     qsizetype backslashes = 0;
     for (QChar character : snowCanvasNormalizeWatermarkLineBreaks(summary)) {
-        if (character == u'\\') {
-            ++backslashes;
-        } else {
-            if (character == kWatermarkLineBreak) {
-                value.chop((backslashes + 1) / 2);
-                if (backslashes % 2 == 0) {
-                    character = u'\n';
-                }
+        if (character == u'n' && backslashes > 0) {
+            // Each pair is one literal backslash. An unpaired backslash starts the newline.
+            value.chop((backslashes + 1) / 2);
+            if (backslashes % 2 != 0) {
+                character = u'\n';
             }
-            backslashes = 0;
         }
         value.append(character);
+        backslashes = character == u'\\' ? backslashes + 1 : 0;
     }
     return value;
 }
@@ -4305,7 +4298,7 @@ void ScreenshotToolPaletteStyleControls::updateWatermarkTextSummary() {
     if (m_watermarkTextEdit == nullptr) {
         return;
     }
-    const QString summary = watermarkToolbarValue(
+    const QString summary = encodeWatermarkToolbarText(
         m_watermarkTextDraft ? m_watermarkTextDraft->text : m_state.m_watermarkConfig.text);
     const QSignalBlocker blocker(m_watermarkTextEdit);
     m_watermarkTextEdit->setText(summary);
@@ -4406,6 +4399,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
     m_watermarkTextEdit = new adqt::widgets::AdLineEdit(controls);
     layout->addWidget(m_watermarkTextEdit);
     m_watermarkTextEdit->setReadOnly(true);
+    m_watermarkTextEdit->setMaxLength(std::numeric_limits<int>::max());
     m_watermarkTextEdit->setFocusPolicy(Qt::ClickFocus);
     m_watermarkTextEdit->setObjectName(QStringLiteral("screenshotWatermarkTextEdit"));
     m_watermarkTextEdit->setProperty("screenshotStyleEditorRoot", true);
@@ -4610,13 +4604,29 @@ QWidget* ScreenshotToolPaletteStyleControls::buildWatermarkFamily(
                          syncWatermarkTemplateEditorValue(templateValue);
                          setWatermarkTemplateValue(templateValue);
                      });
-    if (m_watermarkTemplateSelect->lineEdit() != nullptr) {
-        QObject::connect(m_watermarkTemplateSelect->lineEdit(), &QLineEdit::textEdited,
-                         m_watermarkTemplateCallbackContext, [this](const QString& templateValue) {
-                             auto* editor = m_watermarkTemplateSelect->lineEdit();
-                             const QString value = watermarkTemplateValueFromToolbar(templateValue);
-                             const int cursor = editor->cursorPosition();
+    if (auto* editor = m_watermarkTemplateSelect->lineEdit()) {
+        editor->setMaxLength(std::numeric_limits<int>::max());
+        m_watermarkTemplateEditCursor.reset();
+        // AdSelect may open its popup and select all before our textEdited handler runs.
+        QObject::connect(m_watermarkTemplateSelect, &adqt::widgets::AdSelect::searchTextChanged,
+                         m_watermarkTemplateCallbackContext, [this, editor]() {
+                             m_watermarkTemplateEditCursor = editor->cursorPosition();
+                         });
+        QObject::connect(editor, &QLineEdit::textEdited, m_watermarkTemplateCallbackContext,
+                         [this, editor](const QString& summary) {
+                             const QString value = decodeWatermarkToolbarText(summary);
+                             int cursor =
+                                 m_watermarkTemplateEditCursor.value_or(editor->cursorPosition());
+                             m_watermarkTemplateEditCursor.reset();
                              syncWatermarkTemplateEditorValue(value);
+                             const QString displayed = editor->text();
+                             if (displayed != summary) {
+                                 // A multiline paste can expand the text before the caret.
+                                 const QString prefix =
+                                     decodeWatermarkToolbarText(summary.left(cursor));
+                                 cursor = static_cast<int>(std::min(
+                                     encodeWatermarkToolbarText(prefix).size(), displayed.size()));
+                             }
                              editor->setCursorPosition(cursor);
                              setWatermarkTemplateValue(value);
                          });
@@ -7474,7 +7484,7 @@ void ScreenshotToolPaletteStyleControls::syncWatermarkTemplateEditorValue(
     if (m_watermarkTemplateSelect == nullptr) {
         return;
     }
-    const QString summary = watermarkTemplateToolbarValue(templateValue);
+    const QString summary = encodeWatermarkToolbarText(templateValue);
     const QString tooltip = watermarkFieldTooltip(watermarkTemplateText("Template"), summary);
     const QSignalBlocker blocker(m_watermarkTemplateSelect);
     m_watermarkTemplateSelect->setCurrentValue(summary);
@@ -7529,7 +7539,7 @@ void ScreenshotToolPaletteStyleControls::refreshWatermarkTemplateOptions() {
         option.label = watermarkTemplate.name;
         option.group = watermarkTemplateText("Template");
         option.metadata.insert(QStringLiteral("__selectedText"),
-                               watermarkTemplateToolbarValue(watermarkTemplate.value));
+                               encodeWatermarkToolbarText(watermarkTemplate.value));
         options.push_back(option);
     }
 

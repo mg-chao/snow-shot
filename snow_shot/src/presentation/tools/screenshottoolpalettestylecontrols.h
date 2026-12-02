@@ -701,6 +701,7 @@ class ScreenshotToolPaletteStyleControls final {
     std::unique_ptr<ScreenshotToolPaletteTextEmphasisEditor> m_watermarkEmphasisEditor;
     std::unique_ptr<ScreenshotToolPaletteIconOptionEditor> m_watermarkAlignmentEditor;
     adqt::widgets::AdSelect* m_watermarkTemplateSelect = nullptr;
+    std::optional<int> m_watermarkTemplateEditCursor;
     QPointer<QObject> m_watermarkTemplateCallbackContext;
     QPointer<QListView> m_watermarkTemplateView;
     QLabel* m_watermarkTemplateEmptyLabel = nullptr;

@@ -1247,7 +1247,7 @@ void watermarkContentEditsPersistOnlyCommittedFields() {
     const QString text = QStringLiteral("版权所有 © 雪\n\nSecond line\n");
     editor.editText(text);
     const QString templateValue = QStringLiteral("  {text}\n{YYYY-MM-DD_HH-mm-ss}  ");
-    editor.editTemplate(QStringLiteral("  {text}↵{YYYY-MM-DD_HH-mm-ss}  "));
+    editor.editTemplate(QStringLiteral(R"(  {text}\n{YYYY-MM-DD_HH-mm-ss}  )"));
     require(editor.binding.lastSaveSucceeded() == true &&
                 settings.content() == snow_shot::storage::WatermarkContent{text, templateValue} &&
                 editor.canvas.canvasWatermarkConfig().text == text &&
