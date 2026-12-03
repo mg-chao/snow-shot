@@ -211,9 +211,11 @@ void commandBehavior() {
     std::filesystem::remove(batch);
 
     menuPreference.mode = ShellContextMenuMode::Disabled;
+    PWSTR title = nullptr;
     require(command->GetState(valid.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN &&
+                FAILED(command->GetTitle(valid.Get(), &title)) && !title &&
                 command->Invoke(valid.Get(), nullptr) == E_ACCESSDENIED && launchCount == 1,
-            "disabling hides an existing command and prevents stale menu invocations");
+            "disabling hides an existing command even when Explorer asks for its title");
     menuPreference.mode = ShellContextMenuMode::ImageAndDocumentFiles;
     require(command->GetState(valid.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED,
             "reenabling is visible without recreating the command or restarting Explorer");
@@ -257,7 +259,6 @@ void commandBehavior() {
     require(command->Invoke(valid.Get(), nullptr) == launchResult,
             "process launch failure propagates to Explorer");
 
-    PWSTR title = nullptr;
     require(command->GetTitle(nullptr, &title) == S_OK && title && title[0] != L'\0',
             "command title loads from the package's localized native resources");
     const std::wstring unassignedTitle(title);
@@ -335,7 +336,10 @@ std::wstring titleResource(HMODULE module, WORD language) {
     return std::wstring(text + 1, static_cast<size_t>(*text));
 }
 
-void localizedTitles(HMODULE module, IExplorerCommand* command) {
+void localizedTitles(HMODULE module) {
+    ComPtr<IExplorerCommand> command;
+    require(createEditCommand(module, captureLaunch, &command, readMenuPreference) == S_OK,
+            "create a visible command with the DLL's native resources");
     ULONG count = 0;
     ULONG size = 0;
     require(GetThreadPreferredUILanguages(MUI_LANGUAGE_NAME, &count, nullptr, &size) != FALSE,
@@ -365,11 +369,8 @@ void localizedTitles(HMODULE module, IExplorerCommand* command) {
                     title == titleResource(module, language),
                 "the actual command follows Windows preferred UI language and fallback ordering");
         CoTaskMemFree(title);
-        ComPtr<IExplorerCommand> assigned;
-        require(createEditCommand(module, captureLaunch, &assigned, readMenuPreference) == S_OK,
-                "create a command with the saved access key and the DLL's native resources");
         menuPreference.actions[0] = 'E';
-        require(assigned->GetTitle(nullptr, &title) == S_OK && title &&
+        require(command->GetTitle(nullptr, &title) == S_OK && title &&
                     title == titleResource(module, language) + L" (&E)",
                 "every localized menu title keeps the assigned access key");
         CoTaskMemFree(title);
@@ -412,11 +413,7 @@ void packagedDll(const wchar_t* path) {
         require(command->GetIcon(nullptr, &icon) == S_OK && icon && icon == expectedIcon,
                 "DllMain captures the DLL's own module rather than the shell host executable");
         CoTaskMemFree(icon);
-        PWSTR title = nullptr;
-        require(command->GetTitle(nullptr, &title) == S_OK && title && title[0] != L'\0',
-                "actual DLL includes localized command title resources");
-        CoTaskMemFree(title);
-        localizedTitles(module, command.Get());
+        localizedTitles(module);
         require(canUnloadNow() == S_FALSE, "Explorer's live command keeps the actual DLL loaded");
     }
     require(canUnloadNow() == S_OK, "actual DLL unloads after Explorer releases its COM objects");
@@ -503,6 +500,9 @@ void groupedSelection() {
         parent->GetState(mixed.Get(), TRUE, &modernState) == S_OK && modernState == ECS_HIDDEN &&
             direct->GetState(mixed.Get(), TRUE, &modernState) == S_OK && modernState == ECS_ENABLED,
         "the modern menu receives leaf commands for its own app flyout");
+    PWSTR title = nullptr;
+    require(FAILED(parent->GetTitle(mixed.Get(), &title)) && !title,
+            "the classic submenu parent has no title in the modern menu");
     Microsoft::WRL::ComPtr<IObjectWithSelection> parentSelection, directSelection;
     require(parent.As(&parentSelection) == S_OK && direct.As(&directSelection) == S_OK &&
                 parentSelection->SetSelection(mixed.Get()) == S_OK &&
@@ -515,6 +515,8 @@ void groupedSelection() {
                 parent->GetState(mixed.Get(), TRUE, &state) == S_OK && state == ECS_ENABLED &&
                 direct->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,
             "merging publishes only the parent on document and mixed selections");
+    require(FAILED(direct->GetTitle(nullptr, &title)) && !title,
+            "a grouped classic action has no direct menu title");
     const auto outOfScope = Microsoft::WRL::Make<ShellItems>(
         std::vector<Entry>{{L"C:\\image.png"}, {L"C:\\other.bin"}});
     require(parent->GetState(outOfScope.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,
@@ -525,7 +527,6 @@ void groupedSelection() {
                 children->Clone(&clone) == S_OK && clone->Next(1, &compress, nullptr) == S_OK &&
                 clone->Skip(1) == S_FALSE && children->Reset() == S_OK,
             "the submenu enumerates exactly the two checked actions in settings order");
-    PWSTR title = nullptr;
     require(compress->GetTitle(nullptr, &title) == S_OK && title &&
                 std::wstring_view(title).ends_with(L" (&C)"),
             "submenu action preserves its access key");
@@ -555,6 +556,13 @@ void groupedSelection() {
     require(direct->GetState(text.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN &&
                 parent->GetState(mixed.Get(), TRUE, &state) == S_OK && state == ECS_HIDDEN,
             "an empty selection of actions hides both layouts");
+    require(FAILED(direct->GetTitle(text.Get(), &title)) && !title &&
+                FAILED(compress->GetTitle(text.Get(), &title)) && !title &&
+                FAILED(parent->GetTitle(mixed.Get(), &title)) && !title,
+            "removing actions suppresses titles of existing classic commands and submenus");
+    require(directSelection->SetSelection(nullptr) == S_OK &&
+                FAILED(direct->GetTitle(text.Get(), &title)) && !title,
+            "removing actions also suppresses titles in the modern menu");
     menuPreference = {};
 }
 
