@@ -4,7 +4,7 @@ use snow_memory::RasterBuffer;
 #[cfg(test)]
 mod tests;
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex,
@@ -19,8 +19,9 @@ use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
 use snow_recording_effects::RecordedEffects;
 use snow_recording_model::{
-    BundleAssetKind, FinalizedTimeline, InputStoreReader, PlaybackSpeed, RecordingBundleFooter,
-    RenderMetadata, VideoIndexReader, read_bundle_render_metadata, read_recording_bundle_footer,
+    BundleAssetKind, BundleAudioReader, FinalizedTimeline, InputStoreReader, PlaybackSpeed,
+    RecordingBundleFooter, RenderMetadata, VideoIndexReader, read_bundle_render_metadata,
+    read_recording_bundle_footer,
 };
 
 use crate::clip::{ClipExportOptions, ClipExportPlan, ClipSource, ClipVolume};
@@ -427,10 +428,8 @@ pub(crate) fn render_planned_video(
     let mut inputs = InputStoreReader::from_bundle(path)?
         .ok_or_else(|| decode("recording input timeline is missing"))?;
     let mut encoder_config = config.clone();
-    let software_threads = deferred_software_threads(
-        config,
-        crate::codec::auto_thread_count_from_physical_cores(),
-    );
+    let cores = crate::codec::auto_thread_count_from_physical_cores();
+    let software_threads = deferred_software_threads(config, cores);
     if let Some(threads) = software_threads
         && !encoder_config.prefer_hardware_h264
     {
@@ -448,6 +447,7 @@ pub(crate) fn render_planned_video(
         config,
         software_threads,
         output_hdr,
+        cores,
     ))?;
     let mut video = SequentialVideoSource::open(
         path,
@@ -782,14 +782,31 @@ fn deferred_conversion_threads(
     config: &StreamingEncoderConfig,
     software_threads: Option<u8>,
     output_hdr: bool,
+    cores: usize,
 ) -> u8 {
     // Share the measured automatic 4K/60 domain with the encoder policy. HDR
     // retains its P010 scaler; low-core machines retain the serial converter.
     if !output_hdr && config.fps == 60 && software_threads.is_some_and(|threads| threads >= 4) {
         4
     } else {
-        0
+        crate::frame_converter::offline_conversion_threads(config, output_hdr, cores)
     }
+}
+
+fn offline_screen_decode_threads(coded: (u32, u32), pictures: u64, cores: usize) -> u8 {
+    let pixels = u64::from(coded.0) * u64::from(coded.1);
+    // Small or sparsely updated sources have little decode work to overlap.
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        || cores < 6
+        || pictures < 8
+        || pixels < 256 * 256
+    {
+        return 1;
+    }
+    // Keep aggregate worker picture area within the existing four-worker 4K budget.
+    // Two workers were sufficient for smaller moving sources.
+    let max_workers = if pixels < 512 * 288 { 2 } else { 4 };
+    ((4 * 4096 * 2160) / pixels).clamp(1, max_workers) as u8
 }
 
 fn reusable_effect_frame(effects: &mut RecordedEffects, at_ms: u64) -> bool {
@@ -944,8 +961,23 @@ impl SequentialVideoSource {
     ) -> Result<Self> {
         let index = VideoIndexReader::from_bundle(path)?
             .ok_or_else(|| decode("clean source video index is missing"))?;
-        Self::open_indexed(path, index, timeline, hdr, coded, output, cancellation)
+        let decode_threads = offline_screen_decode_threads(
+            coded,
+            index.remaining(),
+            crate::codec::auto_thread_count_from_physical_cores(),
+        );
+        Self::open_indexed(
+            path,
+            index,
+            timeline,
+            hdr,
+            coded,
+            output,
+            cancellation,
+            decode_threads,
+        )
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_indexed(
         path: &Path,
         mut index: VideoIndexReader,
@@ -954,6 +986,7 @@ impl SequentialVideoSource {
         coded: (u32, u32),
         output: (u32, u32),
         cancellation: &CancellationToken,
+        decode_threads: u8,
     ) -> Result<Self> {
         check_cancel(cancellation)?;
         let input =
@@ -980,8 +1013,16 @@ impl SequentialVideoSource {
                 .rescale(stream.time_base(), (1, 1_000_000));
         index.seek_before(0)?;
         let time_base = stream.time_base();
-        let decoder = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
-            .map_err(|e| decode(e.to_string()))?
+        let mut context = ffmpeg::codec::context::Context::from_parameters(stream.parameters())
+            .map_err(|e| decode(e.to_string()))?;
+        if decode_threads > 1 {
+            crate::codec::configure_codec_threads(
+                &mut context,
+                decode_threads,
+                ffmpeg::codec::threading::Type::Frame,
+            );
+        }
+        let decoder = context
             .decoder()
             .video()
             .map_err(|e| decode(e.to_string()))?;
@@ -1203,8 +1244,8 @@ impl SequentialVideoSource {
 }
 
 struct PcmTrack {
-    file: BufReader<File>,
-    remaining: u64,
+    file: BundleAudioReader,
+    position: u64,
     id: String,
     channels: usize,
     bytes: Vec<u8>,
@@ -1227,7 +1268,7 @@ impl ExportAudioReplay {
     ) -> Result<Self> {
         if plan.speed == PlaybackSpeed::default() || config.audio.is_empty() {
             let mut original = AudioReplay::open(&plan.source.path, footer, config)?;
-            original.skip_samples(plan.audio.source_start)?;
+            original.skip_samples(plan.audio.source_start);
             return Ok(Self::Original(original));
         }
         Ok(Self::Retimed {
@@ -1259,15 +1300,12 @@ struct AudioReplay {
     mixed: Vec<i16>,
 }
 impl AudioReplay {
-    fn skip_samples(&mut self, samples: u64) -> Result<()> {
+    fn skip_samples(&mut self, samples: u64) {
         for source in &mut self.sources {
-            let bytes = samples
+            source.position = samples
                 .saturating_mul(source.channels as u64 * 2)
-                .min(source.remaining);
-            source.file.seek(SeekFrom::Current(bytes as i64))?;
-            source.remaining -= bytes;
+                .min(source.file.len());
         }
-        Ok(())
     }
     fn open(
         path: &Path,
@@ -1281,13 +1319,11 @@ impl AudioReplay {
                     return Err(decode("deferred PCM must be 48 kHz stereo"));
                 }
                 let asset = footer
-                    .asset(BundleAssetKind::AudioTrack, Some(&track.asset_id))
+                    .audio_track(&track.asset_id)
                     .ok_or_else(|| decode("source PCM asset missing"))?;
-                let mut file = File::open(path)?;
-                file.seek(SeekFrom::Start(asset.offset))?;
                 sources.push(PcmTrack {
-                    file: BufReader::with_capacity(crate::clip::audio::PCM_READ_BUFFER_BYTES, file),
-                    remaining: asset.len,
+                    file: BundleAudioReader::open(path, asset)?,
+                    position: 0,
                     id: track.track_id.clone(),
                     channels: usize::from(track.channels),
                     bytes: Vec::new(),
@@ -1315,9 +1351,12 @@ impl AudioReplay {
             for source in &mut self.sources {
                 source.bytes.resize(count * source.channels * 2, 0);
                 source.bytes.fill(0);
-                let read = (source.remaining as usize).min(source.bytes.len());
-                source.file.read_exact(&mut source.bytes[..read])?;
-                source.remaining -= read as u64;
+                let read =
+                    (source.file.len() - source.position).min(source.bytes.len() as u64) as usize;
+                source
+                    .file
+                    .read_exact_at(source.position, &mut source.bytes[..read])?;
+                source.position += read as u64;
                 source.samples.clear();
                 source.samples.extend(
                     source

@@ -8002,6 +8002,21 @@ void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
             }
         }
     }
+    auto* format =
+        range.findChild<adqt::widgets::AdSelect*>(QStringLiteral("screenRecordingTrimFormat"));
+    require(format, "the trim row has an export format selector");
+    format->setSizeAdjustPolicy(adqt::widgets::AdSelect::SizeAdjustPolicy::AdjustToCurrentText);
+    for (qreal scale : {1.0, 1.25, 1.5, 2.0}) {
+        adqt::widgets::AdControlScaleContext context;
+        context.logicalScale = scale;
+        range.commitControlScale(context);
+        for (const auto& option : format->options()) {
+            range.setExportFormat(option.value.toString(), true);
+            require(format->width() >= format->sizeHint().width(),
+                    "each export format label fits the trim selector at every toolbar scale");
+        }
+    }
+    range.setExportFormat(QStringLiteral("mp4"), false);
     visualHost.hide();
     range.commitControlScale({});
     ThemeManager::instance().setThemeMode(previousTheme);

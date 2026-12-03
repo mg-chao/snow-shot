@@ -20,7 +20,7 @@
 namespace {
 using namespace screenshot_action_toolbar;
 constexpr int HandleWidth = ControlSize / 2;
-constexpr int FormatWidth = 76;
+constexpr int FormatWidth = 96;
 constexpr int SpeedWidth = 72;
 constexpr int TrackGap = 4;
 constexpr quint32 MaxVolumePercent = 200;

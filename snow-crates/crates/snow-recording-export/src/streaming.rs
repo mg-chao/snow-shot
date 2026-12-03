@@ -1823,11 +1823,17 @@ impl StreamingEncoder {
             ));
         }
         ensure_video_frame_writable(&mut self.encode_frame)?;
-        self.scaler
-            .as_mut()
-            .ok_or_else(|| RecordingExportError::InvalidConfig("CPU scaler unavailable".into()))?
-            .run(frame, &mut self.encode_frame)
-            .map_err(|error| RecordingExportError::Encode(error.to_string()))?;
+        if let Some(converter) = self.frame_converter.as_mut() {
+            converter.convert_frame(frame, &mut self.encode_frame)?;
+        } else {
+            self.scaler
+                .as_mut()
+                .ok_or_else(|| {
+                    RecordingExportError::InvalidConfig("CPU scaler unavailable".into())
+                })?
+                .run(frame, &mut self.encode_frame)
+                .map_err(|error| RecordingExportError::Encode(error.to_string()))?;
+        }
         crate::hdr::frame(&mut self.encode_frame, false);
         let mut retained = ffmpeg::frame::Video::empty();
         let status =
@@ -3569,6 +3575,56 @@ mod tests {
                 "threaded conversion changed encoded BT.709 output"
             );
         }
+    }
+
+    #[test]
+    fn threaded_prepared_conversion_preserves_pictures_and_repeat_timestamps() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut outputs = Vec::new();
+        for workers in [0, 2] {
+            let path = directory.path().join(format!("prepared-{workers}.mp4"));
+            let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
+            (config.width, config.height) = (128, 96);
+            config.encode_threads = 1;
+            config.prefer_hardware_h264 = false;
+            let mut encoder = StreamingEncoder::builder(config)
+                .offline_output()
+                .create()
+                .unwrap();
+            encoder.configure_conversion_threads(workers).unwrap();
+            let mut source = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 128, 96);
+            let stride = source.stride(0);
+            for pts in 0..8 {
+                if pts % 2 != 0 {
+                    encoder.repeat_video_frame_at_pts(pts, true).unwrap();
+                    continue;
+                }
+                for (y, row) in source
+                    .data_mut(0)
+                    .chunks_exact_mut(stride)
+                    .take(96)
+                    .enumerate()
+                {
+                    for (x, pixel) in row[..128 * 4].chunks_exact_mut(4).enumerate() {
+                        pixel.copy_from_slice(&[
+                            (x * 2) as u8,
+                            (y * 2) as u8,
+                            (pts * 30) as u8,
+                            255,
+                        ]);
+                    }
+                }
+                let converted = encoder.prepare_rgba_video_frame(&source).unwrap();
+                encoder
+                    .push_prepared_video_frame_at_pts(pts, converted)
+                    .unwrap();
+            }
+            let report = encoder.finish_at_pts(8).unwrap();
+            assert_eq!(report.encoded_frames, 8);
+            assert_eq!(decoded_video_frame_count(&path), (8, 128, 96));
+            outputs.push(std::fs::read(path).unwrap());
+        }
+        assert_eq!(outputs[0], outputs[1]);
     }
 
     #[test]

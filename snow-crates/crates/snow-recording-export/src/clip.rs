@@ -410,15 +410,24 @@ pub struct VideoReader {
 
 impl VideoReader {
     pub fn open(source: ClipSource, hardware: bool) -> Result<Self> {
-        // Device creation and readback dominate tiny clips; some native decoders also
-        // accept undersized coded surfaces without producing valid pixels.
-        let hardware =
-            hardware && u64::from(source.canvas().0) * u64::from(source.canvas().1) >= 256 * 256;
+        Self::open_with_decoder(source, |_, _| (hardware, 2))
+    }
+
+    fn open_with_decoder(
+        source: ClipSource,
+        decode: impl FnOnce(&ClipSource, ffmpeg::codec::Id) -> (bool, u8),
+    ) -> Result<Self> {
         let input = open_input(&source.path)?;
         let stream = input
             .streams()
             .best(ffmpeg::media::Type::Video)
             .ok_or_else(|| media_error("missing video"))?;
+        let parameters = stream.parameters();
+        let (hardware, decode_threads) = decode(&source, parameters.id());
+        // Device creation and readback dominate tiny clips; some native decoders also
+        // accept undersized coded surfaces without producing valid pixels.
+        let hardware =
+            hardware && u64::from(source.canvas().0) * u64::from(source.canvas().1) >= 256 * 256;
         let source_offset_us = if let Some(metadata) = &source.metadata {
             let mut index = snow_recording_model::VideoIndexReader::from_bundle(&source.path)?
                 .ok_or_else(|| media_error("clean source has no video index"))?;
@@ -433,10 +442,10 @@ impl VideoReader {
             0
         };
         let decoder = open_source_video_decoder(
-            &stream.parameters(),
+            &parameters,
             &ExportPerformanceConfig {
                 mode: crate::ExportExecutionMode::HardwarePreferred,
-                decode_threads: 2,
+                decode_threads,
                 ..Default::default()
             },
             hardware,
@@ -757,48 +766,51 @@ mod tests {
 
     #[test]
     fn exporting_a_sparse_mp4_preserves_long_holds_in_each_animation() {
-        let directory = tempfile::tempdir().unwrap();
-        let config = fixture(directory.path(), ExportFormat::Mp4);
-        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
-        for (pts, color) in [(0, [255, 0, 0, 255]), (25, [0, 255, 0, 255])] {
-            encoder
-                .push_rgba_frame_at_pts(pts, &color.repeat(32 * 24))
+        for width in [32, 36] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut config = fixture(directory.path(), ExportFormat::Mp4);
+            config.width = width;
+            let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+            for (pts, color) in [(0, [255, 0, 0, 255]), (25, [0, 255, 0, 255])] {
+                encoder
+                    .push_rgba_frame_at_pts(pts, &color.repeat(width as usize * 24))
+                    .unwrap();
+            }
+            encoder.finish_at_pts(34).unwrap();
+            let clip = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+            let token = CancellationToken::default();
+            for format in [ExportFormat::Gif, ExportFormat::Apng, ExportFormat::Webp] {
+                let mut output = fixture(directory.path(), format);
+                output.fps = 20;
+                let options = ClipExportOptions {
+                    target: Some(ClipExportTarget {
+                        format,
+                        maximum_size: (width / 2, 12),
+                        fps: output.fps,
+                        codec: config.codec,
+                        video: config.video,
+                        hardware: false,
+                        loop_images: true,
+                        audio_bitrate_kbps: 0,
+                    }),
+                    ..Default::default()
+                };
+                clip.export_with_options(
+                    clip.range(0, 34).unwrap(),
+                    &options,
+                    &output.output_path,
+                    &token,
+                    |_| {},
+                )
                 .unwrap();
-        }
-        encoder.finish_at_pts(34).unwrap();
-        let clip = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
-        let token = CancellationToken::default();
-        for format in [ExportFormat::Gif, ExportFormat::Apng, ExportFormat::Webp] {
-            let mut output = fixture(directory.path(), format);
-            output.fps = 20;
-            let options = ClipExportOptions {
-                target: Some(ClipExportTarget {
-                    format,
-                    maximum_size: (16, 12),
-                    fps: output.fps,
-                    codec: config.codec,
-                    video: config.video,
-                    hardware: false,
-                    loop_images: true,
-                    audio_bitrate_kbps: 0,
-                }),
-                ..Default::default()
-            };
-            clip.export_with_options(
-                clip.range(0, 34).unwrap(),
-                &options,
-                &output.output_path,
-                &token,
-                |_| {},
-            )
-            .unwrap();
-            let result = ClipSource::open(&output.output_path, Some(output.clone())).unwrap();
-            assert_eq!(
-                &*result.boundaries,
-                &[0, 2_500_000, 3_400_000],
-                "{format:?}"
-            );
-            assert_eq!((result.config.width, result.config.height), (16, 12));
+                let result = ClipSource::open(&output.output_path, Some(output.clone())).unwrap();
+                assert_eq!(
+                    &*result.boundaries,
+                    &[0, 2_500_000, 3_400_000],
+                    "{format:?}"
+                );
+                assert_eq!((result.config.width, result.config.height), (width / 2, 12));
+            }
         }
     }
 

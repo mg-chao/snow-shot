@@ -10,6 +10,7 @@ snow-media = { path = "../snow-media" }
 bincode.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+zstd.workspace = true
 
 [dev-dependencies]
 proptest = "1.11.0"
