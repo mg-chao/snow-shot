@@ -7,6 +7,7 @@
 #include "detail/animated_scalar.h"
 #include "detail/popup_shadow.h"
 #include "detail/timing_hub.h"
+#include "detail/wrapped_text_label.h"
 #include "notification_style.h"
 #include "theme/theme.h"
 
@@ -17,10 +18,9 @@
 #include <QChildEvent>
 #include <QEvent>
 #include <QFocusEvent>
-#include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
-#include <QLabel>
+#include <QLinearGradient>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
@@ -296,17 +296,16 @@ class NotificationCloseButton final : public QAbstractButton {
     contentLayout_->setContentsMargins(0, 0, 0, 0);
   }
 
-  void setVisual(const adqt::icons::IconRef& icon, const QColor& color, const QColor& hoverColor,
-                 const QColor& hoverBackground, const QColor& focusColor, int size, int radius,
-                 qreal focusOutlineWidth) {
+  void setVisual(const adqt::icons::IconRef& icon, const detail::NotificationVisualStyle& style) {
     icon_ = icon;
-    color_ = color;
-    hoverColor_ = hoverColor;
-    hoverBackground_ = hoverBackground;
-    focusColor_ = focusColor;
-    radius_ = std::max(0, radius);
-    focusOutlineWidth_ = std::max<qreal>(1.0, focusOutlineWidth);
-    setFixedSize(std::max(1, size), std::max(1, size));
+    color_ = style.closeColor;
+    hoverColor_ = style.closeHoverColor;
+    hoverBackground_ = style.closeHoverBackground;
+    activeBackground_ = style.closeActiveBackground;
+    focusColor_ = style.closeFocusColor;
+    radius_ = style.metrics.closeButtonRadius;
+    focusOutlineWidth_ = style.metrics.focusOutlineWidth;
+    setFixedSize(style.metrics.closeButtonSize, style.metrics.closeButtonSize);
     update();
   }
 
@@ -339,7 +338,7 @@ class NotificationCloseButton final : public QAbstractButton {
     painter.setRenderHint(QPainter::Antialiasing, true);
     if (underMouse() || isDown()) {
       painter.setPen(Qt::NoPen);
-      painter.setBrush(hoverBackground_);
+      painter.setBrush(isDown() ? activeBackground_ : hoverBackground_);
       painter.drawRoundedRect(rect(), radius_, radius_);
     }
     if (!customContent_) {
@@ -387,6 +386,7 @@ class NotificationCloseButton final : public QAbstractButton {
   QColor color_;
   QColor hoverColor_;
   QColor hoverBackground_;
+  QColor activeBackground_;
   QColor focusColor_;
   int radius_ = 4;
   qreal focusOutlineWidth_ = 2.0;
@@ -440,7 +440,10 @@ class NotificationNoticeWidget final : public QWidget {
     setFocusPolicy(Qt::NoFocus);
     setMouseTracking(true);
 
-    rootLayout_ = new QHBoxLayout(this);
+    rootLayout_ = new QVBoxLayout(this);
+    rootLayout_->setSizeConstraint(QLayout::SetNoConstraint);
+    contentLayout_ = new QHBoxLayout;
+    contentLayout_->setContentsMargins(0, 0, 0, 0);
     iconHost_ = new NotificationSlotHost(this);
     iconHost_->setObjectName(QStringLiteral("ad-notification-icon"));
     iconLayout_ = new QVBoxLayout(iconHost_);
@@ -458,20 +461,16 @@ class NotificationNoticeWidget final : public QWidget {
     titleHost_->setObjectName(QStringLiteral("ad-notification-title-host"));
     titleLayout_ = new QVBoxLayout(titleHost_);
     titleLayout_->setContentsMargins(0, 0, 0, 0);
-    titleLabel_ = new QLabel(titleHost_);
+    titleLabel_ = new detail::WrappedTextLabel(Qt::AlignLeading, titleHost_);
     titleLabel_->setObjectName(QStringLiteral("ad-notification-title"));
-    titleLabel_->setTextFormat(Qt::PlainText);
-    titleLabel_->setWordWrap(true);
     titleLayout_->addWidget(titleLabel_);
 
     descriptionHost_ = new NotificationSlotHost(bodyHost_);
     descriptionHost_->setObjectName(QStringLiteral("ad-notification-description-host"));
     descriptionLayout_ = new QVBoxLayout(descriptionHost_);
     descriptionLayout_->setContentsMargins(0, 0, 0, 0);
-    descriptionLabel_ = new QLabel(descriptionHost_);
+    descriptionLabel_ = new detail::WrappedTextLabel(Qt::AlignLeading, descriptionHost_);
     descriptionLabel_->setObjectName(QStringLiteral("ad-notification-description"));
-    descriptionLabel_->setTextFormat(Qt::PlainText);
-    descriptionLabel_->setWordWrap(true);
     descriptionLayout_->addWidget(descriptionLabel_);
 
     actionsHost_ = new NotificationSlotHost(bodyHost_);
@@ -482,19 +481,15 @@ class NotificationNoticeWidget final : public QWidget {
 
     bodyLayout_->addWidget(titleHost_);
     bodyLayout_->addWidget(descriptionHost_);
-    bodyLayout_->addWidget(actionsHost_);
 
-    closeHost_ = new NotificationSlotHost(this);
-    auto* closeLayout = new QVBoxLayout(closeHost_);
-    closeLayout->setContentsMargins(0, 0, 0, 0);
-    defaultCloseButton_ = new NotificationCloseButton(closeHost_);
-    closeLayout->addWidget(defaultCloseButton_, 0, Qt::AlignTop);
+    contentLayout_->addWidget(iconHost_, 0, Qt::AlignTop);
+    contentLayout_->addWidget(bodyHost_, 1, Qt::AlignTop);
+    rootLayout_->addLayout(contentLayout_);
+    rootLayout_->addWidget(actionsHost_);
+
+    defaultCloseButton_ = new NotificationCloseButton(this);
     QObject::connect(defaultCloseButton_, &QAbstractButton::clicked, this,
                      [this]() { dispatchManualClose(); });
-
-    rootLayout_->addWidget(iconHost_, 0, Qt::AlignTop);
-    rootLayout_->addWidget(bodyHost_, 1, Qt::AlignTop);
-    rootLayout_->addWidget(closeHost_, 0, Qt::AlignTop);
 
     opacityEffect_ = new QGraphicsOpacityEffect(this);
     opacityEffect_->setOpacity(0.0);
@@ -511,6 +506,7 @@ class NotificationNoticeWidget final : public QWidget {
     installEventFilter(this);
     installClickTracking(iconHost_);
     installClickTracking(bodyHost_);
+    installClickTracking(actionsHost_);
   }
 
   ~NotificationNoticeWidget() override {
@@ -519,19 +515,17 @@ class NotificationNoticeWidget final : public QWidget {
   }
 
   void setRequest(AdNotification::Request request, const AdNotification::Config& config,
-                  const detail::NotificationVisualStyle& style, int maximumFrameWidth,
-                  bool animateUpdate) {
+                  const detail::NotificationVisualStyle& style, bool animateUpdate) {
     request_ = std::move(request);
     config_ = config;
     style_ = style;
     onClick_ = request_.onClick;
     onClose_ = request_.onClose;
     onCloseButton_ = request_.onCloseButton;
-    maximumFrameWidth_ = std::max(1, maximumFrameWidth);
     syncIconWidget();
-    syncTextWidget(request_.titleWidget, customTitle_, titleLayout_, titleLabel_, request_.title);
+    syncTextWidget(request_.titleWidget, customTitle_, titleLayout_, titleLabel_);
     syncTextWidget(request_.descriptionWidget, customDescription_, descriptionLayout_,
-                   descriptionLabel_, request_.description);
+                   descriptionLabel_);
     syncActionsWidget();
     syncCloseWidget();
     refreshSemantics();
@@ -541,17 +535,14 @@ class NotificationNoticeWidget final : public QWidget {
       motionProgress_.snapTo(0.0);
       opacityEffect_->setOpacity(0.0);
     }
-    updateGeometry();
-    adjustSize();
     update();
   }
 
   void refreshAppearance(const AdNotification::Config& config,
-                         const detail::NotificationVisualStyle& style, int maximumFrameWidth) {
+                         const detail::NotificationVisualStyle& style) {
     const bool wasPaused = detail::widgetHovered(this) && effectivePauseOnHover();
     config_ = config;
     style_ = style;
-    maximumFrameWidth_ = std::max(1, maximumFrameWidth);
     syncDefaultIconVisual();
     syncCloseWidget();
     refreshSemantics();
@@ -565,7 +556,6 @@ class NotificationNoticeWidget final : public QWidget {
         scheduleExpiry(remainingDurationMs_);
       }
     }
-    adjustSize();
     update();
   }
 
@@ -608,7 +598,18 @@ class NotificationNoticeWidget final : public QWidget {
   AdNotification::AccessibilityRole accessibilityRole() const { return request_.accessibilityRole; }
 
   QRect visualRect() const { return detail::antPopupShadowVisualRect(rect()).toAlignedRect(); }
-  QSize visualSizeHint() const { return detail::removeAntPopupShadowMargins(sizeHint()); }
+
+  void setMaximumFrameWidth(int limit) {
+    const QMargins shadow = detail::antPopupShadowSecondaryMargins();
+    const int shadowWidth = shadow.left() + shadow.right();
+    setFixedWidth(std::max(1, std::min(style_.metrics.width, limit - shadowWidth)) + shadowWidth);
+  }
+
+  QSize sizeHint() const override {
+    const int frameWidth = minimumWidth();
+    const int wrappedHeight = rootLayout_->totalHeightForWidth(frameWidth);
+    return QSize(frameWidth, wrappedHeight >= 0 ? wrappedHeight : rootLayout_->sizeHint().height());
+  }
 
   AdNotification::Callback takeCloseCallback() {
     AdNotification::Callback callback = std::move(onClose_);
@@ -654,7 +655,23 @@ class NotificationNoticeWidget final : public QWidget {
 
   bool event(QEvent* event) override {
     detail::resetWidgetHoverOnLifecycle(this, event);
-    return QWidget::event(event);
+    const bool handled = QWidget::event(event);
+    if (event->type() == QEvent::LayoutRequest && isVisible() && layoutCallback_) {
+      layoutCallback_();
+    }
+    return handled;
+  }
+
+  void changeEvent(QEvent* event) override {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::LayoutDirectionChange) {
+      refreshCloseLayout();
+    }
+  }
+
+  void resizeEvent(QResizeEvent* event) override {
+    QWidget::resizeEvent(event);
+    positionCloseButton();
   }
 
   void enterEvent(QEnterEvent* event) override {
@@ -710,7 +727,7 @@ class NotificationNoticeWidget final : public QWidget {
     if (effectiveShowProgress() && totalDurationMs_ > 0 && style_.metrics.progressHeight > 0) {
       const qreal ratio = remainingRatio();
       const QRectF track(surface.left() + style_.metrics.borderRadius,
-                         surface.bottom() - style_.metrics.progressHeight + 1,
+                         surface.bottom() - style_.metrics.progressHeight,
                          std::max<qreal>(0, surface.width() - 2 * style_.metrics.borderRadius),
                          style_.metrics.progressHeight);
       painter.setPen(Qt::NoPen);
@@ -719,7 +736,10 @@ class NotificationNoticeWidget final : public QWidget {
                               style_.metrics.progressHeight / 2.0);
       QRectF value = track;
       value.setWidth(track.width() * ratio);
-      painter.setBrush(style_.progressColor);
+      QLinearGradient gradient(value.topLeft(), value.topRight());
+      gradient.setColorAt(0, style_.progressStartColor);
+      gradient.setColorAt(1, style_.progressColor);
+      painter.setBrush(gradient);
       painter.drawRoundedRect(value, style_.metrics.progressHeight / 2.0,
                               style_.metrics.progressHeight / 2.0);
     }
@@ -825,8 +845,8 @@ class NotificationNoticeWidget final : public QWidget {
                             false, 1000);
   }
 
-  void syncTextWidget(QWidget* next, QPointer<QWidget>& current, QVBoxLayout* layout, QLabel* label,
-                      const QString& text) {
+  void syncTextWidget(QWidget* next, QPointer<QWidget>& current, QVBoxLayout* layout,
+                      detail::WrappedTextLabel* label) {
     if (current && current != next) {
       layout->removeWidget(current);
       current->deleteLater();
@@ -842,7 +862,6 @@ class NotificationNoticeWidget final : public QWidget {
       next->show();
       installClickTracking(next);
     } else {
-      label->setText(text);
       label->show();
     }
   }
@@ -869,17 +888,12 @@ class NotificationNoticeWidget final : public QWidget {
   }
 
   void syncCloseWidget() {
-    const bool closable = effectiveClosable();
     QWidget* next = request_.closeIconWidget;
     using namespace adqt::icons::antd;
     const adqt::icons::IconRef icon = request_.closeIcon.value_or(outlined::Close());
-    defaultCloseButton_->setVisual(icon, style_.closeColor, style_.closeHoverColor,
-                                   style_.closeHoverBackground, style_.closeFocusColor,
-                                   style_.metrics.closeButtonSize, style_.metrics.borderRadius / 2,
-                                   style_.metrics.focusOutlineWidth);
+    defaultCloseButton_->setVisual(icon, style_);
     defaultCloseButton_->setCustomContent(next);
-    defaultCloseButton_->show();
-    closeHost_->setVisible(closable);
+    defaultCloseButton_->setVisible(effectiveClosable());
   }
 
   void refreshSemantics() {
@@ -934,39 +948,47 @@ class NotificationNoticeWidget final : public QWidget {
 
   void refreshLayoutMetrics() {
     const QMargins shadow = detail::antPopupShadowSecondaryMargins();
-    const bool hasIcon = iconHost_->isVisible();
-    const bool hasClose = closeHost_->isVisible();
     rootLayout_->setContentsMargins(shadow.left() + style_.metrics.paddingHorizontal,
                                     shadow.top() + style_.metrics.paddingVertical,
                                     shadow.right() + style_.metrics.paddingHorizontal,
                                     shadow.bottom() + style_.metrics.paddingVertical);
-    rootLayout_->setSpacing(style_.metrics.iconContentGap);
+    rootLayout_->setSpacing(style_.metrics.actionsGap);
+    contentLayout_->setSpacing(style_.metrics.iconContentGap);
     bodyLayout_->setSpacing(style_.metrics.titleDescriptionGap);
-    titleLabel_->setFont(style_.metrics.titleFont);
-    descriptionLabel_->setFont(style_.metrics.descriptionFont);
-    titleHost_->setMinimumHeight(style_.metrics.titleLineHeight);
-    if (descriptionHost_->isVisible()) {
-      descriptionHost_->setMinimumHeight(style_.metrics.descriptionLineHeight);
-    }
-    const int surfaceWidth = std::min(
-        style_.metrics.width, std::max(1, maximumFrameWidth_ - shadow.left() - shadow.right()));
-    const int bodyMaximum = std::max(
-        24, surfaceWidth - 2 * style_.metrics.paddingHorizontal -
-                (hasIcon ? style_.metrics.iconSize + style_.metrics.iconContentGap : 0) -
-                (hasClose ? style_.metrics.closeButtonSize + style_.metrics.iconContentGap : 0));
-    titleLabel_->setMaximumWidth(bodyMaximum);
-    descriptionLabel_->setMaximumWidth(bodyMaximum);
-    if (customTitle_) customTitle_->setMaximumWidth(bodyMaximum);
-    if (customDescription_) customDescription_->setMaximumWidth(bodyMaximum);
-    if (customActions_) customActions_->setMaximumWidth(bodyMaximum);
+    titleLabel_->configure(request_.title, style_.metrics.titleFont,
+                           style_.metrics.titleLineHeight);
+    descriptionLabel_->configure(request_.description, style_.metrics.descriptionFont,
+                                 style_.metrics.descriptionLineHeight);
     descriptionHost_->setVisible(customDescription_ || !request_.description.isEmpty());
     titleHost_->setVisible(customTitle_ || !request_.title.isEmpty());
-    setFixedWidth(surfaceWidth + shadow.left() + shadow.right());
+    refreshCloseLayout();
+
+    titleHost_->updateGeometry();
+    descriptionHost_->updateGeometry();
+    bodyHost_->updateGeometry();
+  }
+
+  void refreshCloseLayout() {
+    const bool rtl = layoutDirection() == Qt::RightToLeft;
+    const int inset = effectiveClosable() ? std::max(style_.metrics.paddingHorizontal,
+                                                     style_.metrics.closeButtonSize)
+                                          : 0;
+    const QMargins trailingInset(rtl ? inset : 0, 0, rtl ? 0 : inset, 0);
+    titleLayout_->setContentsMargins(trailingInset);
+    descriptionLayout_->setContentsMargins(titleHost_->isHidden() ? trailingInset : QMargins());
+    positionCloseButton();
+  }
+
+  void positionCloseButton() {
+    const QMargins padding = rootLayout_->contentsMargins();
+    const QSize size = defaultCloseButton_->size();
+    const QRect bounds(width() - padding.right() - size.width(), padding.top(), size.width(),
+                       size.height());
+    defaultCloseButton_->move(QStyle::visualRect(layoutDirection(), rect(), bounds).topLeft());
   }
 
   void installClickTracking(QWidget* widget) {
-    if (!widget || widget == closeHost_ || widget == defaultCloseButton_ ||
-        trackedWidgets_.contains(widget)) {
+    if (!widget || widget == defaultCloseButton_ || trackedWidgets_.contains(widget)) {
       return;
     }
     trackedWidgets_.insert(widget);
@@ -1003,7 +1025,8 @@ class NotificationNoticeWidget final : public QWidget {
   AdNotification::Callback onClick_;
   AdNotification::Callback onClose_;
   AdNotification::Callback onCloseButton_;
-  QPointer<QHBoxLayout> rootLayout_;
+  QPointer<QVBoxLayout> rootLayout_;
+  QPointer<QHBoxLayout> contentLayout_;
   QPointer<NotificationSlotHost> iconHost_;
   QPointer<QVBoxLayout> iconLayout_;
   QPointer<NotificationIconWidget> defaultIcon_;
@@ -1012,16 +1035,15 @@ class NotificationNoticeWidget final : public QWidget {
   QPointer<QVBoxLayout> bodyLayout_;
   QPointer<NotificationSlotHost> titleHost_;
   QPointer<QVBoxLayout> titleLayout_;
-  QPointer<QLabel> titleLabel_;
+  QPointer<detail::WrappedTextLabel> titleLabel_;
   QPointer<QWidget> customTitle_;
   QPointer<NotificationSlotHost> descriptionHost_;
   QPointer<QVBoxLayout> descriptionLayout_;
-  QPointer<QLabel> descriptionLabel_;
+  QPointer<detail::WrappedTextLabel> descriptionLabel_;
   QPointer<QWidget> customDescription_;
   QPointer<NotificationSlotHost> actionsHost_;
   QPointer<QHBoxLayout> actionsLayout_;
   QPointer<QWidget> customActions_;
-  QPointer<NotificationSlotHost> closeHost_;
   QPointer<NotificationCloseButton> defaultCloseButton_;
   QPointer<QGraphicsOpacityEffect> opacityEffect_;
   detail::AnimatedScalar motionProgress_;
@@ -1031,7 +1053,6 @@ class NotificationNoticeWidget final : public QWidget {
   QColor resolvedIconColor_ = QColor("#1677ff");
   QColor resolvedBorderColor_ = QColor(Qt::transparent);
   int resolvedBorderWidth_ = 0;
-  int maximumFrameWidth_ = 640;
   int totalDurationMs_ = 0;
   int remainingDurationMs_ = 0;
   qint64 expiryStartedMs_ = 0;
@@ -1194,8 +1215,7 @@ class AdNotificationPrivate {
       if (!entry.handle || !entry.notice) {
         continue;
       }
-      entry.notice->refreshAppearance(config, styleFor(requests.value(entry.handle)),
-                                      maximumFrameWidth());
+      entry.notice->refreshAppearance(config, styleFor(requests.value(entry.handle)));
     }
     relayout();
   }
@@ -1238,7 +1258,7 @@ class AdNotificationPrivate {
         if (entry && entry->notice) {
           requests[existing] = request;
           updateHandleFromRequest(existing, request);
-          entry->notice->setRequest(request, config, styleFor(request), maximumFrameWidth(), true);
+          entry->notice->setRequest(request, config, styleFor(request), true);
           relayout();
           announceNotification(entry->notice, entry->notice->accessibleContent(),
                                request.accessibilityRole);
@@ -1265,7 +1285,7 @@ class AdNotificationPrivate {
         },
         [this]() { relayout(); }, host);
     handle->noticeWidget_ = notice;
-    notice->setRequest(request, config, styleFor(request), maximumFrameWidth(), false);
+    notice->setRequest(request, config, styleFor(request), false);
     entries.append({handle, notice});
     byKey.insert(request.key, handle);
     host->show();
@@ -1442,13 +1462,10 @@ class AdNotificationPrivate {
       for (int i = 0; i < groupCount; ++i) {
         NotificationNoticeWidget* notice = group.at(i)->notice;
         highestZIndex = std::max(highestZIndex, notice->zIndexPopup());
-        notice->setMaximumWidth(frameWidthLimit);
-        notice->adjustSize();
-        QSize frameSize = notice->sizeHint()
-                              .expandedTo(notice->minimumSize())
-                              .boundedTo(QSize(frameWidthLimit, host->height() * 2));
-        frameSize.setWidth(std::max(1, frameSize.width()));
-        frameSize.setHeight(std::max(1, frameSize.height()));
+        notice->setMaximumFrameWidth(frameWidthLimit);
+        notice->layout()->activate();
+        QSize frameSize = notice->sizeHint();
+        frameSize.setHeight(std::clamp(frameSize.height(), 1, std::max(1, host->height() * 2)));
         const QSize visualSize = detail::removeAntPopupShadowMargins(frameSize);
         const qreal motion = notice->progress();
         const int fromNewest = groupCount - 1 - i;
