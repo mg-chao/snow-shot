@@ -112,7 +112,6 @@ struct ScreenshotToolPaletteStyleControlCallbacks {
     std::function<bool(const SnowCanvasStyleEdit&)> previewStyleEdit;
     std::function<bool()> finishStylePreview;
     std::function<void()> cancelStylePreview;
-    std::function<QWidget*()> mainToolbar;
     std::function<bool(QWidget*, QWheelEvent*)> numericSliderWheel;
 };
 

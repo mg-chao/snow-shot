@@ -6,7 +6,6 @@
 #include <QWidget>
 
 #include <algorithm>
-#include <utility>
 
 namespace adqt::widgets::detail {
 
@@ -403,44 +402,8 @@ OverlayPopupPlacementOutput resolveOverlayPopupPlacement(const OverlayPopupPlace
     const OverlayPopupPlacement fallbackPlacement =
         oppositeOverlayPopupPlacement(input.preferredPlacement);
     const QPoint fallbackTopLeft = computeForPlacement(fallbackPlacement);
-    if (input.avoidRect.isValid() && isVerticalOverlayPlacement(input.preferredPlacement)) {
-      const auto score = [&](const QPoint& pos) {
-        const QRect popupRect(clampPopupTopLeft(pos, popupSize, bounds), popupSize);
-        const QRect anchorOverlap = popupRect.intersected(input.anchorRect);
-        const QRect toolbarOverlap = popupRect.intersected(input.avoidRect);
-        const qint64 overlap = qint64(anchorOverlap.width()) * anchorOverlap.height() +
-                               qint64(toolbarOverlap.width()) * toolbarOverlap.height();
-        return std::pair{overlap, overflowCost(pos, popupSize, bounds)};
-      };
-      auto selectedScore = score(preferredTopLeft);
-      const auto consider = [&](OverlayPopupPlacement placement, const QPoint& pos) {
-        const auto candidateScore = score(pos);
-        if (candidateScore < selectedScore) {
-          selectedTopLeft = pos;
-          selectedPlacement = placement;
-          selectedScore = candidateScore;
-        }
-      };
-      const auto considerBeyondToolbar = [&](OverlayPopupPlacement placement, QPoint pos) {
-        const QRect popupRect(clampPopupTopLeft(pos, popupSize, bounds), popupSize);
-        if (!popupRect.intersects(input.avoidRect)) {
-          return;
-        }
-        const int gap = std::max(0, input.popupOffset);
-        if (pos.y() < input.anchorRect.top()) {
-          pos.setY(std::min(pos.y(), input.avoidRect.top() - popupSize.height() - gap));
-        } else {
-          pos.setY(std::max(pos.y(), input.avoidRect.bottom() + 1 + gap));
-        }
-        consider(placement, pos);
-      };
-      // Prefer placement next to the anchor. If neither side fits, also try
-      // clearing the toolbar in each direction before choosing a clamped position.
-      consider(fallbackPlacement, fallbackTopLeft);
-      considerBeyondToolbar(input.preferredPlacement, preferredTopLeft);
-      considerBeyondToolbar(fallbackPlacement, fallbackTopLeft);
-    } else if (overflowCost(fallbackTopLeft, popupSize, bounds) <
-               overflowCost(preferredTopLeft, popupSize, bounds)) {
+    if (overflowCost(fallbackTopLeft, popupSize, bounds) <
+        overflowCost(preferredTopLeft, popupSize, bounds)) {
       selectedTopLeft = fallbackTopLeft;
       selectedPlacement = fallbackPlacement;
     }

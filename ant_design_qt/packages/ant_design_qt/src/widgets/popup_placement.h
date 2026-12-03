@@ -58,7 +58,6 @@ struct OverlayPopupPlacementInput {
   QRect anchorRect;
   QSize popupSize;
   QRect bounds;
-  QRect avoidRect;
   OverlayPopupPlacement preferredPlacement = OverlayPopupPlacement::Top;
   int popupOffset = 0;
   bool allowFallback = true;
