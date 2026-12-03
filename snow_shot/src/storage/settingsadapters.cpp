@@ -1119,6 +1119,14 @@ bool ScreenshotSettings::setShutterSoundTargets(const QStringList& targets) cons
                             QJsonArray::fromStringList(targets));
 }
 
+bool ScreenshotSettings::playShutterSoundOnExport() const {
+    return cache().value(QStringLiteral("screenshot/play_shutter_sound_on_export")).toBool();
+}
+
+bool ScreenshotSettings::setPlayShutterSoundOnExport(bool enabled) const {
+    return cache().setValue(QStringLiteral("screenshot/play_shutter_sound_on_export"), enabled);
+}
+
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
 bool ScreenshotSettings::autoRecognizeQrCode() const {
     return cache().value(QStringLiteral("screenshot/auto_recognize_qr_code")).toBool();

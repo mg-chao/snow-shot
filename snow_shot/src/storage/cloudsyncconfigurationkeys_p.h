@@ -37,6 +37,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "screenshot/hidpi_image_scaling",
     "screenshot/keep_annotations_editable_after_pinning_to_screen",
     "screenshot/shutter_sound_notification",
+    "screenshot/play_shutter_sound_on_export",
     "screenshot/confirm_before_exiting_via_shortcut",
     "screenshot/auto_recognize_qr_code",
     "screenshot/capture_cursor",

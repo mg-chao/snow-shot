@@ -1328,6 +1328,11 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
     page.reveal({QStringLiteral("screenshots"), QStringLiteral("screenshot-settings"), id});
     auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
         settings::generatedObjectName(QStringLiteral("settings-control"), id));
+    const QString exportId = QStringLiteral("screenshot.play-shutter-sound-on-export");
+    const QString exportKey = QStringLiteral("screenshot/play_shutter_sound_on_export");
+    auto* exportToggle = page.findChild<adqt::widgets::AdSwitch*>(
+        settings::generatedObjectName(QStringLiteral("settings-control"), exportId));
+    require(exportToggle && !exportToggle->isChecked(), "export shutter sound defaults off");
     const QString direct = QStringLiteral("direct_capture");
     const QString normal = QStringLiteral("normal_screenshot");
     require(select && select->selectedValues() == QVariantList{direct},
@@ -1349,21 +1354,25 @@ void shutterSoundSelection(const settings::SettingsRegistry& registry,
     selectAndCheck({direct, normal});
     selectAndCheck({normal});
     selectAndCheck({});
-    require(storage.flushNow().success, "persist an empty shutter sound selection");
+    exportToggle->click();
+    drainEvents();
+    require(exportToggle->isChecked() && storage.configuration().value(exportKey) == true &&
+                storage.flushNow().success,
+            "the export sound toggle persists independently of the enabled scenarios");
     const snow_shot::storage::ConfigurationStore reloaded(
         QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
         false);
-    require(reloaded.value(key) == QJsonArray{},
-            "an empty shutter sound selection must survive reload");
+    require(reloaded.value(key) == QJsonArray{} && reloaded.value(exportKey) == true,
+            "the scenario selection and export toggle must survive reload");
     selectAndCheck({normal});
     require(session.reset(settings::SettingsSectionReset::ScreenshotCapture) &&
-                select->selectedValues() == QVariantList{normal},
-            "resetting capture compatibility preserves the sound selection");
+                select->selectedValues() == QVariantList{normal} && exportToggle->isChecked(),
+            "resetting capture compatibility preserves the shutter sound settings");
     require(session.reset(settings::SettingsSectionReset::ScreenshotSettings),
             "reset screenshot interaction preferences");
     drainEvents();
-    require(select->selectedValues() == QVariantList{direct},
-            "resetting screenshot interaction restores the default sound");
+    require(select->selectedValues() == QVariantList{direct} && !exportToggle->isChecked(),
+            "resetting screenshot interaction restores the default shutter sound settings");
 }
 
 void multiSettingsSelectsSearch(const settings::SettingsRegistry& registry,

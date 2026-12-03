@@ -2010,6 +2010,10 @@
             <translation>在「複製目前檢視」複製影像時執行</translation>
         </message>
         <message>
+            <source>Applies when Normal screenshot is selected</source>
+            <translation>選取「一般截圖」時生效</translation>
+        </message>
+        <message>
             <source>Apply to recognized text when editing or copying</source>
             <translation>編輯或複製辨識文字時套用</translation>
         </message>
@@ -4204,6 +4208,10 @@
         <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>循環播放儲存的 GIF、APNG 和 WebP 錄製檔案</translation>
+        </message>
+        <message>
+            <source>Play shutter sound on export</source>
+            <translation>匯出時播放快門聲</translation>
         </message>
         <message>
             <source>Portrait A4</source>

@@ -2010,6 +2010,10 @@
             <translation>Applies when Copy current view copies an image</translation>
         </message>
         <message>
+            <source>Applies when Normal screenshot is selected</source>
+            <translation>Applies when Normal screenshot is selected</translation>
+        </message>
+        <message>
             <source>Apply to recognized text when editing or copying</source>
             <translation>Apply to recognized text when editing or copying</translation>
         </message>
@@ -4204,6 +4208,10 @@
         <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>Play saved GIF, APNG, and WebP recordings repeatedly</translation>
+        </message>
+        <message>
+            <source>Play shutter sound on export</source>
+            <translation>Play shutter sound on export</translation>
         </message>
         <message>
             <source>Portrait A4</source>

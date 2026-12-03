@@ -1105,10 +1105,20 @@ void builtInCatalogIsCompleteAndValid() {
     require(screenshotSettings != nullptr && shutterItem != screenshotSettings->items.cend() &&
                 screenshotSound == nullptr,
             "screenshot settings must expose only the combined shutter sound field");
-    const auto confirmItem = std::next(shutterItem);
+    const auto shutterOnExport = std::next(shutterItem);
+    require(shutterOnExport != screenshotSettings->items.cend() &&
+                shutterOnExport->id == QStringLiteral("screenshot.play-shutter-sound-on-export") &&
+                shutterOnExport->title.translated() ==
+                    QStringLiteral("Play shutter sound on export") &&
+                shutterOnExport->configurationKey ==
+                    QStringLiteral("screenshot/play_shutter_sound_on_export") &&
+                std::get<settings::SettingsSwitchDefinition>(shutterOnExport->payload).binding ==
+                    settings::SettingsSwitchBinding::ScreenshotPlayShutterSoundOnExport,
+            "the shutter sound export switch must immediately follow the scenario selection");
+    const auto confirmItem = std::next(shutterOnExport);
     require(confirmItem != screenshotSettings->items.cend() &&
                 confirmItem->id == QStringLiteral("screenshot.confirm-before-exiting-via-shortcut"),
-            "shortcut exit confirmation must immediately follow the shutter sound notification");
+            "shortcut exit confirmation must immediately follow the shutter sound export switch");
     const auto qrItem = std::next(confirmItem);
     require(qrItem != screenshotSettings->items.cend() &&
                 qrItem->id == QStringLiteral("screenshot.auto-recognize-qr-code") &&

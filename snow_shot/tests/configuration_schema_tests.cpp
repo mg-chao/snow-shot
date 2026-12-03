@@ -224,7 +224,8 @@ void cloudSyncConfiguration() {
     using namespace snow_shot::storage;
     const auto& keys = cloudSettingKeys();
     const QSet<QString> unique(keys.cbegin(), keys.cend());
-    require(keys.size() == 356 &&
+    const auto shutterOnExportKey = QStringLiteral("screenshot/play_shutter_sound_on_export");
+    require(keys.size() == 357 &&
                 unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
                 unique.contains(QStringLiteral("system/context_menu_merge")) &&
                 unique.contains(QStringLiteral("pin_to_screen/border_width")) &&
@@ -232,7 +233,11 @@ void cloudSyncConfiguration() {
                 unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
                 unique.size() == keys.size() &&
                 std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 200,
-            "cloud allowlist requires all 356 unique schema keys and 200 platform records");
+            "cloud allowlist requires all 357 unique schema keys and 200 platform records");
+    require(unique.contains(shutterOnExportKey) &&
+                !cloudSettingPlatformSpecific(shutterOnExportKey) &&
+                cloudSettingSupported(shutterOnExportKey) == !snow_shot::app::edition::isMini,
+            "shutter sound export timing syncs across platforms in Full");
     for (const auto& key : {QStringLiteral("screenshot_shortcuts/add_screenshot_region"),
                             QStringLiteral("screenshot_shortcuts/subtract_screenshot_region"),
                             QStringLiteral("screenshot_shortcuts/image_editing")}) {

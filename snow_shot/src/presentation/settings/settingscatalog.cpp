@@ -1890,6 +1890,15 @@ SettingsItemDefinition screenshotShutterSoundNotificationItem() {
     };
 }
 
+SettingsItemDefinition screenshotPlayShutterSoundOnExportItem() {
+    return switchItem(
+        QStringLiteral("screenshot.play-shutter-sound-on-export"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Play shutter sound on export"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Applies when Normal screenshot is selected"),
+        QStringLiteral("screenshot/play_shutter_sound_on_export"),
+        SettingsSwitchBinding::ScreenshotPlayShutterSoundOnExport);
+}
+
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
 SettingsItemDefinition screenshotAutoRecognizeQrCodeItem() {
     return switchItem(
@@ -4423,6 +4432,7 @@ constexpr CatalogItemFactory catalogPageScreenshotsSectionScreenshotSettingsItem
     {hiDpiImageScalingItem},
     {nullptr, &catalogItemScreenshotKeepAnnotationsEditableAfterPinningToScreen},
     {screenshotShutterSoundNotificationItem},
+    {screenshotPlayShutterSoundOnExportItem},
     {screenshotConfirmBeforeExitingViaShortcutItem},
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
     {screenshotAutoRecognizeQrCodeItem},
@@ -6698,6 +6708,9 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot:
                         expectedKey =
                             QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot");
+                        break;
+                    case SettingsSwitchBinding::ScreenshotPlayShutterSoundOnExport:
+                        expectedKey = QStringLiteral("screenshot/play_shutter_sound_on_export");
                         break;
                     case SettingsSwitchBinding::ScreenshotConfirmBeforeExitingViaShortcut:
                         expectedKey =

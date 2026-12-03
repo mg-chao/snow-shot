@@ -3669,12 +3669,15 @@ void legacyShutterSoundSettingsMigrate() {
                                              {QStringLiteral("screenshot"), group}})
                        .toJson());
         storage::ConfigurationStore store(path, true, true, 60000);
-        require(store.value(key) == expected && store.flushNow().success,
-                "migrated shutter sound must preserve the two effective preferences");
+        require(store.value(key) == expected &&
+                    store.value(QStringLiteral("screenshot/play_shutter_sound_on_export")) ==
+                        false &&
+                    store.flushNow().success,
+                "migrated shutter sound keeps its scenarios and defaults to capture timing");
         const auto saved = readObject(path).value(QStringLiteral("screenshot")).toObject();
         require(saved.value(QStringLiteral("shutter_sound_notification")) == expected &&
                     !saved.contains(obsolete),
-                "only the combined sound preference must remain on disk");
+                "the combined scenario selection must replace the obsolete setting on disk");
     };
     const auto missing = QJsonValue(QJsonValue::Undefined);
     verify(true, false, {direct});

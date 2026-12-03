@@ -5480,6 +5480,16 @@
       "allowedStringValues": [],
       "defaultJsonType": 1,
       "defaultStringIsNull": false,
+      "defaultValue": false,
+      "integerRange": null,
+      "key": "screenshot/play_shutter_sound_on_export",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
       "defaultValue": true,
       "integerRange": null,
       "key": "screenshot/auto_recognize_qr_code",

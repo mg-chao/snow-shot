@@ -38,6 +38,7 @@ class DirectCaptureControllerTestAccess {
 // Implemented only in test builds, where the controller's private implementation is complete.
 class ScreenshotControllerTestAccess {
   public:
+    static void setShutterSoundPlayer(ScreenshotController& controller, std::function<void()> play);
     static void prepareSelection(ScreenshotController& controller, QImage image,
                                  const ScreenshotSelectionParams& selection);
     static SnowCanvasRuntime& runtime(ScreenshotController& controller);
