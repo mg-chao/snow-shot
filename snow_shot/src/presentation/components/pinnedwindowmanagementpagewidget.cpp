@@ -8,6 +8,7 @@
 #include "snow_shot/platform/filemanager.h"
 #include "snow_shot/presentation/components/historypagecommon.h"
 #include "snow_shot/presentation/components/historyentrycard.h"
+#include "snow_shot/presentation/components/historyentrygrid.h"
 #include "snow_shot/presentation/components/historyentryviewport.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/emptystateicon.h"
@@ -25,8 +26,10 @@
 #include "widgets/checkbox.h"
 #include "widgets/date_picker.h"
 #include "widgets/image.h"
+#include "widgets/modal.h"
 #include "widgets/pagination.h"
 #include "widgets/popconfirm.h"
+#include "widgets/segmented.h"
 #include "widgets/select.h"
 #include "widgets/scroll_area.h"
 
@@ -59,20 +62,74 @@ namespace outlined_icons = adqt::icons::antd::outlined;
 namespace styles = snow_shot::presentation::styles;
 namespace storage = snow_shot::storage;
 namespace history_page = snow_shot::presentation::components::history_page;
+namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
+using history_page::EntryActionId;
 using snow_shot::presentation::components::HistoryEntryCard;
+using snow_shot::presentation::components::HistoryEntryGrid;
+using storage::HistoryViewMode;
 
-class PinnedEntryCard final : public HistoryEntryCard {
-  public:
-    using HistoryEntryCard::HistoryEntryCard;
-    adqt::widgets::AdImage* preview = nullptr;
-    adqt::widgets::AdButton* showButton = nullptr;
-    adqt::widgets::AdButton* removeButton = nullptr;
-    adqt::widgets::AdButton* moreButton = nullptr;
-};
+constexpr EntryActionId kPinnedPrimaryActions[] = {EntryActionId::Show, EntryActionId::Delete,
+                                                   EntryActionId::Preview};
+constexpr EntryActionId kPinnedMoreActions[] = {
+    EntryActionId::Stitch,           EntryActionId::Split,         EntryActionId::ImageEditing,
+    EntryActionId::ImageCompression, EntryActionId::CopyImagePath, EntryActionId::Reveal};
 
-bool pinnedRowPreviewFailed(const HistoryEntryCard* row) {
-    const auto* preview = row ? static_cast<const PinnedEntryCard*>(row)->preview : nullptr;
-    return preview && preview->loadFailed();
+history_page::EntryAction pinnedEntryAction(EntryActionId id,
+                                            const storage::PinnedWindowSummary& record) {
+    switch (id) {
+    case EntryActionId::Show:
+        return {QStringLiteral("pinnedManagementEntryShow"),
+                record.ignored ? PinnedWindowManagementPageWidget::tr("Restore")
+                               : PinnedWindowManagementPageWidget::tr("Show"),
+                outlined_icons::Pushpin()};
+    case EntryActionId::Delete:
+        return {.objectName = QStringLiteral("pinnedManagementEntryDelete"),
+                .text = PinnedWindowManagementPageWidget::tr("Delete"),
+                .icon = outlined_icons::IconDelete(),
+                .danger = true};
+    case EntryActionId::Preview:
+        return {QStringLiteral("pinnedManagementEntryPreviewAction"),
+                history_page::previewActionText(), outlined_icons::Eye()};
+    case EntryActionId::Stitch:
+        return {QStringLiteral("pinnedManagementEntryStitch"),
+                PinnedWindowManagementPageWidget::tr("Stitch images"),
+                custom_outlined_icons::ImageStitching()};
+    case EntryActionId::Split:
+        return {QStringLiteral("pinnedManagementEntrySplit"),
+                PinnedWindowManagementPageWidget::tr("Image splitting"),
+                custom_outlined_icons::ImageSplitting()};
+    case EntryActionId::ImageEditing:
+        return {QStringLiteral("pinnedManagementEntryImageEditing"),
+                PinnedWindowManagementPageWidget::tr("Image editing"),
+                custom_outlined_icons::ImageEditing()};
+    case EntryActionId::ImageCompression:
+        return {QStringLiteral("pinnedManagementEntryImageCompression"),
+                PinnedWindowManagementPageWidget::tr("Image compression"),
+                custom_outlined_icons::ImageCompression()};
+    case EntryActionId::CopyImagePath:
+        return {.objectName = QStringLiteral("pinnedManagementEntryCopyImagePath"),
+                .text = history_page::copyImagePathActionText(),
+                .icon = outlined_icons::Copy(),
+                .enabled = !record.pending};
+    case EntryActionId::Reveal:
+        return {.objectName = QStringLiteral("pinnedManagementEntryReveal"),
+                .text = history_page::revealActionText(),
+                .icon = custom_outlined_icons::RevealInFolder(),
+                .enabled = !record.pending};
+    default:
+        return {};
+    }
+}
+
+QUrl pinnedImageSource(const QString& id) {
+    QUrl source;
+    source.setScheme(QStringLiteral("pinned"));
+    source.setPath(id);
+    return source;
+}
+
+adqt::widgets::AdImageItem pinnedCoverItem(const QString& id, const QString& altText) {
+    return {pinnedImageSource(id), altText};
 }
 
 QImage loadPinnedImage(storage::PinnedWindowRepository* repository, const QString& id,
@@ -166,11 +223,7 @@ class ApplicationPinnedDataSource final : public PinnedWindowManagementDataSourc
         : PinnedWindowManagementDataSource(parent) {
         m_previewCache.setMaxCost(32 * 1024);
         connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
-                this, [this] {
-                    cancelPreviews();
-                    m_previewCache.clear();
-                    emit changed();
-                });
+                this, &PinnedWindowManagementDataSource::changed);
         connect(&storage::ApplicationStorage::instance(),
                 &storage::ApplicationStorage::pinnedWindowsChanged, this,
                 &PinnedWindowManagementDataSource::changed);
@@ -520,12 +573,24 @@ class PinnedImageLoader final : public adqt::widgets::AdImageLoader {
 
 } // namespace
 
+class PinnedWindowManagementPageWidget::PinnedEntryCard final : public HistoryEntryCard {
+  public:
+    using HistoryEntryCard::HistoryEntryCard;
+    std::optional<quint64> revision;
+    quint64 refreshGeneration = 0;
+    adqt::widgets::AdImage* preview = nullptr;
+    adqt::widgets::AdButton* showButton = nullptr;
+    adqt::widgets::AdButton* removeButton = nullptr;
+    adqt::widgets::AdButton* moreButton = nullptr;
+};
+
 PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(QWidget* parent)
     : PinnedWindowManagementPageWidget(nullptr, parent) {}
 
 PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     PinnedWindowManagementDataSource* source, QWidget* parent)
     : QWidget(parent), m_source(source != nullptr ? source : new ApplicationPinnedDataSource(this)),
+      m_viewMode(storage::InterfaceSettings().pinnedWindowManagementViewMode()),
       m_scheme(styles::ThemeManager::instance().themeColorScheme()) {
     m_previewViewer = new adqt::widgets::AdImageViewer(this);
     m_previewViewer->setOwnerWindow(this);
@@ -552,6 +617,7 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     titleLayout->setSpacing(metric.marginXXS);
     m_title = new QLabel(titleGroup);
     m_title->setObjectName(QStringLiteral("pinnedManagementTitle"));
+    m_title->setWordWrap(true);
     m_count = new QLabel(titleGroup);
     m_count->setObjectName(QStringLiteral("pinnedManagementCountLabel"));
     titleLayout->addWidget(m_title);
@@ -561,6 +627,9 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     auto* headerActionsLayout = new QHBoxLayout(headerActions);
     headerActionsLayout->setContentsMargins(0, 0, 0, 0);
     headerActionsLayout->setSpacing(metric.marginXS);
+    m_viewSwitch = new adqt::widgets::AdSegmented(headerActions);
+    m_viewSwitch->setObjectName(QStringLiteral("pinnedManagementViewMode"));
+    headerActionsLayout->addWidget(m_viewSwitch);
     m_deleteAll = new ThemedHeaderIconButton(metric, outlined_icons::IconDelete(), headerActions);
     m_deleteAll->setObjectName(QStringLiteral("pinnedManagementDeleteAll"));
     m_deleteAll->setAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
@@ -655,11 +724,16 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     m_entries->setObjectName(QStringLiteral("pinnedManagementEntries"));
     m_entries->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_entries->setMinimumHeight(260);
-    m_entryLayout = new QVBoxLayout(m_entries);
-    m_entryLayout->setContentsMargins(0, 0, 0, 0);
-    m_entryLayout->setSpacing(metric.marginSM);
+    auto* entryLayout = new QVBoxLayout(m_entries);
+    entryLayout->setContentsMargins(0, 0, 0, 0);
+    entryLayout->setSpacing(metric.marginSM);
     m_entryViewport = new presentation::components::HistoryEntryViewport(
-        container->scrollArea(), m_entries, m_entryLayout, [this] { rebuildEntries(); }, this);
+        container->scrollArea(), m_entries, entryLayout, [this] { rebuildEntries(false); }, this);
+    m_entryGrid = new HistoryEntryGrid(
+        m_entries, m_entryViewport, m_previewViewer->imageLoader(),
+        QStringLiteral("pinnedManagement"),
+        [this](QWidget* tile, const QString& id) { return createEntryMenu(tile, id, true); },
+        [this](const QString& id, bool selected) { handleEntrySelectionChanged(id, selected); });
     m_entries->installEventFilter(this);
     layout->addWidget(m_entries, 1);
     m_emptyIcon = new QLabel(m_entries);
@@ -673,6 +747,8 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     m_emptyDescription->setObjectName(QStringLiteral("pinnedManagementEmptyDescription"));
     m_emptyDescription->setAlignment(Qt::AlignCenter);
     m_emptyDescription->setWordWrap(true);
+
+    m_entryViewport->setEmptyState(m_emptyIcon, m_emptyTitle, m_emptyDescription);
 
     m_pagination = new adqt::widgets::AdPagination(content);
     m_pagination->setObjectName(QStringLiteral("pinnedManagementPagination"));
@@ -688,13 +764,15 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     layout->addSpacing(14);
     layout->addWidget(m_pagination);
 
+    connect(m_viewSwitch, &adqt::widgets::AdSegmented::currentValueChanged, this,
+            [this](const QVariant& value) { setViewMode(value.value<HistoryViewMode>()); });
     connect(m_refresh, &QAbstractButton::clicked, this, &PinnedWindowManagementPageWidget::refresh);
     connect(m_deleteAllConfirmation, &adqt::widgets::AdPopconfirm::accepted, this,
             &PinnedWindowManagementPageWidget::requestDeleteAll);
     connect(m_deleteSelectedConfirmation, &adqt::widgets::AdPopconfirm::accepted, this,
             &PinnedWindowManagementPageWidget::deleteSelected);
     connect(m_entryDeleteConfirmation, &adqt::widgets::AdPopconfirm::accepted, this, [this]() {
-        const QString id = std::exchange(m_pendingEntryDeleteId, {});
+        const QString id = m_entryViewport->idForControl(m_entryDeleteConfirmation->sourceWidget());
         m_entryDeleteConfirmation->hide();
         m_entryDeleteConfirmation->setSourceWidget(nullptr);
         if (m_source && !id.isEmpty())
@@ -756,7 +834,7 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
     connect(m_pagination, &adqt::widgets::AdPagination::currentPageChanged, this, [this](int) {
         if (!m_updatingPagination) {
             m_entryViewport->resetScroll();
-            rebuildEntries();
+            rebuildPage();
         }
     });
     connect(m_pagination, &adqt::widgets::AdPagination::pageSizeChanged, this,
@@ -764,7 +842,7 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
                 storage::InterfaceSettings().setPinnedWindowManagementPageSize(pageSize);
                 if (!m_updatingPagination) {
                     m_entryViewport->resetScroll();
-                    rebuildEntries();
+                    rebuildPage();
                 }
             });
     connect(m_source, &PinnedWindowManagementDataSource::changed, this,
@@ -809,11 +887,132 @@ PinnedWindowManagementPageWidget::sourceLabel(storage::PinnedWindowCreationSourc
     return {};
 }
 
+void PinnedWindowManagementPageWidget::setViewMode(HistoryViewMode mode) {
+    if (m_viewMode == mode)
+        return;
+    m_viewMode = mode;
+    storage::InterfaceSettings().setPinnedWindowManagementViewMode(mode);
+    if (m_gridDeleteConfirmation)
+        m_gridDeleteConfirmation->reject();
+    m_previewViewer->close();
+    m_entryDeleteConfirmation->hide();
+    m_entryDeleteConfirmation->setSourceWidget(nullptr);
+    m_entryViewport->resetScroll();
+    rebuildPage();
+}
+
+adqt::widgets::AdContextMenu*
+PinnedWindowManagementPageWidget::createEntryMenu(QWidget* owner, const QString& id, bool grid) {
+    const int index = m_recordIndices.value(id, -1);
+    if (index < 0)
+        return nullptr;
+    auto* menu = new adqt::widgets::AdContextMenu(owner);
+    menu->setObjectName(grid ? QStringLiteral("pinnedManagementGridMenu")
+                             : QStringLiteral("pinnedManagementEntryMoreMenu"));
+    const auto addAction = [&](EntryActionId action) {
+        history_page::addEntryAction(
+            menu, action, pinnedEntryAction(action, m_filteredRecords[index]),
+            [this, id, action, grid] {
+                if (grid) {
+                    QTimer::singleShot(0, this, [this, id, action] {
+                        if (isVisible() && m_viewMode == HistoryViewMode::Grid)
+                            runEntryAction(action, id);
+                    });
+                } else {
+                    runEntryAction(action, id);
+                }
+            });
+    };
+    if (grid) {
+        for (const auto action : kPinnedPrimaryActions)
+            addAction(action);
+        menu->addSeparator();
+    }
+    for (const auto action : kPinnedMoreActions)
+        addAction(action);
+    return menu;
+}
+
+void PinnedWindowManagementPageWidget::runEntryAction(EntryActionId action, const QString& id,
+                                                      QWidget* anchor) {
+    const int index = m_recordIndices.value(id, -1);
+    if (index < 0 || !pinnedEntryAction(action, m_filteredRecords[index]).enabled)
+        return;
+    switch (action) {
+    case EntryActionId::Show:
+        if (m_source)
+            m_source->showRecord(id);
+        break;
+    case EntryActionId::Delete:
+        if (anchor) {
+            m_entryDeleteConfirmation->hide();
+            m_entryDeleteConfirmation->setSourceWidget(anchor);
+            m_entryDeleteConfirmation->show();
+        } else {
+            requestGridEntryDeletion(id);
+        }
+        break;
+    case EntryActionId::Preview:
+        m_previewViewer->openAt(index);
+        break;
+    case EntryActionId::Stitch:
+        emit stitchImagesRequested({id});
+        break;
+    case EntryActionId::Split:
+        emit splitRequested(id);
+        break;
+    case EntryActionId::ImageEditing:
+        emit imageEditingRequested(id);
+        break;
+    case EntryActionId::ImageCompression:
+        emit imageCompressionRequested(id);
+        break;
+    case EntryActionId::CopyImagePath: {
+        const auto path = m_source ? m_source->imagePath(id) : std::nullopt;
+        history_page::copyImagePath(path.value_or(QString()), this);
+        break;
+    }
+    case EntryActionId::Reveal:
+        if (!m_source || !m_source->revealRecord(id))
+            history_page::showRevealFailure(this);
+        break;
+    default:
+        break;
+    }
+}
+
+void PinnedWindowManagementPageWidget::requestGridEntryDeletion(const QString& id) {
+    if (m_gridDeleteConfirmation || !m_source)
+        return;
+    auto* modal =
+        history_page::createDeleteModal(this, QStringLiteral("pinnedManagementGridDeleteConfirm"));
+    m_gridDeleteConfirmation = modal;
+    updateEntryDeletePrompt();
+    connect(modal, &adqt::widgets::AdModal::finished, this,
+            [this, id](adqt::widgets::AdModal::DialogCode result) {
+                m_gridDeleteConfirmation.clear();
+                if (result == adqt::widgets::AdModal::DialogCode::Accepted && m_source &&
+                    isVisible() && m_viewMode == HistoryViewMode::Grid &&
+                    m_recordIndices.contains(id)) {
+                    m_source->removeRecords({id});
+                }
+            });
+    modal->open();
+}
+
+void PinnedWindowManagementPageWidget::updateEntryDeletePrompt() {
+    history_page::setDeletePrompt(m_entryDeleteConfirmation, m_gridDeleteConfirmation,
+                                  {tr("Delete this pinned window?"),
+                                   tr("The saved record and its open window will be removed"),
+                                   tr("Delete"), tr("Cancel")});
+}
+
 void PinnedWindowManagementPageWidget::refresh() {
     if (!m_source) {
         return;
     }
     m_dirty = false;
+    ++m_previewGeneration;
     m_records = m_source->records();
     if (!m_selected.isEmpty()) {
         QSet<QString> ids;
@@ -874,16 +1073,16 @@ void PinnedWindowManagementPageWidget::rebuildFilteredRecords(bool resetPage) {
                                    resetPage, m_updatingPagination);
     updateHeader();
     rebuildPreview();
-    rebuildEntries();
+    rebuildPage();
 }
 
 void PinnedWindowManagementPageWidget::rebuildPreview() {
     const QString altText = tr("Pinned window image");
     bool itemsChanged =
-        m_previewAltText != altText || m_previewRows.size() != m_filteredRecords.size();
+        m_previewAltText != altText || m_recordIndices.size() != m_filteredRecords.size();
     if (!itemsChanged) {
         for (int index = 0; index < m_filteredRecords.size(); ++index) {
-            if (m_previewRows.value(m_filteredRecords[index].id, -1) != index) {
+            if (m_recordIndices.value(m_filteredRecords[index].id, -1) != index) {
                 itemsChanged = true;
                 break;
             }
@@ -899,303 +1098,110 @@ void PinnedWindowManagementPageWidget::rebuildPreview() {
     }
     m_previewViewer->close();
     m_previewAltText = altText;
-    m_previewRows.clear();
+    m_recordIndices.clear();
     for (int index = 0; index < m_filteredRecords.size(); ++index)
-        m_previewRows.insert(m_filteredRecords[index].id, index);
+        m_recordIndices.insert(m_filteredRecords[index].id, index);
     m_previewModel->reset(static_cast<int>(m_filteredRecords.size()),
                           [records = m_filteredRecords, altText](int row) {
-                              QUrl source;
-                              source.setScheme(QStringLiteral("pinned"));
-                              source.setPath(records[row].id);
-                              return adqt::widgets::AdImageItem{source, altText};
+                              return pinnedCoverItem(records[row].id, altText);
                           });
 }
 
-void PinnedWindowManagementPageWidget::rebuildEntries() {
+PinnedWindowManagementPageWidget::PinnedEntryCard*
+PinnedWindowManagementPageWidget::createListEntry(const QString& id) {
+    auto* row = new PinnedEntryCard(m_entries);
+    row->setObjectName(QStringLiteral("pinnedManagementRecord"));
+    row->setProperty("recordId", id);
+    auto* details = row->detailsWidget();
+    auto* checkbox = row->selectionCheckbox();
+    checkbox->setObjectName(QStringLiteral("pinnedManagementEntrySelection"));
+    row->sourceLabel()->setObjectName(QStringLiteral("pinnedManagementSourceBadge"));
+    row->summaryLabel()->setObjectName(QStringLiteral("pinnedManagementGroup"));
+    row->metadataLabel()->setObjectName(QStringLiteral("pinnedManagementStatus"));
+    auto* show = new adqt::widgets::AdButton(details);
+    row->showButton = show;
+    show->setObjectName(QStringLiteral("pinnedManagementEntryShow"));
+    show->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
+    show->setAccentRole(adqt::widgets::AdButton::AccentRole::Primary);
+    row->addAction(show);
+    auto* remove = new adqt::widgets::AdButton(details);
+    row->removeButton = remove;
+    remove->setObjectName(QStringLiteral("pinnedManagementEntryDelete"));
+    remove->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
+    remove->setAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
+    row->addAction(remove);
+    auto* more = new adqt::widgets::AdButton(details);
+    row->moreButton = more;
+    more->setObjectName(QStringLiteral("pinnedManagementEntryMore"));
+    more->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
+    more->setAccentRole(adqt::widgets::AdButton::AccentRole::Primary);
+    more->setHoverStyleEnabled(false);
+    more->setIconRef(outlined_icons::Ellipsis());
+    row->addAction(more);
+    new presentation::ActionPopupMenu(
+        more, [this, row, id] { return createEntryMenu(row, id, false); },
+        presentation::ActionPopupMenu::Placement::BottomLeft,
+        presentation::ActionPopupMenu::Surface::Widget);
+
+    auto* preview = new adqt::widgets::AdImage(row);
+    row->preview = preview;
+    preview->setObjectName(QStringLiteral("pinnedManagementPreview"));
+    adqt::widgets::AdImage::SemanticStyles imageStyles;
+    imageStyles.root.borderColor = QColor(Qt::transparent);
+    preview->setSemanticStyles(imageStyles);
+    preview->setLoadingPolicy(adqt::widgets::AdImage::LoadingPolicy::WhenVisible);
+    preview->setDecodePolicy(adqt::widgets::AdImage::DecodePolicy::FitWidget);
+    preview->setPreferredImageSize(
+        QSize(HistoryEntryCard::kPreviewWidth, HistoryEntryCard::kPreviewHeight));
+    row->setPreviewWidget(preview);
+    const QUrl imageSource = pinnedImageSource(id);
+    row->setDragImage(m_previewViewer->imageLoader(), imageSource);
+    connect(row, &HistoryEntryCard::imageDragRequested, this,
+            &PinnedWindowManagementPageWidget::imageDragRequested);
+    preview->setViewer(m_previewViewer);
+    preview->setImageLoader(m_previewViewer->imageLoader());
+    preview->setSource(imageSource);
+    connect(remove, &QAbstractButton::clicked, this,
+            [this, remove, id] { runEntryAction(EntryActionId::Delete, id, remove); });
+    connect(show, &QAbstractButton::clicked, this,
+            [this, id] { runEntryAction(EntryActionId::Show, id); });
+    connect(checkbox, &QAbstractButton::toggled, this,
+            [this, id](bool on) { handleEntrySelectionChanged(id, on); });
+    row->applyTheme(m_scheme);
+    return row;
+}
+
+void PinnedWindowManagementPageWidget::rebuildPage() {
     const auto [first, last] =
         history_page::pageRange(m_pagination, static_cast<int>(m_filteredRecords.size()));
     m_pageIds.clear();
     for (int index = first; index < last; ++index)
         m_pageIds.push_back(m_filteredRecords[index].id);
-    int focusedRow = -1;
-    for (auto it = m_entryRows.cbegin(); it != m_entryRows.cend(); ++it)
-        if (it.value() && it.value()->isAncestorOf(QApplication::focusWidget()))
-            focusedRow = static_cast<int>(m_pageIds.indexOf(it.key()));
-    const auto wantedRows = m_entryViewport->wantedRows(last - first, focusedRow);
-    QSet<QString> retainedIds;
-    QVector<QString> nextPageIds;
-    for (int row : wantedRows) {
-        const QString& id = m_filteredRecords[first + row].id;
-        retainedIds.insert(id);
-        nextPageIds.push_back(id);
-    }
-    bool layoutChanged = nextPageIds != m_visibleIds || m_entryLayout->count() == 0;
-    for (const QString& id : std::as_const(nextPageIds)) {
-        const auto revision = m_source ? m_source->previewRevision(id) : std::nullopt;
-        if (m_entryRows.value(id).isNull() || !revision ||
-            m_entryPreviewRevisions.value(id) != *revision ||
-            pinnedRowPreviewFailed(m_entryRows.value(id))) {
-            layoutChanged = true;
-        }
-    }
-    if (layoutChanged && !m_pendingEntryDeleteId.isEmpty() &&
-        !retainedIds.contains(m_pendingEntryDeleteId)) {
-        m_entryDeleteConfirmation->hide();
-        m_entryDeleteConfirmation->setSourceWidget(nullptr);
-        m_pendingEntryDeleteId.clear();
-    }
-    if (layoutChanged) {
-        while (auto* item = m_entryLayout->takeAt(0)) {
-            QWidget* widget = item->widget();
-            if (widget == m_emptyIcon || widget == m_emptyTitle || widget == m_emptyDescription)
-                widget->hide();
-            delete item;
-        }
-        for (auto it = m_entryRows.begin(); it != m_entryRows.end();) {
-            if (!retainedIds.contains(it.key()) || it.value().isNull()) {
-                delete it.value();
-                m_entryPreviewRevisions.remove(it.key());
-                it = m_entryRows.erase(it);
-            } else {
-                ++it;
+    if (m_viewMode == HistoryViewMode::Grid) {
+        m_entryGrid->setPage(m_pageIds, m_previewGeneration, [&](int index) {
+            const auto& record = m_filteredRecords[first + index];
+            if (auto* menu = m_entryGrid->menu(record.id)) {
+                history_page::updateEntryMenu(
+                    menu, [&](EntryActionId action) { return pinnedEntryAction(action, record); });
             }
+            return HistoryEntryGrid::Cover{
+                pinnedCoverItem(record.id, m_previewAltText),
+                record.activityUtc().toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")),
+                m_source ? m_source->previewRevision(record.id) : std::nullopt};
+        });
+    } else {
+        m_groupNames.clear();
+        if (m_source) {
+            for (const auto& group : m_source->groups())
+                m_groupNames.insert(group.id, group.id == QStringLiteral("default") ? tr("Default")
+                                                                                    : group.name);
         }
     }
-    m_visibleIds = std::move(nextPageIds);
-    QHash<QString, QString> groups;
-    if (m_source) {
-        for (const auto& group : m_source->groups()) {
-            groups.insert(group.id,
-                          group.id == QStringLiteral("default") ? tr("Default") : group.name);
-        }
-    }
+    rebuildEntries();
+    updateSelectionBar();
+}
 
-    QMap<int, QWidget*> rows;
-    for (int rowIndex : wantedRows) {
-        const int index = first + rowIndex;
-        const auto record = m_filteredRecords[index];
-        const auto previewRevision = m_source ? m_source->previewRevision(record.id) : std::nullopt;
-        auto* row = static_cast<PinnedEntryCard*>(m_entryRows.value(record.id).data());
-        if (row != nullptr &&
-            (!previewRevision || m_entryPreviewRevisions.value(record.id) != *previewRevision ||
-             pinnedRowPreviewFailed(row))) {
-            if (m_pendingEntryDeleteId == record.id) {
-                m_entryDeleteConfirmation->hide();
-                m_entryDeleteConfirmation->setSourceWidget(nullptr);
-                m_pendingEntryDeleteId.clear();
-            }
-            delete row;
-            m_entryRows.remove(record.id);
-            m_entryPreviewRevisions.remove(record.id);
-            row = nullptr;
-        }
-        if (row == nullptr) {
-            row = new PinnedEntryCard(m_entries);
-            row->setObjectName(QStringLiteral("pinnedManagementRecord"));
-            row->setProperty("recordId", record.id);
-            auto* details = row->detailsWidget();
-            auto* checkbox = row->selectionCheckbox();
-            checkbox->setText(record.activityUtc().toLocalTime().toString(
-                QStringLiteral("yyyy-MM-dd  HH:mm:ss")));
-            checkbox->setObjectName(QStringLiteral("pinnedManagementEntrySelection"));
-            checkbox->setChecked(m_selected.contains(record.id));
-            checkbox->setAccessibleName(tr("Select record"));
-            auto* source = row->sourceLabel();
-            source->setText(sourceLabel(record.creationSource));
-            source->setObjectName(QStringLiteral("pinnedManagementSourceBadge"));
-            auto* group = row->summaryLabel();
-            group->setText(tr("Group: %1").arg(groups.value(record.groupId, tr("Default"))));
-            group->setObjectName(QStringLiteral("pinnedManagementGroup"));
-            auto* status = row->metadataLabel();
-            status->setText(record.ignored  ? tr("Closed")
-                            : record.hidden ? tr("Hidden")
-                                            : tr("Not closed"));
-            status->setObjectName(QStringLiteral("pinnedManagementStatus"));
-            auto* show = new adqt::widgets::AdButton(details);
-            row->showButton = show;
-            show->setObjectName(QStringLiteral("pinnedManagementEntryShow"));
-            show->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
-            show->setAccentRole(adqt::widgets::AdButton::AccentRole::Primary);
-            show->setText(record.ignored ? tr("Restore") : tr("Show"));
-            row->addAction(show);
-            auto* remove = new adqt::widgets::AdButton(details);
-            row->removeButton = remove;
-            remove->setObjectName(QStringLiteral("pinnedManagementEntryDelete"));
-            remove->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
-            remove->setAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
-            remove->setText(tr("Delete"));
-            row->addAction(remove);
-            auto* more = new adqt::widgets::AdButton(details);
-            row->moreButton = more;
-            more->setObjectName(QStringLiteral("pinnedManagementEntryMore"));
-            more->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Text);
-            more->setAccentRole(adqt::widgets::AdButton::AccentRole::Primary);
-            more->setIconRef(outlined_icons::Ellipsis());
-            row->addAction(more);
-            new presentation::ActionPopupMenu(
-                more,
-                [this, row, id = record.id] {
-                    auto* menu = new adqt::widgets::AdContextMenu(row);
-                    menu->setObjectName(QStringLiteral("pinnedManagementEntryMoreMenu"));
-                    auto* stitch =
-                        menu->addItem(tr("Stitch images"),
-                                      presentation::icons::custom::outlined::ImageStitching());
-                    stitch->setObjectName(QStringLiteral("pinnedManagementEntryStitch"));
-                    stitch->setToolTip(tr("Stitch images"));
-                    const QString splitLabel = tr("Image splitting");
-                    auto* split = menu->addItem(
-                        splitLabel, presentation::icons::custom::outlined::ImageSplitting());
-                    split->setObjectName(QStringLiteral("pinnedManagementEntrySplit"));
-                    split->setToolTip(splitLabel);
-                    auto* imageEditing = menu->addItem(
-                        tr("Image editing"), presentation::icons::custom::outlined::ImageEditing());
-                    imageEditing->setObjectName(
-                        QStringLiteral("pinnedManagementEntryImageEditing"));
-                    imageEditing->setToolTip(imageEditing->text());
-                    connect(imageEditing, &QAction::triggered, row,
-                            [this, id] { emit imageEditingRequested(id); });
-                    auto* imageCompression =
-                        menu->addItem(tr("Image compression"),
-                                      presentation::icons::custom::outlined::ImageCompression());
-                    imageCompression->setObjectName(
-                        QStringLiteral("pinnedManagementEntryImageCompression"));
-                    imageCompression->setToolTip(imageCompression->text());
-                    connect(imageCompression, &QAction::triggered, row,
-                            [this, id] { emit imageCompressionRequested(id); });
-                    auto* copyImagePath = menu->addItem(history_page::copyImagePathActionText(),
-                                                        outlined_icons::Copy());
-                    copyImagePath->setObjectName(
-                        QStringLiteral("pinnedManagementEntryCopyImagePath"));
-                    copyImagePath->setToolTip(copyImagePath->text());
-                    copyImagePath->setEnabled(!row->property("pending").toBool());
-                    connect(copyImagePath, &QAction::triggered, row, [this, id] {
-                        const auto path = m_source ? m_source->imagePath(id) : std::nullopt;
-                        history_page::copyImagePath(path.value_or(QString()), this);
-                    });
-                    const QString revealLabel = history_page::revealActionText();
-                    auto* reveal = menu->addItem(
-                        revealLabel, presentation::icons::custom::outlined::RevealInFolder());
-                    reveal->setObjectName(QStringLiteral("pinnedManagementEntryReveal"));
-                    reveal->setToolTip(revealLabel);
-                    reveal->setEnabled(!row->property("pending").toBool());
-                    connect(reveal, &QAction::triggered, row, [this, id] {
-                        if (!m_source || !m_source->revealRecord(id))
-                            history_page::showRevealFailure(this);
-                    });
-                    connect(stitch, &QAction::triggered, row,
-                            [this, id] { emit stitchImagesRequested({id}); });
-                    connect(split, &QAction::triggered, row,
-                            [this, id] { emit splitRequested(id); });
-                    return menu;
-                },
-                presentation::ActionPopupMenu::Placement::BottomLeft,
-                presentation::ActionPopupMenu::Surface::Widget);
-
-            auto* preview = new adqt::widgets::AdImage(row);
-            row->preview = preview;
-            preview->setObjectName(QStringLiteral("pinnedManagementPreview"));
-            adqt::widgets::AdImage::SemanticStyles imageStyles;
-            imageStyles.root.borderColor = QColor(Qt::transparent);
-            preview->setSemanticStyles(imageStyles);
-            preview->setLoadingPolicy(adqt::widgets::AdImage::LoadingPolicy::WhenVisible);
-            preview->setDecodePolicy(adqt::widgets::AdImage::DecodePolicy::FitWidget);
-            preview->setPreferredImageSize(
-                QSize(HistoryEntryCard::kPreviewWidth, HistoryEntryCard::kPreviewHeight));
-            row->setPreviewWidget(preview);
-            QUrl imageSource;
-            imageSource.setScheme(QStringLiteral("pinned"));
-            imageSource.setPath(record.id);
-            row->setDragImage(m_previewViewer->imageLoader(), imageSource);
-            connect(row, &HistoryEntryCard::imageDragRequested, this,
-                    &PinnedWindowManagementPageWidget::imageDragRequested);
-            const QString altText = tr("Pinned window image");
-            preview->setViewer(m_previewViewer);
-            preview->setImageLoader(m_previewViewer->imageLoader());
-            preview->setAltText(altText);
-            preview->setSource(imageSource);
-            connect(remove, &QAbstractButton::clicked, this, [this, remove, id = record.id]() {
-                m_entryDeleteConfirmation->hide();
-                m_pendingEntryDeleteId = id;
-                m_entryDeleteConfirmation->setSourceWidget(remove);
-                m_entryDeleteConfirmation->show();
-            });
-            connect(show, &QAbstractButton::clicked, this, [this, id = record.id]() {
-                if (m_source)
-                    m_source->showRecord(id);
-            });
-            connect(checkbox, &QAbstractButton::toggled, this,
-                    [this, id = record.id](bool selected) {
-                        if (selected)
-                            m_selected.insert(id);
-                        else
-                            m_selected.remove(id);
-                        updateSelectionBar();
-                    });
-            m_entryRows.insert(record.id, row);
-            row->applyTheme(m_scheme);
-            if (previewRevision)
-                m_entryPreviewRevisions.insert(record.id, *previewRevision);
-        }
-        auto* checkbox = row->selectionCheckbox();
-        checkbox->setText(
-            record.activityUtc().toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")));
-        checkbox->setAccessibleName(tr("Select record"));
-        {
-            const QSignalBlocker blocker(checkbox);
-            checkbox->setChecked(m_selected.contains(record.id));
-        }
-        row->sourceLabel()->setText(sourceLabel(record.creationSource));
-        row->summaryLabel()->setText(
-            tr("Group: %1").arg(groups.value(record.groupId, tr("Default"))));
-        row->metadataLabel()->setText(record.ignored  ? tr("Closed")
-                                      : record.hidden ? tr("Hidden")
-                                                      : tr("Not closed"));
-        row->showButton->setText(record.ignored ? tr("Restore") : tr("Show"));
-        auto* more = row->moreButton;
-        more->setText(tr("More"));
-        more->setToolTip(tr("More actions"));
-        more->setAccessibleName(tr("More actions"));
-        row->setProperty("pending", record.pending);
-        for (auto* copyImagePath :
-             row->findChildren<QAction*>(QStringLiteral("pinnedManagementEntryCopyImagePath"))) {
-            copyImagePath->setText(history_page::copyImagePathActionText());
-            copyImagePath->setToolTip(copyImagePath->text());
-            copyImagePath->setEnabled(!record.pending);
-        }
-        for (auto* reveal :
-             row->findChildren<QAction*>(QStringLiteral("pinnedManagementEntryReveal"))) {
-            reveal->setText(history_page::revealActionText());
-            reveal->setToolTip(reveal->text());
-            reveal->setEnabled(!record.pending);
-        }
-        for (auto* stitch :
-             row->findChildren<QAction*>(QStringLiteral("pinnedManagementEntryStitch"))) {
-            stitch->setText(tr("Stitch images"));
-            stitch->setToolTip(tr("Stitch images"));
-        }
-        for (auto* action :
-             row->findChildren<QAction*>(QStringLiteral("pinnedManagementEntryImageEditing"))) {
-            action->setText(tr("Image editing"));
-            action->setToolTip(action->text());
-        }
-        for (auto* action :
-             row->findChildren<QAction*>(QStringLiteral("pinnedManagementEntryImageCompression"))) {
-            action->setText(tr("Image compression"));
-            action->setToolTip(action->text());
-        }
-        for (auto* split :
-             row->findChildren<QAction*>(QStringLiteral("pinnedManagementEntrySplit"))) {
-            const QString label = tr("Image splitting");
-            split->setText(label);
-            split->setToolTip(label);
-        }
-        row->removeButton->setText(tr("Delete"));
-        const QString altText = tr("Pinned window image");
-        row->preview->setAltText(altText);
-        row->preview->setPreviewRow(m_previewRows.value(record.id));
-        rows.insert(rowIndex, row);
-    }
-
+void PinnedWindowManagementPageWidget::rebuildEntries(bool updateRetained) {
     if (m_pageIds.isEmpty()) {
         m_entryViewport->clear();
         m_emptyTitle->setText(m_records.isEmpty() ? tr("No pinned windows")
@@ -1203,24 +1209,61 @@ void PinnedWindowManagementPageWidget::rebuildEntries() {
         m_emptyDescription->setText(
             m_records.isEmpty() ? tr("Pinned images and text will appear here")
                                 : tr("Change the source or date range to see more pinned windows"));
-        if (layoutChanged) {
-            m_entryLayout->addSpacing(48);
-            m_entryLayout->addStretch(1);
-            m_entryLayout->addWidget(m_emptyIcon, 0, Qt::AlignHCenter);
-            m_entryLayout->addSpacing(18);
-            m_entryLayout->addWidget(m_emptyTitle);
-            m_entryLayout->addSpacing(8);
-            m_entryLayout->addWidget(m_emptyDescription);
-            m_entryLayout->addStretch(1);
-            m_entryLayout->addSpacing(48);
-        }
-    } else {
-        m_emptyIcon->hide();
-        m_emptyTitle->hide();
-        m_emptyDescription->hide();
-        m_entryViewport->setRows(last - first, rows);
+        return;
     }
-    updateSelectionBar();
+    if (m_viewMode == HistoryViewMode::Grid) {
+        m_entryGrid->updateVisibleEntries(m_selected, updateRetained);
+        return;
+    }
+    const int first =
+        history_page::pageRange(m_pagination, static_cast<int>(m_filteredRecords.size())).first;
+
+    m_entryViewport->updateEntries(
+        m_pageIds,
+        [&](int rowIndex, QWidget* retained) -> QWidget* {
+            const auto& record = m_filteredRecords[first + rowIndex];
+            const auto revision = m_source ? m_source->previewRevision(record.id) : std::nullopt;
+            auto* row = static_cast<PinnedEntryCard*>(retained);
+            if (!row || row->revision != revision ||
+                (row->refreshGeneration != m_previewGeneration &&
+                 (!revision || row->preview->loadFailed()))) {
+                row = createListEntry(record.id);
+                row->revision = revision;
+            }
+            row->refreshGeneration = m_previewGeneration;
+            auto* checkbox = row->selectionCheckbox();
+            checkbox->setText(record.activityUtc().toLocalTime().toString(
+                QStringLiteral("yyyy-MM-dd  HH:mm:ss")));
+            checkbox->setAccessibleName(tr("Select record"));
+            {
+                const QSignalBlocker blocker(checkbox);
+                checkbox->setChecked(m_selected.contains(record.id));
+            }
+            row->sourceLabel()->setText(sourceLabel(record.creationSource));
+            row->summaryLabel()->setText(
+                tr("Group: %1").arg(m_groupNames.value(record.groupId, tr("Default"))));
+            row->metadataLabel()->setText(record.ignored  ? tr("Closed")
+                                          : record.hidden ? tr("Hidden")
+                                                          : tr("Not closed"));
+            history_page::updateEntryButton(row->showButton,
+                                            pinnedEntryAction(EntryActionId::Show, record));
+            history_page::updateEntryButton(row->removeButton,
+                                            pinnedEntryAction(EntryActionId::Delete, record));
+            auto* more = row->moreButton;
+            more->setText(tr("More"));
+            more->setToolTip(tr("More actions"));
+            more->setAccessibleName(tr("More actions"));
+            row->setProperty("pending", record.pending);
+            if (auto* menu = row->findChild<adqt::widgets::AdContextMenu*>(
+                    QStringLiteral("pinnedManagementEntryMoreMenu"), Qt::FindDirectChildrenOnly)) {
+                history_page::updateEntryMenu(
+                    menu, [&](EntryActionId action) { return pinnedEntryAction(action, record); });
+            }
+            row->preview->setAltText(m_previewAltText);
+            row->preview->setPreviewRow(m_recordIndices.value(record.id));
+            return row;
+        },
+        updateRetained);
 }
 
 void PinnedWindowManagementPageWidget::updateHeader() {
@@ -1288,10 +1331,7 @@ void PinnedWindowManagementPageWidget::updateSelectionBar() {
 
 void PinnedWindowManagementPageWidget::clearSelection() {
     m_selected.clear();
-    for (auto* checkbox : m_entries->findChildren<adqt::widgets::AdCheckbox*>()) {
-        const QSignalBlocker blocker(checkbox);
-        checkbox->setChecked(false);
-    }
+    updateEntrySelection();
     updateSelectionBar();
 }
 
@@ -1299,11 +1339,30 @@ void PinnedWindowManagementPageWidget::selectCurrentPage() {
     for (const auto& id : std::as_const(m_pageIds)) {
         m_selected.insert(id);
     }
-    for (auto* checkbox : m_entries->findChildren<adqt::widgets::AdCheckbox*>()) {
-        const QSignalBlocker blocker(checkbox);
-        checkbox->setChecked(true);
-    }
+    updateEntrySelection();
     updateSelectionBar();
+}
+
+void PinnedWindowManagementPageWidget::handleEntrySelectionChanged(const QString& id,
+                                                                   bool selected) {
+    if (selected)
+        m_selected.insert(id);
+    else
+        m_selected.remove(id);
+    updateSelectionBar();
+}
+
+void PinnedWindowManagementPageWidget::updateEntrySelection() {
+    if (m_viewMode == HistoryViewMode::Grid) {
+        m_entryGrid->setSelection(m_selected);
+        return;
+    }
+    const auto& widgets = m_entryViewport->widgets();
+    for (auto it = widgets.cbegin(); it != widgets.cend(); ++it) {
+        auto* checkbox = static_cast<PinnedEntryCard*>(it.value())->selectionCheckbox();
+        const QSignalBlocker blocker(checkbox);
+        checkbox->setChecked(m_selected.contains(it.key()));
+    }
 }
 
 void PinnedWindowManagementPageWidget::deleteSelected() {
@@ -1338,6 +1397,7 @@ void PinnedWindowManagementPageWidget::requestDeleteAll() {
 
 void PinnedWindowManagementPageWidget::retranslateUi() {
     m_title->setText(tr("Pin to screen management"));
+    history_page::configureViewSwitch(m_viewSwitch, m_viewMode);
     m_sourceFilter->setPlaceholder(tr("All sources"));
     m_sourceFilter->setAccessibleName(tr("Source"));
     const auto selectedSources = m_sourceFilter->currentValues();
@@ -1380,27 +1440,26 @@ void PinnedWindowManagementPageWidget::retranslateUi() {
                                     tr("Cancel"));
     }
     m_deleteAllConfirmation->setText(tr("Delete all pinned windows?"));
-    m_entryDeleteConfirmation->setText(tr("Delete this pinned window?"));
-    m_entryDeleteConfirmation->setInformativeText(
-        tr("The saved record and its open window will be removed"));
-    m_entryDeleteConfirmation->setButtonText(adqt::widgets::AdPopconfirm::StandardButton::Ok,
-                                             tr("Delete"));
-    m_entryDeleteConfirmation->setButtonText(adqt::widgets::AdPopconfirm::StandardButton::Cancel,
-                                             tr("Cancel"));
+    updateEntryDeletePrompt();
     updateHeader();
 }
 
 void PinnedWindowManagementPageWidget::applyTheme(const styles::ThemeColorScheme& scheme) {
     m_scheme = scheme;
+    m_entryGrid->applyTheme(scheme);
     m_backgroundOpacity = styles::mainWindowBackgroundOpacity(this);
     history_page::applyTextTheme(
         {m_title, m_count, m_selectionSummary, m_emptyTitle, m_emptyDescription}, scheme);
     static_cast<HistorySelectionBar*>(m_selectionPanel)->applyTheme(scheme);
     m_emptyIcon->setPixmap(snow_shot::presentation::components::renderEmptyStateIcon(
         scheme, m_emptyIcon->size(), m_emptyIcon->devicePixelRatioF()));
-    for (const auto& row : std::as_const(m_entryRows)) {
-        if (row)
+    for (auto* widget : m_entryViewport->widgets()) {
+        if (auto* row = dynamic_cast<HistoryEntryCard*>(widget))
             row->applyTheme(scheme);
+    }
+    if (m_viewMode == HistoryViewMode::Grid && isVisible()) {
+        rebuildPreview();
+        rebuildPage();
     }
     updateSelectionBar();
 }
@@ -1411,8 +1470,9 @@ void PinnedWindowManagementPageWidget::updateSkinBackgrounds() {
         return;
     }
     m_backgroundOpacity = opacity;
-    for (const auto& row : std::as_const(m_entryRows)) {
-        if (row)
+    m_entryGrid->applyTheme(m_scheme);
+    for (auto* widget : m_entryViewport->widgets()) {
+        if (auto* row = dynamic_cast<HistoryEntryCard*>(widget))
             row->updateBackgroundStyle();
     }
     m_selectionPanel->update();
@@ -1423,7 +1483,7 @@ void PinnedWindowManagementPageWidget::changeEvent(QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
         retranslateUi();
         rebuildPreview();
-        rebuildEntries();
+        rebuildPage();
     }
 }
 
@@ -1434,6 +1494,8 @@ void PinnedWindowManagementPageWidget::showEvent(QShowEvent* event) {
 }
 
 void PinnedWindowManagementPageWidget::hideEvent(QHideEvent* event) {
+    if (m_gridDeleteConfirmation)
+        m_gridDeleteConfirmation->reject();
     if (m_previewViewer->isVisible())
         m_previewViewer->close();
     QWidget::hideEvent(event);

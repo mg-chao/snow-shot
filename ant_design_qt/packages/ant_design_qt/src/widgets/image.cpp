@@ -1,4 +1,5 @@
 #include "image.h"
+#include "detail/button_rendering.h"
 #include "detail/pointer_region.h"
 
 #include "image_style.h"
@@ -2725,7 +2726,7 @@ void AdImage::setSource(const QUrl& value) {
 
   source_ = value;
   emit sourceChanged(source_);
-  reloadMainImage();
+  reload();
   syncInternalViewerData();
   syncInteractiveState();
   updateAccessibleText();
@@ -2756,7 +2757,7 @@ void AdImage::setFallbackSource(const QUrl& value) {
   fallbackSource_ = value;
   emit fallbackSourceChanged(fallbackSource_);
   if (loadFailed_ || imagePixmap_.isNull()) {
-    reloadMainImage();
+    reload();
   }
 }
 
@@ -2917,7 +2918,7 @@ void AdImage::setImageLoader(AdImageLoader* value) {
 
   imageLoader_ = value;
   emit imageLoaderChanged(imageLoader_);
-  reloadMainImage();
+  reload();
   reloadPlaceholderImage();
 
   if (internalViewer_) {
@@ -2935,7 +2936,7 @@ void AdImage::setLoadingPolicy(LoadingPolicy value) {
   }
   loadingPolicy_ = value;
   emit loadingPolicyChanged(loadingPolicy_);
-  reloadMainImage();
+  reload();
 }
 
 AdImage::DecodePolicy AdImage::decodePolicy() const { return decodePolicy_; }
@@ -2946,7 +2947,41 @@ void AdImage::setDecodePolicy(DecodePolicy value) {
   }
   decodePolicy_ = value;
   emit decodePolicyChanged(decodePolicy_);
-  reloadMainImage();
+  reload();
+}
+
+bool AdImage::retryOnFailure() const { return retryOnFailure_; }
+
+void AdImage::setRetryOnFailure(bool value) {
+  if (retryOnFailure_ == value) {
+    return;
+  }
+  retryOnFailure_ = value;
+  if (value && loadFailed_) {
+    update();
+  }
+  emit retryOnFailureChanged(value);
+}
+
+AdImage::FitMode AdImage::fitMode() const { return fitMode_; }
+
+void AdImage::setFitMode(FitMode value) {
+  if (fitMode_ == value) {
+    return;
+  }
+  fitMode_ = value;
+  emit fitModeChanged(fitMode_);
+  update();
+}
+
+QSize AdImage::naturalImageSize() const { return naturalMainPixelSize_; }
+
+void AdImage::setNaturalImageSize(const QSize& value) {
+  if (naturalMainPixelSize_ == value) {
+    return;
+  }
+  naturalMainPixelSize_ = value;
+  emit naturalImageSizeChanged(naturalMainPixelSize_);
 }
 
 AdImage::ComponentTokens AdImage::componentTokens() const { return componentTokens_; }
@@ -3049,11 +3084,20 @@ void AdImage::paintEvent(QPaintEvent* event) {
   painter.setRenderHint(QPainter::Antialiasing, true);
   painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-  const QRect drawRect = rect().adjusted(0, 0, -1, -1);
+  const bool fill = fitMode_ == FitMode::Fill;
+  const QRect drawRect = fill ? rect() : rect().adjusted(0, 0, -1, -1);
   const qreal radius = std::max(0, visual.metrics.borderRadius);
-  QPainterPath clipPath;
-  clipPath.addRoundedRect(drawRect, radius, radius);
-  painter.setClipPath(clipPath);
+  const auto border = componentTokens_.borderWidth.value_or(0.0) > 0.0
+                          ? detail::roundedWidgetBorder(rect(), *componentTokens_.borderWidth,
+                                                        radius, painter.deviceTransform())
+                          : detail::RoundedWidgetBorder{};
+  if (border.path.isEmpty()) {
+    QPainterPath clipPath;
+    clipPath.addRoundedRect(drawRect, radius, radius);
+    painter.setClipPath(clipPath);
+  } else {
+    painter.setClipPath(border.path);
+  }
 
   if (visual.rootBackground.alpha() > 0) {
     painter.fillRect(drawRect, visual.rootBackground);
@@ -3064,7 +3108,10 @@ void AdImage::paintEvent(QPaintEvent* event) {
     displayPixmap = placeholderPixmap_;
   }
 
-  if (!displayPixmap.isNull()) {
+  if (!displayPixmap.isNull() && fill) {
+    painter.drawPixmap(drawRect, displayPixmap,
+                       QRect(QPoint(0, 0), pixmapActualSize(displayPixmap)));
+  } else if (!displayPixmap.isNull()) {
     const QSize scaled =
         pixmapActualSize(displayPixmap).scaled(drawRect.size(), Qt::KeepAspectRatio);
     const QPoint topLeft(drawRect.center().x() - scaled.width() / 2,
@@ -3113,11 +3160,14 @@ void AdImage::paintEvent(QPaintEvent* event) {
 
   painter.setClipping(false);
   if (visual.rootBorder.alpha() > 0) {
-    QPen pen(visual.rootBorder);
-    pen.setWidthF(1.0);
-    painter.setPen(pen);
     painter.setBrush(Qt::NoBrush);
-    painter.drawRoundedRect(drawRect, radius, radius);
+    if (componentTokens_.borderWidth) {
+      painter.setPen(detail::makeButtonBorderPen(visual.rootBorder, border.width, Qt::SolidLine));
+      painter.drawPath(border.path);
+    } else {
+      painter.setPen(QPen(visual.rootBorder, 1.0));
+      painter.drawRoundedRect(drawRect, radius, radius);
+    }
   }
 
   if (context.previewable && context.focused && visual.focusRing.alpha() > 0) {
@@ -3333,7 +3383,7 @@ void AdImage::syncInteractiveState() {
   setCursor(previewable ? Qt::PointingHandCursor : Qt::ArrowCursor);
 }
 
-void AdImage::reloadMainImage() {
+void AdImage::reload() {
   cancelMainLoads();
 
   ++mainLoadToken_;
@@ -3341,7 +3391,7 @@ void AdImage::reloadMainImage() {
     imagePixmap_ = QPixmap();
     requestedMainPixelSize_ = QSize();
     decodedMainPixelSize_ = QSize();
-    naturalMainPixelSize_ = QSize();
+    setNaturalImageSize({});
     mainLoadPending_ = false;
     setLoadingState(false);
     setLoadFailedState(false);
@@ -3353,7 +3403,7 @@ void AdImage::reloadMainImage() {
   mainLoadPending_ = true;
   requestedMainPixelSize_ = QSize();
   decodedMainPixelSize_ = QSize();
-  naturalMainPixelSize_ = QSize();
+  setNaturalImageSize({});
   setLoadFailedState(false);
   imagePixmap_ = QPixmap();
   setLoadingState(false);
@@ -3399,7 +3449,7 @@ bool AdImage::mainImageNeedsLargerDecode() const {
 }
 
 void AdImage::requestMainImageIfNeeded() {
-  if (source_.isEmpty()) {
+  if (source_.isEmpty() || (loadFailed_ && !retryOnFailure_)) {
     return;
   }
   if (loadingPolicy_ == LoadingPolicy::WhenVisible && !isVisible()) {
@@ -3450,7 +3500,7 @@ void AdImage::requestMainImageIfNeeded() {
     if (ok) {
       imagePixmap_ = imageToPixmap(image);
       decodedMainPixelSize_ = image.size();
-      naturalMainPixelSize_ = naturalSize;
+      setNaturalImageSize(naturalSize);
       setLoadingState(false);
       setLoadFailedState(false);
       update();
@@ -3487,13 +3537,13 @@ void AdImage::requestMainImageIfNeeded() {
             if (fallbackOk) {
               imagePixmap_ = imageToPixmap(fallbackImage);
               decodedMainPixelSize_ = fallbackImage.size();
-              naturalMainPixelSize_ = fallbackNaturalSize;
+              setNaturalImageSize(fallbackNaturalSize);
               setLoadingState(false);
               setLoadFailedState(false);
             } else {
               imagePixmap_ = QPixmap();
               decodedMainPixelSize_ = QSize();
-              naturalMainPixelSize_ = QSize();
+              setNaturalImageSize({});
               setLoadingState(false);
               setLoadFailedState(true);
             }
@@ -3505,7 +3555,7 @@ void AdImage::requestMainImageIfNeeded() {
 
     imagePixmap_ = QPixmap();
     decodedMainPixelSize_ = QSize();
-    naturalMainPixelSize_ = QSize();
+    setNaturalImageSize({});
     setLoadingState(false);
     setLoadFailedState(true);
     update();

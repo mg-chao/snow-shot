@@ -5,9 +5,11 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QRectF>
+#include <QTransform>
 #include <QtGlobal>
 
 #include <algorithm>
+#include <cmath>
 
 namespace adqt::widgets::detail {
 
@@ -139,6 +141,37 @@ inline qreal deviceAlignedStrokeCenter(qreal logicalCoordinate, qreal logicalWid
   const int physicalWidth = std::max(1, qRound(logicalWidth * devicePixelRatio));
   const qreal phase = (physicalWidth % 2 == 0) ? 0.0 : 0.5;
   return (qRound(logicalCoordinate * devicePixelRatio - phase) + phase) / devicePixelRatio;
+}
+
+struct RoundedWidgetBorder {
+  QPainterPath path;
+  qreal width = 0.0;
+};
+
+inline RoundedWidgetBorder roundedWidgetBorder(const QRect& bounds, qreal width, qreal radius,
+                                               const QTransform& deviceTransform) {
+  const qreal scale = deviceTransform.m11();
+  const bool align = deviceTransform.type() <= QTransform::TxScale && scale >= 1.0 &&
+                     qFuzzyCompare(scale, deviceTransform.m22());
+  if (align) {
+    width = deviceAlignedPenWidth(width, scale);
+  }
+  QRectF stroke = joinedButtonBorderRect(bounds, width, false, false);
+  if (align) {
+    // Snap the outer edges inward in backing-store coordinates so no stroke is clipped.
+    const QRectF pixels = deviceTransform.mapRect(QRectF(bounds));
+    const qreal half = width * scale / 2.0;
+    const QRectF pixelStroke(
+        QPointF(std::ceil(pixels.left()) + half, std::ceil(pixels.top()) + half),
+        QPointF(std::floor(pixels.right()) - half, std::floor(pixels.bottom()) - half));
+    if (pixelStroke.isEmpty()) {
+      return {{}, width};
+    }
+    stroke = deviceTransform.inverted().mapRect(pixelStroke);
+  }
+  return {
+      stroke.isEmpty() ? QPainterPath{} : roundedButtonPath(stroke, radius, radius, radius, radius),
+      width};
 }
 
 }  // namespace adqt::widgets::detail

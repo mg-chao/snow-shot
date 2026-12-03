@@ -33,6 +33,16 @@ ConfigurationStore& cache() {
     return storage.configuration();
 }
 
+HistoryViewMode historyViewMode(const QString& key) {
+    return cache().value(key).toString() == QStringLiteral("grid") ? HistoryViewMode::Grid
+                                                                   : HistoryViewMode::List;
+}
+
+bool setHistoryViewMode(const QString& key, HistoryViewMode mode) {
+    return cache().setValue(key, mode == HistoryViewMode::Grid ? QStringLiteral("grid")
+                                                               : QStringLiteral("list"));
+}
+
 // Older in-process callers still configure gestures by choosing an action. Transfer
 // that gesture atomically so a live window sees the same bindings as the settings page.
 bool setLegacyMouseAction(const QString& key, mouse::Category category, mouse::Binding gesture,
@@ -678,6 +688,22 @@ int InterfaceSettings::pinnedWindowManagementPageSize() const {
 bool InterfaceSettings::setPinnedWindowManagementPageSize(int pageSize) const {
     return cache().setValue(QStringLiteral("interface/pinned_window_management_page_size"),
                             pageSize);
+}
+
+HistoryViewMode InterfaceSettings::screenshotHistoryViewMode() const {
+    return historyViewMode(QStringLiteral("interface/screenshot_history_view_mode"));
+}
+
+bool InterfaceSettings::setScreenshotHistoryViewMode(HistoryViewMode mode) const {
+    return setHistoryViewMode(QStringLiteral("interface/screenshot_history_view_mode"), mode);
+}
+
+HistoryViewMode InterfaceSettings::pinnedWindowManagementViewMode() const {
+    return historyViewMode(QStringLiteral("interface/pinned_window_management_view_mode"));
+}
+
+bool InterfaceSettings::setPinnedWindowManagementViewMode(HistoryViewMode mode) const {
+    return setHistoryViewMode(QStringLiteral("interface/pinned_window_management_view_mode"), mode);
 }
 
 std::optional<PersistedWindowGeometry> WindowMemorySettings::mainWindowGeometry() const {

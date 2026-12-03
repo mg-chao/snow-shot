@@ -190,6 +190,29 @@
         </message>
     </context>
     <context>
+        <name>HistoryView</name>
+        <message>
+            <source>Grid</source>
+            <translation>Сетка</translation>
+        </message>
+        <message>
+            <source>List</source>
+            <translation>Список</translation>
+        </message>
+        <message>
+            <source>Preview</source>
+            <translation>Просмотр</translation>
+        </message>
+        <message>
+            <source>Select entry from %1</source>
+            <translation>Выбрать запись от %1</translation>
+        </message>
+        <message>
+            <source>View mode</source>
+            <translation>Режим просмотра</translation>
+        </message>
+    </context>
+    <context>
         <name>ImageEditingWindow</name>
         <message>
             <source>%1 px</source>
@@ -1946,6 +1969,10 @@ Files:
         <message>
             <source>Screenshot history</source>
             <translation>История скриншотов</translation>
+        </message>
+        <message>
+            <source>Screenshot preview</source>
+            <translation>Просмотр снимка экрана</translation>
         </message>
         <message>
             <source>Select all</source>

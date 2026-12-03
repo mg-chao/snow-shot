@@ -883,6 +883,9 @@ constexpr SchemaAllowedValues kSchemaAllowed70 = {kSchemaStrings139, std::size(k
 constexpr SchemaString kSchemaStrings140[] = {u"auto", u"dxgi", u"wgc", u"gdi"};
 constexpr SchemaAllowedValues kSchemaAllowed71 = {kSchemaStrings140, std::size(kSchemaStrings140)};
 constexpr SchemaString kSchemaStrings141[] = {u"msaa", u"uia"};
+constexpr SchemaString kHistoryViewModes[] = {u"list", u"grid"};
+constexpr SchemaAllowedValues kHistoryViewModeValues = {kHistoryViewModes,
+                                                        std::size(kHistoryViewModes)};
 constexpr SchemaAllowedValues kSchemaAllowed72 = {kSchemaStrings141, std::size(kSchemaStrings141)};
 constexpr ConfigurationIntegerRange kSchemaRange24{CaptureHistoryPolicy::MinimumRetentionDays,
                                                    CaptureHistoryPolicy::MaximumRetentionDays, 1};
@@ -1046,6 +1049,10 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Integer},
     {u"interface/pinned_window_management_page_size", integerDefault(10),
      ConfigurationValueKind::Integer},
+    {u"interface/screenshot_history_view_mode", stringDefault(u"list"),
+     ConfigurationValueKind::String, nullptr, &kHistoryViewModeValues},
+    {u"interface/pinned_window_management_view_mode", stringDefault(u"list"),
+     ConfigurationValueKind::String, nullptr, &kHistoryViewModeValues},
     {u"interface/main_window_geometry", emptyObjectDefault(), ConfigurationValueKind::Structured},
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     {u"interface/translation_window_geometry", emptyObjectDefault(),

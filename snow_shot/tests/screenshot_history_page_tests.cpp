@@ -18,6 +18,7 @@
 #include "theme/theme_manager.h"
 #include "widgets/select.h"
 #include "widgets/image.h"
+#include "widgets/modal.h"
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
 #include "widgets/pagination.h"
@@ -26,6 +27,8 @@
 #include "widgets/message.h"
 #include "widgets/scroll_area.h"
 #include "history_sticky_selection_test_support.h"
+#include "history_grid_test_support.h"
+#include "snow_shot/presentation/components/historyentrylayout.h"
 #include "history_viewport_test_support.h"
 #include "history_drag_test_support.h"
 #include "physical_key_test_support.h"
@@ -434,8 +437,9 @@ void historyRowsRespectSkinMask() {
 
 class PreviewHistoryDataSource final : public MutableHistoryDataSource {
   public:
-    QHash<QString, storage::CaptureHistoryAssetSet> assets;
+    bool holdAssetRequests = false;
     QVector<QString> requested;
+    QVector<std::pair<QString, quint64>> resultRequests;
     bool supportsAsyncDisplayAssets() const override {
         return true;
     }
@@ -446,9 +450,15 @@ class PreviewHistoryDataSource final : public MutableHistoryDataSource {
             requested.push_back(record.id);
             resolutions.push_back({record.id, assets.value(record.id)});
         }
+        if (holdAssetRequests)
+            return;
         QTimer::singleShot(0, this, [this, generation, resolutions] {
             emit displayAssetsReady(generation, resolutions);
         });
+    }
+    void requestResultImage(const storage::CaptureHistoryRecord& record,
+                            quint64 generation) override {
+        resultRequests.append({record.id, generation});
     }
 };
 
@@ -699,7 +709,8 @@ void requireUniformEntryBorder(QWidget* entry) {
                 "history entry borders must have uniform device-pixel stroke profiles");
     }
 
-    const QColor stroke = rendered.pixelColor(centerX, qRound(devicePixelRatio));
+    // Sample inside the one-logical-pixel stroke at this device scale.
+    const QColor stroke = rendered.pixelColor(centerX, qFloor(0.5 * devicePixelRatio));
     const QColor fill = rendered.pixelColor(centerX, qRound(8.0 * devicePixelRatio));
     require(colorDistance(stroke, fill) > 2,
             "history entries must visibly paint a border around the container fill");
@@ -1289,6 +1300,46 @@ class PinnedLayoutDataSource final : public PinnedWindowManagementDataSource {
     void showRecords(const QStringList&) override {}
     void removeRecords(const QVector<QString>&) override {}
 };
+
+void moreButtonsKeepIdleStyleOnHover() {
+    MutableHistoryDataSource historySource;
+    historySource.setRecords(historyRecords(1));
+    PinnedLayoutDataSource pinnedSource;
+    pinnedSource.record.id = QStringLiteral("hover-pin");
+    pinnedSource.record.createdUtc = historySource.records().first().createdUtc;
+
+    const auto verifyMore = [](QWidget& page, const QString& buttonName, const QString& menuName) {
+        page.resize(900, 720);
+        page.show();
+        flushEvents();
+        auto* more = page.findChild<adqt::widgets::AdButton*>(buttonName);
+        require(more && more->isVisible(), "each management page exposes a More button");
+        more->setAttribute(Qt::WA_UnderMouse, false);
+        const QImage idle = more->grab().toImage();
+        const QPoint local(more->width() / 2, 0);
+        QHoverEvent hover(QEvent::HoverMove, local, more->mapToGlobal(local), QPointF(-1, -1),
+                          Qt::NoModifier);
+        QApplication::sendEvent(more, &hover);
+        auto* menu = page.findChild<adqt::widgets::AdContextMenu*>(menuName);
+        require(menu && menu->isPopupVisible(), "hovering More still opens the action menu");
+        more->setAttribute(Qt::WA_UnderMouse, true);
+        require(!idle.isNull() && more->grab().toImage() == idle,
+                "More keeps its idle appearance while its menu is visible");
+        menu->dismissPopup();
+        more->setAttribute(Qt::WA_UnderMouse, true);
+        require(more->grab().toImage() == idle,
+                "More keeps its idle appearance if Qt retains hover after dismissal");
+        page.hide();
+    };
+
+    ScreenshotHistoryPageWidget historyPage(&historySource, nullptr);
+    historyPage.setActive(true);
+    verifyMore(historyPage, QStringLiteral("screenshotHistoryEntryMore"),
+               QStringLiteral("screenshotHistoryEntryMoreMenu"));
+    PinnedWindowManagementPageWidget pinnedPage(&pinnedSource, nullptr);
+    verifyMore(pinnedPage, QStringLiteral("pinnedManagementEntryMore"),
+               QStringLiteral("pinnedManagementEntryMoreMenu"));
+}
 
 void pageSizesRememberedIndependently(const QString& storageDirectory) {
     MutableHistoryDataSource historySource;
@@ -1976,8 +2027,8 @@ void moreButtonClicksDoNotRequestDeletion() {
         flushEvents();
     }
     for (const Qt::Key key : {Qt::Key_Return, Qt::Key_Space}) {
-        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
-        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+        PhysicalKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+        PhysicalKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
         QApplication::sendEvent(more, &press);
         QApplication::sendEvent(more, &release);
         flushEvents();
@@ -2045,6 +2096,337 @@ void waitUntil(const std::function<bool()>& complete, const char* message) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
     }
     require(complete(), message);
+}
+
+void historyGridJustifiesRoundedRows() {
+    using snow_shot::presentation::components::HistoryEntryLayout;
+    const auto layout = HistoryEntryLayout::grid({1, 1, 1, 1}, 357, 4);
+    require(layout.rowStarts == QVector<int>({0, 2}) &&
+                layout.entries == QVector<QRect>({{0, 0, 177, 177},
+                                                  {181, 0, 176, 177},
+                                                  {0, 181, 177, 177},
+                                                  {181, 181, 176, 177}}) &&
+                layout.height() == 358,
+            "balanced rows distribute rounding pixels and fill the available width");
+    require(layout.firstVisibleEntry(176) == 0 && layout.firstVisibleEntry(177) == 2 &&
+                layout.firstVisibleEntry(358) == -1,
+            "the scroll anchor uses the first row intersecting the viewport top or below it");
+    const auto narrow = HistoryEntryLayout::grid({1, 2}, 1, 4);
+    require(narrow.entries == QVector<QRect>({{0, 0, 1, 1}, {0, 5, 1, 1}}) &&
+                HistoryEntryLayout::grid({}, 357, 4).height() == 0,
+            "empty and single-pixel layouts have finite scroll extents");
+    const auto list = HistoryEntryLayout::list(9, 320, 40, 4);
+    require(list.visibleEntries(176, 215, 0, 8) == QVector<int>({0, 3, 4, 5, 8}),
+            "scrolling retains the visible row, its neighbors and the rows needed for focus");
+}
+
+void screenshotGridRetriesOnlyInvalidCovers() {
+    const storage::InterfaceSettings settings;
+    const auto original = settings.screenshotHistoryViewMode();
+    const auto restore = qScopeGuard([&] { settings.setScreenshotHistoryViewMode(original); });
+    settings.setScreenshotHistoryViewMode(storage::HistoryViewMode::Grid);
+
+    QTemporaryDir dir;
+    QImage tall(32, 640, QImage::Format_RGB32);
+    tall.fill(Qt::red);
+    const auto path = dir.filePath(QStringLiteral("cover.png"));
+    require(tall.save(path), "save a tall grid fixture");
+    const auto sourceUrl = QUrl::fromLocalFile(path);
+    PreviewHistoryDataSource source;
+    auto records = historyRecords(2);
+    for (auto& record : records) {
+        record.result = storage::CaptureHistoryResultRecord{tall.size(), 100};
+        source.assets[record.id] = {
+            record.id, storage::CaptureHistoryResultAsset{record.id, tall.size(), sourceUrl}, {}};
+    }
+    const QString firstId = records.front().id;
+    const QString secondId = records.back().id;
+    source.assets[secondId].result->localFileUrl = QUrl::fromLocalFile(dir.filePath("missing.png"));
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(900, 640);
+    page.show();
+    history_sticky_test::settleLayout();
+    auto* first = history_grid_test::tile(page, "screenshotHistory", firstId);
+    auto* second = history_grid_test::tile(page, "screenshotHistory", secondId);
+    require(first && second, "both tall tiles are materialized");
+    auto* firstImage = first->findChild<adqt::widgets::AdImage*>();
+    auto* secondImage = second->findChild<adqt::widgets::AdImage*>();
+    waitUntil(
+        [&] { return firstImage->naturalImageSize() == tall.size() && secondImage->loadFailed(); },
+        "the first cover loads and the second reaches its failure state");
+    source.requested.clear();
+    for (int i = 0; i < 4; ++i) {
+        secondImage->repaint();
+        history_sticky_test::settleLayout();
+    }
+    require(source.requested.isEmpty(), "repainting a missing grid cover does not retry it");
+    source.assets[secondId].result->localFileUrl = sourceUrl;
+    page.refresh();
+    waitUntil([&] { return secondImage->naturalImageSize() == tall.size(); },
+              "refresh recovers a missing cover");
+    require(source.requested == QVector<QString>{secondId},
+            "refresh retries the failed cover and retains the successful one");
+    source.requested.clear();
+    source.holdAssetRequests = true;
+    records[0].result->encodedBytes++;
+    source.setRecords(records);
+    page.refresh();
+    waitUntil([&] { return !source.requested.isEmpty(); }, "changed cover metadata starts a load");
+    require(firstImage->loading() && source.requested == QVector<QString>{firstId},
+            "only the changed cover is waiting for asynchronous assets");
+    source.requested.clear();
+    source.holdAssetRequests = false;
+    page.refresh();
+    waitUntil([&] { return firstImage->naturalImageSize() == tall.size(); },
+              "refresh resubmits a canceled request for the same cover");
+    require(source.requested == QVector<QString>{firstId}, "only the changed record reloads");
+
+    auto* from = first->findChild<adqt::widgets::AdCheckbox*>();
+    auto* to = second->findChild<adqt::widgets::AdCheckbox*>();
+    auto* viewport = page.findChild<adqt::widgets::AdScrollArea*>()->viewport();
+    require(second->height() > viewport->height(), "the tall tile exceeds the viewport");
+    from->setFocus(Qt::TabFocusReason);
+    QKeyEvent tab(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+    QApplication::sendEvent(from, &tab);
+    history_sticky_test::settleLayout();
+    require(to->hasFocus() &&
+                viewport->rect().contains(QRect(to->mapTo(viewport, QPoint()), to->size())),
+            "Tab keeps the focused checkbox on a tall tile visible");
+}
+
+void screenshotGridKeepsPageAndSelection() {
+    using storage::HistoryViewMode;
+    const QString prefix = QStringLiteral("screenshotHistory");
+    const storage::InterfaceSettings settings;
+    const auto restore = qScopeGuard([&] {
+        settings.setScreenshotHistoryViewMode(HistoryViewMode::List);
+        settings.setScreenshotHistoryPageSize(10);
+    });
+    settings.setScreenshotHistoryPageSize(50);
+    MutableHistoryDataSource source;
+    const auto records = historyRecords(55);
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(980, 640);
+    page.show();
+    flushEvents();
+    auto* views = page.findChild<adqt::widgets::AdSegmented*>(prefix + QStringLiteral("ViewMode"));
+    auto* removeAll =
+        page.findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("DeleteAll"));
+    auto* pagination = page.findChild<adqt::widgets::AdPagination*>();
+    require(views && removeAll && pagination &&
+                views->parentWidget() == removeAll->parentWidget() &&
+                views->geometry().right() < removeAll->x() &&
+                views->currentValue().value<HistoryViewMode>() == HistoryViewMode::List &&
+                views->optionLabel(0) == QStringLiteral("List") &&
+                views->optionLabel(1) == QStringLiteral("Grid"),
+            "List and Grid default to List beside the delete-all control");
+    auto* card = page.findChild<QFrame*>(QStringLiteral("screenshotHistoryEntry-record-0"));
+    require(card, "List keeps the original screenshot card");
+    card->findChild<adqt::widgets::AdCheckbox*>()->setChecked(true);
+    source.displayAssetRequests = 0;
+    views->setCurrentValue(QVariant::fromValue(HistoryViewMode::Grid));
+    history_sticky_test::settleLayout();
+    auto* first = history_grid_test::tile(page, prefix, records.front().id);
+    require(first && first->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+            "Grid restores the List selection for the same ID");
+    waitUntil([&] { return source.displayAssetRequests > 0; }, "grid starts cover requests");
+    require(source.displayAssetRequests < 50, "Grid resolves assets for nearby tiles only");
+    require(settings.screenshotHistoryViewMode() == HistoryViewMode::Grid &&
+                settings.pinnedWindowManagementViewMode() == HistoryViewMode::List,
+            "Screenshot Grid saves an independent preference");
+
+    QStringList ids;
+    for (int index = 0; index < 50; ++index)
+        ids.push_back(records[index].id);
+    history_grid_test::verifyViewport(page, prefix, ids, require);
+    pagination->setCurrentPage(2);
+    flushEvents();
+    auto* tile = history_grid_test::tile(page, prefix, records[50].id);
+    require(tile && !tile->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+            "Select all leaves records on the next page unchecked");
+    views->setCurrentValue(QVariant::fromValue(HistoryViewMode::List));
+    require(pagination->currentPage() == 2 && pagination->pageSize() == 50,
+            "switching keeps the current page and page size");
+    pagination->setCurrentPage(1);
+    flushEvents();
+    card = page.findChild<QFrame*>(QStringLiteral("screenshotHistoryEntry-record-0"));
+    require(card && card->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+            "returning to List keeps the grid selection");
+    views->setCurrentValue(QVariant::fromValue(HistoryViewMode::Grid));
+    ScreenshotHistoryPageWidget reopened(&source, nullptr);
+    require(reopened.findChild<adqt::widgets::AdSegmented*>()
+                    ->currentValue()
+                    .value<HistoryViewMode>() == HistoryViewMode::Grid,
+            "recreated screenshot history restores Grid");
+}
+
+void screenshotGridSharesCoverAndActions() {
+    using storage::HistoryViewMode;
+    const storage::InterfaceSettings settings;
+    settings.setScreenshotHistoryViewMode(HistoryViewMode::Grid);
+    const auto restore =
+        qScopeGuard([&] { settings.setScreenshotHistoryViewMode(HistoryViewMode::List); });
+    const QString prefix = QStringLiteral("screenshotHistory");
+    QTemporaryDir directory;
+    require(directory.isValid(), "grid image fixtures require a temporary directory");
+    const QSize resultSize(96, 64);
+    const QSize displaySize(48, 88);
+    const auto save = [&](const QString& name, const QSize& size, const QColor& color) {
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(color);
+        const QString file = directory.filePath(name + QStringLiteral(".png"));
+        require(image.save(file), "save a distinct grid cover image");
+        return QUrl::fromLocalFile(file);
+    };
+    const auto resultImage = save(QStringLiteral("result"), resultSize, Qt::red);
+    const auto firstDisplay = save(QStringLiteral("first"), displaySize, Qt::green);
+    const auto secondDisplay = save(QStringLiteral("second"), displaySize, Qt::blue);
+    PreviewHistoryDataSource source;
+    auto records = historyRecords(26);
+    for (int index = 0; index < records.size(); ++index) {
+        auto& record = records[index];
+        auto& assets = source.assets[record.id];
+        assets.recordId = record.id;
+        if (index != 2 && index != 3) {
+            record.result = storage::CaptureHistoryResultRecord{resultSize, 100};
+            const auto url =
+                index == 1 ? QUrl::fromLocalFile(directory.filePath(QStringLiteral("missing.png")))
+                           : resultImage;
+            assets.result = storage::CaptureHistoryResultAsset{record.id, resultSize, url};
+        }
+        if (index < 3) {
+            for (const auto& url : {firstDisplay, secondDisplay}) {
+                storage::CaptureHistoryDisplayRecord display;
+                display.stableId = url.fileName();
+                display.imageSize = displaySize;
+                record.displays.append(display);
+                assets.displays.append({record.id, display.stableId, {}, displaySize, url});
+            }
+        }
+    }
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(980, 680);
+    page.show();
+    history_sticky_test::settleLayout();
+    auto* viewer = page.findChild<adqt::widgets::AdImageViewer*>();
+    require(viewer->rowCount() == records.size(), "Grid Preview has one row per screenshot");
+    const auto tileAt = [&](int index) {
+        auto* tile = history_grid_test::tile(page, prefix, records[index].id);
+        require(tile, "visible screenshot has a grid tile");
+        return tile;
+    };
+    for (int index = 0; index < 3; ++index) {
+        auto* cover = tileAt(index)->findChild<adqt::widgets::AdImage*>();
+        require(cover && cover->source() == viewer->itemAt(index).source,
+                "thumbnail and gallery use the same cover source");
+        const QColor expected = index == 0 ? Qt::red : Qt::green;
+        const QSize expectedSize = index == 0 ? resultSize : displaySize;
+        waitUntil(
+            [&] {
+                const QImage painted = cover->grab().toImage();
+                const QPoint center = painted.rect().center();
+                const int inset = qCeil(3.0 * painted.devicePixelRatio());
+                return cover->naturalImageSize() == expectedSize &&
+                       cover->fitMode() == adqt::widgets::AdImage::FitMode::Fill &&
+                       !painted.isNull() && painted.pixelColor(center) == expected &&
+                       painted.pixelColor(inset, center.y()) == expected &&
+                       painted.pixelColor(painted.width() - 1 - inset, center.y()) == expected;
+            },
+            "the uncropped result or first display fills its aspect-ratio-matched tile");
+        auto* reply = viewer->imageLoader()->load(cover->source(), {}, &page);
+        waitUntil([&] { return reply->isFinished(); }, "full-resolution grid image load completes");
+        require(reply->isSuccessful() && reply->image().pixelColor(0, 0) == expected,
+                "Preview decodes the same image as the tile");
+        delete reply;
+    }
+    auto* missingCover = tileAt(3)->findChild<adqt::widgets::AdImage*>();
+    waitUntil([&] { return missingCover->loadFailed(); }, "no cover leaves an image placeholder");
+    history_sticky_test::settleLayout();
+    history_grid_test::verifyRows(page, prefix, require);
+    require(source.readFailures == 0, "fallback and unavailable covers keep history records");
+
+    const auto open = [&](int index, QContextMenuEvent::Reason reason = QContextMenuEvent::Mouse) {
+        auto* menu = history_grid_test::openMenu(tileAt(index), prefix, reason);
+        require(menu && menu->isPopupVisible(), "the screenshot tile opens its context menu");
+        return menu;
+    };
+    auto* menu = open(0, QContextMenuEvent::Keyboard);
+    require(
+        menu->activeAction() &&
+            history_grid_test::actionOrder(menu) ==
+                QStringList({"screenshotHistoryEntryEdit", "screenshotHistoryEntryCopy",
+                             "screenshotHistoryEntryPreviewAction", "|",
+                             "screenshotHistoryEntryPin", "screenshotHistoryEntryStitch",
+                             "screenshotHistoryEntrySplit", "screenshotHistoryEntryImageEditing",
+                             "screenshotHistoryEntryImageCompression",
+                             "screenshotHistoryEntryCopyImagePath", "screenshotHistoryEntryReveal",
+                             "screenshotHistoryEntryDelete"}),
+        "keyboard context menu includes primary actions, Preview, then More actions");
+    QString edited;
+    QObject::connect(&page, &ScreenshotHistoryPageWidget::editRequested, &page,
+                     [&](const QString& id) { edited = id; });
+    history_grid_test::trigger(menu, menu->actions().front());
+    require(edited == records[0].id, "Edit uses the targeted screenshot");
+    menu = open(0);
+    history_grid_test::trigger(menu,
+                               menu->findChild<QAction*>(prefix + QStringLiteral("EntryCopy")));
+    require(source.resultRequests.size() == 1 &&
+                source.resultRequests.front().first == records[0].id,
+            "Grid Copy uses the existing result request for the targeted screenshot");
+    menu = open(0);
+    auto* copy = menu->findChild<QAction*>(prefix + QStringLiteral("EntryCopy"));
+    require(copy && !copy->isEnabled(), "Copy is disabled while its request is pending");
+    emit source.resultImageReady(source.resultRequests.front().second, {records[0].id, {}});
+    require(copy->isEnabled(), "open grid menu reflects the completed Copy request");
+    menu->dismissPopup();
+    history_sticky_test::settleLayout();
+    menu = open(2);
+    require(!menu->findChild<QAction*>(prefix + QStringLiteral("EntryCopy"))->isVisible() &&
+                !menu->findChild<QAction*>(prefix + QStringLiteral("EntryPin"))->isEnabled(),
+            "a display-only record keeps its list availability rules");
+    menu->dismissPopup();
+    history_sticky_test::settleLayout();
+
+    const auto confirmDelete = [&] {
+        auto* actions = open(1);
+        history_grid_test::trigger(actions, actions->actions().last());
+        auto* modal =
+            page.findChild<adqt::widgets::AdModal*>(prefix + QStringLiteral("GridDeleteConfirm"));
+        require(modal && modal->isOpen() &&
+                    modal->preset() == adqt::widgets::AdModal::Preset::Confirm &&
+                    source.removedIds.isEmpty(),
+                "Grid Delete opens a Confirm Modal before removing the entry");
+        return modal;
+    };
+    confirmDelete()->reject();
+    history_sticky_test::settleLayout();
+    require(source.removedIds.isEmpty(), "canceling Grid Delete preserves the screenshot");
+    confirmDelete()->accept();
+    require(source.removedIds == QVector<QString>{records[1].id},
+            "confirmed Grid Delete runs once");
+
+    auto* filter = page.findChild<adqt::widgets::AdSelect*>();
+    auto* pagination = page.findChild<adqt::widgets::AdPagination*>();
+    filter->setCurrentValues({QStringLiteral("clipboard")});
+    pagination->setCurrentPage(2);
+    history_sticky_test::settleLayout();
+    history_grid_test::verifyRows(page, prefix, require);
+    menu = open(20);
+    history_grid_test::trigger(
+        menu, menu->findChild<QAction*>(prefix + QStringLiteral("EntryPreviewAction")));
+    require(viewer->isVisible() && viewer->currentRow() == 10 && viewer->rowCount() == 13,
+            "Preview starts at the tile in the filtered gallery");
+    viewer->activate(-1);
+    require(viewer->currentRow() == 9 && viewer->itemAt(9).source.path() == records[18].id &&
+                pagination->currentPage() == 2,
+            "Previous crosses the filter's page boundary and keeps the page position");
+    viewer->activate(1);
+    require(viewer->currentRow() == 10, "Next returns to the selected entry across pages");
+    viewer->close();
+    history_grid_test::verifyLocalizedLayout(page, prefix, require);
 }
 
 // Production publishes native Windows formats even under the offscreen plugin.
@@ -2286,6 +2668,21 @@ int main(int argc, char** argv) {
                 .initialize({temporary.path(), temporary.path(), 8000})
                 .success,
             "isolated application storage must initialize");
+    if (application.arguments().contains(QStringLiteral("--grid-only"))) {
+        historyGridJustifiesRoundedRows();
+        screenshotGridRetriesOnlyInvalidCovers();
+        screenshotGridKeepsPageAndSelection();
+        screenshotGridSharesCoverAndActions();
+        storage::ApplicationStorage::instance().shutdown();
+        QCoreApplication::removeTranslator(&englishTranslator);
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--more-hover-style-only"))) {
+        moreButtonsKeepIdleStyleOnHover();
+        storage::ApplicationStorage::instance().shutdown();
+        QCoreApplication::removeTranslator(&englishTranslator);
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--confirmation-only"))) {
         historySharesDeleteConfirmation();
         storage::ApplicationStorage::instance().shutdown();

@@ -2,6 +2,7 @@
 #include "widgets/image.h"
 
 #include <QBuffer>
+#include <QPainter>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -96,6 +97,74 @@ class ImageTests final : public QObject {
   Q_OBJECT
 
  private slots:
+  void fillPaintsToTheRoundedBounds() {
+    CountingLoader loader;
+    AdImage image;
+    image.resize(96, 72);
+    image.setPreviewEnabled(false);
+    image.setImageLoader(&loader);
+    image.setFitMode(AdImage::FitMode::Fill);
+    AdImage::ComponentTokens tokens;
+    tokens.borderRadius = 10;
+    image.setComponentTokens(tokens);
+    AdImage::SemanticStyles styles;
+    styles.root.borderColor = Qt::transparent;
+    image.setSemanticStyles(styles);
+    QSignalSpy sizeChanged(&image, &AdImage::naturalImageSizeChanged);
+    image.setSource(QUrl(QStringLiteral("test:cover")));
+    QTRY_COMPARE(image.naturalImageSize(), QSize(32, 24));
+    QCOMPARE(sizeChanged.size(), 1);
+
+    const QImage painted = image.grab().toImage();
+    QCOMPARE(painted.pixelColor(painted.width() - 1, painted.height() / 2), QColor(Qt::red));
+    QCOMPARE(painted.pixelColor(painted.width() / 2, painted.height() - 1), QColor(Qt::red));
+    QVERIFY(painted.pixelColor(0, 0) != QColor(Qt::red));
+
+    image.setSource({});
+    QVERIFY(image.naturalImageSize().isEmpty());
+    QCOMPARE(sizeChanged.size(), 2);
+  }
+
+  void roundedBorderAlignsEveryEdgeAtFractionalDpi() {
+    CountingLoader loader;
+    AdImage image;
+    image.resize(61, 45);
+    image.setImageLoader(&loader);
+    image.setPreviewEnabled(false);
+    image.setFitMode(AdImage::FitMode::Fill);
+    AdImage::ComponentTokens tokens;
+    tokens.borderRadius = 6;
+    tokens.borderWidth = 1.0;
+    image.setComponentTokens(tokens);
+    AdImage::SemanticStyles styles;
+    styles.root.borderColor = Qt::blue;
+    image.setSemanticStyles(styles);
+    image.setSource(QUrl(QStringLiteral("test:cover")));
+    QTRY_VERIFY(!image.naturalImageSize().isEmpty());
+
+    constexpr qreal dpr = 1.5;
+    const QPoint offset(1, 3);
+    QImage painted((image.size() + QSize(8, 8)) * dpr, QImage::Format_ARGB32_Premultiplied);
+    painted.setDevicePixelRatio(dpr);
+    painted.fill(Qt::transparent);
+    QPainter painter(&painted);
+    image.render(&painter, offset, QRegion(), QWidget::DrawChildren);
+    painter.end();
+
+    const QPoint center = (offset + image.rect().center()) * dpr;
+    int edges[4]{};
+    for (int x = 0; x < painted.width(); ++x) {
+      if (painted.pixelColor(x, center.y()) == QColor(Qt::blue)) ++edges[x < center.x() ? 0 : 1];
+    }
+    for (int y = 0; y < painted.height(); ++y) {
+      if (painted.pixelColor(center.x(), y) == QColor(Qt::blue)) ++edges[y < center.y() ? 2 : 3];
+    }
+    for (int pixels : edges) {
+      QCOMPARE(pixels, 2);
+    }
+    QCOMPARE(painted.pixelColor(center), QColor(Qt::red));
+  }
+
   void closedTlsConnectionFailsCleanly() {
     QTest::failOnWarning(QRegularExpression(QStringLiteral("QIODevice::read.*device not open")));
     QTcpServer server;
@@ -179,6 +248,47 @@ class ImageTests final : public QObject {
     QCOMPARE(image.previewText(), QStringLiteral("Inspect"));
     QCOMPARE(previewTextSpy.count(), 0);
     QCoreApplication::removeTranslator(&translator);
+  }
+
+  void failedLoadWaitsForExplicitRetry() {
+    DeferredLoader loader;
+    AdImage image;
+    image.setImageLoader(&loader);
+    image.setDecodePolicy(AdImage::DecodePolicy::FitWidget);
+    image.setRetryOnFailure(false);
+    image.setSource(QUrl(QStringLiteral("test:missing")));
+    QCOMPARE(loader.replies.size(), 1);
+    loader.replies.front()->abort();
+    QVERIFY(image.loadFailed());
+    image.show();
+    for (int i = 0; i < 5; ++i) {
+      image.resize(150 + i, 100);
+      image.grab();
+      QCoreApplication::processEvents();
+    }
+    QCOMPARE(loader.replies.size(), 1);
+
+    image.reload();
+    QCOMPARE(loader.replies.size(), 2);
+    loader.replies.back()->complete(QImage(40, 30, QImage::Format_RGB32));
+    QVERIFY(!image.loadFailed());
+    QCOMPARE(image.naturalImageSize(), QSize(40, 30));
+  }
+
+  void failedLoadRecoversOnRepaintByDefault() {
+    DeferredLoader loader;
+    AdImage image;
+    image.setImageLoader(&loader);
+    image.setSource(QUrl(QStringLiteral("test:temporary-failure")));
+    QCOMPARE(loader.replies.size(), 1);
+    loader.replies.front()->abort();
+    QVERIFY(image.loadFailed());
+
+    image.grab();
+    QCOMPARE(loader.replies.size(), 2);
+    loader.replies.back()->complete(QImage(40, 30, QImage::Format_RGB32));
+    QVERIFY(!image.loadFailed());
+    QCOMPARE(image.naturalImageSize(), QSize(40, 30));
   }
 
   void whenVisibleAndFitWidgetOptions() {

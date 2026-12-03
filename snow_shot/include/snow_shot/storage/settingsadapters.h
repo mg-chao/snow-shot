@@ -115,6 +115,8 @@ class ApiConfigurationSettings final {
 };
 #endif
 
+enum class HistoryViewMode { List, Grid };
+
 class InterfaceSettings final {
   public:
     [[nodiscard]] QColor themePrimaryColor() const;
@@ -153,6 +155,10 @@ class InterfaceSettings final {
     bool setScreenshotHistoryPageSize(int pageSize) const;
     [[nodiscard]] int pinnedWindowManagementPageSize() const;
     bool setPinnedWindowManagementPageSize(int pageSize) const;
+    [[nodiscard]] HistoryViewMode screenshotHistoryViewMode() const;
+    bool setScreenshotHistoryViewMode(HistoryViewMode mode) const;
+    [[nodiscard]] HistoryViewMode pinnedWindowManagementViewMode() const;
+    bool setPinnedWindowManagementViewMode(HistoryViewMode mode) const;
 };
 
 class WindowMemorySettings final {

@@ -73,7 +73,13 @@ QJsonArray metadata() {
     return result;
 }
 
-void publicMetadataMatchesOriginal(const QJsonArray& actual) {
+const QStringList& historyViewModeKeys() {
+    static const QStringList keys{QStringLiteral("interface/screenshot_history_view_mode"),
+                                  QStringLiteral("interface/pinned_window_management_view_mode")};
+    return keys;
+}
+
+void publicMetadataMatchesOriginal(const QJsonArray& metadata) {
 #ifdef Q_OS_MACOS
     require(
         !ConfigurationSchema::defaultValue(QStringLiteral("system/auto_start_at_boot")).toBool(),
@@ -84,6 +90,12 @@ void publicMetadataMatchesOriginal(const QJsonArray& actual) {
 #endif
 
 #ifdef Q_OS_WIN
+    QJsonArray actual;
+    for (const auto& entry : metadata) {
+        if (!historyViewModeKeys().contains(
+                entry.toObject().value(QStringLiteral("key")).toString()))
+            actual.append(entry);
+    }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
     require(file.open(QIODevice::ReadOnly), "the original schema metadata fixture must open");
     QJsonParseError error;
@@ -128,9 +140,33 @@ void publicMetadataMatchesOriginal(const QJsonArray& actual) {
 #else
     // The frozen field-by-field references are native Windows Full/Mini runs.
     // Other hosts still exercise the common contracts and native defaults below.
-    require(actual.size() == ConfigurationSchema::entries().size(),
+    require(metadata.size() == ConfigurationSchema::entries().size(),
             "every native entry must expose complete metadata");
 #endif
+}
+
+void historyViewModesAreValidatedAndPersisted() {
+    using snow_shot::storage::ConfigurationStore;
+    const auto& keys = historyViewModeKeys();
+    const auto list = QStringLiteral("list");
+    const auto grid = QStringLiteral("grid");
+    for (const auto& key : keys) {
+        require(ConfigurationSchema::defaultValue(key) == list &&
+                    ConfigurationSchema::normalize(key, list).valid &&
+                    ConfigurationSchema::normalize(key, grid).valid &&
+                    !ConfigurationSchema::normalize(key, QStringLiteral("unknown")).valid &&
+                    !ConfigurationSchema::normalize(key, 1).valid,
+                "view settings default to List and accept only supported view names");
+    }
+    QTemporaryDir directory;
+    require(directory.isValid(), "view settings require an isolated configuration directory");
+    const QString file = directory.filePath(QStringLiteral("settings.json"));
+    ConfigurationStore store(file, true, true);
+    require(store.setValue(keys[0], grid) && store.flushNow().success,
+            "save the screenshot grid preference");
+    ConfigurationStore reopened(file, true, false);
+    require(reopened.value(keys[0]) == grid && reopened.value(keys[1]) == list,
+            "a saved screenshot view is restored independently of the pinned view");
 }
 
 void entryReferencesAndCopiesRemainIndependent() {
@@ -580,6 +616,7 @@ int main(int argc, char** argv) {
     QStandardPaths::setTestModeEnabled(true);
     const auto before = metadata();
     publicMetadataMatchesOriginal(before);
+    historyViewModesAreValidatedAndPersisted();
     nativeDefaultsRemainIntact(movies, pictures);
     entryReferencesAndCopiesRemainIndependent();
     desktopToolLayouts();

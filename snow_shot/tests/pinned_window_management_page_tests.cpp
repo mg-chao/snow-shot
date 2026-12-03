@@ -15,9 +15,11 @@
 #include "widgets/popconfirm.h"
 #include "widgets/pagination.h"
 #include "widgets/image.h"
+#include "widgets/modal.h"
 #include "widgets/context_menu.h"
 #include "widgets/message.h"
 #include "history_sticky_selection_test_support.h"
+#include "history_grid_test_support.h"
 #include "history_viewport_test_support.h"
 #include "history_drag_test_support.h"
 #include "physical_key_test_support.h"
@@ -78,6 +80,9 @@ class Fixture final : public PinnedWindowManagementDataSource {
     }
     QVector<QString> removed;
     QVector<QSize> previewSizes;
+    QHash<QString, QSize> previewNaturalSizes;
+    bool deferPreviews = false;
+    QHash<QString, quint64> deferredPreviews;
     int fullImageRequests = 0;
     bool delayFullImage = false;
     quint64 lastFullRequest = 0;
@@ -98,11 +103,15 @@ class Fixture final : public PinnedWindowManagementDataSource {
     }
     void requestPreview(const QString& id, quint64 requestId, const QSize& targetSize) override {
         previewSizes.push_back(targetSize);
+        if (deferPreviews) {
+            deferredPreviews.insert(id, requestId);
+            return;
+        }
         if (previewFailure) {
             emit previewReady(id, requestId, {}, {});
             return;
         }
-        QImage image(120, 60, QImage::Format_RGB32);
+        QImage image(previewNaturalSizes.value(id, QSize(120, 60)), QImage::Format_RGB32);
         image.fill(Qt::green);
         emit previewReady(id, requestId, image, image.size());
     }
@@ -112,7 +121,7 @@ class Fixture final : public PinnedWindowManagementDataSource {
         lastFullRequest = requestId;
         if (delayFullImage)
             return;
-        QImage image(120, 60, QImage::Format_RGB32);
+        QImage image(previewNaturalSizes.value(id, QSize(120, 60)), QImage::Format_RGB32);
         image.fill(Qt::green);
         emit fullImageReady(id, requestId, image);
     }
@@ -639,6 +648,9 @@ void pinnedPreviewsShareWorkAndCancelSubscribers() {
     source->requestPreview(record.id, 800003, QSize(91, 91));
     source->cancelPreview(800003);
     source->requestPreview(record.id, 800004, QSize(92, 92));
+    // Ordinary images have the same revision across themes. Their existing subscribers
+    // must still receive a completion after the theme notification.
+    emit adqt::theme::ThemeManager::instance().themeChanged();
     // Let one worker drain the queue so priority is deterministic.
     release.release();
     QElapsedTimer timer;
@@ -903,6 +915,217 @@ void activatePinnedMenuAction(QMenu* menu, QAction* action) {
     QApplication::sendEvent(menu, &enter);
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void pinnedGridKeepsScrollAnchorWhenThumbnailsReflow() {
+    const storage::InterfaceSettings settings;
+    const auto originalMode = settings.pinnedWindowManagementViewMode();
+    const int originalPageSize = settings.pinnedWindowManagementPageSize();
+    const auto restore = qScopeGuard([&] {
+        settings.setPinnedWindowManagementViewMode(originalMode);
+        settings.setPinnedWindowManagementPageSize(originalPageSize);
+    });
+    settings.setPinnedWindowManagementViewMode(storage::HistoryViewMode::Grid);
+    settings.setPinnedWindowManagementPageSize(50);
+
+    Fixture source;
+    source.deferPreviews = true;
+    for (int index = 0; index < 50; ++index) {
+        storage::PinnedWindowSummary record;
+        record.id = QStringLiteral("scroll-anchor-%1").arg(index);
+        record.createdUtc = QDateTime::fromSecsSinceEpoch(1000 - index, QTimeZone::UTC);
+        source.items.push_back(record);
+    }
+    const QString prefix = QStringLiteral("pinnedManagement");
+    PinnedWindowManagementPageWidget page(&source, nullptr);
+    page.resize(980, 640);
+    page.show();
+    history_sticky_test::settleLayout();
+    auto* host = page.findChild<QWidget*>(prefix + QStringLiteral("Entries"));
+    auto* area = page.findChild<adqt::widgets::AdScrollArea*>();
+    auto* scroll = area->verticalScrollBar();
+    const int hostTop = host->mapTo(area->widget(), QPoint()).y();
+    scroll->setValue(hostTop + 600);
+    history_sticky_test::settleLayout();
+
+    QList<QFrame*> rows;
+    const int viewportTop = host->mapFrom(area->viewport(), QPoint()).y();
+    const auto tiles = history_grid_test::tiles(page, prefix);
+    for (auto* tile : tiles) {
+        if (tile->x() == 0 && tile->y() >= viewportTop &&
+            tile->y() < viewportTop + area->viewport()->height()) {
+            rows.push_back(tile);
+        }
+    }
+    std::sort(rows.begin(), rows.end(),
+              [](const auto* a, const auto* b) { return a->y() < b->y(); });
+    require(rows.size() >= 2, "two grid rows are visible before scrolling");
+    const int pendingRowTop = rows[0]->y();
+    const QString anchorId = rows[1]->property("recordId").toString();
+    QStringList pendingIds;
+    for (const auto* tile : tiles) {
+        if (tile->y() == pendingRowTop)
+            pendingIds.push_back(tile->property("recordId").toString());
+    }
+    require(!pendingIds.isEmpty(), "the previous row has thumbnails to complete");
+
+    constexpr int inset = 16;
+    scroll->setValue(hostTop + rows[1]->y() + inset);
+    history_sticky_test::settleLayout();
+    QPointer<QFrame> anchor = history_grid_test::tile(page, prefix, anchorId);
+    require(anchor && anchor->mapTo(area->viewport(), QPoint()).y() == -inset,
+            "the next row is now the first one visible");
+    const int previousScroll = scroll->value();
+    QImage tall(8, 240, QImage::Format_RGB32);
+    tall.fill(Qt::green);
+    for (const auto& id : pendingIds) {
+        const quint64 request = source.deferredPreviews.take(id);
+        require(request != 0, "the preceding row started loading before scrolling past it");
+        emit source.previewReady(id, request, tall, tall.size());
+    }
+    history_sticky_test::settleLayout();
+    require(scroll->value() != previousScroll && anchor &&
+                anchor->mapTo(area->viewport(), QPoint()).y() == -inset,
+            "thumbnail reflow preserves the first visible pin and its scroll offset");
+}
+
+void pinnedGridRetainsThumbnailAndEntryActions() {
+    using storage::HistoryViewMode;
+    const QString prefix = QStringLiteral("pinnedManagement");
+    const storage::InterfaceSettings settings;
+    const auto restore = qScopeGuard([&] {
+        settings.setPinnedWindowManagementViewMode(HistoryViewMode::List);
+        settings.setPinnedWindowManagementPageSize(10);
+    });
+    settings.setPinnedWindowManagementPageSize(50);
+    Fixture source;
+    QStringList ids;
+    const QDateTime timestamp(QDate(2026, 8, 10), QTime(15, 0), QTimeZone::UTC);
+    for (int index = 0; index < 55; ++index) {
+        storage::PinnedWindowSummary record;
+        record.id = QStringLiteral("pin-%1").arg(index);
+        record.createdUtc = timestamp.addSecs(-index);
+        record.ignored = index == 1;
+        record.pending = index == 1;
+        record.creationSource = index % 2 == 0 ? storage::PinnedWindowCreationSource::Clipboard
+                                               : storage::PinnedWindowCreationSource::Screenshot;
+        source.items.append(record);
+        if (index % 3 == 0)
+            source.previewNaturalSizes.insert(record.id, QSize(64, 104));
+        if (index < 50)
+            ids.append(record.id);
+    }
+    PinnedWindowManagementPageWidget page(&source, nullptr);
+    page.resize(980, 640);
+    page.show();
+    history_sticky_test::settleLayout();
+    auto* views = page.findChild<adqt::widgets::AdSegmented*>(prefix + QStringLiteral("ViewMode"));
+    auto* deleteAll =
+        page.findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("DeleteAll"));
+    auto* viewer = page.findChild<adqt::widgets::AdImageViewer*>();
+    auto* listPreview = page.findChild<adqt::widgets::AdImage*>(prefix + QStringLiteral("Preview"));
+    require(views && deleteAll && listPreview && views->geometry().right() < deleteAll->x() &&
+                views->currentValue().value<HistoryViewMode>() == HistoryViewMode::List,
+            "pinned management defaults to List with the switch beside Delete all");
+    const QUrl listSource = listPreview->source();
+    const auto* listLoader = listPreview->imageLoader();
+    source.previewSizes.clear();
+    views->setCurrentValue(QVariant::fromValue(HistoryViewMode::Grid));
+    history_sticky_test::settleLayout();
+    auto* first = history_grid_test::tile(page, prefix, listSource.path());
+    require(first, "the list preview's entry is visible in Grid");
+    auto* cover = first->findChild<adqt::widgets::AdImage*>();
+    require(cover && cover->source() == listSource && cover->imageLoader() == listLoader &&
+                cover->decodePolicy() == adqt::widgets::AdImage::DecodePolicy::FitWidget &&
+                source.fullImageRequests == 0 && !source.previewSizes.isEmpty() &&
+                source.previewSizes.size() < 50,
+            "pinned grid requests bounded thumbnails through the list preview loader");
+    require(settings.pinnedWindowManagementViewMode() == HistoryViewMode::Grid &&
+                settings.screenshotHistoryViewMode() == HistoryViewMode::List,
+            "pinned layout is saved independently");
+
+    history_grid_test::verifyViewport(page, prefix, ids, require);
+    const auto open = [&](int index, QContextMenuEvent::Reason reason = QContextMenuEvent::Mouse) {
+        auto* tile = history_grid_test::tile(page, prefix, source.items[index].id);
+        require(tile, "visible pin has a grid tile");
+        auto* menu = history_grid_test::openMenu(tile, prefix, reason);
+        require(menu && menu->isPopupVisible(), "the pinned tile opens an action menu");
+        return menu;
+    };
+    auto* menu = open(0);
+    require(menu->actions().front()->text() == QStringLiteral("Show") &&
+                history_grid_test::actionOrder(menu) ==
+                    QStringList(
+                        {"pinnedManagementEntryShow", "pinnedManagementEntryDelete",
+                         "pinnedManagementEntryPreviewAction", "|", "pinnedManagementEntryStitch",
+                         "pinnedManagementEntrySplit", "pinnedManagementEntryImageEditing",
+                         "pinnedManagementEntryImageCompression",
+                         "pinnedManagementEntryCopyImagePath", "pinnedManagementEntryReveal"}),
+            "pinned actions keep their card and More menu order around Preview");
+    history_grid_test::trigger(menu, menu->actions().front());
+    require(source.shownIds == QStringList{ids[0]}, "Show targets only the opened pin");
+    menu = open(1, QContextMenuEvent::Keyboard);
+    require(menu->activeAction() && menu->actions().front()->text() == QStringLiteral("Restore") &&
+                !menu->findChild<QAction*>(prefix + QStringLiteral("EntryCopyImagePath"))
+                     ->isEnabled() &&
+                !menu->findChild<QAction*>(prefix + QStringLiteral("EntryReveal"))->isEnabled(),
+            "closed and pending pins keep their Restore and file action availability");
+    history_grid_test::trigger(menu, menu->actions().front());
+    require(source.shownIds == QStringList({ids[0], ids[1]}),
+            "Restore uses the existing show handler");
+
+    const auto openConfirmation = [&] {
+        auto* actions = open(1);
+        auto* remove = actions->findChild<QAction*>(prefix + QStringLiteral("EntryDelete"));
+        require(actions->actionDanger(remove), "grid Delete uses destructive styling");
+        history_grid_test::trigger(actions, remove);
+        auto* modal =
+            page.findChild<adqt::widgets::AdModal*>(prefix + QStringLiteral("GridDeleteConfirm"));
+        require(modal && modal->isOpen() &&
+                    modal->preset() == adqt::widgets::AdModal::Preset::Confirm &&
+                    source.removed.isEmpty(),
+                "pinned Grid Delete waits for the Confirm Modal");
+        return modal;
+    };
+    QPointer<adqt::widgets::AdModal> abandoned = openConfirmation();
+    page.hide();
+    history_sticky_test::settleLayout();
+    require((!abandoned || !abandoned->isOpen()) && source.removed.isEmpty(),
+            "hiding the page dismisses the confirmation and preserves the pin");
+    page.show();
+    history_sticky_test::settleLayout();
+    openConfirmation()->accept();
+    require(source.removed == QVector<QString>{ids[1]}, "confirmation deletes only its pin");
+    history_sticky_test::settleLayout();
+
+    auto* pagination = page.findChild<adqt::widgets::AdPagination*>();
+    pagination->setPageSize(10);
+    auto* filter = page.findChild<adqt::widgets::AdSelect*>();
+    filter->setCurrentValues({static_cast<int>(storage::PinnedWindowCreationSource::Clipboard)});
+    pagination->setCurrentPage(2);
+    history_sticky_test::settleLayout();
+    menu = open(20);
+    history_grid_test::trigger(
+        menu, menu->findChild<QAction*>(prefix + QStringLiteral("EntryPreviewAction")));
+    require(viewer->isVisible() && viewer->currentRow() == 10 && viewer->rowCount() == 28 &&
+                source.lastFullImageId == ids[20],
+            "pinned Preview opens at the grid record and loads its full image");
+    viewer->activate(-1);
+    history_sticky_test::settleLayout();
+    require(viewer->currentRow() == 9 && source.lastFullImageId == ids[18] &&
+                pagination->currentPage() == 2,
+            "pinned Preview follows the filtered order into the preceding page");
+    viewer->activate(1);
+    require(viewer->currentRow() == 10,
+            "pinned Preview can navigate forward over the page boundary");
+    viewer->close();
+    history_grid_test::verifyLocalizedLayout(page, prefix, require);
+
+    PinnedWindowManagementPageWidget reopened(&source, nullptr);
+    require(reopened.findChild<adqt::widgets::AdSegmented*>()
+                    ->currentValue()
+                    .value<HistoryViewMode>() == HistoryViewMode::Grid,
+            "recreated pinned management restores its Grid view");
 }
 
 void batchFileActionsExportSelection() {
@@ -1400,6 +1623,12 @@ int main(int argc, char** argv) {
                 .initialize({directory.path(), directory.path(), 30000})
                 .success,
             "isolated storage");
+    if (application.arguments().contains(QStringLiteral("--grid-only"))) {
+        pinnedGridKeepsScrollAnchorWhenThumbnailsReflow();
+        pinnedGridRetainsThumbnailAndEntryActions();
+        storage::ApplicationStorage::instance().shutdown();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--batch-export-only"))) {
         batchPinRequiresSingleGroup();
         batchPinUsesExistingShowForEveryState();

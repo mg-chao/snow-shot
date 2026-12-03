@@ -453,6 +453,7 @@ struct AdButton::Private {
   IconPosition iconPosition = IconPosition::Leading;
   detail::SegmentPosition segmentPosition = detail::SegmentPosition::Standalone;
   bool interactionBackgroundVisible = true;
+  bool hoverStyleEnabled = true;
   bool checkedUsesActiveStyle = true;
 
   bool busy = false;
@@ -681,6 +682,17 @@ void AdButton::setInteractionBackgroundVisible(bool value) {
   d_->interactionBackgroundVisible = value;
   refreshAfterPropertyChange(false);
   emit interactionBackgroundVisibleChanged(d_->interactionBackgroundVisible);
+}
+
+bool AdButton::hoverStyleEnabled() const { return d_->hoverStyleEnabled; }
+
+void AdButton::setHoverStyleEnabled(bool value) {
+  if (d_->hoverStyleEnabled == value) {
+    return;
+  }
+  d_->hoverStyleEnabled = value;
+  refreshAfterPropertyChange(false);
+  emit hoverStyleEnabledChanged(value);
 }
 
 bool AdButton::busy() const { return d_->busy; }
@@ -955,10 +967,10 @@ void AdButton::paintEvent(QPaintEvent* event) {
         }
       }
     } else if (iconState.hasFallbackIcon) {
+      const bool hovered = d_->hoverStyleEnabled && detail::widgetHovered(this);
       const QIcon::Mode iconMode =
           !isEnabled() ? QIcon::Disabled
-                       : (isDown() ? QIcon::Selected
-                                   : (detail::widgetHovered(this) ? QIcon::Active : QIcon::Normal));
+                       : (isDown() ? QIcon::Selected : (hovered ? QIcon::Active : QIcon::Normal));
       const QIcon::State fallbackIconState = isChecked() ? QIcon::On : QIcon::Off;
       const QPixmap pixmap = QAbstractButton::icon().pixmap(layout.iconRect.size().toSize(),
                                                             iconMode, fallbackIconState);
@@ -1401,6 +1413,7 @@ detail::ButtonVisualStyle AdButton::resolvedStyle() const {
 }
 
 detail::ButtonStateStyle AdButton::currentStateStyle(const detail::ButtonVisualStyle& style) const {
+  const bool hovered = d_->hoverStyleEnabled && detail::widgetHovered(this);
   detail::ButtonStateStyle state;
   if (!isEnabled()) {
     state = style.disabled;
@@ -1408,13 +1421,12 @@ detail::ButtonStateStyle AdButton::currentStateStyle(const detail::ButtonVisualS
     state = style.active;
   } else if (isChecked() && d_->checkedUsesActiveStyle) {
     state = style.checked;
-  } else if (detail::widgetHovered(this)) {
+  } else if (hovered) {
     state = style.hover;
   } else {
     state = style.normal;
   }
-  if (!d_->interactionBackgroundVisible &&
-      (detail::widgetHovered(this) || isDown() || isChecked())) {
+  if (!d_->interactionBackgroundVisible && (hovered || isDown() || isChecked())) {
     state.background = QColor(0, 0, 0, 0);
   }
   return state;

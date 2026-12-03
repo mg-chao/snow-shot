@@ -16,21 +16,27 @@
 class QAction;
 class QBoxLayout;
 class QLabel;
-class QVBoxLayout;
 namespace snow_shot::presentation::components {
-class HistoryEntryCard;
+class HistoryEntryGrid;
 class HistoryEntryViewport;
 namespace history_page {
+enum class EntryActionId;
 class PreviewModel;
-}
+} // namespace history_page
 } // namespace snow_shot::presentation::components
+namespace snow_shot::storage {
+enum class HistoryViewMode;
+}
 namespace adqt::widgets {
 class AdButton;
+class AdContextMenu;
 class AdImageViewer;
+class AdModal;
 class AdImageListModel;
 class AdDateRangePicker;
 class AdPagination;
 class AdPopconfirm;
+class AdSegmented;
 class AdSelect;
 } // namespace adqt::widgets
 
@@ -99,8 +105,17 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     void captureActivePreviewRevision();
     void updateSkinBackgrounds();
     void rebuildFilteredRecords(bool resetPage);
-    void rebuildEntries();
+    void rebuildPage();
+    void rebuildEntries(bool updateRetained = true);
+    class PinnedEntryCard;
+    PinnedEntryCard* createListEntry(const QString& id);
     void rebuildPreview();
+    void setViewMode(snow_shot::storage::HistoryViewMode mode);
+    adqt::widgets::AdContextMenu* createEntryMenu(QWidget* owner, const QString& id, bool grid);
+    void runEntryAction(snow_shot::presentation::components::history_page::EntryActionId action,
+                        const QString& id, QWidget* anchor = nullptr);
+    void requestGridEntryDeletion(const QString& id);
+    void updateEntryDeletePrompt();
     void updateHeader();
     void updateSelectionBar();
     void updateBatchActions();
@@ -108,17 +123,21 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     [[nodiscard]] std::optional<QString> selectedGroupId() const;
     void clearSelection();
     void selectCurrentPage();
+    void handleEntrySelectionChanged(const QString& id, bool selected);
+    void updateEntrySelection();
     void deleteSelected();
     void requestDeleteAll();
     QString sourceLabel(snow_shot::storage::PinnedWindowCreationSource source) const;
 
     QPointer<PinnedWindowManagementDataSource> m_source;
+    snow_shot::storage::HistoryViewMode m_viewMode;
     QLabel* m_title = nullptr;
     QLabel* m_count = nullptr;
     adqt::widgets::AdSelect* m_sourceFilter = nullptr;
     adqt::widgets::AdDateRangePicker* m_dates = nullptr;
     adqt::widgets::AdPagination* m_pagination = nullptr;
     adqt::widgets::AdButton* m_refresh = nullptr;
+    adqt::widgets::AdSegmented* m_viewSwitch = nullptr;
     adqt::widgets::AdButton* m_deleteAll = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteAllConfirmation = nullptr;
     QWidget* m_selectionBar = nullptr;
@@ -136,25 +155,24 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     adqt::widgets::AdButton* m_deselect = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteSelectedConfirmation = nullptr;
     adqt::widgets::AdPopconfirm* m_entryDeleteConfirmation = nullptr;
-    QString m_pendingEntryDeleteId;
+    QPointer<adqt::widgets::AdModal> m_gridDeleteConfirmation;
     QWidget* m_entries = nullptr;
-    QVBoxLayout* m_entryLayout = nullptr;
     snow_shot::presentation::components::HistoryEntryViewport* m_entryViewport = nullptr;
+    snow_shot::presentation::components::HistoryEntryGrid* m_entryGrid = nullptr;
     QLabel* m_emptyIcon = nullptr;
     QLabel* m_emptyTitle = nullptr;
     QLabel* m_emptyDescription = nullptr;
     QVector<snow_shot::storage::PinnedWindowSummary> m_records;
     QVector<snow_shot::storage::PinnedWindowSummary> m_filteredRecords;
     QVector<QString> m_pageIds;
-    QVector<QString> m_visibleIds;
-    QHash<QString, QPointer<snow_shot::presentation::components::HistoryEntryCard>> m_entryRows;
-    QHash<QString, quint64> m_entryPreviewRevisions;
+    QHash<QString, QString> m_groupNames;
+    quint64 m_previewGeneration = 0;
     QSet<QString> m_selected;
     snow_shot::presentation::styles::ThemeColorScheme m_scheme;
     qreal m_backgroundOpacity = 1.0;
     adqt::widgets::AdImageViewer* m_previewViewer = nullptr;
     snow_shot::presentation::components::history_page::PreviewModel* m_previewModel = nullptr;
-    QHash<QString, int> m_previewRows;
+    QHash<QString, int> m_recordIndices;
     QString m_previewAltText;
     QString m_activePreviewId;
     std::optional<quint64> m_activePreviewRevision;

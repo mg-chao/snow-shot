@@ -42,6 +42,8 @@ class AdButton : public QPushButton, public AdControlScaleParticipant {
                  NOTIFY contentPaddingEnabledChanged)
   Q_PROPERTY(bool interactionBackgroundVisible READ interactionBackgroundVisible WRITE
                  setInteractionBackgroundVisible NOTIFY interactionBackgroundVisibleChanged)
+  Q_PROPERTY(bool hoverStyleEnabled READ hoverStyleEnabled WRITE setHoverStyleEnabled NOTIFY
+                 hoverStyleEnabledChanged)
   Q_PROPERTY(bool checkedUsesActiveStyle READ checkedUsesActiveStyle WRITE setCheckedUsesActiveStyle
                  NOTIFY checkedUsesActiveStyleChanged)
   Q_PROPERTY(bool busy READ busy WRITE setBusy NOTIFY busyChanged)
@@ -138,6 +140,9 @@ class AdButton : public QPushButton, public AdControlScaleParticipant {
   bool interactionBackgroundVisible() const;
   void setInteractionBackgroundVisible(bool value);
 
+  bool hoverStyleEnabled() const;
+  void setHoverStyleEnabled(bool value);
+
   bool checkedUsesActiveStyle() const;
   void setCheckedUsesActiveStyle(bool value);
 
@@ -176,6 +181,7 @@ class AdButton : public QPushButton, public AdControlScaleParticipant {
   void sizeClassChanged(SizeClass value);
   void contentPaddingEnabledChanged(bool value);
   void interactionBackgroundVisibleChanged(bool value);
+  void hoverStyleEnabledChanged(bool value);
   void checkedUsesActiveStyleChanged(bool value);
   void busyChanged(bool value);
   void busyDelayMsChanged(int value);

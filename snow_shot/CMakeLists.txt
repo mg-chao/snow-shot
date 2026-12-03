@@ -1029,6 +1029,10 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     src/presentation/components/screenshothistorypagewidget.cpp
     include/snow_shot/presentation/components/historyentrycard.h
     src/presentation/components/historyentrycard.cpp
+    include/snow_shot/presentation/components/historyentrygrid.h
+    src/presentation/components/historyentrygrid.cpp
+    include/snow_shot/presentation/components/historyentrylayout.h
+    src/presentation/components/historyentrylayout.cpp
     include/snow_shot/presentation/components/historyentryviewport.h
     src/presentation/components/historyentryviewport.cpp
     include/snow_shot/presentation/components/historyselectionbar.h
@@ -3087,6 +3091,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" TIMEOUT 30
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-history-more-hover-style-tests
+        COMMAND snow-shot-screenshot-history-page-tests --more-hover-style-only -platform offscreen)
+    set_tests_properties(snow-shot-history-more-hover-style-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-screenshot-history-batch-export-menu-tests
         COMMAND snow-shot-screenshot-history-page-tests --batch-export-only -platform offscreen)
     add_test(NAME snow-shot-pinned-management-batch-export-menu-tests
@@ -3094,6 +3104,14 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-screenshot-history-batch-export-menu-tests
         snow-shot-pinned-management-batch-export-menu-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-screenshot-history-grid-tests
+        COMMAND snow-shot-screenshot-history-page-tests --grid-only -platform offscreen)
+    add_test(NAME snow-shot-pinned-management-grid-tests
+        COMMAND snow-shot-pinned-window-management-page-tests --grid-only -platform offscreen)
+    set_tests_properties(snow-shot-screenshot-history-grid-tests snow-shot-pinned-management-grid-tests
+        PROPERTIES LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 45
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     snow_shot_add_translations(snow-shot-screenshot-history-page-tests)
