@@ -2244,6 +2244,28 @@ SettingsItemDefinition pinAutoResizeItem() {
         SettingsSwitchBinding::PinAutoResizeWindow);
 }
 
+SettingsItemDefinition pinIgnoredExportImageProcessingItem() {
+    SettingsMultiSelectDefinition payload;
+    payload.binding = SettingsMultiSelectBinding::PinIgnoredExportImageProcessing;
+    payload.options = {
+        {QStringLiteral("opacity"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Opacity"))},
+        {QStringLiteral("scale"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Scale"))},
+        {QStringLiteral("transform"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Transform"))},
+    };
+    payload.placeholder =
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image processing options"));
+    return {
+        QStringLiteral("pin-to-screen.ignore-image-processing-on-export"),
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Ignore image processing on export")),
+        settingsText(
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Transform includes rotation and both flips")),
+        {},
+        QStringLiteral("pin_to_screen/ignore_image_processing_on_export"),
+        std::move(payload),
+    };
+}
+
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
 SettingsItemDefinition originalImageTranslationItem() {
     return switchItem(
@@ -4596,6 +4618,7 @@ constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenSettingsI
     {pinTextSelectionItem},
     {pinQuickTextAnnotationItem},
     {pinAutoResizeItem},
+    {pinIgnoredExportImageProcessingItem},
     {pinDuplicateContentItem},
     {pinShakeWindowToHideOthersItem},
     {pinWheelOpacityStepItem},
@@ -6891,6 +6914,10 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsMultiSelectBinding::FullscreenDisableScope:
                         expectedKey = QStringLiteral("global_shortcuts/fullscreen_disable_scope");
+                        break;
+                    case SettingsMultiSelectBinding::PinIgnoredExportImageProcessing:
+                        expectedKey =
+                            QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
                         break;
                     }
                     QSet<QString> configuredValues;

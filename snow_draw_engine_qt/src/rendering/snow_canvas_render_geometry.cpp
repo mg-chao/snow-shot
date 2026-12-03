@@ -122,6 +122,21 @@ double scaleConstraint(double limit, double sum) {
     return qMin(limit / sum, 1.0);
 }
 
+ViewCornerRadii nonnegativeViewCornerRadii(const SnowCornerRadii& radii, double zoom) {
+    return {qMax(0.0, radii.top_left * zoom), qMax(0.0, radii.top_right * zoom),
+            qMax(0.0, radii.bottom_right * zoom), qMax(0.0, radii.bottom_left * zoom)};
+}
+
+double cornerRadiiScale(const ViewCornerRadii& radii, double width, double height) {
+    return std::clamp(std::min({
+                          scaleConstraint(width, radii.topLeft + radii.topRight),
+                          scaleConstraint(width, radii.bottomLeft + radii.bottomRight),
+                          scaleConstraint(height, radii.topLeft + radii.bottomLeft),
+                          scaleConstraint(height, radii.topRight + radii.bottomRight),
+                      }),
+                      0.0, 1.0);
+}
+
 QRectF snapGuideLabelBounds(SnowSnapGuideAxis axis, const QPointF& start, const QPointF& end,
                             double label) {
     const QString text = QString::number(label, 'f', 0);
@@ -820,21 +835,8 @@ ViewCornerRadii toViewCornerRadii(const SnowCornerRadii& radii, double zoom, con
         return {};
     }
 
-    ViewCornerRadii scaled{
-        qMax(0.0, radii.top_left * zoom),
-        qMax(0.0, radii.top_right * zoom),
-        qMax(0.0, radii.bottom_right * zoom),
-        qMax(0.0, radii.bottom_left * zoom),
-    };
-
-    const double factor =
-        std::clamp(std::min({
-                       scaleConstraint(rect.width(), scaled.topLeft + scaled.topRight),
-                       scaleConstraint(rect.width(), scaled.bottomLeft + scaled.bottomRight),
-                       scaleConstraint(rect.height(), scaled.topLeft + scaled.bottomLeft),
-                       scaleConstraint(rect.height(), scaled.topRight + scaled.bottomRight),
-                   }),
-                   0.0, 1.0);
+    auto scaled = nonnegativeViewCornerRadii(radii, zoom);
+    const double factor = cornerRadiiScale(scaled, rect.width(), rect.height());
 
     scaled.topLeft *= factor;
     scaled.topRight *= factor;
@@ -851,9 +853,13 @@ QPainterPath roundedDiamondPath(const QRectF& rect, const SnowCornerRadii& radii
     const double a = rect.width() / 2.0;
     const double b = rect.height() / 2.0;
     const double edge = std::hypot(a, b);
-    const auto normalized = toViewCornerRadii(radii, 1.0, rect);
-    std::array<double, 4> values{normalized.topLeft, normalized.topRight, normalized.bottomRight,
-                                 normalized.bottomLeft};
+    const auto corners = nonnegativeViewCornerRadii(radii, 1.0);
+    // Reflecting a diamond exchanges the width and height pairs in the legacy limits.
+    const double legacyScale = std::max(cornerRadiiScale(corners, rect.width(), rect.height()),
+                                        cornerRadiiScale(corners, rect.height(), rect.width()));
+    std::array<double, 4> values{corners.topLeft * legacyScale, corners.topRight * legacyScale,
+                                 corners.bottomRight * legacyScale,
+                                 corners.bottomLeft * legacyScale};
     const std::array<double, 4> cotangents{b / a, a / b, b / a, a / b};
     double scale = 1.0;
     for (std::size_t index = 0; index < values.size(); ++index) {

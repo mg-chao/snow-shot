@@ -119,8 +119,19 @@ void ScreenshotPinnedWindow::synchronizeTextAnnotations(bool bindEmptySource) {
                                                     !m_editController->editMode());
 }
 
-ScreenshotTextAnnotationRenderSnapshot ScreenshotPinnedWindow::textAnnotationSnapshot() const {
-    return m_textAnnotationSnapshot;
+ScreenshotTextAnnotationRenderSnapshot
+ScreenshotPinnedWindow::textAnnotationSnapshot(const QTransform& displayedToExportCanvas) const {
+    if (displayedToExportCanvas.isIdentity() || m_textAnnotationSnapshot.empty())
+        return m_textAnnotationSnapshot;
+    auto snapshot = m_textAnnotationSnapshot;
+    for (auto& item : snapshot.items) {
+        if (item.stroke)
+            item.sourceToCanvas *= displayedToExportCanvas;
+        else
+            item.path = displayedToExportCanvas.map(item.path);
+    }
+    snapshot.bounds = displayedToExportCanvas.mapRect(snapshot.bounds);
+    return snapshot;
 }
 
 void ScreenshotPinnedWindow::textAnnotationsChanged() {

@@ -788,6 +788,8 @@ class PinToScreenSettings final {
     bool setAutomaticTextRecognition(bool enabled) const;
     [[nodiscard]] bool autoResizeWindow() const;
     bool setAutoResizeWindow(bool enabled) const;
+    [[nodiscard]] QStringList ignoredExportImageProcessing() const;
+    bool setIgnoredExportImageProcessing(const QStringList& options) const;
 };
 
 class TraySettings final {

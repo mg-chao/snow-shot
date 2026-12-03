@@ -32,6 +32,7 @@ pub const WATERMARK_FONT_FAMILY_CAPACITY: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DisplayWatermarkConfig {
+    pub mirrored: bool,
     pub color: ColorRgba8,
     pub text_len: u16,
     pub text: [u8; WATERMARK_TEXT_CAPACITY],
@@ -49,6 +50,7 @@ pub struct DisplayWatermarkConfig {
 impl Default for DisplayWatermarkConfig {
     fn default() -> Self {
         Self {
+            mirrored: false,
             color: ColorRgba8::default(),
             text_len: 0,
             text: [0; WATERMARK_TEXT_CAPACITY],
@@ -487,6 +489,7 @@ impl DisplayFillStyle {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDisplayItem {
+    pub mirrored: bool,
     pub text_ink_reserve: f64,
     pub id: DisplayItemId,
     pub center_x: f64,
@@ -527,6 +530,7 @@ pub enum DisplaySerialNumberType {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SerialNumberDisplayItem {
+    pub mirrored: bool,
     pub id: DisplayItemId,
     pub center_x: f64,
     pub center_y: f64,
@@ -628,6 +632,7 @@ impl Default for RectangleDisplayItem {
 impl Default for TextDisplayItem {
     fn default() -> Self {
         Self {
+            mirrored: false,
             text_ink_reserve: 0.0,
             id: DisplayItemId::default(),
             center_x: 0.0,
@@ -658,6 +663,7 @@ impl Default for TextDisplayItem {
 impl Default for SerialNumberDisplayItem {
     fn default() -> Self {
         Self {
+            mirrored: false,
             id: DisplayItemId::default(),
             center_x: 0.0,
             center_y: 0.0,

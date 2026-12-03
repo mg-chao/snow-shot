@@ -21,6 +21,7 @@
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
 #include "snow_shot/storage/pinnedwindowtypes.h"
+#include "snow_shot/storage/pinnedimageexportoptions.h"
 #include "snow_shot/storage/pinnedwindowplacement.h"
 #include "snow_shot/presentation/screenshottextannotation.h"
 #include "snow_shot/presentation/screenshottextannotationrenderer.h"
@@ -231,6 +232,7 @@ class ScreenshotPinnedWindow final : public QWidget {
         QSizeF persistedExactInitialWindowSize;
         double persistedScalePercent = 0;
         std::optional<QRectF> persistedCropRect;
+        QRectF persistedContentCanvasRect;
         QTransform persistedImageTransform;
         int persistedQuarterTurns = 0;
         bool persistedHideToTopMode = false;
@@ -290,6 +292,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     void requestRenderedImageSnapshot(
         std::function<void(ScreenshotPinnedImageSnapshot)> ready,
         ScreenshotPinnedRenderMode mode = ScreenshotPinnedRenderMode::WindowAppearance);
+    void requestRenderedImageSnapshot(std::function<void(ScreenshotPinnedImageSnapshot)> ready,
+                                      ScreenshotPinnedRenderMode mode,
+                                      snow_shot::storage::PinnedImageExportOptions options);
     [[nodiscard]] std::shared_ptr<ScreenshotExportArtifact> fileSaveArtifact();
     void checkpointStorage();
     [[nodiscard]] ScreenshotPinnedImageSnapshot stitchingSnapshot();
@@ -424,7 +429,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     void setFileDragActive(bool active);
 
     [[nodiscard]] QRectF visibleCanvasRect() const;
-    [[nodiscard]] QRectF exportVisibleCanvasRect() const;
     [[nodiscard]] QSizeF scaleReferenceSize() const;
     [[nodiscard]] bool cropSelectionAllowed() const;
     [[nodiscard]] bool cropActionsAllowed() const;
@@ -507,15 +511,17 @@ class ScreenshotPinnedWindow final : public QWidget {
         ImageOutput,
         StandardComposite,
     };
+    using ExportOptions = snow_shot::storage::PinnedImageExportOptions;
     void requestViewportSnapshot(ViewportExportMode mode,
-                                 std::function<void(ScreenshotPinnedImageSnapshot)> ready);
-    [[nodiscard]] ScreenshotExportSource liveExportSource(ViewportExportMode mode, QSize& size);
+                                 std::function<void(ScreenshotPinnedImageSnapshot)> ready,
+                                 ExportOptions options);
+    [[nodiscard]] ScreenshotExportSource liveExportSource(ExportOptions options, QSize& size);
     void requestLiveSnapshot(std::function<void(QImage, QString)> completion,
-                             ViewportExportMode mode);
+                             ViewportExportMode mode, ExportOptions options);
     void convertLiveToImage();
     void splitLiveImage();
     void editLiveImage();
-    void finishLiveConversion(QImage image);
+    void finishLiveConversion(QImage image, ExportOptions options = {});
     void stopLiveSource();
     enum class MenuCommand {
         SplitImage,
@@ -620,7 +626,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     void destroyQuickTextAnnotationToolbar();
     void clearTextAnnotations();
     void textAnnotationsChanged();
-    [[nodiscard]] ScreenshotTextAnnotationRenderSnapshot textAnnotationSnapshot() const;
+    [[nodiscard]] ScreenshotTextAnnotationRenderSnapshot
+    textAnnotationSnapshot(const QTransform& displayedToExportCanvas = {}) const;
     [[nodiscard]] bool copyHiddenTextSelection(bool closeAfter = false);
     void updateOcrPresentation();
     void updateRecognitionContentGeometry();
@@ -674,6 +681,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     void cancelContentReplacement();
     void printContent();
     void airDropContent();
+    void
+    requestImageOutputArtifact(std::function<void(std::shared_ptr<ScreenshotExportArtifact>)> ready,
+                               ExportOptions options);
     void requestImageOutputArtifact(
         std::function<void(std::shared_ptr<ScreenshotExportArtifact>)> ready);
     void requestNativeExportImage(std::function<void(ScreenshotExportImageResult)> ready);
@@ -698,10 +708,20 @@ class ScreenshotPinnedWindow final : public QWidget {
                   std::shared_ptr<ScreenshotExportArtifact> image = {},
                   ScreenshotEncodedExport file = {}, QImage printed = {});
     void cancelCloudUpload();
-    [[nodiscard]] ScreenshotPinnedImageSnapshot
-    renderedImageSnapshot(ViewportExportMode mode = ViewportExportMode::Complete);
+    struct ExportBackground {
+        QImage image;
+        QRectF canvasRect;
+        QTransform imageTransform;
+        QTransform displayedToExportCanvas;
+        std::optional<QRectF> crop;
+    };
+    [[nodiscard]] ExportBackground exportBackground(bool ignoreTransform) const;
+    [[nodiscard]] ScreenshotPinnedImageSnapshot renderedImageSnapshot(ViewportExportMode mode,
+                                                                      ExportOptions options);
     [[nodiscard]] std::shared_ptr<ScreenshotExportArtifact>
     viewportArtifact(ViewportExportMode mode = ViewportExportMode::Complete);
+    [[nodiscard]] std::shared_ptr<ScreenshotExportArtifact>
+    viewportArtifact(ViewportExportMode mode, ExportOptions options);
     [[nodiscard]] ScreenshotExportSource
     cachedPinnedExportSource(ScreenshotPinnedViewportExportSource request,
                              ScreenshotPinnedImageSnapshot& snapshot, bool recognitionImage);
@@ -726,7 +746,7 @@ class ScreenshotPinnedWindow final : public QWidget {
                                           QImage original, QImage transformed, int frameIndex,
                                           quint64 token);
     [[nodiscard]] QRect imageTransformGeometry(int quarterTurns) const;
-    void rebuildTransformedImage();
+    void rebuildTransformedImage(QRectF displayedCanvas);
     bool canScaleContent() const;
     const char* applyAutomationGeometry(const QJsonObject& properties, bool& exitEditing);
     bool applyScale(double percent, std::optional<QPointF> nativeCursor = {},
@@ -868,7 +888,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool handleExportDrag(QObject* watched, QEvent* event);
     bool exportDragEnabledAt(const QPoint& position,
                              Qt::KeyboardModifiers modifiers = Qt::NoModifier) const;
-    void beginExportDrag();
+    void beginExportDrag(ExportOptions options);
     void cancelExportDrag();
     std::unique_ptr<ScreenshotPinnedDragExport> m_dragExport;
     Qt::MouseButton m_exportButton = Qt::LeftButton;

@@ -40,6 +40,25 @@ inline QTransform sourceToCanvas(const QSize& pixels, const QTransform& orientat
     return rotation * projection;
 }
 
+inline QRectF untransformedCanvasRect(const QRectF& source, const QRectF& displayed,
+                                      const QSize& sourcePixels, const QSize& displayedPixels) {
+    if (valid(source))
+        return source;
+    if (valid(displayed) && !displayedPixels.isEmpty()) {
+        return {displayed.topLeft(),
+                QSizeF(sourcePixels.width() * displayed.width() / displayedPixels.width(),
+                       sourcePixels.height() * displayed.height() / displayedPixels.height())};
+    }
+    return {QPointF(), QSizeF(sourcePixels)};
+}
+
+inline QTransform displayedToUntransformedCanvas(const QSize& pixels, const QTransform& orientation,
+                                                 const QRectF& displayed,
+                                                 const QRectF& untransformed) {
+    return sourceToCanvas(pixels, orientation, displayed).inverted() *
+           sourceToCanvas(pixels, {}, untransformed);
+}
+
 inline QRect pixelBounds(const QRectF& rect, const QSize& size) {
     return valid(rect) ? rect.toAlignedRect().intersected(QRect(QPoint(), size)) : QRect();
 }

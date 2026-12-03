@@ -8,6 +8,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/pinnedimageexportoptions.h"
 
 #include "capturehistorypolicy_p.h"
 
@@ -3242,6 +3243,22 @@ bool PinToScreenSettings::autoResizeWindow() const {
 
 bool PinToScreenSettings::setAutoResizeWindow(bool enabled) const {
     return cache().setValue(QStringLiteral("pin_to_screen/auto_resize_window"), enabled);
+}
+
+QStringList PinToScreenSettings::ignoredExportImageProcessing() const {
+    return stringList(
+        cache().value(QStringLiteral("pin_to_screen/ignore_image_processing_on_export")));
+}
+
+bool PinToScreenSettings::setIgnoredExportImageProcessing(const QStringList& options) const {
+    return cache().setValue(QStringLiteral("pin_to_screen/ignore_image_processing_on_export"),
+                            stringArray(options));
+}
+
+PinnedImageExportOptions pinnedImageExportOptions() {
+    const auto options = PinToScreenSettings().ignoredExportImageProcessing();
+    return {options.contains(QStringLiteral("opacity")), options.contains(QStringLiteral("scale")),
+            options.contains(QStringLiteral("transform"))};
 }
 
 bool TraySettings::enabled() const {

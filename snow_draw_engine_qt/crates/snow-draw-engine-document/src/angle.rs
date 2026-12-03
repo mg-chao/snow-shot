@@ -468,9 +468,10 @@ pub fn angle_label(arrow: &ArrowData, layout: Option<TextLayoutSize>) -> Option<
     let font_size = annotation_font_size(arrow);
     let layout = layout.unwrap_or_else(|| TextLayoutSize::new(1.0, font_size * 1.2));
     Some(TextData {
+        mirrored: arrow.label_axes.mirrored,
         center: label_anchor(geometry, arrow.stroke_width, layout),
         layout,
-        rotation: 0.0,
+        rotation: arrow.label_axes.rotation(),
         text: format_angle_value(arrow.angle?, geometry.sweep),
         color: arrow.stroke,
         font_size,

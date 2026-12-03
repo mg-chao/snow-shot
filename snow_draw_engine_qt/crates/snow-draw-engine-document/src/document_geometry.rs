@@ -1,8 +1,8 @@
 use crate::{
-    ElementData, ElementRecord, FillStyle, FilterData, PenFilterData, RectangleData,
-    SerialNumberData, SerialNumberTextConnection, SerialNumberType, StrokeStyle, TextData,
-    TextHorizontalAlign, TextLayoutRect, TextLayoutSize, TextVerticalAlign, arrow_is_degenerate,
-    validate_arrow, validate_free_draw,
+    ElementData, ElementRecord, FillStyle, FilterData, HighlightShape, PenFilterData,
+    RectangleData, SerialNumberData, SerialNumberTextConnection, SerialNumberType, StrokeStyle,
+    TextData, TextHorizontalAlign, TextLayoutRect, TextLayoutSize, TextVerticalAlign,
+    arrow_is_degenerate, validate_arrow, validate_free_draw,
 };
 use snow_draw_engine_core::{
     ColorRgba8, CornerRadii, DrawRect, ErrorCode, Point, rotated_rect_extents,
@@ -69,7 +69,11 @@ pub(crate) fn validate_rectangle_properties(rect: &RectangleData) -> Result<(), 
     {
         return Err(ErrorCode::InvalidArgument);
     }
-    if !corner_radii_fit_within_rect(rect.width, rect.height, rect.corner_radii) {
+    // A diamond's tip order exchanges the legacy width and height pairs under reflection.
+    if !(corner_radii_fit_within_rect(rect.width, rect.height, rect.corner_radii)
+        || (rect.highlight_shape == HighlightShape::Diamond
+            && corner_radii_fit_within_rect(rect.height, rect.width, rect.corner_radii)))
+    {
         return Err(ErrorCode::InvalidArgument);
     }
     Ok(())
@@ -94,14 +98,17 @@ pub fn normalize_corner_radii(width: f64, height: f64, radii: CornerRadii) -> Co
         return CornerRadii::default();
     }
 
+    radii.scaled(corner_radii_scale(width, height, radii))
+}
+
+pub(crate) fn corner_radii_scale(width: f64, height: f64, radii: CornerRadii) -> f64 {
     let constraints = [
         scale_constraint(width, radii.top_left + radii.top_right),
         scale_constraint(width, radii.bottom_left + radii.bottom_right),
         scale_constraint(height, radii.top_left + radii.bottom_left),
         scale_constraint(height, radii.top_right + radii.bottom_right),
     ];
-    let scale = constraints.into_iter().fold(1.0, f64::min).clamp(0.0, 1.0);
-    radii.scaled(scale)
+    constraints.into_iter().fold(1.0, f64::min).clamp(0.0, 1.0)
 }
 
 pub fn corner_radii_fit_within_rect(width: f64, height: f64, radii: CornerRadii) -> bool {
@@ -110,6 +117,33 @@ pub fn corner_radii_fit_within_rect(width: f64, height: f64, radii: CornerRadii)
         && radii.bottom_left + radii.bottom_right <= width + epsilon
         && radii.top_left + radii.bottom_left <= height + epsilon
         && radii.top_right + radii.bottom_right <= height + epsilon
+}
+
+/// Reflect a shape's corner radii in its local axes.
+pub fn flipped_corner_radii(
+    shape: HighlightShape,
+    mut radii: CornerRadii,
+    flip_x: bool,
+    flip_y: bool,
+) -> CornerRadii {
+    if shape == HighlightShape::Diamond {
+        if flip_x {
+            std::mem::swap(&mut radii.top_right, &mut radii.bottom_left);
+        }
+        if flip_y {
+            std::mem::swap(&mut radii.top_left, &mut radii.bottom_right);
+        }
+        return radii;
+    }
+    if flip_x {
+        std::mem::swap(&mut radii.top_left, &mut radii.top_right);
+        std::mem::swap(&mut radii.bottom_left, &mut radii.bottom_right);
+    }
+    if flip_y {
+        std::mem::swap(&mut radii.top_left, &mut radii.bottom_left);
+        std::mem::swap(&mut radii.top_right, &mut radii.bottom_right);
+    }
+    radii
 }
 
 fn scale_constraint(limit: f64, sum: f64) -> f64 {
@@ -154,6 +188,7 @@ pub fn rect_bounds(rect: &RectangleData) -> DrawRect {
 impl Default for TextData {
     fn default() -> Self {
         Self {
+            mirrored: false,
             center: Point::default(),
             layout: TextLayoutSize::new(1.0, 36.0),
             rotation: 0.0,
@@ -190,6 +225,7 @@ impl Default for TextData {
 impl Default for SerialNumberData {
     fn default() -> Self {
         Self {
+            mirrored: false,
             center: Point::default(),
             diameter: 21.0,
             rotation: 0.0,
@@ -422,7 +458,7 @@ impl TextPaintGeometry {
             rotation: text.rotation,
             content_width,
             content_height,
-            horizontal_align: text.horizontal_align,
+            horizontal_align: text.horizontal_align.in_canvas(text.mirrored),
             vertical_align: text.vertical_align,
             has_text: !text.text.is_empty(),
             font_size: text.font_size,

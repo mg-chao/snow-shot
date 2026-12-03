@@ -27,6 +27,7 @@ class RuntimeSession final {
 
     bool isValid() const;
     bool reset();
+    bool reorientDocument(const QTransform& transform, const std::function<bool()>& commitGeometry);
     bool cloneDocumentSessionFrom(const RuntimeSession& source);
     QByteArray serializeDocumentSession() const;
     QByteArray serializeDocumentSnapshot() const;
@@ -60,7 +61,8 @@ class RuntimeSession final {
     void syncChangedViewportIds(const std::vector<std::uint64_t>& changedViewportIds);
 
   private:
-    bool replaceRuntime(ScopedRuntimeHandle replacement);
+    bool replaceRuntime(ScopedRuntimeHandle replacement,
+                        const std::function<bool()>& commitGeometry = {});
     void destroyRuntimeAsync();
 
     SnowCanvasRuntimeConfig m_config;

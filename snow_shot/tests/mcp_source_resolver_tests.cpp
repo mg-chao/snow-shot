@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "snow_draw_engine_qt/snow_canvas_runtime.h"
 #include "snow_shot/app/mcp/mcpsourceresolver.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
+#include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QSemaphore>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QUuid>
@@ -164,6 +168,23 @@ void sourceFidelity() {
     draft.displays.append(display);
     draft.resultImage = image;
     require(history->publish(draft).get().storage.success, "publish isolated history source");
+    const auto annotatedPin = [] {
+        auto record = pin();
+        SnowCanvasRuntime canvas;
+        const auto annotation = QByteArrayLiteral(R"({
+            "version": 1,
+            "operations": [{
+                "type": "rectangle",
+                "bounds": [10, 22, 3, 2],
+                "style": {"fill": [255, 0, 255, 255], "stroke": [255, 0, 255, 255]}
+            }]
+        })");
+        require(canvas.isValid() && !canvas.applyAnnotationTransaction(annotation).isEmpty(),
+                "draw near the bottom of the rotated pin");
+        record.canvasSession = canvas.serializeDocumentSession();
+        require(!record.canvasSession.isEmpty(), "save the editable pin session");
+        return record;
+    }();
     int pinReads = 0;
     int snapshots = 0;
     bool useLivePin = false;
@@ -184,7 +205,7 @@ void sourceFidelity() {
         if (!budget(4 * 3 * 8 + 64 * 1024 * 1024))
             return std::nullopt;
         ++snapshots;
-        return McpSourceResolver::LivePin{pin(), {}, QStringLiteral("arrow")};
+        return McpSourceResolver::LivePin{annotatedPin, {}, QStringLiteral("arrow")};
     };
     ports.loadPin = [&](const QString&,
                         auto budget) -> std::optional<snow_shot::storage::PinnedWindowRecord> {
@@ -192,7 +213,7 @@ void sourceFidelity() {
         ++pinReads;
         if (!budget(4 * 3 * 8))
             return std::nullopt;
-        return pin();
+        return annotatedPin;
     };
     McpSourceResolver resolver(std::move(ports));
     const auto resolve = [&](ScreenshotMcpRequest input) {
@@ -223,7 +244,7 @@ void sourceFidelity() {
             "HTML keeps formatted original content");
     const auto persisted = resolve(request(QStringLiteral("pinned"), QStringLiteral("pin")));
     require(pinReads == 1 && persisted.image.size() == QSize(3, 4) &&
-                persisted.documentSession == QByteArrayLiteral("owned canvas session") &&
+                persisted.documentSession == annotatedPin.canvasSession &&
                 persisted.canvasBounds == QRectF(5, 15, 20, 20) &&
                 persisted.images.front().canvasRect == QRectF(10, 20, 3, 4) &&
                 persisted.selection && persisted.selection->borderWidth == 2 &&
@@ -240,6 +261,30 @@ void sourceFidelity() {
         [](qint64) { return false; });
     require(liveRejected && snapshots == 1 && pinReads == 1 && resolver.workerCount() == 0,
             "live pin reservation rejects before allocating snapshot or falling back to disk");
+    const snow_shot::storage::PinToScreenSettings settings;
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+            "ignore pin transforms on image export");
+    for (const bool useOpenPin : {false, true}) {
+        useLivePin = useOpenPin;
+        const auto imported = resolve(request(QStringLiteral("pinned"), QStringLiteral("edited")));
+        SnowCanvasRuntime canvas;
+        require(imported.images.size() == 1 &&
+                    canvas.restoreDocumentSession(imported.documentSession),
+                "open and saved pin imports supply the background and editable session");
+        const auto render = [&] {
+            return canvas.renderToImage(imported.images.front().canvasRect, imported.image.size(),
+                                        imported.images);
+        };
+        const QPoint annotationPixel(1, 3);
+        const auto rendered = render();
+        require(rendered.valid(annotationPixel) &&
+                    rendered.pixelColor(annotationPixel) == Qt::magenta,
+                "the export preference preserves annotation alignment in editable pin imports");
+        require(canvas.undo() && equalPixels(render(), imported.image) && canvas.redo() &&
+                    equalPixels(render(), rendered),
+                "open and saved pin imports preserve annotation undo and redo");
+    }
+    require(settings.setIgnoredExportImageProcessing({}), "restore default export processing");
     auto historyRequest = request(QStringLiteral("history"), QStringLiteral("history"));
     historyRequest.params.insert(QStringLiteral("source_id"),
                                  QStringLiteral("fd97d4e3-311c-48de-bbfb-3b4f43b0fef6"));
@@ -552,6 +597,12 @@ int runMcpSourceResolverTests(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
+    QTemporaryDir temporary;
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    require(temporary.isValid() &&
+                storage.initialize({temporary.path(), temporary.path(), 60000}).success,
+            "isolate pinned export settings for source resolution tests");
+    const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
     captureTransitions();
     sourceFidelity();
     cancellationOccupancy();

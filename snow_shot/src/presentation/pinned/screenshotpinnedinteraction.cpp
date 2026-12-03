@@ -203,7 +203,7 @@ bool ScreenshotPinnedWindow::handleExportDrag(QObject* watched, QEvent* event) {
                 (!m_dragExport || !m_dragExport->busy()) &&
                 (mouse->globalPosition().toPoint() - *m_exportDragOrigin).manhattanLength() >=
                     QApplication::startDragDistance())
-                beginExportDrag();
+                beginExportDrag(snow_shot::storage::pinnedImageExportOptions());
             return true;
         }
         return false;
@@ -651,7 +651,7 @@ bool ScreenshotPinnedWindow::startMouseDrag(const MouseStroke& stroke, bool rele
             m_exportDragAborted = false;
             m_exportDragSpontaneous = spontaneous;
             qApp->installEventFilter(this);
-            beginExportDrag();
+            beginExportDrag(snow_shot::storage::pinnedImageExportOptions());
         }
         return false;
     default:

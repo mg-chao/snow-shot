@@ -873,8 +873,10 @@ void WatermarkPatternRenderer::render(QPainter& painter, const WatermarkRenderRe
     const double horizontalStep = std::max(1.0, entry->shape->inkBounds.width() + gap);
     const double verticalStep = std::max(1.0, entry->shape->inkBounds.height() + gap);
     const QPointF center = anchorArea.center();
-    const QRectF viewLocalBounds =
+    QRectF viewLocalBounds =
         inverseRotatedBounds(exposedRegion.boundingRect(), center, configuration.watermark_angle);
+    if (configuration.watermark_mirrored)
+        viewLocalBounds.moveLeft(-viewLocalBounds.right());
     const QRectF localBounds(viewLocalBounds.topLeft() / zoom, viewLocalBounds.size() / zoom);
     if (localBounds.isEmpty()) {
         ++g_diagnostics.earlyExitCount;
@@ -905,7 +907,7 @@ void WatermarkPatternRenderer::render(QPainter& painter, const WatermarkRenderRe
     painter.setRenderHint(QPainter::TextAntialiasing, true);
     painter.translate(center);
     painter.rotate(configuration.watermark_angle);
-    painter.scale(zoom, zoom);
+    painter.scale(configuration.watermark_mirrored ? -zoom : zoom, zoom);
     QElapsedTimer compositionTimer;
     if (instrument) {
         compositionTimer.start();

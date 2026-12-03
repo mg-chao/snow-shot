@@ -501,7 +501,7 @@ void runImageCompressionTests() {
     }
     {
         std::function<void(std::optional<ScreenshotPinnedImageSnapshot>)> deliver;
-        ImageCompressionWindowCoordinator windows([&](const QString& id, auto done) {
+        ImageCompressionWindowCoordinator windows([&](const QString& id, auto, auto done) {
             require(id == QStringLiteral("active-pin"), "Management requests its selected pin");
             deliver = std::move(done);
         });

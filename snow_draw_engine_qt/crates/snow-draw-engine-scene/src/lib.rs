@@ -787,9 +787,10 @@ fn display_decoration_with_spotlight(
 ) -> DecorationView {
     let config = model.watermark_config();
     let mut out = snow_draw_engine_display::DisplayWatermarkConfig {
+        mirrored: config.rendered_mirrored(),
         color: config.color,
         font_size: config.font_size,
-        angle: config.angle,
+        angle: config.rendered_angle(),
         gap: config.gap,
         opacity: config.opacity,
         bold: config.bold,

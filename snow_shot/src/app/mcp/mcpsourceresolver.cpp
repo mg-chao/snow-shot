@@ -324,10 +324,8 @@ struct McpSourceResolver::Impl {
                         if (content)
                             result.image = content->image;
                     }
-                    // A pinned record retains original pixels plus a separate
-                    // transform. Its annotations already use the current canvas
-                    // coordinates, so import the transformed background into the
-                    // current content rectangle without flattening annotations.
+                    // Editable imports use the pin's displayed coordinates for the background,
+                    // annotations, and undo history.
                     const auto originalPixels = result.image.size();
                     const auto transformedPixels =
                         record->imageTransform.mapRect(QRectF(QPointF(), originalPixels))

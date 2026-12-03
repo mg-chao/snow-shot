@@ -17879,6 +17879,11 @@ void numericSliderPreviewsWatermarkWithoutSaving() {
     require(canvas.setCanvasTool(SnowCanvasTool::Watermark) &&
                 canvas.setCanvasWatermarkConfig(config),
             "initialize a rendered watermark");
+    require(runtime.reorientDocument(QTransform().rotate(90), [] { return true; }),
+            "rotate the canvas with a watermark");
+    const auto rotatedConfig = canvas.canvasWatermarkConfig();
+    require(rotatedConfig.angle == config.angle && rotatedConfig.canvasQuarterTurns == 1,
+            "canvas rotation leaves the authored watermark angle available to the editor");
 
     ScreenshotToolPalette::Options options;
     options.showWatermarkTool = true;
@@ -17897,6 +17902,8 @@ void numericSliderPreviewsWatermarkWithoutSaving() {
 
     auto* trigger = dynamic_cast<IconNumericValuePreviewButton*>(
         numericControlWithLabel(palette, "Watermark angle"));
+    require(trigger && trigger->value() == config.angle,
+            "the angle control displays the authored angle after rotation");
     auto* popup = hoverNumericTrigger(trigger);
     auto* slider = numericSlider(popup->contentWidget());
     require(slider != nullptr, "watermark angle offers a slider");
@@ -17915,6 +17922,16 @@ void numericSliderPreviewsWatermarkWithoutSaving() {
                 runtime.documentCheckpoint() == before,
             "watermark slider saves once and one undo restores the original angle");
     popup->hide();
+
+    palette.setWatermarkConfig(canvas.canvasWatermarkConfig());
+    const QPoint position = trigger->rect().center();
+    QWheelEvent wheel(QPointF(position), trigger->mapToGlobal(position), {}, QPoint(0, 120),
+                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    require(palette.handleToolbarWheel(&wheel, trigger) && wheel.isAccepted(),
+            "the rotated watermark accepts one angle wheel step");
+    const auto steppedConfig = canvas.canvasWatermarkConfig();
+    require(steppedConfig.angle == config.angle + 1 && steppedConfig.canvasQuarterTurns == 1,
+            "one wheel step edits the local angle and keeps canvas rotation");
 }
 
 void angleNumericSliderOwnsItsWheelInput() {

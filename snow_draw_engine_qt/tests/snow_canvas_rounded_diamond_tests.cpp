@@ -100,6 +100,18 @@ void geometryRoundsOnlyTheRequestedTipAndClampsToCircularFillets() {
             "degenerate diamonds must have no contour");
 }
 
+void reflectedDiamondRetainsAsymmetricFillets() {
+    const QRectF rect(-60, -20, 120, 40);
+    const auto original = snow_canvas_render_geometry::roundedDiamondPath(rect, {32, 12, 0, 0});
+    const auto mirrored = snow_canvas_render_geometry::roundedDiamondPath(rect, {32, 0, 0, 12});
+    const auto expected = QTransform::fromScale(-1, 1).map(original).boundingRect();
+    const auto actual = mirrored.boundingRect();
+    require(std::abs(expected.top() - actual.top()) < 1e-6 &&
+                std::abs(expected.left() - actual.left()) < 1e-6 &&
+                std::abs(expected.right() - actual.right()) < 1e-6,
+            "reflection must preserve the fillet extents of an asymmetric diamond");
+}
+
 void fillStrokeAndPatternUseTheSameRoundedContour() {
     auto item = diamond();
     const QImage filled = renderShape(item);
@@ -203,6 +215,7 @@ void overlappingRoundedDiamondCutoutsRevealTheirUnion() {
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     geometryRoundsOnlyTheRequestedTipAndClampsToCircularFillets();
+    reflectedDiamondRetainsAsymmetricFillets();
     fillStrokeAndPatternUseTheSameRoundedContour();
     shapesSpotlightsAndMagnifiersAgreeUnderProjection();
     overlappingRoundedDiamondCutoutsRevealTheirUnion();

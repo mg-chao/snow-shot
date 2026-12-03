@@ -52,6 +52,10 @@ fn is_leap_year(year: i32) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WatermarkConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
+    #[serde(default, skip_serializing_if = "crate::CanvasAxes::is_identity")]
+    pub canvas_axes: crate::CanvasAxes,
     pub color: ColorRgba8,
     pub text: String,
     #[serde(default)]
@@ -93,6 +97,8 @@ where
 impl Default for WatermarkConfig {
     fn default() -> Self {
         Self {
+            mirrored: false,
+            canvas_axes: Default::default(),
             color: ColorRgba8 {
                 r: 0x00,
                 g: 0x00,
@@ -115,6 +121,19 @@ impl Default for WatermarkConfig {
 }
 
 impl WatermarkConfig {
+    pub fn rendered_angle(&self) -> f64 {
+        let angle = if self.canvas_axes.mirrored {
+            -self.angle
+        } else {
+            self.angle
+        };
+        angle + f64::from(self.canvas_axes.quarter_turns()) * 90.0
+    }
+
+    pub fn rendered_mirrored(&self) -> bool {
+        self.mirrored ^ self.canvas_axes.mirrored
+    }
+
     pub fn normalized_text(&self) -> &str {
         if self.text.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
             &self.text
@@ -258,6 +277,7 @@ fn expand_timestamp_tokens(value: &str, time: WatermarkTemplateApplicationTime) 
 pub fn validate_watermark_config(config: &WatermarkConfig) -> Result<(), ErrorCode> {
     if config.font_size.is_finite()
         && config.font_size > 0.0
+        && config.canvas_axes.is_valid()
         && config.angle.is_finite()
         && config.gap.is_finite()
         && config.opacity.is_finite()
@@ -838,6 +858,16 @@ pub enum TextHorizontalAlign {
     Right,
 }
 
+impl TextHorizontalAlign {
+    pub fn in_canvas(self, mirrored: bool) -> Self {
+        match (self, mirrored) {
+            (Self::Left, true) => Self::Right,
+            (Self::Right, true) => Self::Left,
+            _ => self,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextVerticalAlign {
     Top,
@@ -888,6 +918,8 @@ impl SerialNumberType {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TextData {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
     pub center: Point<f64>,
     /// Wrap rectangle and painted ink as one stored measurement. Assign this
     /// field as a whole (`TextLayoutSize::new` / `with_content` / `with_wrap`
@@ -931,6 +963,8 @@ impl TextData {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SerialNumberData {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
     pub center: Point<f64>,
     pub diameter: f64,
     pub rotation: f64,
@@ -1575,7 +1609,7 @@ impl Document {
             } else {
                 text.center = crate::arrow_text_anchor(arrow);
             }
-            text.rotation = 0.0;
+            arrow.label_axes.orient_label(&mut text);
             text.auto_resize = true;
             let meta = self.element(*arrow_id)?.meta;
             if self.element(*text_id)?.meta != meta {
@@ -1691,6 +1725,15 @@ impl Document {
 
     pub fn document_revision(&self) -> DocumentRevision {
         self.revision
+    }
+
+    pub fn reorient(&mut self, orientation: crate::CanvasOrientation) {
+        for element in self.slots.iter_mut().flatten() {
+            orientation.element(&mut element.data);
+        }
+        orientation.regions(&mut self.auto_filter_regions);
+        orientation.watermark(&mut self.watermark);
+        self.revision.0 = self.revision.0.wrapping_add(1);
     }
 
     pub fn watermark_config(&self) -> &WatermarkConfig {

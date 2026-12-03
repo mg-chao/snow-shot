@@ -3642,7 +3642,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-pinned-text-color-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --pinned-text-colors-only)
-    set_tests_properties(snow-shot-pinned-text-color-settings-tests PROPERTIES
+    add_test(NAME snow-shot-pinned-export-options-settings-tests
+        COMMAND snow-shot-settings-page-loading-tests --pinned-export-options-only)
+    set_tests_properties(snow-shot-pinned-text-color-settings-tests
+        snow-shot-pinned-export-options-settings-tests PROPERTIES
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

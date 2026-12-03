@@ -114,6 +114,15 @@ pub unsafe extern "C" fn snow_runtime_has_document_content(runtime: SnowRuntime)
     })
 }
 
+/// # Safety
+/// Runtime must be a live handle or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_uses_image_sampling(runtime: SnowRuntime) -> u8 {
+    ffi_value(1, || {
+        with_runtime_ref(runtime, |r| Ok(u8::from(r.uses_image_sampling()))).unwrap_or(1)
+    })
+}
+
 /// Applies once. The caller owns the returned boxed byte slice and must free it with
 /// snow_annotation_result_destroy. No size-query call can accidentally apply twice.
 #[unsafe(no_mangle)]

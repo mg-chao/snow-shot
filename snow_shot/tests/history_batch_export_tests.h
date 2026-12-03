@@ -260,8 +260,13 @@ void historyPngExportsAboveQtAllocationLimit(ExportUi& ui) {
 
 void pinExports(ExportUi& ui) {
     const storage::ScreenshotSettings settings;
+    const storage::PinToScreenSettings processing;
+    const auto previous = processing.ignoredExportImageProcessing();
+    const auto restoreProcessing =
+        qScopeGuard([&] { processing.setIgnoredExportImageProcessing(previous); });
     require(settings.setAutoSaveFilenameFormat(QStringLiteral("PinExport")) &&
-                settings.setImageFormat(QStringLiteral("png")),
+                settings.setImageFormat(QStringLiteral("png")) &&
+                processing.setIgnoredExportImageProcessing({}),
             "configure batch copy for pins");
     PinnedSelectionFixture fixture;
     auto& live = fixture.add({40, 60}, {159, 91});
@@ -288,7 +293,8 @@ void pinExports(ExportUi& ui) {
     const QStringList ids{live.persistenceId(), missing, savedRecord.id};
     QStringList visited;
     std::function<void()> releaseLive;
-    ui.start({Action::CopyFiles, ids}, [&](const QString& id, auto complete) {
+    const auto requestPinned = [&](const QString& id, storage::PinnedImageExportOptions options,
+                                   auto complete) {
         visited.append(id);
         if (auto* pin = fixture.groups.liveWindow(id)) {
             pin->requestRenderedImageSnapshot(
@@ -299,11 +305,12 @@ void pinExports(ExportUi& ui) {
                         complete(std::move(snapshot));
                     };
                 },
-                ScreenshotPinnedRenderMode::SourceResolution);
+                ScreenshotPinnedRenderMode::SourceResolution, options);
         } else {
             complete(std::nullopt);
         }
-    });
+    };
+    ui.start({Action::CopyFiles, ids}, requestPinned);
     waitUntil([&] { return static_cast<bool>(releaseLive); }, "request the open pin snapshot");
     require(visited == QStringList{live.persistenceId()} && ui.loading && ui.loading->isOpen(),
             "later pins wait for the current snapshot while the loading Message stays visible");
@@ -323,13 +330,33 @@ void pinExports(ExportUi& ui) {
             "batch export matches Image editing pixels for the open and saved pins");
 
     visited.clear();
-    ui.start({Action::CopyFiles, ids}, [&](const QString& id, auto complete) {
-        visited.append(id);
-        if (visited.size() == 1)
-            releaseLive = [complete = std::move(complete)] { complete(std::nullopt); };
-        else
-            complete(std::nullopt);
+    require(processing.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+            "configure history batch export to ignore pin transforms");
+    ui.start({Action::CopyFiles, ids}, requestPinned);
+    require(processing.setIgnoredExportImageProcessing({}),
+            "change the export setting before the batch begins processing images");
+    waitUntil([&] { return static_cast<bool>(releaseLive); }, "prepare the open pin again");
+    std::exchange(releaseLive, {})();
+    ui.wait("finish the untransformed pin batch");
+    ui.expectResult(AdNotification::Type::Warning, 2, 1);
+    const auto untransformed = QApplication::clipboard()->mimeData()->urls();
+    require(untransformed.size() == 2, "publish both pin files with transforms ignored");
+    const auto removeUntransformedCache = qScopeGuard([&] {
+        QDir(QFileInfo(untransformed.first().toLocalFile()).absolutePath()).removeRecursively();
     });
+    require(QImage(untransformed[0].toLocalFile()).size() == QSize(159, 91) &&
+                QImage(untransformed[1].toLocalFile()).size() == savedRecord.image.size(),
+            "open and saved pins both use the processing options captured at invocation");
+
+    visited.clear();
+    ui.start({Action::CopyFiles, ids},
+             [&](const QString& id, storage::PinnedImageExportOptions, auto complete) {
+                 visited.append(id);
+                 if (visited.size() == 1)
+                     releaseLive = [complete = std::move(complete)] { complete(std::nullopt); };
+                 else
+                     complete(std::nullopt);
+             });
     waitUntil([&] { return static_cast<bool>(releaseLive); }, "pause the first pin in a new copy");
     auto* clipboard = QApplication::clipboard();
     clipboard->setText(QStringLiteral("A newer copy"));

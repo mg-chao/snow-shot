@@ -74,6 +74,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "pin_to_screen/double_click_action",
     "pin_to_screen/middle_mouse_button_action",
     "pin_to_screen/auto_resize_window",
+    "pin_to_screen/ignore_image_processing_on_export",
     "pin_to_screen/duplicate_content_action",
     "pin_to_screen/shake_window_to_hide_others",
     "pin_to_screen/show_window_buttons",

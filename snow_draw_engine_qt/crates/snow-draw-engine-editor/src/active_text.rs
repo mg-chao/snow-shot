@@ -73,7 +73,7 @@ impl Editor {
     ) -> Result<bool, ErrorCode> {
         validate_text(&draft.text)?;
         if let ActiveTextDraftTarget::Existing(id) = draft.target {
-            document.text(id)?;
+            draft.text.mirrored = document.text(id)?.mirrored;
         }
         let bubble_id = match draft.target {
             ActiveTextDraftTarget::NewSpeechBubble(id) => Some(id),
@@ -107,7 +107,7 @@ impl Editor {
                 return Err(ErrorCode::InvalidState);
             }
             draft.text.center = snow_draw_engine_document::arrow_text_anchor(arrow);
-            draft.text.rotation = 0.0;
+            arrow.label_axes.orient_label(&mut draft.text);
         }
         let draft_changed = self.state.active_text_draft.as_ref() != Some(&draft);
         let should_clear_selection =

@@ -379,7 +379,7 @@ void ScreenshotPinnedWindow::installLiveFrame(QImage original) {
     }
 }
 
-ScreenshotExportSource ScreenshotPinnedWindow::liveExportSource(ViewportExportMode mode,
+ScreenshotExportSource ScreenshotPinnedWindow::liveExportSource(ExportOptions options,
                                                                 QSize& size) {
     if (!liveFrameAvailable())
         return {};
@@ -387,16 +387,22 @@ ScreenshotExportSource ScreenshotPinnedWindow::liveExportSource(ViewportExportMo
     const bool logical = snow_shot::presentation::kPinnedGeometryUnits ==
                          snow_shot::storage::PinnedGeometryUnits::LogicalPixels;
     const qreal backingScale = logical ? devicePixelRatioF() : 1.0;
-    const QSize windowOutput(std::max(1, qRound(content.width() * backingScale)),
-                             std::max(1, qRound(content.height() * backingScale)));
-    const QTransform transform = m_imageTransform;
+    QSize windowOutput(std::max(1, qRound(content.width() * backingScale)),
+                       std::max(1, qRound(content.height() * backingScale)));
+    QRect clipboardGeometry = content;
+    if (options.ignoreTransform && m_quarterTurns % 2 != 0) {
+        windowOutput.transpose();
+        clipboardGeometry.setSize(content.size().transposed());
+    }
+    const QTransform transform = options.ignoreTransform ? QTransform{} : m_imageTransform;
     const QRectF visible = liveSourceViewport();
-    const qreal opacity = mode == ViewportExportMode::Complete ? m_opacityPercent / 100.0 : 1.0;
-    const bool sourceResolution = mode == ViewportExportMode::SourceResolution;
+    const qreal opacity = options.ignoreOpacity ? 1.0 : m_opacityPercent / 100.0;
+    const bool sourceResolution = options.ignoreScale;
     // Native captures can change size between the last published frame and the request.
     // Let the deferred renderer size and reserve the output from the captured frame.
     size = sourceResolution ? QSize() : windowOutput;
-    const auto placement = screenshotClipboardSelectionPlacement(content, content.size(), screen());
+    const auto placement = screenshotClipboardSelectionPlacement(
+        clipboardGeometry, clipboardGeometry.size(), screen());
     ScreenshotClipboardAppearance appearance;
     appearance.rasterSize = size;
     appearance.checkerboardEnabled = m_checkerboardEnabled.value_or(false);
@@ -518,8 +524,8 @@ ScreenshotPinnedWindow::liveViewportArtifact(bool applyWindowOpacity) {
 }
 
 void ScreenshotPinnedWindow::requestLiveSnapshot(std::function<void(QImage, QString)> completion,
-                                                 ViewportExportMode mode) {
-    auto artifact = viewportArtifact(mode);
+                                                 ViewportExportMode mode, ExportOptions options) {
+    auto artifact = viewportArtifact(mode, options);
     if (!artifact) {
         completion({}, tr("The current window content cannot be captured"));
         return;
@@ -543,8 +549,14 @@ void ScreenshotPinnedWindow::convertLiveToImage() {
     const QSize size = authoritativeContentNativeGeometry().size();
     const QRectF sourceViewport = liveSourceViewport();
     const quint64 generation = m_liveFrameGeneration;
+    const auto options = snow_shot::storage::pinnedImageExportOptions();
+    // Retain source pixels when either source property must survive conversion.
+    // Window opacity is a shell property and is never baked into the new pin.
+    auto capture = options;
+    capture.ignoreScale |= options.ignoreTransform;
     requestLiveSnapshot(
-        [this, transform, size, sourceViewport, generation](QImage image, const QString& error) {
+        [this, transform, size, sourceViewport, generation, options](QImage image,
+                                                                     const QString& error) {
             m_liveSnapshotPending = false;
             if (m_closing || !m_liveSource)
                 return;
@@ -552,7 +564,7 @@ void ScreenshotPinnedWindow::convertLiveToImage() {
                 generation == m_liveFrameGeneration && transform == m_imageTransform &&
                 size == authoritativeContentNativeGeometry().size() &&
                 sourceViewport == liveSourceViewport()) {
-                finishLiveConversion(std::move(image));
+                finishLiveConversion(std::move(image), options);
             } else if (liveFrameAvailable()) {
                 adqt::widgets::AdMessage::Request request;
                 request.key = QStringLiteral("live-window-conversion");
@@ -563,10 +575,10 @@ void ScreenshotPinnedWindow::convertLiveToImage() {
                 adqt::widgets::AdMessageService::error(std::move(request), this);
             }
         },
-        ViewportExportMode::RecognitionBackground);
+        ViewportExportMode::RecognitionBackground, capture);
 }
 
-void ScreenshotPinnedWindow::finishLiveConversion(QImage image) {
+void ScreenshotPinnedWindow::finishLiveConversion(QImage image, ExportOptions options) {
     if (image.isNull() || !isLiveWindow() || m_closing)
         return;
     cancelCropInteraction();
@@ -578,28 +590,42 @@ void ScreenshotPinnedWindow::finishLiveConversion(QImage image) {
     m_liveSource.reset();
     ++m_contentReplacementGeneration;
 
-    // The snapshot already contains the viewport crop and orientation. It is a new
-    // static source, not a resized frame from the old live source coordinate system.
+    // The snapshot is a new static source with its viewport crop already applied.
     m_cropRect.reset();
     m_liveAppliedCrop = {};
-    m_exactInitialWindowSize = {};
-    m_imageTransform.reset();
-    m_quarterTurns = 0;
-    m_canvasSourceRect = QRectF(QPointF(), QSizeF(geometry.size()));
-    m_backgroundCanvasRect = m_canvasSourceRect;
-    m_resultSurfaceCanvasRect = m_canvasSourceRect;
-    m_initialWindowSize = geometry.size();
-    m_scalePercent = 100;
+    if (!options.ignoreTransform) {
+        m_imageTransform.reset();
+        m_quarterTurns = 0;
+    } else {
+        // The crop can have a different size than the frame that supplied this transform.
+        m_imageTransform =
+            QImage::trueMatrix(QTransform(m_imageTransform.m11(), m_imageTransform.m12(),
+                                          m_imageTransform.m21(), m_imageTransform.m22(), 0, 0),
+                               image.width(), image.height());
+    }
+    const bool retainNativePixels = options.ignoreScale || options.ignoreTransform;
+    if (!retainNativePixels) {
+        m_scalePercent = 100;
+    } else if constexpr (snow_shot::storage::kPinnedGeometryUnits ==
+                         snow_shot::storage::PinnedGeometryUnits::LogicalPixels) {
+        const auto displayed = m_imageTransform.mapRect(QRectF(image.rect())).size();
+        const qreal density =
+            std::min(displayed.width() / geometry.width(), displayed.height() / geometry.height());
+        m_scalePercent = 100.0 * devicePixelRatioF() / density;
+    }
+    const QSizeF displayedSize = QSizeF(geometry.size()) / (m_scalePercent / 100.0);
+    QSizeF baseline = displayedSize;
+    if (m_quarterTurns % 2)
+        baseline.transpose();
+    m_exactInitialWindowSize = baseline;
+    m_initialWindowSize = baseline.toSize();
+    m_canvasSourceRect = QRectF(QPointF(), baseline);
     m_preserveScaleForSettledGeometry = false;
     m_resultStyle = {};
     m_borderAppearance.reset();
     m_originalImage = std::move(image);
     m_originalPixelSize = m_originalImage.size();
-    m_transformedImage = m_originalImage;
-    m_imageSource = ScreenshotImageSource::fromImage(m_transformedImage, m_backgroundCanvasRect);
-    m_screenshotRenderer->setImageSource(m_imageSource);
-    m_screenshotRenderer->setPinnedResultSurface(m_backgroundCanvasRect, m_resultSurfaceCanvasRect,
-                                                 m_resultStyle);
+    rebuildTransformedImage(QRectF(QPointF(), displayedSize));
     m_liveNativePresentation = false;
     applyRuntimeBorderColor();
     updateCanvasViewport();
@@ -653,7 +679,7 @@ void ScreenshotPinnedWindow::editLiveImage() {
             source.flattened = true;
             emit imageEditingSnapshotRequested(source);
         },
-        ViewportExportMode::SourceResolution);
+        ViewportExportMode::SourceResolution, snow_shot::storage::pinnedImageExportOptions());
 }
 
 void ScreenshotPinnedWindow::stopLiveSource() {

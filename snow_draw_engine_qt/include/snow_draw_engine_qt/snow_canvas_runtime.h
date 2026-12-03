@@ -7,6 +7,7 @@
 #include <QRectF>
 #include <QSize>
 #include <QSizeF>
+#include <QTransform>
 
 #include <memory>
 #include <functional>
@@ -44,6 +45,10 @@ class SnowCanvasRuntime {
     bool isValid() const;
     bool reset();
     bool cloneDocumentSessionFrom(const SnowCanvasRuntime& source);
+    // Rebase editable content and both history stacks with the same quarter turn / reflection.
+    // The host commits its matching geometry only after the replacement is ready.
+    bool reorientDocument(const QTransform& transform, const std::function<bool()>& commitGeometry);
+    bool usesImageSampling() const;
     QByteArray serializeDocumentSession() const;
     // Restorable committed document/configuration without undo/redo or input drafts.
     // Cost and size depend only on current content, never on accumulated history.

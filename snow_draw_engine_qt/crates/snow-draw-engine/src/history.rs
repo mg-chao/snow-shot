@@ -213,6 +213,25 @@ impl HistoryStore {
         true
     }
 
+    pub(crate) fn reorient(
+        &mut self,
+        orientation: snow_draw_engine_document::CanvasOrientation,
+    ) -> Result<(), ErrorCode> {
+        for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            // Strip history refers to raster states owned by a different host.
+            if entry
+                .host_transition
+                .as_ref()
+                .is_some_and(|host| host.strip.is_some())
+            {
+                return Err(ErrorCode::Unsupported);
+            }
+            orientation.transaction(&mut entry.undo);
+            orientation.transaction(&mut entry.redo);
+        }
+        Ok(())
+    }
+
     pub(crate) fn normalize_angle_invariants(&mut self) -> Result<(), ErrorCode> {
         for entry in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
             entry.undo.normalize_angle_invariants()?;
@@ -802,6 +821,8 @@ fn watermark_text_only_change(undo: &Transaction, redo: &Transaction) -> bool {
         return false;
     };
     old.text != new.text
+        && old.mirrored == new.mirrored
+        && old.canvas_axes == new.canvas_axes
         && old.color == new.color
         && old.template_value == new.template_value
         && old.template_application_time == new.template_application_time

@@ -59,6 +59,8 @@ impl From<ArrowEndpointBinding> for FixedPointBinding {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ArrowData {
     pub linear_kind: LinearElementKind,
+    #[serde(default, skip_serializing_if = "crate::CanvasAxes::is_identity")]
+    pub label_axes: crate::CanvasAxes,
     /// Width carried through a type-only switch from a fixed-ratio mark to a bracket.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol_reference_width: Option<f64>,
@@ -147,6 +149,7 @@ impl ArrowData {
             stroke_rendering_seed: 0,
             stroke_rendering_style: Default::default(),
             linear_kind: LinearElementKind::Arrow,
+            label_axes: Default::default(),
             symbol_reference_width: None,
             symbol_reflected: false,
             distance: None,
@@ -213,6 +216,7 @@ impl ArrowData {
         self.stroke_rendering_style = source.stroke_rendering_style;
         self.stroke_rendering_seed = source.stroke_rendering_seed;
         self.linear_kind = source.linear_kind;
+        self.label_axes = source.label_axes;
         self.symbol_reference_width = source.symbol_reference_width;
         self.symbol_reflected = source.symbol_reflected;
         self.distance = source.distance;
@@ -386,6 +390,7 @@ impl ArrowData {
             stroke_rendering_seed: self.stroke_rendering_seed,
             stroke_rendering_style: self.stroke_rendering_style,
             linear_kind: self.linear_kind,
+            label_axes: self.label_axes,
             symbol_reference_width: self.symbol_reference_width,
             symbol_reflected: self.symbol_reflected,
             distance: self.distance,
@@ -712,6 +717,9 @@ pub fn arrow_segment_midpoints(arrow: &ArrowData) -> Vec<(usize, Point<f64>)> {
 }
 
 pub fn validate_arrow(arrow: &ArrowData) -> Result<(), ErrorCode> {
+    if !arrow.label_axes.is_valid() {
+        return Err(ErrorCode::InvalidArgument);
+    }
     if (arrow.symbol_reflected && !arrow.is_fixed_symbol())
         || arrow
             .symbol_reference_width

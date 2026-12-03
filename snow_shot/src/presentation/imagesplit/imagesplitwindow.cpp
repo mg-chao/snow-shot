@@ -952,11 +952,13 @@ void ImageSplitWindow::presentPinnedRecord(const QString& recordId) {
     d.present();
     d.beginLoading();
     const auto token = d.generation;
+    const auto preparation = captureScreenshotPinnedRenderPreparation();
     if (d.services.requestPinnedSnapshot) {
         const QPointer<ImageSplitWindow> guard(this);
         d.services.requestPinnedSnapshot(
-            recordId,
-            [guard, recordId, token](std::optional<ScreenshotPinnedImageSnapshot> snapshot) {
+            recordId, preparation.exportOptions,
+            [guard, recordId, token,
+             preparation](std::optional<ScreenshotPinnedImageSnapshot> snapshot) {
                 if (!guard || guard->m_impl->closing || token != guard->m_impl->generation)
                     return;
                 if (snapshot) {
@@ -966,21 +968,21 @@ void ImageSplitWindow::presentPinnedRecord(const QString& recordId) {
                                        std::nullopt, snapshot->renderingBytes},
                                       token);
                 } else {
-                    guard->loadPinnedRecord(recordId, token);
+                    guard->loadPinnedRecord(recordId, token, preparation);
                 }
             });
         return;
     }
-    loadPinnedRecord(recordId, token);
+    loadPinnedRecord(recordId, token, preparation);
 }
 
-void ImageSplitWindow::loadPinnedRecord(const QString& recordId, quint64 token) {
+void ImageSplitWindow::loadPinnedRecord(const QString& recordId, quint64 token,
+                                        const ScreenshotPinnedRenderPreparation& preparation) {
     auto& d = *m_impl;
     auto loaded = std::make_shared<LoadedImage>();
     d.job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Background,
-        [recordId, loaded, preparation = captureScreenshotPinnedRenderPreparation()](
-            const ScreenshotExportCancellation& cancellation) {
+        [recordId, loaded, preparation](const ScreenshotExportCancellation& cancellation) {
             const auto cancelled = [&cancellation] {
                 return cancellation.isCancellationRequested();
             };

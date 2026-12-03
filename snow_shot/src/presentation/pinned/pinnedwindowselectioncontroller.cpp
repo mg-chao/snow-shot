@@ -223,6 +223,7 @@ void PinnedWindowSelectionController::stitchWindows(
     };
     auto capture = std::make_shared<Capture>(
         Capture{QVector<ScreenshotPinnedImageSnapshot>(targets.size()), targets.size()});
+    const auto options = snow_shot::storage::pinnedImageExportOptions();
     QVector<quint64> generations(targets.size());
     for (qsizetype index = 0; index < targets.size(); ++index) {
         if (targets[index]) {
@@ -251,7 +252,8 @@ void PinnedWindowSelectionController::stitchWindows(
                                                        "The pinned image could not be prepared");
             complete(std::move(failed));
         } else {
-            targets[index]->requestRenderedImageSnapshot(complete);
+            targets[index]->requestRenderedImageSnapshot(
+                complete, ScreenshotPinnedRenderMode::WindowAppearance, options);
         }
     }
 }

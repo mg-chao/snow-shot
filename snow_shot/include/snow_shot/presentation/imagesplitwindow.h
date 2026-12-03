@@ -18,6 +18,8 @@
 #include <optional>
 
 class QWidget;
+struct ScreenshotPinnedRenderPreparation;
+
 namespace adqt::widgets {
 class AdModal;
 }
@@ -90,7 +92,8 @@ class ImageSplitWindow final : public QObject {
 
   private:
     friend class ImageSplitWindowCoordinator;
-    void loadPinnedRecord(const QString& recordId, quint64 token);
+    void loadPinnedRecord(const QString& recordId, quint64 token,
+                          const ScreenshotPinnedRenderPreparation& preparation);
     void loadSource(ImageSplitSource source, quint64 token);
     void loadImageSnapshot(std::optional<ScreenshotClipboardContentSnapshot> snapshot,
                            std::shared_ptr<ImageStitchingImportReservation> reservation);

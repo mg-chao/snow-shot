@@ -29,6 +29,7 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
                                      ScreenshotClipboardService::PublicationId publication = 0)
         : QObject(owner), m_owner(owner), m_ownerId(owner->persistenceId()),
           m_ownerGeneration(owner->m_presentationGeneration), m_copyFiles(publication != 0),
+          m_exportOptions(snow_shot::storage::pinnedImageExportOptions()),
           m_export(
               ScreenshotBatchFileOptions::fromSettings(m_copyFiles), targets.size(), publication,
               [this](qsizetype index, ScreenshotBatchFileExport::ItemReady ready) {
@@ -114,8 +115,8 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
         }
         auto* window = target.window.data();
         if (m_copyFiles) {
-            window->requestRenderedImageSnapshot([target, ready = std::move(ready)](
-                                                     ScreenshotPinnedImageSnapshot snapshot) {
+            auto prepared = [target,
+                             ready = std::move(ready)](ScreenshotPinnedImageSnapshot snapshot) {
                 if (!target.valid() || !snapshot.error.isEmpty() || !snapshot.source.isValid()) {
                     ready(snapshot.error.isEmpty()
                               ? ScreenshotPinnedWindow::tr("The pinned image could not be prepared")
@@ -125,7 +126,9 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
                 ready(ScreenshotBatchFileExport::Image{
                     std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source)),
                     [target] { return target.valid(); }});
-            });
+            };
+            window->requestRenderedImageSnapshot(
+                std::move(prepared), ScreenshotPinnedRenderMode::WindowAppearance, m_exportOptions);
             return;
         }
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
@@ -145,14 +148,15 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
             return;
         }
 #endif
-        window->requestImageOutputArtifact([target, ready = std::move(ready)](auto artifact) {
+        auto prepared = [target, ready = std::move(ready)](auto artifact) {
             if (!target.valid() || !artifact) {
                 ready(ScreenshotPinnedWindow::tr("The pinned image could not be prepared"));
                 return;
             }
             ready(ScreenshotBatchFileExport::Image{std::move(artifact),
                                                    [target] { return target.valid(); }});
-        });
+        };
+        window->requestImageOutputArtifact(std::move(prepared), m_exportOptions);
     }
 
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
@@ -220,6 +224,7 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
     const QString m_ownerId;
     const quint64 m_ownerGeneration;
     const bool m_copyFiles;
+    const snow_shot::storage::PinnedImageExportOptions m_exportOptions;
     QList<Target> m_targets;
     bool m_dialogOpen = false;
     ScreenshotBatchFileExport m_export;

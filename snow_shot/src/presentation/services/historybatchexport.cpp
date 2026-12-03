@@ -123,6 +123,9 @@ class HistoryBatchExportSession final : public QObject {
           m_requestPinned(std::move(requestPinned)),
           m_copyFiles(m_request.action == HistoryBatchExportAction::CopyFiles),
           m_options(ScreenshotBatchFileOptions::fromSettings(m_copyFiles)),
+          m_renderPreparation(std::holds_alternative<QStringList>(m_request.entries)
+                                  ? captureScreenshotPinnedRenderPreparation()
+                                  : ScreenshotPinnedRenderPreparation{}),
           m_export(
               m_options, count,
               m_copyFiles
@@ -157,9 +160,6 @@ class HistoryBatchExportSession final : public QObject {
                 return;
             }
         }
-        if (std::holds_alternative<QStringList>(m_request.entries))
-            m_renderPreparation = captureScreenshotPinnedRenderPreparation();
-
         AdMessage::Request message;
         message.key = QStringLiteral("historyBatchExport");
         message.content =
@@ -184,8 +184,8 @@ class HistoryBatchExportSession final : public QObject {
             ready(savedPin(id, m_renderPreparation, m_options));
             return;
         }
-        m_requestPinned(id, [guard = QPointer(this), id, ready = std::move(ready)](
-                                std::optional<ScreenshotPinnedImageSnapshot> snapshot) {
+        auto loaded = [guard = QPointer(this), id, ready = std::move(ready)](
+                          std::optional<ScreenshotPinnedImageSnapshot> snapshot) {
             if (!guard)
                 return;
             if (!snapshot)
@@ -195,7 +195,8 @@ class HistoryBatchExportSession final : public QObject {
             else
                 ready(BatchExport::Image{
                     std::make_shared<ScreenshotExportArtifact>(std::move(snapshot->source))});
-        });
+        };
+        m_requestPinned(id, m_renderPreparation.exportOptions, std::move(loaded));
     }
 
     void closeProgress() {
@@ -231,7 +232,7 @@ class HistoryBatchExportSession final : public QObject {
     const ScreenshotPinnedImageSnapshotRequest m_requestPinned;
     const bool m_copyFiles;
     const ScreenshotBatchFileOptions m_options;
-    ScreenshotPinnedRenderPreparation m_renderPreparation;
+    const ScreenshotPinnedRenderPreparation m_renderPreparation;
     BatchExport m_export;
     QPointer<AdMessageHandle> m_loading;
 };

@@ -276,6 +276,30 @@ impl Engine {
         engine
     }
 
+    pub fn reoriented_document_session(
+        &self,
+        orientation: crate::CanvasOrientation,
+    ) -> Result<Self, ErrorCode> {
+        let mut document = self.model.document().clone();
+        document.reorient(orientation);
+        let mut history = self.history.clone();
+        history.reorient(orientation)?;
+        let model = DocumentModel::from_document(document)?;
+        let mut editor = snow_draw_engine_editor::EditorSession::from_persisted_with_document(
+            self.editor.persisted(),
+            &model,
+        )?;
+        editor.set_active_tool(self.editor.active_tool())?;
+        let mut engine = Self::try_new(self.config.clone())?;
+        engine.model = model;
+        engine.editor = editor;
+        engine.history = history;
+        engine.shared_creation_color = self.shared_creation_color;
+        engine.session_config_seeded = self.session_config_seeded;
+        engine.scene_cache.sync(&engine.model, None);
+        Ok(engine)
+    }
+
     pub fn clone_document_session_with_config(
         &self,
         config: EngineConfig,

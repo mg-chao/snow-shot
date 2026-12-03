@@ -95,16 +95,6 @@ QRectF ScreenshotPinnedWindow::visibleCanvasRect() const {
         .mapRect(*m_cropRect);
 }
 
-QRectF ScreenshotPinnedWindow::exportVisibleCanvasRect() const {
-    if (!m_animationTransformSnapshot)
-        return visibleCanvasRect();
-    const auto& snapshot = *m_animationTransformSnapshot;
-    return m_cropRect ? crop_geometry::sourceToCanvas(m_originalPixelSize, snapshot.transform,
-                                                      snapshot.backgroundRect)
-                            .mapRect(*m_cropRect)
-                      : snapshot.surfaceRect;
-}
-
 QSizeF ScreenshotPinnedWindow::scaleReferenceSize() const {
     return screenshotPinnedScaleReferenceSize(m_initialWindowSize, m_exactInitialWindowSize,
                                               m_quarterTurns, m_cropRect, m_originalPixelSize,

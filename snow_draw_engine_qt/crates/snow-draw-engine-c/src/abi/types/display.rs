@@ -209,6 +209,7 @@ pub struct SnowSceneDisplayItem {
     pub filter: SnowFilterRenderSpec,
     pub text_utf8: *const std::ffi::c_char,
     pub font_family_utf8_len: u32,
+    pub text_mirrored: u8,
     pub font_family_utf8: *const std::ffi::c_char,
     pub magnifier: SnowMagnifierGeometry,
     pub text_ink_reserve: f64,
@@ -337,6 +338,7 @@ impl Default for SnowSceneDisplayItem {
         Self {
             arrow_outline_color: snow_draw_engine_core::arrow::default_arrow_outline_color().into(),
             arrow_outline_width: 0.0,
+            text_mirrored: 0,
             stroke_rendering_style: SnowStrokeRenderingStyle::Architect,
             stroke_rendering_seed: 0,
 
