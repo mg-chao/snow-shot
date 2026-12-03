@@ -34,7 +34,8 @@ HistoryEntryCard::HistoryEntryCard(QWidget* parent) : QFrame(parent) {
     m_layout->setSpacing(18);
 
     m_details = new QWidget(this);
-    m_details->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    // Keep the preview column aligned across pages with different action labels.
+    m_details->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     auto* detailsLayout = new QVBoxLayout(m_details);
     detailsLayout->setContentsMargins(0, 0, 0, 0);
     detailsLayout->setSpacing(9);
@@ -226,23 +227,19 @@ void HistoryEntryCard::updateResponsiveLayout() {
 
 void HistoryEntryCard::paintEvent(QPaintEvent* event) {
     Q_UNUSED(event)
-    const qreal borderWidth = std::max<qreal>(1.0, m_scheme.metricAlias.lineWidth);
-    const QRectF shapeRect =
-        adqt::widgets::detail::joinedButtonBorderRect(rect(), borderWidth, false, false);
-    if (shapeRect.isEmpty()) {
-        return;
-    }
-    const qreal radius = m_scheme.metricAlias.borderRadius;
-    const QPainterPath shapePath =
-        adqt::widgets::detail::roundedButtonPath(shapeRect, radius, radius, radius, radius);
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillPath(shapePath,
+    const auto border = adqt::widgets::detail::roundedWidgetBorder(
+        rect(), std::max<qreal>(1.0, m_scheme.metricAlias.lineWidth),
+        m_scheme.metricAlias.borderRadius, painter.deviceTransform());
+    if (border.path.isEmpty())
+        return;
+    painter.fillPath(border.path,
                      styles::mainWindowBackgroundColor(this, m_scheme.map.colorBgContainer));
     painter.setPen(adqt::widgets::detail::makeButtonBorderPen(m_scheme.map.colorBorderSecondary,
-                                                              borderWidth, Qt::SolidLine));
+                                                              border.width, Qt::SolidLine));
     painter.setBrush(Qt::NoBrush);
-    painter.drawPath(shapePath);
+    painter.drawPath(border.path);
 }
 
 } // namespace snow_shot::presentation::components

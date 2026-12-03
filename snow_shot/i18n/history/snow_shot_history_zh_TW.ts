@@ -190,6 +190,29 @@
         </message>
     </context>
     <context>
+        <name>HistoryView</name>
+        <message>
+            <source>Grid</source>
+            <translation>網格</translation>
+        </message>
+        <message>
+            <source>List</source>
+            <translation>清單</translation>
+        </message>
+        <message>
+            <source>Preview</source>
+            <translation>預覽</translation>
+        </message>
+        <message>
+            <source>Select entry from %1</source>
+            <translation>選取時間為 %1 的項目</translation>
+        </message>
+        <message>
+            <source>View mode</source>
+            <translation>檢視模式</translation>
+        </message>
+    </context>
+    <context>
         <name>ImageEditingWindow</name>
         <message>
             <source>%1 px</source>
@@ -1936,6 +1959,10 @@ Files:
         <message>
             <source>Screenshot history</source>
             <translation>截圖歷史</translation>
+        </message>
+        <message>
+            <source>Screenshot preview</source>
+            <translation>螢幕擷取預覽</translation>
         </message>
         <message>
             <source>Select all</source>

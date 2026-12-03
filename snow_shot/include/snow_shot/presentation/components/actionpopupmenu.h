@@ -19,8 +19,10 @@
 
 namespace snow_shot::presentation {
 
-// Shared hover/click menu behavior for compact action triggers.
+// Shared popup sessions for action buttons and context menu events.
 class ActionPopupMenu final : public QObject {
+    enum class Trigger { Button, ContextMenu };
+
   public:
     enum class Placement { BottomLeft, TopRight };
     // Platform keeps the macOS native menu. Widget uses the shared hover menu on every platform.
@@ -30,37 +32,59 @@ class ActionPopupMenu final : public QObject {
                     std::function<adqt::widgets::AdContextMenu*()> createMenu,
                     Placement placement = Placement::BottomLeft,
                     Surface surface = Surface::Platform)
-        : QObject(trigger), m_trigger(trigger), m_createMenu(std::move(createMenu)),
-          m_placement(placement), m_nativeMenu(false) {
-#ifdef Q_OS_MACOS
-        m_nativeMenu = surface != Surface::Widget;
-#else
-        (void)surface;
-#endif
-        if (!m_nativeMenu)
-            trigger->setAttribute(Qt::WA_Hover);
-        m_closeTimer.setSingleShot(true);
-        m_closeTimer.setInterval(150);
-        connect(&m_closeTimer, &QTimer::timeout, this, [this] {
-            if (m_menu && !pointerOverMenuOrTrigger(QCursor::pos()))
-                dismissMenu();
-        });
-        trigger->installEventFilter(this);
+        : ActionPopupMenu(trigger, std::move(createMenu), placement, surface, Trigger::Button) {
         connect(trigger, &QAbstractButton::clicked, this, [this] { open(); });
     }
+
+    // The owner forwards context events. The anchor supplies keyboard placement and focus.
+    ActionPopupMenu(QWidget& anchor, std::function<adqt::widgets::AdContextMenu*()> createMenu)
+        : ActionPopupMenu(&anchor, std::move(createMenu), Placement::BottomLeft, Surface::Widget,
+                          Trigger::ContextMenu) {}
 
     ~ActionPopupMenu() override {
         dismissMenu();
     }
 
     void open(bool keyboard = false, std::optional<QPoint> globalPosition = std::nullopt) {
+        openPopup(keyboard, globalPosition, false);
+    }
+
+    void openContextMenu(QContextMenuEvent& event) {
+        const bool keyboard = event.reason() == QContextMenuEvent::Keyboard;
+        openPopup(keyboard, keyboard ? std::nullopt : std::optional(event.globalPos()), true);
+        event.accept();
+    }
+
+  private:
+    ActionPopupMenu(QWidget* trigger, std::function<adqt::widgets::AdContextMenu*()> createMenu,
+                    Placement placement, Surface surface, Trigger triggerType)
+        : QObject(trigger), m_trigger(trigger), m_createMenu(std::move(createMenu)),
+          m_placement(placement), m_triggerType(triggerType) {
+#ifdef Q_OS_MACOS
+        m_nativeMenu = surface != Surface::Widget;
+#else
+        (void)surface;
+#endif
+        if (!m_nativeMenu && m_triggerType == Trigger::Button) {
+            trigger->setAttribute(Qt::WA_Hover);
+            m_closeTimer.setSingleShot(true);
+            m_closeTimer.setInterval(150);
+            connect(&m_closeTimer, &QTimer::timeout, this, [this] {
+                if (!m_contextPopup && m_menu && !pointerOverMenuOrTrigger(QCursor::pos()))
+                    dismissMenu();
+            });
+        }
+        trigger->installEventFilter(this);
+    }
+
+    void openPopup(bool keyboard, std::optional<QPoint> globalPosition, bool contextPopup) {
         if (m_opening)
             return;
         m_closeTimer.stop();
         m_keyboard = keyboard;
         if (!m_trigger->isVisible() || !m_trigger->isEnabled())
             return;
-        if (!m_menu || !m_menu->isPopupVisible()) {
+        if (contextPopup || !m_menu || !m_menu->isPopupVisible()) {
             m_opening = true;
             const QPointer<ActionPopupMenu> controller(this);
             const auto finishOpening = qScopeGuard([controller] {
@@ -71,6 +95,7 @@ class ActionPopupMenu final : public QObject {
             m_menu = m_createMenu();
             if (!m_menu)
                 return;
+            m_contextPopup = contextPopup;
             if (!m_nativeMenu)
                 m_menu->setNativeMenuEnabled(false);
             m_menu->setDeleteOnHide();
@@ -125,15 +150,16 @@ class ActionPopupMenu final : public QObject {
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
-        if (watched == m_trigger && event->type() == QEvent::ContextMenu) {
-            auto* context = static_cast<QContextMenuEvent*>(event);
-            open(false, context->globalPos());
-            context->accept();
+        const bool buttonTrigger = m_triggerType == Trigger::Button;
+        const bool buttonEvent = buttonTrigger && watched == m_trigger;
+        if (buttonEvent && event->type() == QEvent::ContextMenu) {
+            openContextMenu(*static_cast<QContextMenuEvent*>(event));
             return true;
         }
-        const bool pointerMoved =
-            event->type() == QEvent::HoverMove || event->type() == QEvent::MouseMove;
-        if (!m_nativeMenu) {
+        const bool hoverEnabled = buttonTrigger && !m_nativeMenu && !m_contextPopup;
+        if (hoverEnabled) {
+            const bool pointerMoved =
+                event->type() == QEvent::HoverMove || event->type() == QEvent::MouseMove;
             const auto* widget = qobject_cast<QWidget*>(watched);
             const bool insideReceiver = pointerHoverPositionWithin(widget, event).has_value();
             // Popup grabs also deliver moves outside the receiver. Resolve those
@@ -158,11 +184,11 @@ class ActionPopupMenu final : public QObject {
             dismissMenu();
         if (event->type() == QEvent::KeyPress) {
             const auto* key = static_cast<QKeyEvent*>(event);
-            if (watched == m_trigger && (snow_shot::shortcuts::commandKey(*key) == Qt::Key_Return ||
-                                         snow_shot::shortcuts::commandKey(*key) == Qt::Key_Enter ||
-                                         snow_shot::shortcuts::commandKey(*key) == Qt::Key_Space ||
-                                         snow_shot::shortcuts::commandKey(*key) == Qt::Key_Up ||
-                                         snow_shot::shortcuts::commandKey(*key) == Qt::Key_Down)) {
+            if (buttonEvent && (snow_shot::shortcuts::commandKey(*key) == Qt::Key_Return ||
+                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Enter ||
+                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Space ||
+                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Up ||
+                                snow_shot::shortcuts::commandKey(*key) == Qt::Key_Down)) {
                 open(true);
                 return true;
             }
@@ -176,7 +202,7 @@ class ActionPopupMenu final : public QObject {
                 return true;
             }
         }
-        if (!m_nativeMenu && m_menu && m_menu->isPopupVisible()) {
+        if (hoverEnabled && m_menu && m_menu->isPopupVisible()) {
             if ((event->type() == QEvent::Leave || event->type() == QEvent::HoverLeave) &&
                 !m_keyboard) {
                 m_closeTimer.start();
@@ -188,6 +214,7 @@ class ActionPopupMenu final : public QObject {
   private:
     adqt::widgets::AdContextMenu* detachMenu() {
         m_closeTimer.stop();
+        m_contextPopup = false;
         auto* menu = m_menu.data();
         m_menu.clear();
         if (menu) {
@@ -210,12 +237,14 @@ class ActionPopupMenu final : public QObject {
         return target && (target == m_trigger || m_trigger->isAncestorOf(target) ||
                           (m_menu && (target == m_menu || m_menu->isAncestorOf(target))));
     }
-    QAbstractButton* m_trigger;
+    QWidget* m_trigger;
     QPointer<adqt::widgets::AdContextMenu> m_menu;
     std::function<adqt::widgets::AdContextMenu*()> m_createMenu;
     Placement m_placement;
+    Trigger m_triggerType;
     QTimer m_closeTimer;
     bool m_keyboard = false;
+    bool m_contextPopup = false;
     bool m_nativeMenu = false;
     bool m_opening = false;
 };

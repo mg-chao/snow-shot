@@ -298,6 +298,12 @@ class AdImage final : public QWidget {
   };
   Q_ENUM(DecodePolicy)
 
+  enum class FitMode {
+    Contain,
+    Fill,
+  };
+  Q_ENUM(FitMode)
+
  private:
   Q_PROPERTY(QUrl source READ source WRITE setSource NOTIFY sourceChanged)
   Q_PROPERTY(QString altText READ altText WRITE setAltText NOTIFY altTextChanged)
@@ -324,6 +330,11 @@ class AdImage final : public QWidget {
                  setLoadingPolicy NOTIFY loadingPolicyChanged)
   Q_PROPERTY(adqt::widgets::AdImage::DecodePolicy decodePolicy READ decodePolicy WRITE
                  setDecodePolicy NOTIFY decodePolicyChanged)
+  Q_PROPERTY(
+      bool retryOnFailure READ retryOnFailure WRITE setRetryOnFailure NOTIFY retryOnFailureChanged)
+  Q_PROPERTY(
+      adqt::widgets::AdImage::FitMode fitMode READ fitMode WRITE setFitMode NOTIFY fitModeChanged)
+  Q_PROPERTY(QSize naturalImageSize READ naturalImageSize NOTIFY naturalImageSizeChanged)
 
  public:
   struct ComponentTokens {
@@ -332,6 +343,8 @@ class AdImage final : public QWidget {
     std::optional<QColor> placeholderIconColor;
     std::optional<QColor> coverBg;
     std::optional<QColor> coverColor;
+    // An explicit width uses a device-aligned stroke inside the image bounds.
+    std::optional<qreal> borderWidth = std::nullopt;
   };
 
   struct SemanticSlotStyle {
@@ -363,6 +376,7 @@ class AdImage final : public QWidget {
 
   QUrl source() const;
   void setSource(const QUrl& value);
+  void reload();
 
   QString altText() const;
   void setAltText(const QString& value);
@@ -408,6 +422,15 @@ class AdImage final : public QWidget {
   DecodePolicy decodePolicy() const;
   void setDecodePolicy(DecodePolicy value);
 
+  // Disable paint-triggered retries for sources whose owner manages refreshes.
+  bool retryOnFailure() const;
+  void setRetryOnFailure(bool value);
+
+  FitMode fitMode() const;
+  void setFitMode(FitMode value);
+  // Dimensions of the current source before thumbnail scaling.
+  QSize naturalImageSize() const;
+
   ComponentTokens componentTokens() const;
   void setComponentTokens(const ComponentTokens& tokens);
   void resetComponentTokens();
@@ -436,6 +459,9 @@ class AdImage final : public QWidget {
   void imageLoaderChanged(adqt::widgets::AdImageLoader* value);
   void loadingPolicyChanged(adqt::widgets::AdImage::LoadingPolicy value);
   void decodePolicyChanged(adqt::widgets::AdImage::DecodePolicy value);
+  void retryOnFailureChanged(bool value);
+  void fitModeChanged(adqt::widgets::AdImage::FitMode value);
+  void naturalImageSizeChanged(const QSize& value);
   void componentTokensChanged();
   void semanticStylesChanged();
 
@@ -462,12 +488,12 @@ class AdImage final : public QWidget {
   void ensureInternalViewerModel();
   void syncInternalViewerData();
   void syncInteractiveState();
-  void reloadMainImage();
   void requestMainImageIfNeeded();
   AdImageLoadOptions mainLoadOptions() const;
   bool mainImageNeedsLargerDecode() const;
   void reloadPlaceholderImage();
   void cancelMainLoads();
+  void setNaturalImageSize(const QSize& value);
   void setLoadingState(bool value);
   void setLoadFailedState(bool value);
   void activatePreviewFromUser();
@@ -496,6 +522,7 @@ class AdImage final : public QWidget {
   QSize decodedMainPixelSize_;
   QSize naturalMainPixelSize_;
   bool mainLoadPending_ = false;
+  bool retryOnFailure_ = true;
   QPointer<AdImageReply> mainReply_;
   QPointer<AdImageReply> fallbackReply_;
   QPointer<AdImageReply> placeholderReply_;
@@ -505,6 +532,7 @@ class AdImage final : public QWidget {
   QPointer<AdImageLoader> imageLoader_;
   LoadingPolicy loadingPolicy_ = LoadingPolicy::Immediate;
   DecodePolicy decodePolicy_ = DecodePolicy::OriginalSize;
+  FitMode fitMode_ = FitMode::Contain;
   ComponentTokens componentTokens_;
   SemanticStyles semanticStyles_;
   SemanticStyleResolver semanticStyleResolver_;

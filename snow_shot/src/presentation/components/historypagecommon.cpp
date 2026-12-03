@@ -1,10 +1,15 @@
 #include "snow_shot/presentation/components/historypagecommon.h"
 #include "snow_shot/presentation/components/pagecontainerwidget.h"
+#include "snow_shot/presentation/components/windowconfirmation.h"
+#include "snow_shot/storage/settingsadapters.h"
 
+#include "antd_icons.h"
 #include "widgets/button.h"
+#include "widgets/context_menu.h"
 #include "widgets/date_picker.h"
 #include "widgets/pagination.h"
 #include "widgets/popconfirm.h"
+#include "widgets/segmented.h"
 #include "widgets/select.h"
 #include "widgets/message.h"
 
@@ -18,12 +23,104 @@
 #include <QGuiApplication>
 #include <QLabel>
 #include <QPalette>
+#include <QSignalBlocker>
 #include <QWidget>
 
 #include <algorithm>
 #include <utility>
 
 namespace snow_shot::presentation::components::history_page {
+namespace {
+constexpr auto kEntryAction = "historyEntryAction";
+
+void updateAction(QAction* action, const EntryAction& definition) {
+    action->setText(definition.text);
+    action->setToolTip(definition.tooltip.isEmpty() ? definition.text : definition.tooltip);
+    action->setEnabled(definition.enabled);
+    action->setVisible(definition.visible);
+}
+} // namespace
+
+void configureViewSwitch(adqt::widgets::AdSegmented* control, storage::HistoryViewMode mode) {
+    using storage::HistoryViewMode;
+    namespace icons = adqt::icons::antd::outlined;
+    const QSignalBlocker blocker(control);
+    control->setAccessibleName(QCoreApplication::translate("HistoryView", "View mode"));
+    const QString list = QCoreApplication::translate("HistoryView", "List");
+    const QString grid = QCoreApplication::translate("HistoryView", "Grid");
+    if (control->count() == 0) {
+        const bool animated = control->animated();
+        control->setAnimated(false);
+        control->setOptions({{.value = QVariant::fromValue(HistoryViewMode::List),
+                              .label = list,
+                              .icon = icons::UnorderedList()},
+                             {.value = QVariant::fromValue(HistoryViewMode::Grid),
+                              .label = grid,
+                              .icon = icons::Appstore()}});
+        control->setCurrentValue(QVariant::fromValue(mode));
+        control->setAnimated(animated);
+    } else {
+        control->setOptionLabel(0, list);
+        control->setOptionLabel(1, grid);
+    }
+}
+
+QString previewActionText() {
+    return QCoreApplication::translate("HistoryView", "Preview");
+}
+
+void updateEntryButton(adqt::widgets::AdButton* button, const EntryAction& definition) {
+    button->setText(definition.text);
+    button->setEnabled(definition.enabled);
+    button->setVisible(definition.visible);
+    if (!definition.tooltip.isEmpty()) {
+        button->setToolTip(definition.tooltip);
+        button->setAccessibleName(definition.tooltip);
+    }
+}
+
+void addEntryAction(adqt::widgets::AdContextMenu* menu, EntryActionId id,
+                    const EntryAction& definition, std::function<void()> activate) {
+    auto* action = menu->addItem(definition.text, definition.icon);
+    action->setProperty(kEntryAction, static_cast<int>(id));
+    action->setObjectName(definition.objectName);
+    updateAction(action, definition);
+    if (definition.danger)
+        menu->setActionDanger(action);
+    QObject::connect(action, &QAction::triggered, menu, std::move(activate));
+}
+
+void updateEntryMenu(adqt::widgets::AdContextMenu* menu,
+                     const std::function<EntryAction(EntryActionId)>& definition) {
+    for (auto* action : menu->actions()) {
+        const QVariant id = action->property(kEntryAction);
+        if (id.isValid())
+            updateAction(action, definition(static_cast<EntryActionId>(id.toInt())));
+    }
+}
+
+adqt::widgets::AdModal* createDeleteModal(QWidget* page, const QString& objectName) {
+    auto* modal = modal_window::createConfirmation(page, page->window());
+    modal->setObjectName(objectName);
+    modal->setAcceptAccentRole(adqt::widgets::AdButton::AccentRole::Danger);
+    modal->setCloseOnEscape(true);
+    return modal;
+}
+
+void setDeletePrompt(adqt::widgets::AdPopconfirm* popconfirm, adqt::widgets::AdModal* modal,
+                     const DeletePrompt& prompt) {
+    using Button = adqt::widgets::AdPopconfirm::StandardButton;
+    popconfirm->setText(prompt.title);
+    popconfirm->setInformativeText(prompt.body);
+    popconfirm->setButtonText(Button::Ok, prompt.accept);
+    popconfirm->setButtonText(Button::Cancel, prompt.cancel);
+    if (modal) {
+        modal->setWindowTitle(prompt.title);
+        modal->setText(prompt.body);
+        modal->setAcceptText(prompt.accept);
+        modal->setRejectText(prompt.cancel);
+    }
+}
 
 int PreviewModel::rowCount(const QModelIndex& parent) const {
     return parent.isValid() ? 0 : m_count;

@@ -11,6 +11,7 @@
 #include <QScopedValueRollback>
 
 #include <algorithm>
+#include <utility>
 
 namespace snow_shot::presentation::components {
 namespace {
@@ -40,90 +41,169 @@ HistoryEntryViewport::HistoryEntryViewport(QScrollArea* area, QWidget* host, QVB
     connect(qApp, &QApplication::focusChanged, this, [this] { queueUpdate(); });
 }
 
-int HistoryEntryViewport::rowHeight() const {
+void HistoryEntryViewport::setEmptyState(QWidget* icon, QWidget* title, QWidget* description) {
+    m_emptyIcon = icon;
+    m_emptyTitle = title;
+    m_emptyDescription = description;
+    updateExtent();
+}
+
+void HistoryEntryViewport::updateExtent() {
+    const bool empty = m_ids.isEmpty();
+    if (m_extent && !empty) {
+        if (m_extent->sizeHint().height() != m_geometry.height()) {
+            m_extent->changeSize(0, m_geometry.height(), QSizePolicy::Minimum, QSizePolicy::Fixed);
+            m_layout->invalidate();
+        }
+        return;
+    }
+    if (empty && !m_extent && m_layout->count() > 0)
+        return;
+    while (auto* item = m_layout->takeAt(0))
+        delete item;
+    m_extent = nullptr;
+    m_emptyIcon->setVisible(empty);
+    m_emptyTitle->setVisible(empty);
+    m_emptyDescription->setVisible(empty);
+    m_layout->setSpacing(empty ? m_spacing : 0);
+    if (empty) {
+        m_layout->addSpacing(48);
+        m_layout->addStretch(1);
+        m_layout->addWidget(m_emptyIcon, 0, Qt::AlignHCenter);
+        m_layout->addSpacing(18);
+        m_layout->addWidget(m_emptyTitle);
+        m_layout->addSpacing(8);
+        m_layout->addWidget(m_emptyDescription);
+        m_layout->addStretch(1);
+        m_layout->addSpacing(48);
+    } else {
+        m_extent =
+            new QSpacerItem(0, m_geometry.height(), QSizePolicy::Minimum, QSizePolicy::Fixed);
+        m_layout->addSpacerItem(m_extent);
+        m_layout->addStretch(1);
+    }
+}
+
+int HistoryEntryViewport::listRowHeight() const {
     int height = HistoryEntryCard::minimumHeightForWidth(m_host->width());
-    for (const auto& row : m_rows) {
-        if (row && row->layout())
-            height = std::max(height, row->layout()->sizeHint().height());
+    for (auto* widget : m_widgets) {
+        if (widget->layout())
+            height = std::max(height, widget->layout()->sizeHint().height());
     }
     return height;
 }
 
-QVector<int> HistoryEntryViewport::wantedRows(int count, int focusedRow) const {
-    if (count <= 0)
-        return {};
-    const int pitch = rowHeight() + m_spacing;
-    const int top = -m_host->mapTo(m_area->viewport(), QPoint()).y();
-    const int first = std::clamp(top / pitch - 1, 0, count - 1);
-    const int last = std::clamp((top + m_area->viewport()->height()) / pitch + 2, first + 1, count);
-    QVector<int> result;
-    for (int index = first; index < last; ++index)
-        result.push_back(index);
-    // Do not destroy a focused control when the user scrolls it out of view.
-    for (auto it = m_rows.cbegin(); it != m_rows.cend(); ++it) {
-        const int index = focusedRow >= 0 ? focusedRow : it.key();
-        if (index < count && containsFocus(it.value(), QApplication::focusWidget()) &&
-            !result.contains(index)) {
-            result.push_back(index);
-        }
-    }
-    if (m_forcedRow >= 0 && m_forcedRow < count && !result.contains(m_forcedRow))
-        result.push_back(m_forcedRow);
-    std::sort(result.begin(), result.end());
-    return result;
+QString HistoryEntryViewport::idForControl(QWidget* control) const {
+    for (auto it = m_widgets.cbegin(); it != m_widgets.cend(); ++it)
+        if (containsFocus(it.value(), control))
+            return it.key();
+    return {};
 }
 
-void HistoryEntryViewport::setRows(int count, const QMap<int, QWidget*>& rows) {
-    int height = rowHeight();
-    for (auto* row : rows) {
-        if (row && row->layout())
-            height = std::max(height, row->layout()->sizeHint().height());
-    }
-    bool changed = count != m_count || height != m_rowHeight || rows.size() != m_rows.size();
-    for (auto it = rows.cbegin(); !changed && it != rows.cend(); ++it)
-        changed = m_rows.value(it.key()) != it.value();
-    if (!changed)
-        return;
-    const QScopedValueRollback updating(m_updating, true);
-    m_count = count;
-    m_rowHeight = height;
-    m_layout->setEnabled(false);
-    while (auto* item = m_layout->takeAt(0))
-        delete item;
-    m_layout->setSpacing(0);
-    QMap<int, QPointer<QWidget>> nextRows;
-    QWidget* previousFocus = nullptr;
-    for (int index = 0; index < count; ++index) {
-        if (index > 0)
-            m_layout->addSpacing(m_spacing);
-        if (auto* row = rows.value(index)) {
-            row->setFixedHeight(height);
-            m_layout->addWidget(row);
-            row->show();
-            nextRows.insert(index, row);
-            if (m_rows.value(index) != row) {
-                for (auto* child : row->findChildren<QWidget*>())
-                    child->installEventFilter(this);
-            }
-            for (auto* control : focusControls(row)) {
-                if (previousFocus)
-                    QWidget::setTabOrder(previousFocus, control);
-                previousFocus = control;
-            }
-        } else {
-            m_layout->addSpacing(height);
+QVector<int> HistoryEntryViewport::wantedEntries() const {
+    const int top = -m_host->mapTo(m_area->viewport(), QPoint()).y();
+    const auto focusId = idForControl(QApplication::focusWidget());
+    return m_geometry.visibleEntries(top, top + m_area->viewport()->height(),
+                                     static_cast<int>(m_ids.indexOf(focusId)), m_forcedEntry);
+}
+
+bool HistoryEntryViewport::bindWidgets(const QVector<int>& wanted, const BindEntry& bind,
+                                       bool updateRetained) {
+    QHash<QString, QWidget*> next;
+    bool created = false;
+    for (int index : wanted) {
+        const auto& id = m_ids[index];
+        auto* retained = m_widgets.value(id);
+        auto* widget = retained && !updateRetained ? retained : bind(index, retained);
+        next.insert(id, widget);
+        if (widget != retained) {
+            for (auto* child : widget->findChildren<QWidget*>())
+                child->installEventFilter(this);
+            created = true;
         }
     }
-    m_layout->addStretch(1);
-    m_rows = std::move(nextRows);
-    m_layout->setEnabled(true);
+    const auto previousWidgets = std::exchange(m_widgets, std::move(next));
+    for (auto it = previousWidgets.cbegin(); it != previousWidgets.cend(); ++it) {
+        if (m_widgets.value(it.key()) != it.value())
+            delete it.value();
+    }
+    return created;
+}
+
+void HistoryEntryViewport::updateEntries(const QVector<QString>& ids, const BindEntry& bind,
+                                         bool updateRetained, const QVector<qreal>& gridRatios) {
+    const bool grid = !gridRatios.isEmpty();
+    const bool wasGrid = !m_gridRatios.isEmpty();
+    if (grid != wasGrid) {
+        qDeleteAll(std::exchange(m_widgets, {}));
+        m_visible.clear();
+    }
+    const int width = std::max(1, m_host->width());
+    const int height = grid ? 0 : listRowHeight();
+    const bool layoutChanged = width != m_width || height != m_rowHeight ||
+                               ids.size() != m_ids.size() || gridRatios != m_gridRatios;
+    const bool orderChanged = ids != m_ids;
+    const int top = m_host->mapFrom(m_area->viewport(), QPoint()).y();
+    const int anchor = layoutChanged && grid && wasGrid && !orderChanged && top >= 0
+                           ? m_geometry.firstVisibleEntry(top)
+                           : -1;
+    const int anchorInset = anchor >= 0 ? top - m_geometry.entries[anchor].top() : 0;
+    m_ids = ids;
+    m_gridLayoutInvalidated = false;
+    if (layoutChanged) {
+        m_width = width;
+        m_rowHeight = height;
+        m_gridRatios = gridRatios;
+        m_geometry =
+            grid ? HistoryEntryLayout::grid(gridRatios, width, m_spacing)
+                 : HistoryEntryLayout::list(static_cast<int>(ids.size()), width, height, m_spacing);
+    }
+    updateExtent();
+    if (anchor >= 0) {
+        const auto& bounds = m_geometry.entries[anchor];
+        const int targetTop = bounds.top() + std::min(anchorInset, bounds.height() - 1);
+        if (targetTop != top) {
+            // Update the scroll range before restoring the anchor and choosing which tiles to bind.
+            m_layout->activate();
+            auto* content = m_area->widget();
+            QEvent layoutRequest(QEvent::LayoutRequest);
+            QApplication::sendEvent(content, &layoutRequest);
+            m_area->verticalScrollBar()->setValue(m_host->mapTo(content, QPoint()).y() + targetTop);
+        }
+    }
+
+    const auto wanted = wantedEntries();
+    const bool created = bindWidgets(wanted, bind, updateRetained);
+    const bool controlsChanged = created || orderChanged || wanted != m_visible;
+    if (!grid && !ids.isEmpty()) {
+        const int measured = listRowHeight();
+        if (measured != m_rowHeight) {
+            m_rowHeight = measured;
+            m_geometry =
+                HistoryEntryLayout::list(static_cast<int>(ids.size()), width, measured, m_spacing);
+            updateExtent();
+        }
+    }
+    QWidget* previous = nullptr;
+    for (int index : wanted) {
+        auto* widget = m_widgets.value(ids[index]);
+        widget->setGeometry(m_geometry.entries[index]);
+        widget->show();
+        if (controlsChanged) {
+            for (auto* control : focusControls(widget)) {
+                if (previous)
+                    QWidget::setTabOrder(previous, control);
+                previous = control;
+            }
+        }
+    }
+    m_visible = wanted;
     queueUpdate();
 }
 
-void HistoryEntryViewport::clear() {
-    m_rows.clear();
-    m_count = 0;
-    m_layout->setSpacing(m_spacing);
+void HistoryEntryViewport::invalidateGridLayout() {
+    m_gridLayoutInvalidated = true;
+    queueUpdate();
 }
 
 void HistoryEntryViewport::resetScroll() {
@@ -136,42 +216,37 @@ void HistoryEntryViewport::queueUpdate() {
     m_queued = true;
     QTimer::singleShot(0, this, [this] {
         m_queued = false;
-        if (m_count > 0 && !m_updating &&
-            (rowHeight() != m_rowHeight || wantedRows(m_count) != m_rows.keys())) {
+        if (m_ids.isEmpty())
+            return;
+        if (m_gridLayoutInvalidated || m_width != std::max(1, m_host->width()) ||
+            (m_gridRatios.isEmpty() && listRowHeight() != m_rowHeight) ||
+            wantedEntries() != m_visible)
             m_rebuild();
-        }
     });
 }
 
 bool HistoryEntryViewport::moveFocus(QWidget* current, bool forward) {
-    int index = -1;
-    QWidget* row = nullptr;
-    for (auto it = m_rows.cbegin(); it != m_rows.cend(); ++it) {
-        if (containsFocus(it.value(), current)) {
-            index = it.key();
-            row = it.value();
-            break;
-        }
-    }
-    if (!row)
+    const QString id = idForControl(current);
+    if (id.isEmpty())
         return false;
-    const auto controls = focusControls(row);
+    const auto controls = focusControls(m_widgets.value(id));
     if (controls.isEmpty() || current != (forward ? controls.back() : controls.front()))
         return false;
-    const int next = index + (forward ? 1 : -1);
-    if (next < 0 || next >= m_count)
+    const int next = static_cast<int>(m_ids.indexOf(id)) + (forward ? 1 : -1);
+    if (next < 0 || next >= m_ids.size())
         return false;
-    const QScopedValueRollback forced(m_forcedRow, next);
-    m_area->verticalScrollBar()->setValue(m_host->mapTo(m_area->widget(), QPoint()).y() +
-                                          next * (rowHeight() + m_spacing));
-    m_rebuild();
-    if (auto* target = m_rows.value(next).data()) {
-        const auto nextControls = focusControls(target);
-        if (!nextControls.isEmpty()) {
-            (forward ? nextControls.front() : nextControls.back())
-                ->setFocus(forward ? Qt::TabFocusReason : Qt::BacktabFocusReason);
-        }
+    const QScopedValueRollback forced(m_forcedEntry, next);
+    if (!m_widgets.contains(m_ids[next])) {
+        m_area->verticalScrollBar()->setValue(m_host->mapTo(m_area->widget(), QPoint()).y() +
+                                              m_geometry.entries[next].top());
+        m_rebuild();
     }
+    const auto nextControls = focusControls(m_widgets.value(m_ids[next]));
+    if (nextControls.isEmpty())
+        return false;
+    auto* control = forward ? nextControls.front() : nextControls.back();
+    control->setFocus(forward ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+    m_area->ensureWidgetVisible(control, 0, m_spacing);
     return true;
 }
 

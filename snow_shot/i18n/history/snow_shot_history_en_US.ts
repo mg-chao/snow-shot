@@ -190,6 +190,29 @@
         </message>
     </context>
     <context>
+        <name>HistoryView</name>
+        <message>
+            <source>Grid</source>
+            <translation>Grid</translation>
+        </message>
+        <message>
+            <source>List</source>
+            <translation>List</translation>
+        </message>
+        <message>
+            <source>Preview</source>
+            <translation>Preview</translation>
+        </message>
+        <message>
+            <source>Select entry from %1</source>
+            <translation>Select entry from %1</translation>
+        </message>
+        <message>
+            <source>View mode</source>
+            <translation>View mode</translation>
+        </message>
+    </context>
+    <context>
         <name>ImageEditingWindow</name>
         <message>
             <source>%1 px</source>
@@ -1941,6 +1964,10 @@ Files:
         <message>
             <source>Screenshot history</source>
             <translation>Screenshot history</translation>
+        </message>
+        <message>
+            <source>Screenshot preview</source>
+            <translation>Screenshot preview</translation>
         </message>
         <message>
             <source>Select all</source>
