@@ -588,6 +588,7 @@ void ScreenshotPinnedWindow::finishLiveConversion(QImage image, ExportOptions op
     const QRect geometry = authoritativeContentNativeGeometry();
     stopLiveSource();
     m_liveSource.reset();
+    updateImageUpscalingMode();
     ++m_contentReplacementGeneration;
 
     // The snapshot is a new static source with its viewport crop already applied.

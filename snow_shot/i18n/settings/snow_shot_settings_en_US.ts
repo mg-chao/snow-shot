@@ -3474,8 +3474,20 @@
             <translation>Image recognition</translation>
         </message>
         <message>
+            <source>Image rendering</source>
+            <translation>Image rendering</translation>
+        </message>
+        <message>
+            <source>Image sampling for pinned content and scaled exports</source>
+            <translation>Image sampling for pinned content and scaled exports</translation>
+        </message>
+        <message>
             <source>Image save directory</source>
             <translation>Image save directory</translation>
+        </message>
+        <message>
+            <source>Image scaling effect</source>
+            <translation>Image scaling effect</translation>
         </message>
         <message>
             <source>Image size</source>
@@ -5038,6 +5050,14 @@
             <translation>Shared image export settings for screenshot and pin-to-screen windows</translation>
         </message>
         <message>
+            <source>Sharp</source>
+            <translation>Sharp</translation>
+        </message>
+        <message>
+            <source>Sharp keeps pixel edges crisp when enlarging. Both modes smooth reductions</source>
+            <translation>Sharp keeps pixel edges crisp when enlarging. Both modes smooth reductions</translation>
+        </message>
+        <message>
             <source>Shortcut hint opacity</source>
             <translation>Shortcut hint opacity</translation>
         </message>
@@ -5216,6 +5236,10 @@
         <message>
             <source>Smart selection</source>
             <translation>Smart selection</translation>
+        </message>
+        <message>
+            <source>Smooth</source>
+            <translation>Smooth</translation>
         </message>
         <message>
             <source>Snow Shot</source>

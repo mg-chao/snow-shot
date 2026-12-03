@@ -1047,6 +1047,18 @@ QImage snowCanvasColorConvertedImage(const QImage& image, const QColorSpace& col
     return result;
 }
 
+bool snowCanvasUsesNearestNeighborForUpscaling(Qt::TransformationMode mode,
+                                               const QSize& sourcePixels,
+                                               const QSizeF& targetPixels) {
+    if (mode != Qt::FastTransformation || sourcePixels.isEmpty())
+        return false;
+    const auto width = std::round(targetPixels.width());
+    const auto height = std::round(targetPixels.height());
+    return std::isfinite(width) && std::isfinite(height) && width >= sourcePixels.width() &&
+           height >= sourcePixels.height() &&
+           (width > sourcePixels.width() || height > sourcePixels.height());
+}
+
 QImage snowCanvasTransformImage(const QImage& image, const QTransform& transform,
                                 Qt::TransformationMode mode) {
     if (image.isNull() || transform.isIdentity())

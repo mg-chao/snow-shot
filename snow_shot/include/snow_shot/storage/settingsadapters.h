@@ -740,6 +740,9 @@ class PinToScreenSettings final {
     bool setTextColor(const QColor& value) const;
     [[nodiscard]] QColor textBackgroundColor() const;
     bool setTextBackgroundColor(const QColor& value) const;
+    [[nodiscard]] QString imageScalingEffect() const;
+    bool setImageScalingEffect(const QString& value) const;
+    [[nodiscard]] Qt::TransformationMode imageUpscalingMode() const;
     [[nodiscard]] bool showBorderByDefault() const;
     bool setShowBorderByDefault(bool enabled) const;
     [[nodiscard]] int borderWidth() const;

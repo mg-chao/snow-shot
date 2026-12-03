@@ -176,7 +176,7 @@ bool paintPinnedOverlays(QPainter& painter, const ScreenshotPinnedViewportExport
                          const QTransform& canvasToPixels, const std::function<bool()>& cancelled) {
     return (!source.recognitionOverlay ||
             paintScreenshotRecognitionOverlay(painter, *source.recognitionOverlay, canvasToPixels,
-                                              cancelled)) &&
+                                              cancelled, source.upscalingMode)) &&
            paintScreenshotTextAnnotations(painter, source.textAnnotations, canvasToPixels, nullptr,
                                           cancelled);
 }
@@ -203,12 +203,15 @@ QImage renderPinnedBackground(const ScreenshotPinnedViewportExportSource& source
         }
         return background;
     }
-    const QImage& backdrop =
-        source.presentationImage.isNull() ? source.backgroundImage : source.presentationImage;
-    const QRectF backdropRect = source.presentationImage.isNull() ? source.backgroundCanvasRect
-                                                                  : source.presentationCanvasRect;
-    QImage background = SnowCanvasRuntime::renderImageSourcesToImage(outputRect, outputSize,
-                                                                     {{backdrop, backdropRect}});
+    const CanvasExportSource backdrop =
+        source.presentationImage.isNull()
+            ? CanvasExportSource{source.backgroundImage,
+                                 source.backgroundCanvasRect,
+                                 {},
+                                 source.upscalingMode}
+            : CanvasExportSource{source.presentationImage, source.presentationCanvasRect};
+    QImage background =
+        SnowCanvasRuntime::renderImageSourcesToImage(outputRect, outputSize, {backdrop});
     if (background.isNull())
         return background;
     background.setColorSpace(source.backgroundImage.colorSpace());
@@ -323,7 +326,8 @@ QImage renderPinnedDrawing(const ScreenshotPinnedViewportExportSource& source,
         sampling.append({source.backgroundImage, source.backgroundCanvasRect});
     QList<CanvasExportSource> drawingSources;
     for (const auto& donor : sampling)
-        drawingSources.append({donor.image, donor.canvasRect, donor.coverage});
+        drawingSources.append(
+            {donor.image, donor.canvasRect, donor.coverage, source.upscalingMode});
     if (!runtime.prepareSmartEraseForExport(source.smartErase, sampling, documentRect, cancelled) ||
         (cancelled && cancelled()))
         return {};
@@ -367,7 +371,8 @@ QImage renderPinnedViewport(const ScreenshotPinnedViewportExportSource& source,
     if (needsBackground) {
         if (plan.contentPixelRect) {
             background = SnowCanvasRuntime::renderImageSourcesToImage(
-                outputRect, outputSize, {{source.backgroundImage, source.backgroundCanvasRect}},
+                outputRect, outputSize,
+                {{source.backgroundImage, source.backgroundCanvasRect, {}, source.upscalingMode}},
                 *plan.contentPixelRect);
             background.setColorSpace(source.backgroundImage.colorSpace());
         } else {

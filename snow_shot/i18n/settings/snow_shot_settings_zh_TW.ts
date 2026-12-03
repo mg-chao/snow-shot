@@ -3474,8 +3474,20 @@
             <translation>影像辨識</translation>
         </message>
         <message>
+            <source>Image rendering</source>
+            <translation>影像算繪</translation>
+        </message>
+        <message>
+            <source>Image sampling for pinned content and scaled exports</source>
+            <translation>固定內容與縮放匯出時的影像取樣方式</translation>
+        </message>
+        <message>
             <source>Image save directory</source>
             <translation>影像儲存目錄</translation>
+        </message>
+        <message>
+            <source>Image scaling effect</source>
+            <translation>影像縮放效果</translation>
         </message>
         <message>
             <source>Image size</source>
@@ -5038,6 +5050,14 @@
             <translation>截圖視窗和固定到螢幕視窗共用的影像匯出設定</translation>
         </message>
         <message>
+            <source>Sharp</source>
+            <translation>銳利</translation>
+        </message>
+        <message>
+            <source>Sharp keeps pixel edges crisp when enlarging. Both modes smooth reductions</source>
+            <translation>銳利模式在放大時保留清晰的像素邊緣。兩種模式在縮小時皆使用平滑取樣</translation>
+        </message>
+        <message>
             <source>Shortcut hint opacity</source>
             <translation>快速鍵提示不透明度</translation>
         </message>
@@ -5216,6 +5236,10 @@
         <message>
             <source>Smart selection</source>
             <translation>智慧選取</translation>
+        </message>
+        <message>
+            <source>Smooth</source>
+            <translation>平滑</translation>
         </message>
         <message>
             <source>Snow Shot</source>

@@ -846,6 +846,9 @@ constexpr SchemaString kHiDpiImageScalingValues[] = {u"disabled", u"auto", u"125
                                                      u"275",      u"300",  u"325", u"350"};
 constexpr SchemaAllowedValues kHiDpiImageScalingAllowed = {kHiDpiImageScalingValues,
                                                            std::size(kHiDpiImageScalingValues)};
+constexpr SchemaString kPinnedImageScalingEffects[] = {u"smooth", u"sharp"};
+constexpr SchemaAllowedValues kPinnedImageScalingEffectsAllowed{
+    kPinnedImageScalingEffects, std::size(kPinnedImageScalingEffects)};
 
 constexpr SchemaString kSchemaStrings127[] = {u"follow_mouse_movement", u"follow_mouse_position"};
 constexpr SchemaAllowedValues kSchemaAllowed58 = {kSchemaStrings127, std::size(kSchemaStrings127)};
@@ -1647,6 +1650,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"pin_to_screen/text_color", stringDefault(u"system"), ConfigurationValueKind::String},
     {u"pin_to_screen/text_background_color", stringDefault(u"system"),
      ConfigurationValueKind::String},
+    {u"pin_to_screen/image_scaling_effect", stringDefault(u"smooth"),
+     ConfigurationValueKind::String, nullptr, &kPinnedImageScalingEffectsAllowed},
     {u"pin_to_screen/show_border_by_default", booleanDefault(true),
      ConfigurationValueKind::Boolean},
     {u"pin_to_screen/border_width", integerDefault(1), ConfigurationValueKind::Integer,

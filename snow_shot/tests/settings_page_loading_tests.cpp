@@ -2103,20 +2103,37 @@ void pinnedSettingsGroups(const settings::SettingsRegistry& registry,
     require(editor != nullptr && editor->isVisible(),
             "pinned toolbar navigation reveals its editor in the new section");
 
+    const auto renderingSection = QStringLiteral("pin-to-screen-image-rendering");
+    const auto scalingId = QStringLiteral("pin-to-screen.image-scaling-effect");
+    page.reveal({page.pageId(), renderingSection, scalingId});
+    drainEvents();
+    const auto scalingControl = [&] {
+        return page.findChild<adqt::widgets::AdSelect*>(
+            settings::generatedObjectName(QStringLiteral("settings-control"), scalingId));
+    };
     auto& language = snow_shot::presentation::LanguageManager::instance();
     for (const QString& locale :
          {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
         require(language.setLanguage(locale), "switch pinned settings language");
         drainEvents();
+        const auto translate = [](const char* source) {
+            return QCoreApplication::translate("SettingsCatalog", source);
+        };
+        const QString imageRendering = translate("Image rendering");
+        require(locale == u"en_US" || imageRendering != QStringLiteral("Image rendering"),
+                "the new pinned section has a localized title");
         const QStringList titles =
             locale == u"en_US"
                 ? QStringList{QStringLiteral("Interaction"), QStringLiteral("Window interface"),
-                              QStringLiteral("Text style"), QStringLiteral("Action toolbar")}
+                              QStringLiteral("Text style"), imageRendering,
+                              QStringLiteral("Action toolbar")}
             : locale == u"zh_CN"
                 ? QStringList{QString::fromUtf8("操作方式"), QString::fromUtf8("窗口界面"),
-                              QString::fromUtf8("文本样式"), QString::fromUtf8("操作工具栏")}
+                              QString::fromUtf8("文本样式"), imageRendering,
+                              QString::fromUtf8("操作工具栏")}
                 : QStringList{QString::fromUtf8("操作方式"), QString::fromUtf8("視窗介面"),
-                              QString::fromUtf8("文字樣式"), QString::fromUtf8("操作工具列")};
+                              QString::fromUtf8("文字樣式"), imageRendering,
+                              QString::fromUtf8("操作工具列")};
         const auto& sections = registry.catalog().page(page.pageId())->sections;
         for (qsizetype index = 0; index < sections.size(); ++index) {
             auto* header = page.findChild<SectionHeaderWidget*>(settings::generatedObjectName(
@@ -2128,6 +2145,12 @@ void pinnedSettingsGroups(const settings::SettingsRegistry& registry,
                 hasTitle = hasTitle || label->text() == titles.at(index);
             require(hasTitle, "pinned section titles retranslate in every supported language");
         }
+        auto* scaling = scalingControl();
+        require(scaling && scaling->accessibleName() == translate("Image scaling effect") &&
+                    scaling->model()->rowCount() == 2 &&
+                    scaling->model()->index(0, 0).data() == translate("Smooth") &&
+                    scaling->model()->index(1, 0).data() == translate("Sharp"),
+                "image scaling label and options retranslate on the open page");
     }
     require(language.setLanguage(QStringLiteral("en_US")), "restore English pinned settings");
     drainEvents();
@@ -2137,10 +2160,14 @@ void pinnedSettingsGroups(const settings::SettingsRegistry& registry,
     const QString activeBorder = QStringLiteral("pin_to_screen/border_active_color");
     const QString toolbar = QStringLiteral("pin_to_screen/action_tools_layout");
     const QString action = QStringLiteral("pin_to_screen/double_click_action");
+    const QString scaling = QStringLiteral("pin_to_screen/image_scaling_effect");
+    const QString smooth = QStringLiteral("smooth");
+    const QString sharp = QStringLiteral("sharp");
     const QMap<QString, QJsonValue> previous{{border, configuration.value(border)},
                                              {activeBorder, configuration.value(activeBorder)},
                                              {toolbar, configuration.value(toolbar)},
-                                             {action, configuration.value(action)}};
+                                             {action, configuration.value(action)},
+                                             {scaling, configuration.value(scaling)}};
     auto customToolbar = snow_shot::storage::ConfigurationSchema::defaultValue(toolbar).toObject();
     auto positions = customToolbar.value(QStringLiteral("positions")).toArray();
     positions.prepend(positions.takeAt(positions.size() - 1));
@@ -2154,16 +2181,40 @@ void pinnedSettingsGroups(const settings::SettingsRegistry& registry,
     const auto savedToolbar = configuration.value(toolbar);
     require(savedToolbar != snow_shot::storage::ConfigurationSchema::defaultValue(toolbar),
             "pinned toolbar fixture differs from the default layout");
+    auto* scalingSelect = scalingControl();
+    require(scalingSelect && configuration.defaultValue(scaling) == smooth &&
+                scalingSelect->currentValue() == smooth,
+            "the image scaling selector starts on Smooth");
+    scalingSelect->setCurrentValue(sharp);
+    drainEvents();
+    require(configuration.value(scaling) == sharp && configuration.flushNow().success,
+            "changing the image scaling selector persists Sharp");
+    const auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    const snow_shot::storage::ConfigurationStore reloaded(
+        QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
+        false);
+    require(reloaded.value(scaling) == sharp &&
+                !configuration.setValue(scaling, QStringLiteral("unsupported")) &&
+                configuration.value(scaling) == sharp,
+            "Sharp survives reload and invalid values are rejected");
     require(session.reset(settings::SettingsSectionReset::PinToScreen) &&
                 configuration.value(border) ==
                     snow_shot::storage::ConfigurationSchema::defaultValue(border) &&
                 configuration.value(activeBorder) ==
                     snow_shot::storage::ConfigurationSchema::defaultValue(activeBorder) &&
                 configuration.value(toolbar) == savedToolbar &&
+                configuration.value(scaling) == sharp &&
                 configuration.value(action).toString() == u"close",
             "window interface reset restores both borders and preserves toolbar and interaction");
     require(configuration.setValues({{border, color}, {activeBorder, color}}) &&
-                session.reset(settings::SettingsSectionReset::PinToScreenToolbar) &&
+                session.reset(settings::SettingsSectionReset::PinImageRendering),
+            "reset the image rendering section");
+    drainEvents();
+    require(scalingSelect->currentValue() == smooth && configuration.value(scaling) == smooth &&
+                configuration.value(toolbar) == savedToolbar &&
+                configuration.value(border) == color,
+            "Image rendering reset restores Smooth and preserves adjacent settings");
+    require(session.reset(settings::SettingsSectionReset::PinToScreenToolbar) &&
                 configuration.value(toolbar) ==
                     snow_shot::storage::ConfigurationSchema::defaultValue(toolbar) &&
                 configuration.value(border) == color &&

@@ -22,6 +22,7 @@ struct SnowCanvasFilterRenderReference {
     // Replace owns the destination, including any viewport-wide backdrop. Composite
     // draws only the complete reference scene over a background owned by the host.
     Presentation presentation = Presentation::Replace;
+    Qt::TransformationMode upscalingMode = Qt::SmoothTransformation;
 };
 
 struct SnowCanvasRenderContext {

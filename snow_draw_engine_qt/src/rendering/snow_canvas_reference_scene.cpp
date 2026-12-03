@@ -227,10 +227,12 @@ bool SnowCanvasReferenceScene::render(SnowRuntime runtime,
     QPainter& painter = *request.painter;
     painter.save();
     painter.setClipRegion(request.exposedRegion, Qt::IntersectClip);
-    // Match pinned image sampling: pixel-exact at 1:1, linear at every other scale.
     const QRectF deviceTarget = painter.deviceTransform().mapRect(target);
     const QSize deviceSize(qRound(deviceTarget.width()), qRound(deviceTarget.height()));
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, deviceSize != m_pixelSize);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform,
+                          deviceSize != m_pixelSize &&
+                              !snowCanvasUsesNearestNeighborForUpscaling(
+                                  reference.upscalingMode, m_pixelSize, deviceTarget.size()));
     if (reference.presentation == SnowCanvasFilterRenderReference::Presentation::Composite) {
         // The host has already painted its background. Clearing it would turn transparent
         // and antialiased edge pixels black on an opaque backing store. The reference

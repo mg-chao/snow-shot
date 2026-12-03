@@ -7,6 +7,7 @@
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/pinnedimageexportoptions.h"
 #include "snow_shot/storage/pinnedwindowtypes.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "theme/theme_manager.h"
 
 #include <QApplication>
@@ -21,6 +22,7 @@ struct ScreenshotPinnedRenderPreparation final {
     QColor backgroundColor;
     bool backgroundFill = false;
     snow_shot::storage::PinnedImageExportOptions exportOptions = {};
+    Qt::TransformationMode upscalingMode = Qt::SmoothTransformation;
 };
 
 // Capture presentation preferences before handing owned pinned state to an import worker.
@@ -37,7 +39,8 @@ captureScreenshotPinnedRenderPreparation(QWidget* owner,
             theme.colorText,
             theme.colorBgContainer.isValid() ? theme.colorBgContainer : QColor(Qt::white),
             fill,
-            options};
+            options,
+            snow_shot::storage::PinToScreenSettings().imageUpscalingMode()};
 }
 
 inline ScreenshotPinnedRenderPreparation

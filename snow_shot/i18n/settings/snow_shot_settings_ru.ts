@@ -3474,8 +3474,20 @@
             <translation>Распознавание изображений</translation>
         </message>
         <message>
+            <source>Image rendering</source>
+            <translation>Отрисовка изображения</translation>
+        </message>
+        <message>
+            <source>Image sampling for pinned content and scaled exports</source>
+            <translation>Интерполяция изображений в закреплённых окнах и при экспорте с масштабированием</translation>
+        </message>
+        <message>
             <source>Image save directory</source>
             <translation>Каталог сохранения изображений</translation>
+        </message>
+        <message>
+            <source>Image scaling effect</source>
+            <translation>Режим масштабирования изображения</translation>
         </message>
         <message>
             <source>Image size</source>
@@ -5038,6 +5050,14 @@
             <translation>Общие настройки экспорта изображений для окон скриншотов и закреплённых окон</translation>
         </message>
         <message>
+            <source>Sharp</source>
+            <translation>Резкое</translation>
+        </message>
+        <message>
+            <source>Sharp keeps pixel edges crisp when enlarging. Both modes smooth reductions</source>
+            <translation>Резкий режим сохраняет чёткие границы пикселей при увеличении. При уменьшении оба режима используют сглаживание</translation>
+        </message>
+        <message>
             <source>Shortcut hint opacity</source>
             <translation>Непрозрачность подсказок горячих клавиш</translation>
         </message>
@@ -5216,6 +5236,10 @@
         <message>
             <source>Smart selection</source>
             <translation>Умное выделение</translation>
+        </message>
+        <message>
+            <source>Smooth</source>
+            <translation>Плавное</translation>
         </message>
         <message>
             <source>Snow Shot</source>

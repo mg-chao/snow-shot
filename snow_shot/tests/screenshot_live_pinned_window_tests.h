@@ -1366,9 +1366,14 @@ void conversionAndPersistence() {
 void liveExportProcessingOptions() {
     const snow_shot::storage::PinToScreenSettings settings;
     const auto previous = settings.ignoredExportImageProcessing();
-    const auto restore = qScopeGuard([&] { settings.setIgnoredExportImageProcessing(previous); });
-    require(settings.setIgnoredExportImageProcessing({}),
-            "begin live exports with all options unchecked");
+    const auto previousScaling = settings.imageScalingEffect();
+    const auto restore = qScopeGuard([&] {
+        settings.setIgnoredExportImageProcessing(previous);
+        settings.setImageScalingEffect(previousScaling);
+    });
+    require(settings.setIgnoredExportImageProcessing({}) &&
+                settings.setImageScalingEffect(QStringLiteral("sharp")),
+            "begin live exports with Sharp and all export overrides unchecked");
     auto source = std::make_shared<FakeSource>();
     {
         QPainter painter(&source->frame);
@@ -1377,8 +1382,16 @@ void liveExportProcessingOptions() {
     }
     ScreenshotPinnedWindow window;
     present(window, config(source));
-    Access::opacity(window, 50);
     Access::scale(window, 150);
+    auto* canvas = window.findChild<SnowCanvasWidget*>();
+    require(canvas, "the live pin exposes its raster canvas");
+    const auto sharpDisplay = canvas->grab().toImage();
+    const auto sharpExport = image(Access::artifact(window), &window);
+    require(settings.setImageScalingEffect(QStringLiteral("smooth")) &&
+                canvas->grab().toImage() == sharpDisplay &&
+                image(Access::artifact(window), &window) == sharpExport,
+            "the pinned image scaling effect leaves live display and export pixels identical");
+    Access::opacity(window, 50);
     Access::command(window, QStringLiteral("rotate_clockwise"));
     const auto defaultSize = exportSize(window);
     source->deferFrames = true;

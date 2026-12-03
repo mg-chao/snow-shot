@@ -1953,16 +1953,16 @@ void paintImageLayer(QPainter& painter, const ScreenshotImageLayer& layer,
     }
 }
 
-// A pinned result drawn 1:1 in device pixels must stay pixel-exact. Both minification and
-// magnification use linear filtering to blend neighboring source pixels.
+// A pinned result drawn 1:1 in device pixels must stay pixel-exact.
 bool pinnedResultUsesLinearFiltering(const SnowCanvasRenderContext& context,
-                                     const QRectF& targetRect, const QSize& sourceSize) {
+                                     const QRectF& targetRect, const QSize& sourceSize,
+                                     Qt::TransformationMode upscalingMode) {
     if (context.devicePixelRatio <= 0.0) {
         return false;
     }
-    const QSize deviceSize(qRound(targetRect.width() * context.devicePixelRatio),
-                           qRound(targetRect.height() * context.devicePixelRatio));
-    return deviceSize != sourceSize;
+    const auto targetPixels = targetRect.size() * context.devicePixelRatio;
+    return targetPixels.toSize() != sourceSize &&
+           !snowCanvasUsesNearestNeighborForUpscaling(upscalingMode, sourceSize, targetPixels);
 }
 } // namespace
 
@@ -2825,6 +2825,14 @@ void ScreenshotCanvasRenderer::setPinnedBackgroundColor(const QColor& color) {
     m_canvas.update();
 }
 
+void ScreenshotCanvasRenderer::setPinnedImageUpscalingMode(Qt::TransformationMode mode) {
+    if (m_pinnedImageUpscalingMode == mode)
+        return;
+    m_pinnedImageUpscalingMode = mode;
+    invalidateCachedContent();
+    m_canvas.update();
+}
+
 void ScreenshotCanvasRenderer::setPinnedCheckerboardEnabled(bool enabled) {
     if (m_pinnedCheckerboardEnabled == enabled)
         return;
@@ -3315,6 +3323,7 @@ void ScreenshotCanvasRenderer::reset() {
     m_pinnedContentCanvasRect = {};
     m_pinnedSurfaceCanvasRect = {};
     m_pinnedResultStyle = {};
+    m_pinnedImageUpscalingMode = Qt::SmoothTransformation;
     m_pinnedBackgroundColor = {};
     m_pinnedCheckerboardEnabled = false;
     m_selectionState = ScreenshotSelectionVisualState{};
@@ -3408,9 +3417,11 @@ ScreenshotCanvasRenderer::filterRenderReference() const {
         !m_pinnedSurfaceCanvasRect.isValid()) {
         return std::nullopt;
     }
-    return SnowCanvasFilterRenderReference{m_pinnedSurfaceCanvasRect,
-                                           m_imageSource.materializedImage.width() /
-                                               m_imageSource.materializedCanvasRect.width()};
+    return SnowCanvasFilterRenderReference{
+        m_pinnedSurfaceCanvasRect,
+        m_imageSource.materializedImage.width() / m_imageSource.materializedCanvasRect.width(),
+        SnowCanvasFilterRenderReference::Presentation::Replace,
+        m_pinnedLiveFrames ? Qt::SmoothTransformation : m_pinnedImageUpscalingMode};
 }
 
 ScreenshotCanvasRenderer::RenderMode ScreenshotCanvasRenderer::renderMode() const {
@@ -3956,6 +3967,9 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
         return;
     }
 
+    const bool pinned = m_renderMode == RenderMode::PinnedResult;
+    const auto upscalingMode =
+        pinned && !m_pinnedLiveFrames ? m_pinnedImageUpscalingMode : Qt::SmoothTransformation;
     const bool physicalViewport =
         m_imageViewportPhysicalSize.isValid() && !m_imageViewportPhysicalSize.isEmpty() &&
         context.devicePixelRatio > 0.0 && m_imageSource.isMaterialized() &&
@@ -3980,8 +3994,11 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
                                  transformedFrameSize(image.size(), m_pinnedLiveTransform) !=
                                      m_imageViewportPhysicalSize);
         } else {
-            painter.setRenderHint(QPainter::SmoothPixmapTransform,
-                                  image.size() != m_imageViewportPhysicalSize);
+            painter.setRenderHint(
+                QPainter::SmoothPixmapTransform,
+                image.size() != m_imageViewportPhysicalSize &&
+                    !snowCanvasUsesNearestNeighborForUpscaling(upscalingMode, image.size(),
+                                                               m_imageViewportPhysicalSize));
             paintExposedScreenshotImage(painter, targetRect, image, QRectF(image.rect()),
                                         context.exposedRegion);
         }
@@ -3997,9 +4014,9 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
                 transformedLive ? snow_shot::presentation::live_window_detail::transformedFrameSize(
                                       image.size(), m_pinnedLiveTransform)
                                 : image.size();
-            const bool linear =
-                pinnedResultUsesLinearFiltering(context, targetRect, displayedPixels);
-            if (m_renderMode == RenderMode::PinnedResult) {
+            const bool linear = pinnedResultUsesLinearFiltering(context, targetRect,
+                                                                displayedPixels, upscalingMode);
+            if (pinned) {
                 painter.setRenderHint(QPainter::SmoothPixmapTransform, linear);
             }
             if (transformedLive) {
@@ -4013,10 +4030,21 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
             painter.restore();
         }
     } else {
+        std::optional<QPainterStateGuard> samplingGuard;
+        if (pinned)
+            samplingGuard.emplace(&painter);
         for (const ScreenshotImageLayer& layer : m_imageSource.layers) {
             const QRectF targetRect =
                 context.canvasToViewTransform.mapRect(layer.destinationCanvasRect);
             if (context.exposedRegion.intersects(targetRect.toAlignedRect())) {
+                if (pinned) {
+                    const auto fullTarget =
+                        context.canvasToViewTransform.mapRect(layer.imageCanvasRect);
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform,
+                                          pinnedResultUsesLinearFiltering(context, fullTarget,
+                                                                          layer.image.size(),
+                                                                          upscalingMode));
+                }
                 paintImageLayer(painter, layer, context.canvasToViewTransform,
                                 &context.exposedRegion);
             }
@@ -4029,9 +4057,9 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
                                       : QRectF(m_ocrPresentation->selection).normalized();
         const QRectF targetRect = context.canvasToViewTransform.mapRect(canvasRect);
         const bool smooth =
-            m_renderMode == RenderMode::PinnedResult
-                ? pinnedResultUsesLinearFiltering(context, targetRect, m_ocrFilteredImage.size())
-                : painter.testRenderHint(QPainter::SmoothPixmapTransform);
+            pinned ? pinnedResultUsesLinearFiltering(context, targetRect, m_ocrFilteredImage.size(),
+                                                     upscalingMode)
+                   : painter.testRenderHint(QPainter::SmoothPixmapTransform);
         paintScreenshotOcrFilteredImage(painter, m_ocrFilteredImage, targetRect,
                                         context.exposedRegion, smooth);
     }
