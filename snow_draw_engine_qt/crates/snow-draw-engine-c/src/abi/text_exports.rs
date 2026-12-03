@@ -928,7 +928,8 @@ fn text_paint_geometry_from_c(item: &SnowSceneDisplayItem) -> TextPaintGeometry 
         rotation: item.rotation,
         content_width,
         content_height,
-        horizontal_align: snow_text_horizontal_align_to_rust(item.text_horizontal_align),
+        horizontal_align: snow_text_horizontal_align_to_rust(item.text_horizontal_align)
+            .in_canvas(item.text_mirrored != 0),
         vertical_align: snow_text_vertical_align_to_rust(item.text_vertical_align),
         has_text: item.text_utf8_len != 0,
         font_size: item.font_size,

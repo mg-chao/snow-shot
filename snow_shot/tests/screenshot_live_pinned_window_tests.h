@@ -653,9 +653,13 @@ void deferredCopyRetainsItsActionTimeFrame() {
                 window.isLiveWindow(),
             "actual Copy publishes the original frame and display dimensions exactly once");
     const QDir output(directory.path());
-    wait([&] { return output.entryList(QDir::Files).size() == 1; },
-         "live viewport auto-save completes");
-    const QImage saved(output.filePath(output.entryList(QDir::Files).first()));
+    QImage saved;
+    wait(
+        [&] {
+            const auto files = output.entryList({QStringLiteral("*.png")}, QDir::Files);
+            return files.size() == 1 && saved.load(output.filePath(files.first()));
+        },
+        "live viewport auto-save commits a readable PNG");
     require(saved.size() == copied.size() && saved.pixelColor(0, 0) == QColor(Qt::red) &&
                 server.count == 0 && !window.findChild<ScreenshotCloudUploadJob*>(),
             "live pins save their copied frame and skip the unsupported upload");
@@ -1359,6 +1363,63 @@ void conversionAndPersistence() {
     window.close();
 }
 
+void liveExportProcessingOptions() {
+    const snow_shot::storage::PinToScreenSettings settings;
+    const auto previous = settings.ignoredExportImageProcessing();
+    const auto restore = qScopeGuard([&] { settings.setIgnoredExportImageProcessing(previous); });
+    require(settings.setIgnoredExportImageProcessing({}),
+            "begin live exports with all options unchecked");
+    auto source = std::make_shared<FakeSource>();
+    {
+        QPainter painter(&source->frame);
+        painter.fillRect(source->frame.width() / 2, 0, source->frame.width() / 2,
+                         source->frame.height(), Qt::blue);
+    }
+    ScreenshotPinnedWindow window;
+    present(window, config(source));
+    Access::opacity(window, 50);
+    Access::scale(window, 150);
+    Access::command(window, QStringLiteral("rotate_clockwise"));
+    const auto defaultSize = exportSize(window);
+    source->deferFrames = true;
+    auto frozen = Access::artifact(window);
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+            "ignore live transform while retaining window scaling and opacity");
+    source->deliver();
+    const auto frozenPixels = image(frozen, &window);
+    require(frozenPixels.size() == defaultSize && frozenPixels.pixelColor(3, 3).alpha() == 128,
+            "pending live capture uses the original export preferences");
+    source->deferFrames = false;
+    const auto unrotatedArtifact = Access::artifact(window);
+    const auto unrotated = image(unrotatedArtifact, &window);
+    require(unrotated.size() == defaultSize.transposed() &&
+                unrotated.pixelColor(3, 3) == QColor(255, 0, 0, 128) &&
+                unrotated.pixelColor(unrotated.width() - 4, 3) == QColor(0, 0, 255, 128),
+            "omitting a quarter turn keeps the current scale and correct aspect ratio");
+    requireReorientedClipboardPlacement(unrotatedArtifact, window, unrotated.size(),
+                                        ScreenshotPinnedWindowTestAccess::contentGeometry(window));
+
+    require(settings.setIgnoredExportImageProcessing(
+                {QStringLiteral("opacity"), QStringLiteral("scale"), QStringLiteral("transform")}),
+            "omit all three live export processing properties");
+    require(image(Access::artifact(window), &window) == source->frame,
+            "live export uses the original capture pixels when all options are selected");
+    const auto geometry = window.currentNativeGeometry();
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+            "retain window zoom during conversion");
+    Access::convert(window);
+    wait([&] { return !window.isLiveWindow(); }, "convert live capture into an ordinary pin");
+    require(image(Access::artifact(window), &window) == unrotated,
+            "conversion keeps the same unrotated output at window zoom");
+    require(settings.setIgnoredExportImageProcessing({}), "export the converted display");
+    require(image(Access::artifact(window), &window) == frozenPixels,
+            "converted display retains the live rotation and window zoom");
+    require(Access::original(window) == source->frame &&
+                window.currentNativeGeometry() == geometry &&
+                window.persistenceSnapshot().opacityPercent == 50,
+            "conversion uses export pixels while preserving the pin position and window opacity");
+}
+
 void conversionRestoresOrdinaryContentFeatures() {
     class Recognition final : public ScreenshotOcrRecognitionPort {
       public:
@@ -1827,6 +1888,7 @@ void pinnedLiveWindowTests() {
     live_pinned_tests::retiredMenuDoesNotReceiveCurrentState();
     live_pinned_tests::presentationFollowsOwnerGeometryAndLifetime();
     live_pinned_tests::frameSnapshotsAndTransforms();
+    live_pinned_tests::liveExportProcessingOptions();
     live_pinned_tests::deferredCopyRetainsItsActionTimeFrame();
     live_pinned_tests::delayedCapturesLeaveExportWorkersAvailable();
     live_pinned_tests::stoppedSourceClosesOnlyItsPin();

@@ -1838,6 +1838,7 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     config.persistedExactInitialWindowSize = record.exactInitialWindowSize;
     config.persistedCropRect = record.cropRect;
     config.persistedScalePercent = record.scalePercent;
+    config.persistedContentCanvasRect = record.contentCanvasRect;
     config.persistedImageTransform = record.imageTransform;
     config.persistedQuarterTurns = record.quarterTurns;
     config.persistedHideToTopMode = record.hideToTopMode;

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use snow_draw_engine_core::{
     ColorRgba8, CornerRadii, ErrorCode, MagnifierConnectionType, Point, arrow::Arrowhead,
 };
-use snow_draw_engine_document::{ElementId, MagnifierData, Transaction};
+use snow_draw_engine_document::{ElementId, MagnifierData, Transaction, flipped_corner_radii};
 use snow_draw_engine_model::DocumentModel;
 use std::collections::HashMap;
 

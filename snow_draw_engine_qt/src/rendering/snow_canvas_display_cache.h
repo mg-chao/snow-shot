@@ -41,6 +41,7 @@ struct WatermarkDisplayInfo {
     double watermark_opacity = 0.16;
     bool watermark_bold = false;
     bool watermark_italic = false;
+    bool watermark_mirrored = false;
     std::uint8_t watermark_horizontal_align = SNOW_WATERMARK_ALIGN_CENTER;
 };
 

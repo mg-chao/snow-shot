@@ -2318,7 +2318,11 @@ void builtInCatalogIsCompleteAndValid() {
         pinPage != nullptr && pinPage->sections.size() == 4 &&
             pinPage->sections.at(0).id == QStringLiteral("pin-to-screen-settings") &&
             pinPage->sections.at(0).title.translated() == QStringLiteral("Interaction") &&
-            pinPage->sections.at(0).items.size() == 13 &&
+            pinPage->sections.at(0).items.size() == 14 &&
+            pinPage->sections.at(0).items.at(4).id ==
+                QStringLiteral("pin-to-screen.auto-resize-window") &&
+            pinPage->sections.at(0).items.at(5).id ==
+                QStringLiteral("pin-to-screen.ignore-image-processing-on-export") &&
             pinPage->sections.at(1).id == pinSection.id &&
             pinSection.title.translated() == QStringLiteral("Window interface") &&
             pinPage->sections.at(3).id == QStringLiteral("pin-to-screen-toolbar") &&

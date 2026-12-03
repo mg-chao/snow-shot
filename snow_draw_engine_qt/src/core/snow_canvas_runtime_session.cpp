@@ -11,6 +11,8 @@
 #include "snow_canvas_type_conversions.h"
 #include "snow_canvas_watermark_renderer.h"
 
+#include <cmath>
+
 #include <QGuiApplication>
 
 #include <condition_variable>
@@ -595,7 +597,30 @@ void RuntimeSession::syncChangedViewportIds(const std::vector<std::uint64_t>& ch
     m_clients.syncChangedViewports(std::move(publishedViewportIds));
 }
 
-bool RuntimeSession::replaceRuntime(ScopedRuntimeHandle replacement) {
+bool RuntimeSession::reorientDocument(const QTransform& transform,
+                                      const std::function<bool()>& commitGeometry) {
+    if (!transform.isAffine() || !std::isfinite(transform.dx()) || !std::isfinite(transform.dy()))
+        return false;
+    const bool mirror = transform.determinant() < 0;
+    const int x = qRound(mirror ? -transform.m11() : transform.m11());
+    const int y = qRound(mirror ? -transform.m12() : transform.m12());
+    const uint8_t turns = x == 1 ? 0 : y == 1 ? 1 : x == -1 ? 2 : 3;
+    const QTransform axes =
+        QTransform::fromScale(mirror ? -1 : 1, 1) * QTransform().rotate(90 * turns);
+    const QTransform linear(transform.m11(), transform.m12(), transform.m21(), transform.m22(), 0,
+                            0);
+    if (!qFuzzyCompare(linear, axes))
+        return false;
+    ScopedRuntimeHandle replacement;
+    if (snow_runtime_reoriented_document_session(handle(), turns, mirror, transform.dx(),
+                                                 transform.dy(), replacement.outParam()) != SNOW_OK)
+        return false;
+    applyDrawingPolicy(replacement.get(), m_config);
+    return replaceRuntime(std::move(replacement), commitGeometry);
+}
+
+bool RuntimeSession::replaceRuntime(ScopedRuntimeHandle replacement,
+                                    const std::function<bool()>& commitGeometry) {
     if (replacement.get() == nullptr) {
         return false;
     }
@@ -607,6 +632,10 @@ bool RuntimeSession::replaceRuntime(ScopedRuntimeHandle replacement) {
                 replacement.get(), &*m_creationPreferences, changes.outParam()) != SNOW_OK)
             return false;
     }
+    const auto previousGeneration = m_replacementGeneration;
+    if (commitGeometry &&
+        (!commitGeometry() || lifetime.expired() || previousGeneration != m_replacementGeneration))
+        return false;
     const auto replacementGeneration = ++m_replacementGeneration;
     const auto isCurrent = [this, lifetime, replacementGeneration] {
         return !lifetime.expired() && m_replacementGeneration == replacementGeneration;

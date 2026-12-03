@@ -131,7 +131,8 @@ pub struct SnowPatchInfo {
     pub watermark_bold: u8,
     pub watermark_italic: u8,
     pub watermark_horizontal_align: u8,
-    pub reserved1: [u8; 4],
+    pub watermark_mirrored: u8,
+    pub reserved1: [u8; 3],
 }
 
 #[repr(C)]

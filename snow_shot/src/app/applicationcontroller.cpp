@@ -2170,13 +2170,14 @@ class ApplicationController::Impl {
 
     ScreenshotPinnedImageSnapshotRequest pinnedImageSnapshotRequest(
         ScreenshotPinnedRenderMode mode = ScreenshotPinnedRenderMode::WindowAppearance) {
-        return [this, mode](const QString& id, auto complete) {
+        return [this, mode](const QString& id, storage::PinnedImageExportOptions options,
+                            auto complete) {
             if (auto* pin = groupManager.liveWindow(id)) {
                 pin->requestRenderedImageSnapshot(
                     [complete = std::move(complete)](ScreenshotPinnedImageSnapshot snapshot) {
                         complete(std::move(snapshot));
                     },
-                    mode);
+                    mode, options);
             } else {
                 complete(std::nullopt);
             }

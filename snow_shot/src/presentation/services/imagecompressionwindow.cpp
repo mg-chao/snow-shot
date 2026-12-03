@@ -333,7 +333,7 @@ class ImageCompressionWindow final : public ImageExportEditor {
         m_resolving = true;
         updatePresentation();
         if (request)
-            request(id, received);
+            request(id, preparation.exportOptions, received);
         else
             received(std::nullopt);
     }

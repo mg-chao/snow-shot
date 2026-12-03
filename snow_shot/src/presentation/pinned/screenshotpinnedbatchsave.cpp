@@ -99,7 +99,8 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
                                      ScreenshotClipboardService::PublicationId copyPublication = 0)
         : QObject(owner), m_owner(owner), m_ownerId(owner->persistenceId()),
           m_ownerGeneration(owner->m_presentationGeneration), m_copyFiles(copyPublication != 0),
-          m_publicationId(copyPublication) {
+          m_publicationId(copyPublication),
+          m_exportOptions(snow_shot::storage::pinnedImageExportOptions()) {
         activeBatchFileOperation = this;
         for (const auto& window : targets)
             m_targets.append({window, window ? window->persistenceId() : QString(),
@@ -263,8 +264,7 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
         const QPointer<ScreenshotPinnedBatchSaveSession> lifetime(this);
         auto* window = target.window.data();
         if (m_copyFiles) {
-            window->requestRenderedImageSnapshot([lifetime,
-                                                  target](ScreenshotPinnedImageSnapshot snapshot) {
+            const auto ready = [lifetime, target](ScreenshotPinnedImageSnapshot snapshot) {
                 if (!lifetime)
                     return;
                 if (!lifetime->ownerValid()) {
@@ -282,7 +282,9 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
                 lifetime->m_artifact =
                     std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source));
                 lifetime->saveArtifact(target);
-            });
+            };
+            window->requestRenderedImageSnapshot(
+                ready, ScreenshotPinnedRenderMode::WindowAppearance, m_exportOptions);
             return;
         }
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
@@ -308,7 +310,7 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
             return;
         }
 #endif
-        window->requestImageOutputArtifact([lifetime, target](auto artifact) {
+        const auto ready = [lifetime, target](auto artifact) {
             if (!lifetime)
                 return;
             if (!lifetime->ownerValid()) {
@@ -323,7 +325,8 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
             }
             lifetime->m_artifact = std::move(artifact);
             lifetime->saveArtifact(target);
-        });
+        };
+        window->requestImageOutputArtifact(ready, m_exportOptions);
     }
 
     void saveArtifact(const Target& target) {
@@ -518,6 +521,7 @@ class ScreenshotPinnedBatchSaveSession final : public QObject {
     std::shared_ptr<Cache> m_cache;
     QStringList m_paths;
     ScreenshotClipboardService::PublicationId m_publicationId = 0;
+    snow_shot::storage::PinnedImageExportOptions m_exportOptions;
     ScreenshotClipboardCommitHandle m_clipboardCommit;
 };
 

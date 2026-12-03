@@ -226,14 +226,20 @@ void refreshTextCopyWhenPeerGainsOcr() {
     require(session, "the OCR test pin has a recognition session");
     translation_tests::waitUntil([&] { return session->hasTarget(); }, "prepare the OCR cache");
     auto& emptyCopy = action(owner, "CopyTextToClipboardAction");
-    auto* batchMenu = qobject_cast<adqt::widgets::AdContextMenu*>(emptyCopy.parent());
+    const auto actionName = emptyCopy.objectName();
+    const QPointer<adqt::widgets::AdContextMenu> batchMenu =
+        qobject_cast<adqt::widgets::AdContextMenu*>(emptyCopy.parent());
     require(batchMenu && !emptyCopy.isEnabled(), "the batch action starts disabled");
     batchMenu->setNativeMenuEnabled(false);
     batchMenu->popupAt(owner.mapToGlobal(owner.rect().center()));
-    const QPointer<QAction> openCopy(&emptyCopy);
     session->seedRecognitionResults(std::move(result));
-    translation_tests::waitUntil([&] { return openCopy && openCopy->isEnabled(); },
-                                 "an open batch menu enables copying when a peer gains cached OCR");
+    // Opening a lazy menu can replace the action that was present before popupAt().
+    translation_tests::waitUntil(
+        [&] {
+            auto* copy = batchMenu ? batchMenu->findChild<QAction*>(actionName) : nullptr;
+            return copy && copy->isEnabled() && batchMenu->isPopupVisible();
+        },
+        "an open batch menu enables copying when a peer gains cached OCR");
     batchMenu->dismissPopup();
 }
 
@@ -482,7 +488,7 @@ void shortcuts() {
             "batch file-copy menu displays its configured shortcut");
     sendShortcut(first, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier);
     waitForSave();
-    const auto copied = exportedClipboardUrls();
+    const auto copied = batchClipboardUrls();
     require(copied.size() == 2, "configured copy shortcut copies all displayed image files");
     QLineEdit input(&first);
     input.show();
@@ -491,7 +497,7 @@ void shortcuts() {
     sendShortcut(input, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier);
     sendShortcut(input, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier);
     require(fixture.selection.selectedCount() == 0, "batch shortcuts preserve editable input");
-    require(!Access::batchSaving() && exportedClipboardUrls() == copied,
+    require(!Access::batchSaving() && batchClipboardUrls() == copied,
             "editable input suppresses batch file-copy shortcuts");
     input.hide();
     first.setFocus();
@@ -503,7 +509,7 @@ void shortcuts() {
     sendShortcut(first, Qt::Key_F11, Qt::ControlModifier | Qt::AltModifier);
     sendShortcut(first, Qt::Key_J, Qt::ControlModifier | Qt::AltModifier);
     require(fixture.selection.selectedCount() == 0, "modal dialogs suppress batch commands");
-    require(!Access::batchSaving() && exportedClipboardUrls() == copied,
+    require(!Access::batchSaving() && batchClipboardUrls() == copied,
             "modal dialogs suppress batch file-copy shortcuts");
     modal.close();
 }
@@ -751,6 +757,27 @@ void copying() {
                 QImage(frozen.at(0).toLocalFile()).size() == QSize(90, 70),
             "copy freezes settings at invocation and honors explicit target order and format");
 
+    {
+        const snow_shot::storage::PinToScreenSettings processing;
+        const auto previous = processing.ignoredExportImageProcessing();
+        const auto restoreProcessing =
+            qScopeGuard([&] { processing.setIgnoredExportImageProcessing(previous); });
+        Access::applyFractionalScale(second, 150);
+        Access::setGeneralOpacity(second, 50);
+        require(processing.setIgnoredExportImageProcessing(
+                    {QStringLiteral("opacity"), QStringLiteral("scale")}),
+                "batch file copy starts with opacity and scale ignored");
+        Access::batchCopy(first, {&second});
+        require(processing.setIgnoredExportImageProcessing({}),
+                "change export options during the batch");
+        waitForSave();
+        const auto unprocessed = batchClipboardUrls();
+        require(unprocessed.size() == 1, "batch copy publishes one file");
+        const QImage pixels(unprocessed.first().toLocalFile());
+        require(pixels.size() == QSize(90, 70) && pixels.pixelColor(40, 30) == QColor(42, 84, 126),
+                "the batch keeps the processing options from invocation");
+    }
+
     Access::batchCopy(first, {&second, &first});
     Access::changeBatchIdentity(second);
     waitForSave();
@@ -835,7 +862,7 @@ void newerBatchCopyCancelsSingleCopy() {
     require(Access::exportArtifact(owner) == nullptr,
             "starting a batch cancels the initiating pin's earlier export artifact");
     waitForSave();
-    const auto prepared = exportedClipboardUrls();
+    const auto prepared = batchClipboardUrls();
     require(prepared.size() == 1 && QImage(prepared.first().toLocalFile()).size() == QSize(90, 70),
             "the batch target replaces an already-preparing single-image copy");
 
@@ -857,7 +884,7 @@ void newerBatchCopyCancelsSingleCopy() {
     Access::copyCurrentViewport(lazy);
     Access::batchCopy(lazy, {&target});
     waitForSave();
-    const auto newer = exportedClipboardUrls();
+    const auto newer = batchClipboardUrls();
     require(newer.size() == 1 && QImage(newer.first().toLocalFile()).size() == QSize(90, 70),
             "the new batch copies its target while the earlier single-image snapshot is pending");
     bool snapshotReady = false;
@@ -873,7 +900,7 @@ void newerBatchCopyCancelsSingleCopy() {
                    ScreenshotExportCoordinator::shared().pendingJobCount() == 0;
         },
         "materialization and any superseded single-copy work finish");
-    require(exportedClipboardUrls() == newer,
+    require(batchClipboardUrls() == newer,
             "an older lazy single-image copy cannot overwrite the completed batch clipboard");
 }
 

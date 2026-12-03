@@ -94,7 +94,7 @@ fn request(
     if !arrow.is_angle() {
         text.center = arrow_text_anchor(arrow);
     }
-    text.rotation = 0.0;
+    arrow.label_axes.orient_label(&mut text);
     ArrowTextLayoutRequest {
         angle_geometry: snow_draw_engine_document::angle_geometry(arrow),
         angle_stroke_width: arrow.stroke_width,
@@ -368,7 +368,7 @@ impl Editor {
             if !arrow.arrow.is_angle() {
                 text.center = arrow_text_anchor(&arrow.arrow);
             }
-            text.rotation = 0.0;
+            arrow.arrow.label_axes.orient_label(&mut text);
             let rect = snow_draw_engine_document::text_bounds(&text);
             for (x, y) in [
                 (rect.min_x, rect.min_y),

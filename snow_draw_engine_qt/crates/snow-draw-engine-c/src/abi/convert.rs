@@ -16,6 +16,7 @@ use snow_draw_engine::{
     TextLayoutOverride, TextLayoutSize, TextStyle, TextVerticalAlign, Vector2, WatermarkConfig,
     WatermarkTemplateApplicationTime, WheelDeltaKind, WheelEvent, ZoomFocus, normalize_font_family,
 };
+use snow_draw_engine_document::CanvasAxes;
 
 use crate::abi::text::{
     copy_optional_str_to_c_char_field, copy_str_to_c_char_field, string_from_c_char_field,
@@ -59,6 +60,11 @@ impl From<SnowWatermarkConfig> for WatermarkConfig {
             None
         };
         Self {
+            mirrored: value.mirrored != 0,
+            canvas_axes: CanvasAxes::from_quarter_turns(
+                value.canvas_quarter_turns,
+                value.canvas_mirrored != 0,
+            ),
             color: value.color.into(),
             text: string_from_c_char_field(&value.text_utf8, value.text_utf8_len)
                 .unwrap_or_default(),
@@ -89,6 +95,9 @@ impl From<WatermarkConfig> for SnowWatermarkConfig {
     fn from(value: WatermarkConfig) -> Self {
         let template_application_time = value.template_application_time;
         let mut out = Self {
+            mirrored: u8::from(value.mirrored),
+            canvas_quarter_turns: value.canvas_axes.quarter_turns(),
+            canvas_mirrored: u8::from(value.canvas_axes.mirrored),
             color: value.color.into(),
             font_size: value.font_size,
             angle: value.angle,
@@ -1399,6 +1408,8 @@ pub(crate) fn runtime_config_from_c(
                 },
             },
             watermark: WatermarkConfig {
+                mirrored: false,
+                canvas_axes: CanvasAxes::default(),
                 color: defaults.watermark.color.into(),
                 text: watermark_text,
                 template_value: watermark_template_value,
@@ -2307,6 +2318,7 @@ mod tests {
             text: "watermark\n↵ text".to_owned(),
             template_value: "  {text}\n{YYYY} ↵  ".to_owned(),
             template_application_time: Some(application_time),
+            canvas_axes: CanvasAxes::from_quarter_turns(1, true),
             bold: true,
             italic: true,
             horizontal_align: TextHorizontalAlign::Right,
@@ -2315,6 +2327,10 @@ mod tests {
 
         let c_config: SnowWatermarkConfig = expected.clone().into();
         assert_eq!(c_config.has_template_application_time, 1);
+        assert_eq!(
+            (c_config.canvas_quarter_turns, c_config.canvas_mirrored),
+            (1, 1)
+        );
         assert_eq!(
             (c_config.bold, c_config.italic, c_config.horizontal_align),
             (1, 1, 2)

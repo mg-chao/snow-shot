@@ -569,6 +569,7 @@ fn display_arrow_to_document_arrow(
         end_arrowhead,
     )
     .unwrap_or_else(|| ArrowData {
+        label_axes: Default::default(),
         arrow_outline_color: snow_draw_engine_core::arrow::default_arrow_outline_color(),
         arrow_outline_width: 0.0,
         stroke_rendering_seed: 0,
@@ -776,6 +777,7 @@ mod tests {
 
     fn text_item() -> TextDisplayItem {
         TextDisplayItem {
+            mirrored: false,
             text_ink_reserve: 0.0,
             id: DisplayItemId::default(),
             center_x: 0.0,

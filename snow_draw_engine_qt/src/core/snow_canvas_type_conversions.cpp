@@ -881,6 +881,9 @@ SnowCanvasWatermarkConfig toCanvasWatermarkConfig(const SnowWatermarkConfig& con
     canvasConfig.fontFamily = snow_canvas_utf8::stringFromField(
         config.font_family_utf8, config.font_family_utf8_len, sizeof(config.font_family_utf8));
     canvasConfig.angle = config.angle;
+    canvasConfig.mirrored = config.mirrored != 0;
+    canvasConfig.canvasQuarterTurns = config.canvas_quarter_turns;
+    canvasConfig.canvasMirrored = fromFlag(config.canvas_mirrored);
     canvasConfig.gap = config.gap;
     canvasConfig.opacity = config.opacity;
     canvasConfig.bold = fromFlag(config.bold);
@@ -913,6 +916,9 @@ SnowWatermarkConfig toEngineWatermarkConfig(const SnowCanvasWatermarkConfig& con
                            engineConfig.font_family_utf8_len, truncated,
                            sizeof(engineConfig.font_family_utf8));
     engineConfig.angle = config.angle;
+    engineConfig.mirrored = config.mirrored;
+    engineConfig.canvas_quarter_turns = config.canvasQuarterTurns;
+    engineConfig.canvas_mirrored = toFlag(config.canvasMirrored);
     engineConfig.gap = config.gap;
     engineConfig.opacity = config.opacity;
     engineConfig.bold = toFlag(config.bold);

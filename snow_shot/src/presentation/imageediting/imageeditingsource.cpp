@@ -104,6 +104,7 @@ ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
     rendering.font = QFont();
     rendering.textColor = Qt::black;
     rendering.backgroundColor = preparation.baseColor;
+    rendering.exportOptions = storage::pinnedImageExportOptions();
     return readImageEditingPinned(std::move(record), rendering);
 }
 

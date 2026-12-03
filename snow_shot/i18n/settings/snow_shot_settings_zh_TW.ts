@@ -3426,6 +3426,10 @@
             <translation>圖示</translation>
         </message>
         <message>
+            <source>Ignore image processing on export</source>
+            <translation>匯出時忽略影像處理</translation>
+        </message>
+        <message>
             <source>Image and document files</source>
             <translation>影像與文件檔案</translation>
         </message>
@@ -3456,6 +3460,10 @@
         <message>
             <source>Image format</source>
             <translation>影像格式</translation>
+        </message>
+        <message>
+            <source>Image processing options</source>
+            <translation>影像處理選項</translation>
         </message>
         <message>
             <source>Image quality</source>
@@ -3952,6 +3960,10 @@
         <message>
             <source>Only when displayed</source>
             <translation>僅在顯示時</translation>
+        </message>
+        <message>
+            <source>Opacity</source>
+            <translation>不透明度</translation>
         </message>
         <message>
             <source>Open a canvas on the current display or toggle click-through</source>
@@ -4628,6 +4640,10 @@
         <message>
             <source>Saved screenshots</source>
             <translation>已儲存的截圖</translation>
+        </message>
+        <message>
+            <source>Scale</source>
+            <translation>縮放</translation>
         </message>
         <message>
             <source>Scale down to 28.6% (350%)</source>
@@ -5540,6 +5556,14 @@
         <message>
             <source>Top right</source>
             <translation>右上角</translation>
+        </message>
+        <message>
+            <source>Transform</source>
+            <translation>變換</translation>
+        </message>
+        <message>
+            <source>Transform includes rotation and both flips</source>
+            <translation>變換包含旋轉、水平翻轉和垂直翻轉</translation>
         </message>
         <message>
             <source>Translate selected text</source>

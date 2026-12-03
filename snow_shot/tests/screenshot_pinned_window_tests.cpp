@@ -14200,42 +14200,48 @@ void pinnedAnnotationsIgnoreSelectionShape() {
                  R"({"version":1,"operations":[{"type":"rectangle","bounds":[60,180,280,40],"style":{"stroke":[255,0,255,255],"fill":[255,0,255,255]}},{"type":"rectangle","bounds":[12,12,48,48],"style":{"stroke":[255,0,255,255],"fill":[255,0,255,255]}}]})")
                  .isEmpty(),
             "draw annotations across the selection boundary and into transparent corners");
-        const auto verify = [&](ScreenshotPinnedWindow& target, int scalePercent) {
+        const auto verify = [&](ScreenshotPinnedWindow& target, int scalePercent,
+                                QPoint cornerMark) {
             auto* canvas = target.findChild<SnowCanvasWidget*>();
             require(canvas != nullptr, "selection annotation fixture has a canvas");
             const auto live = renderWholeWidget(*canvas);
-            for (const QPoint point : {QPoint(200, 200), QPoint(32, 32)}) {
+            for (const QPoint point : {QPoint(200, 200), cornerMark}) {
                 const QPoint view = canvas->canvasToViewTransform().map(QPointF(point)).toPoint();
                 requireColorNear(
                     live.pixelColor(view), QColor(Qt::magenta), 0,
                     "live pinned annotations must remain visible outside the selection");
             }
-            const QImage saved = pixels(target, Access::fileSave(target));
+            const QImage saved = pixels(target, Access::imageOutput(target));
             const QImage viewport = pixels(target, Access::viewportExport(target));
-            for (const QPoint point : {QPoint(200, 200), QPoint(32, 32)}) {
+            for (const QPoint point : {QPoint(200, 200), cornerMark}) {
                 require(saved.pixelColor(point * scalePercent / 100) == QColor(Qt::magenta),
                         "file exports retain pinned annotations outside the selection");
                 require(viewport.pixelColor(point * scalePercent / 100) == QColor(Qt::magenta),
                         "viewport exports retain pinned annotations outside the selection");
             }
-            require(saved == viewport &&
-                        saved.pixelColor(4 * scalePercent / 100, 4 * scalePercent / 100) ==
-                            source.pixelColor(4, 4),
+            require(saved == viewport,
+                    "file and viewport exports preserve the same selection pixels");
+            require(source.pixelColor(1, 1).alpha() == 0 &&
+                        saved.pixelColor(scalePercent / 100, scalePercent / 100).alpha() == 0,
                     "annotations leave untouched source transparency unchanged");
         };
-        verify(window, 100);
+        verify(window, 100, {32, 32});
         Access::transformReplacement(window);
         Access::scaleBorderFixture(window, 150);
-        verify(window, 150);
+        // The quarter turn and flip move the upper-left mark to the lower-right corner.
+        verify(window, 150, {368, 368});
         const auto snapshot = window.persistenceSnapshot();
         config.restorePersistentState = true;
         config.persistedShowBorder = false;
         config.persistedCanvasSession = snapshot.canvasSession;
         ScreenshotPinnedWindow restored;
-        Access::prepareReplacement(restored, config);
+        auto restoredConfig = config;
+        restoredConfig.persistedImageTransform = snapshot.imageTransform;
+        restoredConfig.persistedQuarterTurns = snapshot.quarterTurns;
+        Access::prepareReplacement(restored, restoredConfig);
         restored.show();
         waitForUi(20);
-        verify(restored, 100);
+        verify(restored, 100, {368, 368});
         restored.close();
 
         if (scenario == 0) {
@@ -14256,11 +14262,17 @@ void pinnedAnnotationsIgnoreSelectionShape() {
             QImage filtered(40, 40, QImage::Format_ARGB32_Premultiplied);
             filtered.fill(Qt::green);
             Access::renderer(window).setOcrFilteredImage(filtered, QRectF(180, 180, 40, 40));
-            const auto recognized = pixels(window, Access::fileSave(window));
-            require(recognized.pixelColor(200, 200) == QColor(Qt::green),
+            const auto recognized = pixels(window, Access::imageOutput(window));
+            const auto canvasToOutput = QTransform::fromScale(
+                qreal(recognized.width()) / config.canvasSourceRect.width(),
+                qreal(recognized.height()) / config.canvasSourceRect.height());
+            require(recognized.pixelColor(canvasToOutput.map(QPoint(200, 200))) ==
+                        QColor(Qt::green),
                     "pinned recognition backgrounds may fill a transparent selection hole");
             const QRect textBounds =
-                Access::displayedRecognition(window).lines[0].quad.boundingRect().toAlignedRect();
+                canvasToOutput.map(Access::displayedRecognition(window).lines[0].quad)
+                    .boundingRect()
+                    .toAlignedRect();
             bool textVisible = false;
             for (int y = textBounds.top(); y <= textBounds.bottom(); ++y)
                 for (int x = textBounds.left(); x <= textBounds.right(); ++x)
@@ -29523,6 +29535,22 @@ void pinnedAnimatedImages(bool transformsOnly = false) {
         require(transformedExport == ScreenshotResultCompositor::normalizeImage(
                                          beforeTransform.transformed(halfTurn)),
                 "latest rotation pixels match static export semantics");
+        {
+            const snow_shot::storage::PinToScreenSettings processing;
+            const auto previous = processing.ignoredExportImageProcessing();
+            const auto restore =
+                qScopeGuard([&] { processing.setIgnoredExportImageProcessing(previous); });
+            require(processing.setIgnoredExportImageProcessing({QStringLiteral("transform")}),
+                    "ignore the displayed animation transform on export");
+            QImage sourceFrame;
+            const auto artifact = window.automationArtifact(false, false);
+            require(artifact && artifact->requestImage(
+                                    &window, [&](auto result) { sourceFrame = result.image; }),
+                    "export the source pixels for the currently painted frame");
+            wait([&] { return !sourceFrame.isNull(); }, "untransformed animation export completes");
+            require(sourceFrame == ScreenshotResultCompositor::normalizeImage(beforeTransform),
+                    "the export keeps the last painted animation frame in its source orientation");
+        }
         Access::transformForHideTest(window, true);
         wait(
             [&] {
@@ -29953,6 +29981,33 @@ void pinnedAnimatedImages(bool transformsOnly = false) {
 }
 
 #include "pinned_color_swatch_window_tests.h"
+inline void
+requireReorientedClipboardPlacement(const std::shared_ptr<ScreenshotExportArtifact>& artifact,
+                                    ScreenshotPinnedWindow& window, QSize pixels,
+                                    QRect displayedGeometry) {
+    ScreenshotExportClipboardResult exported;
+    bool complete = false;
+    require(artifact->requestClipboard(&window,
+                                       [&](auto result) {
+                                           exported = std::move(result);
+                                           complete = true;
+                                       }),
+            "start clipboard preparation for an untransformed pin");
+    QElapsedTimer deadline;
+    deadline.start();
+    while (!complete && deadline.elapsed() < 10000)
+        waitForUi(1);
+    require(complete && exported.succeeded(), "prepare the untransformed clipboard pixels");
+    const auto placement = decodeScreenshotClipboardPlacement(exported.payload.placementBytes());
+    require(placement && placement->rasterSize == pixels, "clipboard placement matches the raster");
+    const QRect expected(displayedGeometry.topLeft(), displayedGeometry.size().transposed());
+    const auto repinned =
+        screenshotClipboardPinGeometry(placement, pixels, pixels, window.screen(), true);
+    require(repinned.fit.valid && repinned.fit.nativeGeometry == expected &&
+                repinned.fit.initialWindowSize == expected.size(),
+            "re-pinning keeps the original position and uses the exported orientation");
+}
+
 #include "screenshot_live_pinned_window_tests.h"
 #include "screenshot_live_pinned_window_native_tests.h"
 #include "pinned_clipboard_paste_tests.h"
@@ -30259,6 +30314,12 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--export-snapshot-only"))) {
+            pinnedExportProcessingOptions();
+            pinnedDrawingSurvivesChangingOrientation();
+            pinnedDrawingExportProcessing();
+#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
+            pinnedTableExportProcessing();
+#endif
             pinnedExportPixelsAreSharedOnlyWhileCommandsOwnThem();
             pinnedRecognitionSerializationIsAsynchronousAndCancellable();
             pinnedSnapshotMemoryMetadataTracksCachedDocument();
@@ -30267,6 +30328,7 @@ int main(int argc, char* argv[]) {
             pinnedExportsShareRenderedPixels();
             pinnedPersistedExportsPreserveTextMarks();
             pinnedRecognitionExportsIncludePersistentAnnotations();
+            pinnedTranslatedImageExportProcessing();
             pinnedExportsIgnoreAnnotationHistory();
             pinnedExportsRejectUnavailableDocumentSnapshots();
             return 0;

@@ -20,6 +20,10 @@ struct SnowCanvasRuntime::Impl {
     bool isOwnerThread() const;
     bool isValid() const;
     bool reset();
+    bool reorientDocument(const QTransform& transform,
+                          const std::function<bool()>& commitGeometry) {
+        return session.reorientDocument(transform, commitGeometry);
+    }
     bool cloneDocumentSessionFrom(const Impl& source);
     QByteArray serializeDocumentSession() const;
     QByteArray serializeDocumentSnapshot() const;
@@ -506,6 +510,17 @@ bool SnowCanvasRuntime::canRedo() const {
 }
 quint64 SnowCanvasRuntime::documentRevision() const {
     return isOwnerThread() ? snow_runtime_document_revision(m_impl->handle()) : 0;
+}
+bool SnowCanvasRuntime::reorientDocument(const QTransform& transform,
+                                         const std::function<bool()>& commitGeometry) {
+    if (!isOwnerThread() || !commitGeometry)
+        return false;
+    if (transform.isIdentity() || (!hasDocumentContent() && !canUndo() && !canRedo()))
+        return commitGeometry();
+    return m_impl->reorientDocument(transform, commitGeometry);
+}
+bool SnowCanvasRuntime::usesImageSampling() const {
+    return !isOwnerThread() || snow_runtime_uses_image_sampling(m_impl->handle()) != 0;
 }
 bool SnowCanvasRuntime::hasDocumentContent() const {
     return !isOwnerThread() || snow_runtime_has_document_content(m_impl->handle()) != 0;

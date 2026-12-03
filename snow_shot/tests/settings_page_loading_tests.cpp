@@ -1554,6 +1554,58 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
     drainEvents();
 }
 
+void pinnedExportProcessingSettings(const settings::SettingsRegistry& registry,
+                                    settings::SettingsRuntimeSession& session) {
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    const snow_shot::storage::PinToScreenSettings preferences;
+    const auto key = QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
+    const auto id = QStringLiteral("pin-to-screen.ignore-image-processing-on-export");
+    const auto* field = registry.fieldForMultiSelect(
+        settings::SettingsMultiSelectBinding::PinIgnoredExportImageProcessing);
+    require(field && field->configurationKey == key && field->defaultValue == QJsonArray{} &&
+                field->definition->title.translated() ==
+                    QStringLiteral("Ignore image processing on export"),
+            "pinned export processing is registered with the requested label and empty default");
+
+    SettingsPageWidget page(registry, QStringLiteral("pinned-windows"), session);
+    page.resize(880, 760);
+    page.show();
+    page.reveal({page.pageId(), QStringLiteral("pin-to-screen-settings"), id});
+    drainEvents();
+    auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
+        settings::generatedObjectName(QStringLiteral("settings-control"), id));
+    const auto* autoResize = page.findChild<adqt::widgets::AdSwitch*>(
+        QStringLiteral("settings-control-pin-to-screen-auto-resize-window"));
+    require(select && select->isVisible() && autoResize &&
+                select->placeholder() == QStringLiteral("Image processing options") &&
+                select->selectedValues().isEmpty() &&
+                select->mapTo(&page, QPoint()).y() > autoResize->mapTo(&page, QPoint()).y(),
+            "the empty multi-select appears below Auto resize window with its placeholder");
+    const QStringList labels{QStringLiteral("Opacity"), QStringLiteral("Scale"),
+                             QStringLiteral("Transform")};
+    const QStringList keys{QStringLiteral("opacity"), QStringLiteral("scale"),
+                           QStringLiteral("transform")};
+    const auto choices = select->options();
+    require(choices.size() == labels.size(), "the dropdown has three choices");
+    for (qsizetype i = 0; i < labels.size(); ++i) {
+        require(choices.at(i).label == labels.at(i) && choices.at(i).value == keys.at(i),
+                "each processing choice has the expected label and stable value");
+    }
+    select->setSelectedValues({keys.at(0), keys.at(2)});
+    require(preferences.ignoredExportImageProcessing() == QStringList{keys.at(0), keys.at(2)} &&
+                storage.flushNow().success,
+            "choosing multiple options persists exactly those selections");
+    const snow_shot::storage::ConfigurationStore reloaded(
+        QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
+        false);
+    require(reloaded.value(key).toArray() == QJsonArray{keys.at(0), keys.at(2)},
+            "the selected options survive a settings reload");
+    require(session.reset(settings::SettingsSectionReset::PinToScreenBehavior) &&
+                select->selectedValues().isEmpty() &&
+                preferences.ignoredExportImageProcessing().isEmpty(),
+            "Interaction reset clears every export processing selection");
+}
+
 void unchangedPresentation(const settings::SettingsRegistry& registry,
                            settings::SettingsRuntimeSession& session) {
     CountingStyle style;
@@ -2664,6 +2716,11 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--pinned-text-colors-only"))) {
         pinnedTextColorsFollowApplicationPalette(registry, session);
+        storage.shutdown();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--pinned-export-options-only"))) {
+        pinnedExportProcessingSettings(registry, session);
         storage.shutdown();
         return 0;
     }

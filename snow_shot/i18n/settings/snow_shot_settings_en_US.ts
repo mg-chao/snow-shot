@@ -3426,6 +3426,10 @@
             <translation>Icon</translation>
         </message>
         <message>
+            <source>Ignore image processing on export</source>
+            <translation>Ignore image processing on export</translation>
+        </message>
+        <message>
             <source>Image and document files</source>
             <translation>Image and document files</translation>
         </message>
@@ -3456,6 +3460,10 @@
         <message>
             <source>Image format</source>
             <translation>Image format</translation>
+        </message>
+        <message>
+            <source>Image processing options</source>
+            <translation>Image processing options</translation>
         </message>
         <message>
             <source>Image quality</source>
@@ -3952,6 +3960,10 @@
         <message>
             <source>Only when displayed</source>
             <translation>Only when displayed</translation>
+        </message>
+        <message>
+            <source>Opacity</source>
+            <translation>Opacity</translation>
         </message>
         <message>
             <source>Open a canvas on the current display or toggle click-through</source>
@@ -4628,6 +4640,10 @@
         <message>
             <source>Saved screenshots</source>
             <translation>Saved screenshots</translation>
+        </message>
+        <message>
+            <source>Scale</source>
+            <translation>Scale</translation>
         </message>
         <message>
             <source>Scale down to 28.6% (350%)</source>
@@ -5540,6 +5556,14 @@
         <message>
             <source>Top right</source>
             <translation>Top right</translation>
+        </message>
+        <message>
+            <source>Transform</source>
+            <translation>Transform</translation>
+        </message>
+        <message>
+            <source>Transform includes rotation and both flips</source>
+            <translation>Transform includes rotation and both flips</translation>
         </message>
         <message>
             <source>Translate selected text</source>

@@ -15,9 +15,9 @@ pub use snow_draw_engine_core::arrow::{
 pub use snow_draw_engine_core::*;
 pub use snow_draw_engine_display::*;
 pub use snow_draw_engine_document::{
-    AngleAnnotation, AngleType, AngleUnit, CanvasFilterType, DistanceAnnotation, DistanceUnit,
-    ElementId, FillStyle, HighlightShape, InkBox, SerialNumberType, SpotlightConfig, SymbolType,
-    TextData, TextHorizontalAlign, TextLayoutSize, TextVerticalAlign, WatermarkConfig,
+    AngleAnnotation, AngleType, AngleUnit, CanvasFilterType, CanvasOrientation, DistanceAnnotation,
+    DistanceUnit, ElementId, FillStyle, HighlightShape, InkBox, SerialNumberType, SpotlightConfig,
+    SymbolType, TextData, TextHorizontalAlign, TextLayoutSize, TextVerticalAlign, WatermarkConfig,
     WatermarkTemplateApplicationTime, normalize_font_family,
 };
 pub use snow_draw_engine_editor::{

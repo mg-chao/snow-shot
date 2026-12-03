@@ -3426,6 +3426,10 @@
             <translation>Значок</translation>
         </message>
         <message>
+            <source>Ignore image processing on export</source>
+            <translation>Игнорировать обработку изображения при экспорте</translation>
+        </message>
+        <message>
             <source>Image and document files</source>
             <translation>Файлы изображений и документов</translation>
         </message>
@@ -3456,6 +3460,10 @@
         <message>
             <source>Image format</source>
             <translation>Формат изображения</translation>
+        </message>
+        <message>
+            <source>Image processing options</source>
+            <translation>Параметры обработки изображения</translation>
         </message>
         <message>
             <source>Image quality</source>
@@ -3952,6 +3960,10 @@
         <message>
             <source>Only when displayed</source>
             <translation>Только при отображении</translation>
+        </message>
+        <message>
+            <source>Opacity</source>
+            <translation>Непрозрачность</translation>
         </message>
         <message>
             <source>Open a canvas on the current display or toggle click-through</source>
@@ -4628,6 +4640,10 @@
         <message>
             <source>Saved screenshots</source>
             <translation>Сохранённые скриншоты</translation>
+        </message>
+        <message>
+            <source>Scale</source>
+            <translation>Масштаб</translation>
         </message>
         <message>
             <source>Scale down to 28.6% (350%)</source>
@@ -5540,6 +5556,14 @@
         <message>
             <source>Top right</source>
             <translation>Сверху справа</translation>
+        </message>
+        <message>
+            <source>Transform</source>
+            <translation>Преобразование</translation>
+        </message>
+        <message>
+            <source>Transform includes rotation and both flips</source>
+            <translation>Преобразование включает поворот и отражение по обеим осям</translation>
         </message>
         <message>
             <source>Translate selected text</source>

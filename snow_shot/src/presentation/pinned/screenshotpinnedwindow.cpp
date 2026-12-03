@@ -20,7 +20,7 @@
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "screenshotpinnedaccessibility.h"
 #include "snow_shot/presentation/screenshotquicktextannotationtoolbar.h"
-#include "screenshotpinnedcropgeometry.h"
+#include "screenshotpinnedexportgeometry.h"
 #include "snow_shot/presentation/livewindowsource.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #ifdef Q_OS_WIN
@@ -355,17 +355,17 @@ constexpr auto kModelDownloadMessageKey = "screenshot-pinned-model-download-stat
 constexpr auto kFullTextCopyMessageKey = "screenshot-pinned-ocr-copy";
 constexpr auto kOcrTooLargeDescription = "Image size is too large";
 
-struct PinnedExportAppearance final {
-    ScreenshotResultStyle resultStyle;
-    qreal outputOpacity = 1.0;
-};
-
-PinnedExportAppearance pinnedExportAppearance(const ScreenshotResultStyle& sourceStyle,
-                                              int opacityPercent, qreal renderScale) {
-    PinnedExportAppearance appearance;
-    appearance.resultStyle = ScreenshotResultCompositor::scaledStyle(sourceStyle, renderScale);
-    appearance.outputOpacity = qBound(0, opacityPercent, 100) / 100.0;
-    return appearance;
+void reprojectPinnedRecognitionImage(ScreenshotRecognitionImageSnapshot& snapshot,
+                                     const QTransform& displayedToExportCanvas) {
+    if (displayedToExportCanvas.isIdentity())
+        return;
+    for (auto& line : snapshot.lines) {
+        line.quad = displayedToExportCanvas.map(line.quad);
+        for (auto& quad : line.sourceLineQuads)
+            quad = displayedToExportCanvas.map(quad);
+    }
+    if (!snapshot.filteredImage.isNull())
+        snapshot.filteredToCanvas = displayedToExportCanvas;
 }
 
 enum class PinPaintMode {
@@ -2681,24 +2681,30 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     m_canvas->setInteractionEnabled(false);
 
     m_screenshotRenderer->setImageSource(m_imageSource);
-    if (config.restorePersistentState && !m_imageTransform.isIdentity() &&
-        !m_originalImage.isNull()) {
-        if (animatedImage()) {
+    if (config.restorePersistentState && !m_originalImage.isNull() &&
+        (!m_imageTransform.isIdentity() ||
+         (config.persistedContentCanvasRect.isValid() &&
+          config.persistedContentCanvasRect != m_canvasSourceRect))) {
+        // Older pins can have different pixel densities on the two canvas axes.
+        // Their persisted drawing coordinates belong to this exact displayed frame.
+        const QRectF displayedCanvas =
+            screenshot_pinned_export::geometry(m_originalImage.size(), m_canvasSourceRect,
+                                               config.persistedContentCanvasRect, m_imageTransform,
+                                               {}, false)
+                .canvas;
+        if (animatedImage() && !m_imageTransform.isIdentity()) {
             if (config.initialPreparedAnimationFrame.isNull() ||
                 config.initialPreparedAnimationTransform != m_imageTransform) {
                 finishPresentation(false);
                 return false;
             }
             m_transformedImage = config.initialPreparedAnimationFrame;
-            const qreal scaleX = m_canvasSourceRect.width() / m_originalImage.width();
-            const qreal scaleY = m_canvasSourceRect.height() / m_originalImage.height();
-            m_backgroundCanvasRect.setSize(
-                QSizeF(m_transformedImage.width() * scaleX, m_transformedImage.height() * scaleY));
+            m_backgroundCanvasRect = displayedCanvas;
             const qreal effect = m_resultStyle.effectWidth();
             m_resultSurfaceCanvasRect =
                 m_backgroundCanvasRect.adjusted(-effect, -effect, effect, effect);
         } else {
-            rebuildTransformedImage();
+            rebuildTransformedImage(displayedCanvas);
         }
         m_imageSource =
             ScreenshotImageSource::fromImage(m_transformedImage, m_backgroundCanvasRect);
@@ -6322,19 +6328,19 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
                 if (!m_recognitionContent || !m_screenshotRenderer || m_transformedImage.isNull() ||
                     m_backgroundCanvasRect.isEmpty())
                     return {};
-                const qreal scale = m_transformedImage.width() / m_backgroundCanvasRect.width();
-                const auto appearance =
-                    pinnedExportAppearance(m_resultStyle, m_opacityPercent, scale);
+                const auto options = snow_shot::storage::pinnedImageExportOptions();
+                const auto background = exportBackground(options.ignoreTransform);
                 auto snapshot = m_recognitionContent->imageSnapshot(
-                    m_transformedImage, m_backgroundCanvasRect,
+                    background.image, background.canvasRect,
                     m_screenshotRenderer->ocrFilteredImage(),
                     m_screenshotRenderer->ocrFilteredCanvasRect(), m_resultStyle, true);
                 if (!snapshot)
                     return {};
-                snapshot->outputOpacity = appearance.outputOpacity;
-                snapshot->textAnnotations = textAnnotationSnapshot();
-                if (m_cropRect)
-                    snapshot->visibleCanvasRect = visibleCanvasRect();
+                reprojectPinnedRecognitionImage(*snapshot, background.displayedToExportCanvas);
+                snapshot->outputOpacity = options.ignoreOpacity ? 1.0 : m_opacityPercent / 100.0;
+                snapshot->textAnnotations =
+                    textAnnotationSnapshot(background.displayedToExportCanvas);
+                snapshot->visibleCanvasRect = background.crop;
                 return renderScreenshotRecognitionImage(*snapshot);
             },
             {},
@@ -6797,8 +6803,6 @@ ScreenshotExportSource
 ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportSource request,
                                                  ScreenshotPinnedImageSnapshot& snapshot,
                                                  bool recognitionImage) {
-    if (m_cropRect)
-        request.visibleCanvasRect = exportVisibleCanvasRect();
     const auto applyPlan = [&](const ScreenshotPinnedViewportRenderPlan& plan) {
         snapshot.outputSize = plan.outputSize();
         snapshot.renderingBytes = plan.workingBytes;
@@ -6835,7 +6839,8 @@ ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportS
     stream << request.visibleCanvasRect.has_value() << request.visibleCanvasRect.value_or(QRectF());
     stream << !request.textAnnotations.empty();
     stream << revision << request.backgroundCanvasRect << request.contentPixelSize
-           << encodeScreenshotResultStyle(request.resultStyle) << request.outputOpacity;
+           << encodeScreenshotResultStyle(request.resultStyle) << request.outputOpacity
+           << request.documentToCanvas;
     if (!m_pinnedRenderCache) {
         m_pinnedRenderCache = std::make_unique<PinnedRenderCache>();
         m_pinnedRenderCache->revision = revision;
@@ -6899,14 +6904,32 @@ ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportS
 
 std::shared_ptr<ScreenshotExportArtifact>
 ScreenshotPinnedWindow::viewportArtifact(ViewportExportMode mode) {
-    auto snapshot = renderedImageSnapshot(mode);
+    return viewportArtifact(mode, snow_shot::storage::pinnedImageExportOptions());
+}
+
+std::shared_ptr<ScreenshotExportArtifact>
+ScreenshotPinnedWindow::viewportArtifact(ViewportExportMode mode, ExportOptions options) {
+    auto snapshot = renderedImageSnapshot(mode, options);
     return snapshot.source.isValid()
                ? std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source))
                : nullptr;
 }
 
-ScreenshotPinnedImageSnapshot
-ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode) {
+ScreenshotPinnedWindow::ExportBackground
+ScreenshotPinnedWindow::exportBackground(bool ignoreTransform) const {
+    const auto displayed = m_animationTransformSnapshot
+                               ? m_animationTransformSnapshot->backgroundRect
+                               : m_backgroundCanvasRect;
+    const auto transform =
+        m_animationTransformSnapshot ? m_animationTransformSnapshot->transform : m_imageTransform;
+    const auto geometry = screenshot_pinned_export::geometry(
+        m_originalPixelSize, m_canvasSourceRect, displayed, transform, m_cropRect, ignoreTransform);
+    return {ignoreTransform && !transform.isIdentity() ? m_originalImage : m_transformedImage,
+            geometry.canvas, geometry.orientation, geometry.displayedToCanvas, geometry.crop};
+}
+
+ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode,
+                                                                            ExportOptions options) {
     ScreenshotPinnedImageSnapshot snapshot;
     snapshot.label = m_persistenceId;
     snapshot.originalFileName = QFileInfo(m_originalClipboardContent.localFilePath).fileName();
@@ -6918,9 +6941,11 @@ ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode) {
     };
     if (m_closing || m_destroying)
         return fail();
-    const bool sourceResolution = mode == ViewportExportMode::SourceResolution;
+    options.ignoreScale |= mode == ViewportExportMode::SourceResolution;
+    options.ignoreOpacity |= mode == ViewportExportMode::SourceResolution ||
+                             mode == ViewportExportMode::RecognitionBackground;
     if (isLiveWindow()) {
-        snapshot.source = liveExportSource(mode, snapshot.outputSize);
+        snapshot.source = liveExportSource(options, snapshot.outputSize);
         return snapshot.source.isValid() ? snapshot : fail();
     }
     if (!m_firstContentFramePublished || m_transformedImage.isNull()) {
@@ -6943,77 +6968,90 @@ ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode) {
             m_presentationGeneration != generation || m_contentReplacementGeneration != replacement)
             return fail();
     }
-    const QRectF backgroundRect = m_animationTransformSnapshot
-                                      ? m_animationTransformSnapshot->backgroundRect
-                                      : m_backgroundCanvasRect;
+    const auto displayed = exportBackground(false);
+    const bool recognitionVisible = includeViewportRecognition && m_recognitionSession &&
+                                    m_recognitionContent && m_recognitionSession->active() &&
+                                    !m_recognitionSession->showOriginalImage() &&
+                                    !m_hiddenTextSelection;
+    auto viewportOverlay =
+        recognitionVisible
+            ? m_recognitionContent->imageSnapshot(displayed.image, displayed.canvasRect,
+                                                  m_screenshotRenderer->ocrFilteredImage(),
+                                                  m_screenshotRenderer->ocrFilteredCanvasRect(), {})
+            : std::nullopt;
+    // Tables and text editors paint their own viewport independently of image orientation.
+    const bool widgetPresentation = recognitionVisible && !viewportOverlay;
+    const auto background =
+        options.ignoreTransform && !widgetPresentation ? exportBackground(true) : displayed;
+    const auto& backgroundRect = background.canvasRect;
     const QRectF surfaceRect = m_animationTransformSnapshot
                                    ? m_animationTransformSnapshot->surfaceRect
                                    : m_resultSurfaceCanvasRect;
-    const QTransform imageTransform =
-        m_animationTransformSnapshot ? m_animationTransformSnapshot->transform : m_imageTransform;
-    if (surfaceRect.isEmpty() || backgroundRect.isEmpty()) {
+    if (surfaceRect.isEmpty() || backgroundRect.isEmpty() || background.image.isNull()) {
         return fail();
     }
     // m_scalePercent retains the expanded geometry while a pin is a thumbnail.
-    const qreal surfaceScale =
-        sourceResolution ? m_transformedImage.width() / backgroundRect.width()
-                         : screenshotPinnedRenderScale(m_scalePercent, m_transformedImage.size(),
-                                                       backgroundRect);
-    if (!(surfaceScale > 0.0)) {
+    const auto appearance = screenshot_pinned_export::appearance(
+        background.image.size(), backgroundRect, m_scalePercent, m_opacityPercent, m_resultStyle,
+        options);
+    if (!appearance)
         return fail();
-    }
-    const QSize contentPixelSize =
-        sourceResolution ? m_transformedImage.size()
-                         : QSize(std::max(1, qRound(backgroundRect.width() * surfaceScale)),
-                                 std::max(1, qRound(backgroundRect.height() * surfaceScale)));
-    const bool applyOpacity =
-        mode != ViewportExportMode::RecognitionBackground && !sourceResolution;
-    const PinnedExportAppearance appearance =
-        pinnedExportAppearance(m_resultStyle, applyOpacity ? m_opacityPercent : 100, surfaceScale);
+    const auto surfaceScale = appearance->scale;
+    const QSize contentPixelSize = appearance->pixels;
     const auto captureRecognitionImage =
         [&]() -> std::optional<ScreenshotRecognitionImageSnapshot> {
         if (mode != ViewportExportMode::ImageOutput || !m_recognitionSession ||
             !m_screenshotRenderer)
             return std::nullopt;
         return m_recognitionSession->imageExportSnapshot(
-            m_transformedImage, backgroundRect, m_screenshotRenderer->ocrFilteredImage(),
+            background.image, backgroundRect, m_screenshotRenderer->ocrFilteredImage(),
             m_screenshotRenderer->ocrFilteredCanvasRect());
     };
     auto recognitionImage = captureRecognitionImage();
     ScreenshotPinnedViewportExportSource request{
         {},
-        m_transformedImage,
+        background.image,
         backgroundRect,
         contentPixelSize,
-        appearance.resultStyle,
+        appearance->style,
         animatedImage() || recognitionImage ? decltype(m_runtime.smartEraseSnapshot()){}
                                             : m_runtime.smartEraseSnapshot(),
-        appearance.outputOpacity,
+        appearance->opacity,
     };
-    const QRect geometry = m_animationTransformSnapshot
-                               ? m_animationTransformSnapshot->contentGeometry
-                               : (hideToTopActive() ? m_hideToTop->shownGeometry()
-                                                    : authoritativeContentNativeGeometry());
+    request.visibleCanvasRect = background.crop;
+    request.documentToCanvas = background.displayedToExportCanvas;
+    if (!request.documentToCanvas.isIdentity() && !animatedImage() && !recognitionImage &&
+        m_runtime.usesImageSampling()) {
+        request.samplingSources.append({displayed.image, displayed.canvasRect});
+    }
+    QRect geometry = m_animationTransformSnapshot
+                         ? m_animationTransformSnapshot->contentGeometry
+                         : (hideToTopActive() ? m_hideToTop->shownGeometry()
+                                              : authoritativeContentNativeGeometry());
+    const int quarterTurns =
+        m_animationTransformSnapshot ? m_animationTransformSnapshot->quarterTurns : m_quarterTurns;
+    if (!request.documentToCanvas.isIdentity() && quarterTurns % 2 != 0)
+        geometry.setSize(geometry.size().transposed());
     request.clipboardPlacement =
         screenshotClipboardSelectionPlacement(geometry, geometry.size(), screen());
     ScreenshotClipboardAppearance clipboardAppearance;
     clipboardAppearance.rasterSize =
-        ScreenshotResultCompositor::layoutForContent(contentPixelSize, appearance.resultStyle)
+        ScreenshotResultCompositor::layoutForContent(contentPixelSize, appearance->style)
             .outputRect.size();
     clipboardAppearance.checkerboardEnabled = m_checkerboardEnabled.value_or(false);
     clipboardAppearance.showBorder = m_showBorder;
     clipboardAppearance.showShadow = m_showShadow;
-    if (appearance.resultStyle.cornerRadius > 0 || appearance.resultStyle.effectWidth() > 0 ||
-        appearance.resultStyle.region) {
+    if (appearance->style.cornerRadius > 0 || appearance->style.effectWidth() > 0 ||
+        appearance->style.region) {
         clipboardAppearance.borderAppearance =
-            screenshotSelectionBorderAppearance(contentPixelSize, appearance.resultStyle);
+            screenshotSelectionBorderAppearance(contentPixelSize, appearance->style);
     } else if (m_borderAppearance && !m_originalPixelSize.isEmpty()) {
         auto border = *m_borderAppearance;
         QTransform sourceScale;
         sourceScale.scale(qreal(m_originalPixelSize.width()) / border.sourceSize.width(),
                           qreal(m_originalPixelSize.height()) / border.sourceSize.height());
-        const auto rotation = QImage::trueMatrix(imageTransform, m_originalPixelSize.width(),
-                                                 m_originalPixelSize.height());
+        const auto rotation = QImage::trueMatrix(
+            background.imageTransform, m_originalPixelSize.width(), m_originalPixelSize.height());
         const auto transformed = rotation.mapRect(QRectF(QPointF(), QSizeF(m_originalPixelSize)));
         QTransform outputScale;
         outputScale.scale(contentPixelSize.width() / transformed.width(),
@@ -7041,40 +7079,37 @@ ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode) {
         border.contentRect = contentRect;
         clipboardAppearance.borderAppearance = std::move(border);
     }
-    if (m_cropRect) {
-        clipboardAppearance.rasterSize =
-            QSize(std::max(1, qRound(exportVisibleCanvasRect().width() * surfaceScale)),
-                  std::max(1, qRound(exportVisibleCanvasRect().height() * surfaceScale)));
+    if (background.crop) {
         clipboardAppearance.borderAppearance.reset();
     }
     request.clipboardAppearance = std::move(clipboardAppearance);
     if (recognitionImage) {
-        if (!recognitionImage->lines.isEmpty() || !recognitionImage->filteredImage.isNull())
+        if (!recognitionImage->lines.isEmpty() || !recognitionImage->filteredImage.isNull()) {
+            reprojectPinnedRecognitionImage(*recognitionImage, background.displayedToExportCanvas);
             request.recognitionOverlay = std::move(*recognitionImage);
+        }
     } else if (mode != ViewportExportMode::RecognitionBackground) {
-        request.textAnnotations = textAnnotationSnapshot();
-        const bool recognitionVisible = includeViewportRecognition && m_recognitionSession &&
-                                        m_recognitionContent && m_recognitionSession->active() &&
-                                        !m_recognitionSession->showOriginalImage();
-        if (recognitionVisible && !m_hiddenTextSelection) {
-            auto overlay = m_recognitionContent->imageSnapshot(
-                m_transformedImage, backgroundRect, m_screenshotRenderer->ocrFilteredImage(),
-                m_screenshotRenderer->ocrFilteredCanvasRect(), {});
-            if (overlay) {
+        request.textAnnotations = textAnnotationSnapshot(background.displayedToExportCanvas);
+        if (recognitionVisible) {
+            if (viewportOverlay) {
+                viewportOverlay->image = background.image;
+                viewportOverlay->canvasRect = backgroundRect;
                 // Text marks have their own shared layer and must be painted only once.
-                overlay->textAnnotations = {};
-                request.recognitionOverlay = std::move(*overlay);
+                viewportOverlay->textAnnotations = {};
+                reprojectPinnedRecognitionImage(*viewportOverlay,
+                                                background.displayedToExportCanvas);
+                request.recognitionOverlay = std::move(*viewportOverlay);
                 if (request.recognitionOverlay->filteredImage.isNull() &&
                     m_originalOcrPresentation) {
-                    const auto preparation = captureScreenshotPinnedRenderPreparation(this);
+                    const auto preparation =
+                        captureScreenshotPinnedRenderPreparation(this, options);
                     const auto image = m_originalImage;
                     const auto bounds = m_canvasSourceRect;
                     const auto originalLines = m_originalOcrPresentation->lines;
-                    const auto displayImage = m_transformedImage;
                     request.prepareRecognitionOverlay =
-                        [preparation, image, bounds, originalLines,
-                         displayImage](ScreenshotRecognitionImageSnapshot& output,
-                                       const std::function<bool()>& cancelled) {
+                        [preparation, image, bounds, originalLines](
+                            ScreenshotRecognitionImageSnapshot& output, const QImage& displayImage,
+                            const std::function<bool()>& cancelled) {
                             ScreenshotOcrPresentation original;
                             original.lines = originalLines;
                             prepareScreenshotOcrTextColors(original, image, bounds);
@@ -7102,14 +7137,14 @@ ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode) {
                 }
             } else {
                 // Widget-only presentations are frozen before a worker can observe edits.
-                const QRectF rect = m_cropRect ? exportVisibleCanvasRect() : backgroundRect;
+                const QRectF rect = background.crop.value_or(backgroundRect);
                 const QSize size(std::max(1, qRound(rect.width() * surfaceScale)),
                                  std::max(1, qRound(rect.height() * surfaceScale)));
                 QImage image = snow_shot::presentation::captureImageStitchingImage(
                     size,
                     [&] {
                         return m_recognitionContent->printViewportSnapshot(
-                            m_transformedImage, backgroundRect,
+                            background.image, backgroundRect,
                             m_screenshotRenderer->ocrFilteredImage(),
                             m_screenshotRenderer->ocrFilteredCanvasRect(), 1.0, size,
                             request.textAnnotations);
@@ -7126,25 +7161,23 @@ ScreenshotPinnedWindow::renderedImageSnapshot(ViewportExportMode mode) {
             }
         }
     }
-    if (m_cropRect)
-        request.visibleCanvasRect = exportVisibleCanvasRect();
     snapshot.source =
         cachedPinnedExportSource(std::move(request), snapshot, recognitionImage.has_value());
     return snapshot.source.isValid() ? snapshot : fail();
 }
 
-void ScreenshotPinnedWindow::beginExportDrag() {
+void ScreenshotPinnedWindow::beginExportDrag(ExportOptions options) {
     if (!m_exportDragOrigin || m_closing)
         return;
     if (m_originalImage.isNull()) {
         m_exportDragPreparing = true;
         const auto generation = m_exportDragGeneration;
-        requestMaterializedImage([this, generation](bool succeeded) {
+        requestMaterializedImage([this, generation, options](bool succeeded) {
             if (generation != m_exportDragGeneration)
                 return;
             m_exportDragPreparing = false;
             if (succeeded && !m_exportDragAborted)
-                beginExportDrag();
+                beginExportDrag(options);
             else
                 cancelExportDrag();
         });
@@ -7153,7 +7186,7 @@ void ScreenshotPinnedWindow::beginExportDrag() {
     // Committing a pending edit can invalidate exports. Establish the new gesture
     // only after viewportArtifact has committed and captured that edit.
     const auto origin = m_exportDragOrigin;
-    auto artifact = viewportArtifact();
+    auto artifact = viewportArtifact(ViewportExportMode::Complete, options);
     if (!artifact) {
         cancelExportDrag();
         return;
@@ -7388,14 +7421,22 @@ void ScreenshotPinnedWindow::copyOriginalImage(
 
 void ScreenshotPinnedWindow::requestRenderedImageSnapshot(
     std::function<void(ScreenshotPinnedImageSnapshot)> ready, ScreenshotPinnedRenderMode mode) {
+    requestRenderedImageSnapshot(std::move(ready), mode,
+                                 snow_shot::storage::pinnedImageExportOptions());
+}
+
+void ScreenshotPinnedWindow::requestRenderedImageSnapshot(
+    std::function<void(ScreenshotPinnedImageSnapshot)> ready, ScreenshotPinnedRenderMode mode,
+    ExportOptions options) {
     requestViewportSnapshot(mode == ScreenshotPinnedRenderMode::SourceResolution
                                 ? ViewportExportMode::SourceResolution
                                 : ViewportExportMode::Complete,
-                            std::move(ready));
+                            std::move(ready), options);
 }
 
 void ScreenshotPinnedWindow::requestViewportSnapshot(
-    ViewportExportMode mode, std::function<void(ScreenshotPinnedImageSnapshot)> ready) {
+    ViewportExportMode mode, std::function<void(ScreenshotPinnedImageSnapshot)> ready,
+    ExportOptions options) {
     if (!ready)
         return;
     struct Pending final {
@@ -7428,9 +7469,7 @@ void ScreenshotPinnedWindow::requestViewportSnapshot(
     // Ready pins, including animations, freeze their published frame immediately.
     if (isLiveWindow() ||
         (!m_imageLoader && !m_originalImage.isNull() && m_firstContentFramePublished)) {
-        finish(renderedImageSnapshot(isLiveWindow() && mode == ViewportExportMode::ImageOutput
-                                         ? ViewportExportMode::Complete
-                                         : mode));
+        finish(renderedImageSnapshot(mode, options));
         return;
     }
     // A pin that needs materialization has no displayed recognition pixels to freeze.
@@ -7442,7 +7481,7 @@ void ScreenshotPinnedWindow::requestViewportSnapshot(
     const auto generation = m_presentationGeneration;
     const auto replacement = m_contentReplacementGeneration;
     const QPointer<ScreenshotPinnedWindow> receiver(this);
-    auto materialized = [receiver, pending, generation, replacement, exportMode, finish,
+    auto materialized = [receiver, pending, generation, replacement, exportMode, options, finish,
                          fail](bool success) {
         if (!pending->ready)
             return;
@@ -7452,7 +7491,7 @@ void ScreenshotPinnedWindow::requestViewportSnapshot(
             fail();
             return;
         }
-        finish(receiver->renderedImageSnapshot(exportMode));
+        finish(receiver->renderedImageSnapshot(exportMode, options));
     };
     if (!m_imageLoader && !m_originalImage.isNull() && m_firstFramePaintPending) {
         m_materializationCallbacks.push_back(std::move(materialized));
@@ -7464,11 +7503,13 @@ void ScreenshotPinnedWindow::requestViewportSnapshot(
 ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::stitchingSnapshot() {
     if (isLiveWindow())
         return {};
-    return renderedImageSnapshot();
+    return renderedImageSnapshot(ViewportExportMode::Complete,
+                                 snow_shot::storage::pinnedImageExportOptions());
 }
 
 ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::splittingSnapshot() {
-    auto snapshot = renderedImageSnapshot(ViewportExportMode::SourceResolution);
+    auto snapshot = renderedImageSnapshot(ViewportExportMode::SourceResolution,
+                                          snow_shot::storage::pinnedImageExportOptions());
     if (!snapshot.error.isEmpty())
         snapshot.error = QCoreApplication::translate(
             "ImageSplitWindow",
@@ -7483,12 +7524,19 @@ std::shared_ptr<ScreenshotExportArtifact> ScreenshotPinnedWindow::fileSaveArtifa
 
 void ScreenshotPinnedWindow::requestImageOutputArtifact(
     std::function<void(std::shared_ptr<ScreenshotExportArtifact>)> ready) {
+    requestImageOutputArtifact(std::move(ready), snow_shot::storage::pinnedImageExportOptions());
+}
+
+void ScreenshotPinnedWindow::requestImageOutputArtifact(
+    std::function<void(std::shared_ptr<ScreenshotExportArtifact>)> ready, ExportOptions options) {
     requestViewportSnapshot(
-        ViewportExportMode::ImageOutput, [ready = std::move(ready)](auto snapshot) {
+        ViewportExportMode::ImageOutput,
+        [ready = std::move(ready)](auto snapshot) {
             ready(snapshot.source.isValid()
                       ? std::make_shared<ScreenshotExportArtifact>(std::move(snapshot.source))
                       : nullptr);
-        });
+        },
+        options);
 }
 
 bool ScreenshotPinnedWindow::imageEditingOutputAvailable() const {
@@ -8689,21 +8737,7 @@ bool ScreenshotPinnedWindow::applyImageOperation(const QTransform& operation,
     }
     if (!restoreFromThumbnailImmediately())
         return false;
-    const QPolygonF sourceQuad({
-        QPointF(0.0, 0.0),
-        QPointF(m_originalImage.width(), 0.0),
-        QPointF(m_originalImage.width(), m_originalImage.height()),
-        QPointF(0.0, m_originalImage.height()),
-    });
-    QPolygonF targetQuad;
-    targetQuad.reserve(sourceQuad.size());
-    for (const QPointF& point : sourceQuad) {
-        targetQuad.push_back(operation.map(contentReplacementTransform().map(point)));
-    }
-    QTransform combined;
-    if (!QTransform::quadToQuad(sourceQuad, targetQuad, combined)) {
-        return false;
-    }
+    const QTransform combined = contentReplacementTransform() * operation;
     const int priorQuarterTurns =
         m_requestedAnimationTransform ? m_requestedAnimationQuarterTurns : m_quarterTurns;
     const int quarterTurns = ((priorQuarterTurns + quarterTurnDelta) % 4 + 4) % 4;
@@ -8775,9 +8809,22 @@ bool ScreenshotPinnedWindow::applyImageTransform(const QTransform& transform, in
             });
         return true;
     }
-    if (!commitImageTransformGeometry(transform, quarterTurns))
+    if (m_canvas && !m_canvas->resetEditingStatePreservingTool())
         return false;
-    rebuildTransformedImage();
+    // Change the drawing axes only on an actual image operation. Restored documents
+    // already use the display orientation persisted with their pin.
+    const auto linear = [](const QTransform& t) {
+        return QTransform(t.m11(), t.m12(), t.m21(), t.m22(), 0, 0);
+    };
+    const QTransform axes = linear(m_imageTransform).inverted() * linear(transform);
+    const QPointF offset =
+        m_backgroundCanvasRect.topLeft() - axes.mapRect(m_backgroundCanvasRect).topLeft();
+    const auto reorient = axes * QTransform::fromTranslate(offset.x(), offset.y());
+    const QRectF displayedCanvas = reorient.mapRect(m_backgroundCanvasRect);
+    if (!m_runtime.reorientDocument(
+            reorient, [&] { return commitImageTransformGeometry(transform, quarterTurns); }))
+        return false;
+    rebuildTransformedImage(displayedCanvas);
     updateCanvasViewport();
     updateControlsGeometry();
     if (m_editController != nullptr) {
@@ -8931,15 +8978,15 @@ QRect ScreenshotPinnedWindow::imageTransformGeometry(int quarterTurns) const {
     return snow_shot::presentation::pinnedOuterRect(target);
 }
 
-void ScreenshotPinnedWindow::rebuildTransformedImage() {
+void ScreenshotPinnedWindow::rebuildTransformedImage(QRectF displayedCanvas) {
     if (isLiveWindow()) {
         installLiveFrame(m_originalImage);
         return;
     }
     if (m_originalImage.isNull()) {
-        requestMaterializedImage([this](bool succeeded) {
+        requestMaterializedImage([this, displayedCanvas](bool succeeded) {
             if (succeeded && !m_closing) {
-                rebuildTransformedImage();
+                rebuildTransformedImage(displayedCanvas);
             }
         });
         return;
@@ -8949,13 +8996,7 @@ void ScreenshotPinnedWindow::rebuildTransformedImage() {
     m_transformedImage =
         snowCanvasTransformImage(m_originalImage, m_imageTransform, Qt::SmoothTransformation);
     m_transformedImage = ScreenshotResultCompositor::normalizeImage(m_transformedImage);
-    const qreal scaleX =
-        m_originalImage.width() > 0 ? m_canvasSourceRect.width() / m_originalImage.width() : 1.0;
-    const qreal scaleY =
-        m_originalImage.height() > 0 ? m_canvasSourceRect.height() / m_originalImage.height() : 1.0;
-    m_backgroundCanvasRect =
-        QRectF(m_canvasSourceRect.topLeft(),
-               QSizeF(m_transformedImage.width() * scaleX, m_transformedImage.height() * scaleY));
+    m_backgroundCanvasRect = displayedCanvas;
     const qreal effect = m_resultStyle.effectWidth();
     m_resultSurfaceCanvasRect = m_backgroundCanvasRect.adjusted(-effect, -effect, effect, effect);
     m_imageSource = ScreenshotImageSource::fromImage(m_transformedImage, m_backgroundCanvasRect);
@@ -11267,7 +11308,7 @@ void ScreenshotPinnedWindow::refreshColorSwatch() {
     m_imageSource = ScreenshotImageSource::fromImage(m_originalImage, m_canvasSourceRect);
     m_originalClipboardContent.textStyle->backgroundColor = style.background;
     m_originalClipboardContent.textStyle->textColor = style.foreground;
-    rebuildTransformedImage();
+    rebuildTransformedImage(m_backgroundCanvasRect);
     if (m_recognitionTargetReady && m_recognitionSession) {
         const QPointer<ScreenshotPinnedWindow> lifetime(this);
         m_recognitionSession->refreshFormattedTarget(m_originalImage, m_formattedTextDocument);

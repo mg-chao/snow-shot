@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/screenshottextannotationrenderer.h"
 #include "snow_shot/presentation/screenshottextannotationgeometry.h"
+#include "snow_shot/image/screenshotdisplayimage.h"
 #include "snow_draw_engine_qt/snow_canvas_image.h"
 #include "snow_draw_engine_qt/snow_canvas_path_geometry.h"
 #include <QPainter>
@@ -599,11 +600,14 @@ QImage renderScreenshotTextAnnotations(const QImage& image, const QRectF& backgr
         return image;
     if (image.isNull() || backgroundCanvasRect.isEmpty())
         return {};
-    QImage result =
-        image.depth() < 8 ? image.convertToFormat(QImage::Format_ARGB32_Premultiplied) : image;
-    if (!snowCanvasDetachImage(result))
+    // Preserve the precision of editable RGB images. Paletted sources need a
+    // true-color surface for the annotation colors.
+    const auto format = image.format() <= QImage::Format_Indexed8
+                            ? QImage::Format_ARGB32_Premultiplied
+                            : image.format();
+    QImage result = snow_shot::image::normalizeScreenshotDisplayImage(image, format);
+    if (result.isNull() || !snowCanvasDetachImage(result))
         return {};
-    result.setDevicePixelRatio(1.0);
     QPainter painter(&result);
     if (!painter.isActive())
         return {};

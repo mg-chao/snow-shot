@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/screenshottextannotationgeometry.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include <QApplication>
+#include <QColorSpace>
 #include <QFontDatabase>
 #include <QPainter>
 #include <QTextDocument>
@@ -41,6 +42,14 @@ void highlightingUsesMultiplyAndLeavesSourceUntouched() {
             "text highlighting matches canvas multiply blending without covering black glyphs");
     require(original.pixelColor(12, 12) == QColor(200, 160, 120),
             "rendering keeps the shared original raster pristine");
+
+    QImage linear = original.convertToFormat(QImage::Format_RGBA64_Premultiplied);
+    linear.setColorSpace(QColorSpace::SRgbLinear);
+    const auto annotated =
+        renderScreenshotTextAnnotations(linear, QRectF(100, 200, 40, 30), snapshot);
+    require(annotated.format() == linear.format() && annotated.colorSpace() == QColorSpace::SRgb &&
+                linear.colorSpace() == QColorSpace::SRgbLinear,
+            "wide-gamut text annotation preserves source precision while compositing in sRGB");
 }
 
 void wrappedTextProducesSeparateMarksAndScalesOrientation() {

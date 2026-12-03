@@ -4,6 +4,8 @@
 
 #include "snow_shot/presentation/screenshotexportartifact.h"
 
+#include "snow_shot/storage/pinnedimageexportoptions.h"
+
 #include <QDateTime>
 #include <functional>
 #include <optional>
@@ -23,7 +25,8 @@ struct ScreenshotPinnedImageSnapshot final {
 };
 
 // GUI-thread lookup. An absent live pin returns nullopt; a failed live snapshot retains its error.
-using ScreenshotPinnedImageSnapshotRequest = std::function<void(
-    const QString&, std::function<void(std::optional<ScreenshotPinnedImageSnapshot>)>)>;
+using ScreenshotPinnedImageSnapshotRequest =
+    std::function<void(const QString&, snow_shot::storage::PinnedImageExportOptions,
+                       std::function<void(std::optional<ScreenshotPinnedImageSnapshot>)>)>;
 
 #endif

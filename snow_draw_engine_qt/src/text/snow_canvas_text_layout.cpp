@@ -405,6 +405,8 @@ QTransform documentToViewTransform(const SnowSceneDisplayItem& item, const QPoin
     QTransform transform;
     transform.translate(centerView.x(), centerView.y());
     transform.rotate(item.rotation * kRadiansToDegrees);
+    if (item.text_mirrored)
+        transform.scale(-1, 1);
     transform.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
     transform.scale(layout.documentToViewScale(), layout.documentToViewScale());
     return transform;

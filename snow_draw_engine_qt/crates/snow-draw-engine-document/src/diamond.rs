@@ -1,4 +1,4 @@
-use crate::{HighlightShape, normalize_corner_radii};
+use crate::{HighlightShape, document_geometry::corner_radii_scale, normalize_corner_radii};
 use snow_draw_engine_core::{CornerRadii, Point};
 
 /// Diamond tips use the existing corner fields in clockwise order: top, right, bottom, left.
@@ -8,10 +8,13 @@ pub fn normalize_shape_corner_radii(
     height: f64,
     radii: CornerRadii,
 ) -> CornerRadii {
-    let radii = normalize_corner_radii(width, height, radii);
     if shape != HighlightShape::Diamond || width <= 0.0 || height <= 0.0 {
-        return radii;
+        return normalize_corner_radii(width, height, radii);
     }
+    // Preserve radii that satisfy the legacy rectangle limits in either reflected order.
+    let radii = radii.scaled(
+        corner_radii_scale(width, height, radii).max(corner_radii_scale(height, width, radii)),
+    );
     let a = width / 2.0;
     let b = height / 2.0;
     let edge = a.hypot(b);
@@ -295,13 +298,14 @@ pub fn diamond_corner_radius_limit(
     let cotangents = [b / a, a / b, b / a, a / b];
     let previous = (index + 3) % 4;
     let next = (index + 1) % 4;
-    let rect_limit = match index {
-        0 => (width - values[1]).min(height - values[3]),
-        1 => (width - values[0]).min(height - values[2]),
-        2 => (width - values[3]).min(height - values[1]),
-        _ => (width - values[2]).min(height - values[0]),
+    let rect_limit = |w: f64, h: f64| match index {
+        0 => (w - values[1]).min(h - values[3]),
+        1 => (w - values[0]).min(h - values[2]),
+        2 => (w - values[3]).min(h - values[1]),
+        _ => (w - values[2]).min(h - values[0]),
     };
-    rect_limit
+    rect_limit(width, height)
+        .max(rect_limit(height, width))
         .min((edge - values[previous] * cotangents[previous]) / cotangents[index])
         .min((edge - values[next] * cotangents[next]) / cotangents[index])
         .max(0.0)

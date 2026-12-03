@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "snow_shot/storage/settingsadapters.h"
+#include <QScopeGuard>
+
 #include "saturated_export_queue.h"
 #include "snow_shot/presentation/collagewindow.h"
 #include "snow_shot/presentation/collagewindowcoordinator.h"
@@ -1321,6 +1324,11 @@ void pinnedRecordsImportSavedPixelsAndText(const QString& directory) {
 
 void pinnedRecordsPreferCurrentSnapshots() {
     resetSettings();
+    const storage::PinToScreenSettings settings;
+    const auto previous = settings.ignoredExportImageProcessing();
+    const auto restore = qScopeGuard([&] { settings.setIgnoredExportImageProcessing(previous); });
+    require(settings.setIgnoredExportImageProcessing({QStringLiteral("opacity")}),
+            "start the batch with window opacity ignored");
     auto& repository = storage::ApplicationStorage::instance().pinnedWindows();
     QVector<QString> ids;
     for (int index = 0; index < 3; ++index) {
@@ -1332,6 +1340,7 @@ void pinnedRecordsPreferCurrentSnapshots() {
         record.canvasSourceRect = record.image.rect();
         record.contentCanvasRect = record.canvasSourceRect;
         record.surfaceCanvasRect = record.canvasSourceRect;
+        record.opacityPercent = 50;
         require(repository.upsert(record).success, "persist a stale management-page donor");
         ids.append(record.id);
     }
@@ -1339,7 +1348,11 @@ void pinnedRecordsPreferCurrentSnapshots() {
     QVector<Completion> pending;
     QStringList requested;
     ImageStitchingWindowServices services;
-    services.requestPinnedSnapshot = [&](const QString& id, Completion complete) {
+    services.requestPinnedSnapshot = [&](const QString& id,
+                                         storage::PinnedImageExportOptions options,
+                                         Completion complete) {
+        if (requested.size() < 3)
+            require(options.ignoreOpacity, "every open pin receives the original batch options");
         requested.append(id);
         pending.append(std::move(complete));
     };
@@ -1347,6 +1360,7 @@ void pinnedRecordsPreferCurrentSnapshots() {
     window.presentPinnedRecords({ids[0], ids[1], ids[2]});
     require(window.loading() && requested == QStringList{ids[0]},
             "management imports wait for each current pin snapshot");
+    require(settings.setIgnoredExportImageProcessing({}), "change preferences during lookup");
     const QImage current = image({47, 29}, Qt::yellow);
     ScreenshotPinnedImageSnapshot snapshot;
     snapshot.source = ScreenshotExportSource::fromImage(current);

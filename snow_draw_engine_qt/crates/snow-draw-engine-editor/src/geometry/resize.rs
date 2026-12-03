@@ -1,5 +1,5 @@
 use super::*;
-use snow_draw_engine_document::StrokeStyle;
+use snow_draw_engine_document::{StrokeStyle, flipped_corner_radii};
 
 pub(crate) fn clamp_resize_scale(scale: f64, min_abs: f64, allow_flip: bool) -> f64 {
     let min_abs = min_abs.max(0.0);
@@ -252,41 +252,6 @@ pub(crate) fn resized_selection_rect(
         ),
         opacity: original_rect.opacity,
     }
-}
-
-pub(crate) fn flipped_corner_radii(
-    shape: snow_draw_engine_document::HighlightShape,
-    radii: CornerRadii,
-    flip_x: bool,
-    flip_y: bool,
-) -> CornerRadii {
-    let mut flipped = radii;
-    if shape == snow_draw_engine_document::HighlightShape::Diamond {
-        if flip_x {
-            std::mem::swap(&mut flipped.top_right, &mut flipped.bottom_left);
-        }
-        if flip_y {
-            std::mem::swap(&mut flipped.top_left, &mut flipped.bottom_right);
-        }
-        return flipped;
-    }
-    if flip_x {
-        flipped = CornerRadii {
-            top_left: flipped.top_right,
-            top_right: flipped.top_left,
-            bottom_right: flipped.bottom_left,
-            bottom_left: flipped.bottom_right,
-        };
-    }
-    if flip_y {
-        flipped = CornerRadii {
-            top_left: flipped.bottom_left,
-            top_right: flipped.bottom_right,
-            bottom_right: flipped.top_right,
-            bottom_left: flipped.top_left,
-        };
-    }
-    flipped
 }
 
 const ESTIMATED_TEXT_MIN_WIDTH_EM: f64 = 0.6;

@@ -1765,6 +1765,8 @@ QVariantList BuiltInSettingsBackend::multiSelectValue(SettingsMultiSelectBinding
         for (const QString& value : storage::GlobalShortcutSettings().fullscreenDisableScope()) {
             values.push_back(value);
         }
+    } else if (binding == SettingsMultiSelectBinding::PinIgnoredExportImageProcessing) {
+        return QVariant(storage::PinToScreenSettings().ignoredExportImageProcessing()).toList();
     }
     return values;
 }
@@ -1795,6 +1797,9 @@ bool BuiltInSettingsBackend::applyMultiSelectValue(SettingsMultiSelectBinding bi
             {{kContextMenuOptionsKey, QJsonArray::fromStringList(tools)}});
     if (binding == SettingsMultiSelectBinding::FullscreenDisableScope) {
         return storage::GlobalShortcutSettings().setFullscreenDisableScope(tools);
+    }
+    if (binding == SettingsMultiSelectBinding::PinIgnoredExportImageProcessing) {
+        return storage::PinToScreenSettings().setIgnoredExportImageProcessing(tools);
     }
     return false;
 }
@@ -3129,6 +3134,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("pin_to_screen/auto_resize_window"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("pin_to_screen/auto_resize_window"))},
+            {QStringLiteral("pin_to_screen/ignore_image_processing_on_export"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("pin_to_screen/ignore_image_processing_on_export"))},
         });
     case SettingsSectionReset::FloatingToolbar:
         return resetValues({

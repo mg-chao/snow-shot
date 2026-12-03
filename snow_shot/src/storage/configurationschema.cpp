@@ -543,6 +543,9 @@ constexpr SchemaString kDefaultFullscreenDisableScope[] = {u"global_shortcuts"};
 constexpr SchemaString kFullscreenDisableScopeValues[] = {u"global_shortcuts", u"global_mouse"};
 constexpr SchemaAllowedValues kFullscreenDisableScopeAllowed = {
     kFullscreenDisableScopeValues, std::size(kFullscreenDisableScopeValues)};
+constexpr SchemaString kIgnoredPinExportProcessingValues[] = {u"opacity", u"scale", u"transform"};
+constexpr SchemaAllowedValues kIgnoredPinExportProcessingAllowed = {
+    kIgnoredPinExportProcessingValues, std::size(kIgnoredPinExportProcessingValues)};
 constexpr SchemaAllowedValues kSchemaAllowed20 = {kSchemaStrings24, std::size(kSchemaStrings24)};
 [[maybe_unused]] constexpr SchemaProperty kSchemaProperties0[] = {{u"activation_key", u"windows"},
                                                                   {u"mouse_button", u"left_drag"}};
@@ -1690,6 +1693,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"pin_to_screen/duplicate_content_action", stringDefault(u"shake_window"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed46},
     {u"pin_to_screen/auto_resize_window", booleanDefault(true), ConfigurationValueKind::Boolean},
+    {u"pin_to_screen/ignore_image_processing_on_export", emptyArrayDefault(),
+     ConfigurationValueKind::StringList, nullptr, &kIgnoredPinExportProcessingAllowed},
     {u"tray/enabled", booleanDefault(true), ConfigurationValueKind::Boolean},
     {u"tray/use_system_icon_color", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"tray/icon", stringDefault(u"default"), ConfigurationValueKind::String, nullptr,

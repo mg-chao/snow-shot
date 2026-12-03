@@ -259,6 +259,7 @@ impl CanvasView {
         let style = &draft.style;
         draft.ink_reserve = draft.layout.ink_reserve;
         let text = draw::TextData {
+            mirrored: false,
             center: draft.center,
             layout,
             rotation: draft.rotation,

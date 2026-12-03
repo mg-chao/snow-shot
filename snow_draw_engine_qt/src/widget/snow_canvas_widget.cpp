@@ -373,7 +373,10 @@ WatermarkDisplayInfo watermarkPreviewInfo(const SnowWatermarkConfig& config) {
     std::copy_n(config.font_family_utf8, SNOW_WATERMARK_FONT_FAMILY_CAPACITY,
                 displayInfo.watermark_font_family.begin());
     displayInfo.watermark_font_family_len = static_cast<std::uint16_t>(config.font_family_utf8_len);
-    displayInfo.watermark_angle = config.angle;
+    const bool canvasMirrored = config.canvas_mirrored != 0;
+    displayInfo.watermark_angle =
+        (canvasMirrored ? -config.angle : config.angle) + 90.0 * (config.canvas_quarter_turns % 4);
+    displayInfo.watermark_mirrored = (config.mirrored != 0) != canvasMirrored;
     displayInfo.watermark_gap = config.gap;
     displayInfo.watermark_opacity = config.opacity;
     displayInfo.watermark_bold = config.bold != 0;

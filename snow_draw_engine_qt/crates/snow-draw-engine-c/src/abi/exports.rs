@@ -146,6 +146,42 @@ pub unsafe extern "C" fn snow_runtime_clone_document_session_with_config_v3(
     })
 }
 
+/// # Safety
+/// Source must be a live runtime and out_runtime writable. The caller owns the new runtime.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_reoriented_document_session(
+    source: SnowRuntime,
+    turns: u8,
+    mirror: u8,
+    dx: f64,
+    dy: f64,
+    out_runtime: *mut SnowRuntime,
+) -> SnowError {
+    ffi_error(|| {
+        if source.is_null() || out_runtime.is_null() {
+            return SnowError::InvalidArgument;
+        }
+        write_out(out_runtime, std::ptr::null_mut());
+        let result =
+            snow_draw_engine::CanvasOrientation::new(turns, mirror != 0, Point::new(dx, dy))
+                .and_then(|orientation| {
+                    unsafe { &*source }
+                        .runtime
+                        .reoriented_document_session(orientation)
+                });
+        match result {
+            Ok(runtime) => {
+                write_out(
+                    out_runtime,
+                    Box::into_raw(Box::new(SnowRuntimeImpl { runtime })),
+                );
+                SnowError::Ok
+            }
+            Err(error) => SnowError::from(error),
+        }
+    })
+}
+
 /// Serializes the document/editor/history session. Call with a null buffer and zero
 /// capacity to query the required byte count.
 #[unsafe(no_mangle)]

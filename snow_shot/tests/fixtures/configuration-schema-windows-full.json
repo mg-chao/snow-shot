@@ -5081,6 +5081,20 @@
       "valueKind": "Boolean"
     },
     {
+      "allowedStringValues": [
+        "opacity",
+        "scale",
+        "transform"
+      ],
+      "defaultJsonType": 4,
+      "defaultStringIsNull": false,
+      "defaultValue": [],
+      "integerRange": null,
+      "key": "pin_to_screen/ignore_image_processing_on_export",
+      "maximumListItems": -1,
+      "valueKind": "StringList"
+    },
+    {
       "allowedStringValues": [],
       "defaultJsonType": 1,
       "defaultStringIsNull": false,

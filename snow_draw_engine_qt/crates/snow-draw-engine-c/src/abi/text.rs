@@ -123,6 +123,7 @@ pub(crate) fn active_text_draft_from_c(
         target,
         revision: 0,
         text: TextData {
+            mirrored: false,
             text_ink_reserve: draft.text_ink_reserve,
             center: Point::new(draft.center_x, draft.center_y),
             layout: TextLayoutSize::with_content(

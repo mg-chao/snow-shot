@@ -570,6 +570,9 @@ struct SnowCanvasWatermarkConfig {
     bool bold = false;
     bool italic = false;
     SnowCanvasTextHorizontalAlign horizontalAlign = SnowCanvasTextHorizontalAlign::Center;
+    bool mirrored = false;
+    quint8 canvasQuarterTurns = 0;
+    bool canvasMirrored = false;
 };
 
 inline QString snowCanvasNormalizeWatermarkLineBreaks(QString text) {
@@ -606,7 +609,9 @@ inline bool operator==(const SnowCanvasWatermarkConfig& lhs, const SnowCanvasWat
            lhs.fontFamily == rhs.fontFamily && snowCanvasExactDoubleEqual(lhs.angle, rhs.angle) &&
            snowCanvasExactDoubleEqual(lhs.gap, rhs.gap) &&
            snowCanvasExactDoubleEqual(lhs.opacity, rhs.opacity) && lhs.bold == rhs.bold &&
-           lhs.italic == rhs.italic && lhs.horizontalAlign == rhs.horizontalAlign;
+           lhs.italic == rhs.italic && lhs.horizontalAlign == rhs.horizontalAlign &&
+           lhs.mirrored == rhs.mirrored && lhs.canvasQuarterTurns == rhs.canvasQuarterTurns &&
+           lhs.canvasMirrored == rhs.canvasMirrored;
 }
 
 inline bool operator!=(const SnowCanvasWatermarkConfig& lhs, const SnowCanvasWatermarkConfig& rhs) {

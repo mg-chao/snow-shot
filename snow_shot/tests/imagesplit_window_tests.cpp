@@ -625,7 +625,7 @@ void savedPinsPreferCurrentSnapshots() {
     using Completion = std::function<void(std::optional<ScreenshotPinnedImageSnapshot>)>;
     QVector<Completion> pending;
     ImageSplitWindowServices ports;
-    ports.requestPinnedSnapshot = [&](const QString& id, Completion complete) {
+    ports.requestPinnedSnapshot = [&](const QString& id, auto, Completion complete) {
         require(id == record.id, "current split lookup keeps its requested identity");
         pending.append(std::move(complete));
     };
@@ -680,7 +680,7 @@ void currentPinRenderingMemoryIsAdmittedBeforeLoading() {
     const QImage accepted = image({3, 2}, Qt::green);
     {
         ImageSplitWindowServices ports;
-        ports.requestPinnedSnapshot = [&](const QString& id, auto complete) {
+        ports.requestPinnedSnapshot = [&](const QString& id, auto, auto complete) {
             ScreenshotPinnedImageSnapshot snapshot;
             snapshot.outputSize = accepted.size();
             if (id == QStringLiteral("styled crop")) {

@@ -104,9 +104,10 @@ pub fn distance_label(arrow: &ArrowData, layout: Option<TextLayoutSize>) -> Opti
     // Keep the 2px stroke's 20px label while damping size changes in both directions.
     let font_size = 20.0 * (arrow.stroke_width / 2.0).sqrt();
     Some(TextData {
+        mirrored: arrow.label_axes.mirrored,
         center: crate::arrow_text_anchor(arrow),
         layout: layout.unwrap_or_else(|| TextLayoutSize::new(1.0, font_size * 1.2)),
-        rotation: 0.0,
+        rotation: arrow.label_axes.rotation(),
         text: distance_label_text(arrow)?,
         color: arrow.stroke,
         font_size,

@@ -26,6 +26,7 @@ struct ScreenshotRecognitionImageSnapshot final {
     std::optional<QRectF> visibleCanvasRect = std::nullopt;
     ScreenshotTextAnnotationRenderSnapshot textAnnotations;
     bool displayedBackgroundOnly = false;
+    QTransform filteredToCanvas = {};
 };
 
 // Paints filtered pixels, recognized text and persistent marks, in that order, over an

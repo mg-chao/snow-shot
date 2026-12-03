@@ -396,6 +396,7 @@ fn arrowhead_display_dash_mode(dash_mode: ArrowheadDashMode) -> ArrowheadDisplay
 pub(crate) fn scene_item_from_text(id: ElementId, text: TextData) -> SceneDisplayItem {
     let (content_width, content_height) = text.layout.ink_or_wrap();
     SceneDisplayItem::Text(TextDisplayItem {
+        mirrored: text.mirrored,
         text_ink_reserve: text.text_ink_reserve,
         id: display_item_id(id),
         center_x: text.center.x,
@@ -430,6 +431,7 @@ pub(crate) fn scene_item_from_serial_number(
     let stroke_width = resolve_serial_number_stroke_width(&serial);
     let corner_radius = resolve_serial_number_square_corner_radius(&serial);
     SceneDisplayItem::SerialNumber(SerialNumberDisplayItem {
+        mirrored: serial.mirrored,
         id: display_item_id(id),
         center_x: serial.center.x,
         center_y: serial.center.y,
@@ -533,7 +535,8 @@ pub(crate) fn text_paint_geometry_from_display_item(text: &TextDisplayItem) -> T
         rotation: text.rotation,
         content_width: text.content_width,
         content_height: text.content_height,
-        horizontal_align: document_text_horizontal_align(text.horizontal_align),
+        horizontal_align: document_text_horizontal_align(text.horizontal_align)
+            .in_canvas(text.mirrored),
         vertical_align: document_text_vertical_align(text.vertical_align),
         has_text: !text.text.is_empty(),
         font_size: text.font_size,

@@ -7,7 +7,7 @@ use snow_draw_engine_core::{ErrorCode, Point};
 use snow_draw_engine_document::{
     DocumentDelta, DocumentRevision, ElementData, ElementId, HighlightShape, Operation,
     RectangleData, SpeechBubbleData, SpeechBubbleTail, TextData, TextLayoutSize, Transaction,
-    speech_bubble_base_width_from_point, speech_bubble_body_contains,
+    flipped_corner_radii, speech_bubble_base_width_from_point, speech_bubble_body_contains,
     speech_bubble_canvas_to_local, speech_bubble_default_tail, speech_bubble_grow_size,
     speech_bubble_local_to_canvas, speech_bubble_tail_base_points,
     speech_bubble_with_selection_rect,
