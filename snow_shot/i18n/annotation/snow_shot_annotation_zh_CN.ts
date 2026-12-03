@@ -1683,10 +1683,6 @@
             <translation>水印文本</translation>
         </message>
         <message>
-            <source>Webcam shape</source>
-            <translation>摄像头形状</translation>
-        </message>
-        <message>
             <source>Webcam size</source>
             <translation>摄像头大小</translation>
         </message>

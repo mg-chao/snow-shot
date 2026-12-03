@@ -1683,10 +1683,6 @@
             <translation>Текст водяного знака</translation>
         </message>
         <message>
-            <source>Webcam shape</source>
-            <translation>Форма веб-камеры</translation>
-        </message>
-        <message>
             <source>Webcam size</source>
             <translation>Размер веб-камеры</translation>
         </message>
