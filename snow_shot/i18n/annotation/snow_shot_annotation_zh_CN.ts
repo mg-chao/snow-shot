@@ -1263,6 +1263,10 @@
             <translation>图形</translation>
         </message>
         <message>
+            <source>Sharp magnification</source>
+            <translation>锐利放大</translation>
+        </message>
+        <message>
             <source>Show QR code</source>
             <translation>显示二维码</translation>
         </message>

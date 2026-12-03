@@ -975,6 +975,14 @@
     },
     {
       "variant": "outlined",
+      "symbol": "MagnifierSharp",
+      "name": "magnifier-sharp",
+      "source": "../src/presentation/components/icons/resources/magnifier-sharp.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "Markdown",
       "name": "markdown",
       "source": "../src/presentation/components/icons/resources/markdown.svg",
@@ -1426,14 +1434,6 @@
       "symbol": "SelectionLockAspect",
       "name": "selection-lock-aspect",
       "source": "../src/presentation/components/icons/resources/selection-lock-aspect.svg",
-      "colorModel": "monochrome",
-      "fit": "contain"
-    },
-    {
-      "variant": "outlined",
-      "symbol": "SelectionRadius",
-      "name": "selection-radius",
-      "source": "../src/presentation/components/icons/resources/selection-radius.svg",
       "colorModel": "monochrome",
       "fit": "contain"
     },

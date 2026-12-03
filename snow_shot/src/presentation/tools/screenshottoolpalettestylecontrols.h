@@ -646,6 +646,7 @@ class ScreenshotToolPaletteStyleControls final {
     QPointer<IconNumericValuePreviewButton> m_magnifierArrowRatioEditor;
     QPointer<CornerRadiusEditorButton> m_magnifierCornerRadiusEditor;
     QPointer<adqt::widgets::AdRadioButtonGroup> m_magnifierConnectionGroup;
+    QPointer<adqt::widgets::AdButton> m_magnifierSharpToggle;
     QPointer<adqt::widgets::AdButton> m_magnifierSourceOutlineToggle;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_angleColorEditor;
     std::unique_ptr<ScreenshotToolPaletteColorEditor> m_bracketColorEditor;

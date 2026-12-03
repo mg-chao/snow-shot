@@ -1591,6 +1591,7 @@ void completeToolStyleContract() {
                {QStringLiteral("factor"), 10.0},
                {QStringLiteral("connection_type"), QStringLiteral("none")},
                {QStringLiteral("source_outline"), false},
+               {QStringLiteral("sharp_magnification"), true},
                {QStringLiteral("leader_arrowhead"), QStringLiteral("crowfoot_one_or_many")},
                {QStringLiteral("arrow_ratio"), 2.3},
                {QStringLiteral("corner_radii"), QJsonArray{3, 6, 9, 12}}}) &&
@@ -1598,6 +1599,7 @@ void completeToolStyleContract() {
             styles.state.magnifierStyle.factor == 10.0 &&
             styles.state.magnifierStyle.connectionType == SnowCanvasMagnifierConnectionType::None &&
             !styles.state.magnifierStyle.sourceOutline &&
+            styles.state.magnifierStyle.sharpMagnification &&
             styles.state.magnifierStyle.leaderArrowhead == SnowCanvasArrowhead::CrowfootOneOrMany &&
             styles.state.magnifierStyle.arrowRatio == 2.3 &&
             styles.state.magnifierStyle.cornerRadii == SnowCanvasCornerRadii{3, 6, 9, 12} &&
@@ -1605,6 +1607,7 @@ void completeToolStyleContract() {
                 (SnowCanvasMagnifierStylePropertyShape | SnowCanvasMagnifierStylePropertyFactor |
                  SnowCanvasMagnifierStylePropertyConnectionType |
                  SnowCanvasMagnifierStylePropertySourceOutline |
+                 SnowCanvasMagnifierStylePropertySharpMagnification |
                  SnowCanvasMagnifierStylePropertyLeaderArrowhead |
                  SnowCanvasMagnifierStylePropertyArrowRatio |
                  SnowCanvasMagnifierStylePropertyCornerRadius),
@@ -1615,6 +1618,7 @@ void completeToolStyleContract() {
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("factor"), 10.1}}) &&
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("show_leader"), true}}) &&
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("source_outline"), 1}}) &&
+                !apply(QStringLiteral("magnifier"), {{QStringLiteral("sharp_magnification"), 1}}) &&
                 !apply(QStringLiteral("magnifier"), {{QStringLiteral("connection_type"), 2}}) &&
                 !apply(QStringLiteral("magnifier"),
                        {{QStringLiteral("connection_type"), QStringLiteral("unsupported")}}) &&

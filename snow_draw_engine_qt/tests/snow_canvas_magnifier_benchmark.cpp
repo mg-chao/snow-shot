@@ -39,6 +39,7 @@ SnowCanvasSceneItem lens(int index, SnowMagnifierConnectionType connection, bool
                       10,
                       connection,
                       static_cast<std::uint8_t>(sourceOutline ? 1 : 0),
+                      0,
                       {}};
     SnowCanvasSceneItem result(item);
     if (connection == SNOW_MAGNIFIER_CONNECTION_LEADER_LINE) {

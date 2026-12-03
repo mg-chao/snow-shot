@@ -9,7 +9,8 @@ use snow_draw_engine_document::{HighlightShape, Transaction};
 use snow_draw_engine_editor::{
     MAGNIFIER_STYLE_PROPERTY_ALL, MAGNIFIER_STYLE_PROPERTY_ARROW_RATIO,
     MAGNIFIER_STYLE_PROPERTY_CONNECTION_TYPE, MAGNIFIER_STYLE_PROPERTY_CORNER_RADII,
-    MAGNIFIER_STYLE_PROPERTY_FACTOR, MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE, MagnifierStyle,
+    MAGNIFIER_STYLE_PROPERTY_FACTOR, MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION,
+    MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE, MagnifierStyle,
 };
 use snow_draw_engine_interaction::{
     Modifiers, PointerButton, PointerButtons, PointerCaptureCommand, PointerDevice, PointerEvent,
@@ -1050,6 +1051,7 @@ fn magnifier_mixed_connections_and_outlines_resolve_one_property_at_a_time() {
         magnified_center: Point::new(400.0, 0.0),
         connection_type: MagnifierConnectionType::None,
         source_outline: false,
+        sharp_magnification: true,
         ..original
     };
     let mut transaction = Transaction::new("second magnifier");
@@ -1077,8 +1079,35 @@ fn magnifier_mixed_connections_and_outlines_resolve_one_property_at_a_time() {
             .viewport_style_toolbar_state(viewport)
             .unwrap()
             .magnifier_style_mixed,
+        MAGNIFIER_STYLE_PROPERTY_CONNECTION_TYPE
+            | MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE
+            | MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION
+    );
+    engine
+        .set_viewport_magnifier_style_patch(
+            viewport,
+            MagnifierStyle {
+                sharp_magnification: true,
+                ..Default::default()
+            },
+            MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION,
+            false,
+        )
+        .unwrap();
+    for id in [first_id, second_id] {
+        assert!(engine.model.magnifier(id).unwrap().sharp_magnification);
+    }
+    assert_eq!(
+        engine
+            .viewport_style_toolbar_state(viewport)
+            .unwrap()
+            .magnifier_style_mixed,
         MAGNIFIER_STYLE_PROPERTY_CONNECTION_TYPE | MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE
     );
+    assert!(engine.undo().unwrap());
+    assert_eq!(*engine.model.magnifier(first_id).unwrap(), original);
+    assert_eq!(*engine.model.magnifier(second_id).unwrap(), second);
+    assert!(engine.redo().unwrap());
     engine
         .set_viewport_magnifier_style_patch(
             viewport,
@@ -1122,6 +1151,7 @@ fn magnifier_mixed_connections_and_outlines_resolve_one_property_at_a_time() {
     assert!(engine.undo().unwrap());
     assert!(!engine.model.magnifier(second_id).unwrap().source_outline);
     assert!(engine.undo().unwrap());
+    assert!(engine.undo().unwrap());
     assert_eq!(*engine.model.magnifier(first_id).unwrap(), original);
     assert_eq!(*engine.model.magnifier(second_id).unwrap(), second);
 }
@@ -1134,6 +1164,7 @@ fn magnifier_creation_only_patches_preserve_selection_and_sessions_remember_styl
         factor: 3.5,
         connection_type: snow_draw_engine_core::MagnifierConnectionType::None,
         source_outline: false,
+        sharp_magnification: true,
         stroke_width: 0.0,
         corner_radii: CornerRadii::splat(12.0),
         arrow_ratio: 2.3,
@@ -1168,7 +1199,7 @@ fn magnifier_creation_only_patches_preserve_selection_and_sessions_remember_styl
     assert_eq!(engine.model.magnifier(id).unwrap().arrow_ratio, 2.3);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["schemaVersion"],
-        12
+        crate::session::DOCUMENT_SESSION_SCHEMA_VERSION
     );
     let mut restored =
         Engine::from_serialized_document_session_with_config(&bytes, EngineConfig::default())
@@ -1220,7 +1251,7 @@ fn magnifier_creation_only_patches_preserve_selection_and_sessions_remember_styl
     let history = engine.serialize_document_history().unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&history).unwrap()["schemaVersion"],
-        8
+        crate::session::DOCUMENT_HISTORY_SCHEMA_VERSION
     );
     let restored =
         Engine::from_serialized_document_history_with_config(&history, EngineConfig::default())
@@ -1232,7 +1263,7 @@ fn magnifier_creation_only_patches_preserve_selection_and_sessions_remember_styl
     let template = engine.serialize_selected_draw_template().unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&template).unwrap()["schemaVersion"],
-        3
+        snow_draw_engine_editor::DRAW_TEMPLATE_SCHEMA_VERSION
     );
     engine
         .insert_draw_template_with_viewport_changes(viewport, &template, Point::new(150.0, 120.0))
@@ -1246,48 +1277,53 @@ fn magnifier_creation_only_patches_preserve_selection_and_sessions_remember_styl
     assert_eq!(copy.arrow_ratio, 2.3);
     assert_eq!(copy.connection_type, style.connection_type);
     assert_eq!(copy.source_outline, style.source_outline);
+    assert!(copy.sharp_magnification);
 }
 
 #[test]
-fn magnifier_legacy_session_without_arrow_ratios_uses_identity_scale() {
-    fn remove_ratios(value: &mut serde_json::Value) {
+fn magnifier_legacy_session_defaults_to_identity_arrow_scale_and_smooth_sampling() {
+    fn remove_new_fields(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(object) => {
                 object.remove("arrow_ratio");
                 for value in object.values_mut() {
-                    remove_ratios(value);
+                    remove_new_fields(value);
                 }
             }
             serde_json::Value::Array(values) => {
                 for value in values {
-                    remove_ratios(value);
+                    remove_new_fields(value);
                 }
             }
             _ => {}
         }
     }
     let (engine, _, id) = fixture(HighlightShape::Rectangle, 2.0);
-    let mut json: serde_json::Value =
-        serde_json::from_slice(&engine.serialize_document_session().unwrap()).unwrap();
-    remove_ratios(&mut json);
+    let bytes = engine.serialize_document_session().unwrap();
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("\"sharp_magnification\"")
+    );
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    remove_new_fields(&mut json);
     let mut restored = Engine::from_serialized_document_session_with_config(
         &serde_json::to_vec(&json).unwrap(),
         Default::default(),
     )
     .unwrap();
     assert_eq!(restored.model.magnifier(id).unwrap().arrow_ratio, 1.0);
+    assert!(!restored.model.magnifier(id).unwrap().sharp_magnification);
     let viewport = restored.create_viewport(ViewportConfig::default()).unwrap();
     restored
         .set_viewport_active_tool(viewport, ActiveTool::Magnifier)
         .unwrap();
-    assert_eq!(
-        restored
-            .viewport_style_toolbar_state(viewport)
-            .unwrap()
-            .magnifier_style
-            .arrow_ratio,
-        1.0
-    );
+    let style = restored
+        .viewport_style_toolbar_state(viewport)
+        .unwrap()
+        .magnifier_style;
+    assert_eq!(style.arrow_ratio, 1.0);
+    assert!(!style.sharp_magnification);
 }
 
 #[test]

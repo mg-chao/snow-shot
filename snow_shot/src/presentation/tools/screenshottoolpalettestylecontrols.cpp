@@ -334,11 +334,13 @@ constexpr char kSignatureDistanceDecimals[] = "select:distance-decimals";
 constexpr char kRoleMagnifierColor[] = "magnifier-color";
 constexpr char kRoleMagnifierWidth[] = "magnifier-width";
 constexpr char kRoleMagnifierShape[] = "magnifier-shape";
+constexpr char kRoleMagnifierSharp[] = "magnifier-sharp";
 constexpr char kRoleMagnifierFactor[] = "magnifier-factor";
 constexpr char kRoleMagnifierConnection[] = "magnifier-connection";
 constexpr char kRoleMagnifierSourceOutline[] = "magnifier-source-outline";
 constexpr char kRoleMagnifierArrowhead[] = "magnifier-arrowhead";
 constexpr char kRoleMagnifierArrowRatio[] = "magnifier-arrow-ratio";
+constexpr char kSignatureMagnifierSharp[] = "toggle:magnifier-sharp";
 constexpr char kSignatureMagnifierFactor[] = "numeric:magnifier-factor";
 constexpr char kSignatureMagnifierConnection[] = "radio:magnifier-connection";
 constexpr char kSignatureMagnifierSourceOutline[] = "toggle:magnifier-source-outline";
@@ -420,9 +422,10 @@ QVector<QByteArray> styleEditorRoles(ScreenshotToolPalette::Tool tool) {
         return {kRoleDistanceColor,    kRoleOutlineWidth,  kRoleDistanceValue,   kRoleDistanceUnit,
                 kRoleDistanceDecimals, kRoleDistanceScale, kRoleDistanceEndpoint};
     case Tool::Magnifier:
-        return {kRoleMagnifierShape,         kRoleMagnifierColor,      kRoleMagnifierWidth,
-                kRoleMagnifierRadius,        kRoleMagnifierFactor,     kRoleMagnifierConnection,
-                kRoleMagnifierSourceOutline, kRoleMagnifierArrowRatio, kRoleMagnifierArrowhead};
+        return {kRoleMagnifierShape,      kRoleMagnifierColor,         kRoleMagnifierWidth,
+                kRoleMagnifierRadius,     kRoleMagnifierSharp,         kRoleMagnifierFactor,
+                kRoleMagnifierConnection, kRoleMagnifierSourceOutline, kRoleMagnifierArrowRatio,
+                kRoleMagnifierArrowhead};
     case Tool::Angle:
         return {kRoleAngleColor, kRoleOutlineWidth, kRoleAngleType, kRoleAngleUnit,
                 kRoleAngleDecimals};
@@ -1634,6 +1637,7 @@ void ScreenshotToolPaletteStyleControls::stageDestinationStyleEditors(
         stageComponent(kRoleMagnifierArrowhead, kSignatureArrowhead, m_magnifierLeaderEditor);
         stageWidget(kRoleMagnifierShape);
         stageWidget(kRoleMagnifierRadius);
+        stageWidget(kRoleMagnifierSharp);
         stageWidget(kRoleMagnifierFactor);
         stageWidget(kRoleMagnifierConnection);
         stageWidget(kRoleMagnifierSourceOutline);
@@ -2090,7 +2094,7 @@ void ScreenshotToolPaletteStyleControls::buildCornerRadiusEditor(
         takeReusableWidget(kRoleCornerRadius, kSignatureCornerRadius, layout, controls));
     if (m_cornerRadiusEditor == nullptr) {
         m_cornerRadiusEditor = createScreenshotToolPaletteCornerRadiusEditor(
-            controls, nullptr, custom_outlined_icons::SelectionRadius(), radius, metrics);
+            controls, nullptr, outlined_icons::RadiusSetting(), radius, metrics);
         layout->addWidget(m_cornerRadiusEditor);
     } else {
         configureScreenshotToolPaletteCornerRadiusEditor(m_cornerRadiusEditor, metrics);
@@ -2467,18 +2471,23 @@ void ScreenshotToolPaletteStyleControls::updateMagnifierStyleControls() {
                 ? -1
                 : static_cast<int>(style.connectionType));
     }
-    if (m_magnifierSourceOutlineToggle != nullptr) {
-        const QSignalBlocker blocker(m_magnifierSourceOutlineToggle);
-        const bool isMixed = mixed(SnowCanvasMagnifierStylePropertySourceOutline);
-        const bool active = style.sourceOutline && !isMixed;
-        m_magnifierSourceOutlineToggle->setChecked(active);
-        setScreenshotToolPaletteButtonActive(m_magnifierSourceOutlineToggle, active);
+    const auto updateToggle = [&](adqt::widgets::AdButton* button, bool enabled, quint32 property) {
+        if (!button)
+            return;
+        const QSignalBlocker blocker(button);
+        const bool isMixed = mixed(property);
+        const bool active = enabled && !isMixed;
+        button->setChecked(active);
+        setScreenshotToolPaletteButtonActive(button, active);
         if (isMixed)
-            m_magnifierSourceOutlineToggle->setButtonStyle(
-                adqt::widgets::AdButton::ButtonStyle::Dashed);
-        m_magnifierSourceOutlineToggle->setProperty("mixed", isMixed);
-        retranslateMagnifierUi();
-    }
+            button->setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Dashed);
+        button->setProperty("mixed", isMixed);
+    };
+    updateToggle(m_magnifierSharpToggle, style.sharpMagnification,
+                 SnowCanvasMagnifierStylePropertySharpMagnification);
+    updateToggle(m_magnifierSourceOutlineToggle, style.sourceOutline,
+                 SnowCanvasMagnifierStylePropertySourceOutline);
+    retranslateMagnifierUi();
     if (m_magnifierLeaderEditor != nullptr) {
         m_magnifierLeaderEditor->update(static_cast<int>(style.leaderArrowhead),
                                         mixed(SnowCanvasMagnifierStylePropertyLeaderArrowhead));
@@ -2612,6 +2621,38 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
     if (host.addGroupSeparator)
         host.addGroupSeparator(layout);
 
+    const auto addToggle = [&](const char* role, const char* signature, const QString& objectName,
+                               const char* label, const adqt::icons::IconRef& icon,
+                               quint32 property, bool SnowCanvasMagnifierStyle::* field) {
+        auto* button = qobject_cast<adqt::widgets::AdButton*>(
+            takeReusableWidget(role, signature, layout, controls));
+        if (!button) {
+            button = createScreenshotToolPaletteStyleActionButton(controls, label, icon, metrics);
+            button->setCheckable(true);
+            button->setCheckedUsesActiveStyle(false);
+            layout->addWidget(button);
+        }
+        button->setObjectName(objectName);
+        tagWidget(button, role, signature);
+        QObject::disconnect(button, &adqt::widgets::AdButton::clicked, nullptr, nullptr);
+        QObject::connect(button, &adqt::widgets::AdButton::clicked,
+                         controlCallbackContext(controls), [this, property, field](bool checked) {
+                             const bool enabled =
+                                 checked || (m_state.magnifierStyleMixed & property) != 0;
+                             commitMagnifierProperty(
+                                 property, [field, enabled](SnowCanvasMagnifierStyle& style) {
+                                     style.*field = enabled;
+                                 });
+                         });
+        return button;
+    };
+    m_magnifierSharpToggle = addToggle(
+        kRoleMagnifierSharp, kSignatureMagnifierSharp,
+        QStringLiteral("screenshotMagnifierSharpButton"),
+        QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sharp magnification"),
+        custom_outlined_icons::MagnifierSharp(), SnowCanvasMagnifierStylePropertySharpMagnification,
+        &SnowCanvasMagnifierStyle::sharpMagnification);
+
     m_magnifierFactorEditor = dynamic_cast<IconNumericValuePreviewButton*>(
         takeReusableWidget(kRoleMagnifierFactor, kSignatureMagnifierFactor, layout, controls));
     if (m_magnifierFactorEditor == nullptr) {
@@ -2679,32 +2720,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
                                     });
         });
 
-    m_magnifierSourceOutlineToggle = qobject_cast<adqt::widgets::AdButton*>(takeReusableWidget(
-        kRoleMagnifierSourceOutline, kSignatureMagnifierSourceOutline, layout, controls));
-    if (m_magnifierSourceOutlineToggle == nullptr) {
-        m_magnifierSourceOutlineToggle = createScreenshotToolPaletteStyleActionButton(
-            controls, "Source region outline", custom_outlined_icons::SourceRegionOutline(),
-            metrics);
-        m_magnifierSourceOutlineToggle->setCheckable(true);
-        m_magnifierSourceOutlineToggle->setCheckedUsesActiveStyle(false);
-        layout->addWidget(m_magnifierSourceOutlineToggle);
-    }
-    m_magnifierSourceOutlineToggle->setObjectName(
-        QStringLiteral("screenshotMagnifierSourceOutlineButton"));
-    tagWidget(m_magnifierSourceOutlineToggle, kRoleMagnifierSourceOutline,
-              kSignatureMagnifierSourceOutline);
-    QObject::disconnect(m_magnifierSourceOutlineToggle, &adqt::widgets::AdButton::clicked, nullptr,
-                        nullptr);
-    QObject::connect(m_magnifierSourceOutlineToggle, &adqt::widgets::AdButton::clicked,
-                     controlCallbackContext(controls), [this](bool checked) {
-                         const bool enabled =
-                             checked || (m_state.magnifierStyleMixed &
-                                         SnowCanvasMagnifierStylePropertySourceOutline) != 0;
-                         commitMagnifierProperty(SnowCanvasMagnifierStylePropertySourceOutline,
-                                                 [enabled](SnowCanvasMagnifierStyle& style) {
-                                                     style.sourceOutline = enabled;
-                                                 });
-                     });
+    m_magnifierSourceOutlineToggle = addToggle(
+        kRoleMagnifierSourceOutline, kSignatureMagnifierSourceOutline,
+        QStringLiteral("screenshotMagnifierSourceOutlineButton"), "Source region outline",
+        custom_outlined_icons::SourceRegionOutline(), SnowCanvasMagnifierStylePropertySourceOutline,
+        &SnowCanvasMagnifierStyle::sourceOutline);
 
     m_magnifierArrowRatioEditor = dynamic_cast<IconNumericValuePreviewButton*>(
         takeReusableWidget(kRoleMagnifierArrowRatio, kSignatureArrowRatio, layout, controls));
@@ -2782,7 +2802,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
         takeReusableWidget(kRoleMagnifierRadius, kSignatureCornerRadius, layout, controls));
     if (m_magnifierCornerRadiusEditor == nullptr) {
         m_magnifierCornerRadiusEditor = createScreenshotToolPaletteCornerRadiusEditor(
-            controls, nullptr, custom_outlined_icons::SelectionRadius(),
+            controls, nullptr, outlined_icons::RadiusSetting(),
             qRound(m_state.magnifierStyle.cornerRadii.topLeft), metrics);
         layout->addWidget(m_magnifierCornerRadiusEditor);
     } else {
@@ -3891,8 +3911,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
         takeReusableWidget(kRoleCornerRadius, kSignatureCornerRadius, layout, controls));
     if (m_textCornerRadiusEditor == nullptr) {
         m_textCornerRadiusEditor = createScreenshotToolPaletteCornerRadiusEditor(
-            controls, nullptr, custom_outlined_icons::SelectionRadius(),
-            qRound(style.cornerRadii.topLeft), metrics);
+            controls, nullptr, outlined_icons::RadiusSetting(), qRound(style.cornerRadii.topLeft),
+            metrics);
         layout->addWidget(m_textCornerRadiusEditor);
     } else {
         configureScreenshotToolPaletteCornerRadiusEditor(m_textCornerRadiusEditor, metrics);
@@ -5755,6 +5775,7 @@ void ScreenshotToolPaletteStyleControls::releaseControlBindings() {
     m_magnifierArrowRatioEditor = nullptr;
     m_magnifierCornerRadiusEditor = nullptr;
     m_magnifierConnectionGroup = nullptr;
+    m_magnifierSharpToggle = nullptr;
     m_magnifierSourceOutlineToggle = nullptr;
     m_angleColorEditor.reset();
     m_symbolTypeGroup = nullptr;
@@ -5871,6 +5892,7 @@ void ScreenshotToolPaletteStyleControls::discardBindingsExcept(int destinationTo
         m_magnifierArrowRatioEditor = nullptr;
         m_magnifierCornerRadiusEditor = nullptr;
         m_magnifierConnectionGroup = nullptr;
+        m_magnifierSharpToggle = nullptr;
         m_magnifierSourceOutlineToggle = nullptr;
     }
     resetUnless(keepAngle, m_angleColorEditor);
@@ -6799,6 +6821,9 @@ void ScreenshotToolPaletteStyleControls::refreshToolbarMetrics(
     configureScreenshotToolPaletteIconNumericValueButton(m_magnifierFactorEditor, metrics);
     configureScreenshotToolPaletteIconNumericValueButton(m_magnifierArrowRatioEditor, metrics);
     configureScreenshotToolPaletteCornerRadiusEditor(m_magnifierCornerRadiusEditor, metrics);
+    if (m_magnifierSharpToggle != nullptr)
+        configureScreenshotToolPaletteStyleButton(m_magnifierSharpToggle, "Sharp magnification",
+                                                  metrics);
     if (m_magnifierSourceOutlineToggle != nullptr)
         configureScreenshotToolPaletteStyleButton(m_magnifierSourceOutlineToggle,
                                                   "Source region outline", metrics);
@@ -7376,11 +7401,13 @@ void ScreenshotToolPaletteStyleControls::retranslateTextEmphasisUi() {
 }
 
 void ScreenshotToolPaletteStyleControls::retranslateMagnifierUi() {
-    if (m_magnifierSourceOutlineToggle != nullptr)
-        m_magnifierSourceOutlineToggle->setAccessibleDescription(
-            m_magnifierSourceOutlineToggle->property("mixed").toBool()
-                ? ScreenshotToolPaletteTranslationText("Mixed").translated()
-                : QString());
+    for (auto* button : {m_magnifierSharpToggle.data(), m_magnifierSourceOutlineToggle.data()}) {
+        if (button)
+            button->setAccessibleDescription(
+                button->property("mixed").toBool()
+                    ? ScreenshotToolPaletteTranslationText("Mixed").translated()
+                    : QString());
+    }
 }
 
 void ScreenshotToolPaletteStyleControls::setTextStrokeColor(const QColor& color) {

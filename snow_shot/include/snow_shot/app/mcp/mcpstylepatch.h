@@ -189,6 +189,7 @@ inline bool mcpStylePatch(Commands& commands, Canvas& canvas, const QJsonObject&
                    QStringLiteral("factor"),
                    QStringLiteral("connection_type"),
                    QStringLiteral("source_outline"),
+                   QStringLiteral("sharp_magnification"),
                    QStringLiteral("leader_arrowhead"),
                    QStringLiteral("arrow_ratio"),
                    QStringLiteral("corner_radius"),
@@ -244,7 +245,8 @@ inline bool mcpStylePatch(Commands& commands, Canvas& canvas, const QJsonObject&
                 if (!radius.isDouble() || !std::isfinite(radius.toDouble()) ||
                     radius.toDouble() < 0 || radius.toDouble() > 8192)
                     return false;
-        } else if (it.key() == QStringLiteral("source_outline")) {
+        } else if (it.key() == QStringLiteral("source_outline") ||
+                   it.key() == QStringLiteral("sharp_magnification")) {
             if (!it->isBool())
                 return false;
         } else if (textFields.contains(it.key())) {
@@ -342,6 +344,8 @@ inline bool mcpStylePatch(Commands& commands, Canvas& canvas, const QJsonObject&
         style.factor = number("factor", style.factor);
         style.connectionType = static_cast<SnowCanvasMagnifierConnectionType>(
             enumeration("connection_type", static_cast<int>(style.connectionType)));
+        style.sharpMagnification =
+            patch.value(QStringLiteral("sharp_magnification")).toBool(style.sharpMagnification);
         style.sourceOutline =
             patch.value(QStringLiteral("source_outline")).toBool(style.sourceOutline);
         style.leaderArrowhead = static_cast<SnowCanvasArrowhead>(
@@ -354,6 +358,8 @@ inline bool mcpStylePatch(Commands& commands, Canvas& canvas, const QJsonObject&
             {QStringLiteral("factor"), SnowCanvasMagnifierStylePropertyFactor},
             {QStringLiteral("connection_type"), SnowCanvasMagnifierStylePropertyConnectionType},
             {QStringLiteral("source_outline"), SnowCanvasMagnifierStylePropertySourceOutline},
+            {QStringLiteral("sharp_magnification"),
+             SnowCanvasMagnifierStylePropertySharpMagnification},
             {QStringLiteral("leader_arrowhead"), SnowCanvasMagnifierStylePropertyLeaderArrowhead},
             {QStringLiteral("arrow_ratio"), SnowCanvasMagnifierStylePropertyArrowRatio}};
         const quint32 cornerProperties = patch.contains(QStringLiteral("corner_radius")) ||

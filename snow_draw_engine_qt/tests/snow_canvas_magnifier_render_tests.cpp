@@ -58,7 +58,7 @@ SnowCanvasSceneItem magnifier(double factor = 2.0,
     item.rect_shape = shape;
     item.stroke = {30, 40, 50, 255};
     item.stroke_width = 2;
-    item.magnifier = {35, 70, 30, 30, factor, SNOW_MAGNIFIER_CONNECTION_NONE, 0, {}};
+    item.magnifier = {35, 70, 30, 30, factor, SNOW_MAGNIFIER_CONNECTION_NONE, 0, 0, {}};
     return SnowCanvasSceneItem(item);
 }
 
@@ -135,6 +135,29 @@ void samplesOnlyOriginalPixelsAtEveryFactorAndShape() {
                         "drawing a magnifier must preserve shared original image storage");
             }
         }
+    }
+}
+
+void sharpMagnificationKeepsSourcePixelEdges() {
+    const QImage original = sourceImage();
+    const QRectF bounds(original.rect());
+    QList<SnowCanvasBaseImageSource> sources{{original, bounds, {}}};
+    const auto left = original.pixelColor(34, 65);
+    const auto right = original.pixelColor(35, 65);
+    for (bool layered : {false, true}) {
+        if (layered)
+            sources.append({original, bounds, QRectF(20, 55, 30, 30)});
+        auto lens = magnifier(4);
+        const QImage smooth = render({lens}, sources);
+        lens.magnifier.sharp_magnification = 1;
+        const QImage sharp = render({lens}, sources);
+        for (int x = 126; x < 134; ++x)
+            require(sharp.pixelColor(x, 60) == (x < 130 ? left : right),
+                    "sharp magnification must preserve exact source colors on both sides of a "
+                    "pixel edge");
+        for (int x : {129, 130})
+            require(smooth.pixelColor(x, 60) != left && smooth.pixelColor(x, 60) != right,
+                    "smooth magnification must blend the same pixel edge");
     }
 }
 
@@ -1500,6 +1523,19 @@ void exportUsesDirectOriginalSourcesIncludingOutsideCrop() {
     const auto diagnostics = snow_canvas_export::diagnosticsForCurrentThread();
     require(diagnostics.directSourceFastPathCount == 1 && diagnostics.fullCompositorPathCount == 0,
             "magnifier-only exports must avoid full background compositor allocations");
+    defaults.magnifier.sharp_magnification = 1;
+    require(snow_viewport_set_magnifier_style_patch_ex(
+                runtime.get(), viewport.get(), &defaults.magnifier,
+                SNOW_MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION, 0,
+                changed.outParam()) == SNOW_OK,
+            "enable sharp sampling on the selected lens");
+    const QImage sharp = snow_canvas_export::renderToImage(runtime.get(), QRectF(100, 40, 60, 60),
+                                                           QSize(120, 120), sources);
+    for (int x : {59, 60}) {
+        const QColor expected = original.pixelColor(x < 60 ? 34 : 35, 65);
+        require(sharp.pixelColor(x, 48) == expected && exported.pixelColor(x, 48) != expected,
+                "cropped exports must honor the selected lens sampling mode");
+    }
     defaults.magnifier.leader_arrowhead = SNOW_ARROWHEAD_TRIANGLE;
     for (double dpr : {1.0, 1.25, 2.0}) {
         double previousWeight = 0;
@@ -1976,6 +2012,10 @@ void filterCachesInvalidateMagnifierDecorationsAndSampling() {
         };
         verify();
         verify();
+        items[0].magnifier.sharp_magnification = 1;
+        verify();
+        items[0].magnifier.sharp_magnification = 0;
+        verify();
         items[0].magnifier.connection_type = SNOW_MAGNIFIER_CONNECTION_NONE;
         verify();
         items[0].magnifier.source_outline = 0;
@@ -2167,7 +2207,7 @@ void saveDecorationInspectionSheet() {
     reference.center_y = 140;
     reference.width = 560;
     reference.height = 260;
-    reference.magnifier = {170, 310, 280, 130, 2, SNOW_MAGNIFIER_CONNECTION_GRADIENT, 1, {}};
+    reference.magnifier = {170, 310, 280, 130, 2, SNOW_MAGNIFIER_CONNECTION_GRADIENT, 1, 0, {}};
     reference.stroke = {230, 83, 70, 255};
     reference.stroke_width = 3;
     auto referenceInfo = projection();
@@ -2191,7 +2231,7 @@ void saveDecorationInspectionSheet() {
             auto lens = magnifier(2, static_cast<std::uint8_t>(shape));
             lens.width = 140;
             lens.height = 100;
-            lens.magnifier = {75, 155, 70, 50, 2, SNOW_MAGNIFIER_CONNECTION_GRADIENT, 1, {}};
+            lens.magnifier = {75, 155, 70, 50, 2, SNOW_MAGNIFIER_CONNECTION_GRADIENT, 1, 0, {}};
             lens.center_x = 270;
             lens.center_y = 70;
             lens.stroke = {33, 107, 165, 255};
@@ -2235,6 +2275,12 @@ void saveDecorationInspectionSheet() {
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", QByteArrayLiteral("offscreen"));
     QApplication application(argc, argv);
+    if (application.arguments().contains(QStringLiteral("--sampling-only"))) {
+        sharpMagnificationKeepsSourcePixelEdges();
+        filterCachesInvalidateMagnifierDecorationsAndSampling();
+        exportUsesDirectOriginalSourcesIncludingOutsideCrop();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--selection-guides-only"))) {
         magnifierHoverAndSelectionReuseCreationGuidesAtEveryShapeZoomAndDpr();
         return 0;
@@ -2254,6 +2300,7 @@ int main(int argc, char** argv) {
     filterCachesInvalidateMagnifierDecorationsAndSampling();
     magnifierHoverAndSelectionReuseCreationGuidesAtEveryShapeZoomAndDpr();
     samplesOnlyOriginalPixelsAtEveryFactorAndShape();
+    sharpMagnificationKeepsSourcePixelEdges();
     shapesAndBorderClipCleanly();
     roundedCornersClipSamplingAndStroke();
     outerBordersSurvivePartialAndOffViewportPainting();

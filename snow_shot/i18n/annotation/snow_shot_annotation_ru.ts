@@ -1263,6 +1263,10 @@
             <translation>Фигура</translation>
         </message>
         <message>
+            <source>Sharp magnification</source>
+            <translation>Чёткое увеличение</translation>
+        </message>
+        <message>
             <source>Show QR code</source>
             <translation>Показать QR-код</translation>
         </message>

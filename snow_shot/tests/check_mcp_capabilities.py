@@ -163,15 +163,17 @@ def check_magnifier_contracts(matrix):
     for source in ("DefaultMagnifier", "SelectedMagnifier"):
         assert source in enum_members(qt_types, "SnowCanvasStyleToolbarSource")
         assert reviewed["canvas_style_sources"]["members"].count(source) == 1
-    for path in ("include/snow_shot/app/mcp/mcpstylepatch.h", "src/app/mcp/mcpdocumentservice.cpp"):
-        assert re.search(r'\{QStringLiteral\("magnifier"\),\s*SnowCanvasTool::Magnifier\}', read(path))
+    tools = read("include/snow_shot/presentation/screenshotcanvastools.inc")
+    assert re.search(r'SNOW_SHOT_CANVAS_TOOL\(\w+,\s*Magnifier,\s*Magnifier,\s*"[^"]+",\s*"magnifier"\)', tools)
+    assert "screenshotCanvasActiveTools" in read("include/snow_shot/app/mcp/mcpstylepatch.h")
+    assert "mcpCanvasTools().value(target)" in read("src/app/mcp/mcpdocumentservice.cpp")
     style = block(schemas, r"struct MagnifierStylePatch\s*\{(.*?)\}")
     fields = {name: re.sub(r"\s", "", kind) for name, kind in
               re.findall(r"^\s*([a-z_]+)\s*:\s*([^\n,]+),", style, re.M)}
     expected = {"shape": "Option<ShapeVariant>", "stroke": "Option<[u8;4]>",
                 "stroke_width": "Option<MagnifierStrokeWidth>", "factor": "Option<MagnifierFactor>",
                 "connection_type": "Option<MagnifierConnectionType>", "source_outline": "Option<bool>",
-                "leader_arrowhead": "Option<Arrowhead>",
+                "sharp_magnification": "Option<bool>", "leader_arrowhead": "Option<Arrowhead>",
                 "arrow_ratio": "Option<ArrowRatio>", "corner_radius": "Option<CornerRadius>",
                 "corner_radii": "Option<[CornerRadius;4]>"}
     assert fields == expected, f"Magnifier style fields changed: {fields}"

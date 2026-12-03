@@ -9,6 +9,7 @@
 #include <QImage>
 #include <QLine>
 #include <QPainter>
+#include <QRegion>
 #include <QSet>
 #include <QStringList>
 #include <QXmlStreamReader>
@@ -347,18 +348,21 @@ void recaptureIconUsesThemeColor() {
 
 void magnifierDecorationIconsFollowThemeAndToolbarMetrics() {
     namespace icons = snow_shot::presentation::icons::custom;
-    const QList<adqt::icons::IconRef> refs{icons::outlined::MagnifierConnectionNone(),
-                                           icons::outlined::MagnifierGradient(),
-                                           icons::outlined::SourceRegionOutline()};
+    const QList<adqt::icons::IconRef> refs{
+        icons::outlined::MagnifierConnectionNone(), icons::outlined::MagnifierGradient(),
+        icons::outlined::MagnifierSharp(), icons::outlined::SourceRegionOutline()};
     for (const auto& ref : refs) {
         const auto metadata = adqt::icons::describeIcon(ref);
         const auto svg = ref.descriptor()->svg;
         require(metadata.colorModel == adqt::icons::IconColorModel::Monochrome &&
-                    svg.find("viewBox=\"0 0 1024 1024\"") != std::string_view::npos &&
-                    svg.find("stroke-width=\"72\"") != std::string_view::npos &&
-                    svg.find("stroke-linecap=\"round\"") != std::string_view::npos &&
-                    svg.find("stroke-linejoin=\"round\"") != std::string_view::npos,
+                    svg.find("viewBox=\"0 0 1024 1024\"") != std::string_view::npos,
                 "magnifier decoration icons share the Ant Design canvas and theme-color model");
+        if (metadata.key.name != QStringLiteral("magnifier-sharp")) {
+            require(svg.find("stroke-width=\"72\"") != std::string_view::npos &&
+                        svg.find("stroke-linecap=\"round\"") != std::string_view::npos &&
+                        svg.find("stroke-linejoin=\"round\"") != std::string_view::npos,
+                    "outlined magnifier decorations share the rounded Ant Design stroke");
+        }
         for (const QColor color :
              {QColor("#262626"), QColor("#f0f0f0"), QColor("#1677ff"), QColor("#bfbfbf")}) {
             for (qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
@@ -396,6 +400,14 @@ void magnifierDecorationIconsFollowThemeAndToolbarMetrics() {
                             "the theme-tinted bridge remains translucent between both icon frames");
                 }
             }
+        }
+    }
+    const QImage sharp = render(icons::outlined::MagnifierSharp(), QSize(16, 16)).toImage();
+    const QRegion steps = QRegion(1, 9, 4, 4) + QRect(5, 5, 4, 8) + QRect(9, 1, 4, 12);
+    for (int y = 0; y < sharp.height(); ++y) {
+        for (int x = 0; x < sharp.width(); ++x) {
+            require(qAlpha(sharp.pixel(x, y)) == (steps.contains(QPoint(x, y)) ? 255 : 0),
+                    "sharp magnification renders three pixel-aligned steps at toolbar size");
         }
     }
 }

@@ -625,7 +625,8 @@ SnowCanvasMagnifierStyle toCanvasMagnifierStyle(const SnowMagnifierStyle& style)
             style.source_outline != 0,
             toCanvasArrowhead(style.leader_arrowhead),
             toCanvasCornerRadii(style.corner_radii),
-            style.arrow_ratio};
+            style.arrow_ratio,
+            style.sharp_magnification != 0};
 }
 
 SnowMagnifierStyle toEngineMagnifierStyle(const SnowCanvasMagnifierStyle& style) {
@@ -636,6 +637,7 @@ SnowMagnifierStyle toEngineMagnifierStyle(const SnowCanvasMagnifierStyle& style)
     result.factor = style.factor;
     result.connection_type = static_cast<SnowMagnifierConnectionType>(style.connectionType);
     result.source_outline = style.sourceOutline ? 1 : 0;
+    result.sharp_magnification = style.sharpMagnification ? 1 : 0;
     result.leader_arrowhead = toEngineArrowhead(style.leaderArrowhead);
     result.arrow_ratio = style.arrowRatio;
     result.corner_radii = toEngineCornerRadii(style.cornerRadii);

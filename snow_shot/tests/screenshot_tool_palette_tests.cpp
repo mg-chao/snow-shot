@@ -13539,6 +13539,10 @@ void magnifierControlsPatchIndependentProperties() {
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierConnectionButtonGroup"));
         return root ? root->findChild<adqt::widgets::AdRadioButtonGroup*>() : nullptr;
     };
+    const auto sharp = [&]() {
+        return palette.findChild<adqt::widgets::AdButton*>(
+            QStringLiteral("screenshotMagnifierSharpButton"));
+    };
     const auto outline = [&]() {
         return palette.findChild<adqt::widgets::AdButton*>(
             QStringLiteral("screenshotMagnifierSourceOutlineButton"));
@@ -13550,7 +13554,8 @@ void magnifierControlsPatchIndependentProperties() {
     require(shapes() && shapes()->buttons().size() == 3 && factor() && radius() && ratio() &&
                 connections() && connections()->buttons().size() == 3 && outline() && leader() &&
                 initial.stroke == QColor(QStringLiteral("#f5222d")) && initial.strokeWidth == 2 &&
-                initial.factor == 2 &&
+                initial.factor == 2 && sharp() && !sharp()->isChecked() &&
+                !initial.sharpMagnification &&
                 initial.connectionType == SnowCanvasMagnifierConnectionType::Gradient &&
                 initial.sourceOutline && initial.leaderArrowhead == SnowCanvasArrowhead::None &&
                 initial.arrowRatio == 1.0 && ratio()->valueText() == QStringLiteral("1.0") &&
@@ -13575,7 +13580,8 @@ void magnifierControlsPatchIndependentProperties() {
         const qsizetype factorIndex = widgets.indexOf(factor());
         const qsizetype leaderIndex = widgets.indexOf(
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierLeaderTypeButton")));
-        require(factorIndex >= 0 && factorIndex + 1 < widgets.size() &&
+        require(factorIndex > 0 && factorIndex + 2 < widgets.size() &&
+                    widgets.at(factorIndex - 1) == sharp() &&
                     widgets.at(factorIndex + 1) == connections()->parent() &&
                     widgets.at(factorIndex + 2) == outline(),
                 "magnifier factor must directly precede the connection group and source-outline "
@@ -13600,6 +13606,15 @@ void magnifierControlsPatchIndependentProperties() {
         palette.rememberStyleEdit(edit);
         return true;
     });
+    for (bool enabled : {true, false}) {
+        sharp()->click();
+        require(emitted.sharpMagnification == enabled && sharp()->isChecked() == enabled &&
+                    creationDefaults &&
+                    properties == SnowCanvasMagnifierStylePropertySharpMagnification &&
+                    emitted.factor == initial.factor &&
+                    palette.creationStyleDefaults().magnifier.sharpMagnification == enabled,
+                "sharp magnification changes only lens sampling and remembers the choice");
+    }
     for (auto shape : {SnowCanvasRectangleShape::Ellipse, SnowCanvasRectangleShape::Diamond,
                        SnowCanvasRectangleShape::Rectangle}) {
         shapes()->button(static_cast<int>(shape))->click();
@@ -13789,9 +13804,21 @@ void magnifierControlsPatchIndependentProperties() {
                 palette.creationStyleDefaults().magnifier == remembered,
             "selected corner edits remember their corners and preserve the other mixed properties");
     selected.magnifierStyleMixed = SnowCanvasMagnifierStylePropertyConnectionType |
+                                   SnowCanvasMagnifierStylePropertySharpMagnification |
                                    SnowCanvasMagnifierStylePropertySourceOutline;
     const QSize outlineSize = outline()->size();
     palette.setStyleToolbarState(selected);
+    require(sharp()->property("mixed").toBool() && !sharp()->isChecked() &&
+                sharp()->accessibleDescription() == QStringLiteral("Mixed"),
+            "a selection with both sampling modes shows a mixed toggle");
+    sharp()->click();
+    remembered.sharpMagnification = true;
+    require(!creationDefaults && emitted.sharpMagnification && sharp()->isChecked() &&
+                !sharp()->property("mixed").toBool() &&
+                sharp()->accessibleDescription().isEmpty() &&
+                properties == SnowCanvasMagnifierStylePropertySharpMagnification &&
+                palette.creationStyleDefaults().magnifier == remembered,
+            "clicking mixed sampling enables it for the selection and future lenses");
     require(connections()->checkedId() == -1 && outline()->property("mixed").toBool() &&
                 !outline()->isChecked() && !leader()->isEnabled() && !ratio()->isEnabled() &&
                 outline()->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Dashed &&
@@ -13848,6 +13875,7 @@ void magnifierStylesPersistSelectedEdits() {
     palette.setStyleToolbarState(canvas.canvasStyleToolbarState());
     palette.stepMagnifierFactor(1);
     clickStyleControl(palette, "Magnifier stroke width 4");
+    clickStyleControl(palette, "Sharp magnification");
     auto saved = screenshotCanvasToolStyleDefaults();
     require(
         binding.lastSaveSucceeded() == true && saved.magnifier.factor == 2.1 &&
@@ -13855,7 +13883,8 @@ void magnifierStylesPersistSelectedEdits() {
             saved.magnifier.cornerRadii == SnowCanvasCornerRadii{3, 6, 9, 12} &&
             saved.magnifier.arrowRatio == 2.3 &&
             saved.magnifier.connectionType == SnowCanvasMagnifierConnectionType::None &&
-            !saved.magnifier.sourceOutline && saved.rectangle.strokeWidth == 9,
+            !saved.magnifier.sourceOutline && saved.magnifier.sharpMagnification &&
+            saved.rectangle.strokeWidth == 9,
         "bound magnifier controls must persist their properties without changing Shape defaults");
     auto selected = saved.magnifier;
     selected.factor = 7;
@@ -13910,7 +13939,8 @@ void magnifierStylesPersistSelectedEdits() {
         normalized.factor == 10 && normalized.strokeWidth == 0 && normalized.arrowRatio == 3.0 &&
             normalized.shape == SnowCanvasRectangleShape::Rectangle &&
             normalized.connectionType == SnowCanvasMagnifierConnectionType::Gradient &&
-            normalized.sourceOutline && normalized.stroke == defaults.magnifier.stroke,
+            normalized.sourceOutline && !normalized.sharpMagnification &&
+            normalized.stroke == defaults.magnifier.stroke,
         "saved magnifier values must clamp numeric ranges and retain defaults for invalid fields");
 }
 
@@ -14201,7 +14231,8 @@ void magnifierControlsRetranslateAndRenderPreviews() {
     mixedOutline.magnifierStyle.factor = 3.4;
     mixedOutline.magnifierStyle.connectionType = SnowCanvasMagnifierConnectionType::Gradient;
     mixedOutline.magnifierStyle.sourceOutline = true;
-    mixedOutline.magnifierStyleMixed = SnowCanvasMagnifierStylePropertySourceOutline;
+    mixedOutline.magnifierStyleMixed = SnowCanvasMagnifierStylePropertySourceOutline |
+                                       SnowCanvasMagnifierStylePropertySharpMagnification;
     palette.setStyleToolbarState(mixedOutline);
     for (const auto& locale :
          {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
@@ -14215,8 +14246,14 @@ void magnifierControlsRetranslateAndRenderPreviews() {
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierSourceOutlineButton"));
         auto* ratio =
             palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierArrowRatioButton"));
+        auto* sharp = palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierSharpButton"));
         require(
-            factor && connection && outline && ratio && ratio->toolTip().isEmpty() &&
+            sharp &&
+                sharp->accessibleName() ==
+                    QCoreApplication::translate("ScreenshotToolPalette", "Sharp magnification") &&
+                sharp->accessibleDescription() ==
+                    QCoreApplication::translate("ScreenshotToolPalette", "Mixed") &&
+                factor && connection && outline && ratio && ratio->toolTip().isEmpty() &&
                 ratio->accessibleName() ==
                     QCoreApplication::translate("ScreenshotToolPalette", "Arrowhead scale") &&
                 factor->toolTip().isEmpty() &&

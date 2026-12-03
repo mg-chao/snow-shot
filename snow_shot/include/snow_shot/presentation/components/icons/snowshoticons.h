@@ -162,6 +162,7 @@ BrushPressureSensitive(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef
 MagnifierConnectionNone(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef MagnifierGradient(const adqt::icons::IconColors& colors = {});
+[[nodiscard]] adqt::icons::IconRef MagnifierSharp(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef Markdown(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef Mouse(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef
@@ -232,7 +233,6 @@ ScreenshotRegionReduce(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef
 SelectionBackgroundOpacity(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef SelectionLockAspect(const adqt::icons::IconColors& colors = {});
-[[nodiscard]] adqt::icons::IconRef SelectionRadius(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef SelectionShadow(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef SequenceNumberCircle(const adqt::icons::IconColors& colors = {});
 [[nodiscard]] adqt::icons::IconRef

@@ -15,7 +15,7 @@ impl GpuCanvas {
         scale: f32,
         region: Region,
         opacity: f64,
-        mapping: ([f64; 2], [f64; 2], [f64; 2]),
+        mapping: SourceMapping,
     ) -> Result<()> {
         let texture = source.gpu_texture().context("GPU source missing")?;
         ensure!(
@@ -31,7 +31,12 @@ impl GpuCanvas {
         let zoom = frame.camera.zoom * f64::from(scale);
         let units = source.units_per_pixel();
         let origin = source.origin();
-        let (destination, center, factor) = mapping;
+        let SourceMapping {
+            destination_center: destination,
+            source_center: center,
+            factor,
+            nearest_neighbor,
+        } = mapping;
         let image_start = canvas_to_view(
             Point::new(
                 destination[0] + (origin.x - center[0]) * factor[0],
@@ -64,7 +69,7 @@ impl GpuCanvas {
         {
             self.current_sources.push(texture.clone());
         }
-        let lod = factor.map(|factor| source_lod(zoom * units * factor));
+        let lod = mapping.lod(zoom * units);
         let step = lod.map(|lod| 1_u32 << lod);
         let key = (source.pixels_identity(), 0, 0, lod[0], lod[1]);
         let (view, span) = if step == [1, 1] {
@@ -133,7 +138,7 @@ impl GpuCanvas {
             &frame.camera,
             frame.surface,
         );
-        let mut parameters = Parameters::for_target(region.size());
+        let mut parameters = Parameters::for_image_source(region.size(), opacity, nearest_neighbor);
         parameters.sample_mapping = [
             (1.0 / zoom / factor[0] / units / span[0]) as f32,
             (1.0 / zoom / factor[1] / units / span[1]) as f32,
@@ -142,7 +147,6 @@ impl GpuCanvas {
             (((world.y - destination[1]) / factor[1] + center[1] - origin.y) / units / span[1])
                 as f32,
         ];
-        parameters.effect = [17.0, 0.0, 0.0, opacity as f32];
         parameters.gap = [
             (bounds[0] - region.x as f64) as f32,
             (bounds[1] - region.y as f64) as f32,

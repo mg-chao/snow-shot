@@ -75,8 +75,15 @@ float noise_value(float2 noise_position) {
 float4 effect_pixel(VertexOutput input) : SV_Target {
     float2 pixel = input.position.xy;
     float2 uv = pixel * sample_mapping.xy + sample_mapping.zw;
-    float4 sampled = source_image.SampleLevel(linear_sampler, uv, 0);
     uint operation = (uint)effect.x;
+    if (operation == 17) {
+        float4 source = effect.y != 0.0
+            ? source_image.SampleLevel(point_sampler, uv, 0)
+            : source_image.SampleLevel(linear_sampler, uv, 0);
+        float2 coverage = saturate(min(pixel+0.5-gap.xy,gap.zw-(pixel-0.5)));
+        return source*coverage.x*coverage.y*effect.w;
+    }
+    float4 sampled = source_image.SampleLevel(linear_sampler, uv, 0);
     if ((operation == 0 || operation == 1) && pixel.x >= gap.x && pixel.y >= gap.y && pixel.x < gap.z && pixel.y < gap.w) discard;
     if (operation == 0) return sampled * effect.w;
     if (operation == 1) {
@@ -142,10 +149,6 @@ float4 effect_pixel(VertexOutput input) : SV_Target {
         return float4(color.rgb*alpha,alpha);
     }
     if (operation == 16) return sampled*(1.0-mask_image.Load(int3(pixel,0)).a)*effect.w;
-    if (operation == 17) {
-        float2 coverage = saturate(min(pixel+0.5-gap.xy,gap.zw-(pixel-0.5)));
-        return sampled*coverage.x*coverage.y*effect.w;
-    }
     if (operation == 18) {
         return lerp(backdrop_image.Load(int3(pixel,0)), sampled, mask_image.Load(int3(pixel,0)).a);
     }

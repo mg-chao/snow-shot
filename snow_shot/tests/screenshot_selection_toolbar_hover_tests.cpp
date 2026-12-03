@@ -1,4 +1,6 @@
+#include "antd_icons.h"
 #include "screenshotselectiontoolbarwidgets.h"
+#include "snow_shot/presentation/components/overlayslider.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
 #include "snow_shot/presentation/screenshotselectiontoolbarwidget.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
@@ -985,6 +987,14 @@ void selectionEffectSliderPopoversFollowTheirControls() {
     };
     QPointer<AdSlider> radiusSlider =
         checkEditor(radiusPopup, radius, 12, kScreenshotSelectionCornerRadiusMax);
+    const auto* radiusEditor = dynamic_cast<snow_shot::presentation::components::OverlaySlider*>(
+        radiusPopup->contentWidget());
+    const auto expectedIcon = snow_shot::presentation::icons::renderTintedIconPixmap(
+        adqt::icons::antd::outlined::RadiusSetting(), QSize(18, 18),
+        radiusPopup->contentWidget()->devicePixelRatioF(), Qt::white);
+    require(radiusEditor && !expectedIcon.isNull() &&
+                radiusEditor->iconLabel()->pixmap().toImage() == expectedIcon.toImage(),
+            "the corner radius popover uses the Ant Design RadiusSetting icon");
     const auto wheel = [](QWidget* widget, const QPoint& pixels, const QPoint& angle) {
         const QPoint local = widget->rect().center();
         QWheelEvent event(local, widget->mapToGlobal(local), pixels, angle, Qt::NoButton,

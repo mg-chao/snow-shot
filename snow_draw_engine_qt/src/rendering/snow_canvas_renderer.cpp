@@ -73,6 +73,7 @@ std::uint64_t magnifierDependencyFingerprint(std::uint64_t hash, const SnowCanva
     hash = filterTileHashDouble(hash, item.magnifier.magnification_factor);
     hash = filterTileHashAppend(hash, item.magnifier.connection_type);
     hash = filterTileHashAppend(hash, item.magnifier.source_outline);
+    hash = filterTileHashAppend(hash, item.magnifier.sharp_magnification);
     const auto color = static_cast<std::uint32_t>(item.stroke.r) |
                        (static_cast<std::uint32_t>(item.stroke.g) << 8) |
                        (static_cast<std::uint32_t>(item.stroke.b) << 16) |

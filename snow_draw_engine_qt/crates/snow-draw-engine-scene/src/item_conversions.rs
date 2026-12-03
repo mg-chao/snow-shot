@@ -106,6 +106,7 @@ pub(crate) fn scene_item_from_magnifier(
         factor: value.factor,
         connection_type: value.connection_type,
         source_outline: value.source_outline,
+        sharp_magnification: value.sharp_magnification,
         leader,
     })
 }

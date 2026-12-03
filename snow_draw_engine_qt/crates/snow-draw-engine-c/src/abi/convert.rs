@@ -1268,6 +1268,7 @@ unsafe fn runtime_style_default_enums_are_valid(defaults: *const SnowStyleDefaul
             && raw_c_enum_is_valid(std::ptr::addr_of!((*defaults).magnifier.leader_arrowhead))
             && raw_c_enum_is_valid(std::ptr::addr_of!((*defaults).magnifier.connection_type))
             && (*defaults).magnifier.source_outline <= 1
+            && (*defaults).magnifier.sharp_magnification <= 1
             && raw_c_enum_is_valid(std::ptr::addr_of!((*defaults).distance.unit))
             && raw_c_enum_is_valid(std::ptr::addr_of!((*defaults).angle.unit))
             && raw_c_enum_is_valid(std::ptr::addr_of!((*defaults).angle.angle_type))
@@ -1476,6 +1477,7 @@ impl From<SnowMagnifierStyle> for snow_draw_engine::MagnifierStyle {
             factor: value.factor,
             connection_type: value.connection_type.into(),
             source_outline: value.source_outline != 0,
+            sharp_magnification: value.sharp_magnification != 0,
             leader_arrowhead: snow_arrowhead_to_rust(value.leader_arrowhead),
             arrow_ratio: value.arrow_ratio,
             corner_radii: value.corner_radii.into(),
@@ -1498,7 +1500,8 @@ impl From<snow_draw_engine::MagnifierStyle> for SnowMagnifierStyle {
             factor: value.factor,
             connection_type: value.connection_type.into(),
             source_outline: u8::from(value.source_outline),
-            reserved: [0; 3],
+            sharp_magnification: u8::from(value.sharp_magnification),
+            reserved: [0; 2],
             leader_arrowhead: snow_arrowhead_from_rust(value.leader_arrowhead),
             arrow_ratio: value.arrow_ratio,
             corner_radii: value.corner_radii.into(),

@@ -384,6 +384,7 @@ fn gpu_magnifier_samples_pristine_source_above_annotations() -> Result<()> {
         factor: 2.0,
         connection_type: snow_draw_engine_core::MagnifierConnectionType::None,
         source_outline: false,
+        sharp_magnification: false,
         leader: None,
     };
     let scene = scene(

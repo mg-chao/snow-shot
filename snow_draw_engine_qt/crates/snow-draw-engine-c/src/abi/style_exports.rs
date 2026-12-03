@@ -632,6 +632,7 @@ pub unsafe extern "C" fn snow_viewport_set_magnifier_style_patch_ex(
                 && raw_c_enum_is_valid(std::ptr::addr_of!((*style).leader_arrowhead))
                 && raw_c_enum_is_valid(std::ptr::addr_of!((*style).connection_type))
                 && (*style).source_outline <= 1
+                && (*style).sharp_magnification <= 1
         } {
             return SnowError::InvalidArgument;
         }

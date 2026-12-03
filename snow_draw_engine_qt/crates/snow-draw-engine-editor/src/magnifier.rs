@@ -16,7 +16,8 @@ pub const MAGNIFIER_STYLE_PROPERTY_LEADER_ARROWHEAD: u32 = 32;
 pub const MAGNIFIER_STYLE_PROPERTY_CORNER_RADII: u32 = 64;
 pub const MAGNIFIER_STYLE_PROPERTY_ARROW_RATIO: u32 = 128;
 pub const MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE: u32 = 256;
-pub const MAGNIFIER_STYLE_PROPERTY_ALL: u32 = 511;
+pub const MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION: u32 = 1 << 9;
+pub const MAGNIFIER_STYLE_PROPERTY_ALL: u32 = (1 << 10) - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +28,8 @@ pub struct MagnifierStyle {
     pub factor: f64,
     pub connection_type: MagnifierConnectionType,
     pub source_outline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharp_magnification: bool,
     pub leader_arrowhead: Option<Arrowhead>,
     #[serde(
         default = "snow_draw_engine_core::arrow::default_arrow_ratio",
@@ -53,6 +56,7 @@ impl MagnifierStyle {
             factor: value.factor,
             connection_type: value.connection_type,
             source_outline: value.source_outline,
+            sharp_magnification: value.sharp_magnification,
             leader_arrowhead: value.leader_arrowhead,
             arrow_ratio: value.arrow_ratio,
             corner_radii: value.corner_radii,
@@ -65,6 +69,7 @@ impl MagnifierStyle {
         value.factor = self.factor;
         value.connection_type = self.connection_type;
         value.source_outline = self.source_outline;
+        value.sharp_magnification = self.sharp_magnification;
         value.leader_arrowhead = self.leader_arrowhead;
         value.arrow_ratio = self.arrow_ratio;
         value.corner_radii = self.corner_radii;
@@ -101,6 +106,11 @@ impl MagnifierStyle {
             } else {
                 self.source_outline
             },
+            sharp_magnification: if properties & MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION != 0 {
+                next.sharp_magnification
+            } else {
+                self.sharp_magnification
+            },
             leader_arrowhead: if properties & 32 != 0 {
                 next.leader_arrowhead
             } else {
@@ -128,6 +138,7 @@ impl MagnifierStyle {
             | (u32::from(self.corner_radii != other.corner_radii) << 6)
             | (u32::from(self.arrow_ratio != other.arrow_ratio) << 7)
             | (u32::from(self.source_outline != other.source_outline) << 8)
+            | (u32::from(self.sharp_magnification != other.sharp_magnification) << 9)
     }
 }
 pub fn validate_magnifier_style(style: MagnifierStyle) -> Result<(), ErrorCode> {
