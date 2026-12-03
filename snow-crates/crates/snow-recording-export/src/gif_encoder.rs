@@ -51,39 +51,21 @@ impl GifEncoder {
     }
 
     pub(crate) fn encode(&mut self, rgb: &ffmpeg::frame::Video) -> Result<ffmpeg::Packet> {
-        self.palette
-            .convert(rgb, &mut self.indexed, &self.previous_rgb);
         let width = rgb.width() as usize;
         let height = rgb.height() as usize;
-        let mut left = width;
-        let mut top = height;
-        let mut right = 0;
-        let mut bottom = 0;
-        for y in 0..height {
-            let row = &self.indexed.data(0)[y * self.indexed.stride(0)..][..width];
-            for (x, &index) in row.iter().enumerate() {
-                if index != 255 {
-                    left = left.min(x);
-                    top = top.min(y);
-                    right = right.max(x + 1);
-                    bottom = bottom.max(y + 1);
-                }
-            }
-        }
         // A repeated observation still needs its timing when callers preserve
         // every PTS. A transparent 1x1 image leaves the composed canvas intact.
-        if right == 0 {
-            left = 0;
-            top = 0;
-            right = 1;
-            bottom = 1;
-        }
+        let (columns, rows) = self
+            .palette
+            .convert(rgb, &mut self.indexed, &self.previous_rgb)
+            .unwrap_or((0..1, 0..1));
         let palette = self.palette.rgb_palette();
         let transparent = (palette.len() / 3 - 1) as u8;
-        let mut pixels = Vec::with_capacity((right - left) * (bottom - top));
-        for y in top..bottom {
+        let mut pixels = Vec::with_capacity(columns.len() * rows.len());
+        for y in rows.clone() {
+            let offset = y * self.indexed.stride(0);
             pixels.extend(
-                self.indexed.data(0)[y * self.indexed.stride(0) + left..][..right - left]
+                self.indexed.data(0)[offset + columns.start..offset + columns.end]
                     .iter()
                     .map(|&index| if index == 255 { transparent } else { index }),
             );
@@ -96,10 +78,10 @@ impl GifEncoder {
             self.global_palette = palette.clone();
         }
         let frame = gif::Frame {
-            left: left as u16,
-            top: top as u16,
-            width: (right - left) as u16,
-            height: (bottom - top) as u16,
+            left: columns.start as u16,
+            top: rows.start as u16,
+            width: columns.len() as u16,
+            height: rows.len() as u16,
             dispose: gif::DisposalMethod::Keep,
             transparent: Some(transparent),
             palette: (palette != self.global_palette).then_some(palette),

@@ -58,7 +58,29 @@ impl RecordingResizePlan {
         self.resize_with_pool(source, output, Some(pool));
     }
 
-    fn resize_with_pool(&self, source: &[u8], output: &mut [u8], pool: Option<&rayon::ThreadPool>) {
+    pub(crate) fn offline_pool(&self, cores: usize) -> Option<rayon::ThreadPool> {
+        let area = self.area.as_ref()?;
+        let source_pixels = u64::from(self.source.0) * u64::from(self.source.1);
+        let output_pixels = u64::from(self.output.0) * u64::from(self.output.1);
+        // The general area filter benefits from two workers on large reductions.
+        // Leave the specialized half-size filter serial so it can share bandwidth with encoding.
+        if !cfg!(windows)
+            || cores < 6
+            || area.half
+            || source_pixels < 1920 * 1080
+            || output_pixels < 1280 * 720
+        {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new().num_threads(2).build().ok()
+    }
+
+    pub(crate) fn resize_with_pool(
+        &self,
+        source: &[u8],
+        output: &mut [u8],
+        pool: Option<&rayon::ThreadPool>,
+    ) {
         self.validate_buffers(source, output);
         if let Some(area) = &self.area {
             // The general filter performs several weighted samples per pixel;
@@ -1664,6 +1686,25 @@ mod tests {
             plan.resize_into_with_pool(&source, &mut parallel, &pool);
             assert_eq!(parallel, serial);
         }
+
+        let general = RecordingResizePlan::new(2561, 1441, 1920, 1080);
+        assert_eq!(
+            general
+                .offline_pool(12)
+                .map(|pool| pool.current_num_threads()),
+            if cfg!(windows) { Some(2) } else { None }
+        );
+        assert!(general.offline_pool(4).is_none());
+        assert!(
+            RecordingResizePlan::new(3840, 2160, 1920, 1080)
+                .offline_pool(12)
+                .is_none()
+        );
+        assert!(
+            RecordingResizePlan::new(1920, 1080, 640, 360)
+                .offline_pool(12)
+                .is_none()
+        );
     }
 
     #[test]

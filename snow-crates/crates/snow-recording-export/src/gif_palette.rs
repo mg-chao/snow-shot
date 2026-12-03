@@ -2,6 +2,7 @@
 //! source pixels retain their previously displayed colors across palette changes.
 
 use ffmpeg_next as ffmpeg;
+use std::ops::Range;
 
 const BINS: usize = 32 * 32 * 32;
 const PALETTE_RMS_LIMIT: u64 = 8;
@@ -154,7 +155,7 @@ impl GifPalette {
         rgb: &ffmpeg::frame::Video,
         output: &mut ffmpeg::frame::Video,
         previous: &[u8],
-    ) {
+    ) -> Option<(Range<usize>, Range<usize>)> {
         assert_eq!(rgb.format(), ffmpeg::format::Pixel::RGB24);
         assert_eq!(output.format(), ffmpeg::format::Pixel::PAL8);
         assert_eq!(
@@ -167,15 +168,25 @@ impl GifPalette {
         let width = rgb.width() as usize;
         let height = rgb.height() as usize;
         assert!(previous.is_empty() || previous.len() == width * height * 3);
+        let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
         let mut changed = 0u64;
         let mut darkest = (luma([255; 3]), [255; 3]);
         let mut lightest = (0, [0; 3]);
         for (y, row) in rgb.data(0).chunks(rgb.stride(0)).take(height).enumerate() {
-            for (x, pixel) in row[..width * 3].chunks_exact(3).enumerate() {
-                let at = (y * width + x) * 3;
-                if !previous.is_empty() && pixel == &previous[at..at + 3] {
+            let row = &row[..width * 3];
+            let prior = previous.get(y * width * 3..(y + 1) * width * 3);
+            if prior == Some(row) {
+                continue;
+            }
+            for (x, pixel) in row.chunks_exact(3).enumerate() {
+                let at = x * 3;
+                if prior.is_some_and(|prior| pixel == &prior[at..at + 3]) {
                     continue;
                 }
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
                 changed += 1;
                 let color = [pixel[0], pixel[1], pixel[2]];
                 let value = luma(color);
@@ -235,9 +246,14 @@ impl GifPalette {
         for y in 0..height {
             let row = &rgb.data(0)[y * rgb.stride(0)..][..width * 3];
             let dst = &mut output.data_mut(0)[y * stride..][..width];
+            let prior = previous.get(y * width * 3..(y + 1) * width * 3);
+            if prior == Some(row) {
+                dst.fill(255);
+                continue;
+            }
             for (x, pixel) in row.chunks_exact(3).enumerate() {
-                let at = (y * width + x) * 3;
-                if !previous.is_empty() && pixel == &previous[at..at + 3] {
+                let at = x * 3;
+                if prior.is_some_and(|prior| pixel == &prior[at..at + 3]) {
                     dst[x] = 255;
                     continue;
                 }
@@ -245,6 +261,7 @@ impl GifPalette {
                 dst[x] = self.index(color);
             }
         }
+        (changed != 0).then_some((left..right, top..bottom))
     }
 
     fn index(&mut self, color: [u8; 3]) -> u8 {
@@ -271,6 +288,35 @@ impl GifPalette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gif_palette_bounds_track_visible_changes_on_padded_rows() {
+        crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
+        let (width, height) = (17, 9);
+        let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, width, height);
+        let mut indexed = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::PAL8, width, height);
+        let mut palette = GifPalette::new(80);
+        rgb.data_mut(0).fill(128);
+        assert_eq!(
+            palette.convert(&rgb, &mut indexed, &[]),
+            Some((0..17, 0..9))
+        );
+        let mut previous = vec![128; 17 * 9 * 3];
+        assert_eq!(palette.convert(&rgb, &mut indexed, &previous), None);
+        let stride = rgb.stride(0);
+        for (x, y) in [(12, 2), (3, 6)] {
+            rgb.data_mut(0)[y * stride + x * 3..][..3].fill(200);
+        }
+        assert_eq!(
+            palette.convert(&rgb, &mut indexed, &previous),
+            Some((3..13, 2..7))
+        );
+        assert_eq!(indexed.data(0)[4 * indexed.stride(0)], 255);
+        for (x, y) in [(12, 2), (3, 6)] {
+            previous[(y * 17 + x) * 3..][..3].fill(200);
+        }
+        assert_eq!(palette.convert(&rgb, &mut indexed, &previous), None);
+    }
 
     #[test]
     fn gif_palette_preserves_flat_colors_and_refreshes_after_scene_change() {

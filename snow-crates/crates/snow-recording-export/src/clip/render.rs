@@ -163,6 +163,7 @@ impl ClipExportPlan {
                     config.height,
                 )
             });
+        let resize_pool = resize.as_ref().and_then(|plan| plan.offline_pool(cores));
         let prepared_sdr =
             !unity && !config.format.is_animated_image() && !hdr_output && resize.is_none();
         let first = source.frame_at(range.start_us);
@@ -269,7 +270,7 @@ impl ClipExportPlan {
                     reader.copy_prepared_rgba(&mut pixels);
                     &pixels
                 };
-                resize.resize_into(rgba, &mut scaled);
+                resize.resize_with_pool(rgba, &mut scaled, resize_pool.as_ref());
                 scaled = encoder.push_raster_rgba_frame_at_pts(pts, scaled)?;
             } else {
                 reader.copy_rgba_buffer(&mut pixels)?;
