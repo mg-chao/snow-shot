@@ -82,8 +82,8 @@ void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
         snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().map;
     QEvent leaveTile(QEvent::Leave);
     QApplication::sendEvent(tile, &leaveTile);
-    require(cover->semanticStyles().root.borderColor == colors.colorBorder,
-            "an idle unselected cover shows the standard border");
+    require(cover->semanticStyles().root.borderColor == colors.colorBorderSecondary,
+            "an idle unselected cover shows the list entry border color");
     QEnterEvent enterTile(local, tile->mapTo(tile->window(), local), tile->mapToGlobal(local));
     QApplication::sendEvent(tile, &enterTile);
     require(cover->semanticStyles().root.borderColor == colors.colorPrimaryBorderHover,
@@ -123,8 +123,8 @@ void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
                 cover->semanticStyles().root.borderColor == colors.colorPrimaryBorderHover,
             "the checkbox deselects the same record and updates the cover border");
     QApplication::sendEvent(tile, &leaveTile);
-    require(cover->semanticStyles().root.borderColor == colors.colorBorder,
-            "leaving an unselected record restores the standard border");
+    require(cover->semanticStyles().root.borderColor == colors.colorBorderSecondary,
+            "leaving an unselected record restores the list entry border color");
     const QString menuName = prefix + QStringLiteral("GridMenu");
     require(!tile->findChild<adqt::widgets::AdContextMenu*>(menuName),
             "hovering, clicking the cover, and toggling the checkbox leave the menu closed");

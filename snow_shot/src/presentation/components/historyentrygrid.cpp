@@ -167,7 +167,8 @@ class HistoryGridTile final : public QFrame {
         const auto& colors = m_scheme.map;
         adqt::widgets::AdImage::SemanticStyles style;
         style.root.backgroundColor = colors.colorFillQuaternary;
-        style.root.borderColor = m_hovered ? colors.colorPrimaryBorderHover : colors.colorBorder;
+        style.root.borderColor =
+            m_hovered ? colors.colorPrimaryBorderHover : colors.colorBorderSecondary;
         if (m_checkbox->isChecked())
             style.root.borderColor = colors.colorPrimary;
         m_image->setSemanticStyles(style);
