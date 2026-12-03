@@ -15,10 +15,8 @@ pub enum AudioTrackRole {
 
 /// Sample encoding of a recorded audio track.
 ///
-/// Audio track assets are stored as raw interleaved samples in this encoding;
-/// there is no container header, so this enum (together with
-/// `AudioTrackManifest::channels`) is what a reader needs to interpret the
-/// bytes.
+/// Audio assets expose interleaved PCM after any bundle decompression.
+/// The manifest describes the sample encoding and channel layout.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum AudioSampleFormat {
     /// Signed 16-bit little-endian PCM.
@@ -101,7 +99,7 @@ pub struct RecordingArtifact {
 }
 
 impl RecordingArtifact {
-    /// Open a self-contained version-2 or version-3 bundle. FFmpeg reads its video payload
+    /// Open a self-contained bundle in version 2, 3, or 4. FFmpeg reads its video payload
     /// directly; auxiliary assets are resolved from the checked footer.
     pub fn open(bundle_path: PathBuf) -> Result<Self> {
         let footer = read_recording_bundle_footer(&bundle_path)?;

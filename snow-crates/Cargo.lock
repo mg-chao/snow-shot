@@ -2367,6 +2367,7 @@ dependencies = [
  "snow-memory",
  "thiserror",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
