@@ -151,6 +151,7 @@ enum class SettingsSwitchBinding {
     ScreenshotQuickSelectionModification,
     ScreenshotShowCursor,
     ScreenshotCaptureUiInScrollingScreenshot,
+    ScreenshotPlayShutterSoundOnExport,
     ScreenshotConfirmBeforeExitingViaShortcut,
     ScreenshotAutoRecognizeQrCode,
     ScreenshotRestoreOriginalScreenColors,

@@ -12,6 +12,7 @@
 #include "snow_shot/network/snowshotapiclient.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
 #include "snow_shot/presentation/directcaptureworkflow.h"
+#include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/mainwindow.h"
 #include "snow_shot/presentation/pinnedgeometry.h"
@@ -152,6 +153,19 @@ void closePins() {
     for (auto* pin : visiblePins())
         pin->close();
     waitUntil([] { return visiblePins().isEmpty(); }, "clipboard pins must close");
+}
+
+[[nodiscard]] auto enableExportShutterSound() {
+    const snow_shot::storage::ScreenshotSettings settings;
+    const auto previousTargets = settings.shutterSoundTargets();
+    const bool previousOnExport = settings.playShutterSoundOnExport();
+    require(settings.setShutterSoundTargets({QStringLiteral("normal_screenshot")}) &&
+                settings.setPlayShutterSoundOnExport(true),
+            "enable the screenshot export shutter sound");
+    return qScopeGuard([settings, previousTargets, previousOnExport] {
+        settings.setShutterSoundTargets(previousTargets);
+        settings.setPlayShutterSoundOnExport(previousOnExport);
+    });
 }
 
 QImage fixture() {
@@ -1068,13 +1082,16 @@ bool recognitionCopyErrorShown(const QString& expected) {
 
 void captureResultCopyEntryPoints(const QString& directory) {
     using Access = ScreenshotControllerTestAccess;
+    const auto shutter = enableExportShutterSound();
     require(snow_shot::storage::ScreenshotSettings().setAutoExecuteAfterTextRecognition(
                 QStringLiteral("no_action")),
             "defer copying until the user requests it");
     enum class Entry { Toolbar, Keyboard, SupersededOnClose };
     for (const auto entry : {Entry::Toolbar, Entry::Keyboard, Entry::SupersededOnClose}) {
+        int sounds = 0;
         ScreenshotOcrRecognitionService recognition(isolatedRecognitionOptions(directory));
         ScreenshotController controller(nullptr, nullptr, &recognition);
+        Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
         ScreenshotSelectionParams params;
         params.selection = QRect(10, 10, 60, 40);
         Access::prepareSelection(controller, fixture(), params);
@@ -1155,6 +1172,7 @@ void captureResultCopyEntryPoints(const QString& directory) {
                   "the toolbar and shortcut publish unless a newer write wins");
         QCoreApplication::processEvents();
         require(clipboard->text() == expected, "a detached copy preserves a newer clipboard");
+        require(sounds == 0, "copying recognized text remains silent");
         confirmClosed();
         QObject::disconnect(published);
     }
@@ -1897,6 +1915,7 @@ bool samePixels(const QImage& a, const QImage& b) {
 void earlyGlobalReleaseUsesCapturedPixelsBeforeShowing() {
     using Action = ScreenshotController::CaptureAction;
     using Access = ScreenshotControllerTestAccess;
+    const auto shutter = enableExportShutterSound();
     QTemporaryDir output;
     const snow_shot::storage::ScreenshotSettings settings;
     require(output.isValid() && settings.setImageSaveDirectory(output.path()) &&
@@ -1917,7 +1936,9 @@ void earlyGlobalReleaseUsesCapturedPixelsBeforeShowing() {
     qApp->installEventFilter(&shows);
     for (auto action :
          {Action::Copy, Action::Pin, Action::QuickSave, Action::None, Action::StartVideo}) {
+        int sounds = 0;
         ScreenshotController controller;
+        Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
         QImage image(48, 48, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::green);
         image.setPixelColor(3, 4, Qt::red);
@@ -1948,6 +1969,7 @@ void earlyGlobalReleaseUsesCapturedPixelsBeforeShowing() {
         require(sampled == 1 && finished == int(exports) &&
                     Access::interaction(controller).inactive() == exports,
                 "direct exports must retire capture before reveal while interactive actions wait");
+        require(sounds == int(exports), "a completed mouse gesture plays once per export");
         if (action == Action::Pin) {
             waitUntil([] { return visiblePins().size() == 1; },
                       "fast release must present the pin");
@@ -1988,13 +2010,16 @@ void globalReleaseUsesModifiersPressedSinceTheLastMovement() {
 void captureTranslationImageCopyDetaches(const QString& directory,
                                          [[maybe_unused]] bool clipboardBusy = false) {
     using Access = ScreenshotControllerTestAccess;
+    const auto shutter = enableExportShutterSound();
     const snow_shot::storage::ScreenshotTranslationSettings settings;
     const bool previousCopyAsImage = settings.copyTranslationResultsAsImage();
     const auto restore =
         qScopeGuard([&] { settings.setCopyTranslationResultsAsImage(previousCopyAsImage); });
     require(settings.setCopyTranslationResultsAsImage(true), "enable translation image copy");
+    int sounds = 0;
     ScreenshotOcrRecognitionService recognition(isolatedRecognitionOptions(directory));
     ScreenshotController controller(nullptr, nullptr, &recognition);
+    Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
     ScreenshotSelectionParams params;
     params.selection = QRect(10, 10, 60, 40);
     Access::prepareSelection(controller, fixture(), params);
@@ -2054,6 +2079,7 @@ void captureTranslationImageCopyDetaches(const QString& directory,
         waitUntil([&] { return !Access::exportActive(controller); },
                   "retry exhaustion completes the detached translation image copy");
         require(notifications == 0, "clipboard retry exhaustion sends no system notification");
+        require(sounds == 1, "clipboard retries do not replay the shutter");
         return;
     }
 #endif
@@ -2061,6 +2087,7 @@ void captureTranslationImageCopyDetaches(const QString& directory,
     require(!session->active() && !visibleRecognitionWindow() &&
                 readScreenshotClipboardOutput() == previous,
             "translation image copy closes capture before publishing the image");
+    require(sounds == 1, "a translated image export plays before publication");
     waitUntil([&] { return samePixels(readScreenshotClipboardOutput().image, expected); },
               "the prepared translation image survives capture teardown");
 }
@@ -2689,6 +2716,228 @@ ScreenshotScrollingSnapshot scrollingSnapshot(QImage image) {
     snow_stitch_session_destroy(session);
     require(snapshot != nullptr, "create immutable scrolling fixture snapshot");
     return ScreenshotScrollingSnapshot::adoptNative(snapshot, size);
+}
+
+void screenshotShutterSoundTiming() {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::ScreenshotSettings settings;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    for (const bool normalSelected : {false, true}) {
+        for (const bool onExport : {false, true}) {
+            QStringList targets{QStringLiteral("direct_capture")};
+            if (normalSelected)
+                targets.append(QStringLiteral("normal_screenshot"));
+            require(settings.setShutterSoundTargets(targets) &&
+                        settings.setPlayShutterSoundOnExport(onExport),
+                    "set both shutter sound preferences");
+            int sounds = 0;
+            ScreenshotController controller;
+            Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
+            require(controller.captureForAction(ScreenshotController::CaptureAction::None),
+                    "start a normal capture");
+            require(sounds == int(normalSelected && !onExport),
+                    "only the selected capture-start preference plays on capture");
+            controller.mcpCancelCapture();
+
+            sounds = 0;
+            Access::prepareSelection(controller, fixture(), selection);
+            Access::commands(controller).copySelectionToClipboard();
+            require(sounds == int(normalSelected && onExport) && Access::exportActive(controller),
+                    "only the selected export preference plays at the start of copying");
+            waitUntil([&] { return !Access::exportActive(controller); },
+                      "finish the clipboard copy");
+            require(sounds == int(normalSelected && onExport),
+                    "clipboard completion must not play the shutter sound");
+        }
+    }
+}
+
+void immediateScreenshotExportShutterSound(const QString& directory) {
+    using Access = ScreenshotControllerTestAccess;
+    using Sink = ScreenshotToolbarCommandSink;
+    const snow_shot::storage::ScreenshotSettings settings;
+    require(settings.setImageSaveDirectory(directory) &&
+                settings.setAutoSaveFilenameFormat(QStringLiteral("shutter")) &&
+                settings.setImageFormat(QStringLiteral("png")),
+            "set up isolated quick-save output");
+    for (const bool scrolling : {false, true}) {
+        for (const auto action : {&Sink::quickSaveSelection, &Sink::copySelectionToClipboard,
+                                  &Sink::pinSelectionToScreen}) {
+            int sounds = 0;
+            ScreenshotController controller;
+            Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
+            ScreenshotSelectionParams selection;
+            selection.selection = QRect(10, 12, 80, 50);
+            Access::prepareSelection(controller, fixture(), selection);
+            if (action == &Sink::copySelectionToClipboard) {
+                Access::presentSelection(controller);
+                Access::confirmCaptureSelection(controller,
+                                                ScreenshotController::CaptureAction::None);
+            }
+            if (scrolling)
+                Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+            auto& commands = Access::commands(controller);
+            const bool accepted =
+                action == &Sink::copySelectionToClipboard
+                    ? controller.handleActiveScreenshotShortcut(
+                          snow_shot::presentation::GlobalShortcutAction::ScreenshotCopy)
+                    : commands.invoke(action);
+            require(accepted && sounds == 1 && Access::exportActive(controller),
+                    "a confirmed screenshot export must play once before output completes");
+            waitUntil([&] { return !Access::exportActive(controller); },
+                      "finish screenshot export");
+            require(sounds == 1, "finishing screenshot output must remain silent");
+            closePins();
+        }
+    }
+    int sounds = 0;
+    ScreenshotController controller;
+    Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    Access::prepareSelection(controller, fixture(), selection);
+    controller.mcpCopySelectionToClipboard();
+    waitUntil([&] { return !Access::exportActive(controller); }, "finish automation copy");
+    Access::prepareSelection(controller, fixture(), selection);
+    controller.mcpPinSelectionToScreen();
+    waitUntil([&] { return !Access::exportActive(controller); }, "finish automation pin");
+    require(sounds == 0, "automation-only image exports must remain silent");
+    closePins();
+
+    using snow_shot::storage::ExportTask;
+    using snow_shot::storage::ExportTrigger;
+    const QString autoSaveName = QStringLiteral("shutter-follow-up");
+    require(settings.setAutoSaveFilenameFormat(autoSaveName) &&
+                settings.setExportTasks(ExportTrigger::ScreenshotCopy,
+                                        ExportTask::AutoSave | ExportTask::Pin),
+            "enable automatic saving and pinning after screenshot copy");
+    Access::prepareSelection(controller, fixture(), selection);
+    Access::commands(controller).copySelectionToClipboard();
+    require(sounds == 1, "the explicit copy plays as soon as it starts");
+    waitUntil(
+        [&] {
+            return !Access::exportActive(controller) && visiblePins().size() == 1 &&
+                   QFileInfo::exists(
+                       QDir(directory).filePath(autoSaveName + QStringLiteral(".png")));
+        },
+        "both automatic follow-up tasks complete");
+    require(sounds == 1, "automatic saving and pinning after copy remain silent");
+    closePins();
+    require(settings.setExportTasks(ExportTrigger::ScreenshotCopy, {}),
+            "clear the copy follow-up tasks");
+}
+
+void saveAsShutterSound(const QString& directory) {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::ScreenshotSettings settings;
+    require(settings.setShowSaveResult(false) &&
+                settings.setLastManualSaveFormat(QStringLiteral("png")),
+            "use PNG and close the in-app dialog after a successful save");
+    for (const bool scrolling : {false, true}) {
+        const QString name = scrolling ? QStringLiteral("scrolling") : QStringLiteral("normal");
+        const QDir output(directory);
+        int sounds = 0;
+        qint64 sizeAtSound = -1;
+        QString destination;
+        ScreenshotController controller;
+        Access::setShutterSoundPlayer(controller, [&] {
+            ++sounds;
+            sizeAtSound = QFileInfo(destination).size();
+        });
+        const auto prepare = [&] {
+            ScreenshotSelectionParams selection;
+            selection.selection = QRect(10, 12, 80, 50);
+            Access::prepareSelection(controller, fixture(), selection);
+            Access::presentSelection(controller);
+            if (scrolling)
+                Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+        };
+        auto& commands = Access::commands(controller);
+        require(settings.setSaveAsFileDialog(QStringLiteral("system")), "select system Save");
+        destination = output.filePath(name + QStringLiteral("-system.png"));
+        prepare();
+        for (const bool accept : {false, true}) {
+            bool interacted = false;
+            QTimer dialogTimer;
+            QObject::connect(&dialogTimer, &QTimer::timeout, &controller, [&] {
+                auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+                if (!dialog)
+                    return;
+                dialogTimer.stop();
+                interacted = true;
+                require(sounds == 0, "opening the system Save dialog is silent");
+                if (accept) {
+                    dialog->selectFile(destination);
+                    QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+                } else {
+                    dialog->reject();
+                }
+            });
+            dialogTimer.start(5);
+            commands.saveSelectionToFile();
+            waitUntil([&] { return interacted && !controller.property("saveDialogOpen").toBool(); },
+                      "close the system Save dialog");
+            require(sounds == int(accept), "only confirming the system Save dialog plays");
+        }
+        require(sizeAtSound == 0, "system Save plays before writing its destination");
+        waitUntil(
+            [&] { return !Access::exportActive(controller) && QFileInfo::exists(destination); },
+            "finish writing the system-dialog save");
+        require(sounds == 1, "completing the system Save must remain silent");
+
+        require(settings.setSaveAsFileDialog(QStringLiteral("snow_shot")), "select in-app Save");
+        destination = output.filePath(name + QStringLiteral("-in-app.png"));
+        QFile existing(destination);
+        require(existing.open(QIODevice::WriteOnly) && existing.write("existing") == 8,
+                "seed the in-app Save overwrite destination");
+        existing.close();
+        sounds = 0;
+        prepare();
+        const auto openSave = [&] {
+            commands.saveSelectionToFile();
+            adqt::widgets::AdModal* modal = nullptr;
+            waitUntil(
+                [&] {
+                    modal = controller.findChild<adqt::widgets::AdModal*>(
+                        QStringLiteral("screenshotSaveAsFileModal"));
+                    return modal && modal->isOpen() && modal->acceptButton()->isEnabled();
+                },
+                "open the in-app Save dialog with a ready source");
+            require(sounds == 0, "opening the in-app Save dialog is silent");
+            return modal;
+        };
+        openSave()->reject();
+        waitUntil([&] { return !Access::exportActive(controller); },
+                  "cancel the in-app Save dialog");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        require(sounds == 0, "canceling the in-app Save dialog is silent");
+        auto* modal = openSave();
+        auto* content = modal->contentWidget();
+        auto* filename = content->findChild<QLineEdit*>(QStringLiteral("saveFilenameInput"));
+        auto* folder = content->findChild<QLineEdit*>(QStringLiteral("saveDirectoryInput"));
+        require(filename && folder, "find the in-app Save destination fields");
+        filename->setText(QFileInfo(destination).fileName());
+        folder->setText(directory);
+        for (const bool replace : {false, true}) {
+            modal->acceptButton()->click();
+            auto* overwrite =
+                content->findChild<adqt::widgets::AdModal*>(QStringLiteral("saveOverwriteModal"));
+            require(overwrite && overwrite->isOpen() && sounds == 0,
+                    "opening overwrite confirmation is silent");
+            if (replace)
+                overwrite->acceptButton()->click();
+            else
+                overwrite->rejectButton()->click();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(sounds == int(replace), "only confirming the overwrite plays");
+        }
+        require(sizeAtSound == 8, "in-app Save plays before writing over the original file");
+        waitUntil(
+            [&] { return !Access::exportActive(controller) && !QImage(destination).isNull(); },
+            "finish writing the in-app Save");
+        require(sounds == 1, "completing in-app Save must remain silent");
+    }
 }
 
 void screenshotImageEditingHandoffPreservesNewerCaptureActions() {
@@ -4273,6 +4522,14 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 settings.setShowBorderByDefault(true) && settings.setShowShadowByDefault(false),
             "clipboard controller settings must be isolated and deterministic");
     static_cast<void>(snow_shot::presentation::styles::ThemeManager::instance());
+    if (application.arguments().contains(QStringLiteral("--shutter-sound-export-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        screenshotShutterSoundTiming();
+        const auto shutter = enableExportShutterSound();
+        immediateScreenshotExportShutterSound(directory.path());
+        saveAsShutterSound(directory.path());
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(QStringLiteral("--image-editing-handoff-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         scrollingMcpExportCompletesWhenMaterializationIsRejected();

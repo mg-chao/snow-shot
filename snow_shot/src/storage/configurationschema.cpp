@@ -1740,6 +1740,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"screenshot/shutter_sound_notification", stringsDefault(kDefaultShutterSoundTargets),
      ConfigurationValueKind::StringList, nullptr, &kShutterSoundTargetsAllowed},
+    {u"screenshot/play_shutter_sound_on_export", booleanDefault(false),
+     ConfigurationValueKind::Boolean},
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
     {u"screenshot/auto_recognize_qr_code", booleanDefault(true), ConfigurationValueKind::Boolean},
 #endif

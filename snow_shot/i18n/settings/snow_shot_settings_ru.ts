@@ -2010,6 +2010,10 @@
             <translation>Применяется, когда «Копировать текущий вид» копирует изображение</translation>
         </message>
         <message>
+            <source>Applies when Normal screenshot is selected</source>
+            <translation>Действует, если выбран «Обычный скриншот»</translation>
+        </message>
+        <message>
             <source>Apply to recognized text when editing or copying</source>
             <translation>Применять к распознанному тексту при редактировании и копировании</translation>
         </message>
@@ -4204,6 +4208,10 @@
         <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>Повторно воспроизводить сохранённые записи GIF, APNG и WebP</translation>
+        </message>
+        <message>
+            <source>Play shutter sound on export</source>
+            <translation>Воспроизводить звук затвора при экспорте</translation>
         </message>
         <message>
             <source>Portrait A4</source>

@@ -362,6 +362,9 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                                     ScreenshotToolActivationReason reason);
     void activateRecognitionToolForSelection(ScreenshotActiveTool tool);
     [[nodiscard]] std::optional<quint64> beginImageExport();
+    enum class ShutterSoundTiming { CaptureStart, ExportStart };
+    [[nodiscard]] bool shouldPlayShutterSound(ShutterSoundTiming timing) const;
+    void playExportShutterSound(bool userInitiated = true);
     [[nodiscard]] bool imageExportCurrent(quint64 generation) const;
     [[nodiscard]] bool imageExportNotificationCurrent(quint64 generation) const;
     [[nodiscard]] bool finishImageExport(quint64 generation);
@@ -741,6 +744,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     std::optional<ScreenshotHistoryEntry> m_pendingMcpDocument;
     std::function<void(bool)> m_pendingMcpDocumentCompletion;
     quint64 m_imageExportGeneration = 0;
+    std::function<void()> m_playShutterSound = playCameraShutterSound;
     std::shared_ptr<snow_shot::presentation::LiveWindowSource> m_livePinInitializing;
     QSet<quint64> m_activeImageExports;
     ScreenshotController::ImageEditingPresenter m_imageEditingPresenter;
@@ -1995,11 +1999,8 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
                     m_historyService->resetCaptureNavigation();
                 }
             },
-            []() {
-                return snow_shot::storage::ScreenshotSettings().shutterSoundTargets().contains(
-                    QStringLiteral("normal_screenshot"));
-            },
-            []() { playCameraShutterSound(); },
+            [this]() { return shouldPlayShutterSound(ShutterSoundTiming::CaptureStart); },
+            [this]() { m_playShutterSound(); },
 #ifdef Q_OS_MACOS
             [this](bool visible) { m_sessionFocus->begin(visible); },
 #else
@@ -3270,6 +3271,17 @@ std::optional<quint64> ScreenshotController::Impl::beginImageExport() {
     return generation;
 }
 
+bool ScreenshotController::Impl::shouldPlayShutterSound(ShutterSoundTiming timing) const {
+    const snow_shot::storage::ScreenshotSettings settings;
+    return settings.shutterSoundTargets().contains(QStringLiteral("normal_screenshot")) &&
+           settings.playShutterSoundOnExport() == (timing == ShutterSoundTiming::ExportStart);
+}
+
+void ScreenshotController::Impl::playExportShutterSound(bool userInitiated) {
+    if (userInitiated && shouldPlayShutterSound(ShutterSoundTiming::ExportStart))
+        m_playShutterSound();
+}
+
 bool ScreenshotController::Impl::finishImageExport(quint64 generation) {
     if (!m_activeImageExports.remove(generation)) {
         return false;
@@ -3693,6 +3705,7 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             return;
         }
         SNOW_SHOT_PIN_PERF_MILESTONE("controller.snapshot_requested");
+        playExportShutterSound(userInitiated);
         detachCaptureForExport(ExportDetachMode::DeferredPresentation);
         return;
     }
@@ -3766,6 +3779,7 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
         return;
     }
 
+    playExportShutterSound(userInitiated);
     auto artifact =
         std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromImageLoader(
             [resultHandle](QObject* receiver, std::function<void(QImage)> callback) {
@@ -4884,10 +4898,13 @@ void ScreenshotController::Impl::quickSaveSelection() {
                 saveSource(
                     {ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale});
             });
+        if (scheduled)
+            playExportShutterSound();
     } else {
         auto output = selectionImageOutput();
         if (output.source.isValid()) {
             scheduled = true;
+            playExportShutterSound();
             saveSource(std::move(output));
         }
     }
@@ -5403,6 +5420,7 @@ void ScreenshotController::Impl::saveSelectionWithSystemDialog(
         return;
     }
     tasks.deferClipboardPublication();
+    playExportShutterSound();
     saveSourceToFile(std::move(output.source), outputPath, format, pdf, encoding, *exportGeneration,
                      std::move(history), output.scale, std::move(tasks));
     if (receiver && m_captureEpoch == epoch)
@@ -5637,7 +5655,11 @@ void ScreenshotController::Impl::saveSelectionWithSnowDialog() {
                                       artifact);
             },
             finished, receiver->m_impl->m_overlayCoordinator->toolbar(), Qt::ApplicationModal,
-            [receiver, tasks, artifact] {
+            [receiver, tasks, artifact, generation] {
+                if (receiver && receiver->m_impl &&
+                    receiver->m_impl->imageExportNotificationCurrent(generation)) {
+                    receiver->m_impl->playExportShutterSound();
+                }
                 auto writeTasks = tasks;
                 writeTasks.deferClipboardPublication();
                 return [receiver, tasks = std::move(writeTasks),
@@ -5950,10 +5972,12 @@ bool ScreenshotController::Impl::commitRecognitionCopy(
         return true;
 
     if (imageOutput) {
-        if (const auto generation = beginImageExport())
+        if (const auto generation = beginImageExport()) {
+            playExportShutterSound(userInitiated);
             saveImageForCopy(qvariant_cast<QImage>(mime->imageData()), *generation,
                              std::move(*imageOutput),
                              snow_shot::storage::CaptureHistorySource::CopiedToClipboard, {});
+        }
     } else {
         static_cast<void>(m_clipboardScope.commitMimeData(
             QApplication::clipboard(), receiver, mime.release(), [](auto) {}, publication));
@@ -6006,6 +6030,7 @@ void ScreenshotController::Impl::copySelection(bool userInitiated) {
             completeScrollingResultExport(*exportGeneration);
             return;
         }
+        playExportShutterSound(userInitiated);
         detachCaptureForExport(ExportDetachMode::Immediate,
                                ScreenshotCaptureFocusDisposition::RestorePrevious);
         return;
@@ -6046,6 +6071,7 @@ void ScreenshotController::Impl::copySelection(bool userInitiated) {
         m_captureWorkflow->cancelCapture();
         return;
     }
+    playExportShutterSound(userInitiated);
     detachCaptureForExport(ExportDetachMode::Immediate,
                            ScreenshotCaptureFocusDisposition::RestorePrevious);
 }
@@ -7476,6 +7502,11 @@ void ScreenshotController::mcpPinSelectionToScreen() {
 }
 
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
+void ScreenshotControllerTestAccess::setShutterSoundPlayer(ScreenshotController& controller,
+                                                           std::function<void()> play) {
+    controller.m_impl->m_playShutterSound = std::move(play);
+}
+
 quint64
 ScreenshotControllerTestAccess::clipboardPinGeneration(const ScreenshotController& controller) {
     return controller.m_impl->m_clipboardPinGeneration;

@@ -5115,6 +5115,16 @@
       "defaultStringIsNull": false,
       "defaultValue": false,
       "integerRange": null,
+      "key": "screenshot/play_shutter_sound_on_export",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": false,
+      "integerRange": null,
       "key": "screenshot/confirm_before_exiting_via_shortcut",
       "maximumListItems": -1,
       "valueKind": "Boolean"

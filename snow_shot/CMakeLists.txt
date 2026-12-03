@@ -12424,6 +12424,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     snow_shot_offscreen_qpa_environment(_snow_controller_clipboard_qpa_environment)
+    add_test(NAME snow-shot-screenshot-shutter-sound-export-tests
+        COMMAND snow_shot --clipboard-pin-tests --shutter-sound-export-only -platform offscreen)
+    set_tests_properties(snow-shot-screenshot-shutter-sound-export-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 90 RUN_SERIAL TRUE
+        ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-global-mouse-release-tests
         COMMAND snow_shot --clipboard-pin-tests --global-mouse-release-only -platform offscreen)
     set_tests_properties(snow-shot-global-mouse-release-tests PROPERTIES
