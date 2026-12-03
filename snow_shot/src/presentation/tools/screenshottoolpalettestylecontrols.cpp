@@ -309,7 +309,6 @@ constexpr char kSignatureGap[] = "numeric:gap";
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance stroke color %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance stroke width %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Actual distance value"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Distance unit"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Decimal places"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Integers"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "1 decimal place"),
@@ -2618,12 +2617,11 @@ QWidget* ScreenshotToolPaletteStyleControls::buildMagnifierFamily(
     if (m_magnifierFactorEditor == nullptr) {
         m_magnifierFactorEditor = createScreenshotToolPaletteIconNumericValueButton(
             controls, nullptr, custom_outlined_icons::MagnificationFactor(), 2,
-            QStringLiteral("10.0×"), metrics);
+            QStringLiteral("10.0"), metrics);
         layout->addWidget(m_magnifierFactorEditor);
     }
     m_magnifierFactorEditor->setObjectName(QStringLiteral("screenshotMagnifierFactorButton"));
     m_magnifierFactorEditor->setDecimalPlaces(1);
-    m_magnifierFactorEditor->setValueSuffix(QStringLiteral("×"));
     tagWidget(m_magnifierFactorEditor, kRoleMagnifierFactor, kSignatureMagnifierFactor);
     QObject::disconnect(m_magnifierFactorEditor, &adqt::widgets::AdButton::clicked, nullptr,
                         nullptr);

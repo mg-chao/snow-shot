@@ -503,10 +503,6 @@
             <translation>距離描邊寬度 %1</translation>
         </message>
         <message>
-            <source>Distance unit</source>
-            <translation>距離單位</translation>
-        </message>
-        <message>
             <source>Distribute horizontally</source>
             <translation>水平分佈</translation>
         </message>
@@ -893,10 +889,6 @@
         <message>
             <source>Mixed</source>
             <translation>混合</translation>
-        </message>
-        <message>
-            <source>More distance units</source>
-            <translation>更多距離單位</translation>
         </message>
         <message>
             <source>Mosaic</source>

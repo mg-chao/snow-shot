@@ -503,10 +503,6 @@
             <translation>Distance stroke width %1</translation>
         </message>
         <message>
-            <source>Distance unit</source>
-            <translation>Distance unit</translation>
-        </message>
-        <message>
             <source>Distribute horizontally</source>
             <translation>Distribute horizontally</translation>
         </message>
@@ -893,10 +889,6 @@
         <message>
             <source>Mixed</source>
             <translation>Mixed</translation>
-        </message>
-        <message>
-            <source>More distance units</source>
-            <translation>More distance units</translation>
         </message>
         <message>
             <source>Mosaic</source>

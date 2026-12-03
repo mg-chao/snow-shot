@@ -503,10 +503,6 @@
             <translation>Толщина линии расстояния %1</translation>
         </message>
         <message>
-            <source>Distance unit</source>
-            <translation>Единица измерения расстояния</translation>
-        </message>
-        <message>
             <source>Distribute horizontally</source>
             <translation>Распределить по горизонтали</translation>
         </message>
@@ -893,10 +889,6 @@
         <message>
             <source>Mixed</source>
             <translation>Смешанный</translation>
-        </message>
-        <message>
-            <source>More distance units</source>
-            <translation>Другие единицы расстояния</translation>
         </message>
         <message>
             <source>Mosaic</source>

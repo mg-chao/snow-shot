@@ -1836,15 +1836,13 @@ void ScreenshotToolPaletteDistanceUnitEditor::build(
          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "m"), unitIcons::DistanceUnitM()},
         {static_cast<int>(SnowCanvasDistanceUnit::Km),
          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "km"), unitIcons::DistanceUnitKm()},
-        {kDistanceMoreId, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "More distance units"),
-         adqt::icons::antd::outlined::More()},
+        {kDistanceMoreId, {}, adqt::icons::antd::outlined::More()},
     };
     const auto editor = createScreenshotToolPaletteRadioEditor(rootWidget(), config, metrics);
     rootLayout->addWidget(editor.container);
     m_group = editor.group;
     auto* more = m_group->button(kDistanceMoreId);
     more->setObjectName(QStringLiteral("screenshotDistanceMoreUnitsButton"));
-    configureScreenshotToolPaletteTooltip(editor.container, "Distance unit");
     m_options = {
         {static_cast<int>(SnowCanvasDistanceUnit::Px),
          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "px"), unitIcons::DistanceUnitPx()},
