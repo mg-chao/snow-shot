@@ -4146,7 +4146,7 @@ fn draw_circle_outline(
 
 #[derive(Clone, Debug)]
 struct AudioTrackPlan {
-    asset_offset: u64,
+    asset: snow_recording_model::BundleAssetRecord,
     frame_count: usize,
     volume: f32,
 }
@@ -4232,7 +4232,7 @@ fn build_audio_track_plan(
 ) -> Result<Option<AudioTrackPlan>> {
     let kind = BundleAssetKind::AudioTrack;
     let asset = bundle_footer
-        .asset(kind, Some(track_manifest.asset_id.as_str()))
+        .audio_track(&track_manifest.asset_id)
         .ok_or_else(|| {
             ScreenRecorderError::Decode(format!(
                 "bundle {} is missing required asset {}",
@@ -4240,19 +4240,18 @@ fn build_audio_track_plan(
                 bundle_asset_label(kind)
             ))
         })?;
-    if asset.len == 0 {
+    let reader = snow_recording_model::BundleAudioReader::open(bundle_path, asset)?;
+    let asset_len = reader.len();
+    if asset_len == 0 {
         return Ok(None);
     }
 
-    // The asset is raw interleaved PCM laid out exactly as the track manifest
-    // describes; the manifest is the only source of format metadata.  The
-    // renderer decodes i16 samples, so a new sample format must be handled
-    // here explicitly rather than misread.
+    // Both raw and packed assets expose the manifest's interleaved PCM sample format.
     match track_manifest.sample_format {
         AudioSampleFormat::PcmS16Le => {}
     }
     let frame_bytes = track_manifest.frame_bytes();
-    if asset.len % frame_bytes != 0 {
+    if asset_len % frame_bytes != 0 {
         return Err(ScreenRecorderError::Decode(format!(
             "bundle asset {} in {} is not aligned to {}-byte frames",
             bundle_asset_label(kind),
@@ -4260,7 +4259,7 @@ fn build_audio_track_plan(
             frame_bytes
         )));
     }
-    let frame_count = usize::try_from(asset.len / frame_bytes).map_err(|_| {
+    let frame_count = usize::try_from(asset_len / frame_bytes).map_err(|_| {
         ScreenRecorderError::Decode(format!(
             "bundle asset {} in {} exceeds addressable memory",
             bundle_asset_label(kind),
@@ -4269,7 +4268,7 @@ fn build_audio_track_plan(
     })?;
 
     Ok(Some(AudioTrackPlan {
-        asset_offset: asset.offset,
+        asset: asset.clone(),
         frame_count,
         volume: volume.clamp(0.0, 2.0),
     }))
@@ -4306,7 +4305,7 @@ fn soft_limit_normalized(sample: f32) -> f32 {
 #[derive(Debug)]
 struct AudioTrackReader {
     plan: AudioTrackPlan,
-    file: fs::File,
+    file: snow_recording_model::BundleAudioReader,
     channels_usize: usize,
     cache_start_frame: usize,
     cache_frame_count: usize,
@@ -4315,9 +4314,10 @@ struct AudioTrackReader {
 
 impl AudioTrackReader {
     fn open(bundle_path: &Path, plan: AudioTrackPlan, channels: u16) -> Result<Self> {
+        let file = snow_recording_model::BundleAudioReader::open(bundle_path, &plan.asset)?;
         Ok(Self {
             plan,
-            file: fs::File::open(bundle_path)?,
+            file,
             channels_usize: usize::from(channels.max(1)),
             cache_start_frame: 0,
             cache_frame_count: 0,
@@ -4352,7 +4352,6 @@ impl AudioTrackReader {
             .min(self.plan.frame_count - start_frame);
         read_pcm_i16_frame_range(
             &mut self.file,
-            self.plan.asset_offset,
             start_frame,
             cache_frame_count,
             self.channels_usize,
@@ -4633,8 +4632,7 @@ impl AudioMixRenderer {
 }
 
 fn read_pcm_i16_frame_range(
-    file: &mut fs::File,
-    asset_offset: u64,
+    file: &mut snow_recording_model::BundleAudioReader,
     start_frame: usize,
     frame_count: usize,
     channels_usize: usize,
@@ -4650,19 +4648,17 @@ fn read_pcm_i16_frame_range(
         .ok()
         .and_then(|frame| frame.checked_mul(channels_usize as u64))
         .and_then(|samples| samples.checked_mul(2))
-        .and_then(|offset| asset_offset.checked_add(offset))
         .ok_or_else(|| {
             ScreenRecorderError::Decode("audio frame range exceeds addressable memory".to_string())
         })?;
 
-    file.seek(SeekFrom::Start(byte_offset))?;
     out.resize(sample_count, 0);
     #[cfg(target_endian = "little")]
     {
         let sample_bytes = unsafe {
             std::slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, sample_count * 2)
         };
-        file.read_exact(sample_bytes)?;
+        file.read_exact_at(byte_offset, sample_bytes)?;
     }
     #[cfg(target_endian = "big")]
     {
@@ -4670,7 +4666,7 @@ fn read_pcm_i16_frame_range(
             ScreenRecorderError::Decode("audio frame range exceeds addressable memory".to_string())
         })?;
         let mut bytes = vec![0u8; byte_len];
-        file.read_exact(&mut bytes)?;
+        file.read_exact_at(byte_offset, &mut bytes)?;
         unsafe {
             ptr::copy_nonoverlapping(bytes.as_ptr(), out.as_mut_ptr() as *mut u8, byte_len);
         }
@@ -4781,7 +4777,7 @@ fn read_bundle_asset_bytes(
 const fn bundle_asset_label(kind: BundleAssetKind) -> &'static str {
     match kind {
         BundleAssetKind::VideoIndex => "video-index",
-        BundleAssetKind::AudioTrack => "audio-track",
+        BundleAssetKind::AudioTrack | BundleAssetKind::PackedAudioTrack => "audio-track",
         BundleAssetKind::MouseStore => "mouse-store",
         BundleAssetKind::InputEvents => "input-events",
         BundleAssetKind::RenderMetadata => "render-metadata",
@@ -6351,10 +6347,7 @@ fn validate_bundle_artifact(
     }
 
     for track in manifest.audio_tracks.iter().filter(|track| track.recorded) {
-        if bundle_footer
-            .asset(BundleAssetKind::AudioTrack, Some(track.asset_id.as_str()))
-            .is_none()
-        {
+        if bundle_footer.audio_track(&track.asset_id).is_none() {
             return Err(ScreenRecorderError::Decode(format!(
                 "bundle {} is missing required asset {}",
                 artifact.bundle_path.display(),
@@ -7774,7 +7767,7 @@ mod tests {
         let plan = build_audio_track_plan(&path, &footer, &manifest, 1.0)
             .expect("track plan should build")
             .expect("track should be present");
-        assert_eq!(plan.asset_offset, asset_offset);
+        assert_eq!(plan.asset.offset, asset_offset);
         assert_eq!(plan.frame_count, 2);
 
         let mut reader = AudioTrackReader::open(&path, plan, 2).unwrap();
@@ -7783,6 +7776,42 @@ mod tests {
         assert_eq!(reader.sample_at(0, 1), samples[1]);
         assert_eq!(reader.sample_at(1, 0), samples[2]);
         assert_eq!(reader.sample_at(1, 1), samples[3]);
+    }
+
+    #[test]
+    fn audio_track_plan_reads_packed_pcm_across_a_block_boundary() {
+        let temp = tempdir().unwrap();
+        let bundle = temp.path().join("packed.snowrec");
+        let pcm = temp.path().join("system.pcm");
+        fs::write(&bundle, b"video payload").unwrap();
+        let mut manifest = test_track("system", AudioTrackRole::SystemOutput, true, 48_000, 2);
+        let boundary = 64 * 1024 / manifest.frame_bytes() as usize;
+        manifest.duration_frames = (boundary + 8) as u64;
+        let mut samples = vec![0; manifest.duration_frames as usize * 2];
+        samples[2 * (boundary - 1)..2 * (boundary + 1)].copy_from_slice(&[123, -321, 234, -432]);
+        write_pcm_i16_le(&mut fs::File::create(&pcm).unwrap(), &samples);
+        snow_recording_model::write_recording_bundle_with_compact_audio(
+            &bundle,
+            &audio_track_footer(&manifest, 0, 0).manifest,
+            &[snow_recording_model::RecordingBundleAsset {
+                kind: BundleAssetKind::AudioTrack,
+                asset_id: Some(&manifest.asset_id),
+                path: &pcm,
+            }],
+        )
+        .unwrap();
+        let footer = snow_recording_model::read_recording_bundle_footer(&bundle).unwrap();
+        let plan = build_audio_track_plan(&bundle, &footer, &manifest, 1.0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(plan.asset.kind, BundleAssetKind::PackedAudioTrack);
+        assert_eq!(plan.frame_count, boundary + 8);
+        let mut reader = AudioTrackReader::open(&bundle, plan, 2).unwrap();
+        reader
+            .ensure_cached_range(boundary - 1, boundary + 1)
+            .unwrap();
+        assert_eq!(reader.sample_at(boundary - 1, 1), -321);
+        assert_eq!(reader.sample_at(boundary, 0), 234);
     }
 
     #[test]
@@ -7872,7 +7901,12 @@ mod tests {
             target_frames: 44_100,
             input_frame_count: input_frames,
             tracks: vec![AudioTrackPlan {
-                asset_offset: 0,
+                asset: BundleAssetRecord {
+                    kind: BundleAssetKind::AudioTrack,
+                    asset_id: None,
+                    offset: 0,
+                    len: (input_frames * 4) as u64,
+                },
                 frame_count: input_frames,
                 volume: 0.75,
             }],

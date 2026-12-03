@@ -39,6 +39,8 @@ pub(crate) fn choose_video_pixel_format(
         // Standalone FFmpeg GIF encoding accepts palette indices; the streaming
         // backend instead encodes RGB24 directly without an FFmpeg codec.
         ExportFormat::Gif => return ffmpeg::format::Pixel::PAL8,
+        // Alpha preserves source transparency and lets APNG encode unchanged pixels
+        // within a frame's update rectangle as transparent.
         ExportFormat::Apng => [
             ffmpeg::format::Pixel::RGBA,
             ffmpeg::format::Pixel::RGB24,
@@ -578,16 +580,13 @@ pub(crate) fn apply_hardware_encoder_options(
         options.set("rc", "cqp");
         options.set("qp_i", &qp);
         options.set("qp_p", &qp);
-        // CQP keeps the existing quality scale; preencode is for bitrate control.
-        options.set("preanalysis", if offline { "1" } else { "0" });
+        // Keep CQP and the selected quality. Pre-analysis adds another pass
+        // to offline CQP with little visual benefit on recorded screens.
+        options.set("preanalysis", "0");
         options.set("preencode", "0");
         // FFmpeg's AMF reorder-delay initialization requires a successor PTS.
-        // Coalesced exports can contain one picture, so retain preanalysis
-        // without either fixed or adaptive B-frames.
+        // Coalesced exports can contain just one picture.
         options.set("bf", "0");
-        if offline && name == "h264_amf" {
-            options.set("pa_adaptive_mini_gop", "0");
-        }
         return true;
     }
     if name.contains("mf") {
@@ -827,11 +826,11 @@ mod tests {
                 VideoEncoderPurpose::OfflineOutput
             ));
             assert_eq!(options.get("bf"), Some(b_frames));
-            if name == "h264_amf" {
-                assert_eq!(options.get("pa_adaptive_mini_gop"), Some("0"));
-                assert_eq!(options.get("preanalysis"), Some("1"));
+            if name.ends_with("_amf") {
+                assert_eq!(options.get("preanalysis"), Some("0"));
                 assert_eq!(options.get("usage"), Some("transcoding"));
                 assert_eq!(options.get("quality"), Some("quality"));
+                assert_eq!(options.get("rc"), Some("cqp"));
             }
             if !quality_key.is_empty() {
                 assert_eq!(

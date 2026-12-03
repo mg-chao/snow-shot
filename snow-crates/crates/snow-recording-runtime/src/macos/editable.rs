@@ -1,5 +1,5 @@
-//! Version-2 editable bundles with a native SDR/HDR intermediate and separate
-//! PCM tracks. The index is written incrementally, so recording memory is bounded.
+//! Editable bundles with a native SDR/HDR intermediate and separate PCM tracks.
+//! The index is written incrementally, so recording memory is bounded.
 use super::*;
 use snow_audio_recorder::{
     AudioRecordingConfig, AudioRecordingSession, AudioTrackConfig, AudioTrackDevice,
@@ -267,7 +267,11 @@ fn publish_editable_bundle(
     assets: &[RecordingBundleAsset<'_>],
     cancellation: &CancellationToken,
 ) -> Result<RecordingArtifact> {
-    snow_recording_model::write_recording_bundle(intermediate, &manifest, assets)?;
+    snow_recording_model::write_recording_bundle_with_compact_audio(
+        intermediate,
+        &manifest,
+        assets,
+    )?;
     cancellation
         .commit(|| std::fs::rename(intermediate, &destination))
         .map_err(|_| native_error(MacError::Canceled))??;
@@ -345,6 +349,8 @@ impl FrameIndexWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use snow_recording_model::{AudioSampleFormat, AudioTrackManifest, AudioTrackRole};
+
     #[test]
     fn editable_publication_embeds_metadata_without_touching_sidecars() {
         for canceled in [false, true] {
@@ -352,9 +358,12 @@ mod tests {
             let intermediate = directory.path().join("video.mp4");
             let destination = directory.path().join("session.snowrec");
             let sidecar = directory.path().join("session.snowrec.snowmedia");
+            let pcm_path = directory.path().join("microphone.pcm");
+            let pcm = vec![0; 64 * 1024];
             let video_bytes = b"encoded video payload";
             std::fs::write(&intermediate, video_bytes).unwrap();
             std::fs::write(&sidecar, b"caller-owned metadata").unwrap();
+            std::fs::write(&pcm_path, &pcm).unwrap();
             if canceled {
                 std::fs::write(&destination, b"previous recording").unwrap();
             }
@@ -408,7 +417,16 @@ mod tests {
                 height: 16,
                 capture_origin_x: 0,
                 capture_origin_y: 0,
-                audio_tracks: vec![],
+                audio_tracks: vec![AudioTrackManifest {
+                    track_id: "microphone".into(),
+                    role: AudioTrackRole::MicrophoneInput,
+                    asset_id: "microphone".into(),
+                    sample_rate_hz: 48_000,
+                    channels: 2,
+                    sample_format: AudioSampleFormat::PcmS16Le,
+                    duration_frames: 16_384,
+                    recorded: true,
+                }],
                 pause_intervals: vec![],
             };
             let cancellation = CancellationToken::default();
@@ -419,7 +437,11 @@ mod tests {
                 &intermediate,
                 destination.clone(),
                 manifest,
-                &[],
+                &[RecordingBundleAsset {
+                    kind: BundleAssetKind::AudioTrack,
+                    asset_id: Some("microphone"),
+                    path: &pcm_path,
+                }],
                 &cancellation,
             );
             if canceled {
@@ -438,6 +460,20 @@ mod tests {
                 let footer =
                     snow_recording_model::read_recording_bundle_footer(&destination).unwrap();
                 assert_eq!(footer.video_payload_len, video_bytes.len() as u64);
+                assert_eq!(
+                    footer.audio_track("microphone").unwrap().kind,
+                    BundleAssetKind::PackedAudioTrack
+                );
+                assert_eq!(
+                    snow_recording_model::read_recording_bundle_asset(
+                        &destination,
+                        BundleAssetKind::AudioTrack,
+                        Some("microphone"),
+                    )
+                    .unwrap()
+                    .as_deref(),
+                    Some(pcm.as_slice()),
+                );
                 assert!(
                     std::fs::read(&destination)
                         .unwrap()
@@ -459,9 +495,10 @@ mod tests {
                     gap.reason,
                     snow_recording_model::media::DiscontinuityReason::SourceInterrupted
                 ));
-                assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+                assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 3);
             }
             assert_eq!(std::fs::read(&sidecar).unwrap(), b"caller-owned metadata");
+            assert_eq!(std::fs::read(&pcm_path).unwrap(), pcm);
             assert!(!directory.path().join("video.mp4.snowmedia").exists());
         }
     }

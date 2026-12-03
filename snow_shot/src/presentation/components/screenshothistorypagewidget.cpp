@@ -1215,13 +1215,14 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
             m_batchStitchAction->setObjectName(QStringLiteral("screenshotHistoryBatchStitch"));
             m_batchPinAction = menu->addItem(QString(), custom_outlined_icons::PinToScreen());
             m_batchPinAction->setObjectName(QStringLiteral("screenshotHistoryBatchPin"));
+            m_batchCopyFilesAction = menu->addItem(QString(), outlined_icons::Copy());
+            m_batchCopyFilesAction->setObjectName(
+                QStringLiteral("screenshotHistoryBatchCopyFiles"));
+            m_batchSaveAction = menu->addItem(QString(), custom_outlined_icons::Save());
+            m_batchSaveAction->setObjectName(QStringLiteral("screenshotHistoryBatchSave"));
             updateBatchActions();
             connect(m_batchStitchAction, &QAction::triggered, this, [this] {
-                QVector<storage::CaptureHistoryRecord> selected;
-                for (const auto& record : std::as_const(m_records)) {
-                    if (m_selectedRecordIds.contains(record.id))
-                        selected.append(record);
-                }
+                const auto selected = selectedRecords();
                 if (!selected.isEmpty())
                     emit stitchImagesRequested(selected);
             });
@@ -1234,6 +1235,14 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
                 for (const auto& id : std::as_const(selected)) {
                     emit pinRequested(id);
                 }
+            });
+            using snow_shot::presentation::HistoryBatchExportAction;
+            connect(m_batchCopyFilesAction, &QAction::triggered, this, [this] {
+                emit batchExportRequested({HistoryBatchExportAction::CopyFiles, selectedRecords()});
+            });
+            connect(m_batchSaveAction, &QAction::triggered, this, [this] {
+                emit batchExportRequested(
+                    {HistoryBatchExportAction::SaveAsFile, selectedRecords()});
             });
             return menu;
         },
@@ -1717,12 +1726,30 @@ void ScreenshotHistoryPageWidget::selectCurrentPage() {
     updateSelectionBar();
 }
 
+QVector<storage::CaptureHistoryRecord> ScreenshotHistoryPageWidget::selectedRecords() const {
+    QVector<storage::CaptureHistoryRecord> selected;
+    selected.reserve(m_selectedRecordIds.size());
+    for (const auto& record : m_records) {
+        if (m_selectedRecordIds.contains(record.id))
+            selected.append(record);
+    }
+    return selected;
+}
+
+void ScreenshotHistoryPageWidget::setBatchExportBusy(bool busy) {
+    m_batchExportBusy = busy;
+    updateBatchActions();
+}
+
 void ScreenshotHistoryPageWidget::updateBatchActions() {
-    m_batchActionsButton->setEnabled(!m_selectedRecordIds.isEmpty());
+    const bool hasSelection = !m_selectedRecordIds.isEmpty();
+    m_batchActionsButton->setEnabled(hasSelection);
+    history_page::updateBatchExportActions(m_batchCopyFilesAction, m_batchSaveAction,
+                                           hasSelection && !m_batchExportBusy);
     if (m_batchStitchAction) {
         m_batchStitchAction->setText(tr("Stitch images"));
         m_batchStitchAction->setToolTip(m_batchStitchAction->text());
-        m_batchStitchAction->setEnabled(!m_selectedRecordIds.isEmpty());
+        m_batchStitchAction->setEnabled(hasSelection);
     }
     if (m_batchPinAction) {
         m_batchPinAction->setText(tr("Pin to screen"));

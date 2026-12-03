@@ -8,6 +8,7 @@
 #include "widgets/select.h"
 #include "widgets/message.h"
 
+#include <QAction>
 #include <QBoxLayout>
 #include <QClipboard>
 #include <QCoreApplication>
@@ -107,6 +108,18 @@ void configureSelectionAction(adqt::widgets::AdButton* button, bool destructive)
     button->setAccentRole(destructive ? adqt::widgets::AdButton::AccentRole::Danger
                                       : adqt::widgets::AdButton::AccentRole::Primary);
     button->setContentPaddingEnabled(false);
+}
+
+void updateBatchExportActions(QAction* copy, QAction* save, bool enabled) {
+    const auto update = [enabled](QAction* action, const QString& text) {
+        action->setText(text);
+        action->setToolTip(text);
+        action->setEnabled(enabled);
+    };
+    if (copy)
+        update(copy, QCoreApplication::translate("HistoryBatchExport", "Copy files to clipboard"));
+    if (save)
+        update(save, QCoreApplication::translate("HistoryBatchExport", "Save as file"));
 }
 
 void configureDeleteConfirmation(adqt::widgets::AdPopconfirm* confirmation) {

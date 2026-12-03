@@ -7,15 +7,18 @@ use serde::{Deserialize, Serialize};
 use crate::artifact::SessionManifest;
 use crate::error::{RecordingModelError, Result};
 
+mod audio;
+pub use audio::BundleAudioReader;
+
 const BUNDLE_FOOTER_MAGIC: &[u8; 16] = b"SNOWREC_BUNDLE\0\x03";
+const BUNDLE_FOOTER_MAGIC_V4: &[u8; 16] = b"SNOWREC_BUNDLE\0\x04";
 const BUNDLE_FOOTER_MAGIC_V2: &[u8; 16] = b"SNOWREC_BUNDLE\0\x02";
 const MAX_BUNDLE_FOOTER_BYTES: u64 = 64 * 1024 * 1024;
 const BUNDLE_COPY_BUFFER_BYTES: usize = 256 * 1024;
 
 /// Kind of an auxiliary asset stored after the video payload of a bundle.
 ///
-/// Every asset is a raw byte range described by its `BundleAssetRecord`; the
-/// bundle itself never wraps assets in an additional container.
+/// Every asset occupies a byte range described by its `BundleAssetRecord`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum BundleAssetKind {
     /// Frame index for the video payload.
@@ -37,6 +40,8 @@ pub enum BundleAssetKind {
     WebcamVideo,
     WebcamIndex,
     WebcamMetadata,
+    /// Seekable, independently compressed PCM blocks.
+    PackedAudioTrack,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -62,6 +67,11 @@ pub struct RecordingBundleAsset<'a> {
 }
 
 impl RecordingBundleFooter {
+    pub fn audio_track(&self, asset_id: &str) -> Option<&BundleAssetRecord> {
+        self.asset(BundleAssetKind::AudioTrack, Some(asset_id))
+            .or_else(|| self.asset(BundleAssetKind::PackedAudioTrack, Some(asset_id)))
+    }
+
     pub fn asset(
         &self,
         kind: BundleAssetKind,
@@ -77,6 +87,24 @@ pub fn write_recording_bundle(
     bundle_path: &Path,
     manifest: &SessionManifest,
     assets: &[RecordingBundleAsset<'_>],
+) -> Result<()> {
+    write_bundle(bundle_path, manifest, assets, false)
+}
+
+/// Packs large PCM assets losslessly and writes a version-4 footer when an asset shrinks.
+pub fn write_recording_bundle_with_compact_audio(
+    bundle_path: &Path,
+    manifest: &SessionManifest,
+    assets: &[RecordingBundleAsset<'_>],
+) -> Result<()> {
+    write_bundle(bundle_path, manifest, assets, true)
+}
+
+fn write_bundle(
+    bundle_path: &Path,
+    manifest: &SessionManifest,
+    assets: &[RecordingBundleAsset<'_>],
+    pack_audio: bool,
 ) -> Result<()> {
     manifest
         .media
@@ -97,9 +125,20 @@ pub fn write_recording_bundle(
     let mut next_offset = video_payload_len;
 
     for asset in assets {
-        let asset_len = copy_asset_into_bundle(&mut bundle_writer, asset.path, &mut copy_buffer)?;
+        let mut kind = asset.kind;
+        let packed = if pack_audio && kind == BundleAssetKind::AudioTrack {
+            audio::write_packed_audio(asset.path, &mut bundle_writer)?
+        } else {
+            None
+        };
+        let asset_len = if let Some(len) = packed {
+            kind = BundleAssetKind::PackedAudioTrack;
+            len
+        } else {
+            copy_asset_into_bundle(&mut bundle_writer, asset.path, &mut copy_buffer)?
+        };
         records.push(BundleAssetRecord {
-            kind: asset.kind,
+            kind,
             asset_id: asset.asset_id.map(ToOwned::to_owned),
             offset: next_offset,
             len: asset_len,
@@ -112,6 +151,15 @@ pub fn write_recording_bundle(
         video_payload_len,
         assets: records,
     };
+    let magic = if footer
+        .assets
+        .iter()
+        .any(|asset| asset.kind == BundleAssetKind::PackedAudioTrack)
+    {
+        BUNDLE_FOOTER_MAGIC_V4
+    } else {
+        BUNDLE_FOOTER_MAGIC
+    };
     let footer_bytes = bincode::serialize(&footer).map_err(|err| {
         RecordingModelError::Decode(format!("failed to encode bundle footer: {err}"))
     })?;
@@ -120,8 +168,13 @@ pub fn write_recording_bundle(
 
     bundle_writer.write_all(&footer_bytes)?;
     bundle_writer.write_all(&footer_len.to_le_bytes())?;
-    bundle_writer.write_all(BUNDLE_FOOTER_MAGIC)?;
+    bundle_writer.write_all(magic)?;
     bundle_writer.flush()?;
+    if pack_audio {
+        // Keep the footer at EOF if an audio asset shrank before its raw fallback was copied.
+        let end = bundle_writer.stream_position()?;
+        bundle_writer.get_ref().set_len(end)?;
+    }
     Ok(())
 }
 
@@ -141,10 +194,13 @@ pub fn read_recording_bundle_footer(bundle_path: &Path) -> Result<RecordingBundl
     bundle.read_exact(&mut magic)?;
     if &magic == b"SNOWREC_BUNDLE\0\0" {
         return Err(RecordingModelError::Decode(
-            "unsupported recording format version 1; expected 2 or 3".into(),
+            "unsupported recording format version 1; expected 2 through 4".into(),
         ));
     }
-    if &magic != BUNDLE_FOOTER_MAGIC && &magic != BUNDLE_FOOTER_MAGIC_V2 {
+    if &magic != BUNDLE_FOOTER_MAGIC
+        && &magic != BUNDLE_FOOTER_MAGIC_V2
+        && &magic != BUNDLE_FOOTER_MAGIC_V4
+    {
         return Err(RecordingModelError::Decode(format!(
             "invalid bundle footer magic in {}",
             bundle_path.display()
@@ -194,6 +250,16 @@ pub fn read_recording_bundle_footer(bundle_path: &Path) -> Result<RecordingBundl
             "version-2 bundle contains version-3 assets".into(),
         ));
     }
+    if &magic != BUNDLE_FOOTER_MAGIC_V4
+        && footer
+            .assets
+            .iter()
+            .any(|asset| asset.kind == BundleAssetKind::PackedAudioTrack)
+    {
+        return Err(RecordingModelError::Decode(
+            "packed audio requires a version-4 bundle".into(),
+        ));
+    }
     validate_bundle_footer(bundle_path, footer_offset, &footer)?;
     Ok(footer)
 }
@@ -204,6 +270,25 @@ pub fn read_recording_bundle_asset(
     asset_id: Option<&str>,
 ) -> Result<Option<Vec<u8>>> {
     let footer = read_recording_bundle_footer(bundle_path)?;
+    if kind == BundleAssetKind::AudioTrack
+        && let Some(asset) = footer.asset(BundleAssetKind::PackedAudioTrack, asset_id)
+        && footer.asset(kind, asset_id).is_none()
+    {
+        let mut reader = BundleAudioReader::open(bundle_path, asset)?;
+        let mut bytes = Vec::new();
+        let mut chunk = vec![0; BUNDLE_COPY_BUFFER_BYTES];
+        let mut offset = 0;
+        while offset < reader.len() {
+            let len = (reader.len() - offset).min(chunk.len() as u64) as usize;
+            reader.read_exact_at(offset, &mut chunk[..len])?;
+            bytes.try_reserve(len).map_err(|_| {
+                RecordingModelError::Decode("audio asset exceeds addressable memory".into())
+            })?;
+            bytes.extend_from_slice(&chunk[..len]);
+            offset += len as u64;
+        }
+        return Ok(Some(bytes));
+    }
     let Some(asset) = footer.asset(kind, asset_id) else {
         return Ok(None);
     };
@@ -388,6 +473,40 @@ mod tests {
         let legacy_footer = read_recording_bundle_footer(&bundle_path).unwrap();
         assert_eq!(legacy_footer.assets, footer.assets);
         assert_eq!(legacy_footer.manifest.width, 1920);
+
+        // A track that cannot shrink keeps the original asset and footer encoding.
+        let pcm_path = root.join("uncompressible.pcm");
+        let mut random = 0x6673_ded5u32;
+        let pcm = (0..3 * 64 * 1024)
+            .map(|_| {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                random.to_le_bytes()[0]
+            })
+            .collect::<Vec<_>>();
+        fs::write(&pcm_path, &pcm).unwrap();
+        let raw_path = root.join("raw.snowrec");
+        fs::write(&raw_path, video_bytes).unwrap();
+        let asset_id = &manifest.audio_tracks[0].asset_id;
+        write_recording_bundle_with_compact_audio(
+            &raw_path,
+            &manifest,
+            &[RecordingBundleAsset {
+                kind: BundleAssetKind::AudioTrack,
+                asset_id: Some(asset_id),
+                path: &pcm_path,
+            }],
+        )
+        .unwrap();
+        let raw = fs::read(&raw_path).unwrap();
+        assert!(raw.ends_with(BUNDLE_FOOTER_MAGIC));
+        assert_eq!(
+            read_recording_bundle_asset(&raw_path, BundleAssetKind::AudioTrack, Some(asset_id))
+                .unwrap()
+                .unwrap(),
+            pcm
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

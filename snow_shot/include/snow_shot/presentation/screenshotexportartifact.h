@@ -253,6 +253,20 @@ class ScreenshotExportArtifact final : public QObject {
                                             QDateTime requestedAt = {});
     [[nodiscard]] std::optional<ScreenshotClipboardPlacement> clipboardPlacement() const;
     [[nodiscard]] std::optional<ScreenshotClipboardAppearance> clipboardAppearance() const;
+    struct PreparedFileWriter {
+        qint64 workingBytes = 0;
+        std::function<ScreenshotImageFileSaveResult(const QString&, const std::function<bool()>&,
+                                                    bool retainFile)>
+            write;
+    };
+    using FileWriterCallback = std::function<void(PreparedFileWriter, QString)>;
+    // The callback runs on the artifact's thread, possibly inline. The returned writer
+    // owns the prepared data and can run on a worker.
+    [[nodiscard]] bool requestPreparedFileWriter(QObject* receiver,
+                                                 ScreenshotImageFileFormat format,
+                                                 ScreenshotImageEncodingOptions encoding,
+                                                 ScreenshotPdfOptions pdf,
+                                                 FileWriterCallback callback);
     // Retain temporary output ownership until asynchronous writers finish after cancellation.
     [[nodiscard]] bool requestSaveToPath(QObject* receiver, QString path,
                                          ScreenshotImageFileFormat format,

@@ -33,6 +33,7 @@
 #include "../src/presentation/pinned/screenshotclipboardplacementgeometry.h"
 #include <QNativeGestureEvent>
 #include <QDebug>
+#include <QImageReader>
 #include <QTabletEvent>
 #ifdef Q_OS_MACOS
 #include <CoreGraphics/CoreGraphics.h>
@@ -88,7 +89,11 @@ int macPinnedContentDragTests(
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "../src/presentation/pinned/screenshotpinneddragexport.h"
 #include "../src/presentation/pinned/screenshotpinnedshakegesture.h"
+#include "../src/presentation/services/historybatchexport_p.h"
+#include "../src/presentation/services/screenshotbatchfileexport_p.h"
+#include "snow_shot/storage/capturehistoryrepository.h"
 #include "widgets/message.h"
+#include "widgets/notification.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/pinnedwindowselectioncontroller.h"
 #include "snow_shot/presentation/screenshotpinnededitcontroller.h"
@@ -25073,6 +25078,7 @@ class PinnedSelectionFixture final {
 };
 
 #include "pinned_batch_actions_tests.h"
+#include "history_batch_export_tests.h"
 
 void pinnedRightQuickSelectionPreservesWindowSelection() {
     using canvas_quick_selection_test::mouse;
@@ -30335,6 +30341,10 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--batch-actions-only"))) {
             pinnedBatchActionsTests();
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--history-batch-export-only"))) {
+            history_batch_export_test::run();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--multi-selection-only"))) {

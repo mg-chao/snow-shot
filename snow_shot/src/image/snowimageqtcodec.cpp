@@ -26,6 +26,10 @@
 #include <QPainter>
 #include <QTransform>
 
+#ifdef Q_OS_WIN
+#include "snow_shot/platform/windows/extendedfilepath.h"
+#endif
+
 namespace snow_shot::image_codec {
 namespace {
 
@@ -1044,6 +1048,39 @@ QSize inspectCanvasSize(const QByteArray& encoded, snow::image::Format expectedF
         information.height > static_cast<uint32_t>(std::numeric_limits<int>::max()))
         return {};
     return QSize(static_cast<int>(information.width), static_cast<int>(information.height));
+}
+
+bool validatePngFile(const QString& path, QSize expectedSize,
+                     const AnimationCancellationCheck& cancelled) {
+    if (expectedSize.isEmpty() || (cancelled && cancelled()))
+        return false;
+    struct Validation {
+        QSize size;
+        const AnimationCancellationCheck& cancelled;
+    } validation{expectedSize, cancelled};
+    const SnowShotImageCodecRgba8Sink sink{
+        sizeof(SnowShotImageCodecRgba8Sink),
+        SNOW_SHOT_IMAGE_CODEC_ABI_VERSION,
+        &validation,
+        [](void* context, uint32_t width, uint32_t height) -> int32_t {
+            const auto& size = static_cast<const Validation*>(context)->size;
+            return width == static_cast<uint32_t>(size.width()) &&
+                   height == static_cast<uint32_t>(size.height());
+        },
+        nullptr,
+        [](void*, uint32_t, uint32_t, uint64_t, const uint8_t*, uint64_t) -> int32_t { return 1; },
+        [](void* context) -> int32_t {
+            const auto& stopped = static_cast<const Validation*>(context)->cancelled;
+            return stopped && stopped();
+        }};
+#ifdef Q_OS_WIN
+    const auto encodedPath = platform::windows::extendedFilePath(path).toUtf8();
+#else
+    const auto encodedPath = path.toUtf8();
+#endif
+    return snow_shot_image_codec_decode_file_rgba8_stream(encodedPath.constData(),
+                                                          SNOW_SHOT_IMAGE_CODEC_FORMAT_PNG, 0,
+                                                          &sink, nullptr, 0) != 0;
 }
 
 QImage decodeFile(const QString& path, snow::image::Format expectedFormat) {

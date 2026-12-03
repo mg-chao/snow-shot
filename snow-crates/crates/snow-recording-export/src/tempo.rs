@@ -22,6 +22,9 @@ struct TempoTrack {
 impl TempoTrack {
     fn new(speed: PlaybackSpeed) -> Result<Self> {
         let mut graph = ffmpeg::filter::Graph::new();
+        // Each track runs a short serial atempo chain. Avoid a per-track slice pool.
+        // SAFETY: the freshly allocated graph has no filters or concurrent users.
+        unsafe { (*graph.as_mut_ptr()).nb_threads = 1 };
         for (kind, name, args) in [
             (
                 "abuffer",

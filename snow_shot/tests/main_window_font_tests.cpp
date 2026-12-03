@@ -18,6 +18,7 @@
 #include "snow_shot/presentation/settings/settingsruntimesession.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/capturehistoryrepository.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
@@ -1116,6 +1117,93 @@ void pinnedImageStitchingRequestReachesMainWindow() {
     require(repository.remove(record.id).success, "remove the pinned navigation fixture");
 }
 
+void historyBatchExportBusyFollowsNavigation() {
+    const auto& registry = settings::builtInSettingsRegistry();
+    snow_shot::presentation::GlobalShortcutManager shortcuts;
+    settings::BuiltInSettingsBackend backend(shortcuts);
+    settings::SettingsRuntimeSession session(registry, backend);
+    namespace storage = snow_shot::storage;
+    auto& applicationStorage = storage::ApplicationStorage::instance();
+
+    QImage image(120, 60, QImage::Format_RGB32);
+    image.fill(Qt::green);
+    const QRect bounds(QPoint(), image.size());
+    storage::CaptureHistoryDraft draft;
+    draft.id = QStringLiteral("11111111-1111-4111-8111-111111111111");
+    draft.createdUtc = QDateTime::currentDateTimeUtc();
+    draft.contentKind = storage::CaptureHistoryContentKind::ResultOnly;
+    draft.canvasBounds = bounds;
+    draft.selection.rectangle = bounds;
+    draft.selection.shadowColor = Qt::black;
+    draft.desktopGeometry = storage::CaptureHistoryDesktopGeometry{};
+    draft.resultImage = image;
+    require(applicationStorage.captureHistory().publish(std::move(draft)).get().storage.success,
+            "save the screenshot history navigation fixture");
+
+    storage::PinnedWindowRecord pin;
+    pin.id = QStringLiteral("22222222-2222-4222-8222-222222222222");
+    pin.image = image;
+    pin.nativeGeometry = bounds;
+    pin.canvasSourceRect = QRectF(bounds);
+    pin.contentCanvasRect = pin.canvasSourceRect;
+    pin.surfaceCanvasRect = pin.canvasSourceRect;
+    pin.initialWindowSize = image.size();
+    require(applicationStorage.pinnedWindows().upsert(pin).success,
+            "save the pinned history navigation fixture");
+
+    MainWindow window(registry, session);
+    QPointer<QObject> batch;
+    QList<snow_shot::presentation::HistoryBatchExportAction> requests;
+    QObject::connect(&window, &MainWindow::historyBatchExportRequested, &window,
+                     [&](const auto& request) {
+                         require(!batch, "only one batch can be requested at a time");
+                         requests.append(request.action);
+                         batch = new QObject(&window);
+                         window.trackHistoryBatchExport(*batch);
+                     });
+    const auto openBatchMenu = [&](const QString& prefix) {
+        flushEvents();
+        auto* checkbox = window.findChild<adqt::widgets::AdCheckbox*>();
+        auto* trigger =
+            window.findChild<adqt::widgets::AdButton*>(prefix + QStringLiteral("Actions"));
+        require(checkbox && trigger, "the management page exposes selection and batch controls");
+        checkbox->setChecked(true);
+        trigger->click();
+        flushEvents();
+        auto* menu =
+            window.findChild<adqt::widgets::AdContextMenu*>(prefix + QStringLiteral("ActionsMenu"));
+        require(menu && menu->isPopupVisible(), "open the management page's batch menu");
+        return menu;
+    };
+    const auto checkActions = [](QMenu* menu, bool enabled) {
+        const auto actions = menu->actions();
+        require(actions.size() == 4 && actions.at(0)->isEnabled() && actions.at(1)->isEnabled() &&
+                    actions.at(2)->isEnabled() == enabled && actions.at(3)->isEnabled() == enabled,
+                "batch copy and save reflect the export session while stitch and pin stay enabled");
+    };
+
+    using Action = snow_shot::presentation::HistoryBatchExportAction;
+    window.showScreenshotHistory();
+    auto* historyMenu = openBatchMenu(QStringLiteral("screenshotHistoryBatch"));
+    checkActions(historyMenu, true);
+    historyMenu->actions().at(2)->trigger();
+    checkActions(historyMenu, false);
+    historyMenu->actions().at(3)->trigger();
+    require(requests == QList{Action::CopyFiles}, "a disabled save dispatches no request");
+    historyMenu->close();
+
+    window.showPinToScreenManagement();
+    auto* pinnedMenu = openBatchMenu(QStringLiteral("pinnedManagementBatch"));
+    checkActions(pinnedMenu, false);
+    delete batch.data();
+    checkActions(pinnedMenu, true);
+    pinnedMenu->actions().at(3)->trigger();
+    checkActions(pinnedMenu, false);
+    require(requests == QList{Action::CopyFiles, Action::SaveAsFile},
+            "save is available from the pinned page when the previous batch has ended");
+    delete batch.data();
+}
+
 void applicationTypographyCoversUnownedSurfaces() {
     // The theme owns application-wide typography: tooltips, message boxes, native menus,
     // and ownerless overlay-style windows all resolve unhinted outlines at fractional DPI.
@@ -1205,6 +1293,11 @@ int main(int argc, char** argv) {
     }
     if (QApplication::arguments().contains(QStringLiteral("--pinned-collage-only"))) {
         pinnedImageStitchingRequestReachesMainWindow();
+        storage.shutdown();
+        return 0;
+    }
+    if (QApplication::arguments().contains(QStringLiteral("--history-export-navigation-only"))) {
+        historyBatchExportBusyFollowsNavigation();
         storage.shutdown();
         return 0;
     }

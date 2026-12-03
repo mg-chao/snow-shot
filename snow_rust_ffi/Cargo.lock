@@ -1447,6 +1447,7 @@ dependencies = [
  "snow-media",
  "snow-memory",
  "thiserror",
+ "zstd",
 ]
 
 [[package]]

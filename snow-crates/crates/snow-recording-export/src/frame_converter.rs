@@ -2,8 +2,34 @@
 use std::sync::Arc;
 
 use crate::error::{RecordingExportError, Result};
+use crate::{ExportFormat, StreamingEncoderConfig, VideoCodec};
 use ffmpeg_next as ffmpeg;
 use snow_memory::RasterBuffer;
+
+pub(crate) fn offline_conversion_threads(
+    config: &StreamingEncoderConfig,
+    output_hdr: bool,
+    cores: usize,
+) -> u8 {
+    let pixels = u64::from(config.width) * u64::from(config.height);
+    if output_hdr
+        || cores < 6
+        || !(1280 * 720..=4096 * 2160).contains(&pixels)
+        || config.format != ExportFormat::Mp4
+    {
+        return 0;
+    }
+    if cfg!(windows) {
+        // Keep resources available for decode and encode on smaller hosts.
+        if cores >= 12 { 4 } else { 2 }
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && config.codec == VideoCodec::H264
+    {
+        2
+    } else {
+        0
+    }
+}
 
 pub(crate) struct FrameConverter {
     context: *mut ffmpeg::ffi::SwsContext,
@@ -155,27 +181,10 @@ impl FrameConverter {
         }
         let owner = Arc::new(pixels);
         self.bind_input(Arc::clone(&owner))?;
-        // SAFETY: source and destination both own refcounted buffers. The
-        // explicitly initialized context retains the legacy color semantics.
-        // Conversion joins its slice workers before returning. frame_end also
-        // releases a source retained by a partially failed sws_frame_start;
-        // sws_scale_frame's early-error path does not perform that cleanup.
-        let code = unsafe {
-            let code = ffmpeg::ffi::sws_scale_frame(
-                self.context,
-                output.as_mut_ptr(),
-                self.input.as_ptr(),
-            );
-            ffmpeg::ffi::sws_frame_end(self.context);
-            ffmpeg::ffi::av_frame_unref(self.input.as_mut_ptr());
-            code
-        };
-        if code < 0 {
-            return Err(RecordingExportError::Encode(format!(
-                "frame conversion: {}",
-                ffmpeg::Error::from(code)
-            )));
-        }
+        let converted = scale_frame(self.context, &self.input, output);
+        // SAFETY: the slice workers have joined and the converter owns the frame.
+        unsafe { ffmpeg::ffi::av_frame_unref(self.input.as_mut_ptr()) };
+        converted?;
         // Never recycle storage while a foreign reference could still read it.
         Arc::try_unwrap(owner).map_err(|_| {
             RecordingExportError::Encode(
@@ -183,6 +192,37 @@ impl FrameConverter {
             )
         })
     }
+
+    /// Convert a frame that already has FFmpeg-owned storage, such as a decoded RGBA plane.
+    pub(crate) fn convert_frame(
+        &mut self,
+        input: &ffmpeg::frame::Video,
+        output: &mut ffmpeg::frame::Video,
+    ) -> Result<()> {
+        scale_frame(self.context, input, output)
+    }
+}
+
+fn scale_frame(
+    context: *mut ffmpeg::ffi::SwsContext,
+    input: &ffmpeg::frame::Video,
+    output: &mut ffmpeg::frame::Video,
+) -> Result<()> {
+    // SAFETY: both frames have refcounted buffers and this context is exclusively owned.
+    // sws_scale_frame joins its workers before returning. frame_end releases any
+    // input retained when sws_frame_start failed partway through initialization.
+    let code = unsafe {
+        let result = ffmpeg::ffi::sws_scale_frame(context, output.as_mut_ptr(), input.as_ptr());
+        ffmpeg::ffi::sws_frame_end(context);
+        result
+    };
+    if code < 0 {
+        return Err(RecordingExportError::Encode(format!(
+            "frame conversion: {}",
+            ffmpeg::Error::from(code)
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

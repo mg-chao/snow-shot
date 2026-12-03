@@ -2114,6 +2114,8 @@ set(PROJECT_CXX_SOURCES
     include/snow_shot/presentation/screenshotexportcoordinator.h
     src/presentation/services/screenshotmessageservice.cpp
     src/presentation/services/screenshothistoryservice.cpp
+    src/presentation/services/historybatchexport.cpp
+    src/presentation/services/screenshotbatchfileexport.cpp
     src/presentation/services/screenshotdisplayconfigurationobserver.cpp
     src/presentation/services/screenshotexportservice.cpp
     src/presentation/services/screenshotmanualsave.cpp
@@ -3085,6 +3087,15 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" TIMEOUT 30
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-screenshot-history-batch-export-menu-tests
+        COMMAND snow-shot-screenshot-history-page-tests --batch-export-only -platform offscreen)
+    add_test(NAME snow-shot-pinned-management-batch-export-menu-tests
+        COMMAND snow-shot-pinned-window-management-page-tests --batch-export-only -platform offscreen)
+    set_tests_properties(snow-shot-screenshot-history-batch-export-menu-tests
+        snow-shot-pinned-management-batch-export-menu-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     snow_shot_add_translations(snow-shot-screenshot-history-page-tests)
     snow_shot_import_offscreen_platform(snow-shot-screenshot-history-page-tests)
 
@@ -3418,6 +3429,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-main-window-font-tests --pinned-collage-only)
     set_tests_properties(snow-shot-collage-pinned-navigation-tests PROPERTIES
         LABELS "unit" ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+    add_test(NAME snow-shot-history-export-navigation-tests
+        COMMAND snow-shot-main-window-font-tests --history-export-navigation-only -platform offscreen)
+    set_tests_properties(snow-shot-history-export-navigation-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     set_tests_properties(snow-shot-main-window-font-tests PROPERTIES
         LABELS "unit"
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT};QT_SCALE_FACTOR=1.5"
@@ -5667,6 +5684,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/pinned/screenshotpinnedlive.cpp
         src/presentation/pinned/screenshotpinnedwindow.cpp
         src/presentation/pinned/screenshotpinnedbatchsave.cpp
+        src/presentation/services/historybatchexport.cpp
+        src/presentation/services/screenshotbatchfileexport.cpp
+        src/presentation/services/imageimportsourcereader_p.cpp
         src/presentation/services/pinnedwindowgroupmanager.cpp
         ${SNOW_PINNED_STACKING_SOURCES}
         src/presentation/pinned/screenshotpinnedcrop.cpp
@@ -5927,6 +5947,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-pinned-window-tests --batch-actions-only -platform offscreen)
     set_tests_properties(snow-shot-pinned-batch-actions-tests PROPERTIES
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 90)
+    add_test(NAME snow-shot-history-batch-export-tests
+        COMMAND snow-shot-pinned-window-tests --history-batch-export-only -platform offscreen)
+    set_tests_properties(snow-shot-history-batch-export-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 45
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-pinned-copy-ordering-tests
         COMMAND snow-shot-pinned-window-tests --copy-ordering-only -platform offscreen)
     set_tests_properties(snow-shot-pinned-copy-ordering-tests PROPERTIES
@@ -11192,6 +11218,7 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/pinned/screenshotpinnedlive.cpp
         src/presentation/pinned/screenshotpinnedwindow.cpp
         src/presentation/pinned/screenshotpinnedbatchsave.cpp
+        src/presentation/services/screenshotbatchfileexport.cpp
         src/presentation/services/pinnedwindowgroupmanager.cpp
         ${SNOW_PINNED_STACKING_SOURCES}
         src/presentation/pinned/screenshotpinnedcrop.cpp

@@ -1675,6 +1675,52 @@ bool ScreenshotExportArtifact::requestQuickSave(QObject* receiver,
         retainFile);
 }
 
+bool ScreenshotExportArtifact::requestPreparedFileWriter(QObject* receiver,
+                                                         ScreenshotImageFileFormat format,
+                                                         ScreenshotImageEncodingOptions encoding,
+                                                         ScreenshotPdfOptions pdf,
+                                                         FileWriterCallback callback) {
+    assertOwnerThread();
+    if (!receiver || !callback || isCancelled())
+        return false;
+    return requestFileSource(
+        format, encoding,
+        [target = QPointer(receiver), format, encoding, pdf, callback = std::move(callback)](
+            std::shared_ptr<FileSource> source, QString error) mutable {
+            if (!target)
+                return;
+            if (!source || !error.isEmpty()) {
+                callback({}, std::move(error));
+                return;
+            }
+            PreparedFileWriter writer;
+            writer.workingBytes = source->rows.isValid()
+                                      ? screenshot_export_memory::encodingWorkingBytes(
+                                            source->rows.size, format, encoding, 0)
+                                      : qint64{1024 * 1024};
+            writer.write = [source = std::move(source), format, encoding,
+                            pdf](const QString& path, const std::function<bool()>& cancelled,
+                                 bool retainFile) {
+                if (source->png.isValid())
+                    return ScreenshotImageFileService::write(source->png, path, cancelled,
+                                                             retainFile);
+                if (!source->bytes.isEmpty())
+                    return ScreenshotImageFileService::writeEncodedBytes(
+                        source->bytes, path, format, cancelled, retainFile);
+                if (source->rows.isValid())
+                    return ScreenshotImageFileService::write(
+                        withCancellation(source->rows, cancelled), path, format, pdf, encoding,
+                        retainFile);
+                if (source->pdf)
+                    return ScreenshotImageFileService::writePdf(*source->pdf, path, pdf, cancelled,
+                                                                retainFile);
+                return ScreenshotImageFileService::writeEncodedFile(source->path, path, format,
+                                                                    cancelled, retainFile);
+            };
+            callback(std::move(writer), {});
+        });
+}
+
 bool ScreenshotExportArtifact::requestSaveToPath(QObject* receiver, QString path,
                                                  ScreenshotImageFileFormat format,
                                                  ScreenshotImageEncodingOptions encoding,
@@ -1687,12 +1733,12 @@ bool ScreenshotExportArtifact::requestSaveToPath(QObject* receiver, QString path
     const QPointer<ScreenshotExportArtifact> guarded(this);
     const auto deliveryCancelled = m_impl->cancelled;
     const QPointer<QObject> target(receiver);
-    auto schedule = [guarded, deliveryCancelled, target, path = std::move(path), format, pdf,
-                     keepAlive, retainFile, callback = std::move(callback)](
-                        std::shared_ptr<FileSource> source, QString error) mutable {
+    auto schedule = [guarded, deliveryCancelled, target, path = std::move(path), keepAlive,
+                     retainFile, callback = std::move(callback)](PreparedFileWriter writer,
+                                                                 QString error) mutable {
         if (guarded.isNull() || guarded->isCancelled() || target.isNull())
             return;
-        if (!error.isEmpty()) {
+        if (!writer.write) {
             dispatchResult(deliveryCancelled, target, std::move(callback),
                            ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
                                                                std::move(error)));
@@ -1700,37 +1746,19 @@ bool ScreenshotExportArtifact::requestSaveToPath(QObject* receiver, QString path
         }
         auto completion =
             std::make_shared<ScreenshotExportCoordinator::Completion>(std::move(callback));
+        const auto workingBytes = writer.workingBytes;
         const ScreenshotExportJobHandle job = ScreenshotExportCoordinator::shared().submit(
             target, ScreenshotExportCoordinator::Priority::Foreground,
-            [path, format, pdf, keepAlive, retainFile,
-             source = std::move(source)](const ScreenshotExportCancellation& cancellation) mutable {
+            [path, keepAlive, retainFile, write = std::move(writer.write)](
+                const ScreenshotExportCancellation& cancellation) mutable {
                 if (cancellation.isCancellationRequested()) {
                     return ScreenshotExportTaskResult::failure(
                         ScreenshotExportFailureStage::Cancelled,
                         QStringLiteral("The screenshot save was cancelled"));
                 }
                 Q_UNUSED(keepAlive);
-                ScreenshotImageFileSaveResult saved;
-                const auto cancelled = [&cancellation] {
-                    return cancellation.isCancellationRequested();
-                };
-                if (source->png.isValid()) {
-                    saved =
-                        ScreenshotImageFileService::write(source->png, path, cancelled, retainFile);
-                } else if (!source->bytes.isEmpty()) {
-                    saved = ScreenshotImageFileService::writeEncodedBytes(
-                        source->bytes, path, format, cancelled, retainFile);
-                } else if (source->rows.isValid()) {
-                    auto rows = withCancellation(source->rows, cancelled);
-                    saved =
-                        ScreenshotImageFileService::write(rows, path, format, pdf, {}, retainFile);
-                } else if (source->pdf) {
-                    saved = ScreenshotImageFileService::writePdf(*source->pdf, path, pdf, cancelled,
-                                                                 retainFile);
-                } else {
-                    saved = ScreenshotImageFileService::writeEncodedFile(source->path, path, format,
-                                                                         cancelled, retainFile);
-                }
+                auto saved =
+                    write(path, [&] { return cancellation.isCancellationRequested(); }, retainFile);
                 if (!saved.succeeded()) {
                     return ScreenshotExportTaskResult::failure(
                         cancellation.isCancellationRequested()
@@ -1748,7 +1776,8 @@ bool ScreenshotExportArtifact::requestSaveToPath(QObject* receiver, QString path
             [deliveryCancelled, target, completion](ScreenshotExportTaskResult result) mutable {
                 dispatchResult(deliveryCancelled, target, std::move(*completion),
                                std::move(result));
-            });
+            },
+            workingBytes);
         if (!job.isValid()) {
             dispatchResult(deliveryCancelled, target, std::move(*completion),
                            ScreenshotExportTaskResult::failure(
@@ -1768,7 +1797,7 @@ bool ScreenshotExportArtifact::requestSaveToPath(QObject* receiver, QString path
         if (!retained)
             job.cancel();
     };
-    return requestFileSource(format, encoding, std::move(schedule));
+    return requestPreparedFileWriter(receiver, format, encoding, pdf, std::move(schedule));
 }
 
 bool ScreenshotExportArtifact::requestFileSource(ScreenshotImageFileFormat format,

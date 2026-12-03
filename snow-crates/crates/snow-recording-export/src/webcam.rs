@@ -91,6 +91,7 @@ impl WebcamReplay {
             (coded, coded),
             (side, side),
             cancel,
+            1,
         )?;
         decoder.recorded_sdr_colors()?;
         Ok(decoder)

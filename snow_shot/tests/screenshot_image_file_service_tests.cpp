@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotimagefileservice.h"
+#include "../src/presentation/services/screenshotexportfiletransfer_p.h"
 
 #include "snowimageqtcodec.h"
 
@@ -188,6 +189,54 @@ void writesLosslessImageAndPreservesCollisionNames() {
             "the automatic PNG must be encoded by snow_image");
     require(QImage(result.path).colorSpace() == QColorSpace(QColorSpace::SRgb),
             "saved screenshot PNG must declare its sRGB color space");
+}
+
+void exclusiveCopyPreservesExistingFilesAndCleansUpOnCancellation() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "create an exclusive copy destination");
+    const QString source = directory.filePath(QStringLiteral("source"));
+    const QString target = directory.filePath(QStringLiteral("target"));
+    const QByteArray bytes(3 * 1024 * 1024, 'x');
+    QFile input(source);
+    require(input.open(QIODevice::WriteOnly) && input.write(bytes) == bytes.size(),
+            "write the staged source");
+    input.close();
+
+    int checks = 0;
+    bool copiedPartially = false;
+    const auto cancelled = screenshot_export_file_transfer::copyExclusive(source, target, [&] {
+        if (++checks < 3)
+            return false;
+        copiedPartially = QFileInfo(target).size() > 0;
+        return true;
+    });
+    require(!cancelled.success && copiedPartially && !QFileInfo::exists(target) &&
+                QFileInfo(source).size() == bytes.size(),
+            "cancelling the fallback removes the incomplete destination");
+
+    require(screenshot_export_file_transfer::copyExclusive(source, target, {}).success,
+            "retry the exclusive copy after cancellation");
+    const auto conflict = screenshot_export_file_transfer::copyExclusive(source, target, {});
+    QFile output(target);
+    require(!conflict.success && conflict.conflict && output.open(QIODevice::ReadOnly) &&
+                output.readAll() == bytes && QFileInfo(source).size() == bytes.size(),
+            "an exclusive copy preserves the completed destination on collision");
+}
+
+void validatesPngAtLongPath() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "create a long PNG path fixture");
+    const QString segment(140, u'x');
+    const QString nested = directory.filePath(segment + u'/' + segment);
+    require(QDir().mkpath(nested), "create the nested PNG folder");
+    const QString path = QDir(nested).filePath(QStringLiteral("capture.png"));
+    const auto source = image();
+    require(path.size() > 260 &&
+                ScreenshotImageFileService::write(source, path, ScreenshotImageFileFormat::Png)
+                    .succeeded(),
+            "write a valid PNG beyond the Windows legacy path limit");
+    require(snow_shot::image_codec::validatePngFile(path, source.size(), {}),
+            "stream validation can reopen the PNG at a long path");
 }
 
 void writesEveryAdvertisedFormat() {
@@ -645,6 +694,8 @@ int main(int argc, char** argv) {
         namingAndFormatSelection();
         tiffNamesCompressionAndAtomicStaging();
         writesLosslessImageAndPreservesCollisionNames();
+        exclusiveCopyPreservesExistingFilesAndCleansUpOnCancellation();
+        validatesPngAtLongPath();
         writesEveryAdvertisedFormat();
         bmpPreservesTransparentPixels();
         jpegUsesTheCodecTransparencyPolicy();

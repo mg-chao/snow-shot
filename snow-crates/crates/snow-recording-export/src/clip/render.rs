@@ -129,7 +129,10 @@ impl ClipExportPlan {
                 u64::try_from((u128::from(endpoint) * 1_000_000).div_ceil(u128::from(config.fps)))
                     .map_err(|_| Error::InvalidConfig("animation duration overflow".into()))?;
         }
-        let mut reader = VideoReader::open(source.clone(), true)?;
+        let cores = crate::codec::auto_thread_count_from_physical_cores();
+        let mut reader = VideoReader::open_with_decoder(source.clone(), |source, codec| {
+            offline_decoder_settings(codec, source.canvas(), source.hdr, cores)
+        })?;
         let mut audio = (!config.audio.is_empty())
             .then(|| crate::tempo::RetimedAudioReader::for_export(self))
             .transpose()?;
@@ -141,6 +144,11 @@ impl ClipExportPlan {
             builder = builder.hdr10_cpu_input();
         }
         let mut encoder = builder.create()?;
+        let workers =
+            crate::frame_converter::offline_conversion_threads(&config, hdr_output, cores);
+        if workers > 1 {
+            encoder.configure_conversion_threads(workers)?;
+        }
         let sparse_trim = unity && config.format == crate::ExportFormat::Mp4;
         if sparse_trim {
             encoder.set_frame_reuse(crate::VideoFrameReuse::Coalesce);
@@ -155,6 +163,7 @@ impl ClipExportPlan {
                     config.height,
                 )
             });
+        let resize_pool = resize.as_ref().and_then(|plan| plan.offline_pool(cores));
         let prepared_sdr =
             !unity && !config.format.is_animated_image() && !hdr_output && resize.is_none();
         let first = source.frame_at(range.start_us);
@@ -247,15 +256,25 @@ impl ClipExportPlan {
                 reader.prepare_rgba()?;
                 let frame = encoder.prepare_rgba_video_frame(&reader.converted)?;
                 encoder.push_prepared_video_frame_ref_at_pts(pts, &frame)?;
+            } else if let Some(resize) = &resize {
+                // A finalized file already contains the composited picture.
+                reader.prepare_rgba()?;
+                scaled.resize(config.width as usize * config.height as usize * 4, 0);
+                let row_bytes = source.config.width as usize * 4;
+                let len = row_bytes * source.config.height as usize;
+                let rgba = if reader.converted.stride(0) == row_bytes {
+                    &reader.converted.data(0)[..len]
+                } else {
+                    // Area filtering benefits from packed rows when the decoded frame is padded.
+                    pixels.resize(len, 0);
+                    reader.copy_prepared_rgba(&mut pixels);
+                    &pixels
+                };
+                resize.resize_with_pool(rgba, &mut scaled, resize_pool.as_ref());
+                scaled = encoder.push_raster_rgba_frame_at_pts(pts, scaled)?;
             } else {
                 reader.copy_rgba_buffer(&mut pixels)?;
-                if let Some(resize) = &resize {
-                    scaled.resize(config.width as usize * config.height as usize * 4, 0);
-                    resize.resize_into(&pixels, &mut scaled);
-                    scaled = encoder.push_raster_rgba_frame_at_pts(pts, scaled)?;
-                } else {
-                    pixels = encoder.push_raster_rgba_frame_at_pts(pts, pixels)?;
-                }
+                pixels = encoder.push_raster_rgba_frame_at_pts(pts, pixels)?;
             }
             previous_picture = picture;
             if let Some(audio) = &mut audio {
@@ -327,6 +346,28 @@ impl ClipExportPlan {
     }
 }
 
+fn offline_decoder_settings(
+    codec: ffmpeg::codec::Id,
+    (width, height): (u32, u32),
+    hdr: bool,
+    cores: usize,
+) -> (bool, u8) {
+    let pixels = u64::from(width) * u64::from(height);
+    // CPU export must read back hardware-decoded pictures. Use the actual
+    // input codec and keep the source layouts where software decode won.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        match (codec, hdr) {
+            (ffmpeg::codec::Id::H264, false) if pixels <= 4096 * 2160 => return (false, 2),
+            (ffmpeg::codec::Id::HEVC, false) if pixels <= 1920 * 1080 => return (false, 2),
+            (ffmpeg::codec::Id::HEVC, true) if pixels <= 4096 * 2160 && cores >= 6 => {
+                return (false, 4);
+            }
+            _ => {}
+        }
+    }
+    (true, 2)
+}
+
 fn copy_source(path: &Path, destination: &Path, token: &CancellationToken) -> Result<()> {
     use std::io::{Read, Write};
     let mut source = std::fs::File::open(path)?;
@@ -361,4 +402,29 @@ fn animation_pts(elapsed_us: u64, speed: PlaybackSpeed, fps: u32) -> u64 {
     let denominator = u128::from(num) * 1_000_000;
     ((u128::from(elapsed_us) * u128::from(den) * u128::from(fps) + denominator / 2) / denominator)
         .min(u128::from(u64::MAX)) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offline_decoder_settings;
+    use ffmpeg_next::codec::Id;
+
+    #[test]
+    fn offline_decoder_selection_bounds_hdr_and_preserves_large_sdr_hevc_policy() {
+        let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+        for (codec, size, hdr, cores, expected) in [
+            (Id::H264, (3840, 2160), false, 10, (false, 2)),
+            (Id::HEVC, (1920, 1080), false, 10, (false, 2)),
+            (Id::HEVC, (3840, 2160), false, 10, (true, 2)),
+            (Id::HEVC, (3840, 2160), true, 10, (false, 4)),
+            (Id::HEVC, (3840, 2160), true, 4, (true, 2)),
+            (Id::HEVC, (5120, 2880), true, 10, (true, 2)),
+            (Id::VP9, (1920, 1080), false, 10, (true, 2)),
+        ] {
+            assert_eq!(
+                offline_decoder_settings(codec, size, hdr, cores),
+                if apple_silicon { expected } else { (true, 2) }
+            );
+        }
+    }
 }

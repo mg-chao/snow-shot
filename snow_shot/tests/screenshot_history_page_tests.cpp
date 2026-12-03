@@ -28,6 +28,7 @@
 #include "history_sticky_selection_test_support.h"
 #include "history_viewport_test_support.h"
 #include "history_drag_test_support.h"
+#include "physical_key_test_support.h"
 #include "widgets/carousel.h"
 #include "snow_shot/storage/storageusagetracker.h"
 
@@ -1079,6 +1080,84 @@ void pageTextAndEmptyStateMatchPinnedWindowManagement() {
     }
 }
 
+void batchFileActionsExportSelection() {
+    using snow_shot::presentation::HistoryBatchExportAction;
+    using snow_shot::presentation::HistoryBatchExportRequest;
+    MutableHistoryDataSource source;
+    auto records = historyRecords(12);
+    records[0].result = storage::CaptureHistoryResultRecord{QSize(32, 18), 128};
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(900, 720);
+    page.show();
+    page.setActive(true);
+    flushEvents();
+    auto* trigger =
+        page.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenshotHistoryBatchActions"));
+    auto* pagination =
+        page.findChild<adqt::widgets::AdPagination*>(QStringLiteral("screenshotHistoryPagination"));
+    require(trigger && pagination && !trigger->isEnabled(), "export requires a selection");
+    pagination->setCurrentPage(2);
+    flushEvents();
+    entryCheckboxes(page).first()->setChecked(true);
+    QList<HistoryBatchExportRequest> requests;
+    QObject::connect(&page, &ScreenshotHistoryPageWidget::batchExportRequested, &page,
+                     [&](const auto& request) { requests.append(request); });
+    const auto openMenu = [&] {
+        trigger->click();
+        flushEvents();
+        auto* menu = page.findChild<adqt::widgets::AdContextMenu*>(
+            QStringLiteral("screenshotHistoryBatchActionsMenu"));
+        require(menu && menu->isPopupVisible(), "open the history Batch actions menu");
+        return menu;
+    };
+    const auto activate = [](QMenu* menu, QAction* action) {
+        menu->setActiveAction(action);
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(menu, &enter);
+        flushEvents();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    };
+
+    auto* menu = openMenu();
+    auto* copy = menu->findChild<QAction*>(QStringLiteral("screenshotHistoryBatchCopyFiles"));
+    auto* save = menu->findChild<QAction*>(QStringLiteral("screenshotHistoryBatchSave"));
+    require(copy && copy->isEnabled() &&
+                copy->text() == QStringLiteral("Copy files to clipboard") && save &&
+                save->isEnabled() && save->text() == QStringLiteral("Save as file"),
+            "both file actions are available for a single history entry");
+    QTranslator translator;
+    require(translator.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")),
+            "load the translated batch export actions");
+    QCoreApplication::installTranslator(&translator);
+    QEvent languageChange(QEvent::LanguageChange);
+    QApplication::sendEvent(&page, &languageChange);
+    require(copy->text() == translator.translate("HistoryBatchExport", "Copy files to clipboard") &&
+                save->text() == translator.translate("HistoryBatchExport", "Save as file") &&
+                copy->toolTip() == copy->text() && save->toolTip() == save->text(),
+            "history export actions and tooltips retranslate with the menu open");
+    QCoreApplication::removeTranslator(&translator);
+    activate(menu, copy);
+    require(requests.size() == 1 &&
+                requests.first().action == HistoryBatchExportAction::CopyFiles &&
+                std::get<QVector<storage::CaptureHistoryRecord>>(requests.first().entries) ==
+                    QVector<storage::CaptureHistoryRecord>{records[10]},
+            "copy dispatches the selected entry even when its result is unavailable");
+
+    pagination->setCurrentPage(1);
+    flushEvents();
+    entryCheckboxes(page).first()->setChecked(true);
+    menu = openMenu();
+    save = menu->findChild<QAction*>(QStringLiteral("screenshotHistoryBatchSave"));
+    require(save && save->isEnabled(), "save supports a cross-page selection");
+    activate(menu, save);
+    require(requests.size() == 2 &&
+                requests.last().action == HistoryBatchExportAction::SaveAsFile &&
+                std::get<QVector<storage::CaptureHistoryRecord>>(requests.last().entries) ==
+                    QVector<storage::CaptureHistoryRecord>{records[0], records[10]},
+            "save dispatches the current selection across pages in record order");
+}
+
 void batchPinUsesEligibleSelectionAtActivation() {
     MutableHistoryDataSource source;
     auto records = historyRecords(12);
@@ -1110,14 +1189,16 @@ void batchPinUsesEligibleSelectionAtActivation() {
     int stitched = 0;
     QObject::connect(&page, &ScreenshotHistoryPageWidget::stitchImagesRequested, &page,
                      [&](const auto&) { ++stitched; });
-    QKeyEvent open(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    PhysicalKeyEvent open(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
     QApplication::sendEvent(trigger, &open);
     flushEvents();
     QPointer<adqt::widgets::AdContextMenu> menu = page.findChild<adqt::widgets::AdContextMenu*>(
         QStringLiteral("screenshotHistoryBatchActionsMenu"));
-    require(menu && menu->isPopupVisible() && !menu->nativeMenuEnabled() &&
-                menu->actions().size() == 2 && pinned.isEmpty() && stitched == 0,
-            "keyboard opens Batch Actions without dispatching either action");
+    require(menu, "keyboard creates the history Batch Actions menu");
+    require(menu->isPopupVisible() && !menu->nativeMenuEnabled(),
+            "keyboard opens the widget Batch Actions menu");
+    require(menu->actions().size() == 4 && pinned.isEmpty() && stitched == 0,
+            "opening the menu presents four commands without dispatching one");
     auto* stitch = menu->actions()[0];
     auto* pin = menu->actions()[1];
     require(stitch->text() == QStringLiteral("Stitch images") &&
@@ -2248,6 +2329,12 @@ int main(int argc, char** argv) {
         return 0;
     }
     batchPinUsesEligibleSelectionAtActivation();
+    batchFileActionsExportSelection();
+    if (application.arguments().contains(QStringLiteral("--batch-export-only"))) {
+        storage::ApplicationStorage::instance().shutdown();
+        QCoreApplication::removeTranslator(&englishTranslator);
+        return 0;
+    }
     entryStitchActionUsesOnlyItsRecord();
     entrySplitActionUsesOnlyItsRecord();
     if (application.arguments().contains(QStringLiteral("--collage-only"))) {

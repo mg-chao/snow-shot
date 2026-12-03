@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_COMPONENTS_PINNEDWINDOWMANAGEMENTPAGEWIDGET_H
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_PINNEDWINDOWMANAGEMENTPAGEWIDGET_H
 
+#include "snow_shot/presentation/historybatchexportrequest.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 
@@ -75,12 +76,14 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     ~PinnedWindowManagementPageWidget() override;
 
     void refresh();
+    void setBatchExportBusy(bool busy);
     void retranslateUi();
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
 
   signals:
     void imageDragRequested(QObject* gesture, const QImage& image);
     void stitchImagesRequested(const QStringList& recordIds);
+    void batchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void splitRequested(const QString& recordId);
     void imageEditingRequested(const QString& recordId);
     void imageCompressionRequested(const QString& recordId);
@@ -127,6 +130,8 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     adqt::widgets::AdButton* m_batchActionsButton = nullptr;
     QPointer<QAction> m_batchStitchAction;
     QPointer<QAction> m_batchPinAction;
+    QPointer<QAction> m_batchCopyFilesAction;
+    QPointer<QAction> m_batchSaveAction;
     adqt::widgets::AdButton* m_selectPage = nullptr;
     adqt::widgets::AdButton* m_deselect = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteSelectedConfirmation = nullptr;
@@ -154,6 +159,7 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     QString m_activePreviewId;
     std::optional<quint64> m_activePreviewRevision;
     bool m_dirty = false;
+    bool m_batchExportBusy = false;
     bool m_refreshQueued = false;
     bool m_updatingPagination = false;
 };

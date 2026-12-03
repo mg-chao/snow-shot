@@ -632,7 +632,11 @@ fn pack_source(
             .collect(),
     };
     // Append directly to the source file, then rename on the same filesystem.
-    snow_recording_model::write_recording_bundle(&product.video, &manifest, &assets)?;
+    snow_recording_model::write_recording_bundle_with_compact_audio(
+        &product.video,
+        &manifest,
+        &assets,
+    )?;
     std::fs::rename(&product.video, &path)?;
     Ok(DeferredRecordingSource {
         inner: Arc::new(SourceInner {

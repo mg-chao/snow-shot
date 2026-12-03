@@ -13,6 +13,41 @@
         </message>
     </context>
     <context>
+        <name>HistoryBatchExport</name>
+        <message>
+            <source>Batch export finished</source>
+            <translation>Пакетный экспорт завершён</translation>
+        </message>
+        <message>
+            <source>Copy files to clipboard</source>
+            <translation>Копировать файлы в буфер обмена</translation>
+        </message>
+        <message>
+            <source>Exporting selected images…</source>
+            <translation>Экспорт выбранных изображений…</translation>
+        </message>
+        <message>
+            <source>Save as file</source>
+            <translation>Сохранить как файл</translation>
+        </message>
+        <message>
+            <source>Save selected images</source>
+            <translation>Сохранить выбранные изображения</translation>
+        </message>
+        <message>
+            <source>Succeeded %1. Failed %2.</source>
+            <translation>Успешно %1. Ошибок %2.</translation>
+        </message>
+        <message>
+            <source>The clipboard changed before the files could be copied</source>
+            <translation>Содержимое буфера обмена изменилось до завершения копирования файлов</translation>
+        </message>
+        <message>
+            <source>The image could not be loaded</source>
+            <translation>Не удалось загрузить изображение</translation>
+        </message>
+    </context>
+    <context>
         <name>HistoryEntryWidget</name>
         <message>
             <source>%1 x %2 px</source>
@@ -2386,10 +2421,6 @@ Files:
         <message>
             <source>The new content could not be loaded</source>
             <translation>Не удалось загрузить новое содержимое</translation>
-        </message>
-        <message>
-            <source>The output directory could not be created</source>
-            <translation>Не удалось создать выходной каталог</translation>
         </message>
         <message>
             <source>The pinned image copy could not be started</source>

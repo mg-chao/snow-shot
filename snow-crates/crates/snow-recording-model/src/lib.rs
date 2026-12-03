@@ -21,8 +21,9 @@ pub use artifact::{
     RecordingArtifact, SessionManifest,
 };
 pub use bundle::{
-    BundleAssetKind, BundleAssetRecord, RecordingBundleAsset, RecordingBundleFooter,
-    read_recording_bundle_asset, read_recording_bundle_footer, write_recording_bundle,
+    BundleAssetKind, BundleAssetRecord, BundleAudioReader, RecordingBundleAsset,
+    RecordingBundleFooter, read_recording_bundle_asset, read_recording_bundle_footer,
+    write_recording_bundle, write_recording_bundle_with_compact_audio,
 };
 pub use error::{RecordingModelError, Result};
 pub use input::{

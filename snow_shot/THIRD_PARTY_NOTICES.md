@@ -54,6 +54,10 @@ Recording crop speed control uses FFmpeg's libavfilter audio buffer and tempo
 filters for streaming pitch-preserving audio. These components are covered by
 the existing FFmpeg license notices in the generated vcpkg dependency bundle.
 
+Editable recordings use Zstandard through the Rust `zstd` crate (MIT) to store
+PCM audio losslessly. The generated dependency notice bundle includes the
+Rust bindings and the bundled Zstandard library notices.
+
 Recording GIF exports use the Rust `gif` and `weezl` crates (MIT OR Apache-2.0)
 for palette-indexed frame encoding and LZW compression. Their license texts are
 included in the generated Rust dependency notice bundle.

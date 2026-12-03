@@ -39,6 +39,7 @@
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/imagecompressionwindow.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
+#include "../presentation/services/historybatchexport_p.h"
 #include "../presentation/pinned/screenshotpinneddragexport.h"
 
 #include "snow_shot/presentation/globalshortcutmanager.h"
@@ -705,6 +706,7 @@ class ApplicationController::Impl {
                          &presentation::ImageCompressionWindowCoordinator::shutdown);
         QObject::connect(&app, &QCoreApplication::aboutToQuit, &q, [this] {
             shuttingDown = true;
+            delete historyBatchExport.data();
             deferredStartup.stop();
             mcpLifecycle->shutdown();
         });
@@ -821,7 +823,8 @@ class ApplicationController::Impl {
             operation == ApplicationOperation::Trim
                 ? applicationStorage.status().diagnostics.exporting
                 : diagnostics::DiagnosticsService::instance().status().exporting;
-        facts.exports = ScreenshotExportCoordinator::shared().pendingJobCount() != 0;
+        facts.exports =
+            historyBatchExport || ScreenshotExportCoordinator::shared().pendingJobCount() != 0;
         facts.administratorPending = platform::windows::administratorOperationPending();
         if (operation == ApplicationOperation::Trim || operation == ApplicationOperation::Store) {
             facts.captureInteracting =
@@ -1792,6 +1795,20 @@ class ApplicationController::Impl {
                                      ensureImageStitchingWindowCoordinator().present(records);
                                  }));
                              });
+            QObject::connect(mainWindow, &MainWindow::historyBatchExportRequested, &q,
+                             [this](const presentation::HistoryBatchExportRequest& request) {
+                                 static_cast<void>(actionGate.dispatch([this, request]() mutable {
+                                     if (mainWindow && !historyBatchExport) {
+                                         historyBatchExport = presentation::startHistoryBatchExport(
+                                             mainWindow, std::move(request),
+                                             pinnedImageSnapshotRequest(
+                                                 ScreenshotPinnedRenderMode::SourceResolution));
+                                         if (historyBatchExport)
+                                             mainWindow->trackHistoryBatchExport(
+                                                 *historyBatchExport);
+                                     }
+                                 }));
+                             });
             QObject::connect(mainWindow, &MainWindow::screenshotHistorySplitRequested, &q,
                              [this](const storage::CaptureHistoryRecord& record) {
                                  static_cast<void>(actionGate.dispatch([this, record] {
@@ -2429,6 +2446,7 @@ class ApplicationController::Impl {
         selectedTextTranslationCoordinator;
 #endif
     QPointer<MainWindow> mainWindow;
+    QPointer<QObject> historyBatchExport;
 #ifdef Q_OS_MACOS
     std::unique_ptr<platform::macos::ApplicationReopenHandler> reopenHandler;
 #endif

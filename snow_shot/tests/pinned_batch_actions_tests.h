@@ -671,14 +671,25 @@ void saving() {
     require(QDir(closed.path()).entryList(QDir::Files).size() == 1,
             "a closed target is skipped and the remaining snapshot completes");
     QTemporaryDir jpeg;
-    require(settings.setLastManualSaveFormat(QStringLiteral("jpeg")),
-            "configure a remembered manual image format");
+    const snow_shot::storage::PinToScreenSettings processing;
+    const auto previous = processing.ignoredExportImageProcessing();
+    const auto restoreProcessing =
+        qScopeGuard([&] { processing.setIgnoredExportImageProcessing(previous); });
+    Access::applyFractionalScale(first, 150);
+    require(settings.setLastManualSaveFormat(QStringLiteral("jpeg")) &&
+                processing.setIgnoredExportImageProcessing({QStringLiteral("scale")}),
+            "configure the manual image format and ignore pin scale");
     Access::batchSave(first, jpeg.path());
+    require(processing.setIgnoredExportImageProcessing({}),
+            "change the processing options while the batch save is pending");
     waitForSave();
-    const auto jpegFiles = QDir(jpeg.path()).entryList(QDir::Files);
-    require(jpegFiles.size() == 1 && read(QDir(jpeg.path()).filePath(jpegFiles.first()))
-                                         .startsWith(QByteArray::fromHex("ffd8")),
-            "batch image export honors the remembered format");
+    const QDir jpegDirectory(jpeg.path());
+    const auto jpegFiles = jpegDirectory.entryList(QDir::Files);
+    require(jpegFiles.size() == 1, "save one file in the configured directory");
+    const auto jpegPath = jpegDirectory.filePath(jpegFiles.first());
+    require(read(jpegPath).startsWith(QByteArray::fromHex("ffd8")) &&
+                QImage(jpegPath).size() == QSize(120, 80),
+            "batch save honors the format and processing options captured at invocation");
     Access::batchSave(first, output.filePath(QStringLiteral("Batch_1.png")));
     waitForSave();
     require(read(output.filePath(QStringLiteral("Batch_1.png"))) == "existing",

@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_COMPONENTS_SCREENSHOTHISTORYPAGEWIDGET_H
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_SCREENSHOTHISTORYPAGEWIDGET_H
 
+#include "snow_shot/presentation/historybatchexportrequest.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/storage/capturehistorytypes.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
@@ -102,6 +103,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
 
     void refresh();
     void setActive(bool active);
+    void setBatchExportBusy(bool busy);
     [[nodiscard]] bool isActive() const;
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void retranslateUi();
@@ -111,6 +113,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void editRequested(const QString& recordId);
     void pinRequested(const QString& recordId);
     void stitchImagesRequested(const QVector<snow_shot::storage::CaptureHistoryRecord>& records);
+    void batchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void splitRequested(const snow_shot::storage::CaptureHistoryRecord& record);
     void imageEditingRequested(const snow_shot::storage::CaptureHistoryRecord& record);
     void imageCompressionRequested(const snow_shot::storage::CaptureHistoryRecord& record);
@@ -129,6 +132,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void updateHeader();
     void updateSelectionBar();
     void updateBatchActions();
+    [[nodiscard]] QVector<snow_shot::storage::CaptureHistoryRecord> selectedRecords() const;
     void clearSelection();
     void selectCurrentPage();
     void requestDeleteSelected();
@@ -163,6 +167,8 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     adqt::widgets::AdButton* m_batchActionsButton = nullptr;
     QPointer<QAction> m_batchStitchAction;
     QPointer<QAction> m_batchPinAction;
+    QPointer<QAction> m_batchCopyFilesAction;
+    QPointer<QAction> m_batchSaveAction;
     adqt::widgets::AdButton* m_deselectAllButton = nullptr;
     adqt::widgets::AdPopconfirm* m_deleteSelectedConfirmation = nullptr;
     adqt::widgets::AdPopconfirm* m_entryDeleteConfirmation = nullptr;
@@ -186,6 +192,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     snow_shot::presentation::styles::ThemeColorScheme m_colorScheme;
     qreal m_backgroundOpacity = 1.0;
     bool m_active = false;
+    bool m_batchExportBusy = false;
     bool m_dirty = true;
     bool m_refreshQueued = false;
     adqt::widgets::AdImageViewer* m_previewViewer = nullptr;

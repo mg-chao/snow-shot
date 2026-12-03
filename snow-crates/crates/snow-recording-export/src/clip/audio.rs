@@ -3,18 +3,10 @@ use crate::error::Result;
 use ffmpeg::Rescale;
 use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
-use snow_recording_model::BundleAssetKind;
-use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
-
-// Amortize short replay/tempo reads without retaining an entire PCM asset.
-pub(crate) const PCM_READ_BUFFER_BYTES: usize = 64 * 1024;
+use snow_recording_model::BundleAudioReader;
 
 struct PcmSource {
-    file: BufReader<File>,
-    offset: u64,
-    length: u64,
-    position: u64,
+    file: BundleAudioReader,
     id: String,
 }
 struct EncodedSource {
@@ -53,15 +45,10 @@ impl AudioReader {
                     return Err(media_error("unsupported source PCM layout"));
                 }
                 let asset = footer
-                    .asset(BundleAssetKind::AudioTrack, Some(&track.asset_id))
+                    .audio_track(&track.asset_id)
                     .ok_or_else(|| media_error("missing source PCM"))?;
-                let mut file = File::open(&source.path)?;
-                file.seek(SeekFrom::Start(asset.offset))?;
                 pcm.push(PcmSource {
-                    file: BufReader::with_capacity(PCM_READ_BUFFER_BYTES, file),
-                    offset: asset.offset,
-                    length: asset.len,
-                    position: 0,
+                    file: BundleAudioReader::open(&source.path, asset)?,
                     id: track.track_id.clone(),
                 });
             }
@@ -131,14 +118,10 @@ impl AudioReader {
             output.fill(0);
         }
         for pcm in &mut self.pcm {
-            let offset = start.saturating_mul(4).min(pcm.length);
-            let len = ((pcm.length - offset) as usize).min(count * 4);
+            let offset = start.saturating_mul(4).min(pcm.file.len());
+            let len = ((pcm.file.len() - offset) as usize).min(count * 4);
             self.scratch.resize(len, 0);
-            if offset != pcm.position {
-                pcm.file.seek(SeekFrom::Start(pcm.offset + offset))?;
-            }
-            pcm.file.read_exact(&mut self.scratch)?;
-            pcm.position = offset + len as u64;
+            pcm.file.read_exact_at(offset, &mut self.scratch)?;
             for (route, output) in self.routes.iter().zip(&mut self.output) {
                 if route != "mixed" && route != &pcm.id {
                     continue;
