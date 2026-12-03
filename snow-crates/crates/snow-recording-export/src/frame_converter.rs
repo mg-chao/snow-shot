@@ -12,11 +12,17 @@ pub(crate) fn offline_conversion_threads(
     cores: usize,
 ) -> u8 {
     let pixels = u64::from(config.width) * u64::from(config.height);
-    if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        && !output_hdr
-        && cores >= 6
-        && (1280 * 720..=4096 * 2160).contains(&pixels)
-        && config.format == ExportFormat::Mp4
+    if output_hdr
+        || cores < 6
+        || !(1280 * 720..=4096 * 2160).contains(&pixels)
+        || config.format != ExportFormat::Mp4
+    {
+        return 0;
+    }
+    if cfg!(windows) {
+        // Keep resources available for decode and encode on smaller hosts.
+        if cores >= 12 { 4 } else { 2 }
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64"))
         && config.codec == VideoCodec::H264
     {
         2

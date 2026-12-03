@@ -845,6 +845,15 @@ fn deferred_static_holds_preserve_animation_delays_and_the_avi_frame_grid() {
         let (frames, width, height, duration) = decode_frames(&result.output_path);
         assert_eq!((width, height, frames.len()), (32, 24, 2), "{format:?}");
         let bytes = std::fs::read(&result.output_path).unwrap();
+        if format == crate::ExportFormat::Apng {
+            // PNG IHDR color type 6 is RGBA. Even opaque frames can use transparent deltas.
+            assert_eq!(bytes[25], 6);
+            assert!(
+                frames
+                    .iter()
+                    .all(|frame| frame.chunks_exact(4).all(|pixel| pixel[3] == 255))
+            );
+        }
         let duration = match format {
             crate::ExportFormat::Gif => duration,
             crate::ExportFormat::Apng => bytes
@@ -866,6 +875,44 @@ fn deferred_static_holds_preserve_animation_delays_and_the_avi_frame_grid() {
         };
         assert!((duration - 1.001).abs() < 0.011, "{format:?}: {duration}");
     }
+}
+
+#[test]
+fn finalized_apng_export_preserves_transparency_from_animated_input() {
+    let fixture = fixture(
+        crate::ExportFormat::Apng,
+        crate::VideoCodec::H264,
+        false,
+        false,
+        false,
+    );
+    let (config, path) = (fixture.config.clone(), &fixture.config.output_path);
+    let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+    let pixel = [48, 92, 137, 64];
+    encoder
+        .push_rgba_frame_at_pts(0, &pixel.repeat(32 * 24))
+        .unwrap();
+    encoder
+        .push_rgba_frame_at_pts(6, &[144, 99, 27, 192].repeat(32 * 24))
+        .unwrap();
+    encoder.finish_at_duration_ms(400).unwrap();
+    let source = ClipSource::open(path, Some(config)).unwrap();
+    let output = path.with_file_name("selected.apng");
+    let range = source.range(0, 1).unwrap();
+    let options = ClipExportOptions {
+        speed: PlaybackSpeed::from_percent(125).unwrap(),
+        ..Default::default()
+    };
+    let plan = ClipExportPlan::new(Arc::new(source), range, &options).unwrap();
+    plan.export(&output, &CancellationToken::default(), |_| {})
+        .unwrap();
+    let (frames, _, _, _) = decode_frames(&output);
+    assert!(!frames.is_empty());
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.chunks_exact(4).all(|value| value == pixel))
+    );
 }
 
 #[test]
@@ -2495,7 +2542,17 @@ fn deferred_conversion_workers_are_bounded_by_output_and_available_cores() {
         config.prefer_hardware_h264 = hardware;
         assert_eq!(
             deferred_conversion_threads(&config, None, false, 10),
-            if apple_silicon { 2 } else { 0 }
+            if cfg!(windows) || apple_silicon { 2 } else { 0 }
+        );
+        assert_eq!(
+            deferred_conversion_threads(&config, None, false, 12),
+            if cfg!(windows) {
+                4
+            } else if apple_silicon {
+                2
+            } else {
+                0
+            }
         );
         assert_eq!(deferred_conversion_threads(&config, None, false, 4), 0);
         assert_eq!(deferred_conversion_threads(&config, None, true, 10), 0);
@@ -2522,7 +2579,10 @@ fn deferred_conversion_workers_are_bounded_by_output_and_available_cores() {
 
 #[test]
 fn threaded_source_decode_preserves_pictures_and_the_index_after_a_seek() {
-    let apple_silicon = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    let threaded_platform = cfg!(any(
+        windows,
+        all(target_os = "macos", target_arch = "aarch64")
+    ));
     for (size, workers) in [
         ((160, 160), 1),
         ((256, 256), 2),
@@ -2534,7 +2594,7 @@ fn threaded_source_decode_preserves_pictures_and_the_index_after_a_seek() {
     ] {
         assert_eq!(
             offline_screen_decode_threads(size, 180, 10),
-            if apple_silicon { workers } else { 1 }
+            if threaded_platform { workers } else { 1 }
         );
     }
     assert_eq!(offline_screen_decode_threads((512, 288), 1, 10), 1);

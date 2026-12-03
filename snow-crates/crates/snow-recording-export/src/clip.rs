@@ -764,6 +764,103 @@ mod tests {
         }
     }
 
+    fn export_full_clip_as_apng(source: &ClipSource, directory: &Path) -> ClipSource {
+        let mut output = fixture(directory, ExportFormat::Apng);
+        output.fps = source.config.fps;
+        let options = ClipExportOptions {
+            target: Some(ClipExportTarget {
+                format: ExportFormat::Apng,
+                maximum_size: source.canvas(),
+                fps: output.fps,
+                codec: source.config.codec,
+                video: source.config.video,
+                hardware: false,
+                loop_images: true,
+                audio_bitrate_kbps: 0,
+            }),
+            ..Default::default()
+        };
+        source
+            .export_with_options(
+                source.range(0, source.frame_count()).unwrap(),
+                &options,
+                &output.output_path,
+                &CancellationToken::default(),
+                |_| {},
+            )
+            .unwrap();
+        ClipSource::open(&output.output_path, Some(output.clone())).unwrap()
+    }
+
+    #[test]
+    fn hevc_to_apng_preserves_alpha_from_the_decoded_frames() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Mp4);
+        config.codec = VideoCodec::H265;
+        std::fs::write(
+            &config.output_path,
+            include_bytes!("../tests/fixtures/hevc-alpha.mp4"),
+        )
+        .unwrap();
+        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let output = export_full_clip_as_apng(&source, directory.path());
+        assert_eq!(output.canvas(), (64, 64));
+        assert_eq!(output.frame_count(), 2);
+
+        let token = CancellationToken::default();
+        let mut reader = VideoReader::open(output, false).unwrap();
+        let mut rgba = Vec::new();
+        for (timestamp, alpha) in [(0, [64, 192]), (100_000, [192, 64])] {
+            reader.read(timestamp, &token).unwrap();
+            reader.copy_rgba(&mut rgba).unwrap();
+            assert!(
+                rgba.chunks_exact(4)
+                    .enumerate()
+                    .all(|(index, pixel)| pixel[3] == alpha[(index % 64) / 32]),
+                "unexpected alpha at {timestamp} microseconds"
+            );
+        }
+    }
+
+    #[test]
+    fn sparse_mp4_to_apng_reuses_unchanged_pixels_between_distant_updates() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Mp4);
+        (config.width, config.height) = (320, 180);
+        let (width, height) = (config.width as usize, config.height as usize);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        let mut state = 42u32;
+        for _ in 0..width * height {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let gray = state as u8;
+            pixels.extend([gray, gray, gray, 255]);
+        }
+        for pts in 0..12 {
+            for (left, top) in [(4, 4), (width - 20, height - 20)] {
+                for y in top..top + 16 {
+                    for x in left..left + 16 {
+                        let offset = (y * width + x) * 4;
+                        pixels[offset..offset + 3].fill((pts * 20) as u8);
+                    }
+                }
+            }
+            encoder.push_rgba_frame_at_pts(pts, &pixels).unwrap();
+        }
+        encoder.finish_at_pts(12).unwrap();
+        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let output = export_full_clip_as_apng(&source, directory.path());
+        assert_eq!(output.frame_count(), 12);
+        let size = std::fs::metadata(&output.path).unwrap().len();
+        // Twelve sparse frames should fit within two uncompressed RGBA frames.
+        assert!(
+            size < (pixels.len() * 2) as u64,
+            "sparse APNG: {size} bytes"
+        );
+    }
+
     #[test]
     fn exporting_a_sparse_mp4_preserves_long_holds_in_each_animation() {
         for width in [32, 36] {

@@ -429,6 +429,7 @@ pub(crate) fn render_planned_video(
         .ok_or_else(|| decode("recording input timeline is missing"))?;
     let mut encoder_config = config.clone();
     let cores = crate::codec::auto_thread_count_from_physical_cores();
+    let resize_pool = resize.as_ref().and_then(|plan| plan.offline_pool(cores));
     let software_threads = deferred_software_threads(config, cores);
     if let Some(threads) = software_threads
         && !encoder_config.prefer_hardware_h264
@@ -666,7 +667,7 @@ pub(crate) fn render_planned_video(
             let stage_started = Instant::now();
             if let Some(resize) = &resize {
                 scaled.resize(config.width as usize * config.height as usize * 4, 0);
-                resize.resize_into(&rgba, &mut scaled);
+                resize.resize_with_pool(&rgba, &mut scaled, resize_pool.as_ref());
                 scaled = encoder.push_raster_rgba_frame_at_pts(frame.pts, scaled)?;
             } else {
                 rgba = encoder.push_raster_rgba_frame_at_pts(frame.pts, rgba)?;
@@ -796,8 +797,10 @@ fn deferred_conversion_threads(
 fn offline_screen_decode_threads(coded: (u32, u32), pictures: u64, cores: usize) -> u8 {
     let pixels = u64::from(coded.0) * u64::from(coded.1);
     // Small or sparsely updated sources have little decode work to overlap.
-    if !cfg!(all(target_os = "macos", target_arch = "aarch64"))
-        || cores < 6
+    if !cfg!(any(
+        windows,
+        all(target_os = "macos", target_arch = "aarch64")
+    )) || cores < 6
         || pictures < 8
         || pixels < 256 * 256
     {
