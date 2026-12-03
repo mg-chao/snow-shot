@@ -134,6 +134,7 @@
   ],
   "history": [
     "CaptureHistoryRepository",
+    "HistoryBatchExport",
     "ImageStitchingDocument",
     "ImageStitchingEditorWidget",
     "ImageStitchingPdfExport",

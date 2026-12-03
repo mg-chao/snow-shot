@@ -48,14 +48,31 @@ struct ScreenshotClipboardCommitScopeState {
 };
 
 namespace {
+class FileObservingMimeData : public QMimeData {
+  public:
+    explicit FileObservingMimeData(std::shared_ptr<std::atomic_bool> fileUrlRead)
+        : m_fileUrlRead(std::move(fileUrlRead)) {}
+
+  protected:
+    QVariant retrieveData(const QString& mime, QMetaType type) const override {
+        auto data = QMimeData::retrieveData(mime, type);
+        if (m_fileUrlRead && mime == QStringLiteral("text/uri-list") && data.isValid())
+            m_fileUrlRead->store(true, std::memory_order_relaxed);
+        return data;
+    }
+
+  private:
+    std::shared_ptr<std::atomic_bool> m_fileUrlRead;
+};
+
 #if !defined(Q_OS_WIN)
 // Keep canonical PNG bytes for native consumers and lazily provide Qt's image
 // representation when a reader requests it. Decoded pixels belong to that reader.
-class PngClipboardMimeData final : public QMimeData {
+class PngClipboardMimeData final : public FileObservingMimeData {
   public:
     PngClipboardMimeData(QByteArray png, QByteArray placement, QByteArray appearance,
                          const QString& filePath, std::shared_ptr<std::atomic_bool> fileUrlRead)
-        : m_fileUrlRead(std::move(fileUrlRead)) {
+        : FileObservingMimeData(std::move(fileUrlRead)) {
 #ifdef Q_OS_MACOS
         snow_shot::platform::macos::initializeImageClipboardConverter();
 #endif
@@ -85,14 +102,8 @@ class PngClipboardMimeData final : public QMimeData {
             return snow_shot::image_codec::decode(data(QStringLiteral("image/png")),
                                                   snow::image::Format::png, "clipboard.png");
         }
-        auto data = QMimeData::retrieveData(mime, type);
-        if (m_fileUrlRead && mime == QStringLiteral("text/uri-list") && data.isValid())
-            m_fileUrlRead->store(true, std::memory_order_relaxed);
-        return data;
+        return FileObservingMimeData::retrieveData(mime, type);
     }
-
-  private:
-    std::shared_ptr<std::atomic_bool> m_fileUrlRead;
 };
 
 #endif
@@ -1152,7 +1163,8 @@ ScreenshotClipboardService::commitMimeData(QClipboard* clipboard, QObject* recei
 
 ScreenshotClipboardCommitHandle ScreenshotClipboardService::startMimeCommit(
     QClipboard* clipboard, QObject* receiver, std::unique_ptr<QMimeData> mime,
-    PublicationId publicationId, CommitCompletion completion, bool immediate) {
+    PublicationId publicationId, CommitCompletion completion, bool immediate,
+    std::function<void()> filesTransferred) {
     QCoreApplication* application = QCoreApplication::instance();
     if (!receiver || !mime || !completion || !application ||
         QThread::currentThread() != application->thread())
@@ -1191,6 +1203,7 @@ ScreenshotClipboardCommitHandle ScreenshotClipboardService::startMimeCommit(
         return {};
     auto attempt = [guardedClipboard, holder, publicationId, fileUrls, placementFormat,
                     placementBytes, appearanceFormat, appearanceBytes,
+                    filesTransferred = std::move(filesTransferred),
                     nativePublication = std::move(nativePublication)]() {
         if (!claimPublication(publicationId)) {
             return ClipboardPublishAttempt{ScreenshotClipboardCommitFailure::None, 0, true};
@@ -1199,20 +1212,28 @@ ScreenshotClipboardCommitHandle ScreenshotClipboardService::startMimeCommit(
             return ClipboardPublishAttempt{ScreenshotClipboardCommitFailure::ClipboardUnavailable,
                                            0};
         }
+        const auto confirmFileTransfer = [&filesTransferred](ClipboardPublishAttempt result) {
+            if (filesTransferred && result.transferred)
+                filesTransferred();
+            return result;
+        };
         if (nativePublication)
-            return nativePublication();
+            return confirmFileTransfer(nativePublication());
         if (!*holder)
             return ClipboardPublishAttempt{ScreenshotClipboardCommitFailure::InvalidPayload};
         if (!fileUrls.isEmpty()) {
             // Qt owns each attempted MIME object, including failed native publications.
-            auto* attemptMime = new QMimeData();
+            const auto fileUrlRead =
+                filesTransferred ? std::make_shared<std::atomic_bool>(false) : nullptr;
+            auto* attemptMime = new FileObservingMimeData(fileUrlRead);
             attemptMime->setUrls(fileUrls);
             if (!placementBytes.isEmpty())
                 attemptMime->setData(placementFormat, placementBytes);
             if (!appearanceBytes.isEmpty())
                 attemptMime->setData(appearanceFormat, appearanceBytes);
-            return publishQtMimeData(guardedClipboard, attemptMime,
-                                     ScreenshotClipboardCommitFailure::Busy);
+            return confirmFileTransfer(publishQtMimeData(guardedClipboard, attemptMime,
+                                                         ScreenshotClipboardCommitFailure::Busy,
+                                                         fileUrlRead.get()));
         }
         if ((*holder)->formats().isEmpty())
             return ClipboardPublishAttempt{ScreenshotClipboardCommitFailure::InvalidPayload};
@@ -1223,6 +1244,17 @@ ScreenshotClipboardCommitHandle ScreenshotClipboardService::startMimeCommit(
                                                    publicationId, std::move(completion));
     operation->start(immediate);
     return ScreenshotClipboardCommitHandle(std::move(state));
+}
+
+ScreenshotClipboardCommitHandle ScreenshotClipboardService::commitFileUrls(
+    QClipboard* clipboard, QObject* receiver, const QList<QUrl>& urls, PublicationId publicationId,
+    CommitCompletion completion, std::function<void()> transferred) {
+    if (urls.isEmpty())
+        return {};
+    auto mime = std::make_unique<QMimeData>();
+    mime->setUrls(urls);
+    return startMimeCommit(clipboard, receiver, std::move(mime), publicationId,
+                           std::move(completion), false, std::move(transferred));
 }
 
 bool ScreenshotClipboardService::publish(QClipboard* clipboard,

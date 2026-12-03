@@ -3,6 +3,7 @@
 
 #include "collageresourcebudget_p.h"
 #include "collagetransformedrows_p.h"
+#include "../services/screenshotexportfiletransfer_p.h"
 #include "snow_shot/presentation/screenshotpdfexport.h"
 #include "snowimageqtcodec.h"
 #include "snow_shot/storage/exportfilename.h"
@@ -15,19 +16,10 @@
 #include <QTemporaryDir>
 
 #include <algorithm>
-#include <cerrno>
-#include <cstring>
 #include <limits>
 #include <memory>
 #include <new>
 #include <utility>
-
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#else
-#include <cstdio>
-#include <unistd.h>
-#endif
 
 namespace snow_shot::presentation {
 namespace {
@@ -163,45 +155,6 @@ ScreenshotImageRowSource pageRows(const ImageStitchingItem& item,
     return rows;
 }
 
-struct Publication final {
-    bool success = false;
-    bool conflict = false;
-    QString error;
-};
-
-Publication publishFile(const QString& source, const QString& target) {
-#ifdef Q_OS_WIN
-    if (MoveFileExW(reinterpret_cast<LPCWSTR>(source.utf16()),
-                    reinterpret_cast<LPCWSTR>(target.utf16()), MOVEFILE_WRITE_THROUGH))
-        return {true, false, {}};
-    const DWORD error = GetLastError();
-    wchar_t message[2048]{};
-    const DWORD length = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                                        nullptr, error, 0, message, 2048, nullptr);
-    return {false, error == ERROR_ALREADY_EXISTS || error == ERROR_FILE_EXISTS,
-            length ? QString::fromWCharArray(message, static_cast<int>(length)).trimmed()
-                   : QString::number(error)};
-#else
-    const QByteArray original = QFile::encodeName(source);
-    const QByteArray destination = QFile::encodeName(target);
-#ifdef Q_OS_MACOS
-    if (renamex_np(original.constData(), destination.constData(), RENAME_EXCL) == 0)
-        return {true, false, {}};
-    if (errno != ENOTSUP)
-        return {false, errno == EEXIST, QString::fromLocal8Bit(std::strerror(errno))};
-#endif
-    // Some filesystem engines fall back from no-replace rename to ordinary rename. Avoid that
-    // race: an exclusive hard link publishes complete bytes, then retires the staging pathname.
-    if (::link(original.constData(), destination.constData()) != 0)
-        return {false, errno == EEXIST, QString::fromLocal8Bit(std::strerror(errno))};
-    if (::unlink(original.constData()) == 0)
-        return {true, false, {}};
-    const int error = errno;
-    static_cast<void>(::unlink(destination.constData()));
-    return {false, false, QString::fromLocal8Bit(std::strerror(error))};
-#endif
-}
-
 QString publishUnique(const QString& stagingPath, const QDir& output, const QString& base,
                       const std::function<bool()>& cancelled, QString* error) {
     for (qint64 suffix = 1; suffix <= std::numeric_limits<int>::max(); ++suffix) {
@@ -210,7 +163,8 @@ QString publishUnique(const QString& stagingPath, const QDir& output, const QStr
         const QString name = suffix == 1 ? base + QStringLiteral(".pdf")
                                          : QStringLiteral("%1_%2.pdf").arg(base).arg(suffix);
         const QString path = output.filePath(name);
-        const auto publication = publishFile(stagingPath, path);
+        const auto publication =
+            screenshot_export_file_transfer::moveExclusive(stagingPath, path, cancelled);
         if (publication.success)
             return path;
         if (!publication.conflict) {
@@ -376,7 +330,7 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                 }
             } else {
                 // QTemporaryFile::close() retains its native handle on Windows and blocks
-                // publishFile's rename. A regular QFile releases that handle; the private
+                // the exclusive move. A regular QFile releases that handle; the private
                 // directory owns cleanup and keeps staging on the destination filesystem.
                 QTemporaryDir staging(directory.filePath(QStringLiteral(".snow-shot-pdf-XXXXXX")));
                 if (!staging.isValid()) {
@@ -393,9 +347,13 @@ ImageStitchingPdfExportResult exportImageStitchingPdf(
                     return result;
                 }
                 file.close();
-                const auto publication = publishFile(file.fileName(), path);
+                const auto publication = screenshot_export_file_transfer::moveExclusive(
+                    file.fileName(), path, cancelled);
                 if (!publication.success) {
-                    setError(result, "The PDF could not be saved: %1", {publication.error});
+                    if (stopped())
+                        stop();
+                    else
+                        setError(result, "The PDF could not be saved: %1", {publication.error});
                     return result;
                 }
             }

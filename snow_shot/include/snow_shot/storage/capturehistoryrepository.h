@@ -82,6 +82,12 @@ class CaptureHistoryRepository {
     }
     [[nodiscard]] virtual std::optional<PreparedPngImage>
     loadResultPng(const CaptureHistoryRecord& record) const = 0;
+    // Copies and validates the original PNG in private staging. Read failures preserve history.
+    [[nodiscard]] virtual StorageResult
+    copyResultPngPreservingRecord(const CaptureHistoryRecord&, const QString&,
+                                  const std::function<bool()>&) const {
+        return {};
+    }
     virtual void reportReadFailure(const CaptureHistoryRecord& record, const QString& reason) = 0;
     [[nodiscard]] virtual std::shared_future<StorageResult> remove(const QString& id) = 0;
     [[nodiscard]] virtual std::shared_future<StorageResult> removeMany(QVector<QString> ids) = 0;

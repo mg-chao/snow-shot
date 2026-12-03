@@ -288,6 +288,8 @@ void MainWindow::buildUi() {
             &MainWindow::screenshotHistoryStitchImagesRequested);
     connect(m_contentCard, &ContentCardWidget::imageDragRequested, this,
             &MainWindow::imageDragRequested);
+    connect(m_contentCard, &ContentCardWidget::historyBatchExportRequested, this,
+            &MainWindow::historyBatchExportRequested);
     connect(m_contentCard, &ContentCardWidget::screenshotHistorySplitRequested, this,
             &MainWindow::screenshotHistorySplitRequested);
     connect(m_contentCard, &ContentCardWidget::screenshotHistoryImageEditingRequested, this,
@@ -454,6 +456,11 @@ void MainWindow::showPinToScreenManagement() {
     if (m_contentCard != nullptr) {
         m_contentCard->navigateTo({QStringLiteral("pin-to-screen-management"), {}, {}});
     }
+}
+
+void MainWindow::trackHistoryBatchExport(QObject& session) {
+    if (m_contentCard)
+        m_contentCard->trackHistoryBatchExport(session);
 }
 
 void MainWindow::showAndActivate() {
