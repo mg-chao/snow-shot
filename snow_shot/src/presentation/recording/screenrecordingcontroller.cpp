@@ -4,6 +4,7 @@
 #include "widgets/detail/window_modality.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "recordingtrimsession.h"
+#include "recordingexportprofile.h"
 #include "snow_shot/platform/applicationqos.h"
 #include "recordingeffectpreview.h"
 #include "recordingaudiogainpopover.h"
@@ -144,131 +145,23 @@ QColor progressBarColorFromString(const QString& value) {
                : QColor(normalized);
 }
 
-struct RecordingVideoSettings {
-    SnowCaptureVideoCodec codec;
-    SnowCaptureVideoEncodingPreset preset;
-    uint32_t quality;
-    bool useHardwareEncoder;
-    QSize maximumSize;
-    uint32_t captureFps;
-    uint32_t targetFps;
-};
-
 struct RecordingOutputSettings {
-    SnowRecordingOutputFormat format = SNOW_RECORDING_OUTPUT_FORMAT_MP4;
-    QString extension = QStringLiteral("mp4");
+    snow_shot::presentation::recording::RecordingExportProfile profile;
     RecordingInputs inputs{RecordingMedia::VideoWithAudio, false, false};
-    std::optional<RecordingVideoSettings> video;
-    uint32_t audioBitrateKbps = 160;
     bool notifyAfterExport = false;
     bool autoExitAfterExport = false;
-
-    SnowRecordingClipOptions clipOptions(bool loop) const {
-        SnowRecordingClipOptions options{};
-        options.version = 1;
-        options.struct_size = sizeof(options);
-        options.format = format;
-        if (video) {
-            options.codec = video->codec;
-            options.preset = video->preset;
-            options.quality = video->quality;
-            options.fps = video->targetFps;
-            options.hardware = video->useHardwareEncoder;
-            options.loop = loop;
-        }
-        return options;
-    }
+    bool chooseAtExport = false;
 };
 
-int validRecordingFrameRate(int frameRate) {
-    if (frameRate > 0)
-        return frameRate;
-    return snow_shot::storage::ConfigurationSchema::defaultValue(
-               QStringLiteral("screen_recording/frame_rate"))
-        .toInt();
-}
-
-int validAnimatedImageFrameRate(int frameRate) {
-    return frameRate > 0 ? frameRate : 10;
-}
-
-SnowCaptureVideoCodec videoCodec(const QString& encoder) {
-    return encoder == QStringLiteral("h265") || encoder == QStringLiteral("h265_hw")
-               ? SNOW_CAPTURE_VIDEO_CODEC_H265
-               : SNOW_CAPTURE_VIDEO_CODEC_H264;
-}
-
-SnowCaptureVideoEncodingPreset videoEncodingPreset(const QString& preset) {
-    if (preset == QStringLiteral("ultrafast")) {
-        return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_ULTRAFAST;
-    }
-    if (preset == QStringLiteral("medium")) {
-        return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_MEDIUM;
-    }
-    if (preset == QStringLiteral("veryslow")) {
-        return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_VERYSLOW;
-    }
-    if (preset == QStringLiteral("placebo")) {
-        return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_PLACEBO;
-    }
-    return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_VERYFAST;
-}
-
-RecordingOutputSettings directRecordingSettings(const QString& outputFormat,
-                                                RecordingInputs sources, const QSize& captureSize,
-                                                const QJsonObject& overrides = {}) {
+RecordingOutputSettings directRecordingSettings(const QString& preference, RecordingInputs inputs,
+                                                const QSize& captureSize,
+                                                const QJsonObject& overrides) {
     const snow_shot::storage::RecordingSettings settings;
-    RecordingOutputSettings result;
-    result.inputs = sources;
-    result.notifyAfterExport = settings.notifyAfterExportCompletes();
-    result.autoExitAfterExport = settings.autoExitAfterRecordingEnds();
-
-    const auto audioQuality =
-        overrides.value(QStringLiteral("audio_quality")).toString(settings.audioQuality());
-    result.audioBitrateKbps = audioQuality == QStringLiteral("highest")  ? 192u
-                              : audioQuality == QStringLiteral("medium") ? 128u
-                                                                         : 160u;
-    if (!sources.capturesScreen()) {
-        result.format = SNOW_RECORDING_OUTPUT_FORMAT_M4A;
-        result.extension = QStringLiteral("m4a");
-        return result;
-    }
-    auto& video = result.video.emplace();
-    const QString encoder = overrides.value(QStringLiteral("encoder")).toString(settings.encoder());
-    video.codec = videoCodec(encoder);
-    video.preset = videoEncodingPreset(
-        overrides.value(QStringLiteral("encoding_preset")).toString(settings.encodingPreset()));
-    video.quality = static_cast<uint32_t>(
-        qBound(0, overrides.value(QStringLiteral("quality")).toInt(settings.videoQuality()), 100));
-    video.useHardwareEncoder =
-        encoder == QStringLiteral("h264_hw") || encoder == QStringLiteral("h265_hw");
-    video.captureFps = static_cast<uint32_t>(validRecordingFrameRate(
-        overrides.value(QStringLiteral("frame_rate")).toInt(settings.frameRate())));
-    const bool mp4 = sources.media == RecordingMedia::VideoWithAudio;
-    const QString clarity =
-        mp4 ? overrides.value(QStringLiteral("clarity")).toString(settings.screenRecordingClarity())
-            : overrides.value(QStringLiteral("animated_clarity"))
-                  .toString(settings.animatedImageClarity());
-    video.maximumSize = snow_shot::presentation::recording::screenRecordingOrientedMaximumSize(
-        snow_shot::presentation::recording::screenRecordingMaximumSizeForClarity(clarity),
-        captureSize);
-    video.targetFps = mp4 ? video.captureFps
-                          : static_cast<uint32_t>(validAnimatedImageFrameRate(
-                                overrides.value(QStringLiteral("animated_frame_rate"))
-                                    .toInt(settings.animatedImageFrameRate())));
-    if (mp4)
-        return result;
-    if (outputFormat == QStringLiteral("apng")) {
-        result.format = SNOW_RECORDING_OUTPUT_FORMAT_APNG;
-        result.extension = QStringLiteral("apng");
-    } else if (outputFormat == QStringLiteral("webp")) {
-        result.format = SNOW_RECORDING_OUTPUT_FORMAT_WEBP;
-        result.extension = QStringLiteral("webp");
-    } else {
-        result.format = SNOW_RECORDING_OUTPUT_FORMAT_GIF;
-        result.extension = QStringLiteral("gif");
-    }
-    return result;
+    const bool choose = preference == snow_shot::presentation::chooseRecordingFormatAtExport;
+    return {snow_shot::presentation::recording::RecordingExportProfile::resolve(
+                choose ? QStringLiteral("mp4") : preference, captureSize, overrides),
+            inputs, settings.notifyAfterExportCompletes(), settings.autoExitAfterRecordingEnds(),
+            choose};
 }
 
 // Owns the native recording session (capture pipeline, input hooks while
@@ -1430,7 +1323,10 @@ struct ScreenRecordingController::Impl {
             start();
             break;
         case Command::Stop:
-            stop(false);
+            if (sessionOutputSettings.chooseAtExport)
+                beginTrim(false);
+            else
+                stop(false);
             break;
         case Command::Pause:
             pause();
@@ -1442,6 +1338,8 @@ struct ScreenRecordingController::Impl {
         case Command::Save:
             if (trimSession)
                 trimSession->exportClip(command == Command::Save);
+            else if (sessionOutputSettings.chooseAtExport)
+                beginTrim(false);
             else if (command == Command::Save)
                 beginTrim(true);
             else
@@ -1729,19 +1627,19 @@ struct ScreenRecordingController::Impl {
             SnowCaptureDirectRecordingConfig config{};
             config.version = SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION;
             config.struct_size = sizeof(config);
-            config.output_format = sessionOutputSettings.format;
+            config.output_format = sessionOutputSettings.profile.format;
             config.enable_microphone = sessionOutputSettings.inputs.microphone;
             config.enable_system_audio = sessionOutputSettings.inputs.systemAudio;
             config.microphone_gain_db = microphoneGainDb;
             config.system_audio_gain_db = systemAudioGainDb;
-            config.audio_bitrate_kbps = sessionOutputSettings.audioBitrateKbps;
+            config.audio_bitrate_kbps = sessionOutputSettings.profile.audioBitrateKbps;
             config.audio_mode =
                 sources.media != RecordingMedia::Animation &&
                         automationOptions.value(QStringLiteral("separate_audio_tracks"))
                             .toBool(settings.separateAudioTracks())
                     ? SNOW_CAPTURE_RECORDING_AUDIO_SEPARATE
                     : SNOW_CAPTURE_RECORDING_AUDIO_MIXED;
-            if (const auto& video = sessionOutputSettings.video) {
+            if (const auto& video = sessionOutputSettings.profile.video) {
                 keyboardFont.emplace();
                 const RecordingKeyboardTheme keyboardTheme(keyboardBackgroundColor,
                                                            keyboardForegroundColor);
@@ -1760,8 +1658,7 @@ struct ScreenRecordingController::Impl {
                 config.encoder_preference = video->useHardwareEncoder
                                                 ? SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE
                                                 : SNOW_CAPTURE_ENCODER_PREFERENCE_SOFTWARE;
-                config.loop_animated_images = automationOptions.value(QStringLiteral("loop"))
-                                                  .toBool(settings.loopAnimatedImages());
+                config.loop_animated_images = sessionOutputSettings.profile.loopAnimatedImages;
                 config.show_cursor = showCursor;
                 config.mouse_trail_rgba = packedRgba(mouseTrailColor);
                 config.mouse_click_rgba = packedRgba(mouseClickColor);
@@ -1790,14 +1687,13 @@ struct ScreenRecordingController::Impl {
                 config.follow_mouse_smooth_movement = followMouseSmoothMovement;
                 config.follow_mouse_reduce_jitter = followMouseReduceJitter;
             }
-            sessionLoopAnimatedImages = config.loop_animated_images != 0;
             const QDateTime outputTimestamp = QDateTime::currentDateTime();
             const QString directoryTemplate = settings.videoSaveDirectory();
             const QString filenameTemplate = settings.videoFilenameFormat();
             sessionExportContext = captureExportContext(directoryTemplate, filenameTemplate);
             if (directoryTemplate.contains(u"{SCREEN}") || filenameTemplate.contains(u"{SCREEN}"))
                 sessionExportContext.screen = screenshotScreenNameForNativeRegion(captureRegion);
-            const QString extension = sessionOutputSettings.extension;
+            const QString extension = sessionOutputSettings.profile.extension;
             const bool keyboard = sources.capturesScreen() &&
                                   (showKeyboard || recordMouseClicks || recordMouseScrolling);
             const QString requestedPath =
@@ -2002,16 +1898,23 @@ struct ScreenRecordingController::Impl {
         syncUi();
     }
 
+    void resetTrim() {
+        trimRequested = false;
+        trimSaveWhenReady = false;
+        if (trimSession)
+            trimSession->detach();
+        trimSession = nullptr;
+        if (areaWindow) {
+            areaWindow->setAudioOnly(audioOnly());
+            areaWindow->setTrimming(false);
+            areaWindow->setRecordingRegion(recordingRegion);
+        }
+    }
+
     bool exitTrim() {
         if (!trimSession || !trimSession->ready() || !uiSession)
             return false;
-        trimSession->detach();
-        trimSession = nullptr;
-        trimRequested = false;
-        trimSaveWhenReady = false;
-        areaWindow->setAudioOnly(audioOnly());
-        areaWindow->setTrimming(false);
-        areaWindow->setRecordingRegion(recordingRegion);
+        resetTrim();
         automationRevision = snow_shot::presentation::nextAutomationRevision();
         syncUi();
         return true;
@@ -2026,7 +1929,9 @@ struct ScreenRecordingController::Impl {
         uiSession->preview->stopAndClear();
         if (!followCaptureActive())
             areaWindow->setTrimming(true);
-        trimSession = new RecordingTrimSession(areaWindow, toolbarWindow, &owner);
+        trimSession = new RecordingTrimSession(areaWindow, toolbarWindow, &owner,
+                                               sessionOutputSettings.chooseAtExport);
+        trimSession->presentationChanged = [this] { syncPreview(); };
         trimSession->reportError = [this](const QString& error) { showError(error); };
         trimSession->exported =
             [this, session = trimSession, autoExit = sessionOutputSettings.autoExitAfterExport,
@@ -2090,7 +1995,6 @@ struct ScreenRecordingController::Impl {
             (!sessionOutputSettings.autoExitAfterExport || result.source != nullptr);
         restoreRecordingCaptureVisibility(returningToSelection && followMouseSmoothMovement);
         if (trimRequested) {
-            sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
             QString sourcePath = pendingOutputPath;
             if (result.source) {
                 const size_t length = snow_recording_source_path(result.source, nullptr, 0);
@@ -2102,17 +2006,15 @@ struct ScreenRecordingController::Impl {
                 }
                 snow_recording_source_destroy(result.source);
             }
-            syncUi();
             if (!result.ok) {
-                if (trimSession)
-                    trimSession->detach();
-                trimSession = nullptr;
-                if (!result.failure.silent())
-                    showError(result.failure.detail);
+                resetTrim();
+                finishExport(false, result.failure.detail, 0, !result.failure.silent());
                 return;
             }
+            sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
+            syncUi();
             if (trimSession) {
-                const auto options = sessionOutputSettings.clipOptions(sessionLoopAnimatedImages);
+                const auto options = sessionOutputSettings.profile.clipOptions();
                 trimSession->open(sourcePath, pendingOutputPath, options, sessionDeferred,
                                   trimSaveWhenReady, sessionExportContext);
             }
@@ -2954,7 +2856,8 @@ struct ScreenRecordingController::Impl {
             const bool recorded = trimRequested || sessionStatus.state() !=
                                                        ScreenshotToolPalette::RecordingState::Idle;
             uiSession->preview->setStatusPrompts(
-                snow_shot::storage::RecordingSettings().showStatusPrompts(), outputFormat,
+                snow_shot::storage::RecordingSettings().showStatusPrompts(),
+                trimRequested && areaWindow->audioOnly() ? QStringLiteral("m4a") : outputFormat,
                 recorded ? sessionOutputSettings.inputs.microphone
                          : supportsAudio() && microphoneEnabled,
                 recorded ? sessionOutputSettings.inputs.systemAudio
@@ -2986,7 +2889,7 @@ struct ScreenRecordingController::Impl {
             uiSession->preview->setEligible(false);
             return;
         }
-        const auto output = outputSettings();
+        const auto output = outputSettings().profile;
 #ifdef Q_OS_MACOS
         if (!previewPermissionsGranted()) {
             uiSession->preview->setEligible(false);
@@ -3241,7 +3144,6 @@ struct ScreenRecordingController::Impl {
     QPointer<RecordingTrimSession> trimSession;
     bool trimRequested = false;
     bool trimSaveWhenReady = false;
-    bool sessionLoopAnimatedImages = false;
     QString retainedSourcePath;
     bool sessionDeferred = false;
     bool postProcessingEnabled = false;
@@ -3316,11 +3218,11 @@ struct ScreenRecordingController::Impl {
     void report(const QString& event, QtMsgType level = QtInfoMsg,
                 const QString& message = {}) const {
         QJsonObject details{{QStringLiteral("operation"), operation},
-                            {QStringLiteral("format"), sessionOutputSettings.extension},
+                            {QStringLiteral("format"), sessionOutputSettings.profile.extension},
                             {QStringLiteral("deferred"), sessionDeferred},
                             {QStringLiteral("duration_ms"),
                              operationTimer.isValid() ? operationTimer.elapsed() : 0}};
-        if (const auto& video = sessionOutputSettings.video) {
+        if (const auto& video = sessionOutputSettings.profile.video) {
             details.insert(QStringLiteral("backend_preference"), sessionCaptureBackendPreference);
 #ifdef Q_OS_MACOS
             details.insert(QStringLiteral("backend"), QStringLiteral("screencapturekit"));
@@ -3609,10 +3511,10 @@ QJsonObject ScreenRecordingController::automationState() const {
         result.insert(QStringLiteral("region"),
                       QJsonArray{s.recordingRegion.x(), s.recordingRegion.y(),
                                  s.recordingRegion.width(), s.recordingRegion.height()});
-        const auto video =
-            s.sessionOutputSettings.video && s.sessionOutputSettings.extension == s.outputFormat
-                ? *s.sessionOutputSettings.video
-                : *s.outputSettings().video;
+        const auto video = s.sessionOutputSettings.profile.video &&
+                                   s.sessionOutputSettings.profile.extension == s.outputFormat
+                               ? *s.sessionOutputSettings.profile.video
+                               : *s.outputSettings().profile.video;
         result.insert(QStringLiteral("effective_frame_rate"), static_cast<int>(video.targetFps));
         result.insert(QStringLiteral("maximum_output_size"),
                       QJsonArray{video.maximumSize.width(), video.maximumSize.height()});
@@ -3680,8 +3582,9 @@ bool ScreenRecordingController::startAutomation(const QRect& region, const QJson
         }
     }
     const snow_shot::storage::RecordingSettings settings;
-    const QString format =
-        options.value(QStringLiteral("format")).toString(settings.outputFormat());
+    QString format = options.value(QStringLiteral("format")).toString(settings.outputFormat());
+    if (format == snow_shot::presentation::chooseRecordingFormatAtExport)
+        format = QStringLiteral("mp4");
     const bool microphone =
         options.value(QStringLiteral("microphone")).toBool(settings.microphoneEnabled());
     const bool systemAudio =

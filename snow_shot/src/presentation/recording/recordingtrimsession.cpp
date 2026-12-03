@@ -1,9 +1,11 @@
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "recordingtrimsession.h"
+#include "recordingexportprofile.h"
 #include "recordingrenderdialog.h"
 #include "recordingtrimtoolbar.h"
 #include "snow_shot/presentation/screenrecordingfolder.h"
+#include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
@@ -45,21 +47,26 @@ void copyRecording(const QString& path) {
     data->setUrls({QUrl::fromLocalFile(path)});
     QApplication::clipboard()->setMimeData(data);
 }
-QString nextOutput(const QString& original,
+QString nextOutput(const QString& original, const QString& suffix,
                    const snow_shot::storage::ScreenshotExportContext& exportContext) {
     const QFileInfo file(original);
     const QString baseName = snow_shot::storage::expandScreenshotExportVariables(
         snow_shot::storage::RecordingSettings().videoFilenameFormat(), QDateTime::currentDateTime(),
         exportContext);
     return snow_shot::presentation::recording::screenRecordingOutputPath({file.absolutePath()},
-                                                                         baseName, file.suffix());
+                                                                         baseName, suffix);
 }
 } // namespace
 
 RecordingTrimSession::RecordingTrimSession(ScreenRecordingAreaWindow* area,
-                                           ScreenRecordingToolbarWindow* toolbar, QObject* parent)
-    : QObject(parent), m_area(area), m_toolbar(toolbar) {
-    m_panel = new RecordingTrimToolbar;
+                                           ScreenRecordingToolbarWindow* toolbar, QObject* parent,
+                                           bool chooseAtExport)
+    : QObject(parent), m_area(area), m_toolbar(toolbar), m_chooseAtExport(chooseAtExport) {
+    m_panel = new RecordingTrimToolbar(nullptr, area);
+    if (m_chooseAtExport) {
+        m_format = snow_shot::storage::RecordingSettings().lastTrimExportFormat();
+        m_panel->setExportFormat(m_format, true);
+    }
     m_toolbar->palette()->setRecordingTrimPanel(m_panel, true);
     m_panel->commitControlScale(adqt::widgets::controlScaleContextFor(m_toolbar->palette()));
     m_panel->replayRequested = [this] { seek(static_cast<int>(m_first), true); };
@@ -71,6 +78,30 @@ RecordingTrimSession::RecordingTrimSession(ScreenRecordingAreaWindow* area,
         seek(preview, false);
     };
     m_panel->speedChanged = [this](quint32 percent) { setSpeed(percent); };
+    m_panel->formatChanged = [this](const QString& format) {
+        if (!ready() || m_detached || !m_chooseAtExport)
+            return;
+        if (!setPreviewPresentation(format, m_volumePercent)) {
+            m_panel->setExportFormat(m_format, true);
+            return;
+        }
+        m_format = format;
+        snow_shot::storage::RecordingSettings().setLastTrimExportFormat(format);
+        updatePresentation();
+    };
+    m_panel->volumePreviewChanged = [this](std::optional<quint32> percent) {
+        if (!m_clip || m_detached || (percent && !ready()))
+            return false;
+        return setPreviewPresentation(m_format, percent.value_or(m_volumePercent));
+    };
+    m_panel->volumeChanged = [this](quint32 percent) {
+        if (!ready() || m_detached)
+            return;
+        if (setPreviewPresentation(m_format, percent))
+            m_volumePercent = percent;
+        else
+            m_panel->setVolumePercent(m_volumePercent);
+    };
     m_timer.setInterval(16);
     connect(&m_timer, &QTimer::timeout, this, [this] { poll(); });
 }
@@ -112,7 +143,10 @@ void RecordingTrimSession::open(const QString& sourcePath, const QString& output
                                 const SnowRecordingClipOptions& options, bool deferred,
                                 bool saveWhenReady,
                                 snow_shot::storage::ScreenshotExportContext exportContext) {
-    m_area->setAudioOnly(!deferred && options.format == SNOW_RECORDING_OUTPUT_FORMAT_M4A);
+    if (!m_chooseAtExport)
+        m_format = QFileInfo(outputPath).suffix().toLower();
+    m_panel->setExportFormat(m_format, m_chooseAtExport);
+    m_area->setAudioOnly(m_format == u"m4a");
     m_area->setTrimming(true);
     m_mediaActivity = snow_shot::runtime::RuntimeActivityTracker::shared().acquire();
     m_sourcePath = sourcePath;
@@ -227,7 +261,10 @@ void RecordingTrimSession::poll() {
                                 .arg(result.error));
             return;
         }
-        m_area->setAudioOnly(m_info.width == 0 && m_info.height == 0);
+        if (m_info.width == 0 && m_info.height == 0)
+            m_format = QStringLiteral("m4a");
+        setPreviewPresentation(m_format, m_volumePercent);
+        updatePresentation();
         m_end = m_info.frame_count;
         m_panel->setTimeline(static_cast<int>(m_end), m_info.duration_us, [this](int frame) {
             return snow_recording_clip_boundary(m_clip, static_cast<quint64>(frame));
@@ -282,8 +319,9 @@ void RecordingTrimSession::poll() {
         return;
     SnowRecordingClipPreview preview{};
     auto* lease = snow_recording_clip_acquire(m_clip, &preview);
-    if (lease && preview.revision >= m_revision &&
-        preview.byte_count == static_cast<size_t>(m_info.width) * m_info.height * 4) {
+    const size_t expectedBytes =
+        m_area->audioOnly() ? 0 : static_cast<size_t>(m_info.width) * m_info.height * 4;
+    if (lease && preview.revision >= m_revision && preview.byte_count == expectedBytes) {
         if (preview.byte_count) {
             const QImage frame(
                 preview.rgba, static_cast<int>(m_info.width), static_cast<int>(m_info.height),
@@ -323,18 +361,70 @@ void RecordingTrimSession::exportClip(bool save) {
     if (!ready() || m_detached || m_saveDialog)
         return;
     seek(static_cast<int>(m_first), false);
+    auto edits = selection();
+    SnowRecordingClipExportOptions options{};
+    if (m_chooseAtExport) {
+        const QSize sourceSize(static_cast<int>(m_info.width), static_cast<int>(m_info.height));
+        options = snow_shot::presentation::recording::RecordingExportProfile::resolve(m_format,
+                                                                                      sourceSize)
+                      .exportOptions();
+    }
+    options.version = 1;
+    options.struct_size = sizeof(options);
+    options.speed_percent = edits.speedPercent;
+    options.volume_percent = edits.volumePercent;
+    edits.plan.reset(snow_recording_clip_prepare_export(m_clip, edits.first, edits.end, &options),
+                     snow_recording_clip_export_plan_destroy);
+    if (!edits.plan) {
+        if (reportError)
+            reportError(nativeError());
+        return;
+    }
     if (save)
-        chooseSavePath();
+        chooseSavePath(edits);
     else
-        beginExport(ExportKind::Copy);
+        beginExport(ExportKind::Copy, edits);
 }
 
-void RecordingTrimSession::chooseSavePath() {
-    const QString suffix = QFileInfo(m_outputPath).suffix();
+RecordingTrimSession::Selection RecordingTrimSession::selection() const {
+    const bool animated = snow_shot::presentation::recordingMedia(m_format) ==
+                          snow_shot::presentation::RecordingMedia::Animation;
+    return {m_first, m_end, m_speedPercent, animated ? 100u : m_volumePercent, m_format, {}};
+}
+
+bool RecordingTrimSession::setPreviewPresentation(const QString& format, quint32 volumePercent) {
+    using snow_shot::presentation::RecordingMedia;
+    const auto media = snow_shot::presentation::recordingMedia(format);
+    const auto nativeFormat = media == RecordingMedia::AudioOnly ? SNOW_RECORDING_OUTPUT_FORMAT_M4A
+                              : media == RecordingMedia::Animation
+                                  ? SNOW_RECORDING_OUTPUT_FORMAT_GIF
+                                  : SNOW_RECORDING_OUTPUT_FORMAT_MP4;
+    const auto revision = snow_recording_clip_set_presentation(m_clip, nativeFormat, volumePercent);
+    if (!revision) {
+        if (reportError)
+            reportError(trimText(QT_TRANSLATE_NOOP("RecordingTrimSession",
+                                                   "Unable to preview recording: %1"))
+                            .arg(nativeError()));
+        return false;
+    }
+    m_revision = revision;
+    m_timer.setInterval(16);
+    return true;
+}
+
+void RecordingTrimSession::updatePresentation() {
+    m_area->setAudioOnly(m_format == u"m4a");
+    m_panel->setExportFormat(m_format, m_chooseAtExport);
+    if (presentationChanged)
+        presentationChanged();
+}
+
+void RecordingTrimSession::chooseSavePath(const Selection& selection) {
+    const QString suffix = selection.suffix;
     const QString filter = QStringLiteral("%1 (*.%2)").arg(suffix.toUpper(), suffix);
     auto* dialog =
         new QFileDialog(m_area, trimText(QT_TRANSLATE_NOOP("RecordingTrimSession", "Save to file")),
-                        nextOutput(m_outputPath, m_exportContext), filter);
+                        nextOutput(m_outputPath, suffix, m_exportContext), filter);
     m_saveDialog = dialog;
     dialog->setAttribute(Qt::WA_DeleteOnClose);
 #ifdef Q_OS_MACOS
@@ -345,17 +435,18 @@ void RecordingTrimSession::chooseSavePath() {
 #endif
     dialog->setAcceptMode(QFileDialog::AcceptSave);
     dialog->setDefaultSuffix(suffix);
-    connect(dialog, &QDialog::finished, this, [this, dialog](int result) {
+    connect(dialog, &QDialog::finished, this, [this, dialog, selection](int result) {
         if (m_saveDialog != dialog)
             return;
         m_saveDialog.clear();
         if (!m_detached && result == QDialog::Accepted)
-            beginExport(ExportKind::Save, dialog->selectedFiles().value(0));
+            beginExport(ExportKind::Save, selection, dialog->selectedFiles().value(0));
     });
     dialog->show();
 }
 
-void RecordingTrimSession::beginExport(ExportKind kind, QString destination) {
+void RecordingTrimSession::beginExport(ExportKind kind, const Selection& selection,
+                                       QString destination) {
     if (kind == ExportKind::Save) {
         if (destination.isEmpty())
             return;
@@ -368,7 +459,6 @@ void RecordingTrimSession::beginExport(ExportKind kind, QString destination) {
             return;
         }
     }
-    const Selection selection{m_first, m_end, m_speedPercent};
     m_percent = 0;
     m_phase = Phase::Exporting;
     auto& request =
@@ -381,10 +471,12 @@ void RecordingTrimSession::beginExport(ExportKind kind, QString destination) {
     ++m_exportAttempt;
     m_exportTimer.start();
     setBusy(true);
-    const bool reuseSource = !m_deferred && selection == Selection{0, m_info.frame_count, 100} &&
+    const bool reuseSource = snow_recording_clip_export_plan_reuses_source(selection.plan.get()) &&
                              QFileInfo::exists(m_sourcePath);
-    const bool reuseCache = m_cachedClip && m_cachedClip->selection == selection &&
-                            QFileInfo::exists(m_cachedClip->file.path);
+    const bool reuseCache =
+        m_cachedClip &&
+        snow_recording_clip_export_plan_matches(m_cachedClip->plan.get(), selection.plan.get()) &&
+        QFileInfo::exists(m_cachedClip->file.path);
     request.cacheHit = reuseSource || reuseCache;
     report(QStringLiteral("recording.trim_export_started"));
     if (reuseSource) {
@@ -404,16 +496,15 @@ void RecordingTrimSession::beginExport(ExportKind kind, QString destination) {
             finishExport(false, directory->errorString());
             return;
         }
-        const QString suffix = QFileInfo(m_outputPath).suffix();
+        const QString suffix = selection.suffix;
         request.encoding = {directory->filePath(QStringLiteral("clip.") + suffix),
                             std::move(directory)};
     } else {
-        request.encoding.path = nextOutput(m_outputPath, m_exportContext);
+        request.encoding.path = nextOutput(m_outputPath, selection.suffix, m_exportContext);
         request.destination = request.encoding.path;
     }
-    m_export = snow_recording_clip_export_start_with_speed(
-        m_clip, selection.first, selection.end, request.encoding.path.toUtf8().constData(),
-        selection.speedPercent);
+    m_export = snow_recording_clip_export_plan_start(selection.plan.get(),
+                                                     request.encoding.path.toUtf8().constData());
     if (!m_export) {
         finishExport(false, nativeError());
         return;
@@ -430,7 +521,7 @@ void RecordingTrimSession::retireExportTask(bool succeeded) {
     std::optional<CachedClip> retiredCache;
     if (succeeded)
         retiredCache =
-            std::exchange(m_cachedClip, CachedClip{m_request->selection, std::move(encoding)});
+            std::exchange(m_cachedClip, CachedClip{m_request->selection.plan, std::move(encoding)});
     std::thread(snow_shot::runtime::trackRuntimeWork([completed,
                                                       directory =
                                                           std::move(encoding.temporaryDirectory),
@@ -451,7 +542,7 @@ void RecordingTrimSession::publish(const ExportFile& input) {
             finishExport(true, {});
             return;
         }
-        request.destination = nextOutput(m_outputPath, m_exportContext);
+        request.destination = nextOutput(m_outputPath, request.selection.suffix, m_exportContext);
         retireOnCopy = std::move(m_cachedClip->file.temporaryDirectory);
     }
     m_publication = std::make_shared<Publication>();
@@ -612,7 +703,10 @@ QString RecordingTrimSession::sourcePath() const {
     return m_sourcePath;
 }
 QString RecordingTrimSession::outputPath() const {
-    return m_request && !m_request->destination.isEmpty() ? m_request->destination : m_outputPath;
+    // Recovery opens the bundle with its recorded format and encoding settings.
+    return !m_chooseAtExport && m_request && !m_request->destination.isEmpty()
+               ? m_request->destination
+               : m_outputPath;
 }
 void RecordingTrimSession::releaseMedia() {
     m_timer.stop();
@@ -621,8 +715,7 @@ void RecordingTrimSession::releaseMedia() {
 
 void RecordingTrimSession::report(const QString& event, const QString& message, QtMsgType level) {
     const bool exporting = m_request.has_value();
-    const Selection selection =
-        exporting ? m_request->selection : Selection{m_first, m_end, m_speedPercent};
+    const Selection selection = exporting ? m_request->selection : this->selection();
     const auto boundary = [this](quint64 frame) {
         return m_phase == Phase::Trimming && m_clip ? snow_recording_clip_boundary(m_clip, frame)
                                                     : 0;
@@ -654,6 +747,8 @@ void RecordingTrimSession::report(const QString& event, const QString& message, 
          {QStringLiteral("end_us"),
           static_cast<qint64>(exporting ? m_request->endUs : boundary(selection.end))},
          {QStringLiteral("speed_percent"), static_cast<int>(selection.speedPercent)},
+         {QStringLiteral("volume_percent"), static_cast<int>(selection.volumePercent)},
+         {QStringLiteral("output_format"), selection.suffix},
          {QStringLiteral("worker_ms"),
           exporting && m_exportTimer.isValid() ? m_exportTimer.elapsed() : 0}});
 }

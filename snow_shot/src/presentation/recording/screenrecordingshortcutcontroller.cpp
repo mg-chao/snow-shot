@@ -108,31 +108,41 @@ bool ScreenRecordingShortcutController::canActivate(
     const auto* receiver = qobject_cast<QWidget*>(context.receiver);
     if (m_toolbar && receiver) {
         auto* trim = m_toolbar->palette()->recordingTrimPanel();
-        if (auto* speed = trim ? trim->findChild<adqt::widgets::AdSelect*>(
-                                     QStringLiteral("screenRecordingTrimSpeed"))
-                               : nullptr;
-            speed) {
-            if (speed->popupVisible())
+        if (trim) {
+            if (ShortcutManager::inputTargetsPopup(context))
                 return false;
-            const bool speedFocused =
-                context.focusWidget == speed ||
-                (context.focusWidget && speed->isAncestorOf(context.focusWidget));
-            if (speedFocused && context.event) {
-                switch (context.event->key()) {
-                case Qt::Key_Up:
-                case Qt::Key_Down:
-                case Qt::Key_Home:
-                case Qt::Key_End:
-                case Qt::Key_PageUp:
-                case Qt::Key_PageDown:
-                case Qt::Key_Enter:
-                case Qt::Key_Return:
-                case Qt::Key_Space:
-                case Qt::Key_F4:
+            for (auto* select :
+                 trim->findChildren<adqt::widgets::AdSelect*>(Qt::FindDirectChildrenOnly)) {
+                if (select->popupVisible())
                     return false;
-                default:
-                    break;
+                const bool focused =
+                    context.focusWidget == select ||
+                    (context.focusWidget && select->isAncestorOf(context.focusWidget));
+                if (focused && context.event) {
+                    switch (context.event->key()) {
+                    case Qt::Key_Up:
+                    case Qt::Key_Down:
+                    case Qt::Key_Home:
+                    case Qt::Key_End:
+                    case Qt::Key_PageUp:
+                    case Qt::Key_PageDown:
+                    case Qt::Key_Enter:
+                    case Qt::Key_Return:
+                    case Qt::Key_Space:
+                    case Qt::Key_F4:
+                        return false;
+                    default:
+                        break;
+                    }
                 }
+            }
+            if (auto* volume = trim->findChild<adqt::widgets::AdPopover*>(
+                    QStringLiteral("screenRecordingTrimVolumePopover"));
+                volume && context.event) {
+                const int key = context.event->key();
+                if ((volume->isVisible() && key == Qt::Key_Escape) ||
+                    (receiver == volume->sourceWidget() && key == Qt::Key_Space))
+                    return false;
             }
         }
         for (bool microphone : {false, true}) {

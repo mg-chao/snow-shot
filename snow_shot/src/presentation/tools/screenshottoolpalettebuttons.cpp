@@ -106,6 +106,23 @@ class NumericSliderBinding final : public QObject {
         connect(popup, &adqt::widgets::AdPopover::popupOpening, this, [this] { opening(); });
         connect(popup, &adqt::widgets::AdPopover::visibleChanged, this,
                 [this](bool visible) { visibilityChanged(visible); });
+        if (auto* button = qobject_cast<QAbstractButton*>(trigger)) {
+            connect(button, &QAbstractButton::clicked, this, [this] {
+                if (!m_config.keyboardEnabled)
+                    return;
+                const QPointer<NumericSliderBinding> guard(this);
+                m_popup->show();
+                if (guard && m_primary.slider && visible()) {
+                    m_primary.slider->window()->activateWindow();
+                    if (guard && m_primary.slider)
+                        m_primary.slider->setFocus(Qt::OtherFocusReason);
+                }
+            });
+        }
+    }
+
+    adqt::widgets::AdPopover* popup() const {
+        return m_popup;
     }
 
     void configure(const ScreenshotToolPaletteNumericSliderConfig& config) {
@@ -125,7 +142,12 @@ class NumericSliderBinding final : public QObject {
         m_trigger->setProperty(kTooltipArgumentsProperty, QVariant());
         m_trigger->setProperty(adqt::widgets::detail::kPopupTriggerTooltipEnabledProperty, false);
         m_trigger->setToolTip({});
-        setScreenshotToolPaletteAccessibleNameSource(m_trigger, config.label);
+        if (config.labelContext) {
+            m_trigger->setProperty(kAccessibleNameSourceProperty, QVariant());
+            m_trigger->setProperty(kAccessibleNameArgumentsProperty, QVariant());
+        } else {
+            setScreenshotToolPaletteAccessibleNameSource(m_trigger, config.label);
+        }
         m_popup->setPlacementAvoidanceWidget(config.mainToolbar);
         refreshLabels();
         sync();
@@ -216,7 +238,7 @@ class NumericSliderBinding final : public QObject {
                                   : config.objectName);
         slider->setFixedWidth(180);
         slider->setMinimumHeight(24);
-        slider->setFocusPolicy(Qt::NoFocus);
+        slider->setFocusPolicy(m_config.keyboardEnabled ? Qt::StrongFocus : Qt::NoFocus);
         slider->setTracking(false);
         slider->setWheelEnabled(false);
         slider->setTooltipEnabled(bool(config.tooltipFormatter));
@@ -262,8 +284,63 @@ class NumericSliderBinding final : public QObject {
         row.slider->setValue(value);
     }
 
+    bool handleEscape(QObject* watched, QEvent* event) {
+        const auto type = event->type();
+        if (type != QEvent::ShortcutOverride && type != QEvent::KeyPress &&
+            type != QEvent::KeyRelease)
+            return false;
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() != Qt::Key_Escape)
+            return false;
+
+        const auto* widget = qobject_cast<QWidget*>(watched);
+        if (m_config.keyboardEnabled && !widget)
+            return false; // Qt forwards native key events to the focused widget.
+        const auto* surface = m_popup ? m_popup->surfaceWidget() : nullptr;
+        const bool popupControl =
+            widget && (widget == m_trigger ||
+                       (surface && (widget == surface || surface->isAncestorOf(widget))));
+        const auto* window = widget ? widget->window() : nullptr;
+        const bool inScope = popupControl ||
+                             (window && (window == m_trigger->window() ||
+                                         window == m_config.additionalEscapeWindow));
+
+        if (m_escapeReleasePending) {
+            const bool newPress = type == QEvent::KeyPress && !key->isAutoRepeat();
+            if (newPress || (type == QEvent::KeyRelease && !key->isAutoRepeat())) {
+                m_escapeReleasePending = false;
+                updateApplicationFilter();
+            }
+            if (!newPress && inScope) {
+                event->accept();
+                return true;
+            }
+        }
+
+        const bool keyboardTarget = m_config.keyboardEnabled && visible() && inScope;
+        if ((!m_dragRow && !keyboardTarget) || type == QEvent::KeyRelease)
+            return false;
+        if (type == QEvent::KeyPress) {
+            // Keep filtering until the matching release even after the popover closes.
+            m_escapeReleasePending = m_config.keyboardEnabled;
+            const QPointer<NumericSliderBinding> guard(this);
+            close();
+            if (guard && popupControl && keyboardTarget && m_trigger->isEnabled()) {
+                m_trigger->window()->activateWindow();
+                if (guard)
+                    m_trigger->setFocus(Qt::OtherFocusReason);
+            }
+        }
+        event->accept();
+        return true;
+    }
+
     bool eventFilter(QObject* watched, QEvent* event) override {
         const auto type = event->type();
+        if (type == QEvent::ApplicationDeactivate && std::exchange(m_escapeReleasePending, false))
+            updateApplicationFilter();
+        if (handleEscape(watched, event))
+            return true;
         if (watched == m_trigger) {
             const QPointer<NumericSliderBinding> guard(this);
             if (type == QEvent::LanguageChange)
@@ -281,13 +358,6 @@ class NumericSliderBinding final : public QObject {
                 close();
                 return !guard;
             }
-        }
-        if (m_dragRow && (type == QEvent::KeyPress || type == QEvent::ShortcutOverride) &&
-            static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) {
-            if (type == QEvent::KeyPress)
-                close();
-            event->accept();
-            return true;
         }
         Row* row = watched == m_primary.slider  ? &m_primary
                    : watched == m_bottom.slider ? &m_bottom
@@ -309,7 +379,6 @@ class NumericSliderBinding final : public QObject {
                 m_startMixed = row == &m_primary && triggerMixed();
                 m_dragRow = row;
                 setHoverHeld(true);
-                qApp->installEventFilter(this);
             }
         } else if (type == QEvent::UngrabMouse || type == QEvent::Hide) {
             if (m_dragRow == row)
@@ -333,6 +402,8 @@ class NumericSliderBinding final : public QObject {
             cancel();
         if (!guard)
             return;
+        if (m_config.keyboardEnabled)
+            updateApplicationFilter();
         if (!visible && m_config.popupInteractionChanged)
             m_config.popupInteractionChanged(m_popup, false);
         if (guard)
@@ -348,10 +419,16 @@ class NumericSliderBinding final : public QObject {
     }
 
     void setHoverHeld(bool held) {
-        if (!held)
-            qApp->removeEventFilter(this);
+        updateApplicationFilter();
         if (m_popup)
             m_popup->setHoverCloseHeld(held);
+    }
+
+    void updateApplicationFilter() {
+        if (m_dragRow || m_escapeReleasePending || (m_config.keyboardEnabled && visible()))
+            qApp->installEventFilter(this);
+        else
+            qApp->removeEventFilter(this);
     }
 
     bool visible() const {
@@ -366,8 +443,9 @@ class NumericSliderBinding final : public QObject {
     }
 
     QString refreshLabel(const Row& row) const {
-        const QString text =
-            ScreenshotToolPaletteTranslationText(rowConfig(row).label).translated();
+        const char* label = rowConfig(row).label;
+        const char* context = m_config.labelContext ? m_config.labelContext : kTranslationContext;
+        const QString text = label ? QCoreApplication::translate(context, label) : QString();
         if (row.label)
             row.label->setText(text);
         if (row.slider)
@@ -479,6 +557,7 @@ class NumericSliderBinding final : public QObject {
     bool m_dragAccepted = false;
     bool m_finishing = false;
     bool m_hover = false;
+    bool m_escapeReleasePending = false;
 };
 
 NumericSliderBinding* numericSliderBinding(const QWidget* trigger) {
@@ -1521,14 +1600,16 @@ void IconNumericValuePreviewButton::paintEvent(QPaintEvent* event) {
     painter.drawText(valueRect, Qt::AlignHCenter | Qt::AlignVCenter, valueText);
 }
 
-void bindScreenshotToolPaletteNumericSlider(
+adqt::widgets::AdPopover* bindScreenshotToolPaletteNumericSlider(
     QWidget* trigger, const ScreenshotToolPaletteNumericSliderConfig& config) {
     if (!trigger || !config.label)
-        return;
+        return nullptr;
     auto* binding = numericSliderBinding(trigger);
     if (!binding)
         binding = new NumericSliderBinding(trigger);
+    const QPointer<NumericSliderBinding> guard(binding);
     binding->configure(config);
+    return guard ? binding->popup() : nullptr;
 }
 
 void syncScreenshotToolPaletteNumericSliders(QWidget* trigger) {

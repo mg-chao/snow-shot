@@ -1459,6 +1459,9 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
          {QStringLiteral("medium"), QStringLiteral("high"), QStringLiteral("highest")}},
         {QStringLiteral("screen_recording/output_format"),
          {QStringLiteral("mp4"), QStringLiteral("m4a"), QStringLiteral("gif"),
+          QStringLiteral("apng"), QStringLiteral("webp"), QStringLiteral("choose_at_export")}},
+        {QStringLiteral("screen_recording/last_trim_export_format"),
+         {QStringLiteral("mp4"), QStringLiteral("m4a"), QStringLiteral("gif"),
           QStringLiteral("apng"), QStringLiteral("webp")}},
         {QStringLiteral("screen_recording/encoder"),
          {QStringLiteral("h264_hw"), QStringLiteral("h265_hw"), QStringLiteral("h264"),
@@ -2812,6 +2815,14 @@ void recordingPostProcessingPreferencesPersistAndValidate() {
     require(QDir().mkpath(executable), "create post-processing settings executable directory");
     auto& applicationStorage = initialize(executable, temporary.path());
     const storage::RecordingSettings recording;
+    require(
+        recording.lastTrimExportFormat() == QStringLiteral("mp4") &&
+            recording.setOutputFormat(QStringLiteral("choose_at_export")) &&
+            recording.setLastTrimExportFormat(QStringLiteral("m4a")) &&
+            storage::RecordingSettings().outputFormat() == QStringLiteral("choose_at_export") &&
+            !recording.setLastTrimExportFormat(QStringLiteral("choose_at_export")) &&
+            storage::RecordingSettings().lastTrimExportFormat() == QStringLiteral("m4a"),
+        "the export format preference persists independently and accepts only concrete formats");
     require(!recording.postProcessingEnabled() &&
                 recording.postProcessingEffect() == QStringLiteral("progress_bar") &&
                 recording.progressBarSize() == 12 && recording.setProgressBarSize(3) &&
@@ -2837,6 +2848,9 @@ void recordingPostProcessingPreferencesPersistAndValidate() {
                 recording.postProcessingEffect() == QStringLiteral("playback_time") &&
                 recording.progressBarColor() == QColor(12, 34, 56, 78),
             "post-processing preferences survive storage restart");
+    require(recording.outputFormat() == QStringLiteral("choose_at_export") &&
+                recording.lastTrimExportFormat() == QStringLiteral("m4a"),
+            "capture and trim format choices survive a storage restart");
     require(recording.progressBarSize() == 32, "bar height survives storage restart");
     applicationStorage.shutdown();
 }

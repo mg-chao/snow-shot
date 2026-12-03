@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QSize>
 #include <future>
 #include <functional>
 #include <atomic>
@@ -25,7 +26,7 @@ class QTemporaryDir;
 class RecordingTrimSession final : public QObject {
   public:
     RecordingTrimSession(ScreenRecordingAreaWindow* area, ScreenRecordingToolbarWindow* toolbar,
-                         QObject* parent);
+                         QObject* parent, bool chooseAtExport = false);
     ~RecordingTrimSession() override;
     void open(const QString& sourcePath, const QString& outputPath,
               const SnowRecordingClipOptions& options, bool deferred, bool saveWhenReady,
@@ -39,6 +40,7 @@ class RecordingTrimSession final : public QObject {
     [[nodiscard]] QString phase() const;
     std::function<void(const QString&)> reportError;
     std::function<void(const QString&)> exported;
+    std::function<void()> presentationChanged;
 
   private:
     enum class Phase { Preparing, Trimming, Exporting };
@@ -56,14 +58,16 @@ class RecordingTrimSession final : public QObject {
         quint64 first = 0;
         quint64 end = 0;
         quint32 speedPercent = 100;
-        bool operator==(const Selection&) const = default;
+        quint32 volumePercent = 100;
+        QString suffix;
+        std::shared_ptr<SnowRecordingClipExportPlan> plan;
     };
     struct ExportFile {
         QString path;
         std::unique_ptr<QTemporaryDir> temporaryDirectory;
     };
     struct CachedClip {
-        Selection selection;
+        std::shared_ptr<SnowRecordingClipExportPlan> plan;
         ExportFile file;
     };
     enum class ExportKind { Save, Copy };
@@ -90,8 +94,11 @@ class RecordingTrimSession final : public QObject {
     void setSpeed(quint32 percent);
     void setBusy(bool busy);
     void finishExport(bool ok, const QString& error, bool canceled = false);
-    void chooseSavePath();
-    void beginExport(ExportKind kind, QString destination = {});
+    [[nodiscard]] Selection selection() const;
+    bool setPreviewPresentation(const QString& format, quint32 volumePercent);
+    void updatePresentation();
+    void chooseSavePath(const Selection& selection);
+    void beginExport(ExportKind kind, const Selection& selection, QString destination = {});
     void publish(const ExportFile& input);
     void retireExportTask(bool succeeded);
     void releaseMedia();
@@ -100,6 +107,7 @@ class RecordingTrimSession final : public QObject {
     QPointer<ScreenRecordingAreaWindow> m_area;
     QPointer<ScreenRecordingToolbarWindow> m_toolbar;
     QPointer<RecordingTrimToolbar> m_panel;
+    const bool m_chooseAtExport;
     QTimer m_timer;
     std::future<OpenResult> m_openFuture;
     std::future<PublishResult> m_publishFuture;
@@ -117,6 +125,8 @@ class RecordingTrimSession final : public QObject {
     quint64 m_first = 0;
     quint64 m_end = 0;
     quint32 m_speedPercent = 100;
+    quint32 m_volumePercent = 100;
+    QString m_format;
     QString m_sourcePath;
     QString m_outputPath;
     snow_shot::storage::ScreenshotExportContext m_exportContext;

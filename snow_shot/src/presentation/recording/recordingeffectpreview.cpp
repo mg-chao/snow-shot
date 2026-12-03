@@ -1,4 +1,5 @@
 #include "recordingeffectpreview.h"
+#include "snow_shot/presentation/recordinginputs.h"
 #include "widgets/detail/window_modality.h"
 #include "recordingeffectstyle.h"
 #include "recordingeffectgeometry.h"
@@ -87,11 +88,7 @@ class RecordingStatusPrompt final : public QWidget {
 
   private:
     void refresh() {
-        m_text = m_format == QStringLiteral("m4a")    ? tr("M4A")
-                 : m_format == QStringLiteral("gif")  ? tr("GIF")
-                 : m_format == QStringLiteral("apng") ? tr("APNG")
-                 : m_format == QStringLiteral("webp") ? tr("WebP")
-                                                      : tr("MP4");
+        m_text = snow_shot::presentation::recordingFormatLabel(m_format);
         setAccessibleName(
             tr("Format: %1; %2; %3")
                 .arg(m_text, m_microphone ? tr("Microphone enabled") : tr("Microphone disabled"),

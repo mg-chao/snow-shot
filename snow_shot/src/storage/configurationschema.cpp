@@ -557,6 +557,10 @@ constexpr SchemaString kSchemaStrings26[] = {u"1080p", u"720p", u"480p"};
 constexpr SchemaAllowedValues kSchemaAllowed22 = {kSchemaStrings26, std::size(kSchemaStrings26)};
 constexpr SchemaString kSchemaStrings27[] = {u"mp4", u"m4a", u"gif", u"apng", u"webp"};
 constexpr SchemaAllowedValues kSchemaAllowed23 = {kSchemaStrings27, std::size(kSchemaStrings27)};
+constexpr SchemaString kRecordingFormatChoices[] = {u"mp4",  u"m4a",  u"gif",
+                                                    u"apng", u"webp", u"choose_at_export"};
+constexpr SchemaAllowedValues kRecordingFormatAllowed = {kRecordingFormatChoices,
+                                                         std::size(kRecordingFormatChoices)};
 constexpr SchemaString kRecordingAudioQualities[] = {u"medium", u"high", u"highest"};
 constexpr SchemaAllowedValues kRecordingAudioQualityAllowed = {kRecordingAudioQualities,
                                                                std::size(kRecordingAudioQualities)};
@@ -1190,7 +1194,9 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
     {u"screen_recording/loop_animated_images", booleanDefault(true),
      ConfigurationValueKind::Boolean},
     {u"screen_recording/output_format", stringDefault(u"mp4"), ConfigurationValueKind::String,
-     nullptr, &kSchemaAllowed23},
+     nullptr, &kRecordingFormatAllowed},
+    {u"screen_recording/last_trim_export_format", stringDefault(u"mp4"),
+     ConfigurationValueKind::String, nullptr, &kSchemaAllowed23},
     {u"screen_recording/mouse_trail_color", stringDefault(u"#00000000"),
      ConfigurationValueKind::String},
     {u"screen_recording/mouse_click_color", stringDefault(u"#00000000"),

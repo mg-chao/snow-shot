@@ -3,16 +3,20 @@
 
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
 #include <functional>
+#include <optional>
 
 class QSlider;
 namespace adqt::widgets {
 class AdSelect;
-}
+class AdPopover;
+} // namespace adqt::widgets
 
 class RecordingTrimToolbar final : public ScreenshotToolbarPanel,
                                    public adqt::widgets::AdControlScaleParticipant {
   public:
-    explicit RecordingTrimToolbar(QWidget* parent = nullptr);
+    explicit RecordingTrimToolbar(QWidget* parent = nullptr, QWidget* recordingArea = nullptr);
+    void setExportFormat(const QString& format, bool canChoose);
+    void setVolumePercent(quint32 percent);
     void setTimeline(int frames, quint64 duration, std::function<quint64(int)> boundary);
     void setPosition(quint64 position);
     void setPlaying(bool playing);
@@ -29,6 +33,9 @@ class RecordingTrimToolbar final : public ScreenshotToolbarPanel,
     std::function<void(int)> seekRequested;
     std::function<void(int, int, int)> rangeChanged;
     std::function<void(quint32)> speedChanged;
+    std::function<bool(std::optional<quint32>)> volumePreviewChanged;
+    std::function<void(quint32)> volumeChanged;
+    std::function<void(const QString&)> formatChanged;
 
   protected:
     void paintEvent(QPaintEvent*) override;
@@ -41,6 +48,8 @@ class RecordingTrimToolbar final : public ScreenshotToolbarPanel,
   private:
     void retranslate();
     void updatePlaybackControl();
+    void updateVolumeText();
+    [[nodiscard]] int formatControlsWidth() const;
     void layoutHandles();
     void moveHandle(QSlider* handle, const QPointF& position);
     [[nodiscard]] qreal xForFrame(int frame) const;
@@ -49,6 +58,12 @@ class RecordingTrimToolbar final : public ScreenshotToolbarPanel,
     adqt::widgets::AdButton* m_replay = nullptr;
     adqt::widgets::AdButton* m_playPause = nullptr;
     adqt::widgets::AdSelect* m_speed = nullptr;
+    adqt::widgets::AdSelect* m_format = nullptr;
+    adqt::widgets::AdButton* m_volume = nullptr;
+    adqt::widgets::AdPopover* m_volumePopover = nullptr;
+    QString m_exportFormat = QStringLiteral("mp4");
+    quint32 m_volumePercent = 100;
+    bool m_canChooseFormat = false;
     QSlider* m_first = nullptr;
     QSlider* m_end = nullptr;
     QSlider* m_dragging = nullptr;

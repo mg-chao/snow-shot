@@ -3179,6 +3179,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/output_format"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/output_format"))},
+            {QStringLiteral("screen_recording/last_trim_export_format"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/last_trim_export_format"))},
             {QStringLiteral("screen_recording/mouse_trail_color"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/mouse_trail_color"))},

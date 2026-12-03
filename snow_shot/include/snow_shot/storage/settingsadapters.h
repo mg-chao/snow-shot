@@ -575,6 +575,8 @@ class RecordingSettings final {
     bool setLoopAnimatedImages(bool enabled) const;
     [[nodiscard]] QString outputFormat() const;
     bool setOutputFormat(const QString& format) const;
+    [[nodiscard]] QString lastTrimExportFormat() const;
+    bool setLastTrimExportFormat(const QString& format) const;
     [[nodiscard]] bool postProcessingEnabled() const;
     bool setPostProcessingEnabled(bool enabled) const;
     [[nodiscard]] QString postProcessingEffect() const;

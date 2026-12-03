@@ -820,6 +820,7 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] bool recordingDrawingBlocked() const;
     void updateRecordingDrawingControls();
     void refreshRecordingExportSettingsText();
+    void updateRecordingFormatMetrics();
     void refreshRecordingEffectSettingsModalText();
     void refreshRecordingMouseEffectIcons();
     void refreshRecordingMouseOptions();
