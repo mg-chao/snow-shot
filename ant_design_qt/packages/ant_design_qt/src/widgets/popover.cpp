@@ -625,18 +625,6 @@ void AdPopover::setAutoAdjustOverflow(bool value) {
 
 void AdPopover::setHoverCloseHeld(bool held) { controller_->setHoverCloseHeld(held); }
 
-void AdPopover::setPlacementAvoidanceWidget(QWidget* widget) {
-  if (placementAvoidanceWidget_ == widget) return;
-  placementAvoidanceWidget_ = widget;
-  controller_->refreshVisiblePopup();
-}
-
-QRect AdPopover::popupAvoidRectGlobal() const {
-  auto* widget = placementAvoidanceWidget_.data();
-  return widget && widget->isVisible() ? QRect(widget->mapToGlobal(QPoint()), widget->size())
-                                       : QRect{};
-}
-
 void AdPopover::setArrowVisible(bool value) {
   if (arrowVisible_ == value) {
     return;

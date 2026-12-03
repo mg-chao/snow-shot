@@ -1172,7 +1172,6 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                     if (m_cancelStylePreview)
                         m_cancelStylePreview();
                 },
-                [this] { return m_mainPanel; },
                 [this](QWidget* trigger, QWheelEvent* event) {
                     return routeNumericSliderWheel(trigger, event);
                 },
@@ -1565,7 +1564,6 @@ ScreenshotToolPalette::numericSliderConfig(const char* label, int minimum, int m
     config.label = label;
     config.minimum = minimum;
     config.maximum = maximum;
-    config.mainToolbar = m_mainPanel;
     config.commit = [commit = std::move(commit)](double value) { commit(qRound(value)); };
     config.wheel = [this](QWidget* trigger, QWheelEvent* event) {
         return routeNumericSliderWheel(trigger, event);

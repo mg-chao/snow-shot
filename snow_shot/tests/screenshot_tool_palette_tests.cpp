@@ -17377,19 +17377,20 @@ void numericSettingsSlidersPreviewAndCommit() {
     palette.setStyleToolbarAboveMain(true);
     QApplication::processEvents();
     popup = hoverNumericTrigger(opacity);
-    const QRect popupAbove = globalRect(popup->contentWidget());
-    require(popupAbove.bottom() < globalRect(opacity).top() &&
-                !popupAbove.intersects(globalRect(palette.mainPanel())),
-            "the numeric popup flips above its trigger to keep the main toolbar reachable");
+    const QRect popupBelow = globalRect(popup->contentWidget());
+    require(popupBelow.top() > globalRect(opacity).bottom() &&
+                popupBelow.intersects(globalRect(palette.mainPanel())),
+            "the numeric popup keeps its preferred side even when it covers the main toolbar");
     popup->hide();
 
     palette.move(palette.x(), screen.top());
     QApplication::processEvents();
     popup = hoverNumericTrigger(opacity);
     const QRect topEdgePopup = globalRect(popup->contentWidget());
-    require(topEdgePopup.top() > globalRect(palette.mainPanel()).bottom() &&
+    require(topEdgePopup.top() > globalRect(opacity).bottom() &&
+                topEdgePopup.intersects(globalRect(palette.mainPanel())) &&
                 screen.contains(topEdgePopup),
-            "the numeric popup fits below both toolbar rows at the top edge");
+            "the numeric popup stays next to its trigger at the top edge");
     popup->hide();
 
     palette.setStyleToolbarAboveMain(false);
@@ -17398,9 +17399,9 @@ void numericSettingsSlidersPreviewAndCommit() {
     popup = hoverNumericTrigger(opacity);
     const QRect bottomEdgePopup = globalRect(popup->contentWidget());
     require(bottomEdgePopup.bottom() < globalRect(opacity).top() &&
-                !bottomEdgePopup.intersects(globalRect(palette.mainPanel())) &&
+                bottomEdgePopup.intersects(globalRect(palette.mainPanel())) &&
                 screen.contains(bottomEdgePopup),
-            "the numeric popup stays on screen and keeps the main toolbar reachable");
+            "the numeric popup flips at the screen edge even when it covers the main toolbar");
     popup->hide();
     palette.move(screen.center() - palette.rect().center());
     QApplication::processEvents();

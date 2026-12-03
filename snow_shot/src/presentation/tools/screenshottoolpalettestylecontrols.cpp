@@ -6173,7 +6173,6 @@ ScreenshotToolPaletteStyleControls::numericSlider(NumericProperty property, cons
     config.minimum = minimum;
     config.maximum = maximum;
     config.step = step;
-    config.mainToolbar = m_callbacks.mainToolbar ? m_callbacks.mainToolbar() : nullptr;
     config.preview = [this, property](double value) {
         return !m_callbacks.previewStyleEdit ||
                m_callbacks.previewStyleEdit(numericStyleEdit(property, value));

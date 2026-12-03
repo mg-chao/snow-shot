@@ -157,7 +157,6 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   int hoverCloseDelayMs() const { return hoverCloseDelayMs_; }
   void setHoverCloseDelayMs(int value);
   void setHoverCloseHeld(bool held);
-  void setPlacementAvoidanceWidget(QWidget* widget);
 
   bool isEnabled() const { return enabled_; }
   void setEnabled(bool value);
@@ -329,7 +328,6 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   std::optional<detail::PopupScreenRect> popupAnchorScreenSnapshot() const override;
   void popupPrepareToShow() override;
   bool popupHasContent() const override;
-  QRect popupAvoidRectGlobal() const override;
   detail::OverlayPopupPlacement popupPlacement() const override;
   bool popupAutoAdjustOverflow() const override;
   bool popupArrowVisible() const override;
@@ -380,7 +378,6 @@ class AdPopover final : public QObject, private detail::OverlayPopupControllerDe
   QPointer<detail::OverlayPopupController> controller_;
   QPointer<QWidget> sourceWidget_;
   QPointer<QWidget> anchorWidget_;
-  QPointer<QWidget> placementAvoidanceWidget_;
   std::optional<QRect> anchorGlobalRect_;
   QHash<QObject*, QMetaObject::Connection> observedWidgetDestroyedConnections_;
 

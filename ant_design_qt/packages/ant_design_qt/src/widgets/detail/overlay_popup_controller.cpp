@@ -1537,14 +1537,10 @@ bool OverlayPopupController::syncPopupGeometry() {
   }
   geometryRejection_ = 0;
 
-  QRect avoidRect = delegate_->popupAvoidRectGlobal();
-  if (avoidRect.isValid() && !useTopLevelToolLayer) {
-    avoidRect.moveTopLeft(popupParent->mapFromGlobal(avoidRect.topLeft()));
-  }
   const bool inputsUnchanged =
       geometrySyncSnapshotValid_ && geometrySyncParent_ == geometrySnapshotParent &&
       geometrySyncAnchorRect_ == anchorRect && geometrySyncBounds_ == bounds &&
-      geometrySyncAvoidRect_ == avoidRect && geometrySyncPopupSize_ == popupSize &&
+      geometrySyncPopupSize_ == popupSize &&
       geometrySyncPlacement_ == delegate_->popupPlacement() &&
       geometrySyncLayerMode_ == delegate_->popupLayerMode() &&
       geometrySyncAutoAdjustOverflow_ == delegate_->popupAutoAdjustOverflow() &&
@@ -1568,7 +1564,6 @@ bool OverlayPopupController::syncPopupGeometry() {
   placementInput.anchorRect = anchorRect;
   placementInput.popupSize = popupSize;
   placementInput.bounds = bounds;
-  placementInput.avoidRect = avoidRect;
   placementInput.preferredPlacement = delegate_->popupPlacement();
   placementInput.popupOffset = popupOffset;
   placementInput.allowFallback = delegate_->popupAutoAdjustOverflow();
@@ -1594,7 +1589,6 @@ bool OverlayPopupController::syncPopupGeometry() {
   geometrySyncParent_ = geometrySnapshotParent;
   geometrySyncAnchorRect_ = anchorRect;
   geometrySyncBounds_ = bounds;
-  geometrySyncAvoidRect_ = avoidRect;
   geometrySyncPopupSize_ = popupSize;
   geometrySyncPlacement_ = delegate_->popupPlacement();
   geometrySyncLayerMode_ = delegate_->popupLayerMode();

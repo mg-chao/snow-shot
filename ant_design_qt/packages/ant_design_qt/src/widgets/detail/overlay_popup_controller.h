@@ -40,7 +40,6 @@ class OverlayPopupControllerDelegate {
   virtual std::optional<QRect> popupAnchorLocalRect() const { return std::nullopt; }
   // Optional captured placement for transient tooltips; never used for hit testing.
   virtual std::optional<PopupScreenRect> popupAnchorScreenSnapshot() const { return std::nullopt; }
-  virtual QRect popupAvoidRectGlobal() const { return {}; }
   virtual OverlayPopupPlacement popupPlacement() const = 0;
   virtual AdPopupLayerMode popupLayerMode() const { return AdPopupLayerMode::InWindow; }
   virtual bool popupAutoAdjustOverflow() const = 0;
@@ -255,7 +254,6 @@ class OverlayPopupController final : public QObject, private PopupInteractionOwn
   QPointer<QWidget> geometrySyncParent_;
   QRect geometrySyncAnchorRect_;
   QRect geometrySyncBounds_;
-  QRect geometrySyncAvoidRect_;
   QSize geometrySyncPopupSize_;
   OverlayPopupPlacement geometrySyncPlacement_ = OverlayPopupPlacement::Top;
   AdPopupLayerMode geometrySyncLayerMode_ = AdPopupLayerMode::InWindow;

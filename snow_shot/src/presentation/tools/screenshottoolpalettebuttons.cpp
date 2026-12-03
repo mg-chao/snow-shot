@@ -148,7 +148,6 @@ class NumericSliderBinding final : public QObject {
         } else {
             setScreenshotToolPaletteAccessibleNameSource(m_trigger, config.label);
         }
-        m_popup->setPlacementAvoidanceWidget(config.mainToolbar);
         refreshLabels();
         sync();
     }
