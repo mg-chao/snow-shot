@@ -41,7 +41,7 @@ class ImageEditingCanvas final : public SnowCanvasWidget, private SnowCanvasCust
     bool undo() override;
     bool redo() override;
     std::function<void(ImageEditingStrip, QPoint)> stripRequested;
-    std::function<bool(QWheelEvent*)> styleWheel;
+    std::function<bool(const QWheelEvent&)> styleWheel;
     std::function<bool(bool)> historyRequested;
     std::function<void()> viewportChanged;
 

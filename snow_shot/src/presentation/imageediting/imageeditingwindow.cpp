@@ -242,7 +242,7 @@ struct ImageEditingWindow::Impl {
     ScreenshotExportJobHandle loadJob, stripJob;
     std::shared_ptr<ScreenshotExportArtifact> loadArtifact;
     ImageEditingExportController exporter;
-    WheelStepAccumulator wheel;
+    WheelStepAccumulator angleWheelSteps;
     QPoint toolbarOffset;
     bool manuallyPlaced = false;
     bool placingToolbar = false, draggingToolbar = false;
@@ -367,6 +367,7 @@ struct ImageEditingWindow::Impl {
         QObject::connect(palette, &ScreenshotToolPalette::textStylePopupInteractionEnded, &q,
                          [this] { canvas->endTextStylePopupInteraction(surface); });
         QObject::connect(canvas, &SnowCanvasWidget::activeToolChanged, &q, [this] {
+            angleWheelSteps.reset();
             if (canvas->mode() == ImageEditingCanvas::Mode::Draw)
                 if (auto tool = paletteToolForCanvasTool(canvas->canvasTool()))
                     host->setActiveTool(*tool);
@@ -411,8 +412,10 @@ struct ImageEditingWindow::Impl {
                          &ScreenshotAutoFilterController::fillCategory);
         QObject::connect(autoFilter, &ScreenshotAutoFilterController::detectionFailed, &q,
                          [this](const QString& error) { message(error); });
-        canvas->styleWheel = [this](QWheelEvent* event) {
-            return handleScreenshotStyleWheel(*palette, *canvas, *event, wheel);
+        QObject::connect(canvas, &SnowCanvasWidget::angleAdjustmentTargetChanged, &q,
+                         [this] { angleWheelSteps.reset(); });
+        canvas->styleWheel = [this](const QWheelEvent& event) {
+            return handleScreenshotStyleWheel(*palette, *canvas, event, angleWheelSteps);
         };
         canvas->historyRequested = [this](bool redo) { return undo(redo); };
         canvas->stripRequested = [this](auto strip, QPoint sample) { editStrip(strip, sample); };
@@ -891,6 +894,7 @@ struct ImageEditingWindow::Impl {
     void drawing(ImageEditingCanvas::Mode mode) {
         if (loading || stripBusy || document.image().isNull())
             return;
+        angleWheelSteps.reset();
         cancelColorSampling();
         if (session)
             session->deactivate();

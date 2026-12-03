@@ -268,6 +268,8 @@ class SnowCanvasWidget : public QWidget {
     void enterEvent(QEnterEvent* event) override;
     void leaveEvent(QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    // Let hosts that own zoom reuse the canvas font-size wheel binding.
+    bool handleFontSizeWheel(const QWheelEvent& event);
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void inputMethodEvent(QInputMethodEvent* event) override;
