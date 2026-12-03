@@ -314,21 +314,24 @@ class EditCommand final : public IExplorerCommand, public IObjectWithSelection {
         if (!title)
             return E_POINTER;
         *title = nullptr;
-        const wchar_t* text = nullptr;
-        const int length =
-            LoadStringW(m_module, m_action ? static_cast<UINT>(110 + actionIndex(*m_action)) : 116U,
-                        reinterpret_cast<PWSTR>(&text), 0);
-        if (length <= 0)
-            return HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND);
         try {
+            const auto prefs = m_preferenceReader();
+            // Some classic Explorer hosts render ECS_HIDDEN as a disabled menu item.
+            if (visibleMode(prefs) == ShellContextMenuMode::Disabled)
+                return E_FAIL;
+
+            const wchar_t* text = nullptr;
+            const UINT resource = m_action ? static_cast<UINT>(110 + actionIndex(*m_action)) : 116U;
+            const int length = LoadStringW(m_module, resource, reinterpret_cast<PWSTR>(&text), 0);
+            if (length <= 0)
+                return HRESULT_FROM_WIN32(ERROR_RESOURCE_NAME_NOT_FOUND);
             std::wstring label;
             for (int index = 0; index < length; ++index) {
                 label.push_back(text[index]);
                 if (text[index] == L'&')
                     label.push_back(L'&');
             }
-            const auto accessKey =
-                m_action ? m_preferenceReader().actions[actionIndex(*m_action)] : '.';
+            const auto accessKey = m_action ? prefs.actions[actionIndex(*m_action)] : '.';
             if (packaged_context_menu::isAccessKey(accessKey)) {
                 label.append(L" (&");
                 label.push_back(accessKey);
@@ -383,7 +386,7 @@ class EditCommand final : public IExplorerCommand, public IObjectWithSelection {
         if (!okToBeSlow)
             return E_PENDING;
         try {
-            const auto mode = visibleMode();
+            const auto mode = visibleMode(m_preferenceReader());
             if (mode == ShellContextMenuMode::Disabled)
                 return S_OK;
             DWORD count = 0;
@@ -401,7 +404,7 @@ class EditCommand final : public IExplorerCommand, public IObjectWithSelection {
 
     HRESULT STDMETHODCALLTYPE Invoke(IShellItemArray* items, IBindCtx*) override {
         try {
-            const auto mode = visibleMode();
+            const auto mode = visibleMode(m_preferenceReader());
             if (mode == ShellContextMenuMode::Disabled)
                 return E_ACCESSDENIED;
             if (!m_action)
@@ -468,8 +471,7 @@ class EditCommand final : public IExplorerCommand, public IObjectWithSelection {
     }
 
     std::atomic<ULONG> m_references{1};
-    ShellContextMenuMode visibleMode() const {
-        const auto prefs = m_preferenceReader();
+    ShellContextMenuMode visibleMode(const ShellMenuPreferences& prefs) const {
         const bool classicGroup = prefs.grouped() && (m_classicSelection || m_submenuItem);
         if (!m_action)
             return classicGroup ? prefs.mode : ShellContextMenuMode::Disabled;
