@@ -2752,9 +2752,13 @@ int ScreenshotToolPalette::recordingWebcamSize() const {
 }
 void ScreenshotToolPalette::setRecordingWebcamShape(const QString& shape) {
     m_recordingWebcamShape = shape == QStringLiteral("circle") ? shape : QStringLiteral("square");
-    if (m_recordWebcamShapeSelect) {
-        const QSignalBlocker blocker(m_recordWebcamShapeSelect);
-        m_recordWebcamShapeSelect->setCurrentValue(m_recordingWebcamShape);
+    if (m_recordWebcamSquareRadio && m_recordWebcamCircleRadio) {
+        const QSignalBlocker squareBlocker(m_recordWebcamSquareRadio);
+        const QSignalBlocker circleBlocker(m_recordWebcamCircleRadio);
+        auto* selected = m_recordingWebcamShape == QStringLiteral("circle")
+                             ? m_recordWebcamCircleRadio.data()
+                             : m_recordWebcamSquareRadio.data();
+        selected->setChecked(true);
     }
 }
 QString ScreenshotToolPalette::recordingWebcamShape() const {
@@ -3067,29 +3071,40 @@ void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
     }
 }
 
+void ScreenshotToolPalette::refreshRecordingOptionRadio(adqt::widgets::AdRadio* radio,
+                                                        const QString& label) {
+    radio->setText(label);
+    radio->setAccessibleName(label);
+    auto tokens = adqt::widgets::AdRadio::ComponentTokens{};
+    tokens.metrics.radioSize = scaledMetric(16);
+    tokens.metrics.dotSize = scaledMetric(8);
+    tokens.metrics.labelPaddingInlineStart = scaledMetric(8);
+    tokens.metrics.textLineHeight = scaledMetric(22);
+    radio->setComponentTokens(tokens);
+    QFont textFont = font();
+    textFont.setPixelSize(scaledMetric(14));
+    radio->setFont(textFont);
+}
+
+void ScreenshotToolPalette::refreshRecordingWebcamOptions() {
+    if (!m_recordWebcamSquareRadio || !m_recordWebcamCircleRadio) {
+        return;
+    }
+    refreshRecordingOptionRadio(m_recordWebcamSquareRadio, tr("Square"));
+    refreshRecordingOptionRadio(m_recordWebcamCircleRadio, tr("Circle"));
+    m_recordWebcamSquareRadio->parentWidget()->layout()->setSpacing(scaledMetric(8));
+}
+
 void ScreenshotToolPalette::refreshRecordingPostProcessingOptions() {
     if (!m_recordProgressBarRadio || !m_recordPlaybackTimeRadio) {
         return;
     }
     const QSignalBlocker progressBlocker(m_recordProgressBarRadio);
     const QSignalBlocker playbackBlocker(m_recordPlaybackTimeRadio);
-    m_recordProgressBarRadio->setText(tr("Show progress bar"));
-    m_recordProgressBarRadio->setAccessibleName(tr("Show progress bar"));
-    m_recordPlaybackTimeRadio->setText(tr("Show playback time"));
-    m_recordPlaybackTimeRadio->setAccessibleName(tr("Show playback time"));
+    refreshRecordingOptionRadio(m_recordProgressBarRadio, tr("Show progress bar"));
+    refreshRecordingOptionRadio(m_recordPlaybackTimeRadio, tr("Show playback time"));
     m_recordProgressBarRadio->setChecked(!m_recordPlaybackTimeSelected);
     m_recordPlaybackTimeRadio->setChecked(m_recordPlaybackTimeSelected);
-    for (auto* radio : {m_recordProgressBarRadio.data(), m_recordPlaybackTimeRadio.data()}) {
-        auto tokens = adqt::widgets::AdRadio::ComponentTokens{};
-        tokens.metrics.radioSize = scaledMetric(16);
-        tokens.metrics.dotSize = scaledMetric(8);
-        tokens.metrics.labelPaddingInlineStart = scaledMetric(8);
-        tokens.metrics.textLineHeight = scaledMetric(22);
-        radio->setComponentTokens(tokens);
-        QFont textFont = font();
-        textFont.setPixelSize(scaledMetric(14));
-        radio->setFont(textFont);
-    }
     if (auto* content = m_recordPostProcessingPopover->contentWidget()) {
         content->layout()->setSpacing(scaledMetric(8));
     }
@@ -4313,31 +4328,31 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
     }
     refreshRecordingMouseEffectIcons();
     if (m_recordCursorButton != nullptr) {
-        configureScreenshotToolPaletteStyleButton(m_recordCursorButton, "Show cursor in recording",
+        configureScreenshotToolPaletteStyleButton(m_recordCursorButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
     }
     if (m_recordKeyboardButton != nullptr) {
-        configureScreenshotToolPaletteStyleButton(m_recordKeyboardButton,
-                                                  "Show keystrokes in recording",
+        configureScreenshotToolPaletteStyleButton(m_recordKeyboardButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
         m_recordKeyboardButton->setFocusPolicy(Qt::StrongFocus);
     }
     refreshRecordingKeyboardOptions();
     if (m_recordPostProcessingButton != nullptr) {
-        configureScreenshotToolPaletteStyleButton(m_recordPostProcessingButton,
-                                                  "Post-processing effects",
+        configureScreenshotToolPaletteStyleButton(m_recordPostProcessingButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
     }
     if (m_recordFollowMouseButton) {
-        configureScreenshotToolPaletteStyleButton(m_recordFollowMouseButton, "Follow mouse",
+        configureScreenshotToolPaletteStyleButton(m_recordFollowMouseButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
         m_recordFollowMouseButton->setFocusPolicy(Qt::StrongFocus);
     }
     refreshRecordingFollowMouseOptions();
     if (m_recordWebcamButton) {
-        configureScreenshotToolPaletteStyleButton(m_recordWebcamButton, "Record webcam",
+        configureScreenshotToolPaletteStyleButton(m_recordWebcamButton, nullptr,
                                                   styleButtonMetrics(m_physicalScale));
+        m_recordWebcamButton->setFocusPolicy(Qt::StrongFocus);
     }
+    refreshRecordingWebcamOptions();
     refreshRecordingPostProcessingOptions();
     if (m_recordPreferencesButton != nullptr) {
         configureScreenshotToolPaletteStyleButton(m_recordPreferencesButton,
@@ -4884,7 +4899,8 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
     if (event && (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)) {
         const auto* widget = qobject_cast<QWidget*>(watched);
         adqt::widgets::AdPopover* visiblePopoverToDismiss = nullptr;
-        for (auto* popover : {m_recordKeyboardPopover, m_recordFollowMousePopover}) {
+        for (auto* popover :
+             {m_recordKeyboardPopover, m_recordFollowMousePopover, m_recordWebcamPopover}) {
             if (!popover) {
                 continue;
             }
@@ -4935,11 +4951,15 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
                 auto* surface = popover->surfaceWidget();
                 if (const auto* options = popover->contentWidget();
                     options && surface && surface->isVisible()) {
-                    auto* firstCheckbox =
-                        options->findChild<adqt::widgets::AdCheckbox*>(Qt::FindDirectChildrenOnly);
-                    if (firstCheckbox) {
+                    auto* focusTarget =
+                        options->findChild<QAbstractButton*>(Qt::FindDirectChildrenOnly);
+                    if (popover == m_recordWebcamPopover && m_recordWebcamCircleRadio &&
+                        m_recordWebcamCircleRadio->isChecked()) {
+                        focusTarget = m_recordWebcamCircleRadio;
+                    }
+                    if (focusTarget) {
                         surface->activateWindow();
-                        firstCheckbox->setFocus(Qt::OtherFocusReason);
+                        focusTarget->setFocus(Qt::OtherFocusReason);
                     }
                 }
                 key->accept();
@@ -7831,8 +7851,8 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
     addSeparator(QStringLiteral("screenRecordingExportClickSeparator"));
 
     m_recordCursorButton = createScreenshotToolPaletteStyleActionButton(
-        m_recordExportSettingsPanel, "Show cursor in recording",
-        custom_outlined_icons::RecordingCursor(), styleButtonMetrics(m_physicalScale));
+        m_recordExportSettingsPanel, nullptr, custom_outlined_icons::RecordingCursor(),
+        styleButtonMetrics(m_physicalScale));
     m_recordCursorButton->setObjectName(QStringLiteral("screenRecordingShowCursor"));
     layout->addWidget(m_recordCursorButton);
     m_recordCursorPopover = new adqt::widgets::AdPopover(m_recordCursorButton);
@@ -7880,8 +7900,8 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
         adqt::widgets::AdPopover::FactoryContentLifetime::RecreateOnOpen);
 
     m_recordKeyboardButton = createScreenshotToolPaletteStyleActionButton(
-        m_recordExportSettingsPanel, "Show keystrokes in recording",
-        custom_outlined_icons::RecordingKeyboard(), styleButtonMetrics(m_physicalScale));
+        m_recordExportSettingsPanel, nullptr, custom_outlined_icons::RecordingKeyboard(),
+        styleButtonMetrics(m_physicalScale));
     m_recordKeyboardButton->setObjectName(QStringLiteral("screenRecordingShowKeyboard"));
     layout->addWidget(m_recordKeyboardButton);
     m_recordKeyboardButton->setFocusPolicy(Qt::StrongFocus);
@@ -7941,7 +7961,7 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
         },
         adqt::widgets::AdPopover::FactoryContentLifetime::RecreateOnOpen);
     m_recordFollowMouseButton = createScreenshotToolPaletteStyleActionButton(
-        m_recordExportSettingsPanel, "Follow mouse", custom_outlined_icons::RecordingFollowMouse(),
+        m_recordExportSettingsPanel, nullptr, custom_outlined_icons::RecordingFollowMouse(),
         styleButtonMetrics(m_physicalScale));
     m_recordFollowMouseButton->setObjectName(QStringLiteral("screenRecordingFollowMouse"));
     m_recordFollowMouseButton->setCheckable(true);
@@ -7993,17 +8013,48 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
         adqt::widgets::AdPopover::FactoryContentLifetime::RecreateOnOpen);
 
     m_recordWebcamButton = createScreenshotToolPaletteStyleActionButton(
-        m_recordExportSettingsPanel, "Record webcam", custom_outlined_icons::RecordingCamera(),
+        m_recordExportSettingsPanel, nullptr, custom_outlined_icons::RecordingCamera(),
         styleButtonMetrics(m_physicalScale));
     m_recordWebcamButton->setObjectName(QStringLiteral("screenRecordingWebcam"));
+    m_recordWebcamButton->setFocusPolicy(Qt::StrongFocus);
     layout->addWidget(m_recordWebcamButton);
     connect(m_recordWebcamButton, &adqt::widgets::AdButton::clicked, this, [this]() {
         setRecordingWebcamEnabled(!m_recordingWebcamEnabled);
         emit recordingWebcamEnabledChanged(m_recordingWebcamEnabled);
     });
+    m_recordWebcamPopover = new adqt::widgets::AdPopover(m_recordWebcamButton);
+    m_recordWebcamPopover->setObjectName(QStringLiteral("screenRecordingWebcamPopover"));
+    m_recordWebcamPopover->setSourceWidget(m_recordWebcamButton);
+    m_recordWebcamPopover->setTriggers(adqt::widgets::AdPopover::Trigger::Hover);
+    m_recordWebcamPopover->setPlacement(adqt::widgets::AdPopover::Placement::Bottom);
+    m_recordWebcamPopover->setPopupLayerMode(adqt::widgets::AdPopover::PopupLayerMode::QtTool);
+    m_recordWebcamPopover->setContentFactory(
+        [this]() -> QWidget* {
+            auto* content = new QWidget;
+            auto* options = new QVBoxLayout(content);
+            options->setContentsMargins(0, 0, 0, 0);
+            m_recordWebcamSquareRadio = new adqt::widgets::AdRadio(content);
+            m_recordWebcamSquareRadio->setObjectName(QStringLiteral("screenRecordingWebcamSquare"));
+            m_recordWebcamCircleRadio = new adqt::widgets::AdRadio(content);
+            m_recordWebcamCircleRadio->setObjectName(QStringLiteral("screenRecordingWebcamCircle"));
+            options->addWidget(m_recordWebcamSquareRadio);
+            options->addWidget(m_recordWebcamCircleRadio);
+            refreshRecordingWebcamOptions();
+            setRecordingWebcamShape(m_recordingWebcamShape);
+            connect(m_recordWebcamCircleRadio, &QAbstractButton::toggled, this,
+                    [this](bool checked) {
+                        m_recordingWebcamShape =
+                            checked ? QStringLiteral("circle") : QStringLiteral("square");
+                        emit recordingWebcamShapeChanged(m_recordingWebcamShape);
+                    });
+            installWheelFilters(this, content);
+            emit materializedScope(content);
+            return content;
+        },
+        adqt::widgets::AdPopover::FactoryContentLifetime::RecreateOnOpen);
     m_recordPostProcessingButton = createScreenshotToolPaletteStyleActionButton(
-        m_recordExportSettingsPanel, "Post-processing effects",
-        custom_outlined_icons::RecordingPostProcessing(), styleButtonMetrics(m_physicalScale));
+        m_recordExportSettingsPanel, nullptr, custom_outlined_icons::RecordingPostProcessing(),
+        styleButtonMetrics(m_physicalScale));
     m_recordPostProcessingButton->setObjectName(QStringLiteral("screenRecordingPostProcessing"));
     m_recordPostProcessingButton->setCheckable(true);
     m_recordPostProcessingButton->setChecked(m_recordPostProcessingEnabled);
@@ -8190,7 +8241,6 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 m_recordTrailDurationInput = nullptr;
                 m_recordKeyboardSizeInput = nullptr;
                 m_recordWebcamSizeInput = nullptr;
-                m_recordWebcamShapeSelect = nullptr;
                 m_recordKeyboardBackgroundPicker = nullptr;
                 m_recordKeyboardForegroundPicker = nullptr;
                 // finalizeClose() still inspects the modal after emitting finished,
@@ -8233,19 +8283,6 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
                 setRecordingWebcamSize(qRound(value));
                 if (previous != m_recordingWebcamSize)
                     emit recordingWebcamSizeChanged(m_recordingWebcamSize);
-            });
-    m_recordWebcamShapeSelect = new adqt::widgets::AdSelect;
-    m_recordWebcamShapeSelect->setObjectName(QStringLiteral("screenRecordingWebcamShape"));
-    m_recordWebcamShapeSelect->setOptions(
-        {{QStringLiteral("square"), tr("Square")}, {QStringLiteral("circle"), tr("Circle")}});
-    m_recordWebcamShapeSelect->setCurrentValue(m_recordingWebcamShape);
-    form->addField(tr("Webcam shape"), m_recordWebcamShapeSelect, QStringLiteral("webcamShape"));
-    connect(m_recordWebcamShapeSelect, &adqt::widgets::AdSelect::currentValueChanged, this,
-            [this](const QVariant& value) {
-                const QString previous = m_recordingWebcamShape;
-                setRecordingWebcamShape(value.toString());
-                if (previous != m_recordingWebcamShape)
-                    emit recordingWebcamShapeChanged(m_recordingWebcamShape);
             });
     m_recordKeyboardSizeInput =
         addNumber(QStringLiteral("screenRecordingKeyboardSize"), tr("Keyboard size"),
@@ -8343,7 +8380,6 @@ bool ScreenshotToolPalette::ensureRecordingEffectSettingsModal() {
     };
     place(QStringLiteral("duration"), 0, 0);
     place(QStringLiteral("webcamSize"), 1, 0);
-    place(QStringLiteral("webcamShape"), 1, 1);
     place(QStringLiteral("keyboardSize"), 2, 0);
     place(QStringLiteral("background"), 2, 1);
     place(QStringLiteral("foreground"), 3, 0);
@@ -8414,15 +8450,7 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
         QCoreApplication::translate("ScreenRecordingSettingsDialog", "Done"));
     m_recordWebcamSizeInput->setAccessibleName(tr("Webcam size"));
     m_recordWebcamSizeInput->setSuffixText(tr("px"));
-    m_recordWebcamShapeSelect->setAccessibleName(tr("Webcam shape"));
-    {
-        const QSignalBlocker blocker(m_recordWebcamShapeSelect);
-        m_recordWebcamShapeSelect->setOptions(
-            {{QStringLiteral("square"), tr("Square")}, {QStringLiteral("circle"), tr("Circle")}});
-        m_recordWebcamShapeSelect->setCurrentValue(m_recordingWebcamShape);
-    }
     m_recordSettingsForm->field(QStringLiteral("webcamSize"))->setLabel(tr("Webcam size"));
-    m_recordSettingsForm->field(QStringLiteral("webcamShape"))->setLabel(tr("Webcam shape"));
     m_recordKeyboardSizeInput->setAccessibleName(tr("Keyboard size"));
     m_recordKeyboardSizeInput->setSuffixText(tr("px"));
     m_recordTrailDurationInput->setSuffixText(tr("ms"));
@@ -8461,10 +8489,16 @@ void ScreenshotToolPalette::updateRecordingFormatMetrics() {
 }
 
 void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
+    if (m_recordCursorButton != nullptr)
+        m_recordCursorButton->setAccessibleName(tr("Show cursor in recording"));
+    if (m_recordKeyboardButton != nullptr)
+        m_recordKeyboardButton->setAccessibleName(tr("Show keystrokes in recording"));
     if (m_recordFollowMouseButton)
-        configureScreenshotToolPaletteTooltip(m_recordFollowMouseButton, "Follow mouse");
+        m_recordFollowMouseButton->setAccessibleName(tr("Follow mouse"));
     if (m_recordWebcamButton)
-        configureScreenshotToolPaletteTooltip(m_recordWebcamButton, "Record webcam");
+        m_recordWebcamButton->setAccessibleName(tr("Record webcam"));
+    if (m_recordPostProcessingButton != nullptr)
+        m_recordPostProcessingButton->setAccessibleName(tr("Post-processing effects"));
     if (m_recordPreferencesButton != nullptr) {
         configureScreenshotToolPaletteTooltip(m_recordPreferencesButton,
                                               "Screen recording settings");
@@ -8473,12 +8507,8 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
     refreshRecordingMouseOptions();
     refreshRecordingKeyboardOptions();
     refreshRecordingFollowMouseOptions();
+    refreshRecordingWebcamOptions();
     refreshRecordingPostProcessingOptions();
-    if (m_recordPostProcessingButton != nullptr) {
-        configureScreenshotToolPaletteTooltip(m_recordPostProcessingButton,
-                                              "Post-processing effects");
-        m_recordPostProcessingButton->setAccessibleName(tr("Post-processing effects"));
-    }
     if (m_recordSettingsButton != nullptr) {
         configureScreenshotToolPaletteTooltip(m_recordSettingsButton, "Settings");
         m_recordSettingsButton->setAccessibleName(tr("Settings"));
@@ -8509,28 +8539,17 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
     }
     configureScreenshotToolPaletteTooltip(m_recordMouseTrailIcon, "Mouse trail color");
     configureScreenshotToolPaletteTooltip(m_recordMouseClickIcon, "Mouse click color");
-    if (m_recordCursorButton != nullptr) {
-        configureScreenshotToolPaletteTooltip(m_recordCursorButton, "Show cursor in recording");
-    }
-    if (m_recordKeyboardButton != nullptr) {
-        configureScreenshotToolPaletteTooltip(m_recordKeyboardButton,
-                                              "Show keystrokes in recording");
-    }
     updateRecordingFormatMetrics();
 }
 
 void ScreenshotToolPalette::setRecordingExportSettingsVisible(bool visible) {
-    if (!visible && m_recordPostProcessingPopover) {
-        m_recordPostProcessingPopover->hide();
-    }
-    if (!visible && m_recordCursorPopover) {
-        m_recordCursorPopover->hide();
-    }
-    if (!visible && m_recordKeyboardPopover) {
-        m_recordKeyboardPopover->hide();
-    }
-    if (!visible && m_recordFollowMousePopover) {
-        m_recordFollowMousePopover->hide();
+    if (!visible) {
+        for (auto* popover :
+             {m_recordPostProcessingPopover, m_recordCursorPopover, m_recordKeyboardPopover,
+              m_recordFollowMousePopover, m_recordWebcamPopover}) {
+            if (popover)
+                popover->hide();
+        }
     }
     if (!visible && m_recordSettingsModal != nullptr) {
         m_recordSettingsModal->close();
@@ -8577,28 +8596,13 @@ void ScreenshotToolPalette::updateRecordingExportSettingsControls() {
         m_recordWebcamButton->setEnabled(visualEditable);
         setScreenshotToolPaletteButtonActive(m_recordWebcamButton, m_recordingWebcamEnabled);
     }
-    if (m_recordPostProcessingPopover) {
-        m_recordPostProcessingPopover->setEnabled(visualEditable);
-        if (!visualEditable) {
-            m_recordPostProcessingPopover->hide();
-        }
-    }
-    if (m_recordCursorPopover) {
-        m_recordCursorPopover->setEnabled(visualEditable);
-        if (!visualEditable) {
-            m_recordCursorPopover->hide();
-        }
-    }
-    if (m_recordKeyboardPopover) {
-        m_recordKeyboardPopover->setEnabled(visualEditable);
-        if (!visualEditable) {
-            m_recordKeyboardPopover->hide();
-        }
-    }
-    if (m_recordFollowMousePopover) {
-        m_recordFollowMousePopover->setEnabled(visualEditable);
-        if (!visualEditable) {
-            m_recordFollowMousePopover->hide();
+    for (auto* popover :
+         {m_recordPostProcessingPopover, m_recordCursorPopover, m_recordKeyboardPopover,
+          m_recordFollowMousePopover, m_recordWebcamPopover}) {
+        if (popover) {
+            popover->setEnabled(visualEditable);
+            if (!visualEditable)
+                popover->hide();
         }
     }
     if (m_recordSettingsButton) {

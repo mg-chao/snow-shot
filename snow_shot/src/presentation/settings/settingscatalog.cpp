@@ -4730,10 +4730,10 @@ constexpr CatalogRelatedLinkRecord catalogPagePinnedWindowsLinks[] = {
 };
 
 constexpr CatalogItemFactory catalogPageScreenRecordingSectionScreenRecordingCaptureItems[] = {
-    {screenRecordingCaptureToolbarItem},
 #if !defined(Q_OS_MACOS)
     {screenRecordingApiModeItem},
 #endif
+    {screenRecordingCaptureToolbarItem},
 };
 
 constexpr CatalogItemFactory catalogPageScreenRecordingSectionScreenRecordingActionToolbarItems[] =

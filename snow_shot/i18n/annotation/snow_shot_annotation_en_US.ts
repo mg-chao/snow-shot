@@ -1683,10 +1683,6 @@
             <translation>Watermark text</translation>
         </message>
         <message>
-            <source>Webcam shape</source>
-            <translation>Webcam shape</translation>
-        </message>
-        <message>
             <source>Webcam size</source>
             <translation>Webcam size</translation>
         </message>

@@ -56,6 +56,7 @@
 #include "antd_icons.h"
 #include "../src/presentation/recording/recordingaudiogainpopover.h"
 #include "widgets/popover.h"
+#include "widgets/radio.h"
 #include "widgets/popup_surface_guard.h"
 #include "widgets/dpi_stable_window_controller.h"
 #include "widgets/message.h"
@@ -4522,9 +4523,19 @@ void recordingWebcamPreviewLifecycle() {
         require(webcamCreates == created + 1 && preview->webcamSize == 150 &&
                     preview->webcamShape == 0,
                 "preview must share one camera with the saved style");
-        require(settings.setWebcamLayout(300, QPoint(80, 60)) &&
-                    settings.setWebcamShape(QStringLiteral("circle")),
-                "change idle webcam style");
+        require(settings.setWebcamLayout(300, QPoint(80, 60)), "change idle webcam layout");
+        auto* webcamPopover = palette()->findChild<adqt::widgets::AdPopover*>(
+            QStringLiteral("screenRecordingWebcamPopover"));
+        require(webcamPopover != nullptr, "webcam shape is editable from the recording toolbar");
+        webcamPopover->show();
+        require(webcamPopover->contentWidget() != nullptr, "open the webcam shape options");
+        auto* circle = webcamPopover->contentWidget()->findChild<adqt::widgets::AdRadio*>(
+            QStringLiteral("screenRecordingWebcamCircle"));
+        require(circle != nullptr, "the webcam shape popover offers a circle radio");
+        circle->click();
+        require(settings.webcamShape() == QStringLiteral("circle"),
+                "choosing webcam shape persists the recording preference");
+        webcamPopover->hide();
         waitForWebcam(
             [&] {
                 return preview->webcamSize == 300 && preview->webcamShape == 1 &&
@@ -5120,16 +5131,23 @@ void recordingSettingsDialog() {
     }
     const auto items = form->items();
     auto* videoRow = form->field(QStringLiteral("screen-recording.video-quality"));
+    auto* encoderRow = form->field(QStringLiteral("screen-recording.encoder"));
+    auto* presetRow = form->field(QStringLiteral("screen-recording.encoding-preset"));
     auto* audioRow = form->field(QStringLiteral("screen-recording.audio-quality"));
     auto* tracksRow = form->field(QStringLiteral("screen-recording.separate-audio-tracks"));
-    require(items.indexOf(audioRow) == items.indexOf(videoRow) + 1 &&
+    require(items.indexOf(encoderRow) == items.indexOf(videoRow) + 1 &&
+                items.indexOf(presetRow) == items.indexOf(encoderRow) + 1 &&
+                items.indexOf(audioRow) == items.indexOf(presetRow) + 1 &&
                 items.indexOf(tracksRow) == items.indexOf(audioRow) + 1 &&
-                videoRow->geometry().bottom() < audioRow->geometry().top() &&
-                videoRow->geometry().left() == audioRow->geometry().left() &&
-                videoRow->geometry().right() == audioRow->geometry().right() &&
+                videoRow->geometry().bottom() < encoderRow->geometry().top() &&
+                videoRow->geometry().left() == encoderRow->geometry().left() &&
+                videoRow->geometry().right() == encoderRow->geometry().right() &&
+                encoderRow->geometry().right() < presetRow->geometry().left() &&
+                encoderRow->geometry().top() == presetRow->geometry().top() &&
+                encoderRow->geometry().bottom() < audioRow->geometry().top() &&
                 audioRow->geometry().right() < tracksRow->geometry().left() &&
                 audioRow->geometry().top() == tracksRow->geometry().top(),
-            "video quality aligns with the left column above audio quality and separate tracks");
+            "encoder and preset share the row after video quality, followed by the audio row");
     for (int index = 0; index < items.size(); ++index) {
         require(items[index] == videoRow || items[index]->y() != videoRow->y(),
                 "video quality has its own row");
@@ -5141,6 +5159,13 @@ void recordingSettingsDialog() {
     }
     auto* captureToolbar =
         form->findChild<AdSwitch*>(QStringLiteral("screen-recording.capture-toolbar"));
+    if (auto* apiRow = form->field(QStringLiteral("screen-recording.api-mode"))) {
+        auto* captureToolbarRow = form->field(QStringLiteral("screen-recording.capture-toolbar"));
+        require(items.indexOf(captureToolbarRow) == items.indexOf(apiRow) + 1 &&
+                    apiRow->geometry().top() == captureToolbarRow->geometry().top() &&
+                    apiRow->geometry().right() < captureToolbarRow->geometry().left(),
+                "capture toolbar is immediately to the right of the recording capture API");
+    }
     require(captureToolbar != nullptr &&
                 modal->contentWidget()->rect().contains(captureToolbar->mapTo(
                     modal->contentWidget(), captureToolbar->rect().center())) &&

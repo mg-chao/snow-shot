@@ -55,9 +55,9 @@ class ScreenRecordingSettingsBody final : public QWidget {
         auto* grid = new QGridLayout;
         fields::configureTwoColumnGrid(grid);
 
-        for (const auto& descriptor : m_registry.fields()) {
+        const auto addField = [this](const settings::SettingsFieldDescriptor& descriptor) {
             if (!settings::SettingsFormField::supports(descriptor))
-                continue;
+                return;
             fields::Options options;
             options.parent = m_form;
             options.form = m_form;
@@ -68,6 +68,20 @@ class ScreenRecordingSettingsBody final : public QWidget {
                 field->editor()->setObjectName(descriptor.id);
                 m_fields.append(field);
             }
+        };
+        const QString videoQualityId = QStringLiteral("screen-recording.video-quality");
+        const auto* encoder = m_registry.field(QStringLiteral("screen-recording.encoder"));
+        const auto* preset = m_registry.field(QStringLiteral("screen-recording.encoding-preset"));
+        for (const auto& descriptor : m_registry.fields()) {
+            if (&descriptor == encoder || &descriptor == preset)
+                continue;
+            addField(descriptor);
+            if (descriptor.id == videoQualityId) {
+                if (encoder)
+                    addField(*encoder);
+                if (preset)
+                    addField(*preset);
+            }
         }
         // Adding a field rebuilds AdForm's default layout. Arrange the complete
         // set only after registration so those rebuilds cannot undo the grid.
@@ -75,9 +89,10 @@ class ScreenRecordingSettingsBody final : public QWidget {
         for (auto* field : m_fields) {
             auto* item = field->controller()->item();
             m_form->layout()->removeWidget(item);
-            const bool ownRow =
-                field->descriptor().id == QStringLiteral("screen-recording.video-quality");
-            if (ownRow && cell % 2)
+            const auto& id = field->descriptor().id;
+            const bool ownRow = id == videoQualityId;
+            const bool startsRow = ownRow || id == QStringLiteral("screen-recording.api-mode");
+            if (startsRow && cell % 2)
                 ++cell;
             grid->addWidget(item, cell / 2, cell % 2, Qt::AlignTop);
             cell += ownRow ? 2 : 1;

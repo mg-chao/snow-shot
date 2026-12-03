@@ -826,7 +826,9 @@ class ScreenshotToolPalette final : public QWidget,
     void refreshRecordingMouseOptions();
     void refreshRecordingKeyboardOptions();
     void refreshRecordingFollowMouseOptions();
+    void refreshRecordingWebcamOptions();
     void refreshRecordingPostProcessingOptions();
+    void refreshRecordingOptionRadio(adqt::widgets::AdRadio* radio, const QString& label);
     void refreshRecordingHighlightSwatch();
     bool activateTableQrTool(Tool tool, bool toggleVisibleButton = true);
     void setTableQrEntryTool(Tool tool);
@@ -1164,8 +1166,10 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_recordingFollowMouseSmoothMovement = true;
     bool m_recordingFollowMouseReduceJitter = true;
     adqt::widgets::AdButton* m_recordWebcamButton = nullptr;
+    adqt::widgets::AdPopover* m_recordWebcamPopover = nullptr;
+    QPointer<adqt::widgets::AdRadio> m_recordWebcamSquareRadio;
+    QPointer<adqt::widgets::AdRadio> m_recordWebcamCircleRadio;
     adqt::widgets::AdInputNumber* m_recordWebcamSizeInput = nullptr;
-    adqt::widgets::AdSelect* m_recordWebcamShapeSelect = nullptr;
     bool m_recordingWebcamEnabled = false;
     int m_recordingWebcamSize = 150;
     QString m_recordingWebcamShape = QStringLiteral("square");

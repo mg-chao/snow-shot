@@ -862,6 +862,85 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
             "starting a recording disables and dismisses Follow mouse options");
 }
 
+void recordingWebcamShapeOptionsBindState() {
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    auto* exportSettings = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenRecordingExportSettings"));
+    require(exportSettings, "webcam options require the export settings row");
+    if (!palette.recordingExportSettingsVisible())
+        exportSettings->click();
+    auto* trigger =
+        palette.findChild<adqt::widgets::AdButton*>(QStringLiteral("screenRecordingWebcam"));
+    auto* popover = palette.findChild<adqt::widgets::AdPopover*>(
+        QStringLiteral("screenRecordingWebcamPopover"));
+    require(trigger && popover && !popover->contentWidget() && popover->sourceWidget() == trigger &&
+                popover->triggers() == adqt::widgets::AdPopover::Trigger::Hover &&
+                popover->placement() == adqt::widgets::AdPopover::Placement::Bottom &&
+                popover->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool,
+            "webcam shape uses a lazy hover popover on the webcam button");
+    palette.show();
+    palette.prepareForDisplay();
+    QCoreApplication::processEvents();
+
+    QStringList edits;
+    QObject::connect(&palette, &ScreenshotToolPalette::recordingWebcamShapeChanged, &palette,
+                     [&](const QString& shape) { edits.append(shape); });
+    QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QCoreApplication::sendEvent(trigger, &down);
+    require(popover->isVisible() && popover->contentWidget(),
+            "keyboard navigation opens webcam options");
+    const auto squareName = QStringLiteral("screenRecordingWebcamSquare");
+    const auto circleName = QStringLiteral("screenRecordingWebcamCircle");
+    auto* square = popover->contentWidget()->findChild<adqt::widgets::AdRadio*>(squareName);
+    auto* circle = popover->contentWidget()->findChild<adqt::widgets::AdRadio*>(circleName);
+    require(popover->title().isEmpty() && popover->contentWidget()->layout()->count() == 2,
+            "webcam shape popover contains only the two radio options");
+    require(square && circle && square->isChecked() && !circle->isChecked(),
+            "square is the default webcam shape");
+    circle->click();
+    circle->click();
+    require(!square->isChecked() && circle->isChecked() && !palette.recordingWebcamEnabled() &&
+                palette.recordingWebcamShape() == QStringLiteral("circle") &&
+                edits == QStringList{QStringLiteral("circle")},
+            "changing shape emits one edit and leaves webcam capture off");
+    square->click();
+    palette.setRecordingWebcamShape(QStringLiteral("circle"));
+    require(circle->isChecked() && !square->isChecked() &&
+                edits == QStringList{QStringLiteral("circle"), QStringLiteral("square")},
+            "each radio changes the shape and preference synchronization emits no edits");
+
+    RecordingOptionsTranslator translator;
+    QCoreApplication::installTranslator(&translator);
+    QCoreApplication::processEvents();
+    require(popover->title().isEmpty() && square->text() == QStringLiteral("Translated Square") &&
+                circle->text() == QStringLiteral("Translated Circle") &&
+                square->accessibleName() == square->text() &&
+                circle->accessibleName() == circle->text() && circle->isChecked(),
+            "open webcam options retranslate and keep the selected shape");
+    QCoreApplication::removeTranslator(&translator);
+
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QCoreApplication::sendEvent(circle, &escape);
+    require(!popover->isVisible() && !popover->contentWidget(),
+            "Escape closes and releases the webcam options");
+    popover->show();
+    require(
+        popover->contentWidget() &&
+            popover->contentWidget()->findChild<adqt::widgets::AdRadio*>(circleName)->isChecked(),
+        "reopening restores the selected shape");
+    palette.setRecordingOutputFormat(QStringLiteral("m4a"));
+    require(!popover->isEnabled() && !popover->isVisible() && !trigger->isEnabled(),
+            "audio-only recording hides and disables webcam options");
+    palette.setRecordingOutputFormat(QStringLiteral("mp4"));
+    popover->show();
+    palette.setRecordingSession(ScreenshotToolPalette::RecordingSessionStatus::starting());
+    require(!popover->isEnabled() && !popover->isVisible() && !trigger->isEnabled(),
+            "starting a recording disables and dismisses webcam options");
+}
+
 void recordingExportOptionsCloseAfterPointerEditing() {
     ScreenshotToolPalette::Options options;
     options.showRecordingControls = true;
@@ -908,6 +987,7 @@ void recordingExportOptionsCloseAfterPointerEditing() {
         {"screenRecordingFollowMousePopover", "screenRecordingFollowMouseSmoothMovement"},
         {"screenRecordingKeyboardPopover", "screenRecordingRecordNumberKeys"},
         {"screenRecordingCursorPopover", "screenRecordingMouseHighlight"},
+        {"screenRecordingWebcamPopover", "screenRecordingWebcamCircle"},
         {"screenRecordingPostProcessingPopover", "screenRecordingShowPlaybackTime"},
     };
     for (const auto& [popupName, optionName] : popupOptions) {
@@ -981,6 +1061,26 @@ void recordingPostProcessingOptionsBindState() {
                 popover->placement() == adqt::widgets::AdPopover::Placement::Bottom &&
                 popover->popupLayerMode() == adqt::widgets::AdPopover::PopupLayerMode::QtTool,
             "post-processing must use a downward native hover popover");
+    const auto translated = [](const char* source) {
+        return QCoreApplication::translate("ScreenshotToolPalette", source);
+    };
+    const auto requireRecordingButtonLabels = [&] {
+        const std::pair<const char*, const char*> labels[] = {
+            {"screenRecordingShowCursor", "Show cursor in recording"},
+            {"screenRecordingShowKeyboard", "Show keystrokes in recording"},
+            {"screenRecordingFollowMouse", "Follow mouse"},
+            {"screenRecordingWebcam", "Record webcam"},
+            {"screenRecordingPostProcessing", "Post-processing effects"},
+        };
+        for (const auto& [objectName, source] : labels) {
+            auto* control =
+                palette.findChild<adqt::widgets::AdButton*>(QString::fromLatin1(objectName));
+            require(control && control->toolTip().isEmpty() &&
+                        control->accessibleName() == translated(source),
+                    "recording effect buttons need accessible names without hover tooltips");
+        }
+    };
+    requireRecordingButtonLabels();
     keyboard->click();
     button->click();
     for (const bool hovered : {false, true}) {
@@ -1053,6 +1153,7 @@ void recordingPostProcessingOptionsBindState() {
     require(button->height() == keyboard->height() && progress->font().pixelSize() == 21 &&
                 popover->contentWidget()->layout()->spacing() == 12,
             "post-processing button and radio options must follow toolbar scale");
+    requireRecordingButtonLabels();
     require(palette.setPhysicalScale(1.0), "restore the recording toolbar scale");
     auto& language = snow_shot::presentation::LanguageManager::instance();
     const QStringList locales{QStringLiteral("en_US"), QStringLiteral("zh_CN"),
@@ -1060,12 +1161,8 @@ void recordingPostProcessingOptionsBindState() {
     for (const auto& locale : locales) {
         require(language.setLanguage(locale), "post-processing translation catalog must load");
         QCoreApplication::processEvents();
-        const auto translated = [](const char* source) {
-            return QCoreApplication::translate("ScreenshotToolPalette", source);
-        };
+        requireRecordingButtonLabels();
         require(progress && playback &&
-                    button->accessibleName() == translated("Post-processing effects") &&
-                    button->toolTip() == translated("Post-processing effects") &&
                     progress->text() == translated("Show progress bar") &&
                     progress->accessibleName() == translated("Show progress bar") &&
                     playback->text() == translated("Show playback time") &&
@@ -1211,12 +1308,9 @@ void recordingEffectSettingsModal() {
         auto* webcamSize =
             settings.modal->contentWidget()->findChild<adqt::widgets::AdInputNumber*>(
                 QStringLiteral("screenRecordingWebcamSize"));
-        auto* webcamShape = settings.modal->contentWidget()->findChild<adqt::widgets::AdSelect*>(
-            QStringLiteral("screenRecordingWebcamShape"));
         require(webcamSize && webcamSize->minimum() == 50 && webcamSize->maximum() == 500 &&
-                    webcamSize->value() == palette.recordingWebcamSize() && webcamShape &&
-                    webcamShape->currentValue().toString() == palette.recordingWebcamShape(),
-                "dialog recreation restores webcam size and shape");
+                    webcamSize->value() == palette.recordingWebcamSize(),
+                "dialog recreation restores webcam size");
         require(settings.modal != nullptr && settings.modal->isOpen(),
                 "clicking Settings must build and open the modal");
         auto* surface = settings.modal->contentWidget()->window();
@@ -1233,6 +1327,8 @@ void recordingEffectSettingsModal() {
         settings.form = settings.modal->contentWidget()->findChild<adqt::widgets::AdForm*>(
             QStringLiteral("screenRecordingEffectSettingsForm"));
         require(settings.form != nullptr, "settings must use the Ant Design form");
+        require(!settings.form->field(QStringLiteral("webcamShape")),
+                "webcam shape lives on the toolbar instead of the effect form");
         settings.duration = settings.form->findChild<adqt::widgets::AdInputNumber*>(
             QStringLiteral("screenRecordingMouseTrailDuration"));
         settings.keyboardSize = settings.form->findChild<adqt::widgets::AdInputNumber*>(
@@ -1289,13 +1385,8 @@ void recordingEffectSettingsModal() {
             "keyboard size must expose pixel bounds and default");
     auto* webcamSize =
         form->findChild<adqt::widgets::AdInputNumber*>(QStringLiteral("screenRecordingWebcamSize"));
-    auto* webcamShape =
-        form->findChild<adqt::widgets::AdSelect*>(QStringLiteral("screenRecordingWebcamShape"));
     webcamSize->setValue(500);
-    webcamShape->setCurrentValue(QStringLiteral("circle"));
-    require(palette.recordingWebcamSize() == 500 &&
-                palette.recordingWebcamShape() == QStringLiteral("circle"),
-            "webcam size and shape apply immediately");
+    require(palette.recordingWebcamSize() == 500, "webcam size applies immediately");
     palette.setRecordingWebcamSize(49);
     require(webcamSize->value() == 50, "webcam size clamps to 50");
     palette.setRecordingWebcamSize(501);
@@ -1335,7 +1426,7 @@ void recordingEffectSettingsModal() {
     }
     const QList<QStringList> rows{
         {QStringLiteral("duration")},
-        {QStringLiteral("webcamSize"), QStringLiteral("webcamShape")},
+        {QStringLiteral("webcamSize")},
         {QStringLiteral("keyboardSize"), QStringLiteral("background")},
         {QStringLiteral("foreground")},
         {QStringLiteral("highlightColor"), QStringLiteral("highlightRadius")},
@@ -1460,14 +1551,9 @@ void recordingEffectSettingsModal() {
                 "highlight radius label and accessible name retranslate in place");
         const auto webcamSizeLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Webcam size");
-        const auto webcamShapeLabel =
-            QCoreApplication::translate("ScreenshotToolPalette", "Webcam shape");
         require(form->field(QStringLiteral("webcamSize"))->label() == webcamSizeLabel &&
-                    webcamSize->accessibleName() == webcamSizeLabel &&
-                    form->field(QStringLiteral("webcamShape"))->label() == webcamShapeLabel &&
-                    webcamShape->accessibleName() == webcamShapeLabel &&
-                    webcamShape->currentValue().toString() == QStringLiteral("circle"),
-                "webcam controls retranslate in place without changing the selected shape");
+                    webcamSize->accessibleName() == webcamSizeLabel,
+                "webcam size label and accessible name retranslate in place");
     }
     require(background->width() == 154 && foreground->width() == 154 &&
                 background->triggerTextVisible() && foreground->triggerTextVisible() &&
@@ -23108,6 +23194,7 @@ int main(int argc, char** argv) {
         recordingCursorOptionsAreIndependentAndLazy();
         recordingKeyboardOptionsAreIndependentAndLazy();
         recordingFollowMouseOptionsAreIndependentAndLazy();
+        recordingWebcamShapeOptionsBindState();
         recordingPostProcessingOptionsBindState();
         recordingEffectSettingsModal();
         recordingControlsRemainLaidOutAcrossStateChanges();
