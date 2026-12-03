@@ -641,6 +641,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     bool handleEnter(QEnterEvent* event);
     bool handleLeave(QEvent* event);
     bool handleWheel(QWheelEvent* event);
+    std::optional<bool> handleFontSizeWheel(const QWheelEvent& event);
     enum class FontWheelTarget { Text, SerialNumber };
     FontWheelTarget fontWheelTarget() const;
     bool stepSerialNumberFontSize(bool increase);
@@ -4301,24 +4302,10 @@ bool SnowCanvasWidget::Impl::handleWheel(QWheelEvent* event) {
         return false;
     }
 
-    const snow_canvas_text_editor_input::FontSizeWheelPlan plan =
-        snow_canvas_text_editor_input::planFontSizeWheel(
-            snow_canvas_text_editor_input::FontSizeWheelRequest{
-                true,
-                textInteraction.session().isDistanceValue() ? SnowCanvasTool::Distance
-                : textInteraction.isActive()                ? SnowCanvasTool::Text
-                                                            : canvasTool(),
-                event->modifiers(),
-                event->pixelDelta().y(),
-                event->angleDelta().y(),
-            });
-    if (plan.matchedToolWheel) {
-        if (!plan.shouldStepFontSize) {
-            return false;
-        }
-        return fontWheelTarget() == FontWheelTarget::SerialNumber
-                   ? stepSerialNumberFontSize(plan.increase)
-                   : stepTextFontSize(plan.increase);
+    if (const auto handled = handleFontSizeWheel(*event)) {
+        if (*handled)
+            event->accept();
+        return *handled;
     }
 
     if (!wheelZoomEnabled()) {
@@ -4334,6 +4321,25 @@ void SnowCanvasWidget::wheelEvent(QWheelEvent* event) {
         return;
     }
     QWidget::wheelEvent(event);
+}
+
+bool SnowCanvasWidget::handleFontSizeWheel(const QWheelEvent& event) {
+    return m_impl->handleFontSizeWheel(event).value_or(false);
+}
+
+std::optional<bool> SnowCanvasWidget::Impl::handleFontSizeWheel(const QWheelEvent& event) {
+    const auto plan = snow_canvas_text_editor_input::planFontSizeWheel({
+        true,
+        textInteraction.session().isDistanceValue() ? SnowCanvasTool::Distance
+        : textInteraction.isActive()                ? SnowCanvasTool::Text
+                                                    : canvasTool(),
+        event.modifiers(),
+        event.pixelDelta().y(),
+        event.angleDelta().y(),
+    });
+    if (!plan.matchedToolWheel)
+        return std::nullopt;
+    return plan.shouldStepFontSize && stepFontSize(plan.increase ? 1 : -1);
 }
 
 // Font-size wheel steps follow the style toolbar source so the wheel and the

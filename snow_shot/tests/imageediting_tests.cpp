@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "canvas_automatic_selection_test_support.h"
+#include "angle_wheel_host_test_support.h"
 #include "screenshot_clipboard_test_output.h"
 #include "physical_key_test_support.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
@@ -1452,6 +1453,91 @@ void verifySharedAnnotationStyles() {
                 "loading shared styles preserves the imported annotations and undo history");
     }
 }
+
+void verifyAnnotationWheelRouting() {
+    using namespace snow_shot::presentation;
+    using Tool = ScreenshotToolPalette::Tool;
+    const auto originalStyles = screenshotCanvasToolStyleDefaults();
+    const snow_shot::storage::ScreenshotToolbarSettings toolbarSettings;
+    const auto originalFilter = toolbarSettings.lastFilterTool();
+    const auto restore = qScopeGuard([&] {
+        static_cast<void>(persistScreenshotCanvasToolStyles(originalStyles));
+        static_cast<void>(toolbarSettings.setLastFilterTool(originalFilter));
+    });
+    require(toolbarSettings.setLastFilterTool(QStringLiteral("rectangle-filter")),
+            "the filter shortcut opens the rectangle filter for this fixture");
+
+    ImageEditingSource image;
+    image.image = QImage(320, 240, QImage::Format_ARGB32_Premultiplied);
+    image.image.fill(Qt::white);
+    image.canvasRect = QRectF(QPointF(), QSizeF(image.image.size()));
+    ImageEditingWindow editor;
+    editor.present(image);
+    QApplication::processEvents();
+    auto* canvas = editor.canvas();
+    auto* palette = editor.palette();
+    const QPointF anchor = canvas->canvasToViewTransform().map(QPointF(120, 100));
+    const auto wheel = [&](int delta = 120, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        QWheelEvent event(anchor, canvas->mapToGlobal(anchor), {}, {0, delta}, Qt::NoButton,
+                          modifiers, Qt::NoScrollPhase, false);
+        event.ignore();
+        QApplication::sendEvent(canvas, &event);
+        require(event.isAccepted(), "the image editor accepts routed wheel input");
+    };
+
+    const auto camera = canvas->canvasToViewTransform();
+    const auto initialZoom = canvas->zoom();
+    const auto checkpoint = editor.document()->checkpoint();
+    require(palette->activateToolShortcut(Tool::Shape), "activate editor shape for wheel input");
+    const auto width = canvas->canvasStyleToolbarState().shapeStyle.strokeWidth;
+    wheel();
+    require(canvas->canvasStyleToolbarState().shapeStyle.strokeWidth == width + 1.0 &&
+                canvas->canvasToViewTransform() == camera &&
+                editor.document()->checkpoint() == checkpoint,
+            "plain wheel increases shape stroke width once and preserves the camera and image");
+
+    require(palette->activateToolShortcut(Tool::RectangleFilter) &&
+                canvas->canvasTool() == SnowCanvasTool::RectangleFilter,
+            "activate editor rectangle filter for wheel input");
+    const auto strength = canvas->canvasStyleToolbarState().filterStyle.strength;
+    wheel(strength > 0.5 ? -120 : 120);
+    require(canvas->canvasStyleToolbarState().filterStyle.strength != strength &&
+                canvas->canvasToViewTransform() == camera,
+            "plain wheel adjusts filter strength while preserving the camera");
+
+    require(palette->activateToolShortcut(Tool::Text), "activate editor text for wheel input");
+    const auto fontSize = canvas->canvasStyleToolbarState().textStyle.fontSize;
+    wheel();
+    require(canvas->canvasStyleToolbarState().textStyle.fontSize > fontSize &&
+                canvas->canvasToViewTransform() == camera,
+            "plain wheel adjusts the text tool's default font size");
+    angle_wheel_host_test_support::click(*canvas, anchor);
+    require(canvas->hasActiveTextEditing(), "start an editor text draft");
+    const auto draftSize = canvas->canvasStyleToolbarState().textStyle.fontSize;
+    wheel();
+    require(canvas->canvasStyleToolbarState().textStyle.fontSize > draftSize &&
+                canvas->canvasToViewTransform() == camera,
+            "an active text draft retains wheel input for its font size");
+
+    require(palette->activateToolShortcut(Tool::Shape), "return to the shape tool");
+    wheel(120, Qt::ControlModifier);
+    require(canvas->zoom() > initialZoom &&
+                QLineF(camera.inverted().map(anchor),
+                       canvas->canvasToViewTransform().inverted().map(anchor))
+                        .length() < 1e-6 &&
+                canvas->canvasStyleToolbarState().shapeStyle.strokeWidth == width + 1.0,
+            "modified wheel falls back to cursor-anchored zoom during shape annotation");
+
+    require(palette->activateToolShortcut(Tool::Move), "return to editor pan mode");
+    const auto beforePanZoom = canvas->zoom();
+    wheel();
+    require(canvas->zoom() > beforePanZoom, "plain wheel zooms when no annotation tool owns it");
+
+    require(palette->activateToolShortcut(Tool::Angle), "activate editor angle for wheel input");
+    canvas->fit();
+    angle_wheel_host_test_support::exercise(
+        *canvas, [&] { return editor.document()->runtime().serializeDocumentSession(); });
+}
 } // namespace
 
 void runImageEditingOcrCopyShortcutTests() {
@@ -1746,6 +1832,10 @@ void runImageEditingTests() {
     }
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-style-only"))) {
         verifySharedAnnotationStyles();
+        return;
+    }
+    if (QApplication::arguments().contains(QStringLiteral("--image-editing-wheel-only"))) {
+        verifyAnnotationWheelRouting();
         return;
     }
     if (QApplication::arguments().contains(QStringLiteral("--image-editing-import-only"))) {

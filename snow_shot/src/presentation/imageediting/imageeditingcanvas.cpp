@@ -10,6 +10,7 @@
 #include <QMouseEvent>
 #include <QEnterEvent>
 #include <QWheelEvent>
+#include <QPointer>
 #include <QKeyEvent>
 #include <QResizeEvent>
 #include <algorithm>
@@ -221,9 +222,16 @@ void ImageEditingCanvas::wheelEvent(QWheelEvent* event) {
         SnowCanvasWidget::wheelEvent(event);
         return;
     }
-    if (!m_recognitionActive && event->modifiers() != Qt::NoModifier && styleWheel &&
-        styleWheel(event))
-        return;
+    if (m_mode == Mode::Draw && !m_recognitionActive) {
+        const QPointer<ImageEditingCanvas> lifetime(this);
+        const bool styleHandled = styleWheel && styleWheel(*event);
+        if (styleHandled || (lifetime && handleFontSizeWheel(*event))) {
+            event->accept();
+            return;
+        }
+        if (!lifetime)
+            return;
+    }
     const auto anchor = canvasToViewTransform().inverted().map(event->position());
     const double steps = event->pixelDelta().isNull() ? event->angleDelta().y() / 120.0
                                                       : event->pixelDelta().y() / 50.0;
