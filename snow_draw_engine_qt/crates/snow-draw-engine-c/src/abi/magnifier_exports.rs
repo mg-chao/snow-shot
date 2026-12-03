@@ -71,6 +71,7 @@ mod tests {
             factor: 2.0,
             connection_type: snow_draw_engine_core::MagnifierConnectionType::Gradient,
             source_outline: true,
+            sharp_magnification: false,
             leader: None,
         };
         for connection in [

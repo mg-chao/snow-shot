@@ -120,6 +120,37 @@ struct SourcePage {
     last_use: u64,
 }
 
+#[derive(Clone, Copy)]
+struct SourceMapping {
+    destination_center: [f64; 2],
+    source_center: [f64; 2],
+    factor: [f64; 2],
+    nearest_neighbor: bool,
+}
+
+impl Default for SourceMapping {
+    fn default() -> Self {
+        Self {
+            destination_center: [0.0; 2],
+            source_center: [0.0; 2],
+            factor: [1.0; 2],
+            nearest_neighbor: false,
+        }
+    }
+}
+
+impl SourceMapping {
+    fn lod(self, pixels_per_source_unit: f64) -> [u8; 2] {
+        if self.nearest_neighbor {
+            // Reduced source levels already blend neighboring pixels.
+            [0; 2]
+        } else {
+            self.factor
+                .map(|factor| source_lod(pixels_per_source_unit * factor))
+        }
+    }
+}
+
 struct PendingSubmission {
     completion: Box<dyn GpuCompletion>,
     _textures: Vec<Texture>,
@@ -2026,15 +2057,20 @@ impl GpuCanvas {
         scale: f32,
         region: Region,
         opacity: f64,
-        mapping: Option<([f64; 2], [f64; 2], [f64; 2])>,
+        mapping: Option<SourceMapping>,
     ) -> Result<()> {
         let Some(source) = source else {
             return Ok(());
         };
         let zoom = frame.camera.zoom * f64::from(scale);
         let [width, height] = source.dimensions();
-        let (destination_center, source_center, factor) =
-            mapping.unwrap_or(([0.0, 0.0], [0.0, 0.0], [1.0, 1.0]));
+        let mapping = mapping.unwrap_or_default();
+        let SourceMapping {
+            destination_center,
+            source_center,
+            factor,
+            nearest_neighbor,
+        } = mapping;
         if factor
             .iter()
             .any(|factor| !factor.is_finite() || *factor <= 0.0)
@@ -2094,7 +2130,12 @@ impl GpuCanvas {
                     scale,
                     region,
                     opacity,
-                    Some((destination, [source_origin.x, source_origin.y], factors)),
+                    Some(SourceMapping {
+                        destination_center: destination,
+                        source_center: [source_origin.x, source_origin.y],
+                        factor: factors,
+                        nearest_neighbor,
+                    }),
                 )?;
                 self.pipeline.as_ref().context("Pipeline missing")?.effect(
                     context,
@@ -2110,15 +2151,7 @@ impl GpuCanvas {
         }
         if source.gpu_texture().is_some() {
             return self.paint_gpu_source(
-                device,
-                context,
-                target,
-                source,
-                frame,
-                scale,
-                region,
-                opacity,
-                (destination_center, source_center, factor),
+                device, context, target, source, frame, scale, region, opacity, mapping,
             );
         }
         let pixels = source
@@ -2162,7 +2195,7 @@ impl GpuCanvas {
         // pixels needed for that view. Reduction is entirely premultiplied GPU
         // box filtering; raw uploads never require a CPU crop or downsample.
         const PAGE: u32 = 512;
-        let lod = factor.map(|factor| source_lod(zoom * units * factor));
+        let lod = mapping.lod(zoom * units);
         let step = lod.map(|lod| 1_u32 << lod);
         let span = step.map(|step| u64::from(PAGE) * u64::from(step));
         let pixel_origin = [
@@ -2232,14 +2265,14 @@ impl GpuCanvas {
                     f64::from(texture.size[0]) * f64::from(step[0]),
                     f64::from(texture.size[1]) * f64::from(step[1]),
                 ];
-                let mut parameters = Parameters::for_target(region.size());
+                let mut parameters =
+                    Parameters::for_image_source(region.size(), opacity, nearest_neighbor);
                 parameters.sample_mapping = [
                     (1.0 / zoom / factor[0] / units / span_pixels[0]) as f32,
                     (1.0 / zoom / factor[1] / units / span_pixels[1]) as f32,
                     ((pixel_origin[0] - f64::from(rect[0])) / span_pixels[0]) as f32,
                     ((pixel_origin[1] - f64::from(rect[1])) / span_pixels[1]) as f32,
                 ];
-                parameters.effect = [17.0, 0.0, 0.0, opacity as f32];
                 parameters.gap = [
                     (image_start.x * scale as f64 - region.x as f64) as f32,
                     (image_start.y * scale as f64 - region.y as f64) as f32,
@@ -3168,11 +3201,12 @@ impl GpuCanvas {
             scale,
             region,
             1.0,
-            Some((
-                [body.center_x, body.center_y],
-                [lens.source_center.x, lens.source_center.y],
-                [lens.factor, lens.factor],
-            )),
+            Some(SourceMapping {
+                destination_center: [body.center_x, body.center_y],
+                source_center: [lens.source_center.x, lens.source_center.y],
+                factor: [lens.factor; 2],
+                nearest_neighbor: lens.sharp_magnification,
+            }),
         )?;
         let mut parameters = Parameters::for_target(region.size());
         parameters.effect = [13.0, 0.0, 0.0, body.opacity as f32];

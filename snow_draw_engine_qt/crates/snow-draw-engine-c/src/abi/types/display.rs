@@ -149,7 +149,8 @@ pub struct SnowMagnifierGeometry {
     pub magnification_factor: f64,
     pub connection_type: SnowMagnifierConnectionType,
     pub source_outline: u8,
-    pub reserved: [u8; 3],
+    pub sharp_magnification: u8,
+    pub reserved: [u8; 2],
 }
 
 #[repr(C)]

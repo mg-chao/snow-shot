@@ -1263,6 +1263,10 @@
             <translation>Shape</translation>
         </message>
         <message>
+            <source>Sharp magnification</source>
+            <translation>Sharp magnification</translation>
+        </message>
+        <message>
             <source>Show QR code</source>
             <translation>Show QR code</translation>
         </message>

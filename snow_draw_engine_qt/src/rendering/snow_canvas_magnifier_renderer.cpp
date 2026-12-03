@@ -686,7 +686,6 @@ void drawCompositedLayers(QPainter& painter, const QList<SourceLayer>& layers,
         {
             QPainter layersPainter(&scratch);
             snow_canvas_renderer::copyPainterFontAndHints(layersPainter, painter);
-            layersPainter.setRenderHint(QPainter::SmoothPixmapTransform, true);
             layersPainter.setCompositionMode(QPainter::CompositionMode_SourceOver);
             layersPainter.setClipRect(QRect(0, 0, tile.width(), tile.height()));
             layersPainter.setWorldTransform(
@@ -885,7 +884,7 @@ void render(QPainter& painter, const SceneDisplayInfo& displayInfo, const SnowCa
                                       destinationCenter.x() - geometry.source_center_x * scale,
                                       destinationCenter.y() - geometry.source_center_y * scale);
         painter.save();
-        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, geometry.sharp_magnification == 0);
         const auto plan = samplingPlan(*sources, sourceToView, painter.deviceTransform(),
                                        viewPath.boundingRect(), visible);
         if (!plan.exposedLayers.isEmpty()) {

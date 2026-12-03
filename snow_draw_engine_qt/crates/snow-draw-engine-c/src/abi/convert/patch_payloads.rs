@@ -217,7 +217,8 @@ pub(crate) fn snow_scene_display_item_from_rust(
             magnification_factor: item.factor,
             connection_type: item.connection_type.into(),
             source_outline: u8::from(item.source_outline),
-            reserved: [0; 3],
+            sharp_magnification: u8::from(item.sharp_magnification),
+            reserved: [0; 2],
         };
         if let Some(leader) = &item.leader {
             let arrow = snow_scene_display_item_from_rust(

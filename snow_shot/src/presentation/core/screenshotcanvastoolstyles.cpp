@@ -205,6 +205,7 @@ QJsonObject magnifierValue(const SnowCanvasMagnifierStyle& style) {
     putDouble(&value, QStringLiteral("factor"), style.factor);
     putEnum(&value, QStringLiteral("connection_type"), style.connectionType);
     value.insert(QStringLiteral("source_outline"), style.sourceOutline);
+    value.insert(QStringLiteral("sharp_magnification"), style.sharpMagnification);
     putEnum(&value, QStringLiteral("leader_arrowhead"), style.leaderArrowhead);
     putDouble(&value, QStringLiteral("arrow_ratio"),
               snowCanvasNormalizeArrowRatio(style.arrowRatio));
@@ -224,6 +225,7 @@ void readMagnifierValue(const QJsonObject& object, SnowCanvasMagnifierStyle* sty
     // complete preference object before applying any appearance properties.
     style->connectionType = connectionType;
     style->sourceOutline = object.value(QStringLiteral("source_outline")).toBool();
+    style->sharpMagnification = object.value(QStringLiteral("sharp_magnification")).toBool();
     readEnum(object, QStringLiteral("shape"), static_cast<int>(SnowCanvasRectangleShape::Diamond),
              &style->shape);
     QColor color;

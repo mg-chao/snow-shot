@@ -876,6 +876,7 @@ pub struct MagnifierDisplayItem {
     pub factor: f64,
     pub connection_type: snow_draw_engine_core::MagnifierConnectionType,
     pub source_outline: bool,
+    pub sharp_magnification: bool,
     pub leader: Option<ArrowDisplayItem>,
 }
 

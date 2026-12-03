@@ -512,7 +512,8 @@ pub struct SnowMagnifierStyle {
     pub factor: f64,
     pub connection_type: SnowMagnifierConnectionType,
     pub source_outline: u8,
-    pub reserved: [u8; 3],
+    pub sharp_magnification: u8,
+    pub reserved: [u8; 2],
     pub leader_arrowhead: SnowArrowhead,
     pub corner_radii: SnowCornerRadii,
     pub arrow_ratio: f64,
@@ -531,7 +532,8 @@ pub const SNOW_MAGNIFIER_STYLE_PROPERTY_LEADER_ARROWHEAD: u32 = 32;
 pub const SNOW_MAGNIFIER_STYLE_PROPERTY_CORNER_RADII: u32 = 64;
 pub const SNOW_MAGNIFIER_STYLE_PROPERTY_ARROW_RATIO: u32 = 128;
 pub const SNOW_MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE: u32 = 256;
-pub const SNOW_MAGNIFIER_STYLE_PROPERTY_ALL: u32 = 511;
+pub const SNOW_MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION: u32 = 1 << 9;
+pub const SNOW_MAGNIFIER_STYLE_PROPERTY_ALL: u32 = (1 << 10) - 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -228,6 +228,8 @@ inline void snowCanvasMergeStyle(SnowCanvasMagnifierStyle& target,
         target.connectionType = value.connectionType;
     if (properties & SnowCanvasMagnifierStylePropertySourceOutline)
         target.sourceOutline = value.sourceOutline;
+    if (properties & SnowCanvasMagnifierStylePropertySharpMagnification)
+        target.sharpMagnification = value.sharpMagnification;
     if (properties & SnowCanvasMagnifierStylePropertyLeaderArrowhead)
         target.leaderArrowhead = value.leaderArrowhead;
     if (properties & SnowCanvasMagnifierStylePropertyCornerRadius)

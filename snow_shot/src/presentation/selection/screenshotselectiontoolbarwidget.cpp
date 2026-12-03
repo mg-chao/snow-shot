@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotselectiontoolbarwidget.h"
 
+#include "antd_icons.h"
 #include "screenshotselectiontoolbarwidgets.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/overlayslider.h"
@@ -39,6 +40,7 @@
 #include <array>
 
 namespace {
+namespace outlined_icons = adqt::icons::antd::outlined;
 namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
 namespace toolbar_widgets = screenshot_selection_toolbar;
 using adqt::widgets::AdPopover;
@@ -160,7 +162,7 @@ void setMouseTransparentForWidget(QWidget* widget, bool transparent) {
 struct ScreenshotSelectionToolbarWidget::EffectSliderPopover : QObject {
     EffectSliderPopover(ScreenshotSelectionToolbarWidget& toolbar, QLabel* trigger, Field field)
         : popup(trigger), editor(new OverlaySlider(field == Field::Radius
-                                                       ? custom_outlined_icons::SelectionRadius()
+                                                       ? outlined_icons::RadiusSetting()
                                                        : custom_outlined_icons::SelectionShadow())),
           m_toolbar(toolbar), m_field(field) {
         const bool radius = field == Field::Radius;
@@ -1311,8 +1313,7 @@ void ScreenshotSelectionToolbarWidget::updateIconPixmaps() {
     if (m_radiusLabel != nullptr) {
         auto* valueLabel = static_cast<SelectionToolbarValueLabel*>(m_radiusLabel);
         valueLabel->setLeadingIcon(toolbar_widgets::renderToolbarIcon(
-            m_radiusLabel, custom_outlined_icons::SelectionRadius(),
-            toolbar_widgets::panelTextColor()));
+            m_radiusLabel, outlined_icons::RadiusSetting(), toolbar_widgets::panelTextColor()));
         valueLabel->setFixedSize(valueLabel->sizeHint());
     }
 

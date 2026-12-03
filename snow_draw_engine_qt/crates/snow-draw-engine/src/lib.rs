@@ -40,11 +40,11 @@ pub use snow_draw_engine_editor::{
     EditorViewportState, FILTER_STYLE_PROPERTY_ALL, FilterStyle, HistoryState,
     MAGNIFIER_STYLE_PROPERTY_ALL, MAGNIFIER_STYLE_PROPERTY_ARROW_RATIO,
     MAGNIFIER_STYLE_PROPERTY_CONNECTION_TYPE, MAGNIFIER_STYLE_PROPERTY_CORNER_RADII,
-    MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE, MagnifierStyle, RectangleShapeStyle, SelectionBounds,
-    SelectionRectState, SerialNumberStyle, SerialNumberToolbarState, ShapeKind, ShapeStyle,
-    ShapeStylePatch, SnapGuideTargets, StyleToolbarSource, StyleToolbarState,
-    TEXT_STYLE_ALL_PROPERTIES, TextCommitTarget, TextDraftCommit, TextLayoutOverride, TextStyle,
-    validate_angle_style, validate_magnifier_style,
+    MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION, MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE,
+    MagnifierStyle, RectangleShapeStyle, SelectionBounds, SelectionRectState, SerialNumberStyle,
+    SerialNumberToolbarState, ShapeKind, ShapeStyle, ShapeStylePatch, SnapGuideTargets,
+    StyleToolbarSource, StyleToolbarState, TEXT_STYLE_ALL_PROPERTIES, TextCommitTarget,
+    TextDraftCommit, TextLayoutOverride, TextStyle, validate_angle_style, validate_magnifier_style,
 };
 pub use snow_draw_engine_interaction::*;
 

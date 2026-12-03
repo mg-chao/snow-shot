@@ -110,6 +110,7 @@ fn rotated_magnifier_bridge_and_source_outline_preserve_pristine_sampling() -> R
         factor: 2.0,
         connection_type: snow_draw_engine_core::MagnifierConnectionType::None,
         source_outline: false,
+        sharp_magnification: false,
         leader: None,
     };
     let mut scene = scene(

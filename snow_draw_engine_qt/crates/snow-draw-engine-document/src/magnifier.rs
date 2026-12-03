@@ -24,6 +24,8 @@ pub struct MagnifierData {
     pub factor: f64,
     pub connection_type: MagnifierConnectionType,
     pub source_outline: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sharp_magnification: bool,
     pub leader_arrowhead: Option<Arrowhead>,
     #[serde(
         default = "snow_draw_engine_core::arrow::default_arrow_ratio",
@@ -58,6 +60,7 @@ impl Default for MagnifierData {
             factor: 2.0,
             connection_type: MagnifierConnectionType::Gradient,
             source_outline: true,
+            sharp_magnification: false,
             leader_arrowhead: None,
             arrow_ratio: 1.0,
             corner_radii: default_corner_radii(),

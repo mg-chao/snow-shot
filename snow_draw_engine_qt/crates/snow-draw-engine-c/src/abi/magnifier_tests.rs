@@ -23,6 +23,14 @@ fn magnifier_abi_layout_tool_and_all_arrowheads_round_trip() {
         24
     );
     assert_eq!(std::mem::offset_of!(SnowMagnifierStyle, source_outline), 28);
+    assert_eq!(
+        std::mem::offset_of!(SnowMagnifierStyle, sharp_magnification),
+        29
+    );
+    assert_eq!(
+        std::mem::offset_of!(SnowMagnifierGeometry, sharp_magnification),
+        45
+    );
     assert_eq!(std::mem::size_of::<SnowMagnifierGeometry>(), 48);
     assert_eq!(
         std::mem::offset_of!(SnowMagnifierGeometry, connection_type),
@@ -72,6 +80,7 @@ fn magnifier_abi_layout_tool_and_all_arrowheads_round_trip() {
             let style = SnowMagnifierStyle {
                 connection_type,
                 source_outline,
+                sharp_magnification: 1 - source_outline,
                 ..Default::default()
             };
             assert_eq!(SnowMagnifierStyle::from(MagnifierStyle::from(style)), style);
@@ -153,6 +162,10 @@ fn magnifier_ffi_invalid_values_and_selected_intent_leave_defaults_unchanged() {
             },
             SnowMagnifierStyle {
                 stroke_width: 72.1,
+                ..Default::default()
+            },
+            SnowMagnifierStyle {
+                sharp_magnification: 2,
                 ..Default::default()
             },
             SnowMagnifierStyle {
@@ -327,6 +340,7 @@ fn magnifier_scene_bridge_preserves_source_and_complete_straight_leader_geometry
         let style = SnowMagnifierStyle {
             leader_arrowhead: head,
             arrow_ratio: 0.5 + f64::from(raw % 6) * 0.5,
+            sharp_magnification: (raw % 2) as u8,
             connection_type: SnowMagnifierConnectionType::LeaderLine,
             ..Default::default()
         };
@@ -336,7 +350,8 @@ fn magnifier_scene_bridge_preserves_source_and_complete_straight_leader_geometry
                 style.into(),
                 SNOW_MAGNIFIER_STYLE_PROPERTY_LEADER_ARROWHEAD
                     | SNOW_MAGNIFIER_STYLE_PROPERTY_ARROW_RATIO
-                    | SNOW_MAGNIFIER_STYLE_PROPERTY_CONNECTION_TYPE,
+                    | SNOW_MAGNIFIER_STYLE_PROPERTY_CONNECTION_TYPE
+                    | SNOW_MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION,
                 false,
             )
             .unwrap();
@@ -360,6 +375,10 @@ fn magnifier_scene_bridge_preserves_source_and_complete_straight_leader_geometry
             SnowMagnifierConnectionType::LeaderLine
         );
         assert_eq!(view.magnifier.source_outline, 1);
+        assert_eq!(
+            view.magnifier.sharp_magnification,
+            style.sharp_magnification
+        );
         assert_eq!((view.center_x, view.center_y), (200.0, 0.0));
         assert_eq!(
             (

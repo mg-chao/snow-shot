@@ -135,6 +135,13 @@ impl Parameters {
             ..Default::default()
         }
     }
+
+    pub fn for_image_source(size: [u32; 2], opacity: f64, nearest_neighbor: bool) -> Self {
+        Self {
+            effect: [17.0, f32::from(nearest_neighbor), 0.0, opacity as f32],
+            ..Self::for_target(size)
+        }
+    }
 }
 
 pub(crate) struct Pipeline {

@@ -774,7 +774,8 @@ typedef struct SnowMagnifierStyle {
     double factor;
     SnowMagnifierConnectionType connection_type;
     uint8_t source_outline;
-    uint8_t reserved[3];
+    uint8_t sharp_magnification;
+    uint8_t reserved[2];
     SnowArrowhead leader_arrowhead;
     SnowCornerRadii corner_radii;
     double arrow_ratio;
@@ -788,7 +789,8 @@ typedef struct SnowMagnifierStyle {
 #define SNOW_MAGNIFIER_STYLE_PROPERTY_CORNER_RADII (1u << 6)
 #define SNOW_MAGNIFIER_STYLE_PROPERTY_ARROW_RATIO (1u << 7)
 #define SNOW_MAGNIFIER_STYLE_PROPERTY_SOURCE_OUTLINE (1u << 8)
-#define SNOW_MAGNIFIER_STYLE_PROPERTY_ALL ((1u << 9) - 1u)
+#define SNOW_MAGNIFIER_STYLE_PROPERTY_SHARP_MAGNIFICATION (1u << 9)
+#define SNOW_MAGNIFIER_STYLE_PROPERTY_ALL ((1u << 10) - 1u)
 
 typedef struct SnowStyleToolbarState {
     SnowStyleToolbarSource source;
@@ -1452,7 +1454,8 @@ typedef struct SnowMagnifierGeometry {
     double magnification_factor;
     SnowMagnifierConnectionType connection_type;
     uint8_t source_outline;
-    uint8_t reserved[3];
+    uint8_t sharp_magnification;
+    uint8_t reserved[2];
 } SnowMagnifierGeometry;
 
 typedef struct SnowSceneDisplayItem {

@@ -137,6 +137,7 @@ void magnifierStylePatchesAndSynchronization() {
     style.factor = 7.3;
     style.connectionType = SnowCanvasMagnifierConnectionType::None;
     style.sourceOutline = false;
+    style.sharpMagnification = true;
     style.leaderArrowhead = SnowCanvasArrowhead::CrowfootOneOrMany;
     style.arrowRatio = 2.3;
     style.cornerRadii = {3, 6, 9, 12};
@@ -169,6 +170,10 @@ void magnifierStylePatchesAndSynchronization() {
     after.styleToolbarState.magnifier_style.source_outline = 1;
     require(snow_canvas_state::diffSnapshots(before, after).styleToolbarChanged,
             "source outline changes synchronize the toolbar independently");
+    before = after;
+    after.styleToolbarState.magnifier_style.sharp_magnification = 0;
+    require(snow_canvas_state::diffSnapshots(before, after).styleToolbarChanged,
+            "sampling changes synchronize the toolbar independently");
     before = after;
     after.styleToolbarState.magnifier_style.corner_radii.bottom_right = 15;
     require(snow_canvas_state::diffSnapshots(before, after).styleToolbarChanged,

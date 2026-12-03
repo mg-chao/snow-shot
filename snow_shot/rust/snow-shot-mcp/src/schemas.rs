@@ -902,6 +902,7 @@ struct MagnifierStylePatch {
     factor: Option<MagnifierFactor>,
     connection_type: Option<MagnifierConnectionType>,
     source_outline: Option<bool>,
+    sharp_magnification: Option<bool>,
     leader_arrowhead: Option<Arrowhead>,
     arrow_ratio: Option<ArrowRatio>,
     corner_radius: Option<CornerRadius>,
@@ -1700,7 +1701,7 @@ mod tests {
                             name,
                             Some(json!({owner:"owned", "expected_revision":1,
                         "target":"magnifier", "style":{"connection_type":connection,
-                        "source_outline":outline}}))
+                        "source_outline":outline, "sharp_magnification":!outline}}))
                         )
                         .is_ok(),
                         "{name}: {connection}/{outline}"
@@ -1715,6 +1716,7 @@ mod tests {
                 json!({"connection_type":"unsupported"}),
                 json!({"connection_type":2}),
                 json!({"source_outline":1}),
+                json!({"sharp_magnification":1}),
                 json!({"fill":[0,0,0,255]}),
                 json!({"leader_arrowhead":"unsupported"}),
                 json!({"arrow_ratio":0.4}),
