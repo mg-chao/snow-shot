@@ -1902,6 +1902,46 @@ void fileEncodingsCoalesceAndNormalizeOptions() {
     }
 }
 
+void automaticSaveRetriesANameTakenDuringEncoding() {
+    QTemporaryDir output;
+    require(output.isValid(), "create an automatic save destination");
+    const auto write = [](const QString& path, QByteArrayView contents) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+               file.write(contents.data(), contents.size()) == contents.size();
+    };
+    const auto read = [](const QString& path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+    const auto occupied = output.filePath(QStringLiteral("Race_1.png"));
+    require(write(output.filePath(QStringLiteral("Race.png")), "existing"),
+            "force automatic save to choose a numbered filename");
+
+    QImage image(48, 32, QImage::Format_RGBA8888);
+    image.fill(Qt::cyan);
+    auto rows = snow_shot::image_codec::srgbRowSource(image);
+    const auto readRows = rows.readRows;
+    rows.backingImage = {};
+    rows.readRegion = {};
+    bool placed = false;
+    rows.readRows = [&](int first, int count, qsizetype stride, uchar* data, qsizetype capacity) {
+        if (!placed) {
+            require(write(occupied, "batch export"), "take the candidate while encoding");
+            placed = true;
+        }
+        return readRows(first, count, stride, data, capacity);
+    };
+    auto saved = ScreenshotImageFileService::saveAutomatically(
+        rows, {output.path()}, ScreenshotImageFileFormat::Png, QStringLiteral("Race"),
+        QDateTime::currentDateTime(), {}, {}, {}, true);
+    require(placed && saved.succeeded() && read(occupied) == "batch export" &&
+                saved.path == output.filePath(QStringLiteral("Race_2.png")) &&
+                QImage(saved.path).pixelColor(0, 0) == Qt::cyan && saved.reader &&
+                saved.reader->readAll() == read(saved.path),
+            "automatic save retries the filename with its completed bytes and retained reader");
+}
+
 void stagedFilesPublishExclusivelyWithBoundedFallback() {
     QTemporaryDir directory;
     const QString source = directory.filePath(QStringLiteral("source"));
@@ -1928,10 +1968,16 @@ void stagedFilesPublishExclusivelyWithBoundedFallback() {
         file.close();
         require(file.remove(), "published fixture can be removed independently");
         int checkpoints = 0;
+        bool visibleDuringCopy = false;
         require(!screenshot_export_file_transfer::publishExclusive(
-                    source, destination, [&] { return ++checkpoints >= 3; }, &error, false) &&
-                    !QFileInfo::exists(destination),
-                "mid-copy cancellation removes only our partial destination");
+                    source, destination,
+                    [&] {
+                        visibleDuringCopy |= QFileInfo::exists(destination);
+                        return ++checkpoints >= 4;
+                    },
+                    &error, false) &&
+                    !visibleDuringCopy && !QFileInfo::exists(destination),
+                "the destination is private throughout a cancellable fallback copy");
         require(QFileInfo(source).size() == bytes.size(), "cancelled transfer preserves staging");
     }
 }
@@ -4523,6 +4569,8 @@ int main(int argc, char** argv) {
             encodersScanOpacityOnlyWhenNeeded();
             sharedEncodingsCoverNativeAndConvertedImages();
             fileEncodingsCoalesceAndNormalizeOptions();
+            stagedFilesPublishExclusivelyWithBoundedFallback();
+            automaticSaveRetriesANameTakenDuringEncoding();
             diagnostics.shutdown();
             return EXIT_SUCCESS;
         }
@@ -4660,6 +4708,7 @@ int main(int argc, char** argv) {
         clipboardFilesReleaseDestroyedReceivers();
         clipboardFilesUseTemporaryStorageAndKeepExportOptions();
         automaticSavesUseRequestedEncoding();
+        automaticSaveRetriesANameTakenDuringEncoding();
         configuredAutomaticDirectoryResolvesInTheSaveWorker();
         saveDirectoryTemplatesUseRequestTime();
         clipboardUsesConfiguredCompression();

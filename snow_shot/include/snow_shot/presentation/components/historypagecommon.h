@@ -12,6 +12,7 @@
 #include <QVector>
 #include <functional>
 
+class QAction;
 class QBoxLayout;
 class QLabel;
 class QWidget;
@@ -73,6 +74,7 @@ void copyImagePath(const QString& path, QWidget* parent);
 void configureDateFilter(adqt::widgets::AdDateRangePicker* filter);
 void configurePagination(adqt::widgets::AdPagination* pagination, int pageSize);
 void configureSelectionAction(adqt::widgets::AdButton* button, bool destructive);
+void updateBatchExportActions(QAction* copy, QAction* save, bool enabled);
 void configureDeleteConfirmation(adqt::widgets::AdPopconfirm* confirmation);
 void applyTextTheme(const TextControls& controls, const styles::ThemeColorScheme& scheme);
 void applyEntryDescriptionFont(QLabel* label, const styles::ThemeColorScheme& scheme);

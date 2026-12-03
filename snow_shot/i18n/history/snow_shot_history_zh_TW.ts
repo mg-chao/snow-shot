@@ -13,6 +13,41 @@
         </message>
     </context>
     <context>
+        <name>HistoryBatchExport</name>
+        <message>
+            <source>Batch export finished</source>
+            <translation>批次匯出完成</translation>
+        </message>
+        <message>
+            <source>Copy files to clipboard</source>
+            <translation>複製檔案到剪貼簿</translation>
+        </message>
+        <message>
+            <source>Exporting selected images…</source>
+            <translation>正在匯出選取的影像…</translation>
+        </message>
+        <message>
+            <source>Save as file</source>
+            <translation>儲存為檔案</translation>
+        </message>
+        <message>
+            <source>Save selected images</source>
+            <translation>儲存選取的影像</translation>
+        </message>
+        <message>
+            <source>Succeeded %1. Failed %2.</source>
+            <translation>成功 %1 項，失敗 %2 項。</translation>
+        </message>
+        <message>
+            <source>The clipboard changed before the files could be copied</source>
+            <translation>檔案複製完成前，剪貼簿內容已變更</translation>
+        </message>
+        <message>
+            <source>The image could not be loaded</source>
+            <translation>無法載入影像</translation>
+        </message>
+    </context>
+    <context>
         <name>HistoryEntryWidget</name>
         <message>
             <source>%1 x %2 px</source>
@@ -2364,10 +2399,6 @@ Files:
         <message>
             <source>The new content could not be loaded</source>
             <translation>無法載入新內容</translation>
-        </message>
-        <message>
-            <source>The output directory could not be created</source>
-            <translation>無法建立輸出目錄</translation>
         </message>
         <message>
             <source>The pinned image copy could not be started</source>

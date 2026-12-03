@@ -152,6 +152,8 @@ struct ResizeResourceEstimate final {
                                       snow::image::Format expectedFormat);
 [[nodiscard]] QImage decodeFile(const QString& path, snow::image::Format expectedFormat);
 [[nodiscard]] QImage decodeFileBgra(const QString& path, snow::image::Format expectedFormat);
+[[nodiscard]] bool validatePngFile(const QString& path, QSize expectedSize,
+                                   const AnimationCancellationCheck& cancelled);
 [[nodiscard]] bool inspectFile(const QString& path, snow::image::Format expectedFormat,
                                const QSize& expectedSize);
 

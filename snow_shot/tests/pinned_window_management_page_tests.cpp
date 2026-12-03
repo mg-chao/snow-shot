@@ -20,6 +20,7 @@
 #include "history_sticky_selection_test_support.h"
 #include "history_viewport_test_support.h"
 #include "history_drag_test_support.h"
+#include "physical_key_test_support.h"
 #include "pinned_animation_fixtures.h"
 #include "snowimageqtcodec.h"
 #include <QElapsedTimer>
@@ -133,6 +134,7 @@ class Fixture final : public PinnedWindowManagementDataSource {
 
 void pinnedCardDragCancellation() {
     using namespace history_drag_test;
+    using history_drag_test::mouse;
     Fixture source;
     storage::PinnedWindowSummary item;
     item.id = QStringLiteral("delayed");
@@ -190,6 +192,7 @@ void pinnedCardDragCancellation() {
 
 void pinnedCardDragsMatchFullPreviews() {
     using namespace history_drag_test;
+    using history_drag_test::mouse;
     auto& repository = storage::ApplicationStorage::instance().pinnedWindows();
     const auto animation =
         image_codec::decodeAnimationSource(pinned_animation_fixtures::images().first().bytes);
@@ -902,6 +905,84 @@ void activatePinnedMenuAction(QMenu* menu, QAction* action) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void batchFileActionsExportSelection() {
+    using snow_shot::presentation::HistoryBatchExportAction;
+    using snow_shot::presentation::HistoryBatchExportRequest;
+    Fixture fixture;
+    for (int index = 0; index < 12; ++index) {
+        storage::PinnedWindowSummary item;
+        item.id = QStringLiteral("export-%1").arg(index);
+        item.groupId = index % 2 ? QStringLiteral("first") : QStringLiteral("second");
+        item.activitySequence = static_cast<quint64>(index) + 1;
+        item.createdUtc = QDateTime::currentDateTimeUtc();
+        fixture.items.append(item);
+    }
+    PinnedWindowManagementPageWidget page(&fixture, nullptr);
+    page.resize(980, 900);
+    page.show();
+    QCoreApplication::processEvents();
+    auto* trigger =
+        page.findChild<adqt::widgets::AdButton*>(QStringLiteral("pinnedManagementBatchActions"));
+    auto* pagination =
+        page.findChild<adqt::widgets::AdPagination*>(QStringLiteral("pinnedManagementPagination"));
+    require(trigger && pagination && !trigger->isEnabled(), "export requires a pin selection");
+    const auto select = [&](int pageNumber, const QString& id) {
+        pagination->setCurrentPage(pageNumber);
+        QCoreApplication::processEvents();
+        for (auto* row : page.findChildren<QFrame*>(QStringLiteral("pinnedManagementRecord"))) {
+            if (row->property("recordId").toString() == id) {
+                row->findChild<adqt::widgets::AdCheckbox*>()->setChecked(true);
+                return;
+            }
+        }
+        require(false, "the requested pin is visible on this page");
+    };
+    select(2, fixture.items[1].id);
+    QList<HistoryBatchExportRequest> requests;
+    QObject::connect(&page, &PinnedWindowManagementPageWidget::batchExportRequested, &page,
+                     [&](const auto& request) { requests.append(request); });
+    const auto openMenu = [&] {
+        trigger->click();
+        QCoreApplication::processEvents();
+        auto* menu = page.findChild<adqt::widgets::AdContextMenu*>(
+            QStringLiteral("pinnedManagementBatchActionsMenu"));
+        require(menu && menu->isPopupVisible(), "open the pinned Batch actions menu");
+        return menu;
+    };
+    auto* menu = openMenu();
+    auto* save = menu->findChild<QAction*>(QStringLiteral("pinnedManagementBatchSave"));
+    require(save && save->isEnabled() && save->text() == QStringLiteral("Save as file"),
+            "save supports a single pin");
+    activatePinnedMenuAction(menu, save);
+    require(requests.size() == 1 &&
+                requests.first().action == HistoryBatchExportAction::SaveAsFile &&
+                std::get<QStringList>(requests.first().entries) == QStringList{fixture.items[1].id},
+            "save dispatches the selected pin");
+
+    select(1, fixture.items[10].id);
+    menu = openMenu();
+    auto* pin = menu->findChild<QAction*>(QStringLiteral("pinnedManagementBatchPin"));
+    auto* copy = menu->findChild<QAction*>(QStringLiteral("pinnedManagementBatchCopyFiles"));
+    save = menu->findChild<QAction*>(QStringLiteral("pinnedManagementBatchSave"));
+    require(pin && !pin->isEnabled() && copy && copy->isEnabled() && save && save->isEnabled(),
+            "mixed pin groups support both export actions");
+    QTranslator translator;
+    require(translator.load(QStringLiteral(":/i18n/snow_shot_zh_TW.qm")),
+            "load the translated pin export actions");
+    QCoreApplication::installTranslator(&translator);
+    QEvent languageChange(QEvent::LanguageChange);
+    QApplication::sendEvent(&page, &languageChange);
+    require(copy->text() == translator.translate("HistoryBatchExport", "Copy files to clipboard") &&
+                save->text() == translator.translate("HistoryBatchExport", "Save as file"),
+            "open pin export actions retranslate");
+    QCoreApplication::removeTranslator(&translator);
+    activatePinnedMenuAction(menu, copy);
+    require(requests.size() == 2 && requests.last().action == HistoryBatchExportAction::CopyFiles &&
+                std::get<QStringList>(requests.last().entries) ==
+                    QStringList{fixture.items[10].id, fixture.items[1].id},
+            "copy dispatches pins across pages and groups in record order");
+}
+
 void batchPinRequiresSingleGroup() {
     Fixture fixture;
     for (int index = 0; index < 2; ++index) {
@@ -979,14 +1060,16 @@ void batchPinUsesExistingShowForEveryState() {
     int stitched = 0;
     QObject::connect(&page, &PinnedWindowManagementPageWidget::stitchImagesRequested, &page,
                      [&](const auto&) { ++stitched; });
-    QKeyEvent open(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    PhysicalKeyEvent open(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
     QApplication::sendEvent(trigger, &open);
     QCoreApplication::processEvents();
     QPointer<adqt::widgets::AdContextMenu> menu = page.findChild<adqt::widgets::AdContextMenu*>(
         QStringLiteral("pinnedManagementBatchActionsMenu"));
-    require(menu && menu->isPopupVisible() && !menu->nativeMenuEnabled() &&
-                menu->actions().size() == 2 && stitched == 0 && fixture.shownIds.isEmpty(),
-            "keyboard opens pinned Batch Actions without dispatch");
+    require(menu, "keyboard creates the pinned Batch Actions menu");
+    require(menu->isPopupVisible() && !menu->nativeMenuEnabled(),
+            "keyboard opens the pinned widget Batch Actions menu");
+    require(menu->actions().size() == 4 && stitched == 0 && fixture.shownIds.isEmpty(),
+            "opening the pinned menu presents four commands without dispatching one");
     auto* stitch = menu->actions()[0];
     auto* pin = menu->actions()[1];
     require(stitch->text() == QStringLiteral("Stitch images") &&
@@ -1317,6 +1400,13 @@ int main(int argc, char** argv) {
                 .initialize({directory.path(), directory.path(), 30000})
                 .success,
             "isolated storage");
+    if (application.arguments().contains(QStringLiteral("--batch-export-only"))) {
+        batchPinRequiresSingleGroup();
+        batchPinUsesExistingShowForEveryState();
+        batchFileActionsExportSelection();
+        storage::ApplicationStorage::instance().shutdown();
+        return 0;
+    }
     pinnedPreviewsShareWorkAndCancelSubscribers();
     if (application.arguments().contains(QStringLiteral("--thumbnail-work-only"))) {
         storage::ApplicationStorage::instance().shutdown();
@@ -1362,6 +1452,7 @@ int main(int argc, char** argv) {
     pinnedImageStitchingSelectionKeepsRecordOrder();
     batchPinRequiresSingleGroup();
     batchPinUsesExistingShowForEveryState();
+    batchFileActionsExportSelection();
     if (QApplication::arguments().contains(QStringLiteral("--collage-only"))) {
         storage::ApplicationStorage::instance().shutdown();
         return 0;

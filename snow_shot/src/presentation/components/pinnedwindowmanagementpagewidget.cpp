@@ -713,6 +713,11 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
             m_batchPinAction =
                 menu->addItem(QString(), presentation::icons::custom::outlined::PinToScreen());
             m_batchPinAction->setObjectName(QStringLiteral("pinnedManagementBatchPin"));
+            m_batchCopyFilesAction = menu->addItem(QString(), outlined_icons::Copy());
+            m_batchCopyFilesAction->setObjectName(QStringLiteral("pinnedManagementBatchCopyFiles"));
+            m_batchSaveAction =
+                menu->addItem(QString(), presentation::icons::custom::outlined::Save());
+            m_batchSaveAction->setObjectName(QStringLiteral("pinnedManagementBatchSave"));
             updateBatchActions();
             connect(m_batchStitchAction, &QAction::triggered, this, [this] {
                 const QStringList selected = selectedRecordIds();
@@ -722,6 +727,15 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
             connect(m_batchPinAction, &QAction::triggered, this, [this] {
                 if (m_source && selectedGroupId())
                     m_source->showRecords(selectedRecordIds());
+            });
+            using presentation::HistoryBatchExportAction;
+            connect(m_batchCopyFilesAction, &QAction::triggered, this, [this] {
+                emit batchExportRequested(
+                    {HistoryBatchExportAction::CopyFiles, selectedRecordIds()});
+            });
+            connect(m_batchSaveAction, &QAction::triggered, this, [this] {
+                emit batchExportRequested(
+                    {HistoryBatchExportAction::SaveAsFile, selectedRecordIds()});
             });
             return menu;
         },
@@ -1236,12 +1250,20 @@ std::optional<QString> PinnedWindowManagementPageWidget::selectedGroupId() const
     return groupId;
 }
 
+void PinnedWindowManagementPageWidget::setBatchExportBusy(bool busy) {
+    m_batchExportBusy = busy;
+    updateBatchActions();
+}
+
 void PinnedWindowManagementPageWidget::updateBatchActions() {
-    m_batchActionsButton->setEnabled(!m_selected.isEmpty());
+    const bool hasSelection = !m_selected.isEmpty();
+    m_batchActionsButton->setEnabled(hasSelection);
+    history_page::updateBatchExportActions(m_batchCopyFilesAction, m_batchSaveAction,
+                                           hasSelection && !m_batchExportBusy);
     if (m_batchStitchAction) {
         m_batchStitchAction->setText(tr("Stitch images"));
         m_batchStitchAction->setToolTip(m_batchStitchAction->text());
-        m_batchStitchAction->setEnabled(!m_selected.isEmpty());
+        m_batchStitchAction->setEnabled(hasSelection);
     }
     if (m_batchPinAction) {
         const bool singleGroup = selectedGroupId().has_value();

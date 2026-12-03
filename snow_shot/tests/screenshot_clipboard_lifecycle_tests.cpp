@@ -165,6 +165,62 @@ void clipboardFilesOutlivePublications() {
     }
 }
 
+void fileUrlCommitsRetainOnlyTransferredFiles() {
+    QTemporaryDir root;
+    require(root.isValid(), "clipboard cache fixture root must be available");
+    snow_shot::storage::ClipboardFileCache cache(root.path());
+    auto* clipboard = QApplication::clipboard();
+    for (bool transfer : {false, true}) {
+        auto directory = cache.createDirectory(nullptr);
+        require(bool(directory), "clipboard export directory must be available");
+        const QString path = QDir(directory->path()).filePath(QStringLiteral("image.png"));
+        QFile file(path);
+        require(file.open(QIODevice::WriteOnly) && file.write("image") == 5,
+                "clipboard file fixture must be writable");
+        file.close();
+
+        auto receiver = std::make_unique<QObject>();
+        QEventLoop loop;
+        const auto id = ScreenshotClipboardService::reservePublication(clipboard);
+        const QList<QUrl> urls{QUrl::fromLocalFile(path)};
+        if (transfer) {
+            QObject::connect(
+                clipboard, &QClipboard::dataChanged, &loop,
+                [&] {
+                    require(clipboard->mimeData()->urls() == urls && QFileInfo::exists(path),
+                            "the clipboard reader must see a live export file");
+                    receiver.reset();
+                    clipboard->setText(QStringLiteral("newer copy"));
+                    loop.quit();
+                },
+                Qt::SingleShotConnection);
+        }
+        bool completed = false;
+        const auto handle = ScreenshotClipboardService::commitFileUrls(
+            transfer ? clipboard : nullptr, receiver.get(), urls, id,
+            [&](auto result) {
+                require(!transfer && result.failure ==
+                                         ScreenshotClipboardCommitFailure::ClipboardUnavailable,
+                        "an unavailable clipboard must fail the transfer");
+                completed = true;
+                loop.quit();
+            },
+            [directory = std::shared_ptr(std::move(directory))] { directory->retain(); });
+        require(handle.isValid() && QFileInfo::exists(path),
+                "pending publication must keep the staged export alive");
+        QTimer::singleShot(2000, &loop, &QEventLoop::quit);
+        loop.exec();
+        require(handle.isFinished(), "file URL publication must finish");
+        if (transfer) {
+            require(!receiver && !completed && QFileInfo::exists(path),
+                    "observed files must survive reentrant receiver destruction and replacement");
+        } else {
+            require(completed && !QFileInfo::exists(path),
+                    "publication failure must remove the staged file");
+        }
+    }
+}
+
 void clipboardFilesSurviveReplacementAndApplicationExit() {
     QTemporaryDir directory;
     require(directory.isValid(), "shutdown clipboard fixture must be available");
@@ -643,6 +699,7 @@ int main(int argc, char** argv) {
     receiverDestroyedDuringMimePreparation();
     abandonedReceiversReleaseInputsAndFinishHandles();
     clipboardFilesOutlivePublications();
+    fileUrlCommitsRetainOnlyTransferredFiles();
     clipboardFilesSurviveReplacementAndApplicationExit();
     failedCommitsFinishHandles();
 #ifdef Q_OS_WIN

@@ -116,6 +116,54 @@ void workingBytesGateJobsWithoutOccupyingWorkers() {
             "an oversized job releases admission for its follower");
 }
 
+void discoveredWorkingBytesRetryAfterContention() {
+    const bool concurrent = QThread::idealThreadCount() > 1;
+    ScreenshotExportCoordinator coordinator(5000, qint64{8});
+    QObject receiver;
+    auto gate = std::make_shared<QSemaphore>();
+    const auto release = qScopeGuard([&] { gate->release(); });
+
+    const auto blocker = coordinator.submit(
+        &receiver, ScreenshotExportCoordinator::Priority::Foreground,
+        [gate](const auto&) {
+            gate->acquire();
+            return ScreenshotExportTaskResult{};
+        },
+        [](auto) {}, 6);
+    require(blocker.isValid(), "admit the first job");
+
+    auto attempts = std::make_shared<std::atomic_int>(0);
+    int completions = 0;
+    const auto measured = coordinator.submit(
+        &receiver, ScreenshotExportCoordinator::Priority::Foreground,
+        [attempts, &coordinator](const auto& cancel) {
+            ++*attempts;
+            if (!cancel.reserveWorkingBytes(9))
+                return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Source,
+                                                           {});
+            require(coordinator.activeWorkingBytes() == 9,
+                    "account for the discovered peak before allocating");
+            return ScreenshotExportTaskResult{};
+        },
+        [&](auto result) {
+            require(result.succeeded(), "a discovered peak can still run by itself");
+            ++completions;
+        },
+        1);
+    require(measured.isValid(), "admit the initially small job");
+    if (concurrent) {
+        require(processUntil([&] {
+                    return attempts->load() == 1 && coordinator.activeWorkingBytes() == 6;
+                }) &&
+                    completions == 0 && coordinator.pendingJobCount() == 2,
+                "a blocked reservation releases its worker without reporting a failure");
+    }
+    gate->release();
+    require(processUntil([&] { return completions == 1; }) &&
+                attempts->load() == (concurrent ? 2 : 1) && coordinator.activeWorkingBytes() == 0,
+            "the work retries once when needed and delivers a single result");
+}
+
 void completionRunsOnceOnGuiThread() {
     ScreenshotExportCoordinator coordinator;
     QObject receiver;
@@ -836,6 +884,7 @@ int main(int argc, char** argv) {
         completionRunsOnceOnGuiThread();
         receiverAffinityDoesNotMoveCoordinatorCompletion();
         workingBytesGateJobsWithoutOccupyingWorkers();
+        discoveredWorkingBytesRetryAfterContention();
         cancellationPropagates();
         destroyedReceiverSuppressesCompletion();
         queueAndWorkerBoundsAreEnforced();

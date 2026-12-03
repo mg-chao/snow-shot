@@ -7,6 +7,7 @@
 
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/globalmousetypes.h"
+#include "snow_shot/presentation/historybatchexportrequest.h"
 #include "snow_shot/presentation/windowgeometrymemory.h"
 #include "snow_shot/storage/capturehistorytypes.h"
 
@@ -46,6 +47,7 @@ class MainWindow : public QMainWindow {
     void showAppPermissions(const QString& permissionId = {});
     void showScreenshotHistory();
     void showPinToScreenManagement();
+    void trackHistoryBatchExport(QObject& session);
     void openTranslationPage();
     void showTranslation(const QString& text);
 
@@ -57,6 +59,8 @@ class MainWindow : public QMainWindow {
     globalMouseDragRequested(snow_shot::presentation::settings::SettingsGlobalMouseAction action);
     void screenshotHistoryEditRequested(const QString& recordId);
     void imageDragRequested(QObject* gesture, const QImage& image);
+    void
+    historyBatchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void screenshotHistoryPinRequested(const QString& recordId);
     void screenshotHistoryStitchImagesRequested(
         const QVector<snow_shot::storage::CaptureHistoryRecord>& records);

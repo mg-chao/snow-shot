@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_COMPONENTS_CONTENTCARDWIDGET_H
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_CONTENTCARDWIDGET_H
 
+#include "snow_shot/presentation/historybatchexportrequest.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 #include "snow_shot/storage/capturehistorytypes.h"
@@ -44,6 +45,7 @@ class ContentCardWidget final : public QFrame {
     void showTranslation(const QString& text);
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void setSkinMaskOpacity(qreal opacity);
+    void trackHistoryBatchExport(QObject& session);
     void retranslateUi();
 
   signals:
@@ -57,6 +59,8 @@ class ContentCardWidget final : public QFrame {
     globalMouseDragRequested(snow_shot::presentation::settings::SettingsGlobalMouseAction action);
     void screenshotHistoryEditRequested(const QString& recordId);
     void imageDragRequested(QObject* gesture, const QImage& image);
+    void
+    historyBatchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void screenshotHistoryPinRequested(const QString& recordId);
     void screenshotHistoryStitchImagesRequested(
         const QVector<snow_shot::storage::CaptureHistoryRecord>& records);
@@ -80,12 +84,14 @@ class ContentCardWidget final : public QFrame {
     void destroyActivePage();
     void handleCommand(const snow_shot::presentation::settings::SettingsCommand& command);
     void updateBackgroundBrush();
+    void updateHistoryBatchExportActions();
 
     const snow_shot::presentation::settings::SettingsRegistry& m_registry;
     snow_shot::presentation::settings::SettingsRuntimeSession& m_runtimeSession;
     SnowShotApiClient* m_translationClient = nullptr;
     QStackedWidget* m_stack = nullptr;
     QPointer<QWidget> m_activePage;
+    QPointer<QObject> m_historyBatchExport;
     QString m_activePageId;
     snow_shot::presentation::settings::SettingsLocation m_currentLocation;
     snow_shot::presentation::styles::ThemeColorScheme m_colorScheme;

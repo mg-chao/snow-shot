@@ -20,6 +20,7 @@
 class QClipboard;
 class QMimeData;
 class QObject;
+class QUrl;
 struct ScreenshotClipboardPayloadTestAccess;
 struct ScreenshotClipboardCommitState;
 struct ScreenshotClipboardCommitScopeState;
@@ -180,6 +181,12 @@ class ScreenshotClipboardService final {
     [[nodiscard]] static ScreenshotClipboardCommitHandle
     commitMimeData(QClipboard* clipboard, QObject* receiver, QMimeData* mimeData,
                    PublicationId publicationId, CommitCompletion completion);
+    // The transfer callback keeps staged files alive during attempts and runs if their URLs reach
+    // the clipboard or a synchronous reader, even if the receiver is destroyed during the write.
+    [[nodiscard]] static ScreenshotClipboardCommitHandle
+    commitFileUrls(QClipboard* clipboard, QObject* receiver, const QList<QUrl>& urls,
+                   PublicationId publicationId, CommitCompletion completion,
+                   std::function<void()> transferred);
     [[nodiscard]] static bool publish(QClipboard* clipboard, ScreenshotClipboardPayload payload);
     [[nodiscard]] static bool publishImage(QClipboard* clipboard, const QImage& image,
                                            ScreenshotImageEncodingOptions encoding = {});
@@ -187,7 +194,8 @@ class ScreenshotClipboardService final {
   private:
     static ScreenshotClipboardCommitHandle
     startMimeCommit(QClipboard* clipboard, QObject* receiver, std::unique_ptr<QMimeData> mime,
-                    PublicationId id, CommitCompletion completion, bool immediate);
+                    PublicationId id, CommitCompletion completion, bool immediate,
+                    std::function<void()> filesTransferred = {});
     static bool claimPublication(PublicationId id) {
         auto latest = s_latestPublicationId.load(std::memory_order_acquire);
         while (id > latest) {
