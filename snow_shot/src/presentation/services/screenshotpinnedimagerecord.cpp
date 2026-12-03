@@ -121,6 +121,8 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
     result.contentPixelSize = appearance->pixels;
     result.outputOpacity = appearance->opacity;
     result.resultStyle = appearance->style;
+    if (!options.ignoreScale)
+        result.upscalingMode = preparation.upscalingMode;
     bool needsDrawingDonor = false;
     if (!record.animationSource && !record.canvasSession.isEmpty()) {
         SnowCanvasRuntime validator;

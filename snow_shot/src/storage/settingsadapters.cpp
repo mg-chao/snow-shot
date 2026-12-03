@@ -3039,6 +3039,19 @@ bool PinToScreenSettings::setTextBackgroundColor(const QColor& value) const {
     return setColorValue(QStringLiteral("pin_to_screen/text_background_color"), value);
 }
 
+QString PinToScreenSettings::imageScalingEffect() const {
+    return cache().value(QStringLiteral("pin_to_screen/image_scaling_effect")).toString();
+}
+
+bool PinToScreenSettings::setImageScalingEffect(const QString& value) const {
+    return cache().setValue(QStringLiteral("pin_to_screen/image_scaling_effect"), value);
+}
+
+Qt::TransformationMode PinToScreenSettings::imageUpscalingMode() const {
+    return imageScalingEffect() == QStringLiteral("sharp") ? Qt::FastTransformation
+                                                           : Qt::SmoothTransformation;
+}
+
 bool PinToScreenSettings::showBorderByDefault() const {
     return cache().value(QStringLiteral("pin_to_screen/show_border_by_default")).toBool(true);
 }

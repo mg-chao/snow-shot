@@ -30319,6 +30319,12 @@ int main(int argc, char* argv[]) {
             pinnedImageStitchingTextAndDeferredContent();
             return 0;
         }
+        if (app.arguments().contains(QStringLiteral("--image-scaling-only"))) {
+            pinnedImageScalingEffect();
+            pinnedRecognitionOverlayScalingEffect();
+            pinnedAnimationAndTextScalingEffect();
+            return 0;
+        }
         if (app.arguments().contains(QStringLiteral("--export-snapshot-only"))) {
             pinnedExportProcessingOptions();
             pinnedDrawingSurvivesChangingOrientation();

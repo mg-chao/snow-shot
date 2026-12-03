@@ -784,13 +784,13 @@ void builtInCatalogIsCompleteAndValid() {
         }
     }
 #ifdef Q_OS_MACOS
-    require(sectionCount == 57, "macOS includes permissions and merged storage and desktop groups");
+    require(sectionCount == 58, "macOS includes permissions and merged storage and desktop groups");
 #elif defined(Q_OS_WIN)
     require(
-        sectionCount == 58,
+        sectionCount == 59,
         "Windows includes the context menu shortcut category with capture and recording groups");
 #else
-    require(sectionCount == 57,
+    require(sectionCount == 58,
             "catalog includes capture and recording groups with merged storage and desktop groups");
 #endif
     // Verify platform membership directly; shared features have their own binding and metadata
@@ -2314,24 +2314,29 @@ void builtInCatalogIsCompleteAndValid() {
     const auto& pinSection =
         *catalog.section(QStringLiteral("pinned-windows"), QStringLiteral("pin-to-screen"));
     const auto* pinPage = catalog.page(QStringLiteral("pinned-windows"));
-    require(
-        pinPage != nullptr && pinPage->sections.size() == 4 &&
-            pinPage->sections.at(0).id == QStringLiteral("pin-to-screen-settings") &&
-            pinPage->sections.at(0).title.translated() == QStringLiteral("Interaction") &&
-            pinPage->sections.at(0).items.size() == 14 &&
-            pinPage->sections.at(0).items.at(4).id ==
-                QStringLiteral("pin-to-screen.auto-resize-window") &&
-            pinPage->sections.at(0).items.at(5).id ==
-                QStringLiteral("pin-to-screen.ignore-image-processing-on-export") &&
-            pinPage->sections.at(1).id == pinSection.id &&
-            pinSection.title.translated() == QStringLiteral("Window interface") &&
-            pinPage->sections.at(3).id == QStringLiteral("pin-to-screen-toolbar") &&
-            pinPage->sections.at(3).title.translated() == QStringLiteral("Action toolbar") &&
-            pinPage->sections.at(3).items.size() == 1 &&
-            pinPage->sections.at(3).items.constFirst().id == pinnedEditor->id &&
-            pinSection.reset == settings::SettingsSectionReset::PinToScreen &&
-            pinPage->sections.at(3).reset == settings::SettingsSectionReset::PinToScreenToolbar,
-        "pinned settings separate interaction, window interface, text style and action toolbar");
+    require(pinPage != nullptr && pinPage->sections.size() == 5 &&
+                pinPage->sections.at(0).id == QStringLiteral("pin-to-screen-settings") &&
+                pinPage->sections.at(0).title.translated() == QStringLiteral("Interaction") &&
+                pinPage->sections.at(0).items.size() == 14 &&
+                pinPage->sections.at(0).items.at(4).id ==
+                    QStringLiteral("pin-to-screen.auto-resize-window") &&
+                pinPage->sections.at(0).items.at(5).id ==
+                    QStringLiteral("pin-to-screen.ignore-image-processing-on-export") &&
+                pinPage->sections.at(1).id == pinSection.id &&
+                pinSection.title.translated() == QStringLiteral("Window interface") &&
+                pinPage->sections.at(2).id == QStringLiteral("pin-to-screen-text-style") &&
+                pinPage->sections.at(3).id == QStringLiteral("pin-to-screen-image-rendering") &&
+                pinPage->sections.at(3).title.translated() == QStringLiteral("Image rendering") &&
+                pinPage->sections.at(3).reset ==
+                    settings::SettingsSectionReset::PinImageRendering &&
+                pinPage->sections.at(3).items.size() == 1 &&
+                pinPage->sections.at(4).id == QStringLiteral("pin-to-screen-toolbar") &&
+                pinPage->sections.at(4).title.translated() == QStringLiteral("Action toolbar") &&
+                pinPage->sections.at(4).items.size() == 1 &&
+                pinPage->sections.at(4).items.constFirst().id == pinnedEditor->id &&
+                pinSection.reset == settings::SettingsSectionReset::PinToScreen &&
+                pinPage->sections.at(4).reset == settings::SettingsSectionReset::PinToScreenToolbar,
+            "pinned settings place Image rendering between Text style and Action toolbar");
     const auto& pinRegistry = settings::builtInSettingsRegistry();
     for (const auto& section : pinPage->sections) {
         const auto& fields = pinRegistry.fieldsForReset(section.reset);
@@ -2342,6 +2347,13 @@ void builtInCatalogIsCompleteAndValid() {
         }
     }
     const settings::SettingsSearchIndex pinSearch(pinRegistry);
+    const auto scalingResults = pinSearch.search(QStringLiteral("image scaling effect"));
+    require(
+        !scalingResults.isEmpty() &&
+            scalingResults.constFirst().location ==
+                settings::SettingsLocation{pinPage->id, pinPage->sections.at(3).id,
+                                           QStringLiteral("pin-to-screen.image-scaling-effect")},
+        "image scaling search opens the control in Image rendering");
     const auto pinnedToolbarResults = pinSearch.search(QStringLiteral("custom pinned toolbar"));
     require(!pinnedToolbarResults.isEmpty() &&
                 pinnedToolbarResults.constFirst().location ==

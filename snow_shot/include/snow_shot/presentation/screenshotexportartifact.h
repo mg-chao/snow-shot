@@ -50,6 +50,7 @@ struct ScreenshotPinnedViewportExportSource final {
         prepareRecognitionOverlay = {};
     // Drawing objects remain in displayed pin coordinates when orientation is omitted.
     QTransform documentToCanvas = {};
+    Qt::TransformationMode upscalingMode = Qt::SmoothTransformation;
 };
 
 // A styled crop retains the full composition domain and its original pixel phase.

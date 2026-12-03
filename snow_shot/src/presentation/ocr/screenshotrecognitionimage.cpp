@@ -13,13 +13,26 @@
 bool paintScreenshotRecognitionOverlay(QPainter& painter,
                                        const ScreenshotRecognitionImageSnapshot& snapshot,
                                        const QTransform& canvasToPainter,
-                                       const std::function<bool()>& cancelled) {
+                                       const std::function<bool()>& cancelled,
+                                       std::optional<Qt::TransformationMode> upscalingMode) {
     const auto stopped = [&] { return cancelled && cancelled(); };
     if (stopped())
         return false;
     if (!snapshot.filteredImage.isNull() && snapshot.filteredCanvasRect.isValid()) {
         painter.save();
         painter.setTransform(snapshot.filteredToCanvas * canvasToPainter, true);
+        if (upscalingMode) {
+            const auto device = painter.deviceTransform();
+            // Measure along the raster axes so a quarter turn keeps each extent with its source.
+            const QSizeF targetPixels(
+                snapshot.filteredCanvasRect.width() * std::hypot(device.m11(), device.m12()),
+                snapshot.filteredCanvasRect.height() * std::hypot(device.m21(), device.m22()));
+            const QSize sourcePixels = snapshot.filteredImage.size();
+            const bool smooth = targetPixels.toSize() != sourcePixels &&
+                                !snowCanvasUsesNearestNeighborForUpscaling(
+                                    *upscalingMode, sourcePixels, targetPixels);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
+        }
         painter.drawImage(snapshot.filteredCanvasRect, snapshot.filteredImage);
         painter.restore();
     }

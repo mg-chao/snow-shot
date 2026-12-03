@@ -56,11 +56,11 @@ void pinnedTextStyleSettings() {
     settings::SettingsRuntimeSession session(settings::builtInSettingsRegistry(), backend);
     const auto* page =
         settings::builtInSettingsRegistry().catalog().page(QStringLiteral("pinned-windows"));
-    require(page && page->sections.size() == 4 &&
+    require(page && page->sections.size() == 5 &&
                 page->sections.at(2).id == QStringLiteral("pin-to-screen-text-style") &&
                 page->sections.at(2).items.size() == 5 &&
                 page->sections.at(2).reset == settings::SettingsSectionReset::PinTextStyle,
-            "Text Style is a separate five-control section before Action Toolbar");
+            "Text Style is a separate five-control section before Image rendering");
     require(stored.textMaximumWidth() == 1024 && stored.textFontSize() == 16 &&
                 stored.textFontFamily().isEmpty() && !stored.textColor().isValid() &&
                 !stored.textBackgroundColor().isValid(),
@@ -411,10 +411,12 @@ void mouseWheelStepSettings() {
     const auto duplicate = std::find_if(items.cbegin(), items.cend(), [](const auto& item) {
         return item.id == QStringLiteral("pin-to-screen.duplicate-content-action");
     });
-    require(duplicate != items.cend() && std::distance(duplicate, items.cend()) >= 3 &&
-                (duplicate + 1)->id == QStringLiteral("pin-to-screen.mouse-wheel-opacity-step") &&
-                (duplicate + 2)->id == QStringLiteral("pin-to-screen.mouse-wheel-zoom-step"),
-            "opacity and zoom step sliders immediately follow the duplicate content setting");
+    require(duplicate != items.cend() && std::distance(duplicate, items.cend()) >= 4 &&
+                (duplicate + 1)->id ==
+                    QStringLiteral("pin-to-screen.shake-window-to-hide-others") &&
+                (duplicate + 2)->id == QStringLiteral("pin-to-screen.mouse-wheel-opacity-step") &&
+                (duplicate + 3)->id == QStringLiteral("pin-to-screen.mouse-wheel-zoom-step"),
+            "opacity and zoom step sliders follow the shake setting in Interaction");
     require(stored.mouseWheelOpacityStep() == 5 && stored.mouseWheelZoomStep() == 10,
             "wheel defaults preserve five-point opacity and ten-point zoom steps");
     for (const auto binding : {settings::SettingsSliderBinding::PinMouseWheelOpacityStep,

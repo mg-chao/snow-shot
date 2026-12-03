@@ -578,6 +578,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     [[nodiscard]] bool animatedImage() const;
     void showContextMenu(const QPoint& globalPosition);
     void updateCanvasViewport();
+    void updateImageUpscalingMode();
     void updateBorderOutline();
     void updateTransparentLayer();
     void updateChildStackingOrder();

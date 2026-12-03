@@ -1103,6 +1103,8 @@ ScreenshotPinnedWindow::ScreenshotPinnedWindow(QWidget* parent)
                 [this](const QString& key, const QJsonValue& value) {
                     if (key == QStringLiteral("pin_to_screen/mouse_wheel_zoom_mode"))
                         m_mouseWheelZoomMode = value.toString();
+                    if (key == QStringLiteral("pin_to_screen/image_scaling_effect"))
+                        updateImageUpscalingMode();
                     if (key ==
                         QStringLiteral("pin_to_screen/text_selection_on_recognition_results")) {
                         synchronizeHiddenTextSelection();
@@ -2449,6 +2451,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
     }
     invalidatePendingCopy();
     m_liveSource = config.liveSource;
+    updateImageUpscalingMode();
     m_persistenceEnabled = !isLiveWindow();
     m_selectionPersistenceDirty = false;
     m_persistenceRemovalRequested = false;
@@ -4781,6 +4784,13 @@ void ScreenshotPinnedWindow::updateTransparentLayer() {
                                              PinnedTransparentLayerMode::ClickThrough);
 }
 
+void ScreenshotPinnedWindow::updateImageUpscalingMode() {
+    if (!m_closing && m_screenshotRenderer)
+        m_screenshotRenderer->setPinnedImageUpscalingMode(
+            isLiveWindow() ? Qt::SmoothTransformation
+                           : snow_shot::storage::PinToScreenSettings().imageUpscalingMode());
+}
+
 void ScreenshotPinnedWindow::updateCanvasViewport() {
     // Applying a group resize synchronously resizes both shell and canvas. Their resize
     // events still see the old group scale. The controller refreshes once placement is known.
@@ -6840,7 +6850,7 @@ ScreenshotPinnedWindow::cachedPinnedExportSource(ScreenshotPinnedViewportExportS
     stream << !request.textAnnotations.empty();
     stream << revision << request.backgroundCanvasRect << request.contentPixelSize
            << encodeScreenshotResultStyle(request.resultStyle) << request.outputOpacity
-           << request.documentToCanvas;
+           << request.documentToCanvas << static_cast<qint32>(request.upscalingMode);
     if (!m_pinnedRenderCache) {
         m_pinnedRenderCache = std::make_unique<PinnedRenderCache>();
         m_pinnedRenderCache->revision = revision;
@@ -7018,6 +7028,8 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
                                             : m_runtime.smartEraseSnapshot(),
         appearance->opacity,
     };
+    if (!options.ignoreScale)
+        request.upscalingMode = snow_shot::storage::PinToScreenSettings().imageUpscalingMode();
     request.visibleCanvasRect = background.crop;
     request.documentToCanvas = background.displayedToExportCanvas;
     if (!request.documentToCanvas.isIdentity() && !animatedImage() && !recognitionImage &&

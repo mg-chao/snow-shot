@@ -58,6 +58,241 @@ void requirePinnedExportPixels(const QImage& image, const QImage& expected, cons
     require(!pixels.isNull() && pixels == expected, message);
 }
 
+QImage pinnedScalingTestImage() {
+    QImage image(96, 72, QImage::Format_ARGB32_Premultiplied);
+    QPainter painter(&image);
+    painter.fillRect(image.rect(), Qt::black);
+    for (int x = 1; x < image.width(); x += 2)
+        painter.fillRect(x, 0, 1, image.height(), Qt::white);
+    painter.end();
+    return image;
+}
+
+QImage pinnedScalingCanvasImage(ScreenshotPinnedWindow& window) {
+    auto* canvas = window.findChild<SnowCanvasWidget*>();
+    require(canvas, "the pin has a paintable canvas");
+    const auto canvasRect = window.persistenceSnapshot().contentCanvasRect;
+    const auto view = canvas->canvasToViewTransform().mapRect(canvasRect);
+    const auto painted = canvas->grab();
+    const auto dpr = painted.devicePixelRatio();
+    const QRect target((view.topLeft() * dpr).toPoint(), (view.size() * dpr).toSize());
+    require(painted.rect().contains(target) && target.width() > 8 && target.height() > 8,
+            "the grabbed canvas contains the complete test raster");
+    return painted.toImage().copy(target);
+}
+
+bool pinnedScalingHasBlendedStripe(const QImage& image) {
+    require(image.width() > 8 && image.height() > 8, "inspect the interior of an exported stripe");
+    for (int x = 4; x < image.width() - 4; ++x) {
+        const int red = qRed(image.pixel(x, image.height() / 2));
+        if (red > 0 && red < 255)
+            return true;
+    }
+    return false;
+}
+
+void pinnedImageScalingEffect() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    const snow_shot::storage::PinToScreenSettings settings;
+    const auto previous = settings.imageScalingEffect();
+    const auto restore = qScopeGuard([&] { settings.setImageScalingEffect(previous); });
+    require(settings.setImageScalingEffect(QStringLiteral("smooth")), "begin in Smooth mode");
+    const auto stripes = pinnedScalingTestImage();
+    PinnedSelectionFixture fixture;
+    auto& pin = fixture.add({35, 50}, stripes.size(), [&](auto& config) {
+        config.creationSource = snow_shot::storage::PinnedWindowCreationSource::Screenshot;
+        config.imageSource = ScreenshotImageSource::fromImage(stripes, config.canvasSourceRect);
+    });
+    const auto exportPixels = [&] {
+        return pinnedExportSnapshotPixels(Access::viewportExport(pin), pin);
+    };
+    Access::applyFractionalScale(pin, 200);
+    const auto smoothSnapshot = pin.stitchingSnapshot();
+    require(pinnedScalingHasBlendedStripe(pinnedScalingCanvasImage(pin)),
+            "Smooth enlarges the source with blended pixels on screen");
+    auto* canvas = pin.findChild<SnowCanvasWidget*>();
+    PaintEventCounter paints(*canvas);
+    require(settings.setImageScalingEffect(QStringLiteral("sharp")), "enable Sharp on an open pin");
+    translation_tests::waitUntil([&] { return paints.count() > 0; },
+                                 "changing sampling schedules a canvas repaint");
+    require(!pinnedScalingHasBlendedStripe(pinnedScalingCanvasImage(pin)),
+            "Sharp preserves the original stripe colors on screen");
+    const auto sharpSnapshot = pin.stitchingSnapshot();
+    ScreenshotExportArtifact smoothArtifact(smoothSnapshot.source);
+    ScreenshotExportArtifact sharpArtifact(sharpSnapshot.source);
+    QImage smoothPng, sharpPng;
+    const auto decodePng = [](QImage& target) {
+        return [&target](const ScreenshotExportEncodingResult& result) {
+            require(result.succeeded(), "the snapshot encodes to PNG");
+            target = QImage::fromData(result.image.bytes(), "PNG");
+        };
+    };
+    require(smoothArtifact.requestCanonicalPng(&pin, decodePng(smoothPng)) &&
+                sharpArtifact.requestCanonicalPng(&pin, decodePng(sharpPng)),
+            "encode snapshots from opposite sides of the setting change concurrently");
+    translation_tests::waitUntil([&] { return !smoothPng.isNull() && !sharpPng.isNull(); },
+                                 "both encoded snapshots finish");
+    require(pinnedScalingHasBlendedStripe(smoothPng), "a captured snapshot retains Smooth");
+    const auto enlarged = exportPixels();
+    requirePinnedExportPixels(enlarged, stripes.scaled(stripes.size() * 2),
+                              "Sharp exports exactly the nearest-neighbor enlargement");
+    requirePinnedExportPixels(sharpPng, enlarged, "Sharp gets its own encoded pixels");
+
+    Access::applyFractionalScale(pin, 50);
+    const auto sharpReduction = exportPixels();
+    const auto sharpReductionDisplay = pinnedScalingCanvasImage(pin);
+    require(settings.setImageScalingEffect(QStringLiteral("smooth")), "compare Smooth reduction");
+    require(pinnedScalingHasBlendedStripe(sharpReduction) &&
+                pinnedScalingHasBlendedStripe(sharpReductionDisplay) &&
+                exportPixels() == sharpReduction &&
+                pinnedScalingCanvasImage(pin) == sharpReductionDisplay,
+            "both modes use identical smooth sampling for reductions");
+    Access::applyFractionalScale(pin, 100);
+    requirePinnedExportPixels(exportPixels(), stripes, "Smooth preserves source pixels at 1:1");
+    require(settings.setImageScalingEffect(QStringLiteral("sharp")), "check Sharp at source scale");
+    requirePinnedExportPixels(exportPixels(), stripes, "Sharp preserves source pixels at 1:1");
+
+    require(
+        !Access::applyAnnotationTransaction(
+             pin,
+             R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[58,49,20,16],"style":{"filter":"inversion","strength":1}}]})")
+             .isEmpty(),
+        "add a filter so the canvas presents its retained source-grid scene");
+    Access::applyFractionalScale(pin, 137.5);
+    const auto sharpFiltered = exportPixels();
+    require(!pinnedScalingHasBlendedStripe(pinnedScalingCanvasImage(pin)) &&
+                !pinnedScalingHasBlendedStripe(sharpFiltered),
+            "a filtered pin and its export use Sharp sampling at fractional zoom");
+    require(settings.setImageScalingEffect(QStringLiteral("smooth")) &&
+                pinnedScalingHasBlendedStripe(pinnedScalingCanvasImage(pin)) &&
+                pinnedScalingHasBlendedStripe(exportPixels()),
+            "the retained filtered scene and its export also honor Smooth");
+    require(settings.setImageScalingEffect(QStringLiteral("sharp")), "export the Sharp crop");
+    require(Access::crop(pin, QRectF(12, 8, 40, 32)), "crop the filtered pin");
+    const auto sharpCrop = exportPixels();
+    require(!pinnedScalingHasBlendedStripe(sharpCrop), "a clipped export retains Sharp sampling");
+    const auto record = pin.persistenceSnapshot();
+    const auto prepared = captureScreenshotPinnedRenderPreparation(&pin);
+    requirePinnedExportPixels(
+        snow_shot::presentation::renderScreenshotPinnedImageRecord(record, prepared).image,
+        sharpCrop, "open and saved pins share the sampling policy");
+    const auto unscaled = pinnedRenderedSnapshot(pin, ScreenshotPinnedRenderMode::SourceResolution);
+    requirePinnedExportPixels(pinnedExportSnapshotPixels(
+                                  std::make_shared<ScreenshotExportArtifact>(unscaled.source), pin),
+                              stripes.copy(12, 8, 40, 32),
+                              "source-resolution export preserves the crop's original pixels");
+
+    ScreenshotPinnedViewportExportSource styled{
+        {}, stripes, QRectF(stripes.rect()), stripes.size() * 2, {}, {}};
+    styled.visibleCanvasRect = QRectF(12, 8, 40, 32);
+    styled.resultStyle.cornerRadius = 6;
+    styled.upscalingMode = Qt::FastTransformation;
+    const auto plan = screenshotPinnedViewportRenderPlan(styled);
+    require(plan && plan->contentPixelRect,
+            "the styled crop exercises bounded background projection");
+    requirePinnedExportPixels(renderScreenshotPinnedViewport(styled), enlarged.copy(24, 16, 80, 64),
+                              "a styled viewport retains the full projection's Sharp pixels");
+}
+
+void pinnedRecognitionOverlayScalingEffect() {
+    const auto stripes = pinnedScalingTestImage().copy(0, 0, 96, 32);
+    for (const auto& orientation : {QTransform{}, QTransform().rotate(90)}) {
+        const auto oriented = stripes.transformed(orientation);
+        QImage background(oriented.size(), stripes.format());
+        background.fill(Qt::black);
+        ScreenshotPinnedViewportExportSource source{
+            {}, background, QRectF(background.rect()), background.size(), {}, {}};
+        auto& overlay = source.recognitionOverlay.emplace();
+        overlay.filteredImage = stripes;
+        overlay.filteredCanvasRect = QRectF(stripes.rect());
+        overlay.filteredToCanvas =
+            QImage::trueMatrix(orientation, stripes.width(), stripes.height());
+
+        const auto render = [&](const QSize& size, Qt::TransformationMode mode) {
+            source.contentPixelSize = size;
+            source.upscalingMode = mode;
+            return renderScreenshotPinnedViewport(source);
+        };
+        const auto hasBlendedStripe = [&](const QImage& image) {
+            return pinnedScalingHasBlendedStripe(image.transformed(orientation.inverted()));
+        };
+
+        const auto enlarged = oriented.size() * 2;
+        require(hasBlendedStripe(render(enlarged, Qt::SmoothTransformation)),
+                "Smooth blends enlarged OCR overlay pixels");
+        requirePinnedExportPixels(render(enlarged, Qt::FastTransformation),
+                                  oriented.scaled(enlarged),
+                                  "Sharp preserves nearest-neighbor OCR overlay pixels");
+
+        const auto reduced = oriented.size() / 2;
+        const auto smoothReduction = render(reduced, Qt::SmoothTransformation);
+        require(hasBlendedStripe(smoothReduction), "Smooth blends reduced OCR overlay pixels");
+        requirePinnedExportPixels(render(reduced, Qt::FastTransformation), smoothReduction,
+                                  "Sharp also smooths reduced OCR overlay pixels");
+        requirePinnedExportPixels(render(oriented.size(), Qt::SmoothTransformation), oriented,
+                                  "OCR exports preserve source pixels at 1:1");
+    }
+}
+
+void pinnedAnimationAndTextScalingEffect() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    const snow_shot::storage::PinToScreenSettings settings;
+    const auto previous = settings.imageScalingEffect();
+    const auto restore = qScopeGuard([&] { settings.setImageScalingEffect(previous); });
+    const auto checkEnlargement = [&](ScreenshotPinnedWindow& pin, const QImage& original,
+                                      const char* content) {
+        require(settings.setImageScalingEffect(QStringLiteral("smooth")), "start with Smooth");
+        const auto smoothDisplay = pinnedScalingCanvasImage(pin);
+        const auto smoothExport = pinnedExportSnapshotPixels(Access::viewportExport(pin), pin);
+        require(settings.setImageScalingEffect(QStringLiteral("sharp")), "switch to Sharp");
+        const auto sharpExport = pinnedExportSnapshotPixels(Access::viewportExport(pin), pin);
+        const auto sharpDisplay = pinnedScalingCanvasImage(pin);
+        if (sharpExport == smoothExport || sharpDisplay == smoothDisplay) {
+            qWarning() << content << "at scale" << Access::scale(pin) << "source" << original.size()
+                       << "export" << sharpExport.size() << (sharpExport != smoothExport)
+                       << "display" << sharpDisplay.size() << (sharpDisplay != smoothDisplay);
+        }
+        require(sharpExport != smoothExport && sharpDisplay != smoothDisplay,
+                "the source uses the preference on screen and in its export");
+        requirePinnedExportPixels(sharpExport, original.scaled(sharpExport.size()),
+                                  "the enlarged raster contains nearest-neighbor samples");
+    };
+    PinnedSelectionFixture fixture;
+    ScreenshotClipboardOriginalContent original;
+    original.text = QStringLiteral("Pin me");
+    original.textStyle = snow_shot::storage::PinnedTextStyle{};
+    original.textStyle->fontFamily = QApplication::font().family();
+    const auto text =
+        ScreenshotClipboardContentReader::renderOriginalText(original, 1.0, Qt::white);
+    require(text && text->isFormattedText(), "prepare actual clipboard text for pinning");
+    auto& textPin = fixture.add({20, 25}, text->image.size(), [&](auto& config) {
+        config.imageSource = ScreenshotImageSource::fromImage(text->image, config.canvasSourceRect);
+        config.originalClipboardContent = text->originalContent;
+        config.formattedTextDocument = text->formattedDocument;
+        config.formattedTextDevicePixelRatio = text->formattedTextDevicePixelRatio;
+    });
+    Access::applyFractionalScale(textPin, 200);
+    checkEnlargement(textPin, text->image, "clipboard text");
+
+    const auto animation = snow_shot::image_codec::decodeAnimationSource(
+        pinned_animation_fixtures::hiddenPosterAnimation().bytes);
+    require(animation != nullptr, "decode an animation with a partial second frame");
+    auto& animated = fixture.add({220, 25}, QSize(24, 24), [&](auto& config) {
+        config.imageSource =
+            ScreenshotImageSource::fromImage(animation->firstFrame, config.canvasSourceRect);
+        config.animationSource = animation;
+        config.restorePersistentState = true;
+        config.persistedAnimationPlaying = false;
+    });
+    Access::applyFractionalScale(animated, 400);
+    require(Access::scale(animated) == 400, "enlarge the animation before exporting its frame");
+    Access::animationCommand(animated, QStringLiteral("next_frame"));
+    translation_tests::waitUntil(
+        [&] { return Access::originalImage(animated) != animation->firstFrame; },
+        "publish the next animation frame before sampling it");
+    checkEnlargement(animated, Access::originalImage(animated), "animation frame");
+}
+
 void pinnedExportProcessingOptions() {
     using Access = ScreenshotPinnedWindowTestAccess;
     using namespace snow_shot::presentation;

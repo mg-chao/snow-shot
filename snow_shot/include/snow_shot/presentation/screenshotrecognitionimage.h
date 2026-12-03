@@ -7,6 +7,7 @@
 #include <QFont>
 #include <QImage>
 #include <functional>
+#include <optional>
 #include "snow_draw_engine_qt/snow_canvas_export_types.h"
 
 // Value snapshot: images and line containers use Qt copy-on-write; no session or widget references.
@@ -32,9 +33,11 @@ struct ScreenshotRecognitionImageSnapshot final {
 // Paints filtered pixels, recognized text and persistent marks, in that order, over an
 // existing backdrop. The caller owns clipping, output opacity and result appearance.
 // canvasToPainter maps into the painter's current logical coordinates (before its transform).
+// An omitted upscaling mode inherits the painter's sampling hint.
 [[nodiscard]] bool paintScreenshotRecognitionOverlay(
     QPainter& painter, const ScreenshotRecognitionImageSnapshot& snapshot,
-    const QTransform& canvasToPainter, const std::function<bool()>& cancelled = {});
+    const QTransform& canvasToPainter, const std::function<bool()>& cancelled = {},
+    std::optional<Qt::TransformationMode> upscalingMode = std::nullopt);
 
 [[nodiscard]] QImage
 renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot& snapshot,

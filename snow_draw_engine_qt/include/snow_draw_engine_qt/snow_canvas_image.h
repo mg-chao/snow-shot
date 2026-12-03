@@ -59,6 +59,12 @@
                                               const QColorSpace& colorSpace = {},
                                               Qt::ImageConversionFlags flags = Qt::AutoColor);
 
+// Compare the projected device-pixel extent before clipping. A reduction on either
+// axis keeps smooth sampling, and subpixel rounding does not count as enlargement.
+[[nodiscard]] bool snowCanvasUsesNearestNeighborForUpscaling(Qt::TransformationMode mode,
+                                                             const QSize& sourcePixels,
+                                                             const QSizeF& targetPixels);
+
 // Quarter-turn rotations use tiled pixel copies into their final storage.
 // Large smooth flips use bounded conversion chunks to retain Qt's alpha rounding.
 // Common arbitrary 32-bit rotations paint directly into their final storage.

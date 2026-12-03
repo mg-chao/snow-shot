@@ -164,6 +164,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void setPinnedContentClip(std::optional<QRectF> rect);
     void setPinnedResultSurface(const QRectF& contentCanvasRect, const QRectF& surfaceCanvasRect,
                                 const ScreenshotResultStyle& style);
+    void setPinnedImageUpscalingMode(Qt::TransformationMode mode);
     qsizetype selectionOutlineCacheBytes() const {
         return m_outlineCache.bytes();
     }
@@ -348,6 +349,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     QRectF m_pinnedContentCanvasRect;
     QRectF m_pinnedSurfaceCanvasRect;
     ScreenshotResultStyle m_pinnedResultStyle;
+    Qt::TransformationMode m_pinnedImageUpscalingMode = Qt::SmoothTransformation;
     QColor m_pinnedBackgroundColor;
     PathRasterCache m_outlineCache;
     PathRasterCache m_maskCache;

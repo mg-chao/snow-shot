@@ -2201,6 +2201,19 @@ SettingsItemDefinition pinDuplicateContentItem() {
           settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Repeat action"))}});
 }
 
+SettingsItemDefinition pinImageScalingEffectItem() {
+    return fixedSelectItem(
+        QStringLiteral("pin-to-screen.image-scaling-effect"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Image scaling effect"),
+        QT_TRANSLATE_NOOP(
+            "SettingsCatalog",
+            "Sharp keeps pixel edges crisp when enlarging. Both modes smooth reductions"),
+        QStringLiteral("pin_to_screen/image_scaling_effect"),
+        SettingsSelectBinding::PinImageScalingEffect,
+        {{QStringLiteral("smooth"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Smooth"))},
+         {QStringLiteral("sharp"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Sharp"))}});
+}
+
 SettingsItemDefinition pinQuickTextAnnotationItem() {
     return switchItem(
         QStringLiteral("pin-to-screen.quick-annotation-for-selected-text"),
@@ -4639,6 +4652,10 @@ constexpr CatalogItemFactory catalogPagePinnedWindowsSectionPinToScreenToolbarIt
     {pinnedToolbarEditorItem},
 };
 
+constexpr CatalogItemFactory catalogPagePinnedWindowsSectionImageRenderingItems[] = {
+    {pinImageScalingEffectItem},
+};
+
 constexpr CatalogSectionRecord catalogPagePinnedWindowsSections[] = {
     {
         .id = u"pin-to-screen-settings",
@@ -4670,6 +4687,17 @@ constexpr CatalogSectionRecord catalogPagePinnedWindowsSections[] = {
         .reset = SettingsSectionReset ::PinTextStyle,
         .items = {},
         .factory = pinTextStyleItems,
+        .layout = SettingsSectionItemLayout::VerticalList,
+        .collapsed = false,
+    },
+    {
+        .id = u"pin-to-screen-image-rendering",
+        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image rendering")),
+        .description = settingsText(QT_TRANSLATE_NOOP(
+            "SettingsCatalog", "Image sampling for pinned content and scaled exports")),
+        .reset = SettingsSectionReset::PinImageRendering,
+        .items = catalogPagePinnedWindowsSectionImageRenderingItems,
+        .factory = nullptr,
         .layout = SettingsSectionItemLayout::VerticalList,
         .collapsed = false,
     },
@@ -6557,6 +6585,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSelectBinding::PinDuplicateContentAction:
                         expectedKey = QStringLiteral("pin_to_screen/duplicate_content_action");
+                        break;
+                    case SettingsSelectBinding::PinImageScalingEffect:
+                        expectedKey = QStringLiteral("pin_to_screen/image_scaling_effect");
                         break;
                     case SettingsSelectBinding::FloatingToolbarDropBehavior:
                         expectedKey = QStringLiteral("floating_toolbar/drop_behavior");

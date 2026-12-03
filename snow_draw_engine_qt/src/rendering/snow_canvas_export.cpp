@@ -98,6 +98,9 @@ void renderSources(QPainter& painter, const ExportProjection& projection,
             painter.save();
             if (!source.coverage.isEmpty())
                 painter.setClipRect(projection.mapCanvasRect(source.coverage), Qt::IntersectClip);
+            if (snowCanvasUsesNearestNeighborForUpscaling(source.upscalingMode, source.image.size(),
+                                                          target.size()))
+                painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
             painter.drawImage(target, source.image);
             painter.restore();
         }
@@ -532,6 +535,11 @@ class ExportSourceRenderer final : public SnowCanvasCustomRenderer {
                     painter.setClipRect(
                         source.coverage.translated(-m_projection.canvasRect.topLeft()),
                         Qt::IntersectClip);
+                if (source.upscalingMode == Qt::FastTransformation &&
+                    snowCanvasUsesNearestNeighborForUpscaling(
+                        source.upscalingMode, source.image.size(),
+                        m_projection.mapCanvasRect(source.canvasRect).size()))
+                    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
                 painter.drawImage(target, source.image);
                 painter.restore();
             }
