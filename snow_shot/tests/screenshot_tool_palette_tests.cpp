@@ -13555,7 +13555,7 @@ void magnifierControlsPatchIndependentProperties() {
                 initial.sourceOutline && initial.leaderArrowhead == SnowCanvasArrowhead::None &&
                 initial.arrowRatio == 1.0 && ratio()->valueText() == QStringLiteral("1.0") &&
                 initial.cornerRadii == SnowCanvasCornerRadii{6, 6, 6, 6} &&
-                radius()->value() == 6 && factor()->valueText() == QStringLiteral("2.0×") &&
+                radius()->value() == 6 && factor()->valueText() == QStringLiteral("2.0") &&
                 connections()->checkedId() ==
                     static_cast<int>(SnowCanvasMagnifierConnectionType::Gradient) &&
                 outline()->isChecked() &&
@@ -13679,11 +13679,12 @@ void magnifierControlsPatchIndependentProperties() {
             "factor wheel adjustments must use tenths and patch only the factor");
     for (int index = 0; index < 100; ++index)
         palette.stepMagnifierFactor(1);
-    require(emitted.factor == 10 && factor()->valueText() == QStringLiteral("10.0×"),
+    require(emitted.factor == 10 && factor()->valueText() == QStringLiteral("10.0"),
             "factor adjustments must stop at ten");
     for (int index = 0; index < 100; ++index)
         palette.stepMagnifierFactor(-1);
-    require(emitted.factor == 1, "factor adjustments must stop at one");
+    require(emitted.factor == 1 && factor()->valueText() == QStringLiteral("1.0"),
+            "factor adjustments must stop at one");
     factor()->click();
     require(emitted.factor == 2, "clicking the numeric factor must restore its default");
     clickStyleControl(palette, "Magnifier stroke width 4");
@@ -13759,7 +13760,7 @@ void magnifierControlsPatchIndependentProperties() {
         SnowCanvasMagnifierStylePropertyShape | SnowCanvasMagnifierStylePropertyFactor |
         SnowCanvasMagnifierStylePropertyArrowRatio | SnowCanvasMagnifierStylePropertyCornerRadius;
     palette.setStyleToolbarState(selected);
-    require(shapes()->checkedId() == -1 && factor()->valueText() == QStringLiteral("-×") &&
+    require(shapes()->checkedId() == -1 && factor()->valueText() == QStringLiteral("-") &&
                 ratio()->valueText() == QStringLiteral("-") &&
                 palette.creationStyleDefaults().magnifier == remembered,
             "mixed selected magnifiers must clear their controls and preserve creation defaults");
@@ -13769,7 +13770,7 @@ void magnifierControlsPatchIndependentProperties() {
     require(!creationDefaults && emitted.arrowRatio == 1.0 &&
                 properties == SnowCanvasMagnifierStylePropertyArrowRatio &&
                 ratio()->valueText() == QStringLiteral("1.0") &&
-                factor()->valueText() == QStringLiteral("-×") && shapes()->checkedId() == -1 &&
+                factor()->valueText() == QStringLiteral("-") && shapes()->checkedId() == -1 &&
                 palette.creationStyleDefaults().magnifier == remembered,
             "selected proportion edits clear their mixed flag and remember only that property");
     factor()->click();
@@ -14238,7 +14239,7 @@ void magnifierControlsRetranslateAndRenderPreviews() {
                         QCoreApplication::translate("ScreenshotToolPalette", "Mixed") &&
                     group->checkedId() ==
                         static_cast<int>(SnowCanvasMagnifierConnectionType::Gradient) &&
-                    factorButton->valueText() == QStringLiteral("3.4×") &&
+                    factorButton->valueText() == QStringLiteral("3.4") &&
                     palette.creationStyleDefaults().magnifier == creationDefaults,
                 "language changes retranslate mixed source-outline descriptions while retaining "
                 "selection state and creation defaults");
@@ -14252,6 +14253,7 @@ void magnifierControlsRetranslateAndRenderPreviews() {
     }
     require(language.setLanguage(QStringLiteral("en_US")),
             "restore English for magnifier previews");
+    mixedOutline.magnifierStyle.factor = 1.0;
     mixedOutline.magnifierStyleMixed = 0;
     palette.setStyleToolbarState(mixedOutline);
     const QString directory = qEnvironmentVariable("SNOW_TEST_MAGNIFIER_PREVIEW_DIR");
@@ -14267,6 +14269,12 @@ void magnifierControlsRetranslateAndRenderPreviews() {
             palette.setPhysicalScale(dpr);
             palette.prepareForDisplay();
             QCoreApplication::processEvents();
+            auto* factor =
+                palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierFactorButton"));
+            auto* ratio =
+                palette.findChild<QWidget*>(QStringLiteral("screenshotMagnifierArrowRatioButton"));
+            require(factor && ratio && factor->size() == ratio->size(),
+                    "magnification and arrowhead scale use the same button size");
             const QString suffix = QStringLiteral("%1-%2").arg(
                 dark ? QStringLiteral("dark") : QStringLiteral("light"), QString::number(dpr));
             const QVector<adqt::icons::IconRef> icons{
@@ -15141,9 +15149,13 @@ void distanceMoreUnitsFollowAuthoritativeSelection() {
         return palette.findChild<adqt::widgets::AdRadio*>(
             QStringLiteral("screenshotDistanceMoreUnitsButton"));
     };
+    const auto unitEditor = [&]() {
+        return palette.findChild<QWidget*>(QStringLiteral("screenshotDistanceUnitButtonGroup"));
+    };
     auto* more = moreButton();
-    auto* group = palette.findChild<QWidget*>(QStringLiteral("screenshotDistanceUnitButtonGroup"))
-                      ->findChild<adqt::widgets::AdRadioButtonGroup*>();
+    auto* editor = unitEditor();
+    require(editor, "the distance unit editor is available");
+    auto* group = editor->findChild<adqt::widgets::AdRadioButtonGroup*>();
     auto* popover = popoverForTrigger(more);
     require(more && popover && group && group->buttons().size() == 5 &&
                 !group->button(static_cast<int>(SnowCanvasDistanceUnit::Px)) &&
@@ -15272,10 +15284,13 @@ void distanceMoreUnitsFollowAuthoritativeSelection() {
          {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
         require(language.setLanguage(locale), "load distance unit translations");
         QCoreApplication::processEvents();
-        require(more->accessibleName() == QCoreApplication::translate("ScreenshotToolPalette",
-                                                                      "More distance units") &&
+        more = moreButton();
+        editor = unitEditor();
+        require(more && editor && more->toolTip().isEmpty() && editor->toolTip().isEmpty() &&
+                    more->accessibleName().isEmpty() && editor->accessibleName().isEmpty() &&
                     more->isChecked(),
-                "More retranslates without losing its selected state");
+                "changing languages keeps the unit editor and More free of descriptions and "
+                "preserves the selection");
     }
 }
 
