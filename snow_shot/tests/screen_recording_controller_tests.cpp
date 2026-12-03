@@ -1516,6 +1516,60 @@ void recordingToolbarPlacementAcrossDisplays() {
     }
 }
 
+#ifdef Q_OS_WIN
+void recordingToolbarAvoidsTaskbar() {
+    constexpr int taskbarExtent = 200;
+    for (QScreen* screen : QGuiApplication::screens()) {
+        const QRect nativeBounds = screen->handle()->geometry();
+        const auto setWorkArea = [screen, nativeBounds](const QRect& workArea) {
+            QWindowSystemInterface::handleScreenGeometryChange(screen, nativeBounds, workArea);
+            QWindowSystemInterface::flushWindowSystemEvents();
+        };
+        const QRect originalWorkArea = screen->handle()->availableGeometry();
+        const auto restoreWorkArea = qScopeGuard([&] { setWorkArea(originalWorkArea); });
+
+        ScreenRecordingToolbarWindow toolbar;
+        const QRect bounds = ScreenshotGeometryMapper::physicalRectForScreen(*screen);
+        const auto occupied = [&] {
+            return toolbar.occupiedContentRect().translated(toolbar.contentPosition());
+        };
+        struct Scenario {
+            QMargins taskbar;
+            QRect region;
+        };
+        const Scenario scenarios[] = {
+            {{0, 0, 0, taskbarExtent}, QRect(bounds.center().x(), bounds.bottom() - 320, 160, 200)},
+            {{0, taskbarExtent, 0, 0}, QRect(bounds.center().x(), bounds.top() + 20, 160, 80)},
+            {{taskbarExtent, 0, 0, 0}, QRect(bounds.left() + 20, bounds.center().y(), 160, 80)},
+            {{0, 0, taskbarExtent, 0}, QRect(bounds.right() - 180, bounds.center().y(), 160, 80)},
+        };
+        for (const auto& [taskbar, region] : scenarios) {
+            setWorkArea(nativeBounds.marginsRemoved(taskbar));
+            const QRect workArea = screen->availableGeometry();
+            require(workArea != screen->geometry(),
+                    "the taskbar must reduce the display work area");
+            toolbar.placeForRecordingRegion(region);
+            toolbar.showWithoutActivating();
+            QCoreApplication::processEvents();
+            require(workArea.contains(occupied()), "recording controls must avoid the taskbar");
+            if (taskbar.bottom() > 0) {
+                const QRect logicalRegion =
+                    ScreenshotGeometryMapper::logicalRectForPhysicalRect(region, screen);
+                require(occupied().bottom() < logicalRegion.top(),
+                        "a bottom taskbar must move the toolbar to the top anchor when it fits");
+            }
+
+            toolbar.placeForRecordingRegion(bounds);
+            toolbar.palette()->setActiveTool(ScreenshotToolPalette::Tool::Shape);
+            QCoreApplication::processEvents();
+            require(workArea.contains(occupied()),
+                    "full-display placement must fit the recording and drawing controls");
+            toolbar.palette()->clearActiveTool();
+        }
+    }
+}
+#endif
+
 void recordingSecondaryPanelsStayOnScreen() {
     ScreenRecordingToolbarWindow toolbar;
     auto* exportButton = toolbar.palette()->findChild<adqt::widgets::AdButton*>(
@@ -10322,6 +10376,12 @@ template <typename Application> int runRecordingControllerTests(Application& app
         recordingPanelSwitchesPublishOnlyFinalLayout();
         return 0;
     }
+#ifdef Q_OS_WIN
+    if (app.arguments().contains(QStringLiteral("--taskbar-placement-only"))) {
+        recordingToolbarAvoidsTaskbar();
+        return 0;
+    }
+#endif
     recordingExpandsSmallSelectionsOnOpenAndReopen();
     recordingInputOwnerKeepsFocusAcrossPresentation();
     recordingToolbarReconcilesFrameBeforeShowing();

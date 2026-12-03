@@ -808,12 +808,17 @@ void ScreenRecordingToolbarWindow::placeForRecordingRegion(const QRect& recordin
     if (!toolbarGeometry.bottom.isValid()) {
         return;
     }
+#ifdef Q_OS_WIN
+    const QRect placementBounds = screen->availableGeometry();
+#else
+    const QRect placementBounds = logicalBounds;
+#endif
     const ScreenshotAnchoredToolbarPlacement placement =
         ScreenshotGeometryMapper::anchoredToolbarPlacement(
             QPoint(anchorRegion.left() + anchorRegion.width(),
                    anchorRegion.top() + anchorRegion.height()),
             QPoint(anchorRegion.left() + anchorRegion.width(), anchorRegion.top()),
-            toolbarGeometry.bottom, toolbarGeometry.top, logicalBounds, kToolbarGap);
+            toolbarGeometry.bottom, toolbarGeometry.top, placementBounds, kToolbarGap);
     setStyleToolbarAboveMain(placement.usesTopRightPlacement);
     moveContentTo(placement.contentPosition);
     // As in screenshot toolbar presentation, reconcile the actual native frame

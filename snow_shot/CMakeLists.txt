@@ -9297,6 +9297,13 @@ if(SNOW_SHOT_BUILD_TESTS)
             -platform offscreen:configfile=recording_toolbar_screens.json)
     set_tests_properties(snow-shot-recording-toolbar-mixed-dpi-placement-tests PROPERTIES
         LABELS "unit" TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    if(WIN32)
+        add_test(NAME snow-shot-recording-toolbar-taskbar-placement-tests
+            COMMAND snow-shot-screen-recording-controller-tests --taskbar-placement-only
+                -platform offscreen:configfile=recording_toolbar_screens.json)
+        set_tests_properties(snow-shot-recording-toolbar-taskbar-placement-tests PROPERTIES
+            LABELS "unit" TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+    endif()
     add_test(NAME snow-shot-recording-eraser-tests
         COMMAND snow-shot-screen-recording-controller-tests --eraser-only -platform offscreen)
     set_tests_properties(snow-shot-recording-eraser-tests PROPERTIES LABELS "unit" TIMEOUT 60)
