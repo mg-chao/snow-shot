@@ -1,6 +1,7 @@
 #include "result.h"
 
 #include "antd_icons.h"
+#include "detail/wrapped_text_label.h"
 #include "result_illustration_p.h"
 #include "theme/theme.h"
 
@@ -12,7 +13,6 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPointer>
-#include <QTextLayout>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -23,100 +23,6 @@ namespace adqt::widgets {
 namespace {
 
 enum Slot { Icon, Title, SubTitle, Extra, Body, SlotCount };
-
-// Keep the native QLabel accessible interface while laying out plain text with
-// the design system's line height. The cached QTextLayout also handles bidi,
-// explicit newlines and unbroken URLs without imposing a minimum width.
-class ResultLabel final : public QLabel {
- public:
-  explicit ResultLabel(QWidget* parent) : QLabel(parent) {
-    setTextFormat(Qt::PlainText);
-    setWordWrap(true);
-    setAlignment(Qt::AlignHCenter | Qt::AlignTop);
-    QSizePolicy policy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    policy.setHeightForWidth(true);
-    setSizePolicy(policy);
-  }
-  void configure(const QString& text, const QFont& font, qreal lineHeight) {
-    if (text == QLabel::text() && font == this->font() && lineHeight == lineHeight_) return;
-    setText(text);
-    setFont(font);
-    lineHeight_ = lineHeight;
-    cachedWidth_ = -1;
-    updateGeometry();
-    update();
-  }
-  void setContent(const QString& content) {
-    if (content == text()) return;
-    setText(content);
-    cachedWidth_ = -1;
-    updateGeometry();
-    update();
-  }
-  QSize sizeHint() const override {
-    int width = 1;
-    for (const QString& line : text().split(QLatin1Char('\n')))
-      width = std::max(width, fontMetrics().horizontalAdvance(line));
-    width = std::min(width, 640);
-    return QSize(width, heightForWidth(width));
-  }
-  QSize minimumSizeHint() const override { return QSize(0, qCeil(lineHeight_)); }
-  bool hasHeightForWidth() const override { return true; }
-  int heightForWidth(int width) const override {
-    ensureLayout(width);
-    return cachedHeight_;
-  }
-
- protected:
-  void paintEvent(QPaintEvent*) override {
-    ensureLayout(width());
-    QPainter painter(this);
-    painter.setPen(
-        palette().color(isEnabled() ? QPalette::Active : QPalette::Disabled, QPalette::WindowText));
-    textLayout_.draw(&painter, QPointF());
-  }
-  void changeEvent(QEvent* event) override {
-    QLabel::changeEvent(event);
-    if (event->type() == QEvent::FontChange || event->type() == QEvent::LayoutDirectionChange) {
-      cachedWidth_ = -1;
-      updateGeometry();
-      update();
-    }
-  }
-
- private:
-  void ensureLayout(int width) const {
-    width = std::max(1, width);
-    if (cachedWidth_ == width) return;
-    cachedWidth_ = width;
-    QString content = text();
-    content.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    content.replace(QLatin1Char('\n'), QChar::LineSeparator);
-    textLayout_.setText(content);
-    textLayout_.setFont(font());
-    QTextOption option(Qt::AlignHCenter);
-    option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    option.setTextDirection(layoutDirection());
-    textLayout_.setTextOption(option);
-    textLayout_.setCacheEnabled(true);
-    qreal y = 0;
-    textLayout_.beginLayout();
-    while (true) {
-      QTextLine line = textLayout_.createLine();
-      if (!line.isValid()) break;
-      line.setLineWidth(width);
-      const qreal height = std::max(lineHeight_, line.height());
-      line.setPosition(QPointF(0, y + (height - line.height()) / 2));
-      y += height;
-    }
-    textLayout_.endLayout();
-    cachedHeight_ = qCeil(y);
-  }
-  qreal lineHeight_ = 22;
-  mutable QTextLayout textLayout_;
-  mutable int cachedWidth_ = -1;
-  mutable int cachedHeight_ = 0;
-};
 
 class ResultSurface : public QWidget {
  public:
@@ -269,8 +175,8 @@ struct AdResult::Private {
   int iconSize = 72;
   QVBoxLayout* layout = nullptr;
   std::array<Hosted, SlotCount> hosted;
-  ResultLabel* titleLabel = nullptr;
-  ResultLabel* subTitleLabel = nullptr;
+  detail::WrappedTextLabel* titleLabel = nullptr;
+  detail::WrappedTextLabel* subTitleLabel = nullptr;
   ResultIcon* artwork = nullptr;
 };
 
@@ -307,10 +213,10 @@ AdResult::AdResult(QWidget* parent) : QWidget(parent), d_(std::make_unique<Priva
   // rectangle clamping wrapped height to the unwrapped size hint.
   d_->layout->addStretch(1);
   d_->hosted[Body].host->setObjectName(QStringLiteral("adqt-result-body"));
-  d_->titleLabel = new ResultLabel(d_->hosted[Title].host);
+  d_->titleLabel = new detail::WrappedTextLabel(Qt::AlignHCenter, d_->hosted[Title].host);
   d_->titleLabel->setObjectName(QStringLiteral("adqt-result-title"));
   d_->hosted[Title].layout->addWidget(d_->titleLabel);
-  d_->subTitleLabel = new ResultLabel(d_->hosted[SubTitle].host);
+  d_->subTitleLabel = new detail::WrappedTextLabel(Qt::AlignHCenter, d_->hosted[SubTitle].host);
   d_->subTitleLabel->setObjectName(QStringLiteral("adqt-result-subtitle"));
   d_->hosted[SubTitle].layout->addWidget(d_->subTitleLabel);
   d_->artwork = new ResultIcon(d_->hosted[Icon].host);

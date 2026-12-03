@@ -1,7 +1,9 @@
 #include <QAbstractButton>
 #include <QAccessible>
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEnterEvent>
 #include <QEvent>
 #include <QImage>
 #include <QLabel>
@@ -14,6 +16,7 @@
 #include <cmath>
 
 #include "theme/theme.h"
+#include "widgets/detail/popup_shadow.h"
 #include "widgets/notification.h"
 
 using adqt::theme::ThemeConfig;
@@ -113,6 +116,79 @@ class NotificationTest final : public QObject {
              AdNotification::CloseReason::Manual);
     QVERIFY(closed);
     QCOMPARE(notifications.count(), 0);
+  }
+
+  void cardHeightFollowsTextAtItsAvailableWidth() {
+    QWidget owner;
+    showOwner(&owner);
+    AdNotification notifications(&owner);
+    AdNotification::Request request = persistentRequest(QStringLiteral("Update complete"));
+    request.key = QStringLiteral("card-height");
+    request.type = AdNotification::Type::Success;
+    request.description = QStringLiteral("Your settings have been saved successfully.");
+    QWidget* notice = notifications.open(request)->noticeWidget();
+    QVERIFY(notice);
+    auto cardHeight = [notice]() {
+      return adqt::widgets::detail::antPopupShadowVisualRect(notice->rect()).height();
+    };
+    QCOMPARE(cardHeight(), 94.0);
+
+    // The description uses the full section width when the title clears the close button.
+    QLabel* title = notice->findChild<QLabel*>(QStringLiteral("ad-notification-title"));
+    QLabel* description = notice->findChild<QLabel*>(QStringLiteral("ad-notification-description"));
+    QVERIFY(title && description);
+    QCOMPARE(title->width(), 276);
+    QCOMPARE(description->width(), 300);
+
+    request.componentTokens.width = 240;
+    notifications.open(request);
+    QCOMPARE(cardHeight(), 116.0);
+    request.componentTokens.width.reset();
+    request.description.clear();
+    notifications.open(request);
+    QCOMPARE(cardHeight(), 64.0);
+
+    request.title.clear();
+    request.description = QStringLiteral("Saved");
+    request.type = AdNotification::Type::None;
+    notifications.open(request);
+    QTRY_COMPARE(cardHeight(), 62.0);
+    QTRY_COMPARE(description->width(), 312);
+    request.closable = false;
+    notifications.open(request);
+    QCOMPARE(cardHeight(), 62.0);
+    QTRY_COMPARE(description->width(), 336);
+  }
+
+  void noticeActionsAndCloseFollowLayoutDirection() {
+    QWidget owner;
+    showOwner(&owner);
+    AdNotification notifications(&owner);
+    AdNotification::Request request = persistentRequest(QStringLiteral("Saved"));
+    request.type = AdNotification::Type::Success;
+    auto* action = new QPushButton(QStringLiteral("Undo"));
+    action->setFixedSize(60, 24);
+    request.actionsWidget = action;
+
+    QWidget* notice = notifications.open(request)->noticeWidget();
+    QVERIFY(notice);
+    QWidget* close = notice->findChild<QWidget*>(QStringLiteral("ad-notification-close"));
+    QWidget* description =
+        notice->findChild<QWidget*>(QStringLiteral("ad-notification-description"));
+    QVERIFY(close && description);
+    const QRect card = adqt::widgets::detail::antPopupShadowVisualRect(notice->rect()).toRect();
+    const auto edge = [&](const QWidget* widget) {
+      return widget->mapTo(notice, QPoint(widget->width(), 0)).x();
+    };
+    QCOMPARE(edge(close), card.x() + card.width() - 24);
+    QCOMPARE(edge(action), edge(close));
+    QCOMPARE(action->mapTo(notice, QPoint()).y(),
+             description->mapTo(notice, QPoint(0, description->height())).y() + 12);
+
+    owner.setLayoutDirection(Qt::RightToLeft);
+    const auto left = [&](const QWidget* widget) { return widget->mapTo(notice, QPoint()).x(); };
+    QCOMPARE(left(close), card.left() + 24);
+    QTRY_COMPARE(left(action), left(close));
   }
 
   void keyedNotificationUpdatesInPlace() {
@@ -263,6 +339,7 @@ class NotificationTest final : public QObject {
   void stackCollapsesAndExpandsOnHover() {
     QWidget owner;
     showOwner(&owner);
+    QTest::mouseMove(&owner, QPoint(32, 32));
     AdNotification notifications(&owner);
     AdNotification::Config config = notifications.config();
     config.stackEnabled = true;
@@ -275,8 +352,11 @@ class NotificationTest final : public QObject {
     QCOMPARE(notifications.count(), 4);
     QCOMPARE(visibleNotices(&owner).size(), 2);
     QVERIFY(latest && latest->noticeWidget());
-    QEvent enter(QEvent::Enter);
-    QCoreApplication::sendEvent(latest->noticeWidget(), &enter);
+    QWidget* notice = latest->noticeWidget();
+    const QPoint center = notice->rect().center();
+    const QPoint global = notice->mapToGlobal(center);
+    QEnterEvent enter(center, owner.mapFromGlobal(global), global);
+    QCoreApplication::sendEvent(notice, &enter);
     QCoreApplication::processEvents();
     QCOMPARE(visibleNotices(&owner).size(), 4);
   }
@@ -472,6 +552,18 @@ class NotificationTest final : public QObject {
   ThemeConfig originalTheme_;
 };
 
-QTEST_MAIN(NotificationTest)
+int main(int argc, char** argv) {
+#ifdef Q_OS_WIN
+  if (qEnvironmentVariableIsEmpty("QT_QPA_FONTDIR")) {
+    const QString fonts = QDir(qEnvironmentVariable("WINDIR")).filePath(QStringLiteral("Fonts"));
+    if (QDir(fonts).exists()) {
+      qputenv("QT_QPA_FONTDIR", fonts.toUtf8());
+    }
+  }
+#endif
+  QApplication app(argc, argv);
+  NotificationTest test;
+  return QTest::qExec(&test, argc, argv);
+}
 
 #include "tst_notification.moc"
