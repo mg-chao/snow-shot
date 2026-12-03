@@ -1247,6 +1247,14 @@
     },
     {
       "variant": "outlined",
+      "symbol": "RecordingVolume",
+      "name": "recording-volume",
+      "source": "../src/presentation/components/icons/resources/recording-volume.svg",
+      "colorModel": "monochrome",
+      "fit": "contain"
+    },
+    {
+      "variant": "outlined",
       "symbol": "RefreshCapture",
       "name": "refresh-capture",
       "source": "../src/presentation/components/icons/resources/refresh-capture.svg",

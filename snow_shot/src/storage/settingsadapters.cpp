@@ -2330,6 +2330,14 @@ bool RecordingSettings::setOutputFormat(const QString& format) const {
     return cache().setValue(QStringLiteral("screen_recording/output_format"), format);
 }
 
+QString RecordingSettings::lastTrimExportFormat() const {
+    return cache().value(QStringLiteral("screen_recording/last_trim_export_format")).toString();
+}
+
+bool RecordingSettings::setLastTrimExportFormat(const QString& format) const {
+    return cache().setValue(QStringLiteral("screen_recording/last_trim_export_format"), format);
+}
+
 bool RecordingSettings::postProcessingEnabled() const {
     return cache().value(QStringLiteral("screen_recording/post_processing_enabled")).toBool();
 }

@@ -294,6 +294,7 @@ constexpr int TOOLBAR_ITEM_SPACING = 8;
 };
 constexpr int TOOLBAR_SEPARATOR_HEIGHT = 16;
 constexpr int TOOLBAR_SEPARATOR_WIDTH = 1;
+constexpr int RECORDING_FORMAT_MIN_WIDTH = 76;
 constexpr int RECORDING_DURATION_HORIZONTAL_PADDING = 2;
 constexpr int RECORDING_DURATION_FONT_SIZE = 14;
 constexpr int TOOLBAR_ROW_SPACING = screenshot_action_toolbar::RowSpacing;
@@ -1436,6 +1437,8 @@ void ScreenshotToolPalette::commitControlScale(
 }
 
 void ScreenshotToolPalette::finishControlScale(const adqt::widgets::AdControlScaleContext&) {
+    // The format selector has committed its scaled font and padding by this phase.
+    updateRecordingFormatMetrics();
     m_scaleCommitActive = false;
     markLayoutDirty();
     ensureLayoutApplied();
@@ -2612,11 +2615,11 @@ void ScreenshotToolPalette::setRecordingSystemAudioEnabled(bool enabled) {
 
 void ScreenshotToolPalette::setRecordingOutputFormat(const QString& format) {
     const QString normalized = format.trimmed().toLower();
-    const QString value =
-        normalized == QStringLiteral("m4a") || normalized == QStringLiteral("gif") ||
-                normalized == QStringLiteral("apng") || normalized == QStringLiteral("webp")
-            ? normalized
-            : QStringLiteral("mp4");
+    using namespace snow_shot::presentation;
+    const bool known = normalized == chooseRecordingFormatAtExport ||
+                       std::any_of(recordingExportFormats.begin(), recordingExportFormats.end(),
+                                   [&](const auto& option) { return normalized == option.id; });
+    const QString value = known ? normalized : QStringLiteral("mp4");
     if (m_recordingOutputFormat == value) {
         return;
     }
@@ -2629,6 +2632,7 @@ void ScreenshotToolPalette::setRecordingOutputFormat(const QString& format) {
         m_recordOutputFormatSelect->setCurrentValue(value);
     }
     updateRecordingControls();
+    updateRecordingFormatMetrics();
 }
 
 QString ScreenshotToolPalette::recordingOutputFormat() const {
@@ -4294,10 +4298,6 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
             STYLE_PANEL_HORIZONTAL_MARGIN, STYLE_PANEL_VERTICAL_MARGIN, STYLE_BUTTON_SIZE));
         m_recordExportSettingsLayout->setSpacing(scaledMetric(STYLE_ITEM_SPACING));
         m_recordExportSettingsLayout->invalidate();
-    }
-    if (m_recordOutputFormatSelect != nullptr) {
-        ScreenshotToolPaletteSelectEditor editor{m_recordOutputFormatSelect, 76};
-        configureScreenshotToolPaletteSelectEditor(editor, styleButtonMetrics(m_physicalScale));
     }
     for (adqt::widgets::AdColorPicker* picker :
          {m_recordMouseTrailColorPicker, m_recordMouseClickColorPicker}) {
@@ -7739,12 +7739,14 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
 
     ScreenshotToolPaletteSelectEditorConfig formatConfig;
     formatConfig.objectName = QStringLiteral("screenRecordingOutputFormat");
-    formatConfig.baseWidth = 76;
-    formatConfig.popupMatchSelectWidth = true;
+    formatConfig.baseWidth = RECORDING_FORMAT_MIN_WIDTH;
+    formatConfig.popupMatchSelectWidth = false;
     m_recordOutputFormatSelect =
         createScreenshotToolPaletteSelectEditor(m_recordExportSettingsPanel, formatConfig,
                                                 styleButtonMetrics(m_physicalScale))
             .select;
+    m_recordOutputFormatSelect->setSizeAdjustPolicy(
+        adqt::widgets::AdSelect::SizeAdjustPolicy::AdjustToCurrentText);
     layout->addWidget(m_recordOutputFormatSelect);
 
     const auto addSeparator = [this, layout](const QString& objectName) {
@@ -8444,6 +8446,22 @@ void ScreenshotToolPalette::refreshRecordingEffectSettingsModalText() {
         ->setLabel(tr("Keyboard foreground color"));
 }
 
+void ScreenshotToolPalette::updateRecordingFormatMetrics() {
+    if (m_recordOutputFormatSelect == nullptr) {
+        return;
+    }
+    const int width = qMax(scaledMetric(RECORDING_FORMAT_MIN_WIDTH),
+                           m_recordOutputFormatSelect->sizeHint().width());
+    if (m_recordOutputFormatSelect->minimumWidth() == width) {
+        return;
+    }
+    m_recordOutputFormatSelect->setFixedWidth(width);
+    if (m_recordExportSettingsVisible && !m_scaleCommitActive) {
+        updateToolbarGeometry();
+        emit visibleContentChanged();
+    }
+}
+
 void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
     if (m_recordFollowMouseButton)
         configureScreenshotToolPaletteTooltip(m_recordFollowMouseButton, "Follow mouse");
@@ -8474,13 +8492,13 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
         return;
     }
     const QSignalBlocker blocker(m_recordOutputFormatSelect);
-    m_recordOutputFormatSelect->setOptions({
-        {QStringLiteral("mp4"), QStringLiteral("MP4")},
-        {QStringLiteral("gif"), QStringLiteral("GIF")},
-        {QStringLiteral("apng"), QStringLiteral("APNG")},
-        {QStringLiteral("webp"), QStringLiteral("WebP")},
-        {QStringLiteral("m4a"), tr("M4A")},
-    });
+    using namespace snow_shot::presentation;
+    QVector<adqt::widgets::AdSelect::Option> formats;
+    for (const auto& option : recordingExportFormats)
+        formats.append({option.id.toString(), recordingFormatLabel(option.id)});
+    formats.append({chooseRecordingFormatAtExport.toString(),
+                    recordingFormatLabel(chooseRecordingFormatAtExport)});
+    m_recordOutputFormatSelect->setOptions(formats);
     m_recordOutputFormatSelect->setCurrentValue(m_recordingOutputFormat);
     m_recordOutputFormatSelect->setToolTip(tr("Recording format"));
     m_recordOutputFormatSelect->setAccessibleName(tr("Recording format"));
@@ -8500,6 +8518,7 @@ void ScreenshotToolPalette::refreshRecordingExportSettingsText() {
         configureScreenshotToolPaletteTooltip(m_recordKeyboardButton,
                                               "Show keystrokes in recording");
     }
+    updateRecordingFormatMetrics();
 }
 
 void ScreenshotToolPalette::setRecordingExportSettingsVisible(bool visible) {

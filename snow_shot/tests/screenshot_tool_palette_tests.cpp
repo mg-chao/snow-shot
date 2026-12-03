@@ -6,6 +6,7 @@
 #include "physical_key_test_support.h"
 #include "cloud_upload_test_support.h"
 #include "snow_shot/presentation/screenshotregiontypecontrol.h"
+#include "snow_shot/presentation/recordinginputs.h"
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshottoolbarmainpanel.h"
 #include "snow_shot/ocrtextoptions.h"
@@ -55,6 +56,7 @@
 #include <QGuiApplication>
 #include <QScreen>
 #include <QStyle>
+#include <QStyleOptionFrame>
 #include <QGridLayout>
 #include <QHash>
 #include <QHelpEvent>
@@ -1593,6 +1595,80 @@ void recordingEffectSettingsModal() {
             "drawing must hide export settings");
     QCoreApplication::processEvents();
     requireSettingsAbsent("hiding the export toolbar destroys settings");
+}
+
+void recordingExportFormatFitsTranslatedTextAtEachScale() {
+    using namespace snow_shot::presentation;
+    QTranslator chinese;
+    QTranslator russian;
+    require(chinese.load(QStringLiteral(":/i18n/snow_shot_zh_CN.qm")) &&
+                QCoreApplication::installTranslator(&chinese),
+            "load Simplified Chinese");
+
+    ScreenshotToolPalette::Options options;
+    options.showRecordingControls = true;
+    options.recordingDrawingMode = true;
+    ScreenshotToolPalette palette(options);
+    palette.show();
+    QCoreApplication::processEvents();
+
+    auto* panel = palette.recordingExportSettingsPanel();
+    require(panel != nullptr && panel->isVisible(), "show the recording export settings row");
+    auto* format =
+        panel->findChild<adqt::widgets::AdSelect*>(QStringLiteral("screenRecordingOutputFormat"));
+    auto* separator =
+        panel->findChild<QFrame*>(QStringLiteral("screenRecordingExportFormatSeparator"));
+    require(format != nullptr && separator != nullptr, "find recording format and its separator");
+    auto* input = format->findChild<QLineEdit*>(QStringLiteral("adselect-input"));
+    auto* suffix = format->findChild<QToolButton*>(QStringLiteral("adselect-suffix"));
+    require(input != nullptr && suffix != nullptr, "find the select's text field and arrow");
+
+    const QString chooseAtExport = chooseRecordingFormatAtExport.toString();
+    palette.setRecordingOutputFormat(chooseAtExport);
+    const auto verifySelectedLabelFits = [&] {
+        palette.prepareForDisplay();
+        QCoreApplication::processEvents();
+        const QString label = recordingFormatLabel(chooseRecordingFormatAtExport);
+        require(label != QStringLiteral("Choose at export") && input->text() == label,
+                "the format selector should display the translated option");
+        const auto textMargins = input->textMargins();
+        QStyleOptionFrame inputStyle;
+        inputStyle.initFrom(input);
+        inputStyle.rect = input->contentsRect();
+        inputStyle.state |= QStyle::State_Sunken | QStyle::State_ReadOnly;
+        const QRect inputContents =
+            input->style()->subElementRect(QStyle::SE_LineEditContents, &inputStyle, input);
+        require(inputContents.marginsRemoved(textMargins).width() >=
+                    input->fontMetrics().horizontalAdvance(label) + 5,
+                "the format input must have room for the full translated label");
+        require(suffix->isVisible() && format->rect().contains(suffix->geometry()) &&
+                    input->mapTo(format, input->rect().topRight()).x() <
+                        suffix->geometry().left() &&
+                    format->geometry().right() < separator->geometry().left(),
+                "the arrow and next toolbar control must remain clear of the format text");
+    };
+    verifySelectedLabelFits();
+    require(palette.setPhysicalScale(1.25), "switch to a fractional toolbar scale");
+    verifySelectedLabelFits();
+
+    require(russian.load(QStringLiteral(":/i18n/snow_shot_ru.qm")) &&
+                QCoreApplication::installTranslator(&russian),
+            "change the format label to Russian");
+    verifySelectedLabelFits();
+    require(palette.setPhysicalScale(2.0),
+            "increase toolbar scale while the long label is selected");
+    verifySelectedLabelFits();
+
+    const int labelWidth = input->fontMetrics().horizontalAdvance(input->text());
+    format->setCurrentValue(QStringLiteral("mp4"));
+    require(palette.recordingOutputFormat() == QStringLiteral("mp4") &&
+                format->width() == qRound(76 * palette.physicalScale()),
+            "selecting a short format must synchronously restore the compact width");
+    format->showPopup();
+    require(format->popupVisible() && format->view() != nullptr &&
+                format->view()->viewport()->width() > labelWidth,
+            "the dropdown must still fit the long translated option when MP4 is selected");
+    format->hidePopup();
 }
 
 void recordingExportSettingsAndDrawingAvailabilityFollowSessionState() {
@@ -22988,7 +23064,12 @@ int main(int argc, char** argv) {
         selectionAlignmentActionsFollowSelectionUnitCount();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--recording-format-width-only"))) {
+        recordingExportFormatFitsTranslatedTextAtEachScale();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--recording-controls-only"))) {
+        recordingExportFormatFitsTranslatedTextAtEachScale();
         recordingExportOptionsCloseAfterPointerEditing();
         recordingSessionStatusMakesInvalidCombinationsUnrepresentable();
         recordingCursorOptionsAreIndependentAndLazy();
@@ -23274,6 +23355,7 @@ int main(int argc, char** argv) {
     recordingPostProcessingOptionsBindState();
     recordingControlsRemainLaidOutAcrossStateChanges();
     translucentColorSwatchesShowCheckerboardUnderlay();
+    recordingExportFormatFitsTranslatedTextAtEachScale();
     recordingExportSettingsAndDrawingAvailabilityFollowSessionState();
     dynamicToolbarLabelsUseEveryTranslationCatalog();
     numericStrokeWidthPreviewUsesLineWithinPreviewBounds();

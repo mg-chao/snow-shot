@@ -409,14 +409,18 @@ struct ScreenshotToolPaletteNumericSliderRowConfig {
 };
 
 struct ScreenshotToolPaletteNumericSliderConfig : ScreenshotToolPaletteNumericSliderRowConfig {
+    const char* labelContext = nullptr;
+    bool keyboardEnabled = false;
+    QPointer<QWidget> additionalEscapeWindow;
     QPointer<QWidget> mainToolbar;
     std::optional<ScreenshotToolPaletteNumericSliderRowConfig> bottomRow;
     std::function<void(bool)> hoverChanged;
     std::function<void(adqt::widgets::AdPopover*, bool)> popupInteractionChanged;
 };
 
-void bindScreenshotToolPaletteNumericSlider(QWidget* trigger,
-                                            const ScreenshotToolPaletteNumericSliderConfig& config);
+adqt::widgets::AdPopover*
+bindScreenshotToolPaletteNumericSlider(QWidget* trigger,
+                                       const ScreenshotToolPaletteNumericSliderConfig& config);
 void syncScreenshotToolPaletteNumericSliders(QWidget* trigger);
 void cancelScreenshotToolPaletteNumericSliders(QWidget* scope);
 

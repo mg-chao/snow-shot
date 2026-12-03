@@ -214,8 +214,7 @@ impl EditingSession {
         if let Some(metadata) =
             snow_recording_model::read_bundle_render_metadata(&self.artifact.bundle_path)?
         {
-            let source = SourceDescription::deferred(&self.manifest, &metadata)?;
-            return self.export_finalized_source(request, source, &progress_tx, &cancellation);
+            return self.export_finalized_source(request, metadata, &progress_tx, &cancellation);
         }
         self.export_inner(request, &progress_tx, &cancel_flag, &cancellation)
     }
@@ -223,67 +222,78 @@ impl EditingSession {
     fn export_finalized_source(
         self,
         request: ExportRequest,
-        source: SourceDescription,
+        metadata: snow_recording_model::RenderMetadata,
         progress_tx: &Option<Arc<ProgressReporter>>,
         cancellation: &CancellationToken,
     ) -> Result<ExportResult> {
-        let metadata = snow_recording_model::RenderMetadata {
-            render: source.render.ok_or_else(|| {
-                ScreenRecorderError::InvalidConfig(
-                    "finalized source rendering policy is missing".into(),
-                )
-            })?,
-            timeline: source.timeline,
-            coded_width: source.coded_width,
-            coded_height: source.coded_height,
+        use crate::clip::{ClipExportOptions, ClipExportPlan, ClipExportTarget, ClipSource};
+        let path = &self.artifact.bundle_path;
+        let stored = crate::deferred::read_deferred_output_settings(path)?;
+        let default_fps = if stored.fps == 0 {
+            metadata.timeline.fps()
+        } else {
+            stored.fps
         };
-        if (request.playback_speed - 1.0).abs() > f32::EPSILON
-            || request
-                .target_fps
-                .is_some_and(|fps| fps != metadata.timeline.fps())
-            || request
-                .maximum_width
-                .is_some_and(|width| width < metadata.render.output_width)
-            || request
-                .maximum_height
-                .is_some_and(|height| height < metadata.render.output_height)
+        let default_size = if stored.width == 0 {
+            (metadata.render.output_width, metadata.render.output_height)
+        } else {
+            (stored.width, stored.height)
+        };
+        let source = Arc::new(ClipSource::from_bundle(path, metadata, stored)?);
+        // The finalized bundle owns its effects, fonts, looping and audio routing.
+        let target = ClipExportTarget {
+            format: request.format,
+            maximum_size: (
+                request.maximum_width.unwrap_or(default_size.0),
+                request.maximum_height.unwrap_or(default_size.1),
+            ),
+            fps: request.target_fps.unwrap_or(default_fps),
+            codec: request.codec,
+            video: request.video,
+            hardware: request.prefer_hardware_h264,
+            loop_images: source.config.loop_animated_images,
+            audio_bitrate_kbps: request.audio_output.bitrate_kbps,
+        };
+        let range = source.range(0, source.frame_count())?;
+        let speed = crate::PlaybackSpeed::from_multiplier(request.playback_speed)
+            .map_err(ScreenRecorderError::InvalidConfig)?;
+        let mut config = target.apply(&source)?;
+        // The legacy request exposes one bitrate. Its default preserves individual budgets
+        // from recordings that routed the microphone and system audio to different tracks.
+        if source
+            .config
+            .audio
+            .first()
+            .is_some_and(|track| track.bitrate_kbps == request.audio_output.bitrate_kbps)
         {
-            return Err(ScreenRecorderError::InvalidConfig(
-                "a finalized recording uses its captured timeline and output canvas".into(),
-            ));
+            for (out, recorded) in config.audio.iter_mut().zip(&source.config.audio) {
+                out.bitrate_kbps = recorded.bitrate_kbps;
+            }
         }
-        let mut config =
-            crate::deferred::read_deferred_output_settings(&self.artifact.bundle_path)?;
         config.output_path = request.output_path;
-        config.format = request.format;
-        config.video = request.video;
-        config.codec = request.codec;
-        config.prefer_hardware_h264 = request.prefer_hardware_h264;
         config.execution_mode = request.performance.mode;
         config.software_h264_priority = request.performance.software_h264_priority;
         config.encode_threads = request.performance.encode_threads;
-        if config.format.is_animated_image() {
-            config.audio.clear();
-        }
-        // Looping, fonts, labels, effects and audio routing remain the immutable
-        // source snapshot because the legacy request cannot represent them.
-        let result = crate::deferred::render_bundle(
-            &self.artifact.bundle_path,
+        let plan = ClipExportPlan::from_config(
+            source,
+            range,
             config,
-            metadata,
-            cancellation,
-            |stage, completed, total, started| {
-                let percent = if stage == ExportStage::Plan {
-                    0.0
-                } else if stage == ExportStage::Finalize {
-                    98.0
-                } else {
-                    5.0 + (completed as f64 / total.max(1) as f64 * 90.0) as f32
-                };
-                let fps = completed as f32 / started.elapsed().as_secs_f32().max(0.001);
-                emit_progress(progress_tx, stage, percent, fps, None);
+            &ClipExportOptions {
+                speed,
+                ..Default::default()
             },
         )?;
+        let result = plan.render(cancellation, |stage, completed, total, started| {
+            let percent = if stage == ExportStage::Plan {
+                0.0
+            } else if stage == ExportStage::Finalize {
+                98.0
+            } else {
+                5.0 + (completed as f64 / total.max(1) as f64 * 90.0) as f32
+            };
+            let fps = completed as f32 / started.elapsed().as_secs_f32().max(0.001);
+            emit_progress(progress_tx, stage, percent, fps, None);
+        })?;
         emit_progress(progress_tx, ExportStage::Finalize, 100.0, 0.0, Some(0));
         Ok(result)
     }
@@ -4858,7 +4868,7 @@ fn mix_audio_tracks_i16_interleaved_owned(
     mixed
 }
 
-fn scale_samples_i16_in_place(samples: &mut [i16], volume: f32) {
+pub(crate) fn scale_samples_i16_in_place(samples: &mut [i16], volume: f32) {
     if samples.is_empty() {
         return;
     }

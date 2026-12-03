@@ -11,11 +11,20 @@ typedef struct SnowRecordingRenderTaskImpl SnowRecordingRenderTask;
 typedef struct SnowRecordingClipImpl SnowRecordingClip;
 typedef struct SnowRecordingClipFrameImpl SnowRecordingClipFrame;
 typedef struct SnowRecordingClipExportImpl SnowRecordingClipExport;
+typedef struct SnowRecordingClipExportPlanImpl SnowRecordingClipExportPlan;
 /* Null options open a deferred source bundle using its immutable settings. */
 typedef struct SnowRecordingClipOptions {
     uint32_t version, struct_size;
     uint32_t format, codec, preset, quality, fps, hardware, loop;
 } SnowRecordingClipOptions;
+/* A zero-initialized target retains the recorded encoder settings. Otherwise target
+ * uses version 1 and maximum dimensions are oriented to the source canvas. */
+typedef struct SnowRecordingClipExportOptions {
+    uint32_t version, struct_size;
+    SnowRecordingClipOptions target;
+    uint32_t maximum_width, maximum_height, audio_bitrate_kbps;
+    uint32_t speed_percent, volume_percent;
+} SnowRecordingClipExportOptions;
 /* For M4A, width and height are zero and timeline boundaries are millisecond ticks.
  * Use snow_recording_clip_boundary for the exact presentation time of each boundary. */
 typedef struct SnowRecordingClipInfo {
@@ -41,6 +50,10 @@ uint64_t snow_recording_clip_seek(SnowRecordingClip* clip, uint64_t frame, uint6
  * Preserves the current source position and play/pause state; returns the new revision.
  * Subsequent seeks retain this speed. Invalid input returns zero and sets last error. */
 uint64_t snow_recording_clip_set_speed(SnowRecordingClip* clip, uint32_t speed_percent);
+/* Present video, silent animation or audio only at the current playhead. Volume is 0..200.
+ * A presentation that requires missing video returns zero and sets last error. */
+uint64_t snow_recording_clip_set_presentation(SnowRecordingClip* clip, uint32_t format,
+                                              uint32_t volume_percent);
 SnowRecordingClipFrame* snow_recording_clip_acquire(const SnowRecordingClip* clip,
                                                     SnowRecordingClipPreview* preview);
 void snow_recording_clip_frame_destroy(SnowRecordingClipFrame* frame);
@@ -53,7 +66,25 @@ SnowRecordingClipExport* snow_recording_clip_export_start_with_speed(const SnowR
                                                                      uint64_t first, uint64_t end,
                                                                      const char* destination,
                                                                      uint32_t speed_percent);
-/* States match SnowRecordingRenderState. Cancellation and destruction are worker operations. */
+uint8_t snow_recording_clip_can_reuse_source(const SnowRecordingClip* clip, uint64_t first,
+                                             uint64_t end,
+                                             const SnowRecordingClipExportOptions* options);
+SnowRecordingClipExport*
+snow_recording_clip_export_start_with_options(const SnowRecordingClip* clip, uint64_t first,
+                                              uint64_t end, const char* destination,
+                                              const SnowRecordingClipExportOptions* options);
+/* Preparation snapshots the effective output settings and retains the source. Plans can be
+ * compared and destroyed on the UI thread. A started worker owns its snapshot. */
+SnowRecordingClipExportPlan*
+snow_recording_clip_prepare_export(const SnowRecordingClip* clip, uint64_t first, uint64_t end,
+                                   const SnowRecordingClipExportOptions* options);
+uint8_t snow_recording_clip_export_plan_reuses_source(const SnowRecordingClipExportPlan* plan);
+uint8_t snow_recording_clip_export_plan_matches(const SnowRecordingClipExportPlan* a,
+                                                const SnowRecordingClipExportPlan* b);
+SnowRecordingClipExport*
+snow_recording_clip_export_plan_start(const SnowRecordingClipExportPlan* plan,
+                                      const char* destination);
+void snow_recording_clip_export_plan_destroy(SnowRecordingClipExportPlan* plan);
 uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport* task, float* percent);
 size_t snow_recording_clip_export_error(const SnowRecordingClipExport* task, char* buffer,
                                         size_t capacity);

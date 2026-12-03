@@ -1714,13 +1714,30 @@
         "m4a",
         "gif",
         "apng",
-        "webp"
+        "webp",
+        "choose_at_export"
       ],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,
       "defaultValue": "mp4",
       "integerRange": null,
       "key": "screen_recording/output_format",
+      "maximumListItems": -1,
+      "valueKind": "String"
+    },
+    {
+      "allowedStringValues": [
+        "mp4",
+        "m4a",
+        "gif",
+        "apng",
+        "webp"
+      ],
+      "defaultJsonType": 3,
+      "defaultStringIsNull": false,
+      "defaultValue": "mp4",
+      "integerRange": null,
+      "key": "screen_recording/last_trim_export_format",
       "maximumListItems": -1,
       "valueKind": "String"
     },

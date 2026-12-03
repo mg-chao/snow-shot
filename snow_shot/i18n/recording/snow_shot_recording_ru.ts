@@ -130,6 +130,10 @@
             <translation>APNG</translation>
         </message>
         <message>
+            <source>Choose at export</source>
+            <translation>Выбрать при экспорте</translation>
+        </message>
+        <message>
             <source>Format: %1; %2; %3</source>
             <translation>Формат: %1; %2; %3</translation>
         </message>
@@ -188,8 +192,20 @@
     <context>
         <name>RecordingTrimToolbar</name>
         <message>
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message>
             <source>%1x</source>
             <translation>%1x</translation>
+        </message>
+        <message>
+            <source>Audio volume</source>
+            <translation>Громкость звука</translation>
+        </message>
+        <message>
+            <source>Export format</source>
+            <translation>Формат экспорта</translation>
         </message>
         <message>
             <source>Pause</source>

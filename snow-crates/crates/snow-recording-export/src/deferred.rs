@@ -19,11 +19,11 @@ use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
 use snow_recording_effects::RecordedEffects;
 use snow_recording_model::{
-    BundleAssetKind, FinalizedTimeline, FixedFrameTimeline, InputStoreReader, PlaybackSpeed,
-    RecordingBundleFooter, RenderMetadata, VideoIndexReader, read_bundle_render_metadata,
-    read_recording_bundle_footer,
+    BundleAssetKind, FinalizedTimeline, InputStoreReader, PlaybackSpeed, RecordingBundleFooter,
+    RenderMetadata, VideoIndexReader, read_bundle_render_metadata, read_recording_bundle_footer,
 };
 
+use crate::clip::{ClipExportOptions, ClipExportPlan, ClipSource, ClipVolume};
 use crate::error::Result;
 use crate::{
     ExportResult, ExportRuntimeReport, ExportStage, RecordingExportError, StreamingEncoder,
@@ -310,12 +310,15 @@ pub(crate) fn render_bundle(
     cancellation: &CancellationToken,
     progress: impl FnMut(ExportStage, u64, u64, Instant),
 ) -> Result<ExportResult> {
-    let range = snow_recording_model::TrimRange::new(
-        0,
-        metadata.timeline.duration_ms() * 1000,
-        metadata.timeline.duration_ms() * 1000,
-    )
-    .map_err(RecordingExportError::InvalidConfig)?;
+    let end_us = metadata
+        .timeline
+        .duration_ms()
+        .checked_mul(1000)
+        .ok_or_else(|| decode("recording duration exceeds the clip clock"))?;
+    let range = snow_recording_model::TrimRange {
+        start_us: 0,
+        end_us,
+    };
     render_bundle_range(path, config, metadata, range, cancellation, progress)
 }
 
@@ -347,67 +350,64 @@ pub fn render_bundle_range_with_speed(
     range: snow_recording_model::TrimRange,
     speed: PlaybackSpeed,
     cancellation: &CancellationToken,
+    progress: impl FnMut(ExportStage, u64, u64, Instant),
+) -> Result<ExportResult> {
+    let source = Arc::new(ClipSource::from_bundle(path, metadata, config.clone())?);
+    let plan = ClipExportPlan::from_config(
+        source,
+        range,
+        config,
+        &ClipExportOptions {
+            speed,
+            ..Default::default()
+        },
+    )?;
+    plan.render(cancellation, progress)
+}
+
+pub(crate) fn render_planned_video(
+    plan: &ClipExportPlan,
+    metadata: &RenderMetadata,
+    cancellation: &CancellationToken,
     mut progress: impl FnMut(ExportStage, u64, u64, Instant),
 ) -> Result<ExportResult> {
+    let config = &plan.config;
+    let path = &plan.source.path;
+    let speed = plan.speed;
     check_cancel(cancellation)?;
-    if let Ok(output) = config.output_path.canonicalize()
-        && output == path.canonicalize()?
-    {
-        return Err(RecordingExportError::InvalidConfig(
-            "render destination must differ from the recording source".into(),
-        ));
-    }
     crate::ffmpeg_util::ensure_ffmpeg_initialized()?;
     let footer = read_recording_bundle_footer(path)?;
-    let source = snow_recording_model::SourceDescription::deferred(&footer.manifest, &metadata)?;
-    let source_hdr = source.media.color == snow_media::ColorDescription::HDR10;
+    let source_hdr = plan.source.hdr;
     let output_hdr = crate::preserves_hdr_output(source_hdr, config.format, config.codec);
-    let fixed_rate_retime = speed.percent() != 100 && !config.format.is_animated_image();
-    snow_recording_model::TrimRange::new(
-        range.start_us,
-        range.end_us,
-        source.timeline.duration_ms() * 1000,
-    )
-    .map_err(RecordingExportError::InvalidConfig)?;
-    let first =
-        (u128::from(range.start_us) * u128::from(source.timeline.fps())).div_ceil(1_000_000) as u64;
-    let last = ((u128::from(range.end_us) * u128::from(source.timeline.fps())).div_ceil(1_000_000)
-        as u64)
-        .saturating_sub(1)
-        .min(source.timeline.frame_count() - 1);
-    let origin_ms = source
-        .timeline
-        .frame(first)
-        .ok_or_else(|| decode("empty trim range"))?
-        .timestamp_ms;
-    let timing =
-        FixedFrameTimeline::new(source.timeline.duration_ms() * 1000, source.timeline.fps())
-            .and_then(|timeline| timeline.retime(range, speed))
-            .map_err(RecordingExportError::InvalidConfig)?;
+    let canvas = plan.source.canvas();
+    let fixed_rate_retime = speed != PlaybackSpeed::default() && !config.format.is_animated_image();
+    let timing = plan.timing;
+    let source_fps = metadata.timeline.fps();
+    let clock = timing
+        .source_clock(config.fps)
+        .map_err(RecordingExportError::InvalidConfig)?;
+    let origin_ms = clock
+        .at(0, 1000)
+        .map_err(RecordingExportError::InvalidConfig)?;
     let output_duration_us = timing
         .duration_us()
         .map_err(RecordingExportError::InvalidConfig)?;
-    let timeline =
-        FinalizedTimeline::new((output_duration_us / 1000).max(1), source.timeline.fps())
-            .map_err(RecordingExportError::InvalidConfig)?;
-    let total = timing
-        .frame_count()
+    let timeline = FinalizedTimeline::new((output_duration_us / 1000).max(1), config.fps)
         .map_err(RecordingExportError::InvalidConfig)?;
-    let audio_samples = if speed.percent() == 100 {
-        range.sample_count(48_000)
-    } else {
-        timing
-            .sample_count(48_000)
-            .map_err(RecordingExportError::InvalidConfig)?
-    };
-    if config.fps != timeline.fps()
-        || (config.width, config.height)
-            != (metadata.render.output_width, metadata.render.output_height)
-    {
+    let total = timing
+        .frame_count_at(config.fps)
+        .map_err(RecordingExportError::InvalidConfig)?;
+    let audio_samples = plan.audio.output_count;
+    if config.width > canvas.0 || config.height > canvas.1 {
         return Err(RecordingExportError::InvalidConfig(
-            "render output disagrees with finalized timeline/canvas".into(),
+            "render exceeds the recorded canvas".into(),
         ));
     }
+    let resizing = canvas != (config.width, config.height);
+    let resize = (resizing && !output_hdr).then(|| {
+        crate::resize::RecordingResizePlan::new(canvas.0, canvas.1, config.width, config.height)
+    });
+    let mut scaled = RasterBuffer::new();
     let started = Instant::now();
     progress(ExportStage::Plan, 0, total, started);
     #[cfg(feature = "bench-timing")]
@@ -420,19 +420,15 @@ pub fn render_bundle_range_with_speed(
         .map(snow_recording_effects::keyboard_rasterizer::create)
         .transpose()
         .map_err(RecordingExportError::Export)?;
-    let mut effects = RecordedEffects::new(
-        metadata.render.clone(),
-        (source.logical_width, source.logical_height),
-        rasterizer,
-    )
-    .map_err(RecordingExportError::Export)?
-    .with_timeline(timeline)
-    .with_playback_origin(origin_ms);
+    let mut effects = RecordedEffects::new(metadata.render.clone(), canvas, rasterizer)
+        .map_err(RecordingExportError::Export)?
+        .with_timeline(timeline)
+        .with_playback_origin(origin_ms);
     let mut inputs = InputStoreReader::from_bundle(path)?
         .ok_or_else(|| decode("recording input timeline is missing"))?;
     let mut encoder_config = config.clone();
     let software_threads = deferred_software_threads(
-        &config,
+        config,
         crate::codec::auto_thread_count_from_physical_cores(),
     );
     if let Some(threads) = software_threads
@@ -449,29 +445,34 @@ pub fn render_bundle_range_with_speed(
     }
     let mut encoder = builder.create()?;
     encoder.configure_conversion_threads(deferred_conversion_threads(
-        &config,
+        config,
         software_threads,
         output_hdr,
     ))?;
     let mut video = SequentialVideoSource::open(
         path,
-        source.timeline,
+        metadata.timeline,
         source_hdr,
-        (source.coded_width, source.coded_height),
-        (config.width, config.height),
+        (metadata.coded_width, metadata.coded_height),
+        canvas,
         cancellation,
     )?;
-    video.seek_to(first, cancellation)?;
+    video.seek_to(
+        clock
+            .at(0, source_fps)
+            .map_err(RecordingExportError::InvalidConfig)?,
+        cancellation,
+    )?;
     let mut webcam = crate::webcam::WebcamReplay::open(path, cancellation)?;
-    let mut audio = ExportAudioReplay::open(path, &footer, &config, range, speed)?;
+    let mut audio = ExportAudioReplay::open(plan, &footer, config)?;
     // Allocate only when composition needs storage. A wholly held output never
     // needs a second canvas, and HDR composition never uses an RGBA canvas.
     let mut rgba = RasterBuffer::default();
     let mut hdr_conversion = if output_hdr {
         let mut conversion = ffmpeg::software::scaling::Context::get(
             ffmpeg::format::Pixel::RGB48LE,
-            config.width,
-            config.height,
+            canvas.0,
+            canvas.1,
             encoder.input_pixel_format(),
             config.width,
             config.height,
@@ -483,15 +484,13 @@ pub fn render_bundle_range_with_speed(
     } else {
         None
     };
-    let mut hdr_rgb = output_hdr.then(|| {
-        ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, config.width, config.height)
-    });
+    let mut hdr_rgb = output_hdr
+        .then(|| ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, canvas.0, canvas.1));
     let mut hdr_encoded = output_hdr.then(|| {
         ffmpeg::frame::Video::new(encoder.input_pixel_format(), config.width, config.height)
     });
-    let mut previous_hdr = output_hdr.then(|| {
-        ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, config.width, config.height)
-    });
+    let mut previous_hdr = output_hdr
+        .then(|| ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB48LE, canvas.0, canvas.1));
     let mut hdr_valid = false;
     #[cfg(feature = "bench-timing")]
     let mut hdr_conversions = 0u64;
@@ -505,6 +504,7 @@ pub fn render_bundle_range_with_speed(
     let mut previous_progress_width = None;
     let mut previous_effect_identity = None;
     let mut previous_effects_idle = false;
+    let original_grid = speed == PlaybackSpeed::default() && config.fps == source_fps;
     #[cfg(feature = "bench-timing")]
     let mut skipped_compositions = 0u64;
     for index in 0..total {
@@ -518,32 +518,16 @@ pub fn render_bundle_range_with_speed(
                 index as f64 / (total - 1) as f64
             },
         };
-        let source_index = if speed.percent() == 100 {
-            first + index
-        } else {
-            first
-                .saturating_add((u128::from(index) * u128::from(speed.percent()) / 100) as u64)
-                .min(last)
-        };
+        let source_index = clock
+            .at(index, source_fps)
+            .map_err(RecordingExportError::InvalidConfig)?;
         let frame = snow_recording_model::RenderFrame {
-            timestamp_ms: if speed.percent() == 100 {
-                source
-                    .timeline
-                    .frame(source_index)
-                    .ok_or_else(|| decode("trim exceeds source frames"))?
-                    .timestamp_ms
-            } else {
-                // Keep the source origin and output slot in one rational expression;
-                // independently rounded microseconds can miss a boundary observation.
-                (((u128::from(first) * 100 + u128::from(index) * u128::from(speed.percent()))
-                    * 1_000_000
-                    / (u128::from(config.fps) * 100))
-                    .min(u128::from(range.end_us - 1))
-                    / 1000) as u64
-            },
+            timestamp_ms: clock
+                .at(index, 1000)
+                .map_err(RecordingExportError::InvalidConfig)?,
             ..output_frame
         };
-        let playback_ms = if speed.percent() == 100 {
+        let playback_ms = if original_grid {
             frame.timestamp_ms.saturating_sub(origin_ms)
         } else {
             output_frame.timestamp_ms
@@ -569,7 +553,7 @@ pub fn render_bundle_range_with_speed(
         })?;
         let progress_width = match metadata.render.playback_overlay {
             snow_recording_model::PlaybackOverlay::ProgressBar { .. } => Some(
-                snow_recording_effects::playback::progress_bar_width(config.width, frame.progress),
+                snow_recording_effects::playback::progress_bar_width(canvas.0, frame.progress),
             ),
             _ => None,
         };
@@ -581,7 +565,7 @@ pub fn render_bundle_range_with_speed(
             effects.observation_revision(),
             snow_recording_effects::playback::playback_content_key(
                 metadata.render.playback_overlay,
-                config.width,
+                canvas.0,
                 snow_recording_model::RenderFrame {
                     timestamp_ms: playback_ms,
                     ..frame
@@ -656,7 +640,7 @@ pub fn render_bundle_range_with_speed(
                 stage_times[3] += stage_started.elapsed();
             }
         } else {
-            rgba.resize(config.width as usize * config.height as usize * 4, 0);
+            rgba.resize(canvas.0 as usize * canvas.1 as usize * 4, 0);
             video.copy_rgba(&mut rgba)?;
             effects
                 .apply_rgba_at_playback_time(&mut rgba, frame, playback_ms)
@@ -680,7 +664,13 @@ pub fn render_bundle_range_with_speed(
             }
             #[cfg(feature = "bench-timing")]
             let stage_started = Instant::now();
-            rgba = encoder.push_raster_rgba_frame_at_pts(frame.pts, rgba)?;
+            if let Some(resize) = &resize {
+                scaled.resize(config.width as usize * config.height as usize * 4, 0);
+                resize.resize_into(&rgba, &mut scaled);
+                scaled = encoder.push_raster_rgba_frame_at_pts(frame.pts, scaled)?;
+            } else {
+                rgba = encoder.push_raster_rgba_frame_at_pts(frame.pts, rgba)?;
+            }
             #[cfg(feature = "bench-timing")]
             {
                 stage_times[3] += stage_started.elapsed();
@@ -694,6 +684,7 @@ pub fn render_bundle_range_with_speed(
             (((u128::from(frame.pts + 1) * 48_000) / u128::from(config.fps))
                 .min(u128::from(audio_samples))) as u64,
             &mut encoder,
+            plan.volume,
             cancellation,
         )?;
         #[cfg(feature = "bench-timing")]
@@ -714,7 +705,7 @@ pub fn render_bundle_range_with_speed(
     progress(ExportStage::Finalize, total, total, started);
     #[cfg(feature = "bench-timing")]
     let stage_started = Instant::now();
-    audio.emit_until(audio_samples, &mut encoder, cancellation)?;
+    audio.emit_until(audio_samples, &mut encoder, plan.volume, cancellation)?;
     let report = encoder.finish_at_duration_us_with_end_pts_cancelable(
         output_duration_us,
         total,
@@ -756,7 +747,7 @@ pub fn render_bundle_range_with_speed(
     #[cfg(not(feature = "bench-timing"))]
     let durations = crate::ExportStageDurationsMs::default();
     Ok(ExportResult {
-        output_path: config.output_path,
+        output_path: config.output_path.clone(),
         duration_ms: timeline.duration_ms(),
         format: config.format,
         runtime_report: ExportRuntimeReport {
@@ -1230,23 +1221,17 @@ enum ExportAudioReplay {
 
 impl ExportAudioReplay {
     fn open(
-        path: &Path,
+        plan: &ClipExportPlan,
         footer: &RecordingBundleFooter,
         config: &StreamingEncoderConfig,
-        range: snow_recording_model::TrimRange,
-        speed: PlaybackSpeed,
     ) -> Result<Self> {
-        if speed.percent() == 100 || config.audio.is_empty() {
-            let mut original = AudioReplay::open(path, footer, config)?;
-            original.skip_samples(range.sample_offset(48_000))?;
+        if plan.speed == PlaybackSpeed::default() || config.audio.is_empty() {
+            let mut original = AudioReplay::open(&plan.source.path, footer, config)?;
+            original.skip_samples(plan.audio.source_start)?;
             return Ok(Self::Original(original));
         }
-        let mut source = crate::clip::ClipSource::open(path, None)?;
-        source.config.audio = config.audio.clone();
         Ok(Self::Retimed {
-            reader: Box::new(crate::tempo::RetimedAudioReader::open(
-                &source, range, speed,
-            )?),
+            reader: Box::new(crate::tempo::RetimedAudioReader::for_export(plan)?),
             output: config.audio.clone(),
         })
     }
@@ -1255,25 +1240,13 @@ impl ExportAudioReplay {
         &mut self,
         end: u64,
         encoder: &mut StreamingEncoder,
+        volume: ClipVolume,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         match self {
-            Self::Original(original) => original.emit_until(end, encoder, cancellation),
+            Self::Original(original) => original.emit_until(end, encoder, volume, cancellation),
             Self::Retimed { reader, output } => {
-                while reader.position() < end.min(reader.total_samples()) {
-                    check_cancel(cancellation)?;
-                    let position = reader.position();
-                    let count = (end.min(reader.total_samples()) - position).min(960) as usize;
-                    let tracks = reader.read(count, cancellation)?;
-                    for (track, samples) in output.iter().zip(tracks) {
-                        encoder.push_audio_track_pcm_i16_at_frame(
-                            &track.track_id,
-                            position,
-                            samples,
-                        )?;
-                    }
-                }
-                Ok(())
+                reader.encode_until(end, output, encoder, cancellation, volume)
             }
         }
     }
@@ -1333,6 +1306,7 @@ impl AudioReplay {
         &mut self,
         end: u64,
         encoder: &mut StreamingEncoder,
+        volume: ClipVolume,
         cancellation: &CancellationToken,
     ) -> Result<()> {
         while self.next < end && !self.output.is_empty() {
@@ -1362,6 +1336,7 @@ impl AudioReplay {
                         }
                     }
                 }
+                volume.apply(&mut self.mixed);
                 encoder.push_audio_track_pcm_i16_at_frame(
                     &track.track_id,
                     self.next,

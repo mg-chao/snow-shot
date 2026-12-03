@@ -130,6 +130,10 @@
             <translation>APNG</translation>
         </message>
         <message>
+            <source>Choose at export</source>
+            <translation>匯出時選擇</translation>
+        </message>
+        <message>
             <source>Format: %1; %2; %3</source>
             <translation>格式：%1；%2；%3</translation>
         </message>
@@ -188,8 +192,20 @@
     <context>
         <name>RecordingTrimToolbar</name>
         <message>
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message>
             <source>%1x</source>
             <translation>%1x</translation>
+        </message>
+        <message>
+            <source>Audio volume</source>
+            <translation>音量</translation>
+        </message>
+        <message>
+            <source>Export format</source>
+            <translation>匯出格式</translation>
         </message>
         <message>
             <source>Pause</source>

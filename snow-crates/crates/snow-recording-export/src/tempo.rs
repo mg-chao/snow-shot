@@ -35,10 +35,15 @@ impl TempoTrack {
             graph.add(&filter, name, args).map_err(filter_error)?;
         }
         // Matching packed PCM on both ends avoids conversion filters and extra buffers.
-        let spec = match speed.percent() {
-            25 => "atempo=0.5,atempo=0.5".into(),
-            300 => "atempo=1.5,atempo=2".into(),
-            percent => format!("atempo={}.{:02}", percent / 100, percent % 100),
+        let (num, den) = speed.ratio();
+        let rate = f64::from(num) / f64::from(den);
+        // Keep each stage within atempo's pitch-preserving [0.5, 2] range.
+        let spec = if rate < 0.5 {
+            format!("atempo=0.5,atempo={}", rate * 2.0)
+        } else if rate > 2.0 {
+            format!("atempo={},atempo=2", rate / 2.0)
+        } else {
+            format!("atempo={rate}")
         };
         graph
             .output("in", 0)
@@ -129,7 +134,8 @@ impl TempoTrack {
 
 pub(crate) struct RetimedAudioReader {
     reader: AudioReader,
-    range: TrimRange,
+    source_start: u64,
+    source_count: u64,
     tracks: Vec<TempoTrack>,
     output: Vec<Vec<i16>>,
     written: Vec<usize>,
@@ -148,18 +154,27 @@ impl RetimedAudioReader {
         range: TrimRange,
         speed: PlaybackSpeed,
     ) -> Result<Self> {
-        let total_samples = if speed == PlaybackSpeed::default() {
-            range.sample_count(48_000)
-        } else {
-            source
-                .output_timing(range, speed)?
-                .sample_count(48_000)
-                .map_err(filter_error)?
-                .max(u64::from(range.sample_count(48_000) != 0))
-        };
+        let timing = source
+            .output_timing(range, speed)?
+            .audio_samples(48_000)
+            .map_err(filter_error)?;
+        Self::with_timing(source, speed, timing)
+    }
+
+    pub(crate) fn for_export(plan: &crate::clip::ClipExportPlan) -> Result<Self> {
+        Self::with_timing(&plan.source, plan.speed, plan.audio)
+    }
+
+    fn with_timing(
+        source: &ClipSource,
+        speed: PlaybackSpeed,
+        audio: snow_recording_model::AudioSampleTiming,
+    ) -> Result<Self> {
+        let total_samples = audio.output_count;
         Ok(Self {
             reader: AudioReader::open(source)?,
-            range,
+            source_start: audio.source_start,
+            source_count: audio.source_count,
             tracks: if speed == PlaybackSpeed::default() {
                 Vec::new()
             } else {
@@ -171,7 +186,7 @@ impl RetimedAudioReader {
             written: vec![0; source.config.audio.len()],
             short_pcm: if speed != PlaybackSpeed::default()
                 && total_samples <= BLOCK_FRAMES as u64
-                && range.sample_count(48_000) <= MIN_ANALYSIS_FRAMES
+                && audio.source_count <= MIN_ANALYSIS_FRAMES
             {
                 Some(vec![Vec::new(); source.config.audio.len()])
             } else {
@@ -192,6 +207,41 @@ impl RetimedAudioReader {
 
     pub(crate) fn position(&self) -> u64 {
         self.position
+    }
+
+    pub(crate) fn encode_until(
+        &mut self,
+        end: u64,
+        tracks: &[crate::StreamingAudioConfig],
+        encoder: &mut crate::StreamingEncoder,
+        token: &CancellationToken,
+        volume: crate::clip::ClipVolume,
+    ) -> Result<()> {
+        let end = end.min(self.total_samples());
+        while self.position() < end {
+            let position = self.position();
+            let count = (end - position).min(960) as usize;
+            let pcm = self.read_with_volume(count, token, volume)?;
+            for (track, samples) in tracks.iter().zip(pcm) {
+                encoder.push_audio_track_pcm_i16_at_frame(&track.track_id, position, samples)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_with_volume(
+        &mut self,
+        count: usize,
+        token: &CancellationToken,
+        volume: crate::clip::ClipVolume,
+    ) -> Result<&[Vec<i16>]> {
+        self.read(count, token)?;
+        if volume != crate::clip::ClipVolume::default() {
+            for track in &mut self.output {
+                volume.apply(track);
+            }
+        }
+        Ok(&self.output)
     }
 
     /// Sequential, bounded reads. Filter tails are drained before endpoint silence is added.
@@ -217,11 +267,9 @@ impl RetimedAudioReader {
             return Ok(&self.output);
         }
         if self.tracks.is_empty() {
-            let tracks = self.reader.read(
-                self.range.sample_offset(48_000) + self.position,
-                count,
-                token,
-            )?;
+            let tracks = self
+                .reader
+                .read(self.source_start + self.position, count, token)?;
             for (output, samples) in self.output.iter_mut().zip(tracks) {
                 output.copy_from_slice(samples);
             }
@@ -252,13 +300,12 @@ impl RetimedAudioReader {
                 if advanced {
                     continue;
                 }
-                let remaining = self.range.sample_count(48_000) - self.source_position;
+                let remaining = self.source_count - self.source_position;
                 if remaining == 0 {
                     // WSOLA needs an analysis window even for a one-frame clip.
                     // Provide bounded silent context, never samples outside the cut,
                     // so flushing tiny selections does not discard their audible PCM.
-                    let padding =
-                        MIN_ANALYSIS_FRAMES.saturating_sub(self.range.sample_count(48_000));
+                    let padding = MIN_ANALYSIS_FRAMES.saturating_sub(self.source_count);
                     if self.padding_position < padding {
                         let frames =
                             (padding - self.padding_position).min(BLOCK_FRAMES as u64) as usize;
@@ -281,7 +328,7 @@ impl RetimedAudioReader {
                 } else {
                     let frames = remaining.min(BLOCK_FRAMES as u64) as usize;
                     let samples = self.reader.read(
-                        self.range.sample_offset(48_000) + self.source_position,
+                        self.source_start + self.source_position,
                         frames,
                         token,
                     )?;
