@@ -900,10 +900,6 @@
             <translation>Ластик</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>Фильтр</translation>
-        </message>
-        <message>
             <source>Hidden annotation toolbar tools</source>
             <translation>Скрытые инструменты панели разметок</translation>
         </message>
@@ -922,6 +918,10 @@
         <message>
             <source>Magnifier</source>
             <translation>Лупа</translation>
+        </message>
+        <message>
+            <source>Mosaic</source>
+            <translation>Мозаика</translation>
         </message>
         <message>
             <source>No hidden tools</source>
@@ -2222,12 +2222,12 @@
             <translation>Кисть</translation>
         </message>
         <message>
-            <source>Brush filter</source>
-            <translation>Фильтр кисти</translation>
-        </message>
-        <message>
             <source>Brush highlight</source>
             <translation>Подсветка кистью</translation>
+        </message>
+        <message>
+            <source>Brush mosaic</source>
+            <translation>Мозаика кистью</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -3198,10 +3198,6 @@
             <translation>Стиль заливки</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>Фильтр</translation>
-        </message>
-        <message>
             <source>Fix bottom-left corner</source>
             <translation>Фиксировать левый нижний угол</translation>
         </message>
@@ -3842,6 +3838,10 @@
             <translation>Цвет центральной направляющей монитора</translation>
         </message>
         <message>
+            <source>Mosaic</source>
+            <translation>Мозаика</translation>
+        </message>
+        <message>
             <source>Mouse actions for the current selection or smart selection preview</source>
             <translation>Действия мыши для текущей области или предпросмотра умного выделения</translation>
         </message>
@@ -4418,12 +4418,12 @@
             <translation>Панель инструментов записи экрана</translation>
         </message>
         <message>
-            <source>Rectangle filter</source>
-            <translation>Фильтр-прямоугольник</translation>
-        </message>
-        <message>
             <source>Rectangle highlight</source>
             <translation>Прямоугольная подсветка</translation>
+        </message>
+        <message>
+            <source>Rectangle mosaic</source>
+            <translation>Прямоугольная мозаика</translation>
         </message>
         <message>
             <source>Redo</source>

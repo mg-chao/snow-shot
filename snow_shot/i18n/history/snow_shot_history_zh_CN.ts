@@ -223,8 +223,8 @@
             <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 自动化”中允许 Snow Shot 访问访达，然后重试</translation>
         </message>
         <message>
-            <source>Choose a strip that does not cross a pen or rotated filter</source>
-            <translation>请选择与画笔滤镜或旋转后的滤镜不相交的条带</translation>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>请选择与画笔马赛克或旋转后的马赛克不相交的条带</translation>
         </message>
         <message>
             <source>Could not read the selected image files. Please try again</source>

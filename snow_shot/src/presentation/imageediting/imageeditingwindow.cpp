@@ -955,9 +955,9 @@ struct ImageEditingWindow::Impl {
     }
     void showStripError(SnowCanvasStripResult result = SnowCanvasStripResult::Failed) {
         if (result == SnowCanvasStripResult::IntersectsFilter) {
-            sourceError(
-                QT_TRANSLATE_NOOP("ImageEditingWindow",
-                                  "Choose a strip that does not cross a pen or rotated filter"));
+            sourceError(QT_TRANSLATE_NOOP(
+                "ImageEditingWindow",
+                "Choose a strip that does not cross a brush mosaic or a rotated mosaic"));
             return;
         }
         sourceError(QT_TRANSLATE_NOOP("ImageEditingWindow", "The strip edit could not be applied"));

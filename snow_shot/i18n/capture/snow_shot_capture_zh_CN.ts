@@ -23,8 +23,8 @@
     <context>
         <name>ScreenshotAutoFilterController</name>
         <message>
-            <source>Region identification failed. Try auto filter again</source>
-            <translation>区域识别失败。请再次尝试自动滤镜</translation>
+            <source>Region identification failed. Try auto mosaic again</source>
+            <translation>区域识别失败。请再次尝试自动马赛克</translation>
         </message>
     </context>
     <context>

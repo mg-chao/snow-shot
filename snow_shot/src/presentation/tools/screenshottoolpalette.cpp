@@ -149,15 +149,15 @@ constexpr int kRecordingSettingsColorPickerWidth = 154;
 [[maybe_unused]] constexpr const char* kScreenshotToolPaletteTranslations[] = {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Print"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Pin window to screen"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush filter"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle filter"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Auto filter"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush mosaic"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle mosaic"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Auto mosaic"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Fill regions"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Show cursor"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Cursor data is unavailable for this screenshot"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Recapture"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Hide selection toolbar"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Filter type"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic type"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Gaussian blur"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Grayscale"),
@@ -165,8 +165,8 @@ constexpr int kRecordingSettingsColorPickerWidth = 154;
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Emboss"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brightness"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Smart erase"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Filter intensity"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust filter intensity"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic intensity"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust mosaic intensity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust opacity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle highlight"),
@@ -217,7 +217,6 @@ constexpr int TOOLBAR_ITEM_SPACING = 8;
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Magnifier"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Filter"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Eraser"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Element eraser"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle eraser"),
@@ -806,7 +805,7 @@ QString drawingShortcutToolIdForTooltipSource(const QString& source) {
     if (source == QStringLiteral("Sequence number")) {
         return QStringLiteral("serial_number");
     }
-    if (source == QStringLiteral("Filter")) {
+    if (source == QStringLiteral("Mosaic")) {
         return QStringLiteral("filter");
     }
     if (source == QStringLiteral("Eraser")) {
@@ -6933,7 +6932,7 @@ bool ScreenshotToolPalette::addMainToolButtons(const Options& options, QBoxLayou
     }
 
     if (options.showFilterTool) {
-        m_filterButton = addToolButton("Filter", custom_outlined_icons::ToolFilter());
+        m_filterButton = addToolButton("Mosaic", custom_outlined_icons::ToolFilter());
         addButton(m_filterButton);
         connect(m_filterButton, &adqt::widgets::AdButton::clicked, this,
                 [this]() { activateToolFromToolbar(Tool::BrushFilter); });

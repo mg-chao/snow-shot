@@ -223,8 +223,8 @@
             <translation>Allow Snow Shot to access Finder in System Settings &gt; Privacy &amp; Security &gt; Automation, then try again</translation>
         </message>
         <message>
-            <source>Choose a strip that does not cross a pen or rotated filter</source>
-            <translation>Choose a strip that does not cross a pen or rotated filter</translation>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>Choose a strip that does not cross a brush mosaic or a rotated mosaic</translation>
         </message>
         <message>
             <source>Could not read the selected image files. Please try again</source>

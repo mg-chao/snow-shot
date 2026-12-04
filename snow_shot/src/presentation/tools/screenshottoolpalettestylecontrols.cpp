@@ -728,7 +728,7 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number background color %1"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mask color"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mask color %1"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush filter width %1 (%2px)"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush mosaic width %1 (%2px)"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Dashed stroke"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Dotted stroke"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Solid stroke"),
@@ -762,7 +762,7 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Highlight outline width"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Opacity"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust opacity"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Filter type"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic type"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Gaussian blur"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Grayscale"),
@@ -770,10 +770,10 @@ void finalizeRawEditorRoot(QWidget* root) {
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Emboss"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brightness"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Smart erase"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Filter intensity"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust filter intensity"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush filter"),
-    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle filter"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Mosaic intensity"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Adjust mosaic intensity"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush mosaic"),
+    QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle mosaic"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush highlight"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Rectangle highlight"),
     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Sequence number (scroll to adjust)"),
@@ -4833,11 +4833,11 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     auto* layout = static_cast<QHBoxLayout*>(result.controls->layout());
 
     const QVector<ScreenshotToolPaletteStyleModeSelectorOption> modes{
-        {static_cast<int>(ScreenshotToolPalette::Tool::BrushFilter), QStringLiteral("Brush filter"),
+        {static_cast<int>(ScreenshotToolPalette::Tool::BrushFilter), QStringLiteral("Brush mosaic"),
          outlined_icons::Highlight()},
         {static_cast<int>(ScreenshotToolPalette::Tool::RectangleFilter),
-         QStringLiteral("Rectangle filter"), custom_outlined_icons::ShapeRectangle()},
-        {static_cast<int>(ScreenshotToolPalette::Tool::AutoFilter), QStringLiteral("Auto filter"),
+         QStringLiteral("Rectangle mosaic"), custom_outlined_icons::ShapeRectangle()},
+        {static_cast<int>(ScreenshotToolPalette::Tool::AutoFilter), QStringLiteral("Auto mosaic"),
          custom_outlined_icons::MagicWand()},
     };
     QWidget* modeSelector =
@@ -4860,9 +4860,9 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
 
     ScreenshotToolPaletteSelectEditorConfig typeSelectConfig;
     typeSelectConfig.objectName = config.typeSelectObjectName;
-    typeSelectConfig.accessibleName = QStringLiteral("Filter type");
-    typeSelectConfig.tooltip = QStringLiteral("Filter type");
-    typeSelectConfig.placeholder = QStringLiteral("Filter type");
+    typeSelectConfig.accessibleName = QStringLiteral("Mosaic type");
+    typeSelectConfig.tooltip = QStringLiteral("Mosaic type");
+    typeSelectConfig.placeholder = QStringLiteral("Mosaic type");
     result.typeSelect = dynamic_cast<adqt::widgets::AdSelect*>(
         takeReusableWidget("filter-type", typeSignature, layout, result.controls));
     if (result.typeSelect == nullptr) {
@@ -4896,9 +4896,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
         configureScreenshotToolPaletteSelectEditor(typeSelectEditor, metrics);
     }
     result.typeSelect->setObjectName(config.typeSelectObjectName);
-    result.typeSelect->setAccessibleName(QStringLiteral("Filter type"));
-    result.typeSelect->setToolTip(QStringLiteral("Filter type"));
-    result.typeSelect->setPlaceholder(QStringLiteral("Filter type"));
     result.typeSelect->setProperty("screenshotStyleEditorRoot", true);
     result.typeSelect->setProperty("screenshotStyleEditorRole", "filter-type");
     result.typeSelect->setProperty("screenshotStyleEditorSignature", typeSignature);
@@ -4912,10 +4909,10 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
             snow_shot::presentation::screenshotToolPaletteSizePresetEditorConfig(
 
                 QStringLiteral("screenshotPenFilterStrokeWidthSummary"),
-                "Brush filter width %1 (%2px)");
+                "Brush mosaic width %1 (%2px)");
         brushFilterWidthConfig.slider =
             numericSlider(NumericProperty::BrushFilterWidth,
-                          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush filter width"), 1, 72);
+                          QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Brush mosaic width"), 1, 72);
         brushFilterWidthConfig.presetObjectName = [](double value) {
             return QStringLiteral("screenshotPenFilterStrokeWidth%1").arg(qRound(value));
         };
@@ -4943,8 +4940,8 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     ScreenshotToolPaletteSliderEditorConfig intensityConfig;
     intensityConfig.iconObjectName = config.intensityIconObjectName;
     intensityConfig.sliderObjectName = config.intensitySliderObjectName;
-    intensityConfig.accessibleName = QStringLiteral("Filter intensity");
-    intensityConfig.sliderTooltip = QStringLiteral("Adjust filter intensity");
+    intensityConfig.accessibleName = QStringLiteral("Mosaic intensity");
+    intensityConfig.sliderTooltip = QStringLiteral("Adjust mosaic intensity");
     intensityConfig.iconRef = custom_outlined_icons::Blur();
     intensityConfig.initialValue = 50;
     intensityConfig.baseIconSize = kCompactSliderIconSize;
@@ -4974,8 +4971,6 @@ ScreenshotToolPaletteFilterFamilyResult ScreenshotToolPaletteStyleControls::buil
     result.intensitySlider = intensityEditor.slider;
     result.intensityIcon->setObjectName(config.intensityIconObjectName);
     result.intensitySlider->setObjectName(config.intensitySliderObjectName);
-    result.intensitySlider->setAccessibleName(QStringLiteral("Filter intensity"));
-    result.intensitySlider->setToolTip(QStringLiteral("Adjust filter intensity"));
     QObject::disconnect(result.intensitySlider, nullptr, controlCallbackContext(intensityRoot),
                         nullptr);
 

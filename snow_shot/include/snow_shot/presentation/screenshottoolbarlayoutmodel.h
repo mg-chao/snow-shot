@@ -168,7 +168,7 @@ struct EditorDescriptor {
         {Item::SequenceNumber, "serial-number",
          QT_TRANSLATE_NOOP("DrawingToolbarEditorSettingsWidget", "Sequence number"),
          Icon::SequenceNumber},
-        {Item::Filter, "filter", QT_TRANSLATE_NOOP("DrawingToolbarEditorSettingsWidget", "Filter"),
+        {Item::Filter, "filter", QT_TRANSLATE_NOOP("DrawingToolbarEditorSettingsWidget", "Mosaic"),
          Icon::Filter},
         {Item::Eraser, "eraser", QT_TRANSLATE_NOOP("DrawingToolbarEditorSettingsWidget", "Eraser"),
          Icon::Eraser},

@@ -67,8 +67,8 @@
             <translation>添加模板</translation>
         </message>
         <message>
-            <source>Adjust filter intensity</source>
-            <translation>调整滤镜强度</translation>
+            <source>Adjust mosaic intensity</source>
+            <translation>调整马赛克强度</translation>
         </message>
         <message>
             <source>Adjust opacity</source>
@@ -203,8 +203,8 @@
             <translation>艺术家</translation>
         </message>
         <message>
-            <source>Auto filter</source>
-            <translation>自动滤镜</translation>
+            <source>Auto mosaic</source>
+            <translation>自动马赛克</translation>
         </message>
         <message>
             <source>Auto-scroll</source>
@@ -267,18 +267,6 @@
             <translation>画笔橡皮擦宽度 %1（%2 像素）</translation>
         </message>
         <message>
-            <source>Brush filter</source>
-            <translation>画笔滤镜</translation>
-        </message>
-        <message>
-            <source>Brush filter width</source>
-            <translation>画笔滤镜宽度</translation>
-        </message>
-        <message>
-            <source>Brush filter width %1 (%2px)</source>
-            <translation>画笔滤镜宽度 %1（%2 像素）</translation>
-        </message>
-        <message>
             <source>Brush highlight</source>
             <translation>画笔高亮</translation>
         </message>
@@ -297,6 +285,18 @@
         <message>
             <source>Brush highlight width %1 (%2px)</source>
             <translation>画笔高亮宽度 %1（%2 像素）</translation>
+        </message>
+        <message>
+            <source>Brush mosaic</source>
+            <translation>画笔马赛克</translation>
+        </message>
+        <message>
+            <source>Brush mosaic width</source>
+            <translation>画笔马赛克宽度</translation>
+        </message>
+        <message>
+            <source>Brush mosaic width %1 (%2px)</source>
+            <translation>画笔马赛克宽度 %1（%2 像素）</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -655,18 +655,6 @@
             <translation>填充区域</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>滤镜</translation>
-        </message>
-        <message>
-            <source>Filter intensity</source>
-            <translation>滤镜强度</translation>
-        </message>
-        <message>
-            <source>Filter type</source>
-            <translation>滤镜类型</translation>
-        </message>
-        <message>
             <source>Follow mouse</source>
             <translation>跟随鼠标</translation>
         </message>
@@ -897,6 +885,14 @@
         <message>
             <source>Mosaic</source>
             <translation>马赛克</translation>
+        </message>
+        <message>
+            <source>Mosaic intensity</source>
+            <translation>马赛克强度</translation>
+        </message>
+        <message>
+            <source>Mosaic type</source>
+            <translation>马赛克类型</translation>
         </message>
         <message>
             <source>Mouse click color</source>
@@ -1143,12 +1139,12 @@
             <translation>矩形橡皮擦</translation>
         </message>
         <message>
-            <source>Rectangle filter</source>
-            <translation>矩形滤镜</translation>
-        </message>
-        <message>
             <source>Rectangle highlight</source>
             <translation>矩形高亮</translation>
+        </message>
+        <message>
+            <source>Rectangle mosaic</source>
+            <translation>矩形马赛克</translation>
         </message>
         <message>
             <source>Rectangle region</source>
