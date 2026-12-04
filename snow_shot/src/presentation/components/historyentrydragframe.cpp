@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QWindow>
 
 #include <utility>
 
@@ -36,6 +37,10 @@ bool HistoryEntryDragFrame::eventFilter(QObject* watched, QEvent* event) {
     const auto type = event->type();
     if (type == QEvent::MouseButtonRelease &&
         static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+        // Qt delivers the window release before forwarding it to the pressed widget.
+        if (m_click && !m_dragGesture && watched == window()->windowHandle())
+            return false;
+
         const auto* mouse = static_cast<QMouseEvent*>(event);
         const bool clicked =
             !m_dragGesture && watched == this && QRectF(rect()).contains(mouse->position());
