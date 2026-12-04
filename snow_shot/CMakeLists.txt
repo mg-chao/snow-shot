@@ -15020,6 +15020,9 @@ get_property(_pinned_render_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _pinned_render_targets)
     get_target_property(_sources ${_target} SOURCES)
     set(_pinned_render_sources)
+    if("src/presentation/imageediting/imageeditingsource.cpp" IN_LIST _sources)
+        list(APPEND _pinned_render_sources src/presentation/services/imageimportsourcereader_p.cpp)
+    endif()
     if("src/presentation/services/imageimportsourcereader_p.cpp" IN_LIST _sources OR
             "src/presentation/imageediting/imageeditingsource.cpp" IN_LIST _sources)
         list(APPEND _pinned_render_sources

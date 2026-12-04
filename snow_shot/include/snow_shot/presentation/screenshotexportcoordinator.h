@@ -36,6 +36,7 @@ struct ScreenshotExportTaskResult final {
     QByteArray encodedSha256;
     qint64 encodedByteCount = -1;
     std::shared_ptr<QFile> reader{};
+    quint64 nextFilenameSuffix = 0;
 
     [[nodiscard]] bool succeeded() const {
         return failureStage == ScreenshotExportFailureStage::None && error.isEmpty();

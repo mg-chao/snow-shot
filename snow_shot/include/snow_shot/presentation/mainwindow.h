@@ -58,7 +58,8 @@ class MainWindow : public QMainWindow {
     void
     globalMouseDragRequested(snow_shot::presentation::settings::SettingsGlobalMouseAction action);
     void screenshotHistoryEditRequested(const QString& recordId);
-    void imageDragRequested(QObject* gesture, const QImage& image);
+    void imageDragRequested(QObject* gesture,
+                            const snow_shot::presentation::HistoryExportEntries& entries);
     void
     historyBatchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void screenshotHistoryPinRequested(const QString& recordId);

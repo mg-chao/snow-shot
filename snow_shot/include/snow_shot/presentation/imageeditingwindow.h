@@ -60,6 +60,7 @@ class ImageEditingWindow final : public QObject {
 
   private:
     friend class ImageEditingWindowCoordinator;
+    void presentRecordSource(ImageEditingRecordSource source, quint64 generation);
     void presentFileImage(ImageEditingSource source,
                           std::shared_ptr<ImageStitchingImportReservation> reservation,
                           bool rejected);

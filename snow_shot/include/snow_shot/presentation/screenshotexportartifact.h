@@ -276,13 +276,12 @@ class ScreenshotExportArtifact final : public QObject {
                                          ScreenshotPdfOptions pdf = {},
                                          std::shared_ptr<void> keepAlive = {},
                                          bool retainFile = false);
-    [[nodiscard]] bool requestAutomaticSave(QObject* receiver, QStringList directories,
-                                            ScreenshotImageFileFormat format,
-                                            QString filenameFormat,
-                                            ScreenshotImageEncodingOptions encoding,
-                                            ScreenshotExportCoordinator::Completion callback,
-                                            ScreenshotPdfOptions pdf = {},
-                                            QDateTime requestedAt = {}, bool retainFile = false);
+    // For successive saves with the same naming inputs, pass the previous result's next suffix.
+    [[nodiscard]] bool requestAutomaticSave(
+        QObject* receiver, QStringList directories, ScreenshotImageFileFormat format,
+        QString filenameFormat, ScreenshotImageEncodingOptions encoding,
+        ScreenshotExportCoordinator::Completion callback, ScreenshotPdfOptions pdf = {},
+        QDateTime requestedAt = {}, bool retainFile = false, quint64 firstSuffix = 0);
     // Capture the configured path without filesystem access; resolve existing-directory
     // preference and platform fallbacks on the export worker when saving.
     [[nodiscard]] bool requestAutomaticSaveToConfiguredDirectory(
@@ -321,14 +320,14 @@ class ScreenshotExportArtifact final : public QObject {
                                        ScreenshotExportCoordinator::Completion callback,
                                        ScreenshotPdfOptions pdf, QDateTime requestedAt,
                                        ScreenshotExportCoordinator::Priority priority,
-                                       bool retainFile = false);
+                                       bool retainFile = false, quint64 firstSuffix = 0);
     // Freeze naming context before asynchronous preparation; all sources use the same writer.
     [[nodiscard]] FileSourceCallback
     makeFileSaveCallback(QObject* receiver, FileSaveDestination destination,
                          ScreenshotImageFileFormat format, QString filenameFormat,
                          ScreenshotExportCoordinator::Completion callback, ScreenshotPdfOptions pdf,
                          QDateTime requestedAt, ScreenshotExportCoordinator::Priority priority,
-                         bool retainFile = false);
+                         bool retainFile = false, quint64 firstSuffix = 0);
     struct Impl;
     std::unique_ptr<Impl> m_impl;
     void assertOwnerThread() const;

@@ -905,6 +905,19 @@ void sourceOnlyAdmissionAndCancellationExcludeDocumentPayloads() {
     require(!repository.loadPreviewSource(record.id, {}, [] { return true; }),
             "source-only cancellation can reject before acquiring a payload lease");
 
+    cancelled = false;
+    calls = 0;
+    require(!repository.loadRecord(
+                record.id,
+                [&](qint64) {
+                    ++calls;
+                    cancelled = true;
+                    return true;
+                },
+                [&] { return cancelled; }) &&
+                calls == 1,
+            "full record cancellation stops before decoding image or document payloads");
+
     auto text = recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces), {});
     text.sourceKind = storage::PinnedWindowSourceKind::ClipboardText;
     text.initialWindowSize = QSize(64, 32);

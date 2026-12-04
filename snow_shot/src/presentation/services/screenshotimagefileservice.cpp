@@ -133,10 +133,12 @@ ScreenshotImageFileSaveResult writeAtomically(const QString& outputPath, bool re
 }
 
 template <typename Writer>
-ScreenshotImageFileSaveResult savePreparedAutomatically(
-    const QStringList& directories, ScreenshotImageFileFormat format, const QString& filenameFormat,
-    const QDateTime& timestamp, const std::function<bool()>& cancelled,
-    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile, Writer&& writer) {
+ScreenshotImageFileSaveResult
+savePreparedAutomatically(const QStringList& directories, ScreenshotImageFileFormat format,
+                          const QString& filenameFormat, const QDateTime& timestamp,
+                          const std::function<bool()>& cancelled,
+                          const snow_shot::storage::ScreenshotExportContext& names, bool retainFile,
+                          quint64 firstSuffix, Writer&& writer) {
     const QString baseName =
         ScreenshotImageFileService::suggestedBaseName(filenameFormat, timestamp, names);
     if (baseName.isEmpty() || baseName.contains(QLatin1Char('/')) ||
@@ -168,7 +170,7 @@ ScreenshotImageFileSaveResult savePreparedAutomatically(
                                             : QStringLiteral("_%1.%2").arg(suffix).arg(extension);
             return snow_shot::storage::composeExportFileName(baseName, ending);
         };
-        quint64 suffix = 0;
+        quint64 suffix = firstSuffix;
         auto name = nameFor(suffix);
         while (screenshot_export_file_transfer::pathExists(target.filePath(name))) {
             if (cancelled && cancelled())
@@ -203,6 +205,7 @@ ScreenshotImageFileSaveResult savePreparedAutomatically(
                 screenshot_export_file_transfer::moveExclusive(saved.path, path, cancelled);
             if (publication.success) {
                 saved.path = path;
+                saved.nextFilenameSuffix = suffix + 1;
                 if (retainFile)
                     saved.reader = ScreenshotImageFileService::openExportReader(path);
                 return saved;
@@ -253,9 +256,9 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveEncodedAutomatical
     const QString& encodedFile, const QStringList& directories, ScreenshotImageFileFormat format,
     const QString& filenameFormat, const QDateTime& timestamp, std::function<bool()> cancelled,
     const snow_shot::storage::ScreenshotExportContext& names, bool retainFile,
-    QByteArray sourceSha256) {
+    QByteArray sourceSha256, quint64 firstSuffix) {
     return savePreparedAutomatically(
-        directories, format, filenameFormat, timestamp, cancelled, names, retainFile,
+        directories, format, filenameFormat, timestamp, cancelled, names, retainFile, firstSuffix,
         [&](const QString& path) {
 #ifdef Q_OS_MACOS
             // A completed private export can be cloned atomically on APFS. The two files
@@ -318,9 +321,10 @@ ScreenshotImageFileService::writeEncodedBytes(const QByteArray& bytes, const QSt
 ScreenshotImageFileSaveResult ScreenshotImageFileService::saveEncodedBytesAutomatically(
     const QByteArray& bytes, const QStringList& directories, ScreenshotImageFileFormat format,
     const QString& filenameFormat, const QDateTime& timestamp, std::function<bool()> cancelled,
-    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile) {
+    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile,
+    quint64 firstSuffix) {
     return savePreparedAutomatically(
-        directories, format, filenameFormat, timestamp, cancelled, names, retainFile,
+        directories, format, filenameFormat, timestamp, cancelled, names, retainFile, firstSuffix,
         [&](const QString& path) { return writeEncodedBytes(bytes, path, format, cancelled); });
 }
 
@@ -328,10 +332,10 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::savePdfAutomatically(
     const screenshot_pdf::Payload& payload, const QStringList& directories,
     const QString& filenameFormat, const QDateTime& timestamp, ScreenshotPdfOptions options,
     std::function<bool()> cancelled, const snow_shot::storage::ScreenshotExportContext& names,
-    bool retainFile) {
+    bool retainFile, quint64 firstSuffix) {
     return savePreparedAutomatically(
         directories, ScreenshotImageFileFormat::Pdf, filenameFormat, timestamp, cancelled, names,
-        retainFile,
+        retainFile, firstSuffix,
         [&](const QString& path) { return writePdf(payload, path, options, cancelled); });
 }
 
@@ -747,7 +751,7 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
 
     pdf.quality = qBound(0, encoding.quality, 100);
     return savePreparedAutomatically(
-        candidateDirectories, format, filenameFormat, timestamp, {}, names, retainFile,
+        candidateDirectories, format, filenameFormat, timestamp, {}, names, retainFile, 0,
         [&](const QString& path) { return write(image, path, format, pdf, {}, encoding); });
 }
 
@@ -755,7 +759,8 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
     const ScreenshotImageRowSource& source, const QStringList& candidateDirectories,
     ScreenshotImageFileFormat format, const QString& filenameFormat, const QDateTime& timestamp,
     ScreenshotPdfOptions pdf, ScreenshotImageEncodingOptions encoding,
-    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile) {
+    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile,
+    quint64 firstSuffix) {
     if (!source.isValid()) {
         return {{},
                 QCoreApplication::translate("ScreenshotImageFileService",
@@ -765,21 +770,23 @@ ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
     pdf.quality = qBound(0, encoding.quality, 100);
     return savePreparedAutomatically(
         candidateDirectories, format, filenameFormat, timestamp, source.cancellationRequested,
-        names, retainFile,
+        names, retainFile, firstSuffix,
         [&](const QString& path) { return write(source, path, format, pdf, encoding); });
 }
 
 ScreenshotImageFileSaveResult ScreenshotImageFileService::saveAutomatically(
     const snow_shot::storage::PreparedPngImage& png, const QStringList& candidateDirectories,
     const QString& filenameFormat, const QDateTime& timestamp, std::function<bool()> cancelled,
-    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile) {
+    const snow_shot::storage::ScreenshotExportContext& names, bool retainFile,
+    quint64 firstSuffix) {
     if (!png.isValid())
         return {{},
                 QCoreApplication::translate("ScreenshotImageFileService",
                                             "The screenshot image is empty")};
     return savePreparedAutomatically(
         candidateDirectories, ScreenshotImageFileFormat::Png, filenameFormat, timestamp, cancelled,
-        names, retainFile, [&](const QString& path) { return write(png, path, cancelled); });
+        names, retainFile, firstSuffix,
+        [&](const QString& path) { return write(png, path, cancelled); });
 }
 
 bool ScreenshotImageFileService::publishFileToClipboard(QClipboard* clipboard,

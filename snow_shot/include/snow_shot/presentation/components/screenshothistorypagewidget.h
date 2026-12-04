@@ -117,7 +117,8 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void retranslateUi();
 
   signals:
-    void imageDragRequested(QObject* gesture, const QImage& image);
+    void imageDragRequested(QObject* gesture,
+                            const snow_shot::presentation::HistoryExportEntries& entries);
     void editRequested(const QString& recordId);
     void pinRequested(const QString& recordId);
     void stitchImagesRequested(const QVector<snow_shot::storage::CaptureHistoryRecord>& records);
@@ -138,6 +139,7 @@ class ScreenshotHistoryPageWidget final : public QWidget {
     void rebuildPage();
     void rebuildEntries(bool updateRetained = true);
     void rebuildPreview(bool recordsOrModeChanged = false);
+    void requestImageDrag(QObject* gesture, const QString& recordId);
     [[nodiscard]] const snow_shot::storage::CaptureHistoryRecord*
     filteredRecord(const QString& id) const;
     void setViewMode(snow_shot::storage::HistoryViewMode mode);

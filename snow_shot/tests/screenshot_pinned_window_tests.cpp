@@ -18363,7 +18363,7 @@ void pinnedDragFileRetention() {
         retention.complete(lease, Qt::IgnoreAction);
         lease.reset();
 #ifdef Q_OS_MACOS
-        require(QFileInfo::exists(path) && retention.retainedFileCount() == 1 &&
+        require(QFileInfo::exists(path) && retention.retainedTransferCount() == 1 &&
                     retention.retainedBytes() == 8,
                 "Cocoa's ambiguous IgnoreAction must preserve published files and budgets");
         now += Retention::TransferGraceMilliseconds - 1;
@@ -18372,7 +18372,7 @@ void pinnedDragFileRetention() {
         ++now;
         retention.expire();
 #endif
-        require(retention.retainedFileCount() == 0 && retention.retainedBytes() == 0 &&
+        require(retention.retainedTransferCount() == 0 && retention.retainedBytes() == 0 &&
                     !QFileInfo::exists(path),
                 "ignored drags must eventually release their files and both budgets");
     }
@@ -18387,11 +18387,11 @@ void pinnedDragFileRetention() {
         lease.reset();
         now += Retention::TransferGraceMilliseconds - 1;
         retention.expire();
-        require(QFileInfo::exists(path) && retention.retainedFileCount() == 1,
+        require(QFileInfo::exists(path) && retention.retainedTransferCount() == 1,
                 "accepted URL files must outlive their source throughout the transfer grace");
         ++now;
         retention.expire();
-        require(!QFileInfo::exists(path) && retention.retainedFileCount() == 0 &&
+        require(!QFileInfo::exists(path) && retention.retainedTransferCount() == 0 &&
                     retention.retainedBytes() == 0,
                 "accepted URL files must release at the transfer deadline");
     }
@@ -18404,7 +18404,7 @@ void pinnedDragFileRetention() {
         directory.reset();
         now += 2 * Retention::TransferGraceMilliseconds;
         retention.expire();
-        require(QFileInfo::exists(path) && retention.retainedFileCount() == 1,
+        require(QFileInfo::exists(path) && retention.retainedTransferCount() == 1,
                 "pending native drags must retain files without consuming transfer grace");
         retention.complete(lease, Qt::CopyAction);
         lease.reset();
@@ -18442,7 +18442,7 @@ void pinnedDragFileRetention() {
             retention.expire();
         }
         require(removalAttempts == 1 && QFileInfo::exists(path) &&
-                    retention.retainedFileCount() == 1 &&
+                    retention.retainedTransferCount() == 1 &&
                     retention.retainedBytes() == Retention::MaximumBytes &&
                     !retention.reserve(makeDirectory(), 1),
                 "failed accepted or ignored cleanup must retain files and both budgets");
@@ -18450,13 +18450,13 @@ void pinnedDragFileRetention() {
         now += 60 * 1000 - 1;
         retention.expire();
         require(removalAttempts == 1 && QFileInfo::exists(path) &&
-                    retention.retainedFileCount() == 1 &&
+                    retention.retainedTransferCount() == 1 &&
                     retention.retainedBytes() == Retention::MaximumBytes,
                 "failed removal must preserve its budget until the retry deadline");
         ++now;
         retention.expire();
         require(removalAttempts == 2 && !QFileInfo::exists(path) &&
-                    retention.retainedFileCount() == 0 && retention.retainedBytes() == 0,
+                    retention.retainedTransferCount() == 0 && retention.retainedBytes() == 0,
                 "successful cleanup retry must release files and both budgets");
         auto recovered = retention.reserve(makeDirectory(), 1);
         require(bool(recovered), "successful cleanup retry must admit another transfer");
@@ -18465,7 +18465,7 @@ void pinnedDragFileRetention() {
     {
         Retention retention(nullptr, [&] { return now; });
         QStringList paths;
-        for (int index = 0; index < Retention::MaximumFileCount; ++index) {
+        for (int index = 0; index < Retention::MaximumTransferCount; ++index) {
             auto directory = makeDirectory();
             paths.append(pathFor(directory));
             auto lease = retention.reserve(directory, 8);
@@ -18475,7 +18475,7 @@ void pinnedDragFileRetention() {
         auto rejected = makeDirectory();
         const auto rejectedPath = pathFor(rejected);
         require(!retention.reserve(rejected, 8) &&
-                    retention.retainedFileCount() == Retention::MaximumFileCount,
+                    retention.retainedTransferCount() == Retention::MaximumTransferCount,
                 "a full file count budget must reject another native drag");
         rejected.reset();
         require(!QFileInfo::exists(rejectedPath), "rejected files must not enter retention");
@@ -18485,7 +18485,7 @@ void pinnedDragFileRetention() {
         retention.expire();
         for (const auto& path : paths)
             require(!QFileInfo::exists(path), "expired count-limited transfers must reclaim files");
-        require(retention.retainedFileCount() == 0 && retention.retainedBytes() == 0,
+        require(retention.retainedTransferCount() == 0 && retention.retainedBytes() == 0,
                 "expiry must recover the count and byte budgets");
         auto recovered = retention.reserve(makeDirectory(), 8);
         require(bool(recovered), "expiry must admit another transfer");
@@ -30539,6 +30539,7 @@ int main(int argc, char* argv[]) {
             pinnedHiddenTextSelectionDragExportOffscreen();
             pinnedDragFileRetention();
             pinnedDragExportOffscreen();
+            history_batch_export_test::recordDrags();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--automation-only"))) {

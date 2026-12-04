@@ -19,6 +19,7 @@
 #include <QSet>
 #include <QTimer>
 #include <QTranslator>
+#include <QWindow>
 
 #include <algorithm>
 #include <cmath>
@@ -91,12 +92,15 @@ void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
     require(!tile->childAt(local), "the upper-right corner belongs to the cover's click area");
     const auto clickAt = [](QWidget* target, const QPoint& position) {
         const QPoint global = target->mapToGlobal(position);
-        QMouseEvent press(QEvent::MouseButtonPress, position, global, Qt::LeftButton,
+        auto* window = target->window()->windowHandle();
+        const QPoint windowPosition = window->mapFromGlobal(global);
+        QMouseEvent press(QEvent::MouseButtonPress, windowPosition, global, Qt::LeftButton,
                           Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, position, global, Qt::LeftButton,
+        QMouseEvent release(QEvent::MouseButtonRelease, windowPosition, global, Qt::LeftButton,
                             Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(target, &press);
-        QApplication::sendEvent(target, &release);
+        // Exercise the window-to-widget delivery path used for real clicks.
+        QApplication::sendEvent(window, &press);
+        QApplication::sendEvent(window, &release);
     };
     clickAt(tile, local);
     require(checkbox->isChecked() && activationCount == 1,

@@ -11,9 +11,11 @@ namespace snow_shot::presentation {
 
 enum class HistoryBatchExportAction { CopyFiles, SaveAsFile };
 
+using HistoryExportEntries = std::variant<QVector<storage::CaptureHistoryRecord>, QStringList>;
+
 struct HistoryBatchExportRequest {
     HistoryBatchExportAction action;
-    std::variant<QVector<storage::CaptureHistoryRecord>, QStringList> entries;
+    HistoryExportEntries entries;
 };
 
 } // namespace snow_shot::presentation

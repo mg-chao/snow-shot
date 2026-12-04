@@ -42,8 +42,8 @@ ImageImportSource readImageImportPinnedRecord(
         allocatedBytes = std::max(allocatedBytes, bytes);
         return !allocate || allocate(allocatedBytes);
     };
-    auto record =
-        storage::ApplicationStorage::instance().pinnedWindows().loadRecord(recordId, reserve);
+    auto record = storage::ApplicationStorage::instance().pinnedWindows().loadRecord(
+        recordId, reserve, cancelled);
     if (!record || (cancelled && cancelled()))
         return result;
     result.originalFileName = record->originalFileName;

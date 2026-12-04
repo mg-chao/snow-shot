@@ -100,7 +100,7 @@ void HistoryEntryCard::setPreviewWidget(QWidget* preview) {
 
 void HistoryEntryCard::mousePressEvent(QMouseEvent* event) {
     QWidget* hit = childAt(event->position().toPoint());
-    if (event->button() == Qt::LeftButton && hasDragImage() && (!hit || hit == m_details)) {
+    if (event->button() == Qt::LeftButton && (!hit || hit == m_details)) {
         beginImageDrag(*event);
         event->accept();
         return;

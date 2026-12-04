@@ -1,14 +1,77 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/presentation/imageeditingdocument.h"
+#include "../services/imageimportsourcereader_p.h"
+#include "../services/screenshotpinnedrenderbytes_p.h"
+#include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
+#include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include <QColorSpace>
 #include <QCoreApplication>
+#include <QPointer>
+#include <QTimer>
 #include <algorithm>
+#include <limits>
+#include <utility>
 
 namespace snow_shot::presentation {
 namespace {
 QString loadError() {
     return QCoreApplication::translate("ImageEditingWindow", "The image could not be loaded");
+}
+
+qint64 historyDecodeWorkingBytes(const storage::CaptureHistoryRecord& record) {
+    if (!record.result)
+        return 0;
+    const auto raster = screenshot_pinned_render::rasterBytes(record.result->imageSize);
+    // The encoded input can coexist with the decoder's raster and a packed output raster.
+    auto bytes = record.result->encodedBytes;
+    if (!raster || bytes < 0 || !screenshot_pinned_render::addBytes(bytes, *raster) ||
+        !screenshot_pinned_render::addBytes(bytes, *raster))
+        return std::numeric_limits<qint64>::max();
+    return bytes;
+}
+
+template <typename Read>
+ScreenshotExportJobHandle requestStoredEditingRecord(QObject& receiver, Read read,
+                                                     ImageEditingRecordReady ready,
+                                                     qint64 workingBytes = 0) {
+    auto result = std::make_shared<ImageImportSource>();
+    auto job = ScreenshotExportCoordinator::shared().submit(
+        &receiver, ScreenshotExportCoordinator::Priority::Foreground,
+        [read = std::move(read), result](const ScreenshotExportCancellation& cancel) {
+            ImageImportSource loaded;
+            if (!cancel.isCancellationRequested())
+                loaded = read(cancel);
+            if (cancel.isCancellationRequested())
+                return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Cancelled,
+                                                           {});
+            // An unsuccessful reservation is retried by the coordinator when the bytes are free.
+            if (loaded.image.isNull() || !loaded.error.isEmpty())
+                return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Source,
+                                                           std::move(loaded.error));
+            *result = std::move(loaded);
+            return ScreenshotExportTaskResult{};
+        },
+        [result, ready](ScreenshotExportTaskResult task) {
+            if (task.succeeded()) {
+                ready({ScreenshotExportSource::fromImage(std::move(result->image)),
+                       std::move(result->originalFileName),
+                       {}});
+            } else {
+                ready({{},
+                       {},
+                       task.failureStage == ScreenshotExportFailureStage::Source &&
+                               !task.error.isEmpty()
+                           ? std::move(task.error)
+                           : loadError()});
+            }
+        },
+        workingBytes);
+    if (!job.isValid()) {
+        QTimer::singleShot(0, &receiver,
+                           [ready = std::move(ready)] { ready({{}, {}, loadError()}); });
+    }
+    return job;
 }
 } // namespace
 
@@ -106,6 +169,55 @@ ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
     rendering.backgroundColor = preparation.baseColor;
     rendering.exportOptions = storage::pinnedImageExportOptions();
     return readImageEditingPinned(std::move(record), rendering);
+}
+
+ScreenshotExportJobHandle requestImageEditingRecord(QObject& receiver,
+                                                    storage::CaptureHistoryRecord record,
+                                                    ImageEditingRecordReady ready) {
+    const auto workingBytes = historyDecodeWorkingBytes(record);
+    return requestStoredEditingRecord(
+        receiver,
+        [record = std::move(record)](const ScreenshotExportCancellation&) {
+            const auto& repository = storage::ApplicationStorage::instance().captureHistory();
+            ImageImportSource loaded;
+            loaded.image = repository.loadResultImagePreservingRecord(record).value_or(QImage());
+            return loaded;
+        },
+        std::move(ready), workingBytes);
+}
+
+ScreenshotExportJobHandle requestImageEditingRecord(QObject& receiver,
+                                                    PinnedWindowGroupManager* pins,
+                                                    const QString& id,
+                                                    ImageEditingRecordReady ready) {
+    if (auto* pin = pins ? pins->liveWindow(id) : nullptr) {
+        pin->requestRenderedImageSnapshot(
+            [guard = QPointer(&receiver),
+             ready = std::move(ready)](ScreenshotPinnedImageSnapshot snapshot) mutable {
+                if (!guard)
+                    return;
+                if (snapshot.error.isEmpty() && !snapshot.source.isValid())
+                    snapshot.error = loadError();
+                QTimer::singleShot(
+                    0, guard, [ready = std::move(ready), snapshot = std::move(snapshot)]() mutable {
+                        ready({std::move(snapshot.source), std::move(snapshot.originalFileName),
+                               std::move(snapshot.error)});
+                    });
+            },
+            ScreenshotPinnedRenderMode::SourceResolution);
+        return {};
+    }
+
+    return requestStoredEditingRecord(
+        receiver,
+        [id, preparation = captureScreenshotPinnedRenderPreparation()](
+            const ScreenshotExportCancellation& cancel) {
+            return readImageImportPinnedRecord(
+                id, [&] { return cancel.isCancellationRequested(); },
+                [&](qint64 bytes) { return cancel.reserveWorkingBytes(bytes); }, preparation,
+                ScreenshotPinnedRenderMode::SourceResolution);
+        },
+        std::move(ready));
 }
 
 ScreenshotExportSource imageEditingCompositeSource(const ImageEditingSource& source) {
