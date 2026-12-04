@@ -83,11 +83,10 @@ errors. Warm-up failures are logged and retried on the next recognition.
 Windows x64 and ARM64 ZIPs contain exactly the versioned worker executable and
 `runtime-manifest.json`. There are no inference DLLs. The trusted descriptors in
 this directory are generated from the actual built bytes, including archive and
-entry hashes. Preparation creates local artifacts; publication is a release step.
-The published 1.5.4 archives continue to serve V6 during Windows development.
-Before distributing this revision, prepare and validate the 1.5.5 archives on
-native Windows x64 and ARM64, publish those exact archives, and update both
-checked-in runtime descriptors with the hashes from preparation.
+entry hashes. Both Windows manifests pin the 1.5.5 archives. For future runtime
+updates, prepare and validate the new archives on native Windows x64 and ARM64,
+publish those exact archives, and update the checked-in descriptors with their
+hashes.
 
 ```powershell
 scripts/prepare-snow-shot-ocr-runtime.ps1 -Architecture x64
@@ -121,28 +120,6 @@ closure free of RapidOCR, ONNX Runtime and DirectML. The library tests cover
 scalar shape reshaping, invalid metadata, resize policies, width floors and
 reusable-request options.
 
-Supply verified models as `<model-root>/<cache-id>/<filename>` for real inference:
-
-```powershell
-$env:SNOW_TEST_OCR_TEXT_FIXTURE = (Resolve-Path snow_shot/tests/baselines/ocr-model-versions.png).Path
-$test = 'build/windows-msvc-debug/snow_shot/test-bin/Debug/snow-shot-ocr-recognition-service-tests.exe'
-$modelRoot = (Resolve-Path build/ocr-versioned-models).Path
-$worker = (Resolve-Path artifacts/snow-ocr-runtime-1.5.5/snow-ocr-process-1.5.5-windows-x64.exe).Path
-& $test "--model-root=$modelRoot" "--worker=$worker"
-& $test "--model-root=$modelRoot" "--worker=$worker" --resident-models
-& $test "--downloaded-runtime=$((Resolve-Path artifacts/snow-ocr-runtime-1.5.5-windows-x64.zip).Path)"
-```
-
-The downloaded-runtime check copies the prepared archive and models through the
-managed downloader hook, then verifies, extracts and recognizes from a fresh cache
-without requiring publication. The V6 models use the English/Chinese fixture.
-For a macOS bundle check, pass `--bundle=<Snow Shot.app>` with `--model=russian_v5`
-or `--model=korean_v5` and set `SNOW_TEST_OCR_TEXT_FIXTURE` to `ocr-v5-russian.png`
-or `ocr-v5-korean.png` from `snow_shot/tests/baselines`. Run with an empty cache
-to exercise downloads and add `--offline` to verify cache reuse.
-
-Also check blank, narrow, and large images, original-image coordinates,
-cancellation, session replacement, and hot start.
 `--validate-model-set <detector> <recognizer>` checks initialization
 with a source-built worker. The worker loads the character table from the
 recognizer's ONNX metadata. Released workers that predate embedded character
@@ -166,9 +143,6 @@ The comparison uses authored screenshot fixtures and reference transcriptions.
 It writes the frozen source images and annotations, per-request timings, peak
 host and GPU memory, per-height quality counts, and missed-line details to the
 output directory. Use the same worker and fixture set for both policies.
-Set the OCR text fixture and run `--downloaded-runtime` once with an empty cache
-and again with `SNOW_TEST_OCR_PREVIOUS_RUNTIME` pointing to an extracted 1.5.1
-worker next to its runtime manifest to exercise the upgrade path.
 
 ## On-demand paragraphs
 

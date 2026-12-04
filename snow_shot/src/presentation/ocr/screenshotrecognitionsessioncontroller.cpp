@@ -1896,8 +1896,18 @@ void ScreenshotRecognitionSessionController::activate(
         copyPendingSourceText();
         return;
     }
+    const auto previousTransition = m_transitionGeneration;
     const auto transition = ++m_transitionGeneration;
     m_uiPublicationEnabled = true;
+    if (m_textModelRefresh) {
+        if (mode == Mode::Text && m_textModelRefresh->transition == previousTransition) {
+            // Text recognition and translation share the current image and OCR request.
+            m_textModelRefresh->transition = transition;
+        } else if (!notify(&ScreenshotRecognitionSessionController::cancelTextModelRefresh) ||
+                   transition != m_transitionGeneration) {
+            return;
+        }
+    }
     if (m_active && m_mode == mode &&
         (mode == Mode::Table || mode == Mode::Latex || mode == Mode::Document) && busy(mode)) {
         if (!ownsContentAttachment()) {
@@ -2069,7 +2079,7 @@ void ScreenshotRecognitionSessionController::activate(
                 if (!showRecognitionMessage())
                     return;
             }
-        } else if (!deferTextRecognition) {
+        } else if (!deferTextRecognition && !m_textModelRefresh) {
             if (!notify(&ScreenshotRecognitionSessionController::startTextRecognition,
                         ScreenshotOcrRequestPriority::Interactive))
                 return;

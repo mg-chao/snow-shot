@@ -881,6 +881,21 @@ void changingTextRecognitionModelRefreshesOnlyTheCurrentResult() {
     require(session->originalText() == QStringLiteral("Other image") &&
                 !recorder.statuses.contains(QStringLiteral("Outgoing image error")),
             "an outgoing screenshot cannot publish after changing targets");
+
+    session->setTarget({QStringLiteral("image-without-result"), image, QRectF(0, 0, 64, 64)});
+    session->activate(Mode::Text);
+    require(session->applyTextRecognitionModel(QStringLiteral("korean_v5"), false),
+            "queue a model refresh before the initial request completes");
+    const int requestsBeforeReactivation = recognition.requests;
+    session->activate(Mode::Text);
+    require(recognition.requests == requestsBeforeReactivation,
+            "same-image activation waits for the queued refresh");
+    QCoreApplication::processEvents();
+    require(recognition.requests == requestsBeforeReactivation + 1,
+            "same-image activation starts exactly one replacement request");
+    recognition.completeWithText(QStringLiteral("Refreshed after activation"));
+    require(session->originalText() == QStringLiteral("Refreshed after activation"),
+            "the queued refresh publishes after reactivating the same image");
 }
 
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
@@ -933,6 +948,27 @@ void changingRecognitionModelRetranslatesTheNewText() {
     server.delta(1, QStringLiteral("New text"));
     server.finish(1);
     translation_tests::waitUntil([&] { return translated; }, "refreshed translation completes");
+
+    session->endTextTranslation();
+    require(session->applyTextRecognitionModel(QStringLiteral("medium"), false),
+            "start a model refresh in Text recognition");
+    QCoreApplication::processEvents();
+    const int requestsBeforeTranslation = recognition.requests;
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    session->beginTextTranslation();
+    require(recognition.requests == requestsBeforeTranslation && server.streams.size() == 2,
+            "opening Text translation on the same image waits for the in-flight refresh");
+    const QString latest = QStringLiteral("Третий текст");
+    recognition.completeWithText(latest);
+    translation_tests::waitUntil([&] { return server.streams.size() == 3; },
+                                 "translate after the same image is reactivated");
+    require(QJsonDocument(server.streams.at(2).body).toJson().contains(latest.toUtf8()) &&
+                session->originalText() == latest,
+            "the new translation receives the refreshed text from the same image");
+    translated = false;
+    server.delta(2, QStringLiteral("Third text"));
+    server.finish(2);
+    translation_tests::waitUntil([&] { return translated; }, "same-image translation completes");
 }
 #endif
 
