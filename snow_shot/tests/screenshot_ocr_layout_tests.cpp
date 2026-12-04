@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QLineF>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -212,12 +213,89 @@ void verticalLineGeometry() {
     require(crossed[0].quad[0].y() == crossed[0].quad[1].y() && crossed.back().quad == longColumn,
             "a column whose corners interleave in x cannot vote as a horizontal row");
 }
+
+void paragraphGeometryFollowsTextBaselines() {
+    using snow_shot::presentation::mergeOcrParagraphs;
+    // Detector output from a horizontal status label with a leading pencil icon.
+    const ScreenshotOcrLine icon{
+        QStringLiteral("0"), 0.9, {{120, 352}, {152, 348}, {155, 373}, {123, 376}}};
+    const auto label = box(QStringLiteral("Status label"), 161, 348, 585, 30);
+    const QSize imageSize(1708, 824);
+    const QRectF pixels{QPointF(), QSizeF(imageSize)};
+    QVector<ScreenshotOcrLine> lines{icon, label};
+    snow_shot::ocr::prepareDetectedLineGeometry(lines, imageSize, pixels);
+    const auto paragraph = mergeOcrParagraphs(lines, {{1, 0}});
+    require(paragraph && paragraph->size() == 1 &&
+                paragraph->front().quad == box({}, 120, 348, 626, 30).quad &&
+                paragraph->front().sourceLineIndices == QVector<int>{0, 1} &&
+                paragraph->front().sourceLineQuads == QVector<QPolygonF>{icon.quad, label.quad} &&
+                paragraph->front().text == QStringLiteral("0 Status label"),
+            "a tilted leading icon cannot rotate the horizontal label it was grouped with");
+
+    ScreenshotOcrPresentation source, saved;
+    source.lines = lines;
+    saved.lines = *paragraph;
+    QTransform oldOrientation;
+    oldOrientation.rotateRadians(std::atan2(-4.0, 32.0));
+    QRectF oldBounds;
+    for (const auto& line : lines)
+        oldBounds = oldBounds.united(oldOrientation.inverted().map(line.quad).boundingRect());
+    auto& captured = saved.lines.front();
+    captured.quad = oldOrientation.map(
+        box({}, oldBounds.x(), oldBounds.y(), oldBounds.width(), oldBounds.height()).quad);
+    captured.text = QStringLiteral("Translated label");
+    bool smartMerge = false;
+    require(snow_shot::presentation::restoreOcrTranslationLayout(saved, source, &smartMerge) ==
+                    std::optional{QVector<QVector<int>>{{0, 1}}} &&
+                smartMerge && captured.quad == paragraph->front().quad &&
+                captured.sourceLineQuads == paragraph->front().sourceLineQuads &&
+                captured.text == QStringLiteral("Translated label"),
+            "restoring a captured translation refits its old quad using the original detections");
+
+    auto tallIcon = box(QStringLiteral("0"), 123, 345, 12, 32);
+    tallIcon.direction = ScreenshotOcrTextDirection::Vertical;
+    const auto mixed = mergeOcrParagraphs({tallIcon, label}, {{0, 1}});
+    require(mixed && mixed->front().direction == ScreenshotOcrTextDirection::Horizontal &&
+                mixed->front().quad == box({}, 123, 345, 623, 33).quad,
+            "a narrow vertical fragment cannot change the writing direction of a label");
+
+    auto outlier = box(QStringLiteral("outlier"), 0, 0, 100, 20);
+    outlier.quad = QTransform().rotate(-12).map(outlier.quad);
+    const auto majority = mergeOcrParagraphs({outlier, box(QStringLiteral("first row"), 0, 26, 80),
+                                              box(QStringLiteral("second row"), 0, 52, 80)},
+                                             {{0, 1, 2}});
+    require(majority && majority->front().quad[0].y() == majority->front().quad[1].y(),
+            "multiple baselines can outvote one longer tilted detection");
+
+    for (const auto direction :
+         {ScreenshotOcrTextDirection::Horizontal, ScreenshotOcrTextDirection::Vertical}) {
+        const bool vertical = direction == ScreenshotOcrTextDirection::Vertical;
+        QVector<ScreenshotOcrLine> tilted{vertical ? box(QStringLiteral("first"), 34, 0, 20, 120)
+                                                   : box(QStringLiteral("first"), 0, 0, 120),
+                                          vertical ? box(QStringLiteral("second"), 0, 0, 20, 120)
+                                                   : box(QStringLiteral("second"), 0, 34, 120)};
+        const auto rotation = QTransform().translate(300, 200).rotate(-17);
+        for (auto& line : tilted) {
+            line.direction = direction;
+            line.quad = rotation.map(line.quad);
+        }
+        const auto merged = mergeOcrParagraphs(tilted, {{1, 0}});
+        require(merged && merged->front().direction == direction,
+                "tilted paragraphs retain their source writing direction");
+        const auto expected =
+            rotation.map(vertical ? box({}, 0, 0, 54, 120).quad : box({}, 0, 0, 120, 54).quad);
+        for (qsizetype i = 0; i < expected.size(); ++i)
+            require(QLineF(merged->front().quad[i], expected[i]).length() < 1e-8,
+                    "genuine tilt is preserved while enclosing all source boxes");
+    }
+}
 } // namespace
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     smallLabelGeometry();
     genuineTiltsAndIsolatedRows();
     verticalLineGeometry();
+    paragraphGeometryFollowsTextBaselines();
     using snow_shot::presentation::mergeOcrLayout;
     {
         using snow_shot::presentation::mergeOcrParagraphs;

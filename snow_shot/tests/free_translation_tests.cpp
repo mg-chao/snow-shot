@@ -5,10 +5,13 @@
 #include "snow_shot/translation/translationservice.h"
 #include "../src/network/freetranslationprotocol.h"
 
+#include <QDateTime>
 #include <QFile>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QTimer>
 #include <QTranslator>
+#include <algorithm>
 #include <memory>
 
 using namespace translation_tests;
@@ -28,9 +31,24 @@ class SnowShotApiClientTestAccess {
             if (timer->isActive())
                 timer->setInterval(1);
     }
+    static void durations(SnowShotApiClient& client, int firstTextMs, int deadlineMs = 120'000) {
+        client.m_freeTranslationFirstTextMs = firstTextMs;
+        client.m_freeTranslationDeadlineMs = deadlineMs;
+    }
+    static void expireCooldown(SnowShotApiClient& client) {
+        require(client.m_freeTranslationCooldownUntilMs > client.m_builtinChatClock.elapsed(),
+                "the client is in cooldown");
+        client.m_freeTranslationCooldownUntilMs = client.m_builtinChatClock.elapsed();
+    }
+    static bool coolingDown(const SnowShotApiClient& client) {
+        return client.m_freeTranslationCooldownUntilMs > client.m_builtinChatClock.elapsed();
+    }
 };
 
 namespace {
+using snow_shot::network::freeTranslationFallbackModel;
+using snow_shot::network::freeTranslationPrimaryModel;
+
 const QString modelKey = QStringLiteral("screenshot_translation/model");
 const QString message = QStringLiteral(
     "The free translation service may no longer be available. Please update the app or report "
@@ -44,6 +62,42 @@ SnowShotTranslationRequest request() {
 void configure(Server& server, SnowShotApiClient& client) {
     server.streamPath = QByteArrayLiteral("/v1/chat/completions");
     SnowShotApiClientTestAccess::endpoint(client, server.url() + QStringLiteral("/v1"));
+}
+
+struct PendingTranslation {
+    QObject owner;
+    QString output;
+    SnowShotTranslationResult result;
+    int completions = 0;
+
+    SnowShotApiClient::RequestToken start(SnowShotApiClient& client) {
+        const auto token = client.streamTranslation(
+            request(), &owner, [this](const QString& delta) { output += delta; },
+            [this](SnowShotTranslationResult outcome) {
+                result = std::move(outcome);
+                ++completions;
+            });
+        require(token != 0, "start a free translation request");
+        return token;
+    }
+};
+
+void expectModel(const Server& server, int index, const QString& model) {
+    waitUntil([&] { return server.streams.size() > index; }, "expected model request arrives");
+    require(server.streams.at(index).body.value(QStringLiteral("model")) == model,
+            "request uses the expected wire model");
+}
+
+void translate(Server& server, int index, const QString& text = QStringLiteral("translated")) {
+    server.delta(index, text);
+    server.finish(index);
+}
+
+QByteArray response(const QByteArray& status, const QByteArray& body,
+                    const QByteArray& headers = {}) {
+    return "HTTP/1.1 " + status + "\r\n" + headers +
+           "Content-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" +
+           body;
 }
 
 void requestAndStreaming() {
@@ -66,7 +120,7 @@ void requestAndStreaming() {
     const auto body = stream.body;
     const auto messages = body.value(QStringLiteral("messages")).toArray();
     const QString prompt = messages.first().toObject().value(QStringLiteral("content")).toString();
-    require(body.value(QStringLiteral("model")) == QStringLiteral("Index-Translate-35B-A3B") &&
+    require(body.value(QStringLiteral("model")) == QStringLiteral("Index-Translate-9B") &&
                 body.value(QStringLiteral("stream")).toBool() &&
                 body.value(QStringLiteral("temperature")).toInt(-1) == 0 &&
                 body.value(QStringLiteral("max_tokens")).toInt() == 4096 &&
@@ -97,13 +151,14 @@ void requestAndStreaming() {
         auto input = request();
         input.sourceLanguage = QStringLiteral("en");
         input.targetLanguage = QString::fromLatin1(language.code);
-        const auto translatedPrompt = snow_shot::network::freeTranslationBody(input)
-                                          .value(QStringLiteral("messages"))
-                                          .toArray()
-                                          .first()
-                                          .toObject()
-                                          .value(QStringLiteral("content"))
-                                          .toString();
+        const auto translatedPrompt =
+            snow_shot::network::freeTranslationBody(input, freeTranslationPrimaryModel)
+                .value(QStringLiteral("messages"))
+                .toArray()
+                .first()
+                .toObject()
+                .value(QStringLiteral("content"))
+                .toString();
         require(translatedPrompt.contains(QString::fromLatin1(language.name)) &&
                     translatedPrompt.contains(QStringLiteral("English text")),
                 "every existing language has a stable protocol name");
@@ -178,10 +233,16 @@ void failuresAndCancellation() {
             server.streams[0].socket->abort();
             break;
         }
+        const bool earlyEnd = scenario == 6 || scenario == 11;
+        if (earlyEnd) {
+            expectModel(server, 1, freeTranslationFallbackModel);
+            server.finish(1);
+        }
         waitUntil([&] { return completed == 1; }, "free service failure completes once");
-        require(result.error == message && !result.succeeded() && server.streams.size() == 1 &&
+        require(result.error == message && !result.succeeded() &&
+                    server.streams.size() == (earlyEnd ? 2 : 1) &&
                     SnowShotApiClientTestAccess::requests(client) == 0,
-                "all failures show the exact message, without automatic retry");
+                "terminal failures show the exact message and release the request");
     }
     for (const bool destroyOwner : {false, true}) {
         Server server;
@@ -202,13 +263,312 @@ void failuresAndCancellation() {
     }
 }
 
+void firstTextAndSharedDeadline() {
+    enum class FallbackAction { Finish, WaitForDeadline, Cancel };
+    for (const auto action :
+         {FallbackAction::Finish, FallbackAction::WaitForDeadline, FallbackAction::Cancel}) {
+        Server server;
+        SnowShotApiClient client{QString()};
+        configure(server, client);
+        constexpr int firstTextMs = 300;
+        constexpr int overallMs = 900;
+        SnowShotApiClientTestAccess::durations(client, firstTextMs, overallMs);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        PendingTranslation translation;
+        const auto token = translation.start(client);
+        expectModel(server, 0, freeTranslationPrimaryModel);
+        server.send(0, ": heartbeat\n\ndata: {\"choices\":[]}\n\n");
+        server.reasoning(0, QStringLiteral("not a translation"));
+        server.delta(0, QStringLiteral(" \t\n"));
+        expectModel(server, 1, freeTranslationFallbackModel);
+        require(elapsed.elapsed() >= firstTextMs && translation.output.isEmpty() &&
+                    translation.completions == 0,
+                "a heartbeat, reasoning, and whitespace cannot satisfy the first-text timer");
+        waitUntil([&] { return server.disconnected(0); }, "first attempt is aborted");
+
+        if (action == FallbackAction::Cancel) {
+            client.cancel(token);
+            waitUntil([&] { return server.disconnected(1); },
+                      "cancellation also aborts the fallback");
+            require(translation.completions == 0 &&
+                        SnowShotApiClientTestAccess::requests(client) == 0,
+                    "the original token silently cancels both attempts");
+            continue;
+        }
+        if (action == FallbackAction::Finish) {
+            server.delta(1, QStringLiteral("\n "));
+            translate(server, 1, QStringLiteral("fallback"));
+        } else {
+            const auto timers = client.findChildren<QTimer*>();
+            require(std::any_of(timers.cbegin(), timers.cend(),
+                                [](const QTimer* timer) {
+                                    return timer->isActive() && timer->interval() == overallMs &&
+                                           timer->remainingTime() <= overallMs - firstTextMs;
+                                }),
+                    "the original deadline is still running when the fallback starts");
+        }
+        waitUntil([&] { return translation.completions == 1; }, "the fallback settles once");
+        if (action == FallbackAction::Finish) {
+            require(translation.result.succeeded() && translation.output == u"\n fallback",
+                    "the fallback publishes its own formatting without the primary's whitespace");
+        } else {
+            require(translation.result.code == u"translation_timeout" &&
+                        translation.result.error == message,
+                    "the fallback uses the remainder of the original deadline");
+        }
+    }
+}
+
+void timeoutStreakUsesIndependentJobs(const QString& directory) {
+    Server server;
+    SnowShotApiClient client{QString()};
+    configure(server, client);
+    SnowShotApiClientTestAccess::durations(client, 350);
+    ConfigurationStore settings(directory + QStringLiteral("/free-health.json"), true, true, 60000);
+    auto& service = TranslationService::forClient(client, settings, QLocale::English);
+    QObject owner;
+    auto* screenshot = service.createJob(
+        {QStringLiteral("block 1"), QStringLiteral("block 2"), QStringLiteral("block 3")}, &owner);
+    screenshot->start();
+    for (int index = 0; index < 3; ++index)
+        expectModel(server, index, freeTranslationPrimaryModel);
+    for (int index = 3; index < 6; ++index) {
+        expectModel(server, index, freeTranslationFallbackModel);
+        translate(server, index);
+    }
+    waitUntil([&] { return !screenshot->busy(); }, "OCR translation settles");
+    require(screenshot->state() == TranslationJob::State::Completed &&
+                !SnowShotApiClientTestAccess::coolingDown(client),
+            "three timeout events in one screenshot count once");
+
+    PendingTranslation healthy;
+    healthy.start(client);
+    expectModel(server, 6, freeTranslationPrimaryModel);
+    translate(server, 6);
+    waitUntil([&] { return healthy.completions == 1; }, "a healthy job settles");
+
+    for (const int index : {7, 9}) {
+        PendingTranslation stalled;
+        stalled.start(client);
+        expectModel(server, index, freeTranslationPrimaryModel);
+        expectModel(server, index + 1, freeTranslationFallbackModel);
+        translate(server, index + 1);
+        waitUntil([&] { return stalled.completions == 1; }, "a standalone stalled job settles");
+        require(SnowShotApiClientTestAccess::coolingDown(client) == (index == 9),
+                "two independent timeouts after a healthy job start cooldown");
+    }
+    PendingTranslation cooling;
+    cooling.start(client);
+    expectModel(server, 11, freeTranslationFallbackModel);
+    translate(server, 11);
+    waitUntil([&] { return cooling.completions == 1; }, "cooldown fallback completes");
+}
+
+void explicitUnavailabilityAndProbeRecovery() {
+    Server server;
+    SnowShotApiClient client{QString()};
+    configure(server, client);
+    server.streamRejection = [](int index) {
+        return index == 0 ? response("503 Service Unavailable",
+                                     R"({"error":{"code":"model_unavailable"}})",
+                                     "Content-Type: application/json\r\n")
+                          : QByteArray();
+    };
+    PendingTranslation initial;
+    initial.start(client);
+    expectModel(server, 0, freeTranslationPrimaryModel);
+    expectModel(server, 1, freeTranslationFallbackModel);
+    translate(server, 1);
+    waitUntil([&] { return initial.completions == 1; },
+              "explicit HTTP model failure uses fallback");
+
+    SnowShotApiClientTestAccess::expireCooldown(client);
+    PendingTranslation cancelled;
+    const auto cancelledToken = cancelled.start(client);
+    expectModel(server, 2, freeTranslationPrimaryModel);
+    client.cancel(cancelledToken);
+    waitUntil([&] { return server.disconnected(2); }, "cancelled probe disconnects promptly");
+    require(cancelled.completions == 0, "probe cancellation is silent");
+
+    PendingTranslation probe;
+    probe.start(client);
+    expectModel(server, 3, freeTranslationPrimaryModel);
+    server.delta(3, QStringLiteral("probe"));
+    waitUntil([&] { return probe.output == u"probe"; }, "probe has text but is incomplete");
+    PendingTranslation concurrent;
+    concurrent.start(client);
+    expectModel(server, 4, freeTranslationFallbackModel);
+    translate(server, 4);
+    server.finish(3);
+    waitUntil([&] { return probe.completions == 1; }, "probe completes before 9B is restored");
+
+    PendingTranslation unavailableAfterText;
+    unavailableAfterText.start(client);
+    expectModel(server, 5, freeTranslationPrimaryModel);
+    server.delta(5, QStringLiteral("partial"));
+    server.send(5, "event: error\ndata: {\"error\":{\"type\":\"model_not_loaded\"}}\n\n");
+    waitUntil([&] { return unavailableAfterText.completions == 1; }, "partial stream fails");
+    require(unavailableAfterText.output == u"partial" && !unavailableAfterText.result.succeeded() &&
+                server.streams.size() == 6,
+            "an explicit failure after published text cannot retry with another model");
+
+    for (const bool emptyResponse : {true, false}) {
+        SnowShotApiClientTestAccess::expireCooldown(client);
+        if (!emptyResponse)
+            SnowShotApiClientTestAccess::durations(client, 225);
+        const auto index = static_cast<int>(server.streams.size());
+        PendingTranslation failedProbe;
+        failedProbe.start(client);
+        expectModel(server, index, freeTranslationPrimaryModel);
+        if (emptyResponse)
+            server.finish(index);
+        expectModel(server, index + 1, freeTranslationFallbackModel);
+        require(SnowShotApiClientTestAccess::coolingDown(client),
+                emptyResponse ? "an empty probe renews cooldown"
+                              : "a probe timeout renews cooldown");
+        translate(server, index + 1);
+        waitUntil([&] { return failedProbe.completions == 1; }, "the failed probe finishes on 2B");
+
+        PendingTranslation stillCooling;
+        stillCooling.start(client);
+        expectModel(server, index + 2, freeTranslationFallbackModel);
+        translate(server, index + 2);
+        waitUntil([&] { return stillCooling.completions == 1; },
+                  "the renewed cooldown routes to 2B");
+    }
+}
+
+void oldPrimaryRepliesCannotChangeProbeHealth() {
+    Server server;
+    SnowShotApiClient client{QString()};
+    configure(server, client);
+    PendingTranslation old;
+    old.start(client);
+    expectModel(server, 0, freeTranslationPrimaryModel);
+    server.delta(0, QStringLiteral("old"));
+    PendingTranslation unavailable;
+    unavailable.start(client);
+    expectModel(server, 1, freeTranslationPrimaryModel);
+    const auto unavailableEvent =
+        QByteArrayLiteral("event: error\ndata: {\"error\":{\"code\":\"model_unavailable\"}}\n\n");
+    server.send(1, unavailableEvent);
+    expectModel(server, 2, freeTranslationFallbackModel);
+    translate(server, 2);
+    SnowShotApiClientTestAccess::expireCooldown(client);
+
+    PendingTranslation probe;
+    probe.start(client);
+    expectModel(server, 3, freeTranslationPrimaryModel);
+    server.send(0, unavailableEvent);
+    waitUntil([&] { return old.completions == 1; }, "old primary stream settles during the probe");
+    require(old.output == u"old" && !old.result.succeeded() &&
+                !SnowShotApiClientTestAccess::coolingDown(client),
+            "a failure from before cooldown cannot restart cooldown during the probe");
+    translate(server, 3);
+    waitUntil([&] { return probe.completions == 1; }, "the current probe succeeds");
+    PendingTranslation restored;
+    restored.start(client);
+    expectModel(server, 4, freeTranslationPrimaryModel);
+    translate(server, 4);
+    waitUntil([&] { return restored.completions == 1; }, "restored translation succeeds on 9B");
+}
+
+void rateLimitsKeepTheModel() {
+    enum class RateLimitResponse { HttpStatus, EventStatus, EventCode };
+    for (const auto format : {RateLimitResponse::HttpStatus, RateLimitResponse::EventStatus,
+                              RateLimitResponse::EventCode}) {
+        const bool useDate = format == RateLimitResponse::EventStatus;
+        Server server;
+        SnowShotApiClient client{QString()};
+        configure(server, client);
+        SnowShotApiClientTestAccess::durations(client, 225);
+        int index = 0;
+        if (useDate) {
+            PendingTranslation unavailable;
+            unavailable.start(client);
+            expectModel(server, 0, freeTranslationPrimaryModel);
+            server.send(0, "event: error\ndata: {\"error\":{\"code\":\"model_not_found\"}}\n\n");
+            expectModel(server, 1, freeTranslationFallbackModel);
+            translate(server, 1);
+            waitUntil([&] { return unavailable.completions == 1; },
+                      "enter cooldown before 2B limit");
+            index = 2;
+        }
+        QElapsedTimer rejectedAt;
+        QDateTime resumeAt;
+        server.streamRejection = [&](int requestIndex) {
+            if (requestIndex != index)
+                return QByteArray();
+            rejectedAt.start();
+            if (format == RateLimitResponse::HttpStatus)
+                return response("429 Too Many Requests", "{}", "Retry-After: 1\r\n");
+            if (format == RateLimitResponse::EventCode)
+                return response("200 OK", "data: {\"error\":{\"code\":429}}\n\n",
+                                "Content-Type: text/event-stream\r\nRetry-After: 1\r\n");
+            resumeAt = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch() + 2,
+                                                     QTimeZone::utc());
+            const auto header =
+                resumeAt.toString(QStringLiteral("ddd, dd MMM yyyy HH:mm:ss 'GMT'"));
+            return response("200 OK", "event: error\ndata: {\"status\":429}\n\n",
+                            "Content-Type: text/event-stream\r\nRetry-After: " + header.toLatin1() +
+                                "\r\n");
+        };
+        const auto& model = useDate ? freeTranslationFallbackModel : freeTranslationPrimaryModel;
+        PendingTranslation limited;
+        const auto limitedToken = limited.start(client);
+        expectModel(server, index, model);
+        waitUntil([&] { return client.isQueued(limitedToken); },
+                  "rate limit queues the same request");
+        PendingTranslation cancelled;
+        const auto cancelledToken = cancelled.start(client);
+        client.cancel(cancelledToken);
+        PendingTranslation concurrent;
+        concurrent.start(client);
+        expectModel(server, index + 1, model);
+        require(useDate ? QDateTime::currentDateTimeUtc() >= resumeAt
+                        : rejectedAt.elapsed() >= 1000,
+                "no request is sent to the endpoint before Retry-After elapses");
+        translate(server, index + 1, QStringLiteral("retry"));
+        expectModel(server, index + 2, model);
+        translate(server, index + 2);
+        waitUntil([&] { return limited.completions == 1 && concurrent.completions == 1; },
+                  "the limited request retries and unrelated work resumes");
+        require(limited.result.succeeded() && limited.output == u"retry" &&
+                    cancelled.completions == 0 &&
+                    SnowShotApiClientTestAccess::coolingDown(client) == useDate,
+                "rate limiting preserves the selected model and its health");
+    }
+
+    Server server;
+    SnowShotApiClient client{QString()};
+    configure(server, client);
+    SnowShotApiClientTestAccess::durations(client, 200, 500);
+    server.streamRejection = [](int) {
+        return response("429 Too Many Requests", "{}", "Retry-After: 60\r\n");
+    };
+    PendingTranslation limited;
+    limited.start(client);
+    waitUntil([&] { return limited.completions == 1; },
+              "a wait beyond the deadline returns an error");
+    require(limited.result.httpStatus == 429 && limited.result.error == message,
+            "the terminal rate-limit failure uses the free translation error");
+    PendingTranslation queued;
+    queued.start(client);
+    waitUntil([&] { return queued.completions == 1; }, "new work still respects the endpoint wait");
+    require(server.streams.size() == 1 && queued.result.code == u"translation_timeout" &&
+                !SnowShotApiClientTestAccess::coolingDown(client),
+            "a long Retry-After gates the endpoint without starting model cooldown");
+}
+
 void migration(const QString& directory) {
     const QString path = directory + QStringLiteral("/migration.json");
+    const int futureVersion = ConfigurationStore::currentSchemaVersion() + 1;
     const QStringList selections{
         QString(), QStringLiteral("ai-model"), QStringLiteral("qwen-mt-flash"),
         QStringLiteral("custom:11111111-1111-4111-8111-111111111111"),
         QStringLiteral("translation:22222222-2222-4222-8222-222222222222")};
-    for (int version = 1; version <= 6; ++version) {
+    for (int version = 1; version <= futureVersion; ++version) {
         for (const auto& selected : selections) {
             const auto bytes =
                 QJsonDocument(
@@ -230,7 +590,7 @@ void migration(const QString& directory) {
                 require(settings.value(modelKey) == expected,
                         "only older built-in and empty selections are replaced");
                 require(settings.flushNow().success, "flush migration");
-                if (version == 6) {
+                if (version == futureVersion) {
                     QFile file(path);
                     require(file.open(QIODevice::ReadOnly) && file.readAll() == bytes &&
                                 !settings.isWritable(),
@@ -240,7 +600,7 @@ void migration(const QString& directory) {
             ConfigurationStore reloaded(path, true, true, 60000);
             require(reloaded.value(modelKey) == expected && !reloaded.isDirty(),
                     "migration persists and is idempotent");
-            if (version < 6) {
+            if (version < futureVersion) {
                 require(reloaded.setValue(modelKey, QStringLiteral("chosen-later")) &&
                             reloaded.flushNow().success,
                         "choose another provider after upgrade");
@@ -298,11 +658,12 @@ void boundedQueueAndQueuedCancellation() {
     auto owner = std::make_unique<QObject>();
     QVector<SnowShotApiClient::RequestToken> tokens;
     int completed = 0;
+    int started = 0;
     for (int i = 0; i < 10; ++i) {
         auto input = request();
         input.text = QString::number(i);
         tokens.append(client.streamTranslation(
-            input, owner.get(), [](const QString&) {},
+            input, owner.get(), [&](const QString&) { ++started; },
             [&](auto result) {
                 require(result.succeeded(), "queued request succeeds");
                 ++completed;
@@ -318,9 +679,17 @@ void boundedQueueAndQueuedCancellation() {
     require(client.isQueued(tokens[8]) && client.isQueued(tokens[9]),
             "signing out preserves queued free translation");
     client.cancel(tokens[8]);
-    server.delta(0, QStringLiteral("done"));
+    for (int index = 0; index < 8; ++index)
+        server.delta(index, QStringLiteral("started"));
+    waitUntil([&] { return started == 8; }, "all active streams have published their first text");
+    SnowShotApiClientTestAccess::durations(client, 125);
+    QElapsedTimer queueTime;
+    queueTime.start();
+    waitUntil([&] { return queueTime.elapsed() >= 175; }, "wait past the first-text interval");
+    require(client.isQueued(tokens[9]) && server.streams.size() == 8,
+            "the first-text timer excludes time spent waiting for a network slot");
     server.finish(0);
-    waitUntil([&] { return server.streams.size() == 9; }, "a completion admits queued work");
+    expectModel(server, 8, freeTranslationPrimaryModel);
     for (const auto& stream : server.streams)
         require(!stream.headers.toLower().contains("authorization:"),
                 "free translation never sends account credentials, including queued requests");
@@ -413,6 +782,11 @@ int main(int argc, char** argv) {
     require(directory.isValid(), "isolated free translation fixtures");
     requestAndStreaming();
     failuresAndCancellation();
+    firstTextAndSharedDeadline();
+    timeoutStreakUsesIndependentJobs(directory.path());
+    explicitUnavailabilityAndProbeRecovery();
+    oldPrimaryRepliesCannotChangeProbeHealth();
+    rateLimitsKeepTheModel();
     boundedQueueAndQueuedCancellation();
     migration(directory.path());
     localCatalogAndRetry(directory.path());

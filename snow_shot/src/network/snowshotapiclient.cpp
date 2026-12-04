@@ -46,6 +46,7 @@ constexpr int kWebpQuality = 75;
 constexpr int kCustomVisionPngCompressionLevel = 6;
 constexpr int kRequestTimeoutMs = 35'000;
 constexpr int kTranslationTimeoutMs = 120'000;
+constexpr qint64 kFreeTranslationCooldownMs = 10 * 60 * 1000;
 // The built-in service accepts 600 requests/minute per identity. Share its eight
 // slots across all consumers and spread starts at ten requests/second.
 constexpr int kBuiltInChatStartIntervalMs = 100;
@@ -433,6 +434,59 @@ QString problemDetail(const QJsonObject& problem) {
     return {};
 }
 
+bool isFreeTranslationRateLimit(int status, const QJsonObject& problem) {
+    const auto code = problem.value(QStringLiteral("code"));
+    const auto codeName = code.toString();
+    const auto type = problem.value(QStringLiteral("type")).toString();
+    return status == 429 || code.toInt() == 429 || codeName == u"rate_limited" ||
+           codeName == u"rate_limit_exceeded" || type == u"rate_limit_exceeded";
+}
+
+bool isFreeTranslationModelUnavailable(const QJsonObject& problem) {
+    using snow_shot::network::freeTranslationPrimaryModel;
+    const auto model = problem.value(QStringLiteral("model")).toString();
+    if (!model.isEmpty() && model != freeTranslationPrimaryModel)
+        return false;
+    for (const auto key : {QLatin1StringView("code"), QLatin1StringView("type")}) {
+        const auto value = problem.value(key).toString();
+        if (value == u"model_unavailable" || value == u"model_not_available" ||
+            value == u"model_not_found" || value == u"model_not_loaded")
+            return true;
+    }
+    QString detail = problemDetail(problem);
+    if (detail.isEmpty())
+        detail = problem.value(QStringLiteral("error")).toString();
+    return detail.contains(freeTranslationPrimaryModel, Qt::CaseInsensitive) &&
+           (detail.contains(u"unavailable", Qt::CaseInsensitive) ||
+            detail.contains(u"not available", Qt::CaseInsensitive) ||
+            detail.contains(u"not found", Qt::CaseInsensitive) ||
+            detail.contains(u"not loaded", Qt::CaseInsensitive) ||
+            detail.contains(u"does not exist", Qt::CaseInsensitive));
+}
+
+std::optional<qint64> freeTranslationRetryAfterMs(const QByteArray& header) {
+    const QByteArray value = header.trimmed();
+    if (value.isEmpty())
+        return std::nullopt;
+    if (std::all_of(value.cbegin(), value.cend(),
+                    [](char digit) { return digit >= '0' && digit <= '9'; })) {
+        bool valid = false;
+        const auto seconds = value.toLongLong(&valid);
+        constexpr auto maximumSeconds = std::numeric_limits<qint64>::max() / 1000;
+        return (valid ? std::min(seconds, maximumSeconds) : maximumSeconds) * 1000;
+    }
+    QString dateText = QString::fromLatin1(value);
+    // Qt's RFC 2822 parser expects a numeric offset for an HTTP date's GMT suffix.
+    if (dateText.endsWith(u" GMT")) {
+        dateText.chop(4);
+        dateText += QStringLiteral(" +0000");
+    }
+    const auto date = QDateTime::fromString(dateText, Qt::RFC2822Date);
+    if (date.isValid())
+        return std::max<qint64>(0, QDateTime::currentDateTimeUtc().msecsTo(date));
+    return std::nullopt;
+}
+
 QString formatRequestFailure(int httpStatus, const QString& failureCode,
                              const QString& description) {
     const QString conciseDescription = description.simplified();
@@ -524,6 +578,12 @@ std::optional<QString> qwenMtLanguage(const QString& language) {
     return std::nullopt;
 }
 } // namespace
+
+struct SnowShotApiClient::FreeTranslationJob {
+    bool hadPrimaryFailure = false;
+    bool hadFirstTextTimeout = false;
+    std::optional<quint64> successfulPrimaryGeneration;
+};
 
 struct SnowShotApiClient::Request {
     snow_shot::runtime::RuntimeActivityLease activity =
@@ -628,7 +688,21 @@ struct SnowShotApiClient::Request {
     QByteArray pendingBody;
     bool custom = false;
     bool builtInChat = false;
-    bool freeTranslation = false;
+    struct FreeTranslation {
+        enum class Model { Pending, Primary, Fallback };
+        std::shared_ptr<FreeTranslationJob> job;
+        bool standalone = false;
+        Model model = Model::Pending;
+        quint64 generation = 0;
+        int modelAttempts = 0;
+        bool primarySettled = false;
+        bool rateLimited = false;
+        qint64 retryNotBeforeMs = -1;
+        QElapsedTimer firstTextClock;
+        QPointer<QTimer> firstTextTimer;
+        QString leadingWhitespace;
+    };
+    std::optional<FreeTranslation> freeTranslation;
     int chatAttempts = 0;
     bool textTranslation = false;
     SnowShotTranslationRequest translationInput;
@@ -648,7 +722,8 @@ QString SnowShotApiClient::configuredBaseUrl(const QString& savedUrl) {
 SnowShotApiClient::SnowShotApiClient(QString baseUrl, QObject* parent)
     : QObject(parent), m_baseUrl(normalizedBaseUrl(std::move(baseUrl))),
       m_freeTranslationBaseUrl(
-          normalizedBaseUrl(QStringLiteral(SNOW_SHOT_FREE_TRANSLATION_API_BASE_URL))) {
+          normalizedBaseUrl(QStringLiteral(SNOW_SHOT_FREE_TRANSLATION_API_BASE_URL))),
+      m_freeTranslationDeadlineMs(kTranslationTimeoutMs) {
     m_builtinChatClock.start();
     m_builtinChatTimer = new QTimer(this);
     m_builtinChatTimer->setSingleShot(true);
@@ -1157,8 +1232,9 @@ QString SnowShotApiClient::modelFingerprint(const QString& id) const {
     if (id == snow_shot::translation::freeTranslationId) {
         return QString::fromLatin1(
             QCryptographicHash::hash(
-                QJsonDocument(
-                    QJsonArray{m_freeTranslationBaseUrl, snow_shot::network::freeTranslationModel})
+                QJsonDocument(QJsonArray{m_freeTranslationBaseUrl,
+                                         snow_shot::network::freeTranslationPrimaryModel,
+                                         snow_shot::network::freeTranslationFallbackModel})
                     .toJson(QJsonDocument::Compact),
                 QCryptographicHash::Sha256)
                 .toHex());
@@ -1605,9 +1681,21 @@ SnowShotApiClient::RequestToken SnowShotApiClient::requestTranslationJson(
     return token;
 }
 
+std::shared_ptr<SnowShotApiClient::FreeTranslationJob>
+SnowShotApiClient::createFreeTranslationJob() {
+    return std::make_shared<FreeTranslationJob>();
+}
+
+void SnowShotApiClient::finishFreeTranslationJob(const FreeTranslationJob& job) {
+    if (!job.hadPrimaryFailure &&
+        job.successfulPrimaryGeneration == m_freeTranslationHealthGeneration)
+        m_freeTranslationTimeoutStreak = 0;
+}
+
 SnowShotApiClient::RequestToken
 SnowShotApiClient::streamTranslation(const SnowShotTranslationRequest& input, QObject* receiver,
-                                     TranslationDelta delta, TranslationCompletion completion) {
+                                     TranslationDelta delta, TranslationCompletion completion,
+                                     std::shared_ptr<FreeTranslationJob> job) {
     if (input.model.startsWith(QStringLiteral("translation:")))
         return enqueueTextTranslation(input, receiver, std::move(delta), std::move(completion));
     const auto* custom = customModel(input.model);
@@ -1629,50 +1717,54 @@ SnowShotApiClient::streamTranslation(const SnowShotTranslationRequest& input, QO
             return 0;
         }
     }
-    QJsonObject body{{QStringLiteral("model"), custom != nullptr ? custom->model : input.model},
-                     {QStringLiteral("temperature"), 0},
-                     {QStringLiteral("max_tokens"), 4096}};
-    if (freeTranslation) {
-        body = snow_shot::network::freeTranslationBody(input);
-    } else if (input.translationMode == QStringLiteral("qwen-mt")) {
-        body.insert(QStringLiteral("messages"),
-                    QJsonArray{
-                        QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
-                                    {QStringLiteral("content"), input.text}},
-                    });
-        body.insert(QStringLiteral("translation_options"),
-                    QJsonObject{
-                        {QStringLiteral("source_lang"), *qwenSourceLanguage},
-                        {QStringLiteral("target_lang"), *qwenTargetLanguage},
-                    });
-        body.insert(QStringLiteral("incremental_output"), true);
-    } else {
-        body.insert(QStringLiteral("messages"),
-                    QJsonArray{
-                        QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
-                                    {QStringLiteral("content"), translationSystemPrompt(input)}},
-                        QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
-                                    {QStringLiteral("content"), input.text}},
-                    });
-        if (custom == nullptr)
-            body.insert(QStringLiteral("enable_thinking"), false);
-    }
-    if (!freeTranslation && custom == nullptr && snowShotExpertModelId(input.model)) {
-        applyExpertReasoning(body, 4096);
-    }
-    if (custom != nullptr) {
-        body.remove(QStringLiteral("temperature"));
-        body.remove(QStringLiteral("max_tokens"));
-        applyCustomReasoning(body, custom->provider, custom->supportsReasoning);
-        body.insert(QStringLiteral("stream"), true);
+    QJsonObject body;
+    if (!freeTranslation) {
+        body = {{QStringLiteral("model"), custom != nullptr ? custom->model : input.model},
+                {QStringLiteral("temperature"), 0},
+                {QStringLiteral("max_tokens"), 4096}};
+        if (input.translationMode == QStringLiteral("qwen-mt")) {
+            body.insert(QStringLiteral("messages"),
+                        QJsonArray{
+                            QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                        {QStringLiteral("content"), input.text}},
+                        });
+            body.insert(QStringLiteral("translation_options"),
+                        QJsonObject{
+                            {QStringLiteral("source_lang"), *qwenSourceLanguage},
+                            {QStringLiteral("target_lang"), *qwenTargetLanguage},
+                        });
+            body.insert(QStringLiteral("incremental_output"), true);
+        } else {
+            body.insert(
+                QStringLiteral("messages"),
+                QJsonArray{
+                    QJsonObject{{QStringLiteral("role"), QStringLiteral("system")},
+                                {QStringLiteral("content"), translationSystemPrompt(input)}},
+                    QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
+                                {QStringLiteral("content"), input.text}},
+                });
+            if (custom == nullptr)
+                body.insert(QStringLiteral("enable_thinking"), false);
+        }
+        if (custom == nullptr && snowShotExpertModelId(input.model))
+            applyExpertReasoning(body, 4096);
+        if (custom != nullptr) {
+            body.remove(QStringLiteral("temperature"));
+            body.remove(QStringLiteral("max_tokens"));
+            applyCustomReasoning(body, custom->provider, custom->supportsReasoning);
+            body.insert(QStringLiteral("stream"), true);
+        }
     }
     const RequestToken token = ++m_nextToken;
     auto* state = new Request(Request::Kind::Translation);
     state->accountAccessToken = m_accountAccessToken;
     state->endpoint = m_baseUrl + QStringLiteral("/api/v1/chat/completions");
     state->model = input.model;
-    state->freeTranslation = freeTranslation;
     if (freeTranslation) {
+        auto& attempt = state->freeTranslation.emplace();
+        attempt.standalone = !job;
+        attempt.job = job ? std::move(job) : createFreeTranslationJob();
+        state->translationInput = input;
         state->endpoint = m_freeTranslationBaseUrl + QStringLiteral("/chat/completions");
     } else if (custom != nullptr) {
         state->custom = true;
@@ -1685,7 +1777,8 @@ SnowShotApiClient::streamTranslation(const SnowShotTranslationRequest& input, QO
     state->receiverDestroyed =
         connect(receiver, &QObject::destroyed, this, [this, token] { cancel(token); });
     m_requests.insert(token, state);
-    submitChatStream(token, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    submitChatStream(token, freeTranslation ? QByteArray()
+                                            : QJsonDocument(body).toJson(QJsonDocument::Compact));
     return token;
 }
 
@@ -1937,6 +2030,8 @@ void SnowShotApiClient::submitChatStream(RequestToken token, QByteArray body) {
         if (state->kind == Request::Kind::Translation) {
             auto* deadline = new QTimer(this);
             deadline->setSingleShot(true);
+            if (state->freeTranslation)
+                deadline->setTimerType(Qt::PreciseTimer);
             state->timeout = deadline;
             connect(deadline, &QTimer::timeout, this, [this, token] {
                 SnowShotTranslationResult result;
@@ -1944,7 +2039,8 @@ void SnowShotApiClient::submitChatStream(RequestToken token, QByteArray body) {
                 result.code = QStringLiteral("translation_timeout");
                 finishTranslation(token, std::move(result));
             });
-            deadline->start(kTranslationTimeoutMs);
+            deadline->start(state->freeTranslation ? m_freeTranslationDeadlineMs
+                                                   : kTranslationTimeoutMs);
         }
         m_builtinChatQueue.append(token);
         QTimer::singleShot(0, this, &SnowShotApiClient::pumpBuiltInChatStreams);
@@ -2073,26 +2169,152 @@ bool SnowShotApiClient::retryBuiltInTranslation(RequestToken token, const QJsonO
                                       {QStringLiteral("error_code"), code},
                                       {QStringLiteral("attempt"), request->chatAttempts},
                                       {QStringLiteral("delay_ms"), delay}});
-    auto* reply = request->reply.data();
-    disconnect(reply, nullptr, this, nullptr);
-    request->reply = nullptr;
-    reply->deleteLater();
-    request->streamBuffer.clear();
-    request->streamLineStart = 0;
-    request->streamScanPosition = 0;
-    request->streamDone = false;
-    request->streamFailed = false;
-    request->streamParsing = false;
-    request->streamParseQueued = false;
-    request->streamFinished = false;
-    request->receivedBytes = 0;
-    m_builtinChatQueue.prepend(token);
-    QTimer::singleShot(0, this, &SnowShotApiClient::pumpBuiltInChatStreams);
+    requeueChatStream(token, *request);
     return true;
 }
 
+void SnowShotApiClient::requeueChatStream(RequestToken token, Request& request) {
+    const QPointer<QNetworkReply> reply = request.reply;
+    disconnect(reply, nullptr, this, nullptr);
+    request.reply = nullptr;
+    request.streamBuffer.clear();
+    request.streamLineStart = 0;
+    request.streamScanPosition = 0;
+    request.streamDone = false;
+    request.streamFailed = false;
+    request.streamParsing = false;
+    request.streamParseQueued = false;
+    request.streamFinished = false;
+    request.receivedBytes = 0;
+    if (auto& attempt = request.freeTranslation) {
+        if (attempt->firstTextTimer)
+            attempt->firstTextTimer->stop();
+        attempt->firstTextClock.invalidate();
+        attempt->leadingWhitespace.clear();
+        attempt->rateLimited = false;
+        attempt->retryNotBeforeMs = -1;
+    }
+    m_builtinChatQueue.prepend(token);
+    QTimer::singleShot(0, this, &SnowShotApiClient::pumpBuiltInChatStreams);
+    if (reply && reply->isRunning())
+        reply->abort();
+    if (reply)
+        reply->deleteLater();
+}
+
+void SnowShotApiClient::recordFreeTranslationOutcome(RequestToken token, Request& request,
+                                                     FreeTranslationOutcome outcome) {
+    auto& attempt = *request.freeTranslation;
+    if (attempt.model != Request::FreeTranslation::Model::Primary ||
+        std::exchange(attempt.primarySettled, true))
+        return;
+    auto& job = *attempt.job;
+    job.hadPrimaryFailure |= outcome != FreeTranslationOutcome::Complete;
+    const bool firstJobTimeout = outcome == FreeTranslationOutcome::FirstTextTimeout &&
+                                 !std::exchange(job.hadFirstTextTimeout, true);
+    // Replies from before a cooldown or recovery cannot change the current model's health.
+    if (attempt.generation != m_freeTranslationHealthGeneration)
+        return;
+    const bool probe = m_freeTranslationProbe == token;
+    if (probe)
+        m_freeTranslationProbe = 0;
+    if (outcome == FreeTranslationOutcome::Unavailable ||
+        (probe && (outcome == FreeTranslationOutcome::NoContent ||
+                   outcome == FreeTranslationOutcome::FirstTextTimeout ||
+                   outcome == FreeTranslationOutcome::Deadline)) ||
+        (firstJobTimeout && ++m_freeTranslationTimeoutStreak >= 2)) {
+        m_freeTranslationCooldownUntilMs =
+            m_builtinChatClock.elapsed() + kFreeTranslationCooldownMs;
+        ++m_freeTranslationHealthGeneration;
+        m_freeTranslationTimeoutStreak = 0;
+    } else if (outcome == FreeTranslationOutcome::Complete) {
+        if (probe) {
+            m_freeTranslationCooldownUntilMs = -1;
+            ++m_freeTranslationHealthGeneration;
+            m_freeTranslationTimeoutStreak = 0;
+        } else {
+            job.successfulPrimaryGeneration = attempt.generation;
+        }
+    }
+}
+
+bool SnowShotApiClient::tryFreeTranslationFallback(RequestToken token, Request& request,
+                                                   FreeTranslationOutcome outcome) {
+    auto& attempt = *request.freeTranslation;
+    if (attempt.model != Request::FreeTranslation::Model::Primary)
+        return false;
+    recordFreeTranslationOutcome(token, request, outcome);
+    if (request.hasContent || request.elapsed.elapsed() >= m_freeTranslationDeadlineMs)
+        return false;
+    attempt.model = Request::FreeTranslation::Model::Fallback;
+    attempt.modelAttempts = 0;
+    requeueChatStream(token, request);
+    return true;
+}
+
+void SnowShotApiClient::noteFreeTranslationRateLimit(Request& request) {
+    auto& attempt = *request.freeTranslation;
+    if (attempt.rateLimited)
+        return;
+    attempt.rateLimited = true;
+    if (attempt.firstTextTimer)
+        attempt.firstTextTimer->stop();
+    if (const auto delay = freeTranslationRetryAfterMs(request.reply->rawHeader("Retry-After"))) {
+        const auto now = m_builtinChatClock.elapsed();
+        const auto maximumDelay = std::numeric_limits<qint64>::max() - now - 1;
+        const auto resume =
+            now + std::min(std::max<qint64>(*delay, kBuiltInChatStartIntervalMs), maximumDelay);
+        auto& endpointResume = m_builtinChatResumeTimes[request.endpoint];
+        endpointResume = std::max(endpointResume, resume);
+        attempt.retryNotBeforeMs = endpointResume;
+    }
+}
+
+bool SnowShotApiClient::retryFreeTranslationFailure(RequestToken token, Request& request,
+                                                    SnowShotTranslationResult& result,
+                                                    const QJsonObject& problem) {
+    if (!isFreeTranslationRateLimit(result.httpStatus, problem)) {
+        return isFreeTranslationModelUnavailable(problem) &&
+               tryFreeTranslationFallback(token, request, FreeTranslationOutcome::Unavailable);
+    }
+    result.httpStatus = 429;
+    noteFreeTranslationRateLimit(request);
+    const auto& attempt = *request.freeTranslation;
+    if (request.hasContent || attempt.retryNotBeforeMs < 0 ||
+        attempt.modelAttempts >= kMaximumBuiltInChatAttempts ||
+        attempt.retryNotBeforeMs - m_builtinChatClock.elapsed() >=
+            m_freeTranslationDeadlineMs - request.elapsed.elapsed())
+        return false;
+    requeueChatStream(token, request);
+    return true;
+}
+
+bool SnowShotApiClient::checkFreeTranslationDeadlines(RequestToken token) {
+    auto* request = m_requests.value(token);
+    if (!request || !request->freeTranslation)
+        return false;
+    if (request->reply &&
+        request->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 429)
+        noteFreeTranslationRateLimit(*request);
+    if (request->elapsed.elapsed() >= m_freeTranslationDeadlineMs) {
+        finishTranslation(token, {});
+        return true;
+    }
+    const auto& attempt = *request->freeTranslation;
+    if (!request->hasContent && !attempt.rateLimited && attempt.firstTextClock.isValid() &&
+        attempt.firstTextClock.elapsed() >= m_freeTranslationFirstTextMs) {
+        if (!tryFreeTranslationFallback(token, *request,
+                                        FreeTranslationOutcome::FirstTextTimeout)) {
+            finishTranslation(token, {snow_shot::translation::freeTranslationErrorText(),
+                                      QStringLiteral("translation_timeout")});
+        }
+        return true;
+    }
+    return false;
+}
+
 void SnowShotApiClient::startChatStream(RequestToken token, const QByteArray& body) {
-    if (finishExpiredImageRequest(token))
+    if (finishExpiredImageRequest(token) || checkFreeTranslationDeadlines(token))
         return;
     Request* state = m_requests.value(token, nullptr);
     if (state == nullptr) {
@@ -2121,17 +2343,73 @@ void SnowShotApiClient::startChatStream(RequestToken token, const QByteArray& bo
         request.setRawHeader("User-Agent", "Index-Translate-Client/1.0");
     request.setRawHeader("X-Request-ID", state->operation.toUtf8());
     request.setTransferTimeout(kTranslationTimeoutMs);
+    QByteArray freeTranslationBody;
+    if (auto& attempt = state->freeTranslation) {
+        using Model = Request::FreeTranslation::Model;
+        if (attempt->model == Model::Pending) {
+            const auto now = m_builtinChatClock.elapsed();
+            if (m_freeTranslationCooldownUntilMs < 0) {
+                attempt->model = Model::Primary;
+            } else if (m_freeTranslationCooldownUntilMs <= now && m_freeTranslationProbe == 0) {
+                attempt->model = Model::Primary;
+                m_freeTranslationProbe = token;
+            } else {
+                attempt->model = Model::Fallback;
+            }
+            attempt->generation = m_freeTranslationHealthGeneration;
+        }
+        const auto& model = attempt->model == Model::Primary
+                                ? snow_shot::network::freeTranslationPrimaryModel
+                                : snow_shot::network::freeTranslationFallbackModel;
+        freeTranslationBody =
+            QJsonDocument(snow_shot::network::freeTranslationBody(state->translationInput, model))
+                .toJson(QJsonDocument::Compact);
+        ++attempt->modelAttempts;
+    }
     ++state->chatAttempts;
     state->transport.start();
-    QNetworkReply* reply = networkAccessManager()->post(request, body);
+    QNetworkReply* reply =
+        networkAccessManager()->post(request, state->freeTranslation ? freeTranslationBody : body);
     reply->setReadBufferSize(64 * 1024);
     state->retainReply(reply);
     if (state->imageResponse && !state->absoluteDeadline && state->timeout)
         state->timeout->start(kTranslationTimeoutMs);
 
-    connect(reply, &QIODevice::readyRead, this, [this, token]() { drainChatStream(token); });
+    if (auto& attempt = state->freeTranslation) {
+        if (attempt->model == Request::FreeTranslation::Model::Primary) {
+            if (!attempt->firstTextTimer) {
+                auto* timer = new QTimer(this);
+                timer->setSingleShot(true);
+                timer->setTimerType(Qt::PreciseTimer);
+                connect(timer, &QTimer::timeout, this,
+                        [this, token] { checkFreeTranslationDeadlines(token); });
+                attempt->firstTextTimer = timer;
+            }
+            connect(reply, &QNetworkReply::requestSent, this, [this, token, reply] {
+                auto* current = m_requests.value(token);
+                if (!current || current->reply != reply)
+                    return;
+                auto& sent = *current->freeTranslation;
+                if (sent.firstTextClock.isValid() || sent.rateLimited || current->hasContent)
+                    return;
+                sent.firstTextClock.start();
+                sent.firstTextTimer->start(m_freeTranslationFirstTextMs);
+            });
+        }
+        connect(reply, &QNetworkReply::metaDataChanged, this, [this, token, reply] {
+            auto* current = m_requests.value(token);
+            if (current && current->reply == reply &&
+                reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 429)
+                noteFreeTranslationRateLimit(*current);
+        });
+    }
+    connect(reply, &QIODevice::readyRead, this, [this, token, reply] {
+        const auto* current = m_requests.value(token);
+        if (current && current->reply == reply)
+            drainChatStream(token);
+    });
     connect(reply, &QNetworkReply::finished, this, [this, token, reply]() {
-        if (auto* current = m_requests.value(token)) {
+        if (auto* current = m_requests.value(token); current && current->reply == reply) {
             current->streamFinished = true;
             drainChatStream(token);
         } else {
@@ -2141,11 +2419,12 @@ void SnowShotApiClient::startChatStream(RequestToken token, const QByteArray& bo
 }
 
 void SnowShotApiClient::drainChatStream(RequestToken token) {
-    if (finishExpiredImageRequest(token))
+    if (finishExpiredImageRequest(token) || checkFreeTranslationDeadlines(token))
         return;
     Request* current = m_requests.value(token);
     if (!current || !current->reply || current->streamParsing || current->streamParseQueued)
         return;
+    const QPointer<QNetworkReply> reply = current->reply;
     current->streamParsing = true;
     const QByteArray bytes =
         current->reply->read(kMaximumResponseBytes - current->receivedBytes + 1);
@@ -2237,6 +2516,9 @@ void SnowShotApiClient::drainChatStream(RequestToken token) {
             result.code = problem.value(QStringLiteral("code")).toVariant().toString();
             result.httpStatus = problem.value(QStringLiteral("status"))
                                     .toInt(object.value(QStringLiteral("status")).toInt());
+            if (current->freeTranslation &&
+                retryFreeTranslationFailure(token, *current, result, problem))
+                return;
             result.error = problemDetail(problem);
             if (!current->custom && !current->freeTranslation)
                 result.error =
@@ -2312,15 +2594,28 @@ void SnowShotApiClient::drainChatStream(RequestToken token) {
             return;
         if ((finishedChoice || !content.isEmpty()) && !publishReasoning(false))
             return;
+        const bool nonWhitespace = !content.trimmed().isEmpty();
+        if (auto& attempt = current->freeTranslation;
+            attempt && !current->hasContent && !content.isEmpty()) {
+            if (!nonWhitespace) {
+                attempt->leadingWhitespace += content;
+                continue;
+            }
+            if (checkFreeTranslationDeadlines(token))
+                return;
+            if (attempt->firstTextTimer)
+                attempt->firstTextTimer->stop();
+            content.prepend(std::exchange(attempt->leadingWhitespace, {}));
+        }
         if (!content.isEmpty() && current->receiver && current->translationDelta) {
-            current->hasContent = current->hasContent || !content.trimmed().isEmpty();
+            current->hasContent |= nonWhitespace;
             const QPointer<SnowShotApiClient> guard(this);
             const auto delta = current->translationDelta;
             delta(content);
             if (!guard)
                 return;
             current = m_requests.value(token);
-            if (!current)
+            if (!current || !reply || current->reply != reply)
                 return;
         }
     }
@@ -2329,12 +2624,13 @@ void SnowShotApiClient::drainChatStream(RequestToken token) {
     current->streamLineStart -= consumed;
     current->streamScanPosition -= consumed;
     current->streamParsing = false;
-    if (finishExpiredImageRequest(token))
+    if (finishExpiredImageRequest(token) || checkFreeTranslationDeadlines(token))
         return;
     if ((budgetExhausted && !current->streamBuffer.isEmpty()) || current->reply->bytesAvailable()) {
         current->streamParseQueued = true;
-        QMetaObject::invokeMethod(this, snow_shot::runtime::trackRuntimeWork([this, token]() {
-                                      if (auto* pending = m_requests.value(token)) {
+        QMetaObject::invokeMethod(this, snow_shot::runtime::trackRuntimeWork([this, token, reply] {
+                                      if (auto* pending = m_requests.value(token);
+                                          pending && reply && pending->reply == reply) {
                                           pending->streamParseQueued = false;
                                           drainChatStream(token);
                                       }
@@ -2347,7 +2643,7 @@ void SnowShotApiClient::drainChatStream(RequestToken token) {
 }
 
 void SnowShotApiClient::completeChatStream(RequestToken token) {
-    if (finishExpiredImageRequest(token))
+    if (finishExpiredImageRequest(token) || checkFreeTranslationDeadlines(token))
         return;
     Request* current = m_requests.value(token);
     if (!current || !current->reply || current->streamParsing || current->streamParseQueued)
@@ -2359,14 +2655,28 @@ void SnowShotApiClient::completeChatStream(RequestToken token) {
         const auto problem =
             problemPayload(QJsonDocument::fromJson(current->streamBuffer).object());
         result.code = problem.value(QStringLiteral("code")).toVariant().toString();
-        if (retryBuiltInTranslation(token, problem))
+        if (current->freeTranslation) {
+            if (retryFreeTranslationFailure(token, *current, result, problem))
+                return;
+            if (result.httpStatus < 400 && !current->hasContent &&
+                current->freeTranslation->firstTextClock.isValid() &&
+                (reply->error() == QNetworkReply::RemoteHostClosedError ||
+                 reply->error() == QNetworkReply::TemporaryNetworkFailureError) &&
+                tryFreeTranslationFallback(token, *current, FreeTranslationOutcome::Failed)) {
+                return;
+            }
+        } else if (retryBuiltInTranslation(token, problem)) {
             return;
+        }
         result.error =
             httpFailureMessage(*reply, result.httpStatus, result.code, problem,
                                !current->custom && !current->freeTranslation, current->model);
     } else if (current->streamFailed) {
         result.error = tr("Invalid translation stream response");
     } else if (!current->streamDone) {
+        if (current->freeTranslation && !current->hasContent &&
+            tryFreeTranslationFallback(token, *current, FreeTranslationOutcome::Failed))
+            return;
         result.error = current->absoluteDeadline ? tr("Image recognition stream ended unexpectedly")
                        : current->imageResponse  ? tr("Image conversion stream ended unexpectedly")
                                                  : tr("Translation stream ended unexpectedly");
@@ -2375,6 +2685,9 @@ void SnowShotApiClient::completeChatStream(RequestToken token) {
         result.error = tr("Invalid model stream response");
     } else if ((current->imageResponse || current->freeTranslation) && !current->hasContent &&
                current->kind != Request::Kind::TableVisionExtract) {
+        if (current->freeTranslation &&
+            tryFreeTranslationFallback(token, *current, FreeTranslationOutcome::NoContent))
+            return;
         result.error = tr("The model returned no content");
     }
     finishTranslation(token, std::move(result));
@@ -2387,6 +2700,10 @@ void SnowShotApiClient::cleanupRequest(Request* request) {
     if (request->timeout) {
         request->timeout->stop();
         request->timeout->deleteLater();
+    }
+    if (request->freeTranslation && request->freeTranslation->firstTextTimer) {
+        request->freeTranslation->firstTextTimer->stop();
+        request->freeTranslation->firstTextTimer->deleteLater();
     }
     const QPointer<QNetworkReply> reply = request->reply;
     delete request;
@@ -2408,6 +2725,8 @@ void SnowShotApiClient::cancel(RequestToken token) {
     if (!request) {
         return;
     }
+    if (request->freeTranslation)
+        recordFreeTranslationOutcome(token, *request, FreeTranslationOutcome::Failed);
     const auto activity = std::move(request->activity);
     if (!request->catalogSubscriber)
         request->report(QStringLiteral("cancelled"));
@@ -2537,8 +2856,23 @@ void SnowShotApiClient::finishTranslation(RequestToken token, SnowShotTranslatio
         result.error = tr("Image recognition timed out. Try a smaller area");
         result.code = QStringLiteral("recognition_timeout");
     }
-    if (request->freeTranslation && !result.cancelled && !result.succeeded())
-        result.error = snow_shot::translation::freeTranslationErrorText();
+    if (const auto& attempt = request->freeTranslation) {
+        const bool expired = request->elapsed.elapsed() >= m_freeTranslationDeadlineMs;
+        if (expired && !result.cancelled) {
+            result = {snow_shot::translation::freeTranslationErrorText(),
+                      QStringLiteral("translation_timeout")};
+        }
+        auto outcome = FreeTranslationOutcome::Failed;
+        if (result.succeeded())
+            outcome = FreeTranslationOutcome::Complete;
+        else if (expired && attempt->firstTextClock.isValid() && !attempt->rateLimited)
+            outcome = FreeTranslationOutcome::Deadline;
+        recordFreeTranslationOutcome(token, *request, outcome);
+        if (attempt->standalone)
+            finishFreeTranslationJob(*attempt->job);
+        if (!result.cancelled && !result.succeeded())
+            result.error = snow_shot::translation::freeTranslationErrorText();
+    }
     if (request->preservedReasoningConversation && result.succeeded())
         request->preservedReasoningConversation->m_reasoningContent =
             std::move(request->reasoningContent);

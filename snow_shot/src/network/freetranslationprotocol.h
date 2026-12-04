@@ -8,7 +8,8 @@
 #include <QJsonObject>
 
 namespace snow_shot::network {
-inline const QString freeTranslationModel = QStringLiteral("Index-Translate-35B-A3B");
+inline const QString freeTranslationPrimaryModel = QStringLiteral("Index-Translate-9B");
+inline const QString freeTranslationFallbackModel = QStringLiteral("Index-Translate-2B");
 
 // Protocol text stays independent of the UI locale. This is the single-user prompt contract
 // from Index-Translate's inference/llm/call_api.py, with distinct Chinese script targets.
@@ -20,7 +21,8 @@ inline QString freeTranslationLanguage(const QString& code) {
     return code;
 }
 
-inline QJsonObject freeTranslationBody(const SnowShotTranslationRequest& input) {
+inline QJsonObject freeTranslationBody(const SnowShotTranslationRequest& input,
+                                       const QString& model) {
     const QString source = input.sourceLanguage.isEmpty() || input.sourceLanguage == u"auto"
                                ? QString()
                                : freeTranslationLanguage(input.sourceLanguage) + u' ';
@@ -28,7 +30,7 @@ inline QJsonObject freeTranslationBody(const SnowShotTranslationRequest& input) 
         QStringLiteral("Translate the following %1text into %2. Output only the translation, "
                        "without any explanation. Preserve the original formatting.\n\n%3")
             .arg(source, freeTranslationLanguage(input.targetLanguage), input.text);
-    return {{QStringLiteral("model"), freeTranslationModel},
+    return {{QStringLiteral("model"), model},
             {QStringLiteral("messages"),
              QJsonArray{QJsonObject{{QStringLiteral("role"), QStringLiteral("user")},
                                     {QStringLiteral("content"), prompt}}}},
