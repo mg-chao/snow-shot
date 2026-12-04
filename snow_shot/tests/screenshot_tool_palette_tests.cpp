@@ -2434,8 +2434,9 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     filterPalette.setActiveTool(ScreenshotToolPalette::Tool::BrushFilter);
     auto* filterTypes = filterPalette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotPenFilterTypeSelect"));
-    require(filterTypes != nullptr && filterTypes->model() != nullptr,
-            "dynamic translation coverage should expose filter options");
+    auto* mosaicButton = controlWithTooltip(filterPalette, "Mosaic");
+    require(filterTypes != nullptr && filterTypes->model() != nullptr && mosaicButton != nullptr,
+            "dynamic translation coverage should expose the mosaic tool and its options");
 
     ScreenshotToolPalette::Options cursorOptions;
     cursorOptions.showMoveTool = true;
@@ -2445,16 +2446,12 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     auto* cursorButton = cursorPalette.findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenshotCaptureCursorButton"));
     require(cursorButton != nullptr, "cursor translation action should be present");
-    const QStringList objectNames{
-        QStringLiteral("screenshotToolbarDragHandle"),
-        QStringLiteral("screenRecordingShowKeyboard"),
-    };
-    QVector<QWidget*> controls;
-    for (const QString& objectName : objectNames) {
-        QWidget* control = palette.findChild<QWidget*>(objectName);
-        require(control != nullptr, "dynamic toolbar control should be present");
-        controls.push_back(control);
-    }
+    auto* dragHandle = palette.findChild<QWidget*>(QStringLiteral("screenshotToolbarDragHandle"));
+    auto* recordingKeyboard =
+        palette.findChild<QWidget*>(QStringLiteral("screenRecordingShowKeyboard"));
+    require(dragHandle != nullptr && recordingKeyboard != nullptr,
+            "dynamic toolbar controls should be present");
+    QVector<QWidget*> controls{dragHandle};
     const char* sourceLabels[] = {
         "Send to back",   "Send backward",          "Bring forward",
         "Bring to front", "Copy selected elements", "Delete selected elements",
@@ -2469,23 +2466,33 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
     struct TranslationExpectation {
         QString language;
         QStringList labels;
+        QString recordingKeyboard;
         QString emboss;
+        QString mosaic;
+        QString mosaicType;
+        QString mosaicIntensity;
     };
     const TranslationExpectation expectations[] = {
         {QStringLiteral("zh_CN"),
-         {QStringLiteral("拖动工具栏"), QStringLiteral("在录制中显示按键"),
-          QStringLiteral("置于底层"), QStringLiteral("下移一层"), QStringLiteral("上移一层"),
-          QStringLiteral("置于顶层"), QStringLiteral("复制选中元素"),
+         {QStringLiteral("拖动工具栏"), QStringLiteral("置于底层"), QStringLiteral("下移一层"),
+          QStringLiteral("上移一层"), QStringLiteral("置于顶层"), QStringLiteral("复制选中元素"),
           QStringLiteral("删除选中元素"), QStringLiteral("直线箭头"), QStringLiteral("曲线箭头"),
           QStringLiteral("折线箭头")},
-         QStringLiteral("浮雕")},
+         QStringLiteral("在录制中显示按键"),
+         QStringLiteral("浮雕"),
+         QStringLiteral("马赛克"),
+         QStringLiteral("马赛克类型"),
+         QStringLiteral("马赛克强度")},
         {QStringLiteral("zh_TW"),
-         {QStringLiteral("拖曳工具列"), QStringLiteral("在錄製中顯示按鍵"),
-          QStringLiteral("移至最下層"), QStringLiteral("下移一層"), QStringLiteral("上移一層"),
-          QStringLiteral("移至最上層"), QStringLiteral("複製選取的元素"),
-          QStringLiteral("刪除選取的元素"), QStringLiteral("直線箭頭"), QStringLiteral("曲線箭頭"),
-          QStringLiteral("折線箭頭")},
-         QStringLiteral("浮雕")},
+         {QStringLiteral("拖曳工具列"), QStringLiteral("移至最下層"), QStringLiteral("下移一層"),
+          QStringLiteral("上移一層"), QStringLiteral("移至最上層"),
+          QStringLiteral("複製選取的元素"), QStringLiteral("刪除選取的元素"),
+          QStringLiteral("直線箭頭"), QStringLiteral("曲線箭頭"), QStringLiteral("折線箭頭")},
+         QStringLiteral("在錄製中顯示按鍵"),
+         QStringLiteral("浮雕"),
+         QStringLiteral("馬賽克"),
+         QStringLiteral("馬賽克類型"),
+         QStringLiteral("馬賽克強度")},
     };
     for (const TranslationExpectation& expectation : expectations) {
         require(language.setLanguage(expectation.language),
@@ -2498,6 +2505,9 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                         controls.at(index)->accessibleName() == expectation.labels.at(index),
                     "dynamic toolbar labels must use the active translation catalog");
         }
+        require(recordingKeyboard->toolTip().isEmpty() &&
+                    recordingKeyboard->accessibleName() == expectation.recordingKeyboard,
+                "the recording popover trigger must retranslate its accessible name");
         const QString cursorLabel =
             QCoreApplication::translate("ScreenshotToolPalette", "Show cursor");
         require(cursorLabel != QStringLiteral("Show cursor") &&
@@ -2512,6 +2522,24 @@ void dynamicToolbarLabelsUseEveryTranslationCatalog() {
                     !cursorButton->isEnabled(),
                 "unavailable cursor explanation and accessible label must retranslate");
         cursorPalette.setCursorAvailable(true);
+        require(mosaicButton->accessibleName() == expectation.mosaic &&
+                    mosaicButton->toolTip().startsWith(expectation.mosaic) &&
+                    filterTypes->toolTip() == expectation.mosaicType,
+                "the mosaic tool and style controls must follow language changes");
+
+        ScreenshotToolPalette localizedFilterPalette(filterOptions);
+        localizedFilterPalette.setActiveTool(ScreenshotToolPalette::Tool::BrushFilter);
+        const auto* localizedTypes = localizedFilterPalette.findChild<adqt::widgets::AdSelect*>(
+            QStringLiteral("screenshotPenFilterTypeSelect"));
+        const auto* localizedIntensity = localizedFilterPalette.findChild<adqt::widgets::AdSlider*>(
+            QStringLiteral("screenshotPenFilterIntensitySlider"));
+        require(localizedTypes != nullptr && localizedTypes->toolTip() == expectation.mosaicType &&
+                    localizedTypes->accessibleName() == expectation.mosaicType &&
+                    localizedTypes->placeholder() == expectation.mosaicType &&
+                    localizedIntensity != nullptr &&
+                    localizedIntensity->accessibleName() == expectation.mosaicIntensity,
+                "new mosaic style controls must use the active language when first shown");
+
         const QModelIndex embossIndex = filterTypes->model()->index(5, 0);
         require(embossIndex.data(adqt::widgets::AdSelect::DefaultLabelRole).toString() ==
                     expectation.emboss,
@@ -2779,7 +2807,7 @@ void sizePresetEditorsShareTheSizeCatalog() {
     };
 
     for (const QString& prefix :
-         {QStringLiteral("Brush highlight width "), QStringLiteral("Brush filter width "),
+         {QStringLiteral("Brush highlight width "), QStringLiteral("Brush mosaic width "),
           QStringLiteral("Text font size ")}) {
         const QStringList tooltips = presetTooltips(prefix);
         require(tooltips.size() == 4, "size preset editors should render the S/M/L/XL quartet");
@@ -3764,7 +3792,7 @@ void scrollingScreenshotKeepsDrawingToolsAvailable() {
             "the Select drawing shortcut must activate the selection tool and request it");
     const char* const drawingTools[] = {
         "Select elements", "Shape",  "Arrow",  "Line",      "Brush", "Text",
-        "Sequence number", "Filter", "Eraser", "Watermark",
+        "Sequence number", "Mosaic", "Eraser", "Watermark",
     };
     const char* const enabledDuringScrolling[] = {
         "Edit selection", "Text recognition", "Table recognition", "Scrolling screenshot",
@@ -3837,7 +3865,7 @@ void screenshotToolbarUsesCanonicalOrderAndSectionSeparators() {
         shortcutTooltip(QStringLiteral("Text"), {QStringLiteral("5"), QStringLiteral("T")}),
         shortcutTooltip(QStringLiteral("Sequence number"),
                         {QStringLiteral("6"), QStringLiteral("N")}),
-        shortcutTooltip(QStringLiteral("Filter"), {QStringLiteral("7"), QStringLiteral("F")}),
+        shortcutTooltip(QStringLiteral("Mosaic"), {QStringLiteral("7"), QStringLiteral("F")}),
         shortcutTooltip(QStringLiteral("Eraser"), {QStringLiteral("8"), QStringLiteral("E")}),
         shortcutTooltip(QStringLiteral("Watermark"), {QStringLiteral("9")}),
         shortcutTooltip(QStringLiteral("Table recognition"), {QStringLiteral("Ctrl+X")}),
@@ -9033,7 +9061,7 @@ void recognitionToolsKeepDrawingToolsAvailable() {
     ScreenshotToolPalette palette(options);
     const char* const drawingTools[] = {
         "Select elements", "Shape",  "Arrow",  "Line",      "Brush", "Text",
-        "Sequence number", "Filter", "Eraser", "Watermark",
+        "Sequence number", "Mosaic", "Eraser", "Watermark",
     };
 
     palette.setActiveTool(ScreenshotToolPalette::Tool::Ocr);
@@ -10010,7 +10038,7 @@ void annotationShortcutCyclesPrimaryOptions() {
          {}},
         {Tool::SpeechBubble, {"Rectangle", "Ellipse", "Diamond", "Thought bubble"}, {}},
         {Tool::BrushFilter,
-         {"Brush filter", "Rectangle filter", "Auto filter"},
+         {"Brush mosaic", "Rectangle mosaic", "Auto mosaic"},
          {SnowCanvasTool::PenFilter, SnowCanvasTool::RectangleFilter, SnowCanvasTool::AutoFilter}},
         {Tool::Eraser,
          {"Element eraser", "Rectangle eraser", "Brush eraser"},
@@ -10689,7 +10717,7 @@ void drawingModeSelectionsSurviveToolbarReentry() {
     ScreenshotToolPalette palette(options);
     auto* highlight =
         qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Highlight"));
-    auto* filter = qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Filter"));
+    auto* filter = qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Mosaic"));
     require(highlight != nullptr && filter != nullptr, "both drawing entries should exist");
 
     const auto selectMode = [&palette](Tool current, Tool next) {
@@ -10890,7 +10918,7 @@ void filterToolExposesTypeAndIntensityControls() {
     ScreenshotToolPalette palette(options);
 
     auto* filterButton =
-        qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Filter"));
+        qobject_cast<adqt::widgets::AdButton*>(controlWithTooltip(palette, "Mosaic"));
     require(filterButton != nullptr, "Filter toolbar control should be present");
     require(palette.ensureStyleFamily(ScreenshotToolPalette::Tool::BrushFilter),
             "Filter style rows should materialize on demand");
@@ -11049,10 +11077,10 @@ void filterToolExposesTypeAndIntensityControls() {
     require(penTypeSelect != nullptr && penIntensity != nullptr && widthSummary != nullptr &&
                 width54 != nullptr,
             "Pen Filter should expose type, width presets, width summary, and intensity");
-    require(controlWithTooltip(palette, "Brush filter width S (24px)") != nullptr &&
-                controlWithTooltip(palette, "Brush filter width M (30px)") != nullptr &&
-                controlWithTooltip(palette, "Brush filter width L (42px)") != nullptr &&
-                controlWithTooltip(palette, "Brush filter width XL (54px)") != nullptr,
+    require(controlWithTooltip(palette, "Brush mosaic width S (24px)") != nullptr &&
+                controlWithTooltip(palette, "Brush mosaic width M (30px)") != nullptr &&
+                controlWithTooltip(palette, "Brush mosaic width L (42px)") != nullptr &&
+                controlWithTooltip(palette, "Brush mosaic width XL (54px)") != nullptr,
             "Pen Filter should use the same numeric stroke-width presets as Pen Highlight");
 
     SnowCanvasFilterStyle lastStyle;
@@ -17847,7 +17875,7 @@ void numericSlidersCoverToolbarControls() {
     checkWidthColorPicker(Tool::Text, "Text outline width");
     checkSlider(Tool::Text, "Text background corner radius", 0, 83);
     checkSlider(Tool::SequenceNumber, "Sequence number font size", 6, 83);
-    checkSlider(Tool::BrushFilter, "Brush filter width", 1, 72);
+    checkSlider(Tool::BrushFilter, "Brush mosaic width", 1, 72);
     checkSlider(Tool::BrushEraser, "Brush eraser width", 1, 72);
     checkSlider(Tool::Watermark, "Watermark font size", 6, 83);
     checkSlider(Tool::Watermark, "Watermark angle", -90, 90);
@@ -18570,7 +18598,7 @@ void configurationDrivenStyleEditorsShareStructuralContracts() {
     }
     require(fontSelect->searchEnabled() && !filterSelect->searchEnabled() &&
                 fontSelect->toolTip().isEmpty() &&
-                filterSelect->toolTip() == QStringLiteral("Filter type") &&
+                filterSelect->toolTip() == QStringLiteral("Mosaic type") &&
                 fontSelect->model() != filterSelect->model() &&
                 filterSelect->model()->rowCount() == 7,
             "select configuration should preserve search, tooltip, and model differences");

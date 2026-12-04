@@ -67,8 +67,8 @@
             <translation>Add template</translation>
         </message>
         <message>
-            <source>Adjust filter intensity</source>
-            <translation>Adjust filter intensity</translation>
+            <source>Adjust mosaic intensity</source>
+            <translation>Adjust mosaic intensity</translation>
         </message>
         <message>
             <source>Adjust opacity</source>
@@ -203,8 +203,8 @@
             <translation>Artist</translation>
         </message>
         <message>
-            <source>Auto filter</source>
-            <translation>Auto filter</translation>
+            <source>Auto mosaic</source>
+            <translation>Auto mosaic</translation>
         </message>
         <message>
             <source>Auto-scroll</source>
@@ -267,18 +267,6 @@
             <translation>Brush eraser width %1 (%2px)</translation>
         </message>
         <message>
-            <source>Brush filter</source>
-            <translation>Brush filter</translation>
-        </message>
-        <message>
-            <source>Brush filter width</source>
-            <translation>Brush filter width</translation>
-        </message>
-        <message>
-            <source>Brush filter width %1 (%2px)</source>
-            <translation>Brush filter width %1 (%2px)</translation>
-        </message>
-        <message>
             <source>Brush highlight</source>
             <translation>Brush highlight</translation>
         </message>
@@ -297,6 +285,18 @@
         <message>
             <source>Brush highlight width %1 (%2px)</source>
             <translation>Brush highlight width %1 (%2px)</translation>
+        </message>
+        <message>
+            <source>Brush mosaic</source>
+            <translation>Brush mosaic</translation>
+        </message>
+        <message>
+            <source>Brush mosaic width</source>
+            <translation>Brush mosaic width</translation>
+        </message>
+        <message>
+            <source>Brush mosaic width %1 (%2px)</source>
+            <translation>Brush mosaic width %1 (%2px)</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -655,18 +655,6 @@
             <translation>Fill regions</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>Filter</translation>
-        </message>
-        <message>
-            <source>Filter intensity</source>
-            <translation>Filter intensity</translation>
-        </message>
-        <message>
-            <source>Filter type</source>
-            <translation>Filter type</translation>
-        </message>
-        <message>
             <source>Follow mouse</source>
             <translation>Follow mouse</translation>
         </message>
@@ -897,6 +885,14 @@
         <message>
             <source>Mosaic</source>
             <translation>Mosaic</translation>
+        </message>
+        <message>
+            <source>Mosaic intensity</source>
+            <translation>Mosaic intensity</translation>
+        </message>
+        <message>
+            <source>Mosaic type</source>
+            <translation>Mosaic type</translation>
         </message>
         <message>
             <source>Mouse click color</source>
@@ -1143,12 +1139,12 @@
             <translation>Rectangle eraser</translation>
         </message>
         <message>
-            <source>Rectangle filter</source>
-            <translation>Rectangle filter</translation>
-        </message>
-        <message>
             <source>Rectangle highlight</source>
             <translation>Rectangle highlight</translation>
+        </message>
+        <message>
+            <source>Rectangle mosaic</source>
+            <translation>Rectangle mosaic</translation>
         </message>
         <message>
             <source>Rectangle region</source>

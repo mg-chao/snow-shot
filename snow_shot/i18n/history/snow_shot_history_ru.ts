@@ -223,8 +223,8 @@
             <translation>Разрешите Snow Shot доступ к Finder в разделе «Системные настройки &gt; Конфиденциальность и безопасность &gt; Автоматизация», затем повторите попытку</translation>
         </message>
         <message>
-            <source>Choose a strip that does not cross a pen or rotated filter</source>
-            <translation>Выберите полосу, которая не пересекает повёрнутый фильтр или фильтр, нанесённый кистью</translation>
+            <source>Choose a strip that does not cross a brush mosaic or a rotated mosaic</source>
+            <translation>Выберите полосу, которая не пересекает повёрнутую мозаику или мозаику, нанесённую кистью</translation>
         </message>
         <message>
             <source>Could not read the selected image files. Please try again</source>

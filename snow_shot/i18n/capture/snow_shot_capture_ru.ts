@@ -23,8 +23,8 @@
     <context>
         <name>ScreenshotAutoFilterController</name>
         <message>
-            <source>Region identification failed. Try auto filter again</source>
-            <translation>Не удалось распознать область. Повторите попытку с автофильтром</translation>
+            <source>Region identification failed. Try auto mosaic again</source>
+            <translation>Не удалось распознать область. Повторите попытку с автоматической мозаикой</translation>
         </message>
     </context>
     <context>

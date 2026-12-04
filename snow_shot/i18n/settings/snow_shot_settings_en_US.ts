@@ -900,10 +900,6 @@
             <translation>Eraser</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>Filter</translation>
-        </message>
-        <message>
             <source>Hidden annotation toolbar tools</source>
             <translation>Hidden annotation toolbar tools</translation>
         </message>
@@ -922,6 +918,10 @@
         <message>
             <source>Magnifier</source>
             <translation>Magnifier</translation>
+        </message>
+        <message>
+            <source>Mosaic</source>
+            <translation>Mosaic</translation>
         </message>
         <message>
             <source>No hidden tools</source>
@@ -2222,12 +2222,12 @@
             <translation>Brush</translation>
         </message>
         <message>
-            <source>Brush filter</source>
-            <translation>Brush filter</translation>
-        </message>
-        <message>
             <source>Brush highlight</source>
             <translation>Brush highlight</translation>
+        </message>
+        <message>
+            <source>Brush mosaic</source>
+            <translation>Brush mosaic</translation>
         </message>
         <message>
             <source>Cancel</source>
@@ -3198,10 +3198,6 @@
             <translation>Fill style</translation>
         </message>
         <message>
-            <source>Filter</source>
-            <translation>Filter</translation>
-        </message>
-        <message>
             <source>Fix bottom-left corner</source>
             <translation>Fix bottom-left corner</translation>
         </message>
@@ -3842,6 +3838,10 @@
             <translation>Monitor center guide line color</translation>
         </message>
         <message>
+            <source>Mosaic</source>
+            <translation>Mosaic</translation>
+        </message>
+        <message>
             <source>Mouse actions for the current selection or smart selection preview</source>
             <translation>Mouse actions for the current selection or smart selection preview</translation>
         </message>
@@ -4418,12 +4418,12 @@
             <translation>Recording toolbar</translation>
         </message>
         <message>
-            <source>Rectangle filter</source>
-            <translation>Rectangle filter</translation>
-        </message>
-        <message>
             <source>Rectangle highlight</source>
             <translation>Rectangle highlight</translation>
+        </message>
+        <message>
+            <source>Rectangle mosaic</source>
+            <translation>Rectangle mosaic</translation>
         </message>
         <message>
             <source>Redo</source>
