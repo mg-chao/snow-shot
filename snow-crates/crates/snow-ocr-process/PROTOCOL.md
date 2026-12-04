@@ -1,6 +1,6 @@
 # OCR protocol 8
 
-Runtime 1.5.4 uses a binary stdin/stdout command channel. Diagnostics use stderr.
+Runtime 1.5.5 uses a binary stdin/stdout command channel. Diagnostics use stderr.
 The application and runtime are released together; earlier protocols are incompatible.
 All integers and IEEE-754 floats are little-endian. A string is a `u32` byte
 length followed by UTF-8. Frames have a 20-byte header: `SOCR`, version `u16`,
@@ -47,8 +47,8 @@ immutable compiled models, packed weights, dictionary and CPU context. Idle hot
 start detaches the image mapping, then sends `PrepareSession` directly when the
 configuration is unchanged. `ReleaseSession` always drops all model resources;
 configuration changes and disabling hot start still use it. Session preparation
-accepts no image. CPU inference uses simd-paddle-ocr-rs with a bounded context
-and local V6 models, without orientation classification. On multi-core workers,
+accepts no image. CPU inference uses simd-paddle-ocr-rs with a bounded context,
+local V6 detectors, and local V5 or V6 recognizers. On multi-core workers,
 detector and recognizer model parsing overlap before compilation by the library.
 GPU kernels remain embedded in the executable, compressed at build time and decompressed only
 when a Vulkan pipeline is requested.

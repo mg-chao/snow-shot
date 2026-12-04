@@ -128,6 +128,10 @@
             <source>Unable to read the selected screenshot</source>
             <translation>Не удалось прочитать выбранный скриншот</translation>
         </message>
+        <message>
+            <source>Update Snow Shot to use this text recognition model</source>
+            <translation>Обновите Snow Shot, чтобы использовать эту модель распознавания текста</translation>
+        </message>
     </context>
     <context>
         <name>ScreenshotRecognitionSessionController</name>
@@ -150,6 +154,10 @@
         <message>
             <source>Converting to Markdown</source>
             <translation>Преобразование в Markdown</translation>
+        </message>
+        <message>
+            <source>Could not save the text recognition model</source>
+            <translation>Не удалось сохранить модель распознавания текста</translation>
         </message>
         <message>
             <source>Document recognition service is unavailable</source>

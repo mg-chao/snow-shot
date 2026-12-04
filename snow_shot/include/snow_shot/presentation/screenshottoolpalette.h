@@ -524,6 +524,7 @@ class ScreenshotToolPalette final : public QWidget,
                                  bool originalImage = false);
     void setJumpToTranslationPageVisible(bool visible);
     void setTextTransformSelections(const QString& formatting, const QString& punctuation);
+    void setTextRecognitionModelAvailable(bool available);
     void setTextTargetLanguage(const QString& language);
     void setTextTranslationServices(const QVector<SnowShotChatModel>& models,
                                     const QString& selection, bool loading);
@@ -625,6 +626,7 @@ class ScreenshotToolPalette final : public QWidget,
     void textSettingsRequested();
     void textFormattingRequested(const QString& value);
     void textPunctuationRequested(const QString& value);
+    void textRecognitionModelRequested(const QString& value, bool translate);
     void textTargetLanguageRequested(const QString& language);
     void textTranslationServicesRequested();
     void textTranslationServiceRequested(const QString& service);
@@ -759,6 +761,7 @@ class ScreenshotToolPalette final : public QWidget,
     void retranslateDrawTemplateUi();
     void createShowOriginalImageButton();
     void createTextRecognitionActionFamily();
+    void syncTextRecognitionModelSelection();
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
     void createTableRecognitionActionFamily();
 #endif
@@ -1103,6 +1106,7 @@ class ScreenshotToolPalette final : public QWidget,
     ScreenshotRecognitionModelState m_conversionModelState;
     adqt::widgets::AdSelect* m_textFormattingSelect = nullptr;
     adqt::widgets::AdSelect* m_textPunctuationSelect = nullptr;
+    adqt::widgets::AdSelect* m_textRecognitionModelSelect = nullptr;
     adqt::widgets::AdSelect* m_textTargetLanguageSelect = nullptr;
     QSpacerItem* m_textTargetLanguageSpacer = nullptr;
     adqt::widgets::AdSelect* m_textTranslationServiceSelect = nullptr;
@@ -1341,6 +1345,7 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_tableCanReset = false;
     QString m_textFormattingSelection;
     QString m_textPunctuationSelection;
+    bool m_textRecognitionModelAvailable = false;
     QString m_textTargetLanguageSelection = QStringLiteral("en");
     QVector<SnowShotChatModel> m_textTranslationServices;
     QString m_textTranslationServiceSelection;

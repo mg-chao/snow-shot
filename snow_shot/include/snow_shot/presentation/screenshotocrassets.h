@@ -11,10 +11,15 @@ enum class ScreenshotOcrModelType {
     ExtraSmall,
     Small,
     Medium,
+    RussianV5,
+    KoreanV5,
 };
 
 [[nodiscard]] QString screenshotOcrModelTypeValue(ScreenshotOcrModelType type);
 [[nodiscard]] ScreenshotOcrModelType screenshotOcrModelTypeFromValue(const QString& value);
+[[nodiscard]] constexpr bool screenshotOcrModelIsLanguageSpecific(ScreenshotOcrModelType type) {
+    return type == ScreenshotOcrModelType::RussianV5 || type == ScreenshotOcrModelType::KoreanV5;
+}
 
 enum class ScreenshotOcrAssetPhase {
     Unchecked,

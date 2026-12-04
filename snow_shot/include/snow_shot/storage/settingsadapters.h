@@ -49,6 +49,8 @@ class ExtendedFeaturesSettings final {
 
 class TextRecognitionSettings final {
   public:
+    [[nodiscard]] QString modelType() const;
+    bool setModelType(const QString& value) const;
     [[nodiscard]] bool saveRecognitionResultAsImage() const;
     bool setSaveRecognitionResultAsImage(bool enabled) const;
     [[nodiscard]] bool showOriginalImagePreview() const;

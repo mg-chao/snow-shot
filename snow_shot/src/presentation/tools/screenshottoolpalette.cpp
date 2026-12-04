@@ -1256,6 +1256,8 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                         m_lastEraserTool = eraserToolFromSetting(value.toString());
                     } else if (key == QStringLiteral("screenshot_toolbar/last_highlight_tool")) {
                         m_lastHighlightTool = highlightToolFromSetting(value.toString());
+                    } else if (key == QStringLiteral("text_recognition/model_type")) {
+                        syncTextRecognitionModelSelection();
                     }
                 });
     }
@@ -1880,6 +1882,8 @@ bool ScreenshotToolPalette::setSecondaryToolbarVisibility(bool actionToolbarVisi
     if (m_textPunctuationSelect != nullptr) {
         m_textPunctuationSelect->setVisible(ocrVisible);
     }
+    if (m_textRecognitionModelSelect != nullptr)
+        m_textRecognitionModelSelect->setVisible(ocrVisible);
     if (m_textTargetLanguageSelect != nullptr)
         m_textTargetLanguageSelect->setVisible(targetLanguageVisible);
     setStyleToolbarSpacingVisible(m_textTargetLanguageSpacer, targetLanguageVisible);
@@ -4254,8 +4258,8 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
             }
         }
         for (adqt::widgets::AdSelect* select :
-             {m_textFormattingSelect, m_textPunctuationSelect, m_textTargetLanguageSelect,
-              m_textTranslationServiceSelect, m_drawTemplateSelect}) {
+             {m_textFormattingSelect, m_textPunctuationSelect, m_textRecognitionModelSelect,
+              m_textTargetLanguageSelect, m_textTranslationServiceSelect, m_drawTemplateSelect}) {
             ScreenshotToolPaletteSelectEditor editor{select, TEXT_TRANSFORM_SELECT_WIDTH};
             configureScreenshotToolPaletteSelectEditor(editor, metrics);
         }
@@ -5115,6 +5119,10 @@ void ScreenshotToolPalette::retranslateUi() {
         m_scrollingAutoScrollIntervalEditor->setValueSuffix(tr("ms", "Auto-scroll interval unit"));
     }
     retranslateScreenshotToolPalette(this);
+    if (m_textRecognitionModelSelect != nullptr) {
+        m_textRecognitionModelSelect->setLabelFormatter(
+            m_textRecognitionModelSelect->labelFormatter());
+    }
     setSelectionBackgroundOpacityState(m_backgroundOpacityPercent, m_backgroundOpacityAvailable);
     setLayoutCompactionState(m_layoutCompaction, m_layoutCompactionAvailable,
                              m_layoutCompactionCanvasUsesPoints);
@@ -8736,6 +8744,7 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_recognitionModelSpacer = nullptr;
     m_textFormattingSelect = nullptr;
     m_textPunctuationSelect = nullptr;
+    m_textRecognitionModelSelect = nullptr;
     m_textTargetLanguageSelect = nullptr;
     m_textTargetLanguageSpacer = nullptr;
     m_textTranslationServiceSelect = nullptr;
@@ -9692,6 +9701,53 @@ void ScreenshotToolPalette::createTextRecognitionActionFamily() {
     setTransformOptions(m_textPunctuationSelect, snow_shot::ocrPunctuationOptions());
     m_textPunctuationSelect->setAllowClear(true);
     m_selectActionLayout->addWidget(m_textPunctuationSelect);
+    m_textActionSpacers.push_back(addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING));
+    ScreenshotToolPaletteSelectEditorConfig recognitionConfig;
+    recognitionConfig.objectName = QStringLiteral("screenshotOcrTextRecognitionModelSelect");
+    recognitionConfig.accessibleName =
+        QString::fromLatin1(QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Recognition model"));
+    recognitionConfig.baseWidth = punctuationConfig.baseWidth;
+    recognitionConfig.compact = false;
+    recognitionConfig.popupMatchSelectWidth = false;
+    m_textRecognitionModelSelect =
+        createScreenshotToolPaletteSelectEditor(m_selectActionPanel, recognitionConfig,
+                                                actionButtonMetrics(m_physicalScale))
+            .select;
+    auto* recognitionModels = new QStandardItemModel(m_textRecognitionModelSelect);
+    const QVector<snow_shot::OcrTextOption> recognitionOptions = {
+        {QStringLiteral("extra_small"),
+         QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Multilingual (Fast)")},
+        {QStringLiteral("small"), QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Multilingual")},
+        {QStringLiteral("medium"),
+         QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Multilingual (Accurate)")},
+        {QStringLiteral("russian_v5"), QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Russian")},
+        {QStringLiteral("korean_v5"), QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Korean")},
+    };
+    for (const auto& option : recognitionOptions) {
+        auto* item = new QStandardItem;
+        setScreenshotToolPaletteItemTranslationSource(item, option.label);
+        item->setData(option.value, adqt::widgets::AdSelect::DefaultValueRole);
+        recognitionModels->appendRow(item);
+    }
+    m_textRecognitionModelSelect->setModel(recognitionModels);
+    m_textRecognitionModelSelect->setAllowClear(false);
+    m_textRecognitionModelSelect->setLabelFormatter(
+        [](const adqt::widgets::AdSelect::Option& option) {
+            return tr("Recognition: %1").arg(option.label);
+        });
+    syncTextRecognitionModelSelection();
+    setTextRecognitionModelAvailable(m_textRecognitionModelAvailable);
+    m_selectActionLayout->addWidget(m_textRecognitionModelSelect);
+    connect(m_textRecognitionModelSelect, &adqt::widgets::AdSelect::currentValueChanged, this,
+            [this](const QVariant& value) {
+                if (m_replayingMaterializedState || !value.isValid())
+                    return;
+                const QPointer<ScreenshotToolPalette> lifetime(this);
+                emit textRecognitionModelRequested(value.toString(),
+                                                   m_activeTool == Tool::TextTranslation);
+                if (lifetime)
+                    syncTextRecognitionModelSelection();
+            });
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     m_textTargetLanguageSpacer = addStyleToolbarSpacing(m_selectActionLayout, STYLE_ITEM_SPACING);
     ScreenshotToolPaletteSelectEditorConfig targetConfig;
@@ -9829,6 +9885,23 @@ void ScreenshotToolPalette::setTextTargetLanguage(const QString& language) {
         const QSignalBlocker blocker(m_textTargetLanguageSelect);
         m_textTargetLanguageSelect->setCurrentValue(language);
     }
+}
+
+void ScreenshotToolPalette::setTextRecognitionModelAvailable(bool available) {
+    m_textRecognitionModelAvailable = available;
+    if (m_textRecognitionModelSelect != nullptr)
+        m_textRecognitionModelSelect->setEnabled(available);
+}
+
+void ScreenshotToolPalette::syncTextRecognitionModelSelection() {
+    if (m_textRecognitionModelSelect == nullptr)
+        return;
+    const auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    const QString value = storage.isInitialized()
+                              ? snow_shot::storage::TextRecognitionSettings().modelType()
+                              : QStringLiteral("small");
+    const QSignalBlocker blocker(m_textRecognitionModelSelect);
+    m_textRecognitionModelSelect->setCurrentValue(value);
 }
 
 void ScreenshotToolPalette::setImageConversionEnabled(bool enabled) {

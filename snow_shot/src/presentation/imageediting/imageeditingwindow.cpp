@@ -1270,6 +1270,9 @@ Session* ImageEditingWindow::Impl::ensureSession() {
     actions.setTextTransformState = [this](const QString& a, const QString& b) {
         palette->setTextTransformSelections(a, b);
     };
+    actions.setTextRecognitionModelAvailable = [this](bool available) {
+        palette->setTextRecognitionModelAvailable(available);
+    };
     actions.setTextTargetLanguage = [this](const QString& text) {
         palette->setTextTargetLanguage(text);
     };
@@ -1458,6 +1461,11 @@ void ImageEditingWindow::Impl::bindRecognition() {
     SESSION_VALUE(textTranslationServiceRequested, applyTextTranslationService);
     SESSION_VALUE(recognitionModelChanged, setRecognitionModel);
 #undef SESSION_VALUE
+    QObject::connect(palette, &ScreenshotToolPalette::textRecognitionModelRequested, &q,
+                     [this](const QString& value, bool translate) {
+                         if (session)
+                             session->applyTextRecognitionModel(value, translate);
+                     });
     palette->setOriginalImageToggleEnabled(false);
 }
 

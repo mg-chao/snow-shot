@@ -296,6 +296,10 @@ void ScreenshotToolbarWindow::connectToolCommands(ScreenshotToolPalette& toolPal
             [this](const QString& value) { m_commands.applyTextFormatting(value); });
     connect(&toolPalette, &ScreenshotToolPalette::textPunctuationRequested, this,
             [this](const QString& value) { m_commands.applyTextPunctuation(value); });
+    connect(&toolPalette, &ScreenshotToolPalette::textRecognitionModelRequested, this,
+            [this](const QString& value, bool translate) {
+                m_commands.applyTextRecognitionModel(value, translate);
+            });
     connect(&toolPalette, &ScreenshotToolPalette::textTargetLanguageRequested, this,
             [this](const QString& language) { m_commands.applyTextTargetLanguage(language); });
     connect(&toolPalette, &ScreenshotToolPalette::textTranslationServicesRequested, this,

@@ -109,6 +109,7 @@
 
 #include <tuple>
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cmath>
 #include <cstdlib>
@@ -8675,6 +8676,10 @@ void imageConversionToolsExposeRecognitionActions() {
 }
 
 void ocrToolReplacesSelectionActionToolbarContents() {
+    const snow_shot::storage::TextRecognitionSettings recognitionSettings;
+    const QString priorModel = recognitionSettings.modelType();
+    const auto restoreModel = qScopeGuard([&] { recognitionSettings.setModelType(priorModel); });
+    require(recognitionSettings.setModelType(QStringLiteral("small")), "set initial OCR model");
     ScreenshotToolPalette::Options options;
     options.showSelectTool = true;
     options.showOcrTool = true;
@@ -8714,14 +8719,16 @@ void ocrToolReplacesSelectionActionToolbarContents() {
         QStringLiteral("screenshotOcrTextFormattingSelect"));
     auto* punctuationSelect = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotOcrTextPunctuationSelect"));
+    auto* modelSelect = palette.findChild<adqt::widgets::AdSelect*>(
+        QStringLiteral("screenshotOcrTextRecognitionModelSelect"));
     auto* targetSelect = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotTranslationQuickTargetLanguageSelect"));
     auto* serviceSelect = palette.findChild<adqt::widgets::AdSelect*>(
         QStringLiteral("screenshotTranslationQuickServiceSelect"));
     require(sendToBack == nullptr && edit != nullptr && translate != nullptr && reset != nullptr &&
                 settings != nullptr && undo != nullptr && redo != nullptr &&
-                textSelects.size() == 4 && formattingSelect != nullptr &&
-                punctuationSelect != nullptr && targetSelect != nullptr &&
+                textSelects.size() == 5 && formattingSelect != nullptr &&
+                punctuationSelect != nullptr && modelSelect != nullptr && targetSelect != nullptr &&
                 targetSelect->isHidden() && serviceSelect != nullptr && serviceSelect->isHidden(),
             "the shared action panel should contain the OCR editing controls");
     require(
@@ -8733,10 +8740,40 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 !textSelects.at(1)->isHidden(),
             "OCR mode should replace selection actions with text editing controls");
     QLayout* actionLayout = actionPanel->layout();
-    require(actionLayout->indexOf(punctuationSelect) < actionLayout->indexOf(targetSelect) &&
+    require(actionLayout->indexOf(modelSelect) == actionLayout->indexOf(punctuationSelect) + 2 &&
+                actionLayout->itemAt(actionLayout->indexOf(punctuationSelect) + 1)->spacerItem() &&
+                actionLayout->indexOf(modelSelect) < actionLayout->indexOf(targetSelect) &&
                 actionLayout->indexOf(targetSelect) < actionLayout->indexOf(serviceSelect) &&
                 actionLayout->indexOf(serviceSelect) < actionLayout->indexOf(reset),
-            "quick translation service follows target language and precedes Reset");
+            "the recognition model immediately follows Punctuation in the shared layout");
+    const int punctuationWidth = punctuationSelect->width();
+    require(modelSelect->width() == punctuationWidth,
+            "the recognition model and punctuation selects have the same width");
+    const QStringList modelValues{QStringLiteral("extra_small"), QStringLiteral("small"),
+                                  QStringLiteral("medium"), QStringLiteral("russian_v5"),
+                                  QStringLiteral("korean_v5")};
+    const std::array<const char*, 5> modelLabels{"Multilingual (Fast)", "Multilingual",
+                                                 "Multilingual (Accurate)", "Russian", "Korean"};
+    require(!modelSelect->isHidden() && !modelSelect->allowClear() &&
+                modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Multilingual") &&
+                !modelSelect->isEnabled(),
+            "OCR toolbar displays its configured model and waits for a valid image source");
+    palette.setTextRecognitionModelAvailable(true);
+    int modelRequests = 0;
+    bool translateAfterModelChange = true;
+    QObject::connect(&palette, &ScreenshotToolPalette::textRecognitionModelRequested,
+                     [&](const QString& value, bool translateAfter) {
+                         ++modelRequests;
+                         translateAfterModelChange = translateAfter;
+                         require(recognitionSettings.setModelType(value), "save chosen OCR model");
+                     });
+    require(recognitionSettings.setModelType(QStringLiteral("medium")) &&
+                modelSelect->currentValue() == QStringLiteral("medium") && modelRequests == 0,
+            "changes from Settings refresh the toolbar without requesting OCR again");
+    modelSelect->setCurrentValue(QStringLiteral("russian_v5"));
+    require(modelSelect->isEnabled() && modelRequests == 1 && !translateAfterModelChange &&
+                modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Russian"),
+            "choosing a model in Text recognition requests fresh OCR");
     int serviceRequests = 0;
     int catalogRequests = 0;
     QString requestedService;
@@ -8819,12 +8856,26 @@ void ocrToolReplacesSelectionActionToolbarContents() {
                 "OCR toolbar uses shared values, order and localized labels");
         }
     };
-    for (const QString& locale :
-         {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"), QStringLiteral("en_US")}) {
+    for (const QString& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                                  QStringLiteral("ru"), QStringLiteral("en_US")}) {
         require(language.setLanguage(locale), "switch OCR formatting language");
         QCoreApplication::processEvents();
         checkSharedOptions(formattingSelect, snow_shot::ocrFormattingOptions());
         checkSharedOptions(punctuationSelect, snow_shot::ocrPunctuationOptions());
+        const auto modelOptions = modelSelect->options();
+        require(modelOptions.size() == modelValues.size(), "toolbar exposes five OCR models");
+        for (qsizetype row = 0; row < modelOptions.size(); ++row) {
+            require(modelOptions[row].value == modelValues[row] &&
+                        modelOptions[row].label ==
+                            QCoreApplication::translate("ScreenshotToolPalette",
+                                                        modelLabels.at(static_cast<size_t>(row))),
+                    "OCR model options preserve value order and translate the popup labels");
+        }
+        require(modelSelect->lineEdit()->text() ==
+                        QCoreApplication::translate("ScreenshotToolPalette", "Recognition: %1")
+                            .arg(modelOptions[3].label) &&
+                    modelRequests == 1,
+                "the selected OCR model and caption retranslate without changing settings");
         for (int row = 0; row < targetSelect->model()->rowCount(); ++row) {
             const auto& option = snow_shot::translation::translationLanguages()[row];
             const auto index = targetSelect->model()->index(row, 0);
@@ -8903,6 +8954,14 @@ void ocrToolReplacesSelectionActionToolbarContents() {
             "OCR editing should expose the text document's undo state on the toolbar");
     palette.setTextEditingState(true, false);
     palette.setTextTranslationState(true, true, true, false, false, false);
+    modelSelect->setCurrentValue(QStringLiteral("korean_v5"));
+    require(!modelSelect->isHidden() && modelRequests == 2 && translateAfterModelChange &&
+                modelSelect->lineEdit()->text() == QStringLiteral("Recognition: Korean"),
+            "the same control in Text translation requests OCR followed by translation");
+    require(palette.setPhysicalScale(1.5) && punctuationSelect->width() > punctuationWidth &&
+                modelSelect->width() == punctuationSelect->width(),
+            "the recognition model and punctuation selects scale to the same width");
+    require(palette.setPhysicalScale(1.0), "restore the OCR toolbar scale");
     require(!targetSelect->isHidden() && targetSelect->isEnabled() && targetSelect->searchEnabled(),
             "quick target is visible and remains searchable during streaming");
     require(!serviceSelect->isHidden() && serviceSelect->isEnabled() &&

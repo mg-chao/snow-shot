@@ -3626,6 +3626,10 @@
             <translation>Keyboard shortcuts used within Snow Shot tools</translation>
         </message>
         <message>
+            <source>Korean V5</source>
+            <translation>Korean V5</translation>
+        </message>
+        <message>
             <source>Landscape A4</source>
             <translation>Landscape A4</translation>
         </message>
@@ -4616,6 +4620,10 @@
         <message>
             <source>Runs when AirDrop confirms sharing</source>
             <translation>Runs when AirDrop confirms sharing</translation>
+        </message>
+        <message>
+            <source>Russian V5</source>
+            <translation>Russian V5</translation>
         </message>
         <message>
             <source>Save as file</source>

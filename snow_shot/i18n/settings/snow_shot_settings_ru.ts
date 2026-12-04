@@ -3626,6 +3626,10 @@
             <translation>Сочетания клавиш, используемые в инструментах Snow Shot</translation>
         </message>
         <message>
+            <source>Korean V5</source>
+            <translation>Корейский V5</translation>
+        </message>
+        <message>
             <source>Landscape A4</source>
             <translation>A4, альбомная</translation>
         </message>
@@ -4616,6 +4620,10 @@
         <message>
             <source>Runs when AirDrop confirms sharing</source>
             <translation>Выполняется, когда AirDrop подтверждает отправку</translation>
+        </message>
+        <message>
+            <source>Russian V5</source>
+            <translation>Русский V5</translation>
         </message>
         <message>
             <source>Save as file</source>

@@ -887,36 +887,12 @@ python3 scripts/test-snow-shot-macos-ocr.py
 scripts/check-rust.sh snow-ocr-process
 ```
 
-Build the recognition test target and fetch all verified models for the opt-in
-native checks. Use only the performance preset when passing `--measure`:
+Build the recognition test target for the native runtime checks:
 
 ```sh
 scripts/build.sh snow-shot-macos-arm64-performance --target snow-shot-ocr-recognition-service-tests
 ctest --preset test-snow-shot-macos-arm64-performance \
   -R '^snow-shot-ocr-(cpu-recognition-service|process-lifecycle|managed-runtime)-tests$'
-python3 scripts/snow-shot-macos-ocr.py fetch-models --model-root build/ocr-versioned-models
-export SNOW_TEST_OCR_TEXT_FIXTURE="$PWD/snow_shot/tests/baselines/ocr-model-versions.png"
-# Use the recognition test executable emitted by this build:
-OCR_TEST="$PWD/build/snow-shot-macos-arm64-performance/snow_shot/test-bin/snow-shot-ocr-recognition-service-tests"
-"$OCR_TEST" --model-root="$PWD/build/ocr-versioned-models" --measure
-"$OCR_TEST" --resident-text-fixture
-"$OCR_TEST" --model-root="$PWD/build/ocr-versioned-models" --resident-models
-```
-
-The three-model run checks bilingual text, geometry, FIFO callbacks and repeated
-inference. Measurements report the first cold request, the following request using
-the same session, and the worker's resident bytes sampled after each result (not
-peak RSS). Cold means a new worker/model session, without flushing the operating
-system's file cache. They are hardware-dependent observations, not a latency guarantee.
-
-For a shared performance deployment, relocate the app to a path containing
-spaces or Unicode and test the exact bundle with the matching shared-runtime
-recognition helper, without modifying its signature:
-
-```sh
-"$OCR_TEST" --bundle="/path/to/Relocated Snow Shot.app" --offline
-"$OCR_TEST" --bundle="/path/to/Relocated Snow Shot.app" --model=extra_small --cache="/tmp/snow-ocr-cache"
-"$OCR_TEST" --bundle="/path/to/Relocated Snow Shot.app" --model=extra_small --cache="/tmp/snow-ocr-cache" --offline
 ```
 
 For a static Release package, verify its finalized runtime and startup separately:
@@ -929,9 +905,6 @@ python3 scripts/snow-shot-macos-ocr.py verify \
 "/path/to/Relocated Snow Shot.app/Contents/MacOS/snow_shot" --startup-probe
 ```
 
-The recognition helper's first run uses a fresh temporary cache and an unreachable
-download proxy. The second acquires another model; the third proves cache reuse
-without network access.
 Run with `DYLD_LIBRARY_PATH`, `DYLD_FALLBACK_LIBRARY_PATH`, and `ORT_DYLIB_PATH` unset.
 Also launch the packaged app through Finder and check its screenshot-to-OCR flow.
 

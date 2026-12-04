@@ -621,10 +621,7 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
             .value(QStringLiteral("updates/mode"))
             .toString();
     case SettingsSelectBinding::OcrModelType:
-        return storage::ApplicationStorage::instance()
-            .configuration()
-            .value(QStringLiteral("text_recognition/model_type"))
-            .toString();
+        return storage::TextRecognitionSettings().modelType();
     case SettingsSelectBinding::OcrTextDetectionProcessing:
         return storage::ApplicationStorage::instance()
                            .configuration()
@@ -890,8 +887,7 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::ApplicationStorage::instance().configuration().setValue(
             QStringLiteral("updates/mode"), value.toString());
     case SettingsSelectBinding::OcrModelType:
-        return storage::ApplicationStorage::instance().configuration().setValue(
-            QStringLiteral("text_recognition/model_type"), value.toString());
+        return storage::TextRecognitionSettings().setModelType(value.toString());
     case SettingsSelectBinding::OcrTextDetectionProcessing:
         return storage::ApplicationStorage::instance().configuration().setValue(
             QStringLiteral("text_recognition/text_detection_processing"), value.toString());

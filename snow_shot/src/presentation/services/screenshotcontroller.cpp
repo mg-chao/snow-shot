@@ -506,6 +506,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void openTextTranslationSettings() override;
     void applyTextFormatting(const QString& value) override;
     void applyTextPunctuation(const QString& value) override;
+    void applyTextRecognitionModel(const QString& value, bool translate) override;
     void applyTextTargetLanguage(const QString& language) override;
     void requestTextTranslationServices() override;
     void applyTextTranslationService(const QString& service) override;
@@ -3210,6 +3211,16 @@ void ScreenshotController::Impl::applyTextTranslationService(const QString& serv
 void ScreenshotController::Impl::applyTextPunctuation(const QString& value) {
     if (m_ocrController != nullptr) {
         m_ocrController->applyTextPunctuation(value);
+    }
+}
+
+void ScreenshotController::Impl::applyTextRecognitionModel(const QString& value, bool translate) {
+    const QPointer<ScreenshotController> lifetime(&owner);
+    const auto activation = m_ocrActivationId;
+    if (m_ocrController && m_ocrController->applyTextRecognitionModel(value, translate) &&
+        lifetime && activation == m_ocrActivationId) {
+        m_ocrAutoActionHandledActivationId = activation;
+        m_ocrTranslateAfterRecognition = false;
     }
 }
 

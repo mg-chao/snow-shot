@@ -3626,6 +3626,10 @@
             <translation>Snow Shot 工具内使用的键盘快捷键</translation>
         </message>
         <message>
+            <source>Korean V5</source>
+            <translation>韩语 V5</translation>
+        </message>
+        <message>
             <source>Landscape A4</source>
             <translation>横向 A4</translation>
         </message>
@@ -4616,6 +4620,10 @@
         <message>
             <source>Runs when AirDrop confirms sharing</source>
             <translation>在隔空投送确认分享成功后执行</translation>
+        </message>
+        <message>
+            <source>Russian V5</source>
+            <translation>俄语 V5</translation>
         </message>
         <message>
             <source>Save as file</source>

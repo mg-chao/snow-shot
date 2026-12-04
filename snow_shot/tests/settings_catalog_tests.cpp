@@ -1659,10 +1659,12 @@ void builtInCatalogIsCompleteAndValid() {
                 modelType->configurationKey == QStringLiteral("text_recognition/model_type") &&
                 modelTypeSelect != nullptr &&
                 modelTypeSelect->binding == settings::SettingsSelectBinding::OcrModelType &&
-                modelTypeSelect->options.size() == 3 &&
+                modelTypeSelect->options.size() == 5 &&
                 modelTypeSelect->options.at(0).value == QStringLiteral("extra_small") &&
                 modelTypeSelect->options.at(1).value == QStringLiteral("small") &&
-                modelTypeSelect->options.at(2).value == QStringLiteral("medium"),
+                modelTypeSelect->options.at(2).value == QStringLiteral("medium") &&
+                modelTypeSelect->options.at(3).value == QStringLiteral("russian_v5") &&
+                modelTypeSelect->options.at(4).value == QStringLiteral("korean_v5"),
             "System settings must expose the ordered OCR model and processing controls");
     require(
         textDetectionProcessing != nullptr &&
@@ -1699,7 +1701,8 @@ void builtInCatalogIsCompleteAndValid() {
                               QStringLiteral("system.mcp-status")}) == nullptr,
             "MCP controls must live together below Core, outside General");
     const QStringList modelLabels{QStringLiteral("Ultra small V6"), QStringLiteral("Small V6"),
-                                  QStringLiteral("Medium V6")};
+                                  QStringLiteral("Medium V6"), QStringLiteral("Russian V5"),
+                                  QStringLiteral("Korean V5")};
     for (qsizetype index = 0; index < modelLabels.size(); ++index) {
         require(modelTypeSelect->options.at(index).label.translated() == modelLabels.at(index),
                 "OCR model labels must distinguish model generation and size");

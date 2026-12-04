@@ -124,6 +124,9 @@ The three PP-OCRv6 model bundles and dictionaries retain their existing
 PaddleOCR Apache-2.0 licensing. Snow Shot uses the unchanged Tiny, Small, and
 Medium files from https://www.modelscope.cn/models/mgchao/SnowShotOCR, with
 sizes and SHA-256 hashes pinned in `packaging/snow-shot-ocr-asset-manifest.json`.
+The Russian and Korean PP-OCRv5 mobile recognition weights are PaddleOCR
+Apache-2.0 models exported to ONNX by Ultralytics. Snow Shot downloads the
+verified weights and matching PaddleOCR dictionaries from the same model repository.
 
 Local crash diagnostics on Windows and macOS use Crashpad (Apache-2.0), pinned by the vcpkg baseline
 and the repository's Crashpad overlay. The client, helper, Chromium base code,

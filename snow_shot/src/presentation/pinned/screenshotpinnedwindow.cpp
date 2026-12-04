@@ -5461,6 +5461,11 @@ void ScreenshotPinnedWindow::configureEditToolbar(
             &ScreenshotPinnedWindow::handleTextFormattingRequested);
     connect(toolbar, &ScreenshotToolPalette::textPunctuationRequested, this,
             &ScreenshotPinnedWindow::handleTextPunctuationRequested);
+    connect(toolbar, &ScreenshotToolPalette::textRecognitionModelRequested, this,
+            [this](const QString& value, bool translate) {
+                if (m_recognitionSession)
+                    m_recognitionSession->applyTextRecognitionModel(value, translate);
+            });
     connect(toolbar, &ScreenshotToolPalette::textTargetLanguageRequested, this,
             [this](const QString& language) {
                 if (m_recognitionSession != nullptr)
@@ -6385,6 +6390,12 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
                     ScreenshotMessageService::destroyFor(this, key);
                 else
                     ScreenshotMessageService::loadingFor(this, key, message);
+            },
+            [this](bool available) {
+                if (m_editController && m_editController->toolbarWindow()) {
+                    if (auto* palette = m_editController->toolbarWindow()->palette())
+                        palette->setTextRecognitionModelAvailable(available);
+                }
             },
         },
         this);

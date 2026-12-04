@@ -435,6 +435,14 @@ bool CloudUploadConfigurationSettings::setSettings(const CloudUploadSettings& va
                             cloudUploadSettingsToJson(values));
 }
 
+QString TextRecognitionSettings::modelType() const {
+    return cache().value(QStringLiteral("text_recognition/model_type")).toString();
+}
+
+bool TextRecognitionSettings::setModelType(const QString& value) const {
+    return cache().setValue(QStringLiteral("text_recognition/model_type"), value);
+}
+
 bool TextRecognitionSettings::saveRecognitionResultAsImage() const {
     return cache()
         .value(QStringLiteral("text_recognition/save_recognition_result_as_image"))

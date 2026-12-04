@@ -795,6 +795,10 @@
             <translation>Размер клавиатуры</translation>
         </message>
         <message>
+            <source>Korean</source>
+            <translation>Корейский</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>Распознавание формул LaTeX</translation>
         </message>
@@ -947,6 +951,18 @@
             <translation>Переместить выделение по вертикали (нажмите и удерживайте для перетаскивания)</translation>
         </message>
         <message>
+            <source>Multilingual</source>
+            <translation>Многоязычное</translation>
+        </message>
+        <message>
+            <source>Multilingual (Accurate)</source>
+            <translation>Многоязычное (точное)</translation>
+        </message>
+        <message>
+            <source>Multilingual (Fast)</source>
+            <translation>Многоязычное (быстрое)</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>Без заливки</translation>
         </message>
@@ -1079,6 +1095,10 @@
             <translation>Модель распознавания</translation>
         </message>
         <message>
+            <source>Recognition: %1</source>
+            <translation>Распознавание: %1</translation>
+        </message>
+        <message>
             <source>Record microphone</source>
             <translation>Записывать микрофон</translation>
         </message>
@@ -1165,6 +1185,10 @@
         <message>
             <source>Roman numerals</source>
             <translation>Римские цифры</translation>
+        </message>
+        <message>
+            <source>Russian</source>
+            <translation>Русский</translation>
         </message>
         <message>
             <source>Save as file</source>

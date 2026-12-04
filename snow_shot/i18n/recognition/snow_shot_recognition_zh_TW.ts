@@ -128,6 +128,10 @@
             <source>Unable to read the selected screenshot</source>
             <translation>無法讀取選取的螢幕截圖</translation>
         </message>
+        <message>
+            <source>Update Snow Shot to use this text recognition model</source>
+            <translation>請更新 Snow Shot 以使用此文字辨識模型</translation>
+        </message>
     </context>
     <context>
         <name>ScreenshotRecognitionSessionController</name>
@@ -150,6 +154,10 @@
         <message>
             <source>Converting to Markdown</source>
             <translation>正在轉換為 Markdown</translation>
+        </message>
+        <message>
+            <source>Could not save the text recognition model</source>
+            <translation>無法儲存文字辨識模型</translation>
         </message>
         <message>
             <source>Document recognition service is unavailable</source>

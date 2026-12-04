@@ -13,6 +13,7 @@
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/translation/translationlanguages.h"
+#include "translation_test_support.h"
 
 #include "widgets/modal.h"
 #include "widgets/popover.h"
@@ -61,6 +62,9 @@ class SnowShotApiClientTestAccess {
     static void prepare(SnowShotApiClient& client,
                         std::function<QByteArray(const QImage&)> callback) {
         client.m_tableImagePreparation = std::move(callback);
+    }
+    static void setFreeTranslationUrl(SnowShotApiClient& client, const QString& url) {
+        client.m_freeTranslationBaseUrl = url;
     }
 };
 
@@ -769,6 +773,10 @@ class ControllableOcrRecognition final : public ScreenshotOcrRecognitionPort {
             m_completion(std::move(result));
     }
 
+    Completion takeCompletion() {
+        return std::exchange(m_completion, {});
+    }
+
     int requests = 0;
     bool m_ready = false;
     ScreenshotOcrAssetStatus m_status{ScreenshotOcrAssetPhase::Verifying, QStringLiteral("assets")};
@@ -813,6 +821,156 @@ makeTextSession(ControllableOcrRecognition& recognition, PromptRecorder& recorde
     controller->setTarget(target);
     return controller;
 }
+
+void changingTextRecognitionModelRefreshesOnlyTheCurrentResult() {
+    using Mode = ScreenshotRecognitionSessionController::Mode;
+    const snow_shot::storage::TextRecognitionSettings settings;
+    const QString savedModel = settings.modelType();
+    const auto restore = qScopeGuard([&] { settings.setModelType(savedModel); });
+    require(settings.setModelType(QStringLiteral("small")), "start on Multilingual");
+    ControllableOcrRecognition recognition;
+    recognition.m_ready = true;
+    PromptRecorder recorder;
+    auto session = makeTextSession(recognition, recorder);
+    session->activate(Mode::Text);
+    recognition.completeWithText(QStringLiteral("Prior recognition"));
+    session->beginTextEditing();
+    session->setTextDraft(QStringLiteral("Edited result"));
+    require(session->applyTextRecognitionModel(QStringLiteral("russian_v5"), false) &&
+                settings.modelType() == QStringLiteral("russian_v5"),
+            "toolbar model writes the app-wide model preference");
+    QCoreApplication::processEvents();
+    require(recognition.requests == 2 && session->textDraft() == QStringLiteral("Edited result"),
+            "new OCR starts while the previous draft is still visible");
+    recognition.completeWithError(QStringLiteral("Model download failed"));
+    require(session->textDraft() == QStringLiteral("Edited result") &&
+                recorder.statuses.contains(QStringLiteral("Model download failed")),
+            "a model failure preserves the draft and reports the error");
+
+    require(session->applyTextRecognitionModel(QStringLiteral("korean_v5"), false),
+            "choose another model after failure");
+    QCoreApplication::processEvents();
+    auto superseded = recognition.takeCompletion();
+    require(superseded && session->applyTextRecognitionModel(QStringLiteral("medium"), false),
+            "change the model while the earlier request is pending");
+    QCoreApplication::processEvents();
+    ScreenshotOcrRecognitionResult stale;
+    stale.error = QStringLiteral("Superseded error");
+    superseded(std::move(stale));
+    require(!recorder.statuses.contains(QStringLiteral("Superseded error")) &&
+                session->textDraft() == QStringLiteral("Edited result"),
+            "superseded recognition cannot publish over the current result");
+    recognition.completeWithText(QStringLiteral("Refreshed OCR"));
+    require(recognition.requests == 4 &&
+                session->originalText() == QStringLiteral("Refreshed OCR") && !session->editing() &&
+                session->workflowState().value(u"error").toString().isEmpty(),
+            "successful replacement clears previous edits and publishes the new result");
+
+    require(session->applyTextRecognitionModel(QStringLiteral("small"), false),
+            "start recognition before switching to a different image");
+    QCoreApplication::processEvents();
+    auto priorImage = recognition.takeCompletion();
+    require(static_cast<bool>(priorImage), "capture the old image completion");
+    const QImage image(64, 64, QImage::Format_RGB32);
+    session->setTarget({QStringLiteral("other-image"), image, QRectF(0, 0, 64, 64)});
+    session->activate(Mode::Text);
+    ScreenshotOcrRecognitionResult oldImage;
+    oldImage.error = QStringLiteral("Outgoing image error");
+    priorImage(std::move(oldImage));
+    recognition.completeWithText(QStringLiteral("Other image"));
+    require(session->originalText() == QStringLiteral("Other image") &&
+                !recorder.statuses.contains(QStringLiteral("Outgoing image error")),
+            "an outgoing screenshot cannot publish after changing targets");
+
+    session->setTarget({QStringLiteral("image-without-result"), image, QRectF(0, 0, 64, 64)});
+    session->activate(Mode::Text);
+    require(session->applyTextRecognitionModel(QStringLiteral("korean_v5"), false),
+            "queue a model refresh before the initial request completes");
+    const int requestsBeforeReactivation = recognition.requests;
+    session->activate(Mode::Text);
+    require(recognition.requests == requestsBeforeReactivation,
+            "same-image activation waits for the queued refresh");
+    QCoreApplication::processEvents();
+    require(recognition.requests == requestsBeforeReactivation + 1,
+            "same-image activation starts exactly one replacement request");
+    recognition.completeWithText(QStringLiteral("Refreshed after activation"));
+    require(session->originalText() == QStringLiteral("Refreshed after activation"),
+            "the queued refresh publishes after reactivating the same image");
+}
+
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+void changingRecognitionModelRetranslatesTheNewText() {
+    const snow_shot::storage::TextRecognitionSettings modelSettings;
+    const snow_shot::storage::ScreenshotTranslationSettings translationSettings;
+    const auto savedModel = modelSettings.modelType();
+    const auto savedTranslation = translationSettings.configuration();
+    const auto restore = qScopeGuard([&] {
+        modelSettings.setModelType(savedModel);
+        translationSettings.setConfiguration(savedTranslation);
+    });
+    auto configuration = savedTranslation;
+    configuration.modelId = QStringLiteral("free-translation");
+    configuration.sourceLanguage = QStringLiteral("ru");
+    configuration.targetLanguage = QStringLiteral("en");
+    configuration.layoutProcessing = QStringLiteral("original");
+    require(modelSettings.setModelType(QStringLiteral("small")) &&
+                translationSettings.setConfiguration(configuration),
+            "set the existing translation service and target language");
+    translation_tests::Server server;
+    server.streamPath = QByteArrayLiteral("/chat/completions");
+    SnowShotApiClient client(server.url());
+    SnowShotApiClientTestAccess::setFreeTranslationUrl(client, server.url());
+    ControllableOcrRecognition recognition;
+    recognition.m_ready = true;
+    PromptRecorder recorder;
+    auto session = makeTextSession(recognition, recorder);
+    session->setProviders(&recognition, nullptr, &client);
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    recognition.completeWithText(QStringLiteral("Старый текст"));
+    session->beginTextTranslation();
+    translation_tests::waitUntil([&] { return server.streams.size() == 1; },
+                                 "start the original translation");
+    require(session->applyTextRecognitionModel(QStringLiteral("russian_v5"), true),
+            "choose Russian while the previous translation is streaming");
+    QCoreApplication::processEvents();
+    require(server.streams.size() == 1, "wait for the new OCR before translating");
+    const QString refreshed = QStringLiteral("Новый текст");
+    recognition.completeWithText(refreshed);
+    translation_tests::waitUntil([&] { return server.streams.size() == 2; },
+                                 "start translating the refreshed OCR");
+    require(QJsonDocument(server.streams.at(1).body).toJson().contains(refreshed.toUtf8()) &&
+                session->translating() && session->originalText() == refreshed &&
+                translationSettings.configuration() == configuration,
+            "the second translation uses the new source and existing preferences");
+    bool translated = false;
+    QObject::connect(session.get(), &ScreenshotRecognitionSessionController::translationCompleted,
+                     [&] { translated = true; });
+    server.delta(1, QStringLiteral("New text"));
+    server.finish(1);
+    translation_tests::waitUntil([&] { return translated; }, "refreshed translation completes");
+
+    session->endTextTranslation();
+    require(session->applyTextRecognitionModel(QStringLiteral("medium"), false),
+            "start a model refresh in Text recognition");
+    QCoreApplication::processEvents();
+    const int requestsBeforeTranslation = recognition.requests;
+    session->activate(ScreenshotRecognitionSessionController::Mode::Text);
+    session->beginTextTranslation();
+    require(recognition.requests == requestsBeforeTranslation && server.streams.size() == 2,
+            "opening Text translation on the same image waits for the in-flight refresh");
+    const QString latest = QStringLiteral("Третий текст");
+    recognition.completeWithText(latest);
+    translation_tests::waitUntil([&] { return server.streams.size() == 3; },
+                                 "translate after the same image is reactivated");
+    require(QJsonDocument(server.streams.at(2).body).toJson().contains(latest.toUtf8()) &&
+                session->originalText() == latest,
+            "the new translation receives the refreshed text from the same image");
+    translated = false;
+    server.delta(2, QStringLiteral("Third text"));
+    server.finish(2);
+    translation_tests::waitUntil([&] { return translated; }, "same-image translation completes");
+}
+#endif
 
 void copyingBeforeOcrCompletesPreservesWorkflowResult() {
     ControllableOcrRecognition recognition;
@@ -2427,6 +2585,10 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--ocr-defaults-only"))) {
+        changingTextRecognitionModelRefreshesOnlyTheCurrentResult();
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+        changingRecognitionModelRetranslatesTheNewText();
+#endif
         copyingBeforeOcrCompletesPreservesWorkflowResult();
         sourceCopyRespectsRecognitionAvailability();
         smartTypesettingUsesRecognizedLayout();
@@ -2472,6 +2634,10 @@ int main(int argc, char** argv) {
     }
     copyingBeforeOcrCompletesPreservesWorkflowResult();
     sourceCopyRespectsRecognitionAvailability();
+    changingTextRecognitionModelRefreshesOnlyTheCurrentResult();
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    changingRecognitionModelRetranslatesTheNewText();
+#endif
     smartTypesettingUsesRecognizedLayout();
     headlessWorkflowResultsAndEdits();
     cachedTextResultAccess();

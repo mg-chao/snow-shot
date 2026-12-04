@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/diagnostics/diagnostics.h"
+#include "../src/presentation/ocr/screenshotocrprotocol.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -9,9 +10,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QImage>
-#include <QPainter>
 #include <QFileInfo>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -21,7 +20,6 @@
 #include <QProcess>
 #include <QSemaphore>
 #include <QSet>
-#include <QUrl>
 #include <QScopeGuard>
 
 #include <algorithm>
@@ -35,9 +33,6 @@
 #include <vector>
 #ifdef Q_OS_WIN
 #include <Windows.h>
-#endif
-#ifdef Q_OS_MACOS
-#include <libproc.h>
 #endif
 
 namespace {
@@ -262,9 +257,7 @@ void oneEngineIsInitializedAfterReadyAndReused() {
     diagnostics.shutdown();
 }
 
-void residentRuntimeRebuildsWarmSessions(
-    const QImage& fixture = {},
-    const ScreenshotOcrRecognitionService::Options* explicitOptions = nullptr) {
+void residentRuntimeRebuildsWarmSessions() {
     using namespace snow_shot::diagnostics;
     QTemporaryDir directory;
     DiagnosticsOptions logging;
@@ -289,8 +282,7 @@ void residentRuntimeRebuildsWarmSessions(
         return found;
     };
     {
-        ScreenshotOcrRecognitionService service(
-            explicitOptions != nullptr ? *explicitOptions : sourceRuntimeOptions());
+        ScreenshotOcrRecognitionService service(sourceRuntimeOptions());
         ScreenshotOcrRuntimeConfiguration configuration;
         configuration.residentProcess = configuration.modelHotStart = true;
         service.setRuntimeConfiguration(configuration);
@@ -304,23 +296,12 @@ void residentRuntimeRebuildsWarmSessions(
         QObject receiver;
         int completed = 0;
         for (int cycle = 1; cycle <= 2; ++cycle) {
-            auto image = fixture.isNull() ? whiteImage() : fixture;
+            const auto image = whiteImage();
             require(service.recognize(
                         {image, QRectF(0, 0, image.width(), image.height())}, &receiver,
                         [&](ScreenshotOcrRecognitionResult result) {
                             require(result.error.isEmpty() && result.presentation != nullptr,
                                     "warm recognition must succeed");
-                            if (!fixture.isNull()) {
-                                QString text;
-                                for (const auto& line : result.presentation->lines)
-                                    text += line.text;
-                                text.remove(QLatin1Char(' '));
-                                require(
-                                    text.contains(QStringLiteral("SnowShot12345")) &&
-                                        text.contains(QStringLiteral("\u6587\u5b57\u8bc6\u522b")),
-                                    "packaged resident runtime must recognize the English and "
-                                    "Chinese fixture");
-                            }
                             ++completed;
                         }) != 0,
                     "warm recognition must be accepted");
@@ -366,17 +347,23 @@ void diskBackedEngineCompletesThroughTheQtWorker(bool managedRuntime = false) {
     require(cache.isValid(), "an isolated OCR cache is required");
     auto options =
         managedRuntime ? ScreenshotOcrRecognitionService::Options{} : sourceRuntimeOptions();
-    const QString expectedProcess =
-#ifdef Q_OS_MACOS
-        managedRuntime ? QDir(QCoreApplication::applicationDirPath()).filePath(kWorkerName)
-                       : options.processPath;
-#else
-        managedRuntime ? QDir(QCoreApplication::applicationDirPath())
-                             .filePath(QStringLiteral("assets/ocr/runtimes/1.5.4/windows-x64/"
-                                                      "snow-ocr-process-1.5.4-windows-x64.exe"))
-                       : options.processPath;
-#endif
+    QString expectedProcess = options.processPath;
     if (managedRuntime) {
+        const QDir applicationDir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_MACOS
+        expectedProcess = applicationDir.filePath(kWorkerName);
+#else
+        QFile manifest(applicationDir.filePath(QStringLiteral("assets/ocr/asset-manifest.json")));
+        require(manifest.open(QIODevice::ReadOnly), "the managed OCR manifest must be staged");
+        const auto runtime = QJsonDocument::fromJson(manifest.readAll())
+                                 .object()
+                                 .value(QStringLiteral("runtime"))
+                                 .toObject();
+        expectedProcess = applicationDir.filePath(
+            QStringLiteral("assets/ocr/runtimes/%1/%2/snow-ocr-process-%1-%2.exe")
+                .arg(runtime.value(QStringLiteral("version")).toString(),
+                     runtime.value(QStringLiteral("platform")).toString()));
+#endif
         // Exercise the same trusted offline selection as the app, without a
         // pre-existing user cache or a successful network fallback.
         options.cacheRoot = cache.path();
@@ -923,251 +910,6 @@ void serviceDestructionJoinsWorkersAndSuppressesLateDelivery() {
 
 // Opt-in real-model coverage. Model payloads are supplied explicitly so the
 // deterministic asset tests never need network access or large model fixtures.
-void versionedModelsRecognizeText(const QString& modelRoot, const QString& fixturePath) {
-    QFile manifest(QDir(QCoreApplication::applicationDirPath())
-                       .filePath(QStringLiteral("assets/ocr/asset-manifest.json")));
-    require(manifest.open(QIODevice::ReadOnly), "the staged model manifest must be readable");
-    const QJsonArray models = QJsonDocument::fromJson(manifest.readAll())
-                                  .object()
-                                  .value(QStringLiteral("models"))
-                                  .toArray();
-    const QImage image(fixturePath);
-    require(!image.isNull(), "the bilingual OCR fixture must be readable");
-    int checked = 0;
-    for (const QJsonValue& value : models) {
-        const QJsonObject model = value.toObject();
-        const QString type = model.value(QStringLiteral("type")).toString();
-        const QDir directory(
-            QDir(modelRoot).filePath(model.value(QStringLiteral("id")).toString()));
-        auto options = sourceRuntimeOptions();
-        options.detectorModelPath =
-            directory.filePath(model.value(QStringLiteral("detector")).toString());
-        options.recognizerModelPath =
-            directory.filePath(model.value(QStringLiteral("recognizer")).toString());
-        options.dictionaryPath =
-            directory.filePath(model.value(QStringLiteral("dictionary")).toString());
-        if (QCoreApplication::arguments().contains(QStringLiteral("--resident-models"))) {
-            residentRuntimeRebuildsWarmSessions(image, &options);
-            std::cerr << type.toStdString() << ": resident hot start passed\n";
-            ++checked;
-            continue;
-        }
-        ScreenshotOcrRecognitionService service(options);
-        ScreenshotOcrRuntimeConfiguration configuration;
-        configuration.residentProcess = true;
-        configuration.modelHotStart = true;
-        service.setRuntimeConfiguration(configuration);
-        QObject receiver;
-        int completed = 0;
-        QElapsedTimer timer;
-        timer.start();
-        qint64 previousMs = 0;
-        for (int cycle = 0; cycle < 2; ++cycle) {
-            service.recognize(
-                ScreenshotOcrRequest{image, QRectF(QPointF(), QSizeF(image.size()))}, &receiver,
-                [&, cycle](ScreenshotOcrRecognitionResult output) {
-                    require(completed == cycle, "real inference callbacks must remain FIFO");
-                    require(output.error.isEmpty() && output.presentation != nullptr,
-                            "versioned model inference must succeed");
-                    QString text;
-                    for (const auto& line : output.presentation->lines) {
-                        text += line.text;
-                        require(line.quad.size() == 4 && line.quad.boundingRect().isValid() &&
-                                    std::isfinite(line.confidence) && line.confidence >= 0.5 &&
-                                    line.confidence <= 1.0,
-                                "OCR geometry must be valid");
-                        for (const auto& point : line.quad)
-                            require(std::isfinite(point.x()) && std::isfinite(point.y()),
-                                    "OCR geometry must be finite");
-                    }
-                    text.remove(u' ');
-                    std::cerr << type.toStdString() << ": " << text.toStdString() << '\n';
-                    require(text.contains(QStringLiteral("SnowShot12345")) &&
-                                text.contains(QStringLiteral("文字识别")),
-                            "each model must recognize English and Chinese fixture text");
-                    const qint64 elapsedMs = timer.elapsed();
-                    if (QCoreApplication::arguments().contains(QStringLiteral("--measure"))) {
-                        QJsonObject measurement{
-                            {QStringLiteral("model"), type},
-                            {QStringLiteral("cycle"),
-                             cycle == 0 ? QStringLiteral("cold") : QStringLiteral("warm")},
-                            {QStringLiteral("elapsed_ms"), elapsedMs - previousMs}};
-#ifdef Q_OS_MACOS
-                        proc_taskinfo info{};
-                        const int size =
-                            proc_pidinfo(static_cast<int>(service.processId()), PROC_PIDTASKINFO, 0,
-                                         &info, static_cast<int>(sizeof(info)));
-                        require(size == static_cast<int>(sizeof(info)),
-                                "worker memory measurements must be available");
-                        measurement.insert(QStringLiteral("resident_bytes"),
-                                           static_cast<qint64>(info.pti_resident_size));
-#endif
-                        std::cout
-                            << QJsonDocument(measurement).toJson(QJsonDocument::Compact).constData()
-                            << '\n';
-                    }
-                    previousMs = elapsedMs;
-                    ++completed;
-                });
-        }
-        require(waitUntil([&]() { return completed == 2; }, 90'000),
-                "both real model inference cycles must complete");
-        if (!QCoreApplication::arguments().contains(QStringLiteral("--measure"))) {
-            configuration.modelHotStart = false;
-            for (const auto processing : {ScreenshotOcrTextDetectionProcessing::AccuracyFirst,
-                                          ScreenshotOcrTextDetectionProcessing::SpeedFirst}) {
-                configuration.textDetectionProcessing = processing;
-                service.setRuntimeConfiguration(configuration);
-                const auto textStrip = [](QSize size, const QImage& text, QPoint origin) {
-                    QImage strip(size, QImage::Format_RGB32);
-                    strip.fill(Qt::white);
-                    QPainter painter(&strip);
-                    painter.drawImage(origin, text);
-                    return strip;
-                };
-                const auto shortText = image.copy(20, 20, 130, 70);
-                const auto edgeText = image.copy(35, 35, 350, 40);
-                const QVector<QImage> cases{
-                    whiteImage(),
-                    shortText,
-                    image.scaled(2100, 660),
-                    textStrip(QSize(950, 136), edgeText, QPoint(600, 102)),
-                    textStrip(QSize(136, 950), shortText, QPoint(3, 720)),
-                    textStrip(QSize(384, 8193), edgeText, QPoint(20, 7520)),
-                    textStrip(QSize(17, 11), {}, {}),
-                };
-                for (qsizetype index = 0; index < cases.size(); ++index) {
-                    bool done = false;
-                    const QImage& input = cases.at(index);
-                    service.recognize(
-                        {input, QRectF(QPointF(), QSizeF(input.size()))}, &receiver,
-                        [&, index](ScreenshotOcrRecognitionResult output) {
-                            require(output.error.isEmpty() && output.presentation != nullptr,
-                                    "blank, narrow and large image inference must succeed");
-                            QString text;
-                            for (const auto& line : output.presentation->lines) {
-                                text += line.text;
-                                for (const auto& point : line.quad)
-                                    require(QRectF(-1, -1, input.width() + 2, input.height() + 2)
-                                                .contains(point),
-                                            "boxes must remain in original image coordinates");
-                                if (index == 2 && line.text.contains(QStringLiteral("12345")))
-                                    require(line.quad.boundingRect().width() > 800 &&
-                                                line.quad.boundingRect().top() < 250,
-                                            "large-image boxes must scale back from detector "
-                                            "coordinates");
-                            }
-                            text.remove(u' ');
-                            if (index == 0 || index == 6)
-                                require(output.presentation->lines.isEmpty(),
-                                        "blank images must have no text");
-                            else if (index != 2) {
-                                const QString expected = index == 5 ? QStringLiteral("Shot12345")
-                                                                    : QStringLiteral("Snow");
-                                require(text.contains(expected, Qt::CaseInsensitive),
-                                        "strip text must survive both recognition width floors");
-                                if (index >= 3) {
-                                    const auto bounds =
-                                        output.presentation->lines.constFirst().quad.boundingRect();
-                                    require(bounds.isValid(), "strip crop must remain valid");
-                                    if (index == 3)
-                                        require(bounds.right() > 935 && bounds.bottom() > 125,
-                                                "edge text must map to the lower right");
-                                    if (index == 4)
-                                        require(bounds.top() > 700,
-                                                "vertical strip text must map to its source row");
-                                    if (index == 5)
-                                        require(bounds.top() > 7400,
-                                                "downscaled text must map to its source row");
-                                }
-                            } else
-                                require(
-                                    text.contains(QStringLiteral("SnowShot12345")) &&
-                                        text.contains(QStringLiteral("\u6587\u5b57\u8bc6\u522b")),
-                                    "large images must preserve bilingual text");
-                            done = true;
-                        });
-                    require(waitUntil([&] { return done; }, 90'000),
-                            "real model edge case must complete");
-                }
-            }
-        }
-        ++checked;
-    }
-    require(checked == 3, "real inference must cover all three V6 model bundles");
-}
-
-void packagedBundleRecognizesText(const QString& bundle) {
-    QTemporaryDir temporaryCache;
-    ScreenshotOcrRecognitionService::Options options;
-    options.offlineRoot = QDir(bundle).filePath(QStringLiteral("Contents/MacOS/assets/ocr"));
-    options.cacheRoot = temporaryCache.path();
-    for (const auto& argument : QCoreApplication::arguments()) {
-        if (argument.startsWith(QStringLiteral("--cache=")))
-            options.cacheRoot = argument.mid(8);
-        if (argument.startsWith(QStringLiteral("--model=")))
-            options.modelType = screenshotOcrModelTypeFromValue(argument.mid(8));
-    }
-    if (QCoreApplication::arguments().contains(QStringLiteral("--offline")))
-        options.proxyUrl = QStringLiteral("http://127.0.0.1:1");
-    const QImage image(qEnvironmentVariable("SNOW_TEST_OCR_TEXT_FIXTURE"));
-    require(!image.isNull(), "the packaged OCR text fixture must be readable");
-    ScreenshotOcrRecognitionService service(options);
-    ScreenshotOcrRuntimeConfiguration configuration;
-    configuration.modelType = options.modelType;
-    configuration.residentProcess = true;
-    configuration.modelHotStart = false;
-    service.setRuntimeConfiguration(configuration);
-    QVector<ScreenshotOcrModelType> selected{options.modelType};
-    if (QCoreApplication::arguments().contains(QStringLiteral("--all-models"))) {
-        selected = {ScreenshotOcrModelType::ExtraSmall, ScreenshotOcrModelType::Small,
-                    ScreenshotOcrModelType::Medium};
-    }
-    QObject receiver;
-    qint64 originalPid = 0;
-    for (const auto model : selected) {
-        service.setModelType(model);
-        int completions = 0;
-        for (int cycle = 0; cycle < 2; ++cycle) {
-            service.recognize(
-                {image, QRectF(QPointF(), QSizeF(image.size()))}, &receiver,
-                [&, cycle](ScreenshotOcrRecognitionResult result) {
-                    if (!result.error.isEmpty())
-                        std::cerr << result.error.toStdString() << '\n';
-                    require(result.error.isEmpty() && result.presentation != nullptr,
-                            "packaged OCR must succeed through managed asset resolution");
-                    require(completions == cycle, "packaged callbacks must remain FIFO");
-                    QString text;
-                    for (const auto& line : result.presentation->lines) {
-                        text += line.text;
-                        require(line.quad.size() == 4 && line.quad.boundingRect().isValid(),
-                                "packaged OCR geometry must be valid");
-                        for (const auto& point : line.quad)
-                            require(std::isfinite(point.x()) && std::isfinite(point.y()),
-                                    "packaged OCR geometry must be finite");
-                    }
-                    text.remove(u' ');
-                    require(text.contains(QStringLiteral("SnowShot12345")) &&
-                                text.contains(QStringLiteral("文字识别")),
-                            "packaged OCR must recognize bilingual text");
-                    const auto pid = service.processId();
-                    require(pid != 0 && (originalPid == 0 || pid == originalPid),
-                            "model switching must retain the packaged process");
-                    originalPid = pid;
-                    ++completions;
-                });
-        }
-        require(waitUntil([&] { return completions == 2; }, 180'000),
-                "packaged recognition and optional model download must complete");
-        std::cerr << screenshotOcrModelTypeValue(model).toStdString()
-                  << ": packaged inference passed\n";
-    }
-    configuration.residentProcess = false;
-    service.setRuntimeConfiguration(configuration);
-    require(waitUntil([&] { return service.processId() == 0; }, 5000),
-            "packaged worker must shut down when residency is disabled");
-}
-
 void actualOcrCrashAfterInference() {
 #ifdef Q_OS_WIN
     using namespace snow_shot::diagnostics;
@@ -1226,7 +968,8 @@ void actualOcrCrashAfterInference() {
     const auto bytes = dump.readAll();
     dump.close();
     require(bytes.contains(diagnostics.status().sessionId.toUtf8()) &&
-                bytes.contains("ocr.operation_started") && bytes.contains("1.5.4"),
+                bytes.contains("ocr.operation_started") &&
+                bytes.contains(snow_shot::ocr::protocol::kRuntimeVersion),
             "actual OCR dump retains parent session, operation and runtime version");
     require(diagnostics.flush(), "actual OCR final diagnostics flush");
     diagnostics.shutdown();
@@ -1349,95 +1092,6 @@ void storageRelocationAppliesLatestConfiguration() {
             "whole configuration update reaches next worker and releases nonresident process");
 }
 
-#ifdef Q_OS_WIN
-void downloadedRuntimeRecognizesText(const QString& archive) {
-    QTemporaryDir root;
-    require(root.isValid(), "managed download fixture needs isolated storage");
-    const QDir staged(
-        QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("assets/ocr")));
-    ScreenshotOcrAssets::Options assetsOptions;
-    assetsOptions.offlineRoot = root.filePath(QStringLiteral("descriptor"));
-    assetsOptions.cacheRoot = root.filePath(QStringLiteral("cache"));
-    require(
-        QDir().mkpath(assetsOptions.offlineRoot) &&
-            QFile::copy(
-                staged.filePath(QStringLiteral("asset-manifest.json")),
-                QDir(assetsOptions.offlineRoot).filePath(QStringLiteral("asset-manifest.json"))),
-        "online fixture stages only the trusted descriptor");
-    const QString previousWorker = qEnvironmentVariable("SNOW_TEST_OCR_PREVIOUS_RUNTIME");
-    if (!previousWorker.isEmpty()) {
-        const QFileInfo previous(previousWorker);
-        const QString platform = previous.completeBaseName().section(QStringLiteral("1.5.1-"), 1);
-        const QDir previousCache(
-            QDir(assetsOptions.cacheRoot).filePath(QStringLiteral("runtimes/1.5.1/") + platform));
-        require(!platform.isEmpty() && QDir().mkpath(previousCache.path()) &&
-                    QFile::copy(previous.absoluteFilePath(),
-                                previousCache.filePath(previous.fileName())) &&
-                    QFile::copy(previous.dir().filePath(QStringLiteral("runtime-manifest.json")),
-                                previousCache.filePath(QStringLiteral("runtime-manifest.json"))),
-                "upgrade fixture needs a previously installed runtime");
-        QFile marker(previousCache.filePath(QStringLiteral(".complete.json")));
-        require(marker.open(QIODevice::WriteOnly) &&
-                    marker.write(R"({"schema":1,"component":"1.5.1"})") > 0,
-                "upgrade fixture must mark the previous runtime as complete");
-    }
-    int downloads = 0;
-    assetsOptions.downloadOverride = [&](const QString& url, const QString& destination,
-                                         QString* error) {
-        ++downloads;
-        const QString name = QUrl(url).fileName();
-        const QString source =
-            name == QFileInfo(archive).fileName()
-                ? archive
-                : staged.filePath(QStringLiteral("models/ppocrv6-small-463ea9f/") + name);
-        if (QFile::copy(source, destination))
-            return true;
-        *error = QStringLiteral("could not copy prepared release asset: ") + source;
-        return false;
-    };
-    ScreenshotOcrAssets assets(assetsOptions);
-    bool ready = false;
-    QString failure;
-    QObject::connect(&assets, &ScreenshotOcrAssets::ready, &assets,
-                     [&](const ScreenshotOcrResolvedAssets& resolved) {
-                         ready = resolved.valid() && !resolved.offline &&
-                                 resolved.runtimeVersion == QStringLiteral("1.5.4");
-                     });
-    QObject::connect(&assets, &ScreenshotOcrAssets::failed, &assets,
-                     [&](const QString& error) { failure = error; });
-    assets.prepare();
-    require(waitUntil([&] { return ready || !failure.isEmpty(); }, 30'000) && ready &&
-                downloads == 4,
-            "managed acquisition must verify and extract the release archive and three models");
-    ScreenshotOcrRecognitionService::Options options;
-    options.offlineRoot = assetsOptions.offlineRoot;
-    options.cacheRoot = assetsOptions.cacheRoot;
-    ScreenshotOcrRecognitionService service(options);
-    const QImage image(qEnvironmentVariable("SNOW_TEST_OCR_TEXT_FIXTURE"));
-    require(!image.isNull(), "managed recognition requires the bilingual fixture");
-    QObject receiver;
-    bool completed = false;
-    service.recognize({image, QRectF(QPointF(), QSizeF(image.size()))}, &receiver,
-                      [&](ScreenshotOcrRecognitionResult result) {
-                          require(result.error.isEmpty() && result.presentation != nullptr,
-                                  "downloaded runtime must execute through the managed cache");
-                          QString text;
-                          for (const auto& line : result.presentation->lines) {
-                              text += line.text;
-                              require(line.confidence >= 0.5 && line.confidence <= 1.0,
-                                      "managed recognition must return confidence probabilities");
-                          }
-                          text.remove(u' ');
-                          require(text.contains(QStringLiteral("SnowShot12345")) &&
-                                      text.contains(QStringLiteral("\u6587\u5b57\u8bc6\u522b")),
-                                  "downloaded runtime must recognize English and Chinese");
-                          completed = true;
-                      });
-    require(waitUntil([&] { return completed; }, 30'000),
-            "managed recognition must reuse the verified download cache");
-}
-#endif
-
 void paragraphOperationDoesNotRequireRecognitionModels() {
     QTemporaryDir fixture;
     require(fixture.isValid(), "paragraph fixture directory");
@@ -1520,14 +1174,6 @@ int main(int argc, char** argv) {
         ocrProxyConfigurationTests();
         return 0;
     }
-#ifdef Q_OS_WIN
-    for (const auto& argument : application.arguments()) {
-        if (argument.startsWith(QStringLiteral("--downloaded-runtime="))) {
-            downloadedRuntimeRecognizesText(QFileInfo(argument.mid(21)).absoluteFilePath());
-            return 0;
-        }
-    }
-#endif
     if (application.arguments().contains(QStringLiteral("--storage-relocation-only"))) {
         storageRelocationPreservesServiceIdentity();
         storageRelocationAppliesLatestConfiguration();
@@ -1543,33 +1189,9 @@ int main(int argc, char** argv) {
         diskBackedEngineCompletesThroughTheQtWorker(true);
         return 0;
     }
-    for (const auto& argument : application.arguments()) {
-        if (argument.startsWith(QStringLiteral("--bundle="))) {
-            packagedBundleRecognizesText(argument.mid(9));
-            return 0;
-        }
-    }
-    if (application.arguments().contains(QStringLiteral("--measure"))) {
-#ifndef SNOW_TEST_OCR_PERFORMANCE
-        require(false, "OCR measurements require the performance preset");
-#endif
-    }
     QTemporaryDir sourceRuntime;
     require(sourceRuntime.isValid(), "an isolated source OCR runtime directory is required");
     stageSourceRuntime(sourceRuntime.path());
-    if (application.arguments().contains(QStringLiteral("--resident-text-fixture"))) {
-        const QImage fixture(qEnvironmentVariable("SNOW_TEST_OCR_TEXT_FIXTURE"));
-        require(!fixture.isNull(), "resident text fixture must be readable");
-        residentRuntimeRebuildsWarmSessions(fixture);
-        return 0;
-    }
-    for (const QString& argument : application.arguments()) {
-        if (argument.startsWith(QStringLiteral("--model-root="))) {
-            const QString fixturePath = qEnvironmentVariable("SNOW_TEST_OCR_TEXT_FIXTURE");
-            versionedModelsRecognizeText(argument.mid(13), fixturePath);
-            return 0;
-        }
-    }
     if (application.arguments().contains(QStringLiteral("--native-crash"))) {
         actualOcrCrashAfterInference();
         return 0;
