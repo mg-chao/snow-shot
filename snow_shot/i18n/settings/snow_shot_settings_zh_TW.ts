@@ -2554,6 +2554,10 @@
             <translation>剪貼簿內容</translation>
         </message>
         <message>
+            <source>Close</source>
+            <translation>關閉</translation>
+        </message>
+        <message>
             <source>Close all windows</source>
             <translation>關閉所有視窗</translation>
         </message>

@@ -6123,7 +6123,8 @@
     {
       "allowedStringValues": [
         "auto_save",
-        "upload_to_cloud"
+        "upload_to_cloud",
+        "close"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
@@ -6136,7 +6137,8 @@
     {
       "allowedStringValues": [
         "copy_file",
-        "upload_to_cloud"
+        "upload_to_cloud",
+        "close"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
@@ -6149,7 +6151,8 @@
     {
       "allowedStringValues": [
         "copy_to_clipboard",
-        "upload_to_cloud"
+        "upload_to_cloud",
+        "close"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
@@ -6163,7 +6166,8 @@
       "allowedStringValues": [
         "copy_to_clipboard",
         "auto_save",
-        "upload_to_cloud"
+        "upload_to_cloud",
+        "close"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,
@@ -6175,7 +6179,8 @@
     },
     {
       "allowedStringValues": [
-        "auto_save"
+        "auto_save",
+        "close"
       ],
       "defaultJsonType": 4,
       "defaultStringIsNull": false,

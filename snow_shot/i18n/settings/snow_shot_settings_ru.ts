@@ -2554,6 +2554,10 @@
             <translation>Содержимое буфера обмена</translation>
         </message>
         <message>
+            <source>Close</source>
+            <translation>Закрыть</translation>
+        </message>
+        <message>
             <source>Close all windows</source>
             <translation>Закрыть все окна</translation>
         </message>

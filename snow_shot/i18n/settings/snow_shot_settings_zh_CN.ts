@@ -2554,6 +2554,10 @@
             <translation>剪贴板内容</translation>
         </message>
         <message>
+            <source>Close</source>
+            <translation>关闭</translation>
+        </message>
+        <message>
             <source>Close all windows</source>
             <translation>关闭所有窗口</translation>
         </message>

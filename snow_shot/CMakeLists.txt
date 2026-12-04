@@ -3501,6 +3501,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-pinned-batch-shortcut-catalog-tests PROPERTIES LABELS "unit")
     add_test(NAME snow-shot-settings-catalog-tests
              COMMAND snow-shot-settings-catalog-tests)
+    add_test(NAME snow-shot-export-task-catalog-tests
+        COMMAND snow-shot-settings-catalog-tests --export-tasks-only)
+    set_tests_properties(snow-shot-export-task-catalog-tests PROPERTIES LABELS unit TIMEOUT 30
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-capture-api-catalog-tests
         COMMAND snow-shot-settings-catalog-tests --capture-api-only)
     set_tests_properties(snow-shot-capture-api-catalog-tests PROPERTIES LABELS "unit" TIMEOUT 30
@@ -5980,6 +5984,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-pinned-window-tests --copy-ordering-only -platform offscreen)
     set_tests_properties(snow-shot-pinned-copy-ordering-tests PROPERTIES
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 90)
+    add_test(NAME snow-shot-pinned-export-close-tests
+        COMMAND snow-shot-pinned-window-tests --export-close-only -platform offscreen)
+    set_tests_properties(snow-shot-pinned-export-close-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE RUN_SERIAL TRUE TIMEOUT 60
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-pinned-hide-to-top-tests
         COMMAND snow-shot-pinned-window-tests --hide-to-top-only -platform offscreen)
     set_tests_properties(snow-shot-pinned-hide-to-top-tests PROPERTIES LABELS "unit"
@@ -13923,6 +13932,13 @@ if(SNOW_SHOT_BUILD_TESTS)
         add_test(NAME ${_schema_test} COMMAND ${_schema_test})
         set_tests_properties(${_schema_test} PROPERTIES LABELS unit TIMEOUT 30
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        if(WIN32)
+            add_test(NAME snow-shot-${_schema_edition}-export-task-schema-tests
+                COMMAND ${_schema_test} --export-tasks-only)
+            set_tests_properties(snow-shot-${_schema_edition}-export-task-schema-tests PROPERTIES
+                LABELS unit TIMEOUT 30
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        endif()
     endforeach()
     if(TARGET snow_shot_microtex)
         get_target_property(_snow_microtex_upstream snow_shot_microtex SNOW_MICROTEX_UPSTREAM_SOURCE)

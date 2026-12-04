@@ -675,9 +675,11 @@ void autoSaveAfterExecutionSettingsMigrateAndPersist() {
     const storage::ScreenshotSettings settings;
     for (const auto& row : storage::exportTaskRows) {
         require(!settings.exportTasks(row.trigger) &&
-                    settings.setExportTasks(row.trigger, row.allowed) &&
-                    settings.exportTasks(row.trigger) == row.allowed,
-                "each action has an independent empty default");
+                    settings.setExportTasks(row.trigger, row.allowed | ExportTask::Close) &&
+                    settings.exportTasks(row.trigger) == row.allowed &&
+                    settings.selectedExportTaskIds(row.trigger).contains(QStringLiteral("close")) ==
+                        row.key.startsWith(u"export_tasks/pinned_"),
+                "each action has an independent empty default and only pins can select Close");
     }
     require(!settings.exportTasks(ExportTrigger::ScreenshotSave,
                                   storage::ScreenshotType::FocusedWindow) &&
