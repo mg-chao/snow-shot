@@ -12,6 +12,7 @@
 #include <QEnterEvent>
 #include <QHideEvent>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QResizeEvent>
 #include <QSignalBlocker>
 
@@ -83,7 +84,6 @@ class HistoryGridTile final : public HistoryEntryDragFrame {
         m_revision = cover.revision;
         m_refreshGeneration = generation;
         m_image->setSource(cover.image.source);
-        setDragImage(m_image->imageLoader(), cover.dragSource);
     }
 
     void setSelected(bool selected) {
@@ -221,7 +221,7 @@ void HistoryEntryGrid::updateVisibleEntries(const QSet<QString>& selected, bool 
                                            m_selectionChanged);
                 tile->applyTheme(m_scheme);
                 connect(tile, &HistoryEntryDragFrame::imageDragRequested, this,
-                        &HistoryEntryGrid::imageDragRequested);
+                        [this, id](QObject* gesture) { emit imageDragRequested(gesture, id); });
                 connect(tile->image(), &adqt::widgets::AdImage::naturalImageSizeChanged, this,
                         [this, id](const QSize& size) { recordCoverSize(id, size); });
             }

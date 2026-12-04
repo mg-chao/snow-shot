@@ -40,7 +40,6 @@
 #include "snow_shot/presentation/imagecompressionwindow.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "../presentation/services/historybatchexport_p.h"
-#include "../presentation/pinned/screenshotpinneddragexport.h"
 
 #include "snow_shot/presentation/globalshortcutmanager.h"
 #include "snow_shot/presentation/globalcanvascontroller.h"
@@ -1757,20 +1756,18 @@ class ApplicationController::Impl {
             auto* recordDrag = new ScreenshotPinnedDragExport(mainWindow);
             QObject::connect(
                 mainWindow, &MainWindow::imageDragRequested, recordDrag,
-                [this, recordDrag](QObject* gesture, const QImage& image) {
-                    auto artifact = std::make_shared<ScreenshotExportArtifact>(
-                        ScreenshotExportSource::fromImage(image));
-                    recordDrag->start(
-                        std::move(artifact),
-                        [this](QString error) {
-                            if (error.isEmpty())
+                [this, recordDrag](QObject* gesture, presentation::HistoryExportEntries entries) {
+                    presentation::startHistoryImageDrag(
+                        *recordDrag, std::move(entries), groupManager,
+                        [window = QPointer(mainWindow)](QString error) {
+                            if (error.isEmpty() || !window)
                                 return;
                             adqt::widgets::AdMessage::Request message;
                             message.content =
                                 QCoreApplication::translate("ScreenshotController",
                                                             "The screenshot could not be saved: %1")
                                     .arg(error);
-                            adqt::widgets::AdMessageService::error(std::move(message), mainWindow);
+                            adqt::widgets::AdMessageService::error(std::move(message), window);
                         },
                         [] { return QApplication::mouseButtons().testFlag(Qt::LeftButton); },
                         gesture);

@@ -1072,13 +1072,14 @@ bool loadPayloads(const QString& root, const QJsonObject& payloads, PinnedWindow
             QFile file(sourcePath);
             const auto bytes = file.size();
             if (bytes <= 0 || bytes > kMaximumImageBytes ||
-                (allocationCheck && !allocationCheck(bytes)) || !file.open(QIODevice::ReadOnly))
+                (allocationCheck && !allocationCheck(bytes)) || (cancelled && cancelled()) ||
+                !file.open(QIODevice::ReadOnly))
                 return false;
             const auto encoded = file.read(bytes + 1);
-            if (encoded.size() != bytes)
+            if (encoded.size() != bytes || (cancelled && cancelled()))
                 return false;
             record->animationSource =
-                image_codec::decodeAnimationSource(encoded, nullptr, {}, allocationCheck);
+                image_codec::decodeAnimationSource(encoded, nullptr, cancelled, allocationCheck);
             if (!validAnimationSource(record->animationSource))
                 return false;
             if (!record->animationCropRect.isEmpty() &&
@@ -1938,8 +1939,10 @@ PinnedWindowRepository::~PinnedWindowRepository() {
 }
 
 std::optional<PinnedWindowRecord>
-PinnedWindowRepository::loadRecord(const QString& id,
-                                   std::function<bool(qint64)> allocationCheck) const {
+PinnedWindowRepository::loadRecord(const QString& id, std::function<bool(qint64)> allocationCheck,
+                                   std::function<bool()> cancelled) const {
+    if (cancelled && cancelled())
+        return std::nullopt;
     std::shared_ptr<Impl> impl;
     {
         std::lock_guard access(m_accessMutex);
@@ -1965,6 +1968,8 @@ PinnedWindowRepository::loadRecord(const QString& id,
         stored = found.value();
     }
     impl->observe(PinnedWindowOperation::PayloadRead);
+    if (cancelled && cancelled())
+        return std::nullopt;
     qint64 payloadBytes =
         8LL * (stored.record.canvasSession.size() + stored.record.recognitionResults.size() +
                stored.record.textAnnotations.size() + stored.record.originalHtml.size() +
@@ -1995,19 +2000,23 @@ PinnedWindowRepository::loadRecord(const QString& id,
               })
             : std::function<bool(qint64)>();
     if (!stored.payloads.isEmpty() &&
-        !loadPayloads(impl->root, stored.payloads, &stored.record, false, imageBudget)) {
+        !loadPayloads(impl->root, stored.payloads, &stored.record, false, imageBudget, cancelled)) {
         return std::nullopt;
     }
     if (stored.preparedSource) {
-        stored.record.image = decodeImageBytes(stored.preparedSource->bytes(),
-                                               snow::image::Format::png, imageBudget, {}, false);
+        stored.record.image =
+            decodeImageBytes(stored.preparedSource->bytes(), snow::image::Format::png, imageBudget,
+                             cancelled, false);
         if (stored.record.image.isNull() || stored.record.image.sizeInBytes() > kMaximumImageBytes)
             return std::nullopt;
     } else if (!stored.record.originalFileBytes.isEmpty()) {
-        if (!decodeOriginalFile(stored.record.originalFileBytes, stored.record, false, imageBudget))
+        if (!decodeOriginalFile(stored.record.originalFileBytes, stored.record, false, imageBudget,
+                                cancelled))
             return std::nullopt;
         stored.record.originalFileBytes.clear();
     }
+    if (cancelled && cancelled())
+        return std::nullopt;
     return std::move(stored.record);
 }
 

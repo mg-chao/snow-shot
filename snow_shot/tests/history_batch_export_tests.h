@@ -405,6 +405,235 @@ void companionFilesRollBackAndRetryTogether() {
             "a collision keeps the existing file and retries both members with consistent names");
 }
 
+void recordDrags() {
+    using namespace snow_shot::presentation;
+    IsolatedPinnedStorage isolated;
+    const storage::ScreenshotSettings settings;
+    const storage::PinToScreenSettings processing;
+    require(settings.setAutoSaveFilenameFormat(QStringLiteral("record-drag")) &&
+                settings.setImageFormat(QStringLiteral("png")) &&
+                processing.setIgnoredExportImageProcessing({}),
+            "configure record drags to expose the rendered pixels in PNG files");
+
+    PinnedSelectionFixture fixture;
+    auto& live = fixture.add({40, 60}, {73, 55});
+    const QString liveId = live.persistenceId();
+    auto& repository = storage::ApplicationStorage::instance().pinnedWindows();
+    require(repository.upsert(live.persistenceSnapshot()).success,
+            "save the unrotated version of the live pin in management storage");
+    ScreenshotPinnedWindowTestAccess::transformForHideTest(live, false);
+    auto& toClose = fixture.add({300, 60}, {105, 65});
+    ScreenshotPinnedWindowTestAccess::transformForHideTest(toClose, false);
+    auto saved = toClose.persistenceSnapshot();
+    saved.image.fill(QColor(191, 102, 35));
+    require(repository.upsert(saved).success && repository.flush().success,
+            "save a different pin with a persisted transform");
+    toClose.close();
+    fixture.windows.pop_back();
+    require(!fixture.groups.liveWindow(saved.id), "saved pin uses the repository fallback");
+
+    ImageEditingWindow editor(ImageEditingServices{.pins = &fixture.groups});
+    std::optional<bool> editorLoaded;
+    QObject::connect(&editor, &ImageEditingWindow::loaded, &editor,
+                     [&](bool success) { editorLoaded = success; });
+    const auto editedPin = [&](const QString& id) {
+        editorLoaded.reset();
+        editor.presentPinnedRecord(id);
+        waitUntil([&] { return editorLoaded.has_value(); }, "open the pin via Image editing");
+        require(*editorLoaded, "Image editing loads the selected pin");
+        return editor.document()->image();
+    };
+    const QImage liveImage = editedPin(liveId);
+    const QImage savedImage = editedPin(saved.id);
+    require(liveImage.size() == QSize(55, 73) && savedImage.size() == QSize(65, 105),
+            "each pin has different source-resolution pixels from its stored preview raster");
+    editor.shutdown();
+
+    ScreenshotPinnedDragExport drag;
+    int executions = 0;
+    QList<QImage> expected;
+    QStringList paths;
+    drag.setExecutor([&](QDrag& native) {
+        ++executions;
+        const auto* mime = native.mimeData();
+        const auto urls = mime->urls();
+        require(urls.size() == expected.size() && mime->hasImage() == (expected.size() == 1) &&
+                    !native.pixmap().isNull(),
+                "one native drag supplies all URLs and offers image data for a single record");
+        const auto samePixels = [](const QImage& actual, const QImage& reference) {
+            if (actual.isNull() || actual.size() != reference.size())
+                return false;
+            for (int y = 0; y < actual.height(); ++y)
+                for (int x = 0; x < actual.width(); ++x)
+                    if (actual.pixel(x, y) != reference.pixel(x, y))
+                        return false;
+            return true;
+        };
+        if (mime->hasImage())
+            require(samePixels(qvariant_cast<QImage>(mime->imageData()), expected.first()),
+                    "the dragged image matches the Image editing input");
+        paths.clear();
+        for (qsizetype index = 0; index < urls.size(); ++index) {
+            const auto path = urls[index].toLocalFile();
+            auto reference = expected[index];
+            if (reference.colorSpace().isValid())
+                reference.convertToColorSpace(QColorSpace::SRgb);
+            require(urls[index].isLocalFile() && samePixels(QImage(path), reference),
+                    "staged files have the expected source pixels in selection order");
+            paths.append(path);
+        }
+        return Qt::CopyAction;
+    });
+    std::optional<QString> result;
+    const auto complete = [&](QString error) { result = std::move(error); };
+    const auto verifyDrag = [&](HistoryExportEntries entries, QList<QImage> images) {
+        result.reset();
+        expected = std::move(images);
+        const int before = executions;
+        QObject gesture;
+        startHistoryImageDrag(
+            drag, std::move(entries), fixture.groups, complete, [] { return true; }, &gesture);
+        waitUntil([&] { return result.has_value(); }, "finish exporting the selected records");
+        require(result->isEmpty() && executions == before + 1 &&
+                    QFileInfo(paths.first()).fileName() == QStringLiteral("record-drag.png"),
+                "all records are exported together in one native operation");
+        for (const auto& path : paths)
+            require(QFileInfo::exists(path), "each dropped file survives native completion");
+        if (paths.size() > 1)
+            require(QFileInfo(paths[0]).dir() == QFileInfo(paths[1]).dir() &&
+                        QFileInfo(paths[1]).fileName() == QStringLiteral("record-drag_1.png"),
+                    "the second record gets a unique name in the same drag directory");
+    };
+    verifyDrag(QStringList{liveId}, {liveImage});
+    verifyDrag(QStringList{saved.id}, {savedImage});
+    verifyDrag(QStringList{saved.id, liveId}, {savedImage, liveImage});
+
+    const auto first = publishHistoryImage({42, 36}, Qt::green);
+    const auto second = publishHistoryImage({52, 38}, Qt::blue);
+    auto& history = storage::ApplicationStorage::instance().captureHistory();
+    const auto firstImage = history.loadResultImagePreservingRecord(first);
+    const auto secondImage = history.loadResultImagePreservingRecord(second);
+    require(firstImage && secondImage, "read the stored final history images");
+    verifyDrag(QVector{second, first}, {*secondImage, *firstImage});
+
+    const auto verifySourceBudget = [&](auto request) {
+        auto& coordinator = ScreenshotExportCoordinator::shared();
+        waitUntil(
+            [&] {
+                return coordinator.activeWorkingBytes() == 0 && coordinator.pendingJobCount() == 0;
+            },
+            "settle earlier exports before measuring a record load");
+        QObject receiver;
+        std::optional<ImageEditingRecordSource> loaded;
+        const auto job =
+            request(receiver, [&](ImageEditingRecordSource source) { loaded = std::move(source); });
+        require(job.isValid(), "schedule the stored record load");
+        // Wait for the worker without processing the GUI delivery that releases its reservation.
+        QElapsedTimer elapsed;
+        elapsed.start();
+        while (coordinator.pendingJobCount() != 0 && elapsed.elapsed() < 5000)
+            QThread::msleep(1);
+        require(coordinator.pendingJobCount() == 0 && coordinator.activeWorkingBytes() > 0,
+                "each stored source reserves working bytes until delivery");
+        waitUntil([&] { return loaded.has_value(); }, "deliver the reserved record load");
+        require(loaded->source.isValid() && loaded->error.isEmpty(),
+                "the reserved record load still yields a usable image");
+    };
+    verifySourceBudget([&](QObject& receiver, ImageEditingRecordReady ready) {
+        return requestImageEditingRecord(receiver, first, std::move(ready));
+    });
+    verifySourceBudget([&](QObject& receiver, ImageEditingRecordReady ready) {
+        return requestImageEditingRecord(receiver, &fixture.groups, saved.id, std::move(ready));
+    });
+
+    const auto directories = [] {
+        return QDir::temp().entryList({QStringLiteral("snow-shot-drag-*")}, QDir::Dirs);
+    };
+    {
+        const auto previousDirectories = directories();
+        QString collision;
+        QObject gesture;
+        expected = {*firstImage, *secondImage, *firstImage};
+        result.reset();
+        const int before = executions;
+        drag.start(
+            expected.size(),
+            [&](QObject&, qsizetype index, ScreenshotPinnedDragExport::ItemReady ready) {
+                if (index == 1) {
+                    auto created = directories();
+                    created.removeIf(
+                        [&](const QString& name) { return previousDirectories.contains(name); });
+                    require(created.size() == 1, "locate this drag's staging directory");
+                    const QDir directory(QDir::temp().filePath(created.first()));
+                    collision = directory.filePath(QStringLiteral("record-drag_1.png"));
+                    write(collision, QByteArrayLiteral("existing file"));
+                } else if (index == 2) {
+                    require(read(collision) == "existing file" && QFile::remove(collision),
+                            "the collision was preserved and its suffix is now free again");
+                }
+                ready(std::make_shared<ScreenshotExportArtifact>(
+                          ScreenshotExportSource::fromImage(expected.at(index))),
+                      {});
+                return ScreenshotExportJobHandle{};
+            },
+            complete, [] { return true; }, &gesture);
+        waitUntil([&] { return result.has_value(); }, "finish the drag after a filename collision");
+        require(
+            result->isEmpty() && executions == before + 1 && paths.size() == 3 &&
+                QFileInfo(paths[1]).fileName() == QStringLiteral("record-drag_2.png") &&
+                QFileInfo(paths[2]).fileName() == QStringLiteral("record-drag_3.png"),
+            "the next file starts after the published suffix, even when an earlier one is free");
+    }
+
+    const auto secondPath = history.revealPath(second.id);
+    require(secondPath && QFile::remove(*secondPath), "make the second final image unreadable");
+    const auto retained = directories();
+    const int before = executions;
+    bool stagedFirst = false;
+    result.reset();
+    QObject gesture;
+    startHistoryImageDrag(
+        drag, QVector{first, second}, fixture.groups, complete,
+        [&] {
+            for (const auto& name : directories()) {
+                if (!retained.contains(name)) {
+                    stagedFirst = QFileInfo::exists(
+                        QDir::temp().filePath(name + QStringLiteral("/record-drag.png")));
+                }
+            }
+            return true;
+        },
+        &gesture);
+    waitUntil([&] { return result.has_value(); }, "report a failure from the second drag item");
+    require(stagedFirst && !result->isEmpty() && executions == before &&
+                directories() == retained && history.records().contains(second),
+            "a failed final image cancels the whole drag, cleans its files and preserves history");
+
+    ScreenshotPinnedDragExport::ItemReady delayed;
+    auto press = std::make_unique<QObject>();
+    result.reset();
+    drag.start(
+        2,
+        [&](QObject&, qsizetype index, ScreenshotPinnedDragExport::ItemReady ready) {
+            if (index == 0)
+                ready(std::make_shared<ScreenshotExportArtifact>(
+                          ScreenshotExportSource::fromImage(*firstImage)),
+                      {});
+            else
+                delayed = std::move(ready);
+            return ScreenshotExportJobHandle{};
+        },
+        complete, [] { return true; }, press.get());
+    waitUntil([&] { return bool(delayed); }, "wait for the second item after staging the first");
+    press.reset();
+    delayed(
+        std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromImage(*firstImage)),
+        {});
+    require(!drag.busy() && !result.has_value() && executions == before &&
+                directories() == retained,
+            "releasing the gesture discards the staged file and retires the late item");
+}
+
 void run() {
     const bool nativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);

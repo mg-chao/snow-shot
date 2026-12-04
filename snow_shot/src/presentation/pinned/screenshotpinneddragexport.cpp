@@ -19,6 +19,10 @@ QString queueError() {
                                        "The screenshot export queue is full");
 }
 
+QString loadError() {
+    return QCoreApplication::translate("ImageEditingWindow", "The image could not be loaded");
+}
+
 screenshot_pinned_drag_export::FileRetention* retainedDragFiles() {
     static QPointer<screenshot_pinned_drag_export::FileRetention> retention;
     if (!retention)
@@ -52,8 +56,8 @@ FileRetention::FileRetention(QObject* parent, Clock clock, RemoveDirectory remov
 FileRetention::LeaseHandle FileRetention::reserve(std::shared_ptr<QTemporaryDir> directory,
                                                   qint64 bytes) {
     expire();
-    if (!directory || !directory->isValid() || bytes < 0 || m_leases.size() >= MaximumFileCount ||
-        bytes > MaximumBytes - m_bytes)
+    if (!directory || !directory->isValid() || bytes < 0 ||
+        m_leases.size() >= MaximumTransferCount || bytes > MaximumBytes - m_bytes)
         return {};
     auto lease = std::make_shared<Lease>();
     lease->directory = std::move(directory);
@@ -106,7 +110,7 @@ void FileRetention::expire() {
     scheduleExpiry();
 }
 
-qsizetype FileRetention::retainedFileCount() const {
+qsizetype FileRetention::retainedTransferCount() const {
     return m_leases.size();
 }
 
@@ -130,10 +134,22 @@ void FileRetention::scheduleExpiry() {
 } // namespace screenshot_pinned_drag_export
 
 struct ScreenshotPinnedDragExport::Request {
+    qsizetype count = 0;
+    LoadItem load;
     std::shared_ptr<ScreenshotExportArtifact> artifact;
     std::shared_ptr<QTemporaryDir> directory;
-    ScreenshotExportJobHandle job;
+    ScreenshotExportJobHandle loadJob;
+    ScreenshotExportJobHandle previewJob;
     QImage image;
+    QImage preview;
+    QList<QUrl> urls;
+    qint64 bytes = 0;
+    quint64 nextFilenameSuffix = 0;
+    ScreenshotImageFileFormat format = ScreenshotImageFileFormat::Png;
+    ScreenshotImageEncodingOptions encoding;
+    ScreenshotPdfOptions pdf;
+    QString filenameFormat;
+    QDateTime requestedAt;
     Completion completion;
     std::function<bool()> canStart;
     QMetaObject::Connection gestureEnded;
@@ -159,8 +175,10 @@ void ScreenshotPinnedDragExport::cancel() {
     auto request = std::exchange(m_request, {});
     if (request) {
         disconnect(request->gestureEnded);
-        request->artifact->cancel();
-        request->job.cancel();
+        request->loadJob.cancel();
+        if (const auto artifact = std::move(request->artifact))
+            artifact->cancel();
+        request->previewJob.cancel();
     }
     if (m_dragging)
         QDrag::cancel();
@@ -169,69 +187,91 @@ void ScreenshotPinnedDragExport::cancel() {
 void ScreenshotPinnedDragExport::start(std::shared_ptr<ScreenshotExportArtifact> artifact,
                                        Completion completion, std::function<bool()> canStart,
                                        QObject* gesture) {
+    start(
+        1,
+        [artifact = std::move(artifact)](QObject&, qsizetype, ItemReady ready) mutable {
+            ready(std::move(artifact), {});
+            return ScreenshotExportJobHandle{};
+        },
+        std::move(completion), std::move(canStart), gesture);
+}
+
+void ScreenshotPinnedDragExport::start(qsizetype count, LoadItem load, Completion completion,
+                                       std::function<bool()> canStart, QObject* gesture) {
+    if (m_dragging || count <= 0)
+        return;
     cancel();
     auto request = std::make_shared<Request>();
-    request->artifact = std::move(artifact);
+    request->count = count;
+    request->load = std::move(load);
     request->completion = std::move(completion);
     request->canStart = std::move(canStart);
+    const snow_shot::storage::ScreenshotSettings settings;
+    request->format = ScreenshotImageFileService::formatForKey(settings.imageFormat());
+    request->encoding = snow_shot::presentation::screenshotEncodingOptions(settings);
+    request->pdf = {screenshot_pdf::pageSizeForKey(settings.pdfPageSize())};
+    request->filenameFormat = settings.autoSaveFilenameFormat();
+    request->requestedAt = QDateTime::currentDateTime();
     m_request = request;
     if (gesture)
         request->gestureEnded =
             connect(gesture, &QObject::destroyed, this, &ScreenshotPinnedDragExport::cancel);
-    const snow_shot::storage::ScreenshotSettings settings;
-    const auto format = ScreenshotImageFileService::formatForKey(settings.imageFormat());
-    const auto encoding = snow_shot::presentation::screenshotEncodingOptions(settings);
-    const ScreenshotPdfOptions pdf{screenshot_pdf::pageSizeForKey(settings.pdfPageSize())};
-    const QString filenameFormat = settings.autoSaveFilenameFormat();
-    const QDateTime requestedAt = QDateTime::currentDateTime();
+    loadNextItem(request);
+}
+
+void ScreenshotPinnedDragExport::loadNextItem(const std::shared_ptr<Request>& request) {
+    const QPointer guard(this);
+    auto job =
+        request->load(*this, request->urls.size(),
+                      [guard, pending = std::weak_ptr(request)](auto artifact, QString error) {
+                          const auto active = pending.lock();
+                          if (guard && active && guard->m_request == active)
+                              guard->prepareItem(active, std::move(artifact), std::move(error));
+                      });
+    if (guard && m_request == request)
+        request->loadJob = std::move(job);
+    else
+        job.cancel();
+}
+
+void ScreenshotPinnedDragExport::prepareItem(const std::shared_ptr<Request>& request,
+                                             std::shared_ptr<ScreenshotExportArtifact> artifact,
+                                             QString error) {
+    if (!error.isEmpty() || !artifact || !artifact->isValid()) {
+        finish(request, ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Source,
+                                                            error.isEmpty() ? loadError()
+                                                                            : std::move(error)));
+        return;
+    }
+    request->artifact = artifact;
     const bool accepted =
-        request->artifact->requestImage(this, [this, request, format, encoding, pdf, filenameFormat,
-                                               requestedAt](ScreenshotExportImageResult result) {
+        artifact->requestImage(this, [this, request](ScreenshotExportImageResult result) {
             if (m_request != request)
                 return;
             if (!result.succeeded()) {
                 finish(request, ScreenshotExportTaskResult::failure(
-                                    ScreenshotExportFailureStage::Render, result.error));
+                                    ScreenshotExportFailureStage::Render, std::move(result.error)));
                 return;
             }
-            request->image = std::move(result.image);
-            request->directory = std::make_shared<QTemporaryDir>(
-                QDir::temp().filePath(QStringLiteral("snow-shot-drag-XXXXXX")));
-            if (!request->directory->isValid()) {
-                finish(request,
-                       ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
-                                                           request->directory->errorString()));
-                return;
+            if (request->urls.isEmpty()) {
+                request->image = std::move(result.image);
+                request->directory = std::make_shared<QTemporaryDir>(
+                    QDir::temp().filePath(QStringLiteral("snow-shot-drag-XXXXXX")));
+                if (!request->directory->isValid()) {
+                    finish(request,
+                           ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
+                                                               request->directory->errorString()));
+                    return;
+                }
             }
-            const bool saving = request->artifact->requestAutomaticSave(
-                this, {request->directory->path()}, format, filenameFormat, encoding,
+            const auto currentArtifact = request->artifact;
+            const bool saving = currentArtifact->requestAutomaticSave(
+                this, {request->directory->path()}, request->format, request->filenameFormat,
+                request->encoding,
                 [this, request](ScreenshotExportTaskResult saved) {
-                    if (m_request != request)
-                        return;
-                    if (!saved.succeeded()) {
-                        finish(request, saved);
-                        return;
-                    }
-                    request->job = ScreenshotExportCoordinator::shared().submit(
-                        this, ScreenshotExportCoordinator::Priority::Foreground,
-                        [image = request->image,
-                         saved](const ScreenshotExportCancellation& cancellation) mutable {
-                            if (cancellation.isCancellationRequested())
-                                return ScreenshotExportTaskResult::failure(
-                                    ScreenshotExportFailureStage::Cancelled, {});
-                            saved.image = image.scaled(160, 160, Qt::KeepAspectRatio,
-                                                       Qt::SmoothTransformation);
-                            return saved;
-                        },
-                        [this, request](ScreenshotExportTaskResult result) {
-                            finish(request, result);
-                        },
-                        qint64(request->image.width()) * 160 * 8 + 160 * 160 * 8);
-                    if (!request->job.isValid())
-                        finish(request, ScreenshotExportTaskResult::failure(
-                                            ScreenshotExportFailureStage::Queue, queueError()));
+                    itemSaved(request, std::move(saved));
                 },
-                pdf, requestedAt);
+                request->pdf, request->requestedAt, false, request->nextFilenameSuffix);
             if (!saving)
                 finish(request, ScreenshotExportTaskResult::failure(
                                     ScreenshotExportFailureStage::Queue, queueError()));
@@ -239,6 +279,65 @@ void ScreenshotPinnedDragExport::start(std::shared_ptr<ScreenshotExportArtifact>
     if (!accepted)
         finish(request, ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
                                                             queueError()));
+}
+
+void ScreenshotPinnedDragExport::itemSaved(const std::shared_ptr<Request>& request,
+                                           ScreenshotExportTaskResult result) {
+    if (m_request != request)
+        return;
+    if (!result.succeeded()) {
+        finish(request, result);
+        return;
+    }
+    const qint64 bytes = QFileInfo(result.savedPath).size();
+    if (bytes > screenshot_pinned_drag_export::FileRetention::MaximumBytes - request->bytes) {
+        finish(request, ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
+                                                            queueError()));
+        return;
+    }
+    request->bytes += bytes;
+    request->nextFilenameSuffix = result.nextFilenameSuffix;
+    request->urls.append(QUrl::fromLocalFile(result.savedPath));
+    request->artifact.reset();
+
+    if (request->urls.size() != 1) {
+        advance(request);
+        return;
+    }
+
+    QImage image = request->count == 1 ? request->image : std::exchange(request->image, {});
+    const qint64 workingBytes = qint64(image.width()) * 160 * 8 + 160 * 160 * 8;
+    request->previewJob = ScreenshotExportCoordinator::shared().submit(
+        this, ScreenshotExportCoordinator::Priority::Foreground,
+        [image = std::move(image)](const ScreenshotExportCancellation& cancellation) {
+            if (cancellation.isCancellationRequested())
+                return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Cancelled,
+                                                           {});
+            ScreenshotExportTaskResult preview;
+            preview.image = image.scaled(160, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            return preview;
+        },
+        [this, request](ScreenshotExportTaskResult preview) {
+            if (m_request != request)
+                return;
+            if (!preview.succeeded()) {
+                finish(request, preview);
+                return;
+            }
+            request->preview = std::move(preview.image);
+            advance(request);
+        },
+        workingBytes);
+    if (!request->previewJob.isValid())
+        finish(request, ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
+                                                            queueError()));
+}
+
+void ScreenshotPinnedDragExport::advance(const std::shared_ptr<Request>& request) {
+    if (request->urls.size() == request->count)
+        finish(request, {});
+    else
+        loadNextItem(request);
 }
 
 void ScreenshotPinnedDragExport::finish(const std::shared_ptr<Request>& request,
@@ -254,11 +353,11 @@ void ScreenshotPinnedDragExport::finish(const std::shared_ptr<Request>& request,
     }
     if (!result.succeeded()) {
         m_request.reset();
-        request->completion(result.error);
+        request->completion(result.error.isEmpty() ? loadError() : result.error);
         return;
     }
     QPointer<screenshot_pinned_drag_export::FileRetention> retention = retainedDragFiles();
-    const auto lease = retention->reserve(request->directory, QFileInfo(result.savedPath).size());
+    const auto lease = retention->reserve(request->directory, request->bytes);
     if (!lease) {
         m_request.reset();
         request->completion(queueError());
@@ -266,10 +365,11 @@ void ScreenshotPinnedDragExport::finish(const std::shared_ptr<Request>& request,
     }
     auto drag = std::make_unique<QDrag>(qApp);
     auto* mime = new QMimeData;
-    mime->setImageData(request->image);
-    mime->setUrls({QUrl::fromLocalFile(result.savedPath)});
+    if (request->count == 1)
+        mime->setImageData(request->image);
+    mime->setUrls(request->urls);
     drag->setMimeData(mime);
-    drag->setPixmap(QPixmap::fromImage(result.image));
+    drag->setPixmap(QPixmap::fromImage(request->preview));
     drag->setHotSpot(QPoint(drag->pixmap().width() / 2, drag->pixmap().height() / 2));
     const auto execute = m_executor;
     QPointer<ScreenshotPinnedDragExport> guard(this);

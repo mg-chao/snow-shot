@@ -74,7 +74,8 @@ class PinnedWindowRepository final {
     // Allocation admission runs while the payload revision is leased; the
     // callback must not start another payload read, flush, retention, or storage suspension.
     [[nodiscard]] std::optional<PinnedWindowRecord>
-    loadRecord(const QString& id, std::function<bool(qint64)> allocationCheck = {}) const;
+    loadRecord(const QString& id, std::function<bool(qint64)> allocationCheck = {},
+               std::function<bool()> cancelled = {}) const;
     [[nodiscard]] std::optional<PinnedWindowPreviewSource>
     loadPreviewSource(const QString& id, std::function<bool(qint64)> allocationCheck = {},
                       std::function<bool()> cancelled = {}) const;

@@ -2,7 +2,6 @@
 #include "snow_shot/presentation/imageeditingwindow.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
-#include "snow_shot/presentation/screenshotpinnedrenderpreparation.h"
 #include "snow_shot/presentation/canvasdrawingpreferences.h"
 #include "imageeditingexportcontroller.h"
 #include "snow_draw_engine_qt/snow_canvas_image.h"
@@ -34,10 +33,8 @@
 #include "snow_shot/presentation/screenshotmessageservice.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/canvashistoryshortcuts.h"
-#include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
-#include "snow_shot/storage/pinnedwindowrepository.h"
 #include "widgets/modal.h"
 #include "widgets/message.h"
 #include "icon_renderer.h"
@@ -1968,7 +1965,8 @@ void ImageEditingWindow::presentSource(ScreenshotExportSource source, QString or
     d.cancelLoading();
     d.setLoading(true);
     d.loadArtifact = std::make_shared<ScreenshotExportArtifact>(std::move(source));
-    if (!d.loadArtifact->requestImage(
+    const auto retainedArtifact = d.loadArtifact;
+    if (!retainedArtifact->requestImage(
             this, [this, generation, originalFileName = std::move(originalFileName)](
                       ScreenshotExportImageResult result) {
                 if (m_impl->closing || m_impl->loadGeneration != generation)
@@ -1997,24 +1995,10 @@ void ImageEditingWindow::presentHistory(storage::CaptureHistoryRecord record) {
     const auto generation = ++d.loadGeneration;
     d.cancelLoading();
     d.setLoading(true);
-    auto result = std::make_shared<ImageEditingSource>();
-    d.loadJob = ScreenshotExportCoordinator::shared().submit(
-        this, ScreenshotExportCoordinator::Priority::Foreground,
-        [record = std::move(record), result](const auto& cancel) {
-            if (!cancel.isCancellationRequested())
-                *result = readImageEditingHistory(
-                    storage::ApplicationStorage::instance().captureHistory(), record);
-            return ScreenshotExportTaskResult{};
-        },
-        [this, result, generation](auto) {
-            if (!m_impl->closing && m_impl->loadGeneration == generation)
-                present(std::move(*result));
-        });
-    if (!d.loadJob.isValid()) {
-        ImageEditingSource failure;
-        failure.error = tr("The image could not be loaded");
-        present(std::move(failure));
-    }
+    d.loadJob = requestImageEditingRecord(*this, std::move(record),
+                                          [this, generation](ImageEditingRecordSource source) {
+                                              presentRecordSource(std::move(source), generation);
+                                          });
 }
 void ImageEditingWindow::presentPinnedRecord(QString id) {
     auto& d = *m_impl;
@@ -2023,51 +2007,27 @@ void ImageEditingWindow::presentPinnedRecord(QString id) {
     const auto generation = ++d.loadGeneration;
     d.cancelLoading();
     d.setLoading(true);
-    if (d.services.pins)
-        if (auto* pin = d.services.pins->liveWindow(id)) {
-            const QPointer<ImageEditingWindow> guard(this);
-            pin->requestRenderedImageSnapshot(
-                [guard, generation](ScreenshotPinnedImageSnapshot snapshot) {
-                    if (!guard || guard->m_impl->closing ||
-                        guard->m_impl->loadGeneration != generation)
-                        return;
-                    if (!snapshot.error.isEmpty() || !snapshot.source.isValid()) {
-                        ImageEditingSource failure;
-                        failure.error =
-                            snapshot.error.isEmpty()
-                                ? ImageEditingWindow::tr("The image could not be loaded")
-                                : std::move(snapshot.error);
-                        guard->present(std::move(failure));
-                        return;
-                    }
-                    guard->presentSource(std::move(snapshot.source),
-                                         std::move(snapshot.originalFileName));
-                },
-                ScreenshotPinnedRenderMode::SourceResolution);
-            return;
-        }
-    const auto preparation = captureScreenshotPinnedRenderPreparation();
-    auto result = std::make_shared<ImageEditingSource>();
-    d.loadJob = ScreenshotExportCoordinator::shared().submit(
-        this, ScreenshotExportCoordinator::Priority::Foreground,
-        [id = std::move(id), result, preparation](const auto& cancel) {
-            if (!cancel.isCancellationRequested()) {
-                auto record =
-                    storage::ApplicationStorage::instance().pinnedWindows().loadRecord(id);
-                if (record)
-                    *result = readImageEditingPinned(std::move(*record), preparation);
-            }
-            return ScreenshotExportTaskResult{};
-        },
-        [this, result, generation](auto) {
-            if (!m_impl->closing && m_impl->loadGeneration == generation)
-                present(std::move(*result));
-        });
-    if (!d.loadJob.isValid()) {
-        ImageEditingSource failure;
-        failure.error = tr("The image could not be loaded");
-        present(std::move(failure));
+    const QPointer guard(this);
+    auto job = requestImageEditingRecord(*this, d.services.pins, id,
+                                         [this, generation](ImageEditingRecordSource source) {
+                                             presentRecordSource(std::move(source), generation);
+                                         });
+    if (guard && !m_impl->closing && m_impl->loadGeneration == generation)
+        m_impl->loadJob = std::move(job);
+    else
+        job.cancel();
+}
+void ImageEditingWindow::presentRecordSource(ImageEditingRecordSource source, quint64 generation) {
+    if (m_impl->closing || m_impl->loadGeneration != generation)
+        return;
+    if (source.error.isEmpty() && source.source.isValid()) {
+        presentSource(std::move(source.source), std::move(source.originalFileName));
+        return;
     }
+    ImageEditingSource failure;
+    failure.error =
+        source.error.isEmpty() ? tr("The image could not be loaded") : std::move(source.error);
+    present(std::move(failure));
 }
 bool ImageEditingWindow::dirty() const {
     if (m_impl->stripBusy)

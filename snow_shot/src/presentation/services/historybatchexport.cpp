@@ -4,6 +4,7 @@
 #include "screenshotbatchfileexport_p.h"
 #include "screenshotexportmemory_p.h"
 
+#include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -237,6 +238,29 @@ class HistoryBatchExportSession final : public QObject {
     QPointer<AdMessageHandle> m_loading;
 };
 } // namespace
+
+void startHistoryImageDrag(ScreenshotPinnedDragExport& drag, HistoryExportEntries entries,
+                           PinnedWindowGroupManager& pins,
+                           ScreenshotPinnedDragExport::Completion completion,
+                           std::function<bool()> canStart, QObject* gesture) {
+    const auto count = std::visit([](const auto& items) { return items.size(); }, entries);
+    drag.start(
+        count,
+        [entries = std::move(entries), &pins](QObject& receiver, qsizetype index,
+                                              ScreenshotPinnedDragExport::ItemReady ready) {
+            auto loaded = [ready = std::move(ready)](ImageEditingRecordSource source) {
+                std::shared_ptr<ScreenshotExportArtifact> artifact;
+                if (source.error.isEmpty() && source.source.isValid())
+                    artifact = std::make_shared<ScreenshotExportArtifact>(std::move(source.source));
+                ready(std::move(artifact), std::move(source.error));
+            };
+            if (const auto* records = std::get_if<QVector<storage::CaptureHistoryRecord>>(&entries))
+                return requestImageEditingRecord(receiver, records->at(index), std::move(loaded));
+            return requestImageEditingRecord(
+                receiver, &pins, std::get<QStringList>(entries).at(index), std::move(loaded));
+        },
+        std::move(completion), std::move(canStart), gesture);
+}
 
 QObject* startHistoryBatchExport(QWidget* owner, HistoryBatchExportRequest request,
                                  ScreenshotPinnedImageSnapshotRequest requestPinned) {

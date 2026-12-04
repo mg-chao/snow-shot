@@ -15,6 +15,8 @@
 
 namespace snow_shot::presentation {
 
+class PinnedWindowGroupManager;
+
 struct ImageEditingSource {
     QImage image;
     ScreenshotImageSource layeredImage;
@@ -40,6 +42,25 @@ ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
                                           const ScreenshotPinnedTextPreparation& preparation);
 ImageEditingSource readImageEditingPinned(storage::PinnedWindowRecord record,
                                           const ScreenshotPinnedRenderPreparation& preparation);
+
+struct ImageEditingRecordSource {
+    ScreenshotExportSource source;
+    QString originalFileName;
+    QString error;
+};
+
+using ImageEditingRecordReady = std::function<void(ImageEditingRecordSource)>;
+
+// Resolve on the GUI thread. Delivery is asynchronous and tied to the receiver's lifetime.
+// The handle cancels a pending repository read, if one was scheduled.
+[[nodiscard]] ScreenshotExportJobHandle
+requestImageEditingRecord(QObject& receiver, storage::CaptureHistoryRecord record,
+                          ImageEditingRecordReady ready);
+[[nodiscard]] ScreenshotExportJobHandle requestImageEditingRecord(QObject& receiver,
+                                                                  PinnedWindowGroupManager* pins,
+                                                                  const QString& id,
+                                                                  ImageEditingRecordReady ready);
+
 // Restrict the base raster, baking pending text marks before a pin appearance.
 // Retain the drawing document and its canvas origin.
 void restrictImageEditingSource(ImageEditingSource& source, const QRectF& visible);

@@ -735,7 +735,7 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
         [this](QWidget* tile, const QString& id) { return createEntryMenu(tile, id, true); },
         [this](const QString& id, bool selected) { handleEntrySelectionChanged(id, selected); });
     connect(m_entryGrid, &HistoryEntryGrid::imageDragRequested, this,
-            &PinnedWindowManagementPageWidget::imageDragRequested);
+            &PinnedWindowManagementPageWidget::requestImageDrag);
     m_entries->installEventFilter(this);
     layout->addWidget(m_entries, 1);
     m_emptyIcon = new QLabel(m_entries);
@@ -1157,9 +1157,8 @@ PinnedWindowManagementPageWidget::createListEntry(const QString& id) {
         QSize(HistoryEntryCard::kPreviewWidth, HistoryEntryCard::kPreviewHeight));
     row->setPreviewWidget(preview);
     const QUrl imageSource = pinnedImageSource(id);
-    row->setDragImage(m_previewViewer->imageLoader(), imageSource);
     connect(row, &HistoryEntryCard::imageDragRequested, this,
-            &PinnedWindowManagementPageWidget::imageDragRequested);
+            [this, id](QObject* gesture) { requestImageDrag(gesture, id); });
     preview->setViewer(m_previewViewer);
     preview->setImageLoader(m_previewViewer->imageLoader());
     preview->setSource(imageSource);
@@ -1186,13 +1185,10 @@ void PinnedWindowManagementPageWidget::rebuildPage() {
                 history_page::updateEntryMenu(
                     menu, [&](EntryActionId action) { return pinnedEntryAction(action, record); });
             }
-            const auto image = pinnedCoverItem(record.id, m_previewAltText);
             return HistoryEntryGrid::Cover{
-                image,
+                pinnedCoverItem(record.id, m_previewAltText),
                 record.activityUtc().toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")),
-                m_source ? m_source->previewRevision(record.id) : std::nullopt,
-                {},
-                image.source};
+                m_source ? m_source->previewRevision(record.id) : std::nullopt};
         });
     } else {
         m_groupNames.clear();
@@ -1276,6 +1272,12 @@ void PinnedWindowManagementPageWidget::updateHeader() {
     m_deleteAll->setEnabled(!m_records.isEmpty());
     m_deleteAllConfirmation->setEnabled(!m_records.isEmpty());
     updateSelectionBar();
+}
+
+void PinnedWindowManagementPageWidget::requestImageDrag(QObject* gesture, const QString& recordId) {
+    if (m_recordIndices.contains(recordId))
+        emit imageDragRequested(gesture, m_selected.contains(recordId) ? selectedRecordIds()
+                                                                       : QStringList{recordId});
 }
 
 QStringList PinnedWindowManagementPageWidget::selectedRecordIds() const {

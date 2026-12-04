@@ -1,7 +1,5 @@
 #include "snow_shot/presentation/components/historyentrydragframe.h"
 
-#include "widgets/image.h"
-
 #include <QApplication>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -14,18 +12,6 @@ HistoryEntryDragFrame::HistoryEntryDragFrame(QWidget* parent) : QFrame(parent) {
 
 HistoryEntryDragFrame::~HistoryEntryDragFrame() {
     endImageDrag();
-}
-
-void HistoryEntryDragFrame::setDragImage(adqt::widgets::AdImageLoader* loader, const QUrl& source) {
-    if (m_dragLoader == loader && m_dragSource == source)
-        return;
-    endImageDrag();
-    m_dragLoader = loader;
-    m_dragSource = source;
-}
-
-bool HistoryEntryDragFrame::hasDragImage() const {
-    return m_dragLoader && !m_dragSource.isEmpty();
 }
 
 void HistoryEntryDragFrame::beginImageDrag(const QMouseEvent& event, std::function<void()> click) {
@@ -41,25 +27,6 @@ void HistoryEntryDragFrame::endImageDrag() {
     m_dragOrigin.reset();
     m_click = {};
     m_dragGesture.reset();
-}
-
-void HistoryEntryDragFrame::loadDragImage() {
-    m_dragGesture = std::make_unique<QObject>();
-    if (!hasDragImage())
-        return;
-    auto* reply = m_dragLoader->load(m_dragSource, {}, m_dragGesture.get());
-    if (!reply)
-        return;
-    const auto ready = [this, reply] {
-        const QImage image = reply->image();
-        reply->deleteLater();
-        if (!image.isNull())
-            emit imageDragRequested(m_dragGesture.get(), image);
-    };
-    if (reply->isFinished())
-        ready();
-    else
-        connect(reply, &adqt::widgets::AdImageReply::finished, m_dragGesture.get(), ready);
 }
 
 bool HistoryEntryDragFrame::eventFilter(QObject* watched, QEvent* event) {
@@ -92,7 +59,8 @@ bool HistoryEntryDragFrame::eventFilter(QObject* watched, QEvent* event) {
         } else if (!m_dragGesture &&
                    (mouse->globalPosition().toPoint() - *m_dragOrigin).manhattanLength() >=
                        QApplication::startDragDistance()) {
-            loadDragImage();
+            m_dragGesture = std::make_unique<QObject>();
+            emit imageDragRequested(m_dragGesture.get());
             return false;
         }
     }

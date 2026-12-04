@@ -87,7 +87,8 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
 
   signals:
-    void imageDragRequested(QObject* gesture, const QImage& image);
+    void imageDragRequested(QObject* gesture,
+                            const snow_shot::presentation::HistoryExportEntries& entries);
     void stitchImagesRequested(const QStringList& recordIds);
     void batchExportRequested(const snow_shot::presentation::HistoryBatchExportRequest& request);
     void splitRequested(const QString& recordId);
@@ -119,6 +120,7 @@ class PinnedWindowManagementPageWidget final : public QWidget {
     void updateHeader();
     void updateSelectionBar();
     void updateBatchActions();
+    void requestImageDrag(QObject* gesture, const QString& recordId);
     [[nodiscard]] QStringList selectedRecordIds() const;
     [[nodiscard]] std::optional<QString> selectedGroupId() const;
     void clearSelection();
