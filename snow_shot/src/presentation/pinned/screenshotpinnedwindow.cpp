@@ -937,12 +937,22 @@ ScreenshotExportTasks ScreenshotPinnedWindow::tasksFor(ExportTrigger trigger) {
 
 void ScreenshotPinnedWindow::runTasks(const ScreenshotExportTasks& tasks,
                                       std::shared_ptr<ScreenshotExportArtifact> image,
-                                      ScreenshotEncodedExport file, QImage printed) {
-    if (!tasks.selected || m_closing)
+                                      ScreenshotEncodedExport file, QImage printed,
+                                      ScreenshotClipboardService::PublicationId copyPublication) {
+    if (m_closing)
         return;
-    if (!m_exportTaskOwner)
+    const bool closeTask = tasks.selected.testFlag(ExportTask::Close);
+    const bool closeRequested =
+        copyPublication ? scheduleCloseAfterPublication(copyPublication, closeTask) : closeTask;
+    if (!copyPublication && closeRequested)
+        scheduleCloseAfterExport();
+    if (!tasks.selected || tasks.selected == ExportTask::Close)
+        return;
+    if (!closeRequested && !m_exportTaskOwner)
         m_exportTaskOwner = std::make_unique<QObject>(this);
-    tasks.run(m_exportTaskOwner.get(), std::move(image), std::move(file), std::move(printed));
+    // A completed export's follow-up jobs must survive closing its source pin.
+    tasks.run(closeRequested ? qApp : m_exportTaskOwner.get(), std::move(image), std::move(file),
+              std::move(printed));
 }
 
 struct ScreenshotPinnedWindow::PinnedRenderCache final {
@@ -6743,17 +6753,27 @@ bool ScreenshotPinnedWindow::copyEditToolbarContent(bool closeAfter,
 }
 
 bool ScreenshotPinnedWindow::scheduleCloseAfterPublication(
-    ScreenshotClipboardService::PublicationId id) {
-    if (m_closeAfterPublication != id)
+    ScreenshotClipboardService::PublicationId id, bool closeTask) {
+    if (m_copyPublicationId != id || (!closeTask && m_closeAfterPublication != id))
         return false;
     m_closeAfterPublication = 0;
-    const auto generation = m_presentationGeneration;
-    QTimer::singleShot(0, this, [this, id, generation] {
-        if (!m_closing && m_presentationGeneration == generation && m_copyPublicationId == id &&
-            ScreenshotClipboardService::publicationCurrent(id))
-            requestCloseCommand(CloseCommand::Close, false);
-    });
+    scheduleCloseAfterExport(id);
     return true;
+}
+
+void ScreenshotPinnedWindow::scheduleCloseAfterExport(
+    ScreenshotClipboardService::PublicationId id) {
+    const auto generation = m_presentationGeneration;
+    const auto replacement = m_contentReplacementGeneration;
+    QTimer::singleShot(0, this, [this, id, generation, replacement] {
+        if (m_closing || m_presentationGeneration != generation ||
+            m_contentReplacementGeneration != replacement)
+            return;
+        if (id &&
+            (m_copyPublicationId != id || !ScreenshotClipboardService::publicationCurrent(id)))
+            return;
+        requestCloseCommand(CloseCommand::Close, false);
+    });
 }
 
 void ScreenshotPinnedWindow::publishCopyMime(std::unique_ptr<QMimeData> mime,
@@ -7297,14 +7317,10 @@ void ScreenshotPinnedWindow::copyRenderedImage(
         if (!current())
             return;
         finish();
-        if (result.published()) {
-            // The committed copy owns its follow-ups even after the requested close.
-            if (scheduleCloseAfterPublication(publicationId))
-                output.run(qApp, artifact, std::move(file));
-            else
-                runTasks(output, artifact, std::move(file));
-        } else if (!result.succeeded() &&
-                   result.failure != ScreenshotClipboardCommitFailure::Cancelled)
+        if (result.published())
+            runTasks(output, artifact, std::move(file), {}, publicationId);
+        else if (!result.succeeded() &&
+                 result.failure != ScreenshotClipboardCommitFailure::Cancelled)
             copyError(result.errorString());
     };
     const auto& options = output.options;

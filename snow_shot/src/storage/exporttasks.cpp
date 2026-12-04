@@ -49,6 +49,7 @@ constexpr ExportTaskOption options[] = {
      QT_TRANSLATE_NOOP("SettingsCatalog", "Upload to cloud (Focused window)")},
     {ExportTask::Upload, Type::CurrentMonitor, u"upload_to_cloud.current_monitor",
      QT_TRANSLATE_NOOP("SettingsCatalog", "Upload to cloud (Current monitor)")},
+    {ExportTask::Close, Type::All, u"close", QT_TRANSLATE_NOOP("SettingsCatalog", "Close")},
 };
 
 bool supportsType(ExportTrigger trigger, ScreenshotType type) {

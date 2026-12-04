@@ -19,7 +19,14 @@ enum class ExportTrigger {
     PinnedAirDrop,
     PinnedUpload
 };
-enum class ExportTask { CopyImage = 1, CopyFile = 2, AutoSave = 4, Pin = 8, Upload = 16 };
+enum class ExportTask {
+    CopyImage = 1,
+    CopyFile = 2,
+    AutoSave = 4,
+    Pin = 8,
+    Upload = 16,
+    Close = 32
+};
 Q_DECLARE_FLAGS(ExportTasks, ExportTask)
 Q_DECLARE_OPERATORS_FOR_FLAGS(ExportTasks)
 
@@ -52,14 +59,16 @@ inline constexpr std::array exportTaskRows{
     ExportTaskRow{ExportTrigger::ScreenshotUpload, u"export_tasks/screenshot_upload",
                   ExportTask::AutoSave | ExportTask::Pin},
     ExportTaskRow{ExportTrigger::PinnedCopy, u"export_tasks/pinned_copy",
-                  ExportTask::AutoSave | ExportTask::Upload},
+                  ExportTask::AutoSave | ExportTask::Upload | ExportTask::Close},
     ExportTaskRow{ExportTrigger::PinnedSave, u"export_tasks/pinned_save",
-                  ExportTask::CopyFile | ExportTask::Upload},
+                  ExportTask::CopyFile | ExportTask::Upload | ExportTask::Close},
     ExportTaskRow{ExportTrigger::PinnedPrint, u"export_tasks/pinned_print",
-                  ExportTask::CopyImage | ExportTask::Upload},
+                  ExportTask::CopyImage | ExportTask::Upload | ExportTask::Close},
     ExportTaskRow{ExportTrigger::PinnedAirDrop, u"export_tasks/pinned_airdrop",
-                  ExportTask::CopyImage | ExportTask::AutoSave | ExportTask::Upload},
-    ExportTaskRow{ExportTrigger::PinnedUpload, u"export_tasks/pinned_upload", ExportTask::AutoSave},
+                  ExportTask::CopyImage | ExportTask::AutoSave | ExportTask::Upload |
+                      ExportTask::Close},
+    ExportTaskRow{ExportTrigger::PinnedUpload, u"export_tasks/pinned_upload",
+                  ExportTask::AutoSave | ExportTask::Close},
 };
 
 inline const ExportTaskRow& exportTaskRow(ExportTrigger trigger) {

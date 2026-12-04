@@ -663,7 +663,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     copyEditToolbarContent(bool closeAfter = false,
                            ScreenshotRecognitionCopy intent = ScreenshotRecognitionCopy::Result);
     void copyCurrentAndMaybeClose(bool closeAfter);
-    bool scheduleCloseAfterPublication(ScreenshotClipboardService::PublicationId id);
+    bool scheduleCloseAfterPublication(ScreenshotClipboardService::PublicationId id,
+                                       bool closeTask = false);
+    void scheduleCloseAfterExport(ScreenshotClipboardService::PublicationId id = 0);
     void publishCopyMime(std::unique_ptr<QMimeData> mime,
                          ScreenshotClipboardService::PublicationId id, bool selectedText = false);
     void copyCurrentViewport();
@@ -707,7 +709,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     ScreenshotExportTasks tasksFor(snow_shot::storage::ExportTrigger trigger);
     void runTasks(const ScreenshotExportTasks& tasks,
                   std::shared_ptr<ScreenshotExportArtifact> image = {},
-                  ScreenshotEncodedExport file = {}, QImage printed = {});
+                  ScreenshotEncodedExport file = {}, QImage printed = {},
+                  ScreenshotClipboardService::PublicationId copyPublication = 0);
     void cancelCloudUpload();
     struct ExportBackground {
         QImage image;

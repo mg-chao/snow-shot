@@ -2554,6 +2554,10 @@
             <translation>Clipboard content</translation>
         </message>
         <message>
+            <source>Close</source>
+            <translation>Close</translation>
+        </message>
+        <message>
             <source>Close all windows</source>
             <translation>Close all windows</translation>
         </message>

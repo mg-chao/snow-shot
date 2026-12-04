@@ -236,7 +236,8 @@ void pendingBatchYieldsToRecognitionCopy() {
             "a pending batch cannot replace a later recognized-text copy");
 }
 
-void verifyCopyAndCloseSuperseded(const QString& expected, const std::function<void()>& copy) {
+void verifyCopyAndCloseSuperseded(const QString& expected, const std::function<void()>& copy,
+                                  bool configuredClose = false) {
     auto config = cachedOcrPinConfig(nullptr);
     config.recognitionResults = {};
     config.recognitionVisible = false;
@@ -250,7 +251,10 @@ void verifyCopyAndCloseSuperseded(const QString& expected, const std::function<v
     const auto closeSource = qScopeGuard([&] { source.close(); });
     require(source.present(config), "present the delayed copy-and-close source");
     translation_tests::waitUntil([&] { return bool(deliver); }, "source starts loading");
-    Access::copyCurrentAndClose(source);
+    if (configuredClose)
+        Access::copyCurrentViewport(source);
+    else
+        Access::copyCurrentAndClose(source);
 
     copy();
     require(QApplication::clipboard()->text() == expected, "the newer copy reached the clipboard");
@@ -267,7 +271,9 @@ void verifyCopyAndCloseSuperseded(const QString& expected, const std::function<v
         },
         "the superseded copy-and-close settles");
     QCoreApplication::processEvents();
-    require(source.isVisible() && QApplication::clipboard()->text() == expected,
+    require(source.isVisible() && QApplication::clipboard()->text() == expected &&
+                !source.findChild<adqt::widgets::AdModal*>(
+                    QStringLiteral("screenshotPinnedCloseConfirmation")),
             "the newer copy keeps the older pin open and retains the clipboard");
 }
 
@@ -349,6 +355,64 @@ void deferredSaveYieldsToNewCopy() {
     require(exportedClipboardUrls().isEmpty(), "the older saved file must not reach the clipboard");
 }
 
+void configuredCloseFollowsPinPreferences() {
+    const snow_shot::storage::PinToScreenSettings settings;
+    const auto restore = qScopeGuard([&, confirm = settings.confirmBeforeClosingWindow(),
+                                      exitAnnotation = settings.exitAnnotationModeBeforeClosing()] {
+        settings.setConfirmBeforeClosingWindow(confirm);
+        settings.setExitAnnotationModeBeforeClosing(exitAnnotation);
+    });
+    require(settings.setConfirmBeforeClosingWindow(true) &&
+                settings.setExitAnnotationModeBeforeClosing(true),
+            "configure the pinned close preferences");
+
+    PinnedSelectionFixture fixture;
+    auto& pin = fixture.add({40, 60});
+    auto& peer = fixture.add({230, 160});
+    const auto confirmation = [&] {
+        return pin.findChild<adqt::widgets::AdModal*>(
+            QStringLiteral("screenshotPinnedCloseConfirmation"));
+    };
+    const auto marker = QStringLiteral("before failed image export");
+    QApplication::clipboard()->setText(marker);
+    Access::copyRenderedImage(pin,
+                              std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource{}));
+    translation_tests::waitUntil([&] { return !Access::exportArtifact(pin); },
+                                 "the failed image export settles");
+    translation_tests::flushEvents();
+    require(pin.isVisible() && !confirmation() && QApplication::clipboard()->text() == marker,
+            "an image export failure leaves the pin open and the clipboard intact");
+
+    Access::editSelectionOffscreen(pin, true);
+    require(Access::annotationMode(pin), "enter annotation mode before exporting");
+    Access::copyCurrentViewport(pin);
+    translation_tests::waitUntil([&] { return !Access::annotationMode(pin); },
+                                 "the configured close exits annotation mode");
+    require(pin.isVisible() && !confirmation() && !exportedClipboardImage().isNull(),
+            "the annotated pin stays open after the successful export");
+
+    fixture.selection.clearSelection();
+    fixture.selection.toggleSelection(&pin);
+    fixture.selection.toggleSelection(&peer);
+    require(fixture.selection.selectedCount() == 2, "both pins are selected before exporting");
+    Access::copyCurrentViewport(pin);
+    translation_tests::waitUntil([&] { return confirmation() && confirmation()->isOpen(); },
+                                 "successful copy requests close confirmation");
+    require(confirmation()->property("pinnedSelectionCount").toInt() == 1,
+            "export close targets only the source pin");
+    confirmation()->reject();
+    translation_tests::waitUntil([&] { return !confirmation(); }, "dismiss close confirmation");
+    require(pin.isVisible() && peer.isVisible(), "declining the close keeps both pins open");
+
+    Access::copyCurrentViewport(pin);
+    translation_tests::waitUntil([&] { return confirmation() && confirmation()->isOpen(); },
+                                 "another successful copy requests close confirmation");
+    confirmation()->accept();
+    translation_tests::waitUntil([&] { return !pin.isVisible(); }, "close the exporting pin");
+    require(peer.isVisible() && fixture.closed == 1 && fixture.persistenceSucceeded,
+            "export close preserves the source record and keeps the selected peer open");
+}
+
 void run() {
     const snow_shot::storage::ScreenshotSettings settings;
     const auto oldActions = settings.exportTasks(snow_shot::storage::ExportTrigger::PinnedCopy);
@@ -378,5 +442,10 @@ void run() {
     const auto other = QStringLiteral("copied outside the pin");
     verifyCopyAndCloseSuperseded(other, [&] { QApplication::clipboard()->setText(other); });
     deferredSaveYieldsToNewCopy();
+    require(settings.setExportTasks(snow_shot::storage::ExportTrigger::PinnedCopy,
+                                    snow_shot::storage::ExportTask::Close),
+            "configure regular image copies to close on success");
+    verifyCopyAndCloseSuperseded(other, [&] { QApplication::clipboard()->setText(other); }, true);
+    configuredCloseFollowsPinPreferences();
 }
 } // namespace pinned_copy_ordering_tests

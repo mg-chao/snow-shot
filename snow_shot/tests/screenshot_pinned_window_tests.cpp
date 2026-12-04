@@ -1363,8 +1363,14 @@ class ScreenshotPinnedWindowTestAccess {
     static void quickSave(ScreenshotPinnedWindow& window) {
         window.quickSave();
     }
+    static bool quickSavePending(const ScreenshotPinnedWindow& window) {
+        return window.m_quickSavePending;
+    }
     static void saveAsFile(ScreenshotPinnedWindow& window) {
         window.saveAsFile();
+    }
+    static void uploadToCloud(ScreenshotPinnedWindow& window) {
+        window.uploadToCloud();
     }
     static bool recognitionSavePending(const ScreenshotPinnedWindow& window) {
         return window.m_recognitionSavePending;
@@ -30027,6 +30033,7 @@ requireReorientedClipboardPlacement(const std::shared_ptr<ScreenshotExportArtifa
 #include "pinned_accessibility_tests.h"
 #include "pinned_accessibility_native_tests.h"
 #include "screenshot_pinned_menu_lifetime_tests.h"
+#include "pinned_export_close_tests.h"
 #include "pinned_export_snapshot_tests.h"
 #include "pinned_copy_ordering_tests.h"
 #include "pinned_mouse_operation_tests.h"
@@ -30090,6 +30097,10 @@ int main(int argc, char* argv[]) {
 #endif
         if (app.arguments().contains(QStringLiteral("--copy-ordering-only"))) {
             pinned_copy_ordering_tests::run();
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--export-close-only"))) {
+            pinned_export_close_tests::run();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--quick-text-annotation-only"))) {

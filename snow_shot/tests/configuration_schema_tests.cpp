@@ -79,7 +79,8 @@ const QStringList& historyViewModeKeys() {
     return keys;
 }
 
-void publicMetadataMatchesOriginal(const QJsonArray& metadata) {
+void publicMetadataMatchesOriginal(const QJsonArray& metadata,
+                                   [[maybe_unused]] bool exportTasksOnly = false) {
 #ifdef Q_OS_MACOS
     require(
         !ConfigurationSchema::defaultValue(QStringLiteral("system/auto_start_at_boot")).toBool(),
@@ -90,10 +91,13 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata) {
 #endif
 
 #ifdef Q_OS_WIN
+    const auto includeEntry = [exportTasksOnly](QStringView key) {
+        return !exportTasksOnly || key.startsWith(u"export_tasks/");
+    };
     QJsonArray actual;
     for (const auto& entry : metadata) {
-        if (!historyViewModeKeys().contains(
-                entry.toObject().value(QStringLiteral("key")).toString()))
+        const auto key = entry.toObject().value(QStringLiteral("key")).toString();
+        if (includeEntry(key) && !historyViewModeKeys().contains(key))
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -109,7 +113,11 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata) {
     require(fixture.value(QStringLiteral("edition")).toString() ==
                 (snow_shot::app::edition::isMini ? QStringLiteral("mini") : QStringLiteral("full")),
             "the reference must match the linked storage edition");
-    const auto expected = fixture.value(QStringLiteral("entries")).toArray();
+    QJsonArray expected;
+    for (const auto& entry : fixture.value(QStringLiteral("entries")).toArray()) {
+        if (includeEntry(entry.toObject().value(QStringLiteral("key")).toString()))
+            expected.append(entry);
+    }
     if (actual.size() != expected.size()) {
         std::cerr << "schema entries: actual=" << actual.size() << " expected=" << expected.size()
                   << '\n';
@@ -615,6 +623,12 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     QStandardPaths::setTestModeEnabled(true);
     const auto before = metadata();
+#ifdef Q_OS_WIN
+    if (application.arguments().contains(QStringLiteral("--export-tasks-only"))) {
+        publicMetadataMatchesOriginal(before, true);
+        return 0;
+    }
+#endif
     publicMetadataMatchesOriginal(before);
     historyViewModesAreValidatedAndPersisted();
     nativeDefaultsRemainIntact(movies, pictures);
