@@ -38,6 +38,7 @@
 #endif
 
 #include <algorithm>
+#include <iterator>
 #include <optional>
 #include <mutex>
 
@@ -89,40 +90,37 @@ struct Descriptor {
     QString platform;
     FileDescriptor runtimeArchive;
     QList<FileDescriptor> runtimeFiles;
-    ScreenshotOcrModelType defaultModel = ScreenshotOcrModelType::Small;
     QList<ModelDescriptor> models;
 };
 
 struct ModelContract {
+    ScreenshotOcrModelType type;
+    const char* value;
     const char* id;
     const char* detector;
     const char* recognizer;
     const char* dictionary;
 };
 
-ModelContract modelContract(ScreenshotOcrModelType type) {
-    switch (type) {
-    case ScreenshotOcrModelType::ExtraSmall:
-        return {"ppocrv6-tiny-cd609a1", "PP-OCRv6_det_tiny.onnx", "PP-OCRv6_rec_tiny.onnx",
-                "ppocrv6_tiny_dict.txt"};
-    case ScreenshotOcrModelType::Small:
-        return {"ppocrv6-small-463ea9f", "PP-OCRv6_det_small.onnx", "PP-OCRv6_rec_small.onnx",
-                "ppocrv6_dict.txt"};
-    case ScreenshotOcrModelType::Medium:
-        return {"ppocrv6-medium-f5063c6", "PP-OCRv6_det_medium.onnx", "PP-OCRv6_rec_medium.onnx",
-                "ppocrv6_dict.txt"};
-    }
-    return {};
-}
+constexpr ModelContract kModelContracts[] = {
+    {ScreenshotOcrModelType::ExtraSmall, "extra_small", "ppocrv6-tiny-cd609a1",
+     "PP-OCRv6_det_tiny.onnx", "PP-OCRv6_rec_tiny.onnx", "ppocrv6_tiny_dict.txt"},
+    {ScreenshotOcrModelType::Small, "small", "ppocrv6-small-463ea9f", "PP-OCRv6_det_small.onnx",
+     "PP-OCRv6_rec_small.onnx", "ppocrv6_dict.txt"},
+    {ScreenshotOcrModelType::Medium, "medium", "ppocrv6-medium-f5063c6", "PP-OCRv6_det_medium.onnx",
+     "PP-OCRv6_rec_medium.onnx", "ppocrv6_dict.txt"},
+    {ScreenshotOcrModelType::RussianV5, "russian_v5", "ppocrv5-eslav-bdfaaff",
+     "PP-OCRv6_det_small.onnx", "eslav_PP-OCRv5_mobile_rec.onnx", "ppocrv5_eslav_dict.txt"},
+    {ScreenshotOcrModelType::KoreanV5, "korean_v5", "ppocrv5-korean-6ec2f5c",
+     "PP-OCRv6_det_small.onnx", "korean_PP-OCRv5_mobile_rec.onnx", "ppocrv5_korean_dict.txt"},
+};
 
-std::optional<ScreenshotOcrModelType> parseModelType(const QString& value) {
-    if (value == QStringLiteral("extra_small"))
-        return ScreenshotOcrModelType::ExtraSmall;
-    if (value == QStringLiteral("small"))
-        return ScreenshotOcrModelType::Small;
-    if (value == QStringLiteral("medium"))
-        return ScreenshotOcrModelType::Medium;
-    return std::nullopt;
+const ModelContract* modelContract(const QString& value) {
+    for (const auto& model : kModelContracts) {
+        if (value == QLatin1StringView(model.value))
+            return &model;
+    }
+    return nullptr;
 }
 
 QString formatError(const QString& context, const QString& detail = {}) {
@@ -256,17 +254,17 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
                             ? QStringLiteral("snow-ocr-process")
                             : QStringLiteral("snow-ocr-process-%1-%2.exe")
                                   .arg(result.runtimeVersion, QString::fromLatin1(kPlatform));
-    const auto defaultModel =
-        parseModelType(rootObject.value(QStringLiteral("default_model")).toString());
+    const bool currentRuntime =
+        result.runtimeVersion == QLatin1StringView(snow_shot::ocr::protocol::kRuntimeVersion);
+    // The published Windows archive still supports the general-purpose V6 models.
+    const bool legacyRuntime = !result.bundled && result.runtimeVersion == QStringLiteral("1.5.4");
     if (rootObject.value(QStringLiteral("schema")).toInt() != (result.bundled ? 3 : 2) ||
-        result.runtimeVersion != QString::fromLatin1(snow_shot::ocr::protocol::kRuntimeVersion) ||
-        result.platform != QString::fromLatin1(kPlatform) || !defaultModel.has_value() ||
-        *defaultModel != ScreenshotOcrModelType::Small) {
+        (!currentRuntime && !legacyRuntime) || result.platform != QString::fromLatin1(kPlatform) ||
+        rootObject.value(QStringLiteral("default_model")).toString() != QStringLiteral("small")) {
         if (error != nullptr)
             *error = QStringLiteral("unsupported OCR asset manifest version");
         return std::nullopt;
     }
-    result.defaultModel = *defaultModel;
     if (result.bundled) {
         if (runtime.value(QStringLiteral("delivery")).toString() != QStringLiteral("bundled") ||
             runtime.value(QStringLiteral("protocol")).toInt() !=
@@ -319,7 +317,7 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
         return std::nullopt;
     }
     const QJsonArray models = rootObject.value(QStringLiteral("models")).toArray();
-    if (models.size() != 3) {
+    if (models.size() != static_cast<qsizetype>(std::size(kModelContracts))) {
         if (error != nullptr)
             *error = QStringLiteral("incomplete OCR asset manifest");
         return std::nullopt;
@@ -333,24 +331,23 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
             return std::nullopt;
         }
         const QJsonObject object = value.toObject();
-        const auto type = parseModelType(object.value(QStringLiteral("type")).toString());
-        if (!type.has_value()) {
+        const auto* contract = modelContract(object.value(QStringLiteral("type")).toString());
+        if (!contract) {
             if (error != nullptr)
                 *error = QStringLiteral("unsupported OCR model type");
             return std::nullopt;
         }
         ModelDescriptor model;
-        model.type = *type;
+        model.type = contract->type;
         model.id = object.value(QStringLiteral("id")).toString();
         model.detector = object.value(QStringLiteral("detector")).toString();
         model.recognizer = object.value(QStringLiteral("recognizer")).toString();
         model.dictionary = object.value(QStringLiteral("dictionary")).toString();
-        const ModelContract contract = modelContract(model.type);
         if (modelTypes.contains(static_cast<int>(model.type)) || modelIds.contains(model.id) ||
-            model.id != QString::fromLatin1(contract.id) ||
-            model.detector != QString::fromLatin1(contract.detector) ||
-            model.recognizer != QString::fromLatin1(contract.recognizer) ||
-            model.dictionary != QString::fromLatin1(contract.dictionary) ||
+            model.id != QLatin1StringView(contract->id) ||
+            model.detector != QLatin1StringView(contract->detector) ||
+            model.recognizer != QLatin1StringView(contract->recognizer) ||
+            model.dictionary != QLatin1StringView(contract->dictionary) ||
             !parseFiles(object.value(QStringLiteral("files")).toArray(), true, &model.files) ||
             model.files.size() != 3 || !contains(model.files, model.detector) ||
             !contains(model.files, model.recognizer) || !contains(model.files, model.dictionary)) {
@@ -361,11 +358,6 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
         modelTypes.insert(static_cast<int>(model.type));
         modelIds.insert(model.id);
         result.models.push_back(std::move(model));
-    }
-    if (modelTypes.size() != 3) {
-        if (error != nullptr)
-            *error = QStringLiteral("incomplete OCR asset manifest");
-        return std::nullopt;
     }
     return result;
 }
@@ -788,20 +780,16 @@ bool extractRuntime(const QString& archive, const QString& staging,
 } // namespace
 
 QString screenshotOcrModelTypeValue(ScreenshotOcrModelType type) {
-    switch (type) {
-    case ScreenshotOcrModelType::ExtraSmall:
-        return QStringLiteral("extra_small");
-    case ScreenshotOcrModelType::Small:
-        return QStringLiteral("small");
-    case ScreenshotOcrModelType::Medium:
-        return QStringLiteral("medium");
+    for (const auto& model : kModelContracts) {
+        if (type == model.type)
+            return QString::fromLatin1(model.value);
     }
     return QStringLiteral("small");
 }
 
 ScreenshotOcrModelType screenshotOcrModelTypeFromValue(const QString& value) {
-    const auto parsed = parseModelType(value.trimmed().toLower());
-    return parsed.value_or(ScreenshotOcrModelType::Small);
+    const auto* model = modelContract(value.trimmed().toLower());
+    return model ? model->type : ScreenshotOcrModelType::Small;
 }
 
 bool ScreenshotOcrResolvedAssets::valid() const {
@@ -973,6 +961,12 @@ class ScreenshotOcrAssets::Impl final {
             *error = QStringLiteral("selected OCR model is unavailable");
             return false;
         }
+        if (!model->paragraph && screenshotOcrModelIsLanguageSpecific(model->type) &&
+            descriptor->runtimeVersion !=
+                QLatin1StringView(snow_shot::ocr::protocol::kRuntimeVersion)) {
+            *error = QStringLiteral("ocr_model_requires_new_runtime");
+            return false;
+        }
         QString validationError;
         const QString offlineRuntimeRoot =
             descriptor->bundled
@@ -1036,7 +1030,8 @@ class ScreenshotOcrAssets::Impl final {
                                        *descriptor, *model, offlineRuntime && offlineModel);
                     return !cancelled();
                 }
-                if (tryCachedFallback && !options.paragraphGrouping) {
+                if (tryCachedFallback && !options.paragraphGrouping &&
+                    !screenshotOcrModelIsLanguageSpecific(model->type)) {
                     for (const auto type :
                          {ScreenshotOcrModelType::Small, ScreenshotOcrModelType::ExtraSmall,
                           ScreenshotOcrModelType::Medium}) {

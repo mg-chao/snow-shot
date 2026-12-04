@@ -795,6 +795,10 @@
             <translation>Keyboard size</translation>
         </message>
         <message>
+            <source>Korean</source>
+            <translation>Korean</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX formula recognition</translation>
         </message>
@@ -947,6 +951,18 @@
             <translation>Move selection vertically (press and hold to drag)</translation>
         </message>
         <message>
+            <source>Multilingual</source>
+            <translation>Multilingual</translation>
+        </message>
+        <message>
+            <source>Multilingual (Accurate)</source>
+            <translation>Multilingual (Accurate)</translation>
+        </message>
+        <message>
+            <source>Multilingual (Fast)</source>
+            <translation>Multilingual (Fast)</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>No fill</translation>
         </message>
@@ -1079,6 +1095,10 @@
             <translation>Recognition model</translation>
         </message>
         <message>
+            <source>Recognition: %1</source>
+            <translation>Recognition: %1</translation>
+        </message>
+        <message>
             <source>Record microphone</source>
             <translation>Record microphone</translation>
         </message>
@@ -1165,6 +1185,10 @@
         <message>
             <source>Roman numerals</source>
             <translation>Roman numerals</translation>
+        </message>
+        <message>
+            <source>Russian</source>
+            <translation>Russian</translation>
         </message>
         <message>
             <source>Save as file</source>

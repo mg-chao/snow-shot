@@ -121,6 +121,7 @@ struct ScreenshotRecognitionSessionActions {
     // The current host owns export side effects; a standalone session publishes directly.
     std::function<bool(ScreenshotRecognitionCopy)> requestCopy{};
     std::function<void(const QString&)> setFullTextCopyMessage{};
+    std::function<void(bool)> setTextRecognitionModelAvailable{};
 };
 
 class ScreenshotRecognitionSessionController final : public QObject {
@@ -217,6 +218,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void resetTextEditing();
     void applyTextFormatting(const QString& value);
     void applyTextPunctuation(const QString& value);
+    bool applyTextRecognitionModel(const QString& value, bool translate);
     void applyTextTargetLanguage(const QString& language);
     // Catalog discovery belongs to the selector, independently of translation job readiness.
     void requestTextTranslationServices();
@@ -444,6 +446,8 @@ class ScreenshotRecognitionSessionController final : public QObject {
     }
 
     void startTextRecognition(ScreenshotOcrRequestPriority priority);
+    [[nodiscard]] bool canChangeTextRecognitionModel() const;
+    void cancelTextModelRefresh();
     void startTextRender();
     void startTableRecognition();
     void startDocumentRecognition();
@@ -639,6 +643,12 @@ class ScreenshotRecognitionSessionController final : public QObject {
 #endif
     quint64 m_textGeneration = 0;
     quint64 m_textRenderGeneration = 0;
+    struct TextModelRefresh {
+        QString value;
+        quint64 transition;
+        bool translate;
+    };
+    std::optional<TextModelRefresh> m_textModelRefresh;
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
     quint64 m_tableGeneration = 0;
 #endif

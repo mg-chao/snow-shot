@@ -128,6 +128,7 @@ class ScreenshotOcrController final : public QObject {
     void resetTextEditing();
     void applyTextFormatting(const QString& value);
     void applyTextPunctuation(const QString& value);
+    bool applyTextRecognitionModel(const QString& value, bool translate);
     void applyTextTargetLanguage(const QString& language);
     void requestTextTranslationServices();
     void applyTextTranslationService(const QString& service);

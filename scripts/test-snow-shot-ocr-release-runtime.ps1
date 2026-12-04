@@ -85,7 +85,7 @@ $manifest = [ordered]@{
         archive = [ordered]@{ name = 'valid.zip'; size = (Get-Item -LiteralPath $validArchive).Length; sha256 = (Get-FileHash -LiteralPath $validArchive).Hash.ToLowerInvariant(); url = 'https://invalid.invalid/unused' }
         files = @($names | ForEach-Object { [ordered]@{ name = $_; size = $payload.Length; sha256 = $payloadHash } })
     }
-    models = @('extra_small', 'small', 'medium') | ForEach-Object {
+    models = @('extra_small', 'small', 'medium', 'russian_v5', 'korean_v5') | ForEach-Object {
         [ordered]@{ type = $_; id = $modelId; files = @($modelFiles) }
     }
     paragraph_model = [ordered]@{

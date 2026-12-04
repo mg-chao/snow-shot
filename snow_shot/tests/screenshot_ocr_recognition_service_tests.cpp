@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/diagnostics/diagnostics.h"
+#include "../src/presentation/ocr/screenshotocrprotocol.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -366,17 +367,23 @@ void diskBackedEngineCompletesThroughTheQtWorker(bool managedRuntime = false) {
     require(cache.isValid(), "an isolated OCR cache is required");
     auto options =
         managedRuntime ? ScreenshotOcrRecognitionService::Options{} : sourceRuntimeOptions();
-    const QString expectedProcess =
-#ifdef Q_OS_MACOS
-        managedRuntime ? QDir(QCoreApplication::applicationDirPath()).filePath(kWorkerName)
-                       : options.processPath;
-#else
-        managedRuntime ? QDir(QCoreApplication::applicationDirPath())
-                             .filePath(QStringLiteral("assets/ocr/runtimes/1.5.4/windows-x64/"
-                                                      "snow-ocr-process-1.5.4-windows-x64.exe"))
-                       : options.processPath;
-#endif
+    QString expectedProcess = options.processPath;
     if (managedRuntime) {
+        const QDir applicationDir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_MACOS
+        expectedProcess = applicationDir.filePath(kWorkerName);
+#else
+        QFile manifest(applicationDir.filePath(QStringLiteral("assets/ocr/asset-manifest.json")));
+        require(manifest.open(QIODevice::ReadOnly), "the managed OCR manifest must be staged");
+        const auto runtime = QJsonDocument::fromJson(manifest.readAll())
+                                 .object()
+                                 .value(QStringLiteral("runtime"))
+                                 .toObject();
+        expectedProcess = applicationDir.filePath(
+            QStringLiteral("assets/ocr/runtimes/%1/%2/snow-ocr-process-%1-%2.exe")
+                .arg(runtime.value(QStringLiteral("version")).toString(),
+                     runtime.value(QStringLiteral("platform")).toString()));
+#endif
         // Exercise the same trusted offline selection as the app, without a
         // pre-existing user cache or a successful network fallback.
         options.cacheRoot = cache.path();
@@ -1147,9 +1154,17 @@ void packagedBundleRecognizesText(const QString& bundle) {
                                     "packaged OCR geometry must be finite");
                     }
                     text.remove(u' ');
-                    require(text.contains(QStringLiteral("SnowShot12345")) &&
-                                text.contains(QStringLiteral("文字识别")),
-                            "packaged OCR must recognize bilingual text");
+                    if (model == ScreenshotOcrModelType::RussianV5) {
+                        require(text.contains(QStringLiteral("Приветмир")),
+                                "Russian V5 must recognize Cyrillic text");
+                    } else if (model == ScreenshotOcrModelType::KoreanV5) {
+                        require(text.contains(QStringLiteral("안녕하세요")),
+                                "Korean V5 must recognize Hangul text");
+                    } else {
+                        require(text.contains(QStringLiteral("SnowShot12345")) &&
+                                    text.contains(QStringLiteral("文字识别")),
+                                "packaged V6 OCR must recognize bilingual text");
+                    }
                     const auto pid = service.processId();
                     require(pid != 0 && (originalPid == 0 || pid == originalPid),
                             "model switching must retain the packaged process");
@@ -1226,7 +1241,8 @@ void actualOcrCrashAfterInference() {
     const auto bytes = dump.readAll();
     dump.close();
     require(bytes.contains(diagnostics.status().sessionId.toUtf8()) &&
-                bytes.contains("ocr.operation_started") && bytes.contains("1.5.4"),
+                bytes.contains("ocr.operation_started") &&
+                bytes.contains(snow_shot::ocr::protocol::kRuntimeVersion),
             "actual OCR dump retains parent session, operation and runtime version");
     require(diagnostics.flush(), "actual OCR final diagnostics flush");
     diagnostics.shutdown();
@@ -1398,17 +1414,19 @@ void downloadedRuntimeRecognizesText(const QString& archive) {
     ScreenshotOcrAssets assets(assetsOptions);
     bool ready = false;
     QString failure;
-    QObject::connect(&assets, &ScreenshotOcrAssets::ready, &assets,
-                     [&](const ScreenshotOcrResolvedAssets& resolved) {
-                         ready = resolved.valid() && !resolved.offline &&
-                                 resolved.runtimeVersion == QStringLiteral("1.5.4");
-                     });
+    QObject::connect(
+        &assets, &ScreenshotOcrAssets::ready, &assets,
+        [&](const ScreenshotOcrResolvedAssets& resolved) {
+            ready = resolved.valid() && !resolved.offline &&
+                    QFileInfo(archive).fileName().startsWith(
+                        QStringLiteral("snow-ocr-runtime-%1-").arg(resolved.runtimeVersion));
+        });
     QObject::connect(&assets, &ScreenshotOcrAssets::failed, &assets,
                      [&](const QString& error) { failure = error; });
     assets.prepare();
     require(waitUntil([&] { return ready || !failure.isEmpty(); }, 30'000) && ready &&
                 downloads == 4,
-            "managed acquisition must verify and extract the release archive and three models");
+            "managed acquisition must verify the release archive and three Small model files");
     ScreenshotOcrRecognitionService::Options options;
     options.offlineRoot = assetsOptions.offlineRoot;
     options.cacheRoot = assetsOptions.cacheRoot;

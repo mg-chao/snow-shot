@@ -31,7 +31,7 @@ class MacOSOcrAssets(unittest.TestCase):
             path = self.model / name
             path.write_bytes(name.encode())
             files.append(dict(ocr.descriptor(path), url=f'https://example.invalid/{name}'))
-        self.source = dict(runtime=dict(version='1.2.0'), models=[dict(type='small', id='small-id', files=files)])
+        self.source = dict(runtime=dict(version='1.1.0'), models=[dict(type='small', id='small-id', files=files)])
         ocr.atomic_json(self.model / '.complete.json', dict(schema=1, component='small-id'))
         paragraph = self.runtime / 'assets/ocr/models/paragraph-id'
         paragraph.mkdir()
@@ -39,6 +39,7 @@ class MacOSOcrAssets(unittest.TestCase):
         self.source['paragraph_model'] = dict(id='paragraph-id', files=[
             dict(ocr.descriptor(paragraph / 'line2para_1_2-epoch12-signed-1.625.onnx'), url='https://example.invalid/paragraph')])
         ocr.atomic_json(paragraph / '.complete.json', dict(schema=1, component='paragraph-id'))
+        patch.object(ocr, 'worker_version', return_value='1.2.0').start()
         self.run = patch.object(ocr, 'run', return_value='snow-ocr-process 1.2.0 macos-aarch64 protocol 8').start()
         self.addCleanup(patch.stopall)
         original_fetch = ocr.fetch

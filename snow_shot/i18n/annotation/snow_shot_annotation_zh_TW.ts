@@ -795,6 +795,10 @@
             <translation>鍵盤大小</translation>
         </message>
         <message>
+            <source>Korean</source>
+            <translation>韓語</translation>
+        </message>
+        <message>
             <source>LaTeX formula recognition</source>
             <translation>LaTeX 公式辨識</translation>
         </message>
@@ -947,6 +951,18 @@
             <translation>垂直移動選取範圍（按住並拖曳）</translation>
         </message>
         <message>
+            <source>Multilingual</source>
+            <translation>多語言</translation>
+        </message>
+        <message>
+            <source>Multilingual (Accurate)</source>
+            <translation>多語言（精準）</translation>
+        </message>
+        <message>
+            <source>Multilingual (Fast)</source>
+            <translation>多語言（快速）</translation>
+        </message>
+        <message>
             <source>No fill</source>
             <translation>無填滿</translation>
         </message>
@@ -1079,6 +1095,10 @@
             <translation>辨識模型</translation>
         </message>
         <message>
+            <source>Recognition: %1</source>
+            <translation>辨識：%1</translation>
+        </message>
+        <message>
             <source>Record microphone</source>
             <translation>錄製麥克風</translation>
         </message>
@@ -1165,6 +1185,10 @@
         <message>
             <source>Roman numerals</source>
             <translation>羅馬數字</translation>
+        </message>
+        <message>
+            <source>Russian</source>
+            <translation>俄語</translation>
         </message>
         <message>
             <source>Save as file</source>

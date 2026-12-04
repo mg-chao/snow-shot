@@ -349,6 +349,12 @@ ScreenshotOcrController::ScreenshotOcrController(ScreenshotOcrControllerContext 
                 else
                     m_messages->loading(key, message, {}, m_recognitionWindow.data());
             },
+            [this](bool available) {
+                if (auto* toolbar = m_context.overlayCoordinator.toolbar()) {
+                    if (auto* palette = toolbar->palette())
+                        palette->setTextRecognitionModelAvailable(available);
+                }
+            },
         },
         this);
     connect(m_session.get(), &ScreenshotRecognitionSessionController::textEditingChanged, this,
@@ -770,6 +776,10 @@ void ScreenshotOcrController::applyTextTranslationService(const QString& service
 
 void ScreenshotOcrController::applyTextPunctuation(const QString& value) {
     m_session->applyTextPunctuation(value);
+}
+
+bool ScreenshotOcrController::applyTextRecognitionModel(const QString& value, bool translate) {
+    return m_session->applyTextRecognitionModel(value, translate);
 }
 
 bool ScreenshotOcrController::editing() const {

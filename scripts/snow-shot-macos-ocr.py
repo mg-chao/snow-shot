@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'snow_shot/packaging/snow-shot-ocr-asset-manifest.json'
+WORKER_PACKAGE = ROOT / 'snow-crates/crates/snow-ocr-process/Cargo.toml'
 RUNTIME_FILES = ('snow-ocr-process',)
 ARM64_HEADER = bytes.fromhex('cffaedfe0c000001')
 X64_HEADER = bytes.fromhex('cffaedfe07000001')
@@ -296,9 +298,16 @@ def stage_models(manifest, cache, destination, all_models=False):
                     dict(schema=1, component=model['id']))
 
 
+def worker_version():
+    match = re.search(r'^version\s*=\s*"(\d+\.\d+\.\d+)"$', WORKER_PACKAGE.read_text(), re.M)
+    if not match:
+        raise ValueError('The OCR worker package version was not found')
+    return match[1]
+
+
 def runtime_manifest(source, runtime, arch='arm64'):
     architecture = ARCHITECTURES[arch]
-    version = source['runtime']['version']
+    version = worker_version()
     runtime_files = RUNTIME_FILES
     for name in runtime_files:
         path = runtime / name

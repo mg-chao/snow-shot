@@ -410,7 +410,8 @@ class ScreenshotOcrRecognitionService::Impl final {
         }
         if (!deferModelDownload)
             m_tryCachedFallbackAtStartup = false;
-        if (deferModelDownload && configuration.modelType != m_modelType && m_assetManager) {
+        if (deferModelDownload && !screenshotOcrModelIsLanguageSpecific(configuration.modelType) &&
+            configuration.modelType != m_modelType && m_assetManager) {
             if (m_deferredModel != configuration.modelType)
                 probeDeferredModel(configuration.modelType);
             configuration.modelType = m_modelType;
@@ -684,11 +685,13 @@ class ScreenshotOcrRecognitionService::Impl final {
         environment.insert(QStringLiteral("SNOW_SHOT_CRASHPAD_PIPE"), diagnostics.crashPipeName());
         environment.insert(QStringLiteral("SNOW_SHOT_DIAGNOSTICS_SESSION"),
                            diagnostics.status().sessionId);
+        const auto& assets = assetsReady() ? m_assets : m_paragraphAssets;
+        m_childRuntimeVersion = assets.runtimeVersion;
         QMetaObject::invokeMethod(
             m_transport,
-            snow_shot::runtime::trackRuntimeWork(
-                [transport = m_transport, assets = assetsReady() ? m_assets : m_paragraphAssets,
-                 environment]() { transport->start(assets, environment); }),
+            snow_shot::runtime::trackRuntimeWork([transport = m_transport, assets, environment]() {
+                transport->start(assets, environment);
+            }),
             Qt::QueuedConnection);
         QTimer::singleShot(5000, m_owner, [this, valid]() {
             if (valid() && m_transport != nullptr && !processReady() && !processStopping())
@@ -1166,8 +1169,7 @@ class ScreenshotOcrRecognitionService::Impl final {
         if (!takeU8(payload, offset, &ok) || !takeString(payload, offset, &provider) ||
             !takeString(payload, offset, &runtimeVersion) ||
             !takeU32(payload, offset, &protocolVersion) || offset != payload.size() || ok == 0 ||
-            runtimeVersion != QString::fromLatin1(kRuntimeVersion) ||
-            protocolVersion != kProtocolVersion) {
+            runtimeVersion != m_childRuntimeVersion || protocolVersion != kProtocolVersion) {
             processFailed("handshake");
             return;
         }
@@ -1545,6 +1547,9 @@ class ScreenshotOcrRecognitionService::Impl final {
                       "ScreenshotOcrController",
                       "The bundled text recognition runtime is damaged or incompatible. Reinstall "
                       "Snow Shot for this Mac")
+            : m_assetStatus.error == QStringLiteral("ocr_model_requires_new_runtime")
+                ? QCoreApplication::translate("ScreenshotOcrController",
+                                              "Update Snow Shot to use this text recognition model")
                 : QCoreApplication::translate("ScreenshotOcrController",
                                               "Text recognition components could not be prepared");
         const auto failed = m_pending;
@@ -1651,6 +1656,7 @@ class ScreenshotOcrRecognitionService::Impl final {
     int m_runningCount = 0, m_localRenderingCount = 0, m_processContinuations = 0;
     QByteArray m_readBuffer;
     QByteArray m_stderrBuffer;
+    QString m_childRuntimeVersion;
     qint64 m_childPid = 0;
     bool m_stopping = false;
     quint64 m_processGeneration = 0;

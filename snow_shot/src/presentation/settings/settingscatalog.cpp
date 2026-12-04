@@ -3266,6 +3266,10 @@ SettingsItemDefinition ocrModelTypeItem() {
          settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Ultra small V6"))},
         {QStringLiteral("small"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Small V6"))},
         {QStringLiteral("medium"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Medium V6"))},
+        {QStringLiteral("russian_v5"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Russian V5"))},
+        {QStringLiteral("korean_v5"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Korean V5"))},
     };
     payload.binding = SettingsSelectBinding::OcrModelType;
     return {

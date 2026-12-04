@@ -96,8 +96,9 @@ function New-SnowOcrAssetManifest {
     )
     $platform = "windows-$Architecture"
     $template = Get-Content -LiteralPath $TemplatePath -Raw | ConvertFrom-Json
-    if ($template.schema -ne 2 -or $template.default_model -cne 'small' -or $template.models.Count -ne 3) {
-        throw 'The trusted model template must describe schema 2 and all three V6 models.'
+    if ($template.schema -ne 2 -or $template.default_model -cne 'small' -or
+        ($template.models.type -join ',') -cne 'extra_small,small,medium,russian_v5,korean_v5') {
+        throw 'The trusted model template must describe schema 2 and all five recognition models.'
     }
     $archivePathResolved = (Resolve-Path -LiteralPath $ArchivePath).Path
     $zip = [IO.Compression.ZipFile]::OpenRead($archivePathResolved)

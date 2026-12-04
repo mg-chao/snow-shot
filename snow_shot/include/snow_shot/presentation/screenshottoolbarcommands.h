@@ -94,6 +94,7 @@ class ScreenshotToolbarCommandSink {
     virtual void openTextTranslationSettings() {}
     virtual void applyTextFormatting(const QString&) {}
     virtual void applyTextPunctuation(const QString&) {}
+    virtual void applyTextRecognitionModel(const QString&, bool) {}
     virtual void applyTextTargetLanguage(const QString&) {}
     virtual void requestTextTranslationServices() {}
     virtual void applyTextTranslationService(const QString&) {}

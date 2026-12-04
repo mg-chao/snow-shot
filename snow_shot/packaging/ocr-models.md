@@ -1,8 +1,8 @@
-# OCR runtime and V6 models
+# OCR runtime and recognition models
 
 Snow Shot uses CPU inference and optional GPU acceleration through the `simd-paddle-ocr-rs` Git submodule.
-Runtime **1.5.4** uses protocol **8**. Initialize submodules before building;
-the worker alone uses the library's pinned `nightly-2026-09-08` compiler.
+Runtime **1.5.5** uses protocol **8**. Initialize submodules before building.
+The worker alone uses the library's pinned `nightly-2026-09-08` compiler.
 Other Rust packages keep their existing toolchain. The runtime takes verified
 local model paths, borrows child-owned BGR pixels, and returns owned text,
 confidence, and quadrilaterals in original-image coordinates. Orientation
@@ -13,12 +13,18 @@ classification is disabled. The CPU context uses the physical-core budget.
 | Ultra Small V6 | `extra_small` | `ppocrv6-tiny-cd609a1` | `PP-OCRv6/tiny` |
 | Small V6 | `small` | `ppocrv6-small-463ea9f` | `PP-OCRv6/small` |
 | Medium V6 | `medium` | `ppocrv6-medium-f5063c6` | `PP-OCRv6/medium` |
+| Russian V5 | `russian_v5` | `ppocrv5-eslav-bdfaaff` | `PP-OCRv5/mobile` |
+| Korean V5 | `korean_v5` | `ppocrv5-korean-6ec2f5c` | `PP-OCRv5/mobile` |
 
 Small V6 remains the default. The original V6 model files, dictionaries, hashes,
-and cache IDs are unchanged. Saved V4/V5 selections normalize to Small. Obsolete
+and cache IDs are unchanged. Legacy V4/V5 size selections normalize to Small. Obsolete
 DirectML settings have no effect, and existing cached files need no deletion.
 The selected model reports acquisition failure without switching to another model.
 Verified caches are retained and stale activation results are discarded.
+
+The Russian and Korean bundles pair their PP-OCRv5 recognizers with the PP-OCRv6
+Small detector. Both require worker 1.5.5 and use their embedded character
+dictionaries. The language bundles download on demand.
 
 Downloads, extracted runtime files, and packaged assets are verified with SHA-256
 before publication. Normal startup reuses installed assets after checking the
@@ -78,8 +84,10 @@ Windows x64 and ARM64 ZIPs contain exactly the versioned worker executable and
 `runtime-manifest.json`. There are no inference DLLs. The trusted descriptors in
 this directory are generated from the actual built bytes, including archive and
 entry hashes. Preparation creates local artifacts; publication is a release step.
-Keep all earlier published archives unchanged. Publish the exact pinned 1.5.4
-archives before distributing this application revision.
+The published 1.5.4 archives continue to serve V6 during Windows development.
+Before distributing this revision, prepare and validate the 1.5.5 archives on
+native Windows x64 and ARM64, publish those exact archives, and update both
+checked-in runtime descriptors with the hashes from preparation.
 
 ```powershell
 scripts/prepare-snow-shot-ocr-runtime.ps1 -Architecture x64
@@ -119,18 +127,23 @@ Supply verified models as `<model-root>/<cache-id>/<filename>` for real inferenc
 $env:SNOW_TEST_OCR_TEXT_FIXTURE = (Resolve-Path snow_shot/tests/baselines/ocr-model-versions.png).Path
 $test = 'build/windows-msvc-debug/snow_shot/test-bin/Debug/snow-shot-ocr-recognition-service-tests.exe'
 $modelRoot = (Resolve-Path build/ocr-versioned-models).Path
-$worker = (Resolve-Path artifacts/snow-ocr-runtime-1.5.4/snow-ocr-process-1.5.4-windows-x64.exe).Path
+$worker = (Resolve-Path artifacts/snow-ocr-runtime-1.5.5/snow-ocr-process-1.5.5-windows-x64.exe).Path
 & $test "--model-root=$modelRoot" "--worker=$worker"
 & $test "--model-root=$modelRoot" "--worker=$worker" --resident-models
-& $test "--downloaded-runtime=$((Resolve-Path artifacts/snow-ocr-runtime-1.5.4-windows-x64.zip).Path)"
+& $test "--downloaded-runtime=$((Resolve-Path artifacts/snow-ocr-runtime-1.5.5-windows-x64.zip).Path)"
 ```
 
 The downloaded-runtime check copies the prepared archive and models through the
 managed downloader hook, then verifies, extracts and recognizes from a fresh cache
-without requiring publication. Each model must recognize the English/Chinese
-fixture. Also check blank, narrow, and large images, original-image coordinates,
-cancellation, session replacement,
-and hot start. `--validate-model-set <detector> <recognizer>` checks initialization
+without requiring publication. The V6 models use the English/Chinese fixture.
+For a macOS bundle check, pass `--bundle=<Snow Shot.app>` with `--model=russian_v5`
+or `--model=korean_v5` and set `SNOW_TEST_OCR_TEXT_FIXTURE` to `ocr-v5-russian.png`
+or `ocr-v5-korean.png` from `snow_shot/tests/baselines`. Run with an empty cache
+to exercise downloads and add `--offline` to verify cache reuse.
+
+Also check blank, narrow, and large images, original-image coordinates,
+cancellation, session replacement, and hot start.
+`--validate-model-set <detector> <recognizer>` checks initialization
 with a source-built worker. The worker loads the character table from the
 recognizer's ONNX metadata. Released workers that predate embedded character
 loading still require a third dictionary path. Performance measurements require a performance
@@ -159,7 +172,7 @@ worker next to its runtime manifest to exercise the upgrade path.
 
 ## On-demand paragraphs
 
-`paragraph_model` is separate from the three OCR model selections. Its pinned
+`paragraph_model` supplies paragraph grouping for all five OCR model selections. Its pinned
 `line2para_1_2-epoch12-signed-1.625.onnx` (3,061,303 bytes) lives in
 `models/line2para-1-2-956253e`, with the
 same verified publication and completion-marker policy as OCR weights. Online
