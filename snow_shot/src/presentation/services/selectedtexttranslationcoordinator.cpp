@@ -22,8 +22,10 @@ SelectedTextTranslationCoordinator::SelectedTextTranslationCoordinator(
       m_window(new StandaloneTranslationWindow(client, this)),
       m_screenProvider(screenProvider ? std::move(screenProvider)
                                       : [] { return QGuiApplication::screenAt(QCursor::pos()); }) {
+    connect(m_capture, &SelectedTextTranslationController::captureStarted, this,
+            &SelectedTextTranslationCoordinator::beginCapturePresentation);
     connect(m_capture, &SelectedTextTranslationController::textReady, this,
-            [this](const QString& text) { routeText(text, m_standalone, m_screen); });
+            &SelectedTextTranslationCoordinator::finishCapturePresentation);
     connect(
         &configuration, &storage::ConfigurationStore::valuesCommitted, this,
         [this](storage::ConfigurationWriteOrigin origin, const auto& before, const auto& values) {
@@ -34,8 +36,7 @@ SelectedTextTranslationCoordinator::SelectedTextTranslationCoordinator(
                 (!changed(kMasterKey) && !changed(kStandaloneKey))) {
                 return;
             }
-            m_capture->cancel();
-            m_screen.clear();
+            cancelCapture();
             if (!m_configuration.value(kMasterKey).toBool() ||
                 !m_configuration.value(kStandaloneKey).toBool()) {
                 m_window->close();
@@ -47,36 +48,69 @@ SelectedTextTranslationCoordinator::~SelectedTextTranslationCoordinator() {
     shutdown();
 }
 
-void SelectedTextTranslationCoordinator::capture() {
+void SelectedTextTranslationCoordinator::capture(const std::optional<QString>& localSelection) {
     if (m_shutdown || m_capture->pending() || !m_configuration.value(kMasterKey).toBool()) {
         return;
     }
     m_standalone = m_configuration.value(kStandaloneKey).toBool();
     m_screen = m_screenProvider();
-    m_capture->capture();
+    if (!m_standalone && localSelection) {
+        beginCapturePresentation();
+        finishCapturePresentation(*localSelection);
+    } else {
+        m_capture->capture();
+    }
 }
 
 void SelectedTextTranslationCoordinator::presentText(const QString& text) {
     if (m_shutdown || !m_configuration.value(kMasterKey).toBool()) {
         return;
     }
-    routeText(text, m_configuration.value(kStandaloneKey).toBool(), m_screenProvider());
-}
-
-void SelectedTextTranslationCoordinator::routeText(const QString& text, bool standalone,
-                                                   QScreen* screen) {
-    if (m_shutdown) {
-        return;
-    }
-    if (standalone) {
+    cancelCapture();
+    auto* screen = m_screenProvider();
+    if (m_configuration.value(kStandaloneKey).toBool()) {
         m_window->showTranslation(text, screen);
     } else {
         emit mainTranslationRequested(text);
     }
 }
 
+void SelectedTextTranslationCoordinator::beginCapturePresentation() {
+    if (m_standalone) {
+        m_window->beginSelectedTextTranslation(m_screen);
+    } else {
+        emit mainTranslationCaptureStarted();
+    }
+}
+
+void SelectedTextTranslationCoordinator::finishCapturePresentation(const QString& text) {
+    m_screen.clear();
+    if (m_standalone) {
+        m_window->finishSelectedTextTranslation(text);
+    } else {
+        emit mainTranslationCaptureFinished(text);
+    }
+}
+
+void SelectedTextTranslationCoordinator::cancelCapture() {
+    if (!m_capture->pending()) {
+        return;
+    }
+    m_capture->cancel();
+    m_screen.clear();
+    if (m_standalone) {
+        m_window->cancelSelectedTextTranslation();
+    } else {
+        emit mainTranslationCaptureCancelled();
+    }
+}
+
 void SelectedTextTranslationCoordinator::shutdown() {
+    if (m_shutdown) {
+        return;
+    }
     m_shutdown = true;
+    cancelCapture();
     m_capture->shutdown();
     m_window->close();
 }

@@ -5,6 +5,7 @@
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/exporttasks.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
 
@@ -97,6 +98,11 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
     QJsonArray actual;
     for (const auto& entry : metadata) {
         const auto key = entry.toObject().value(QStringLiteral("key")).toString();
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+        if (key == snow_shot::storage::TranslationPageSettings::textFontSizeKey) {
+            continue;
+        }
+#endif
         if (includeEntry(key) && !historyViewModeKeys().contains(key))
             actual.append(entry);
     }
@@ -176,6 +182,31 @@ void historyViewModesAreValidatedAndPersisted() {
     require(reopened.value(keys[0]) == grid && reopened.value(keys[1]) == list,
             "a saved screenshot view is restored independently of the pinned view");
 }
+
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+void translationTextSizeIsValidatedAndPersisted() {
+    using snow_shot::storage::ConfigurationStore;
+    using snow_shot::storage::TranslationPageSettings;
+    const auto& key = TranslationPageSettings::textFontSizeKey;
+    require(ConfigurationSchema::defaultValue(key) == 0 &&
+                ConfigurationSchema::normalize(key, 0).valid &&
+                !ConfigurationSchema::normalize(key, 11).valid &&
+                ConfigurationSchema::normalize(key, 12).valid &&
+                ConfigurationSchema::normalize(key, 48).valid &&
+                !ConfigurationSchema::normalize(key, 49).valid,
+            "translation size supports theme sizing and bounded logical pixels");
+    QTemporaryDir directory;
+    require(directory.isValid(), "translation size requires isolated storage");
+    const QString file = directory.filePath(QStringLiteral("settings.json"));
+    {
+        ConfigurationStore store(file, true, true);
+        require(store.value(key) == 0 && store.setValue(key, 26) && store.flushNow().success,
+                "persist the chosen translation size");
+    }
+    ConfigurationStore reopened(file, true, false);
+    require(reopened.value(key) == 26, "restore the chosen size from disk");
+}
+#endif
 
 void entryReferencesAndCopiesRemainIndependent() {
     const auto& entries = ConfigurationSchema::entries();
@@ -631,6 +662,9 @@ int main(int argc, char** argv) {
 #endif
     publicMetadataMatchesOriginal(before);
     historyViewModesAreValidatedAndPersisted();
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    translationTextSizeIsValidatedAndPersisted();
+#endif
     nativeDefaultsRemainIntact(movies, pictures);
     entryReferencesAndCopiesRemainIndependent();
     desktopToolLayouts();

@@ -1,7 +1,9 @@
 #include "native_window_chrome.h"
 
 #include <QGuiApplication>
+#include <QVariant>
 #include <QWidget>
+#include <QWindow>
 
 #ifdef Q_OS_MACOS
 #include "window_surface_mac_p.h"
@@ -65,6 +67,47 @@ void applyNativeWindowChrome(QWidget* surface, bool minimizeEnabled, bool maximi
   Q_UNUSED(minimizeEnabled)
   Q_UNUSED(maximizeEnabled)
 #endif
+}
+
+void showWindowWithoutActivating(QWidget* surface) {
+#ifdef Q_OS_MACOS
+  if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+    showMacWindowWithoutActivating(surface);
+    return;
+  }
+#elif defined(Q_OS_WIN)
+  if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+    const HWND hwnd =
+        reinterpret_cast<HWND>(surface->winId());  // NOLINT(performance-no-int-to-ptr)
+    auto* window = surface->windowHandle();
+    // Qt copies WA_ShowWithoutActivating when creating a QWidgetWindow. This surface can
+    // already exist, so set and restore the property read by the Windows platform plugin.
+    constexpr auto kShowWithoutActivating = "_q_showWithoutActivating";
+    const QVariant previous = window->property(kShowWithoutActivating);
+    window->setProperty(kShowWithoutActivating, true);
+    if (surface->isMinimized()) {
+      // Qt normally restores a visible minimized window with an activating ShowWindow command.
+      if (IsIconic(hwnd)) {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+      }
+      surface->setWindowState(Qt::WindowNoState);
+    }
+    surface->show();
+    const bool topmost = (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    SetWindowPos(hwnd, topmost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    window->setProperty(kShowWithoutActivating, previous);
+    return;
+  }
+#endif
+
+  const bool previous = surface->testAttribute(Qt::WA_ShowWithoutActivating);
+  surface->setAttribute(Qt::WA_ShowWithoutActivating, true);
+  if (surface->isMinimized()) {
+    surface->setWindowState(surface->windowState() & ~(Qt::WindowMinimized | Qt::WindowActive));
+  }
+  surface->show();
+  surface->setAttribute(Qt::WA_ShowWithoutActivating, previous);
 }
 
 }  // namespace adqt::widgets::detail

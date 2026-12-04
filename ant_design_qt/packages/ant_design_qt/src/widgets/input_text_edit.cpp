@@ -605,11 +605,25 @@ void AdTextEdit::setTextPolicy(AdInputTextPolicy* value) {
   emit textPolicyChanged(textPolicy_.data());
 }
 
+void AdTextEdit::setTextFontPixelSize(int size) {
+  size = std::max(0, size);
+  if (textFontPixelSize_ == size) {
+    return;
+  }
+  textFontPixelSize_ = size;
+  if (size == 0) {
+    viewport()->setFont(QFont{});
+  }
+  updateEditorTextFont(resolvedStyle());
+  updateHeightConstraints();
+  viewport()->update();
+}
+
 QSize AdTextEdit::sizeHint() const {
   const InputVisualStyle style = resolvedStyle();
-  QFontMetrics fm(style.metrics.font);
+  QFontMetrics fm(editorTextFont(style));
   const QMargins contentInsets = detail::input_internal::textControlContentMargins(style);
-  const int lineHeight = visualTextLineHeight(style);
+  const int lineHeight = editorLineHeight(style);
   const int rows =
       std::clamp(minimumVisibleRows_, 1, std::max(minimumVisibleRows_, maximumVisibleRows_));
   const int contentHeight =
@@ -1032,7 +1046,7 @@ void AdTextEdit::updateLayoutMetrics() {
 
   // An externally sized borderless editor can be smaller than a normal form input.
   // Give that limited area to text rather than retaining the form's content padding.
-  const int minimumPaddedHeight = std::max(1, minimumVisibleRows_) * visualTextLineHeight(style) +
+  const int minimumPaddedHeight = std::max(1, minimumVisibleRows_) * editorLineHeight(style) +
                                   contentInsets.top() + contentInsets.bottom();
   if (heightMode_ == HeightMode::FixedGeometry && variant_ == Variant::Borderless &&
       (width() < kMinimumTextAreaWidth || frameRect.height() < minimumPaddedHeight)) {
@@ -1080,7 +1094,7 @@ void AdTextEdit::updateLayoutMetrics() {
 
 void AdTextEdit::updateHeightConstraints() {
   const InputVisualStyle style = resolvedStyle();
-  const int lineHeight = visualTextLineHeight(style);
+  const int lineHeight = editorLineHeight(style);
   const int documentLineHeight = lineHeight;
   const int minRows = std::max(1, minimumVisibleRows_);
   const int maxRows = std::max(minRows, maximumVisibleRows_);
@@ -1190,6 +1204,9 @@ bool AdTextEdit::refreshVisualState(bool geometryChanged) {
   }
   if (document()) {
     document()->setDocumentMargin(0.0);
+    if (textFontPixelSize_ > 0) {
+      updateEditorTextFont(style);
+    }
   }
   applyDocumentLayoutMetrics(style);
 
@@ -1269,6 +1286,34 @@ int AdTextEdit::effectiveCountMax() const {
     return maxLength_;
   }
   return -1;
+}
+
+QFont AdTextEdit::editorTextFont(const InputVisualStyle& style) const {
+  QFont textFont = style.metrics.font;
+  if (textFontPixelSize_ > 0) {
+    textFont.setPixelSize(textFontPixelSize_);
+  }
+  return textFont;
+}
+
+void AdTextEdit::updateEditorTextFont(const InputVisualStyle& style) {
+  const QFont textFont = editorTextFont(style);
+  // Change the document default to preserve character formats and undo history.
+  if (document()->defaultFont() != textFont) {
+    document()->setDefaultFont(textFont);
+  }
+  // QTextEdit paints its placeholder using the viewport font.
+  if (textFontPixelSize_ > 0 && viewport()->font() != textFont) {
+    viewport()->setFont(textFont);
+  }
+}
+
+int AdTextEdit::editorLineHeight(const InputVisualStyle& style) const {
+  if (textFontPixelSize_ == 0) {
+    return visualTextLineHeight(style);
+  }
+  return detail::input_internal::lineHeightForFont(editorTextFont(style)) +
+         textAreaLineHeightDelta(style);
 }
 
 QString AdTextEdit::normalizedText(const QString& text) const {

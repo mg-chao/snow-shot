@@ -1333,6 +1333,16 @@ void AdModal::present() {
 #endif
 }
 
+void AdModal::presentWithoutActivating() {
+  if (!open_) {
+    result_ = DialogCode::Rejected;
+    pendingCloseReason_.reset();
+    setOpenInternal(true, true, false);
+  } else if (overlay_) {
+    detail::showWindowWithoutActivating(overlay_);
+  }
+}
+
 bool AdModal::isOpen() const { return open_; }
 
 void AdModal::setOpen(bool value) {
@@ -2029,9 +2039,17 @@ void AdModal::restackOpenModals(QWidget* ownerWindow) {
   });
 
   for (AdModal* modal : candidates) {
-    if (modal && modal->overlay_) {
-      modal->overlay_->raise();
+    if (!modal || !modal->overlay_) {
+      continue;
     }
+    QWidget* surface = modal->overlay_;
+#ifdef Q_OS_MACOS
+    if (surface->isWindow() && QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+      detail::raiseMacModalSurfaceWithoutActivating(surface);
+      continue;
+    }
+#endif
+    surface->raise();
   }
 }
 
@@ -3443,7 +3461,7 @@ AdModal::VisualStyle AdModal::resolveVisualStyle() const {
   return style;
 }
 
-void AdModal::setOpenInternal(bool value, bool emitSignal) {
+void AdModal::setOpenInternal(bool value, bool emitSignal, bool activate) {
   if (open_ == value) {
     if (open_) {
       ensureOverlay();
@@ -3453,6 +3471,10 @@ void AdModal::setOpenInternal(bool value, bool emitSignal) {
       applyVisualStyle();
       syncOverlayGeometry();
       if (overlay_) {
+        if (!activate) {
+          detail::showWindowWithoutActivating(overlay_);
+          return;
+        }
         overlay_->show();
         restackOpenModals(ownerWindow_ ? ownerWindow_.data() : resolveOwnerWindow());
         if (usesWindowSurface()) {
@@ -3485,18 +3507,26 @@ void AdModal::setOpenInternal(bool value, bool emitSignal) {
         static_cast<ModalOverlayWidget*>(overlay_.data())
             ->setWindowModeModality(windowModality_, ownerWindow_);
       }
-      overlay_->show();
+      if (activate) {
+        overlay_->show();
+      } else {
+        detail::showWindowWithoutActivating(overlay_);
+      }
       registerOpenModal(this);
       if (usesWindowSurface()) {
         syncOverlayGeometry();
-        overlay_->raise();
-        overlay_->activateWindow();
+        if (activate) {
+          overlay_->raise();
+          overlay_->activateWindow();
+        }
       }
-      QWidget* initialFocus = resolveInitialFocusTarget();
-      if (initialFocus) {
-        initialFocus->setFocus(Qt::PopupFocusReason);
-      } else {
-        overlay_->setFocus(Qt::PopupFocusReason);
+      if (activate) {
+        QWidget* initialFocus = resolveInitialFocusTarget();
+        if (initialFocus) {
+          initialFocus->setFocus(Qt::PopupFocusReason);
+        } else {
+          overlay_->setFocus(Qt::PopupFocusReason);
+        }
       }
     }
   } else {

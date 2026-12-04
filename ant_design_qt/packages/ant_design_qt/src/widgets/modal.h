@@ -242,6 +242,7 @@ class AdModal final : public QObject {
   void setWindowAlwaysOnTop(bool value);
   // Open, or restore and activate an already open surface without resetting geometry.
   void present();
+  void presentWithoutActivating();
 
   bool isOpen() const;
   void setOpen(bool value);
@@ -478,7 +479,7 @@ class AdModal final : public QObject {
   void attachFooterWidget(QWidget* widget);
   void clearContentWidget(bool deleteWidget);
   void clearFooterWidget(bool deleteWidget);
-  void setOpenInternal(bool value, bool emitSignal);
+  void setOpenInternal(bool value, bool emitSignal, bool activate = true);
   void requestAccept();
   void requestReject(CloseReason reason, bool ignoreBusy = false);
   bool emitCloseRequestedSafely(CloseReason reason);

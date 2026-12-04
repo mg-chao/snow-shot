@@ -204,6 +204,10 @@
             <source>Translation service</source>
             <translation>翻譯服務</translation>
         </message>
+        <message>
+            <source>Zoom text (%1+Mouse wheel)</source>
+            <translation>縮放文字（%1+滑鼠滾輪）</translation>
+        </message>
     </context>
     <context>
         <name>TranslationService</name>

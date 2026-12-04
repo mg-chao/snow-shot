@@ -2136,7 +2136,11 @@ class ApplicationController::Impl {
         case presentation::GlobalShortcutAction::TranslateSelectedText:
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
             if (storage::ExtendedFeaturesSettings().translationPageEnabled()) {
-                ensureSelectedTextTranslationCoordinator().capture();
+                const auto localSelection =
+                    mainWindow && !storage::ExtendedFeaturesSettings().standaloneTranslationWindow()
+                        ? mainWindow->selectedTextBeforeTranslation()
+                        : std::nullopt;
+                ensureSelectedTextTranslationCoordinator().capture(localSelection);
             }
 #endif
             break;
@@ -2292,6 +2296,26 @@ class ApplicationController::Impl {
                 [this](const QString& text) {
                     if (storage::ExtendedFeaturesSettings().translationPageEnabled()) {
                         ensureMainWindow().showTranslation(text);
+                    }
+                });
+            QObject::connect(
+                selectedTextTranslationCoordinator.get(),
+                &presentation::SelectedTextTranslationCoordinator::mainTranslationCaptureStarted,
+                &q, [this] { ensureMainWindow().beginSelectedTextTranslation(); });
+            QObject::connect(
+                selectedTextTranslationCoordinator.get(),
+                &presentation::SelectedTextTranslationCoordinator::mainTranslationCaptureFinished,
+                &q, [this](const QString& text) {
+                    if (mainWindow) {
+                        mainWindow->finishSelectedTextTranslation(text);
+                    }
+                });
+            QObject::connect(
+                selectedTextTranslationCoordinator.get(),
+                &presentation::SelectedTextTranslationCoordinator::mainTranslationCaptureCancelled,
+                &q, [this] {
+                    if (mainWindow) {
+                        mainWindow->cancelSelectedTextTranslation();
                     }
                 });
             QObject::connect(&app, &QCoreApplication::aboutToQuit,

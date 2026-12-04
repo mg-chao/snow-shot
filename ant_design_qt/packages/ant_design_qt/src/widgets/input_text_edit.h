@@ -8,6 +8,7 @@
 #include "input_policies.h"
 
 class QEnterEvent;
+class QFont;
 class QHideEvent;
 class QLabel;
 class QDropEvent;
@@ -79,6 +80,8 @@ class AdTextEdit final : public QTextEdit {
   void setPlaceholderText(const QString& value);
   QString plainText() const;
   void setPlainText(const QString& value);
+  // Zero uses the theme's text size.
+  void setTextFontPixelSize(int size);
   void setReadOnly(bool value);
 
   int maxLength() const;
@@ -172,6 +175,9 @@ class AdTextEdit final : public QTextEdit {
   void syncAccessibleState();
   Status effectiveStatus() const;
   adqt::widgets::detail::InputVisualStyle resolvedStyle() const;
+  QFont editorTextFont(const adqt::widgets::detail::InputVisualStyle& style) const;
+  void updateEditorTextFont(const adqt::widgets::detail::InputVisualStyle& style);
+  int editorLineHeight(const adqt::widgets::detail::InputVisualStyle& style) const;
   int effectiveCountMax() const;
   QString normalizedText(const QString& text) const;
   int widthAccessoryHint(const detail::InputVisualStyle& style) const;
@@ -183,6 +189,7 @@ class AdTextEdit final : public QTextEdit {
   int maxLength_ = -1;
   quint64 maxLengthGeneration_ = 0;
   bool countVisible_ = false;
+  int textFontPixelSize_ = 0;
   int maximumCharacterCount_ = -1;
   HeightMode heightMode_ = HeightMode::FixedRows;
   int minimumVisibleRows_ = 2;

@@ -6,6 +6,7 @@ class QWindow;
 namespace adqt::widgets::detail {
 
 void applyMacWindowSurfaceChrome(QWidget* surface, bool minimizeEnabled, bool maximizeEnabled);
+void showMacWindowWithoutActivating(QWidget* surface);
 void updateMacWindowSurfaceShadow(QWidget* surface);
 void releaseMacWindowSurfaceCursor(QWindow* surface);
 

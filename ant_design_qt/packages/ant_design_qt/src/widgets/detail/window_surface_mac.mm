@@ -41,6 +41,32 @@ void hideCustomHeaderButton(NSButton* button) {
 }
 } // namespace
 
+void showMacWindowWithoutActivating(QWidget* surface) {
+    surface->winId();
+    auto* window = surface->windowHandle();
+    const bool refusesFocus = window->flags().testFlag(Qt::WindowDoesNotAcceptFocus);
+    const bool guardFocus = !surface->isActiveWindow() && !refusesFocus;
+    if (guardFocus) {
+        // Cocoa's QWidget show path can make the window key. The QWindow hint
+        // keeps it ineligible until the initial native ordering has finished.
+        window->setFlag(Qt::WindowDoesNotAcceptFocus, true);
+    }
+    if (surface->isMinimized()) {
+        surface->setWindowState(surface->windowState() & ~(Qt::WindowMinimized | Qt::WindowActive));
+    }
+    surface->show();
+    auto* view = reinterpret_cast<NSView*>(surface->winId());
+    [view.window orderFrontRegardless];
+    if (guardFocus) {
+        const auto style = view.window.styleMask;
+        window->setFlag(Qt::WindowDoesNotAcceptFocus, false);
+        // Changing the hint re-applies Qt's native flags, including the style mask.
+        if (view.window.styleMask != style) {
+            view.window.styleMask = style;
+        }
+    }
+}
+
 void applyMacWindowSurfaceChrome(QWidget* surface, bool minimizeEnabled, bool maximizeEnabled) {
     auto* view = reinterpret_cast<NSView*>(surface->winId());
     // Keep the native title for window menus and accessibility while the window

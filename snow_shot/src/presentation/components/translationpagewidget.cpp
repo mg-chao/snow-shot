@@ -11,6 +11,7 @@
 #include "snow_shot/presentation/translationpagecontroller.h"
 #include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/settingsadapters.h"
 #include "antd_icons.h"
 #include "widgets/alert.h"
 #include "widgets/button.h"
@@ -43,6 +44,8 @@ namespace {
 using namespace adqt::widgets;
 namespace translation = snow_shot::presentation;
 namespace outlined = adqt::icons::antd::outlined;
+using snow_shot::storage::TranslationPageSettings;
+constexpr auto kZoomModifier = Qt::ControlModifier;
 
 class TranslationTextPolicy final : public AdInputTextPolicy {
   public:
@@ -88,9 +91,10 @@ TranslationPageWidget::TranslationPageWidget(QWidget* parent, SnowShotApiClient*
     if (client == nullptr) {
         client = new SnowShotApiClient(SnowShotApiClient::configuredBaseUrl(), this);
     }
+    auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     m_controller = new translation::TranslationPageController(
-        *client, snow_shot::storage::ApplicationStorage::instance().configuration(),
-        translation::LanguageManager::instance().currentLocale(), this, debounceMilliseconds);
+        *client, configuration, translation::LanguageManager::instance().currentLocale(), this,
+        debounceMilliseconds);
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     m_container = new PageContainerWidget(metric, this);
@@ -221,6 +225,8 @@ TranslationPageWidget::TranslationPageWidget(QWidget* parent, SnowShotApiClient*
             m_copy->setObjectName(QStringLiteral("translationCopy"));
             m_copyClose = m_menu->addItem({});
             m_copyClose->setObjectName(QStringLiteral("translationCopyAndClose"));
+            m_zoomHint = m_menu->addItem({});
+            m_zoomHint->setObjectName(QStringLiteral("translationZoomHint"));
             connect(m_copy, &QAction::triggered, this, [this]() { copyResult(false); });
             connect(m_copyClose, &QAction::triggered, this, [this]() { copyResult(true); });
             retranslateActions();
@@ -233,6 +239,8 @@ TranslationPageWidget::TranslationPageWidget(QWidget* parent, SnowShotApiClient*
             &translation::TranslationPageController::swapLanguages);
     connect(m_source, &AdTextEdit::plainTextChanged, m_controller,
             &translation::TranslationPageController::setSourceText);
+    connect(m_source, &AdTextEdit::plainTextChanged, this,
+            &TranslationPageWidget::cancelSelectedTextCapture);
     connect(m_retry, &AdButton::clicked, m_controller,
             &translation::TranslationPageController::retry);
     connect(m_resultCopy, &AdButton::clicked, this, [this]() { copyResult(false); });
@@ -247,12 +255,19 @@ TranslationPageWidget::TranslationPageWidget(QWidget* parent, SnowShotApiClient*
     connect(&snow_shot::shortcuts::ShortcutDisplayService::instance(),
             &snow_shot::shortcuts::ShortcutDisplayService::displayChanged, this,
             &TranslationPageWidget::retranslateUi);
+    connect(&configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
+            [this](const QString& key, const QJsonValue& value) {
+                if (key == TranslationPageSettings::textFontSizeKey) {
+                    applyTextFontSize(value.toInt());
+                }
+            });
+    applyTextFontSize(configuration.value(TranslationPageSettings::textFontSizeKey).toInt());
     qApp->installEventFilter(this);
     retranslateUi();
     applyTheme(m_scheme);
     m_controller->activate();
     QTimer::singleShot(0, this, [this]() {
-        if (m_active && isVisible()) {
+        if (m_active && isVisible() && !m_selectedTextCapturePending) {
             m_source->setFocus(Qt::OtherFocusReason);
         }
     });
@@ -266,6 +281,7 @@ void TranslationPageWidget::setSourceText(const QString& text) {
     if (!m_active) {
         return;
     }
+    cancelSelectedTextCapture();
     // Use the same Unicode-aware length policy and newline normalization as pasted text.
     const QSignalBlocker blocker(m_source);
     m_source->setPlainText(text);
@@ -274,8 +290,27 @@ void TranslationPageWidget::setSourceText(const QString& text) {
     m_source->setFocus(Qt::OtherFocusReason);
 }
 
+void TranslationPageWidget::beginSelectedTextCapture() {
+    m_selectedTextCapturePending = true;
+}
+
+void TranslationPageWidget::cancelSelectedTextCapture() {
+    m_selectedTextCapturePending = false;
+}
+
+bool TranslationPageWidget::finishSelectedTextCapture(const QString& text) {
+    const bool apply =
+        m_selectedTextCapturePending && m_active && isVisible() && !window()->isMinimized();
+    cancelSelectedTextCapture();
+    if (apply) {
+        setSourceText(text);
+    }
+    return apply;
+}
+
 void TranslationPageWidget::deactivate() {
     m_active = false;
+    cancelSelectedTextCapture();
     m_resultUpdate.stop();
     qApp->removeEventFilter(this);
     dismissPopups();
@@ -291,6 +326,8 @@ void TranslationPageWidget::dismissPopups() {
 }
 
 void TranslationPageWidget::hideEvent(QHideEvent* event) {
+    cancelSelectedTextCapture();
+    m_zoomWheel.reset();
     dismissPopups();
     QWidget::hideEvent(event);
 }
@@ -326,11 +363,22 @@ bool TranslationPageWidget::eventFilter(QObject* watched, QEvent* event) {
     }
     if (m_active && watched == m_source && event->type() == QEvent::InputMethod) {
         auto* input = static_cast<QInputMethodEvent*>(event);
+        if (!input->preeditString().isEmpty() || !input->commitString().isEmpty()) {
+            cancelSelectedTextCapture();
+        }
         m_controller->setComposing(!input->preeditString().isEmpty());
+    }
+    if (m_selectedTextCapturePending && event->type() == QEvent::WindowStateChange &&
+        watched == window() && window()->isMinimized()) {
+        cancelSelectedTextCapture();
     }
     auto* widget = qobject_cast<QWidget*>(watched);
     if (!m_active || !isVisible() || !ownsFocusWidget(widget)) {
         return QWidget::eventFilter(watched, event);
+    }
+    if (event->type() == QEvent::Wheel &&
+        handleZoomWheel(widget, *static_cast<QWheelEvent*>(event))) {
+        return true;
     }
     if (event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride) {
         auto* key = static_cast<QKeyEvent*>(event);
@@ -357,6 +405,34 @@ bool TranslationPageWidget::eventFilter(QObject* watched, QEvent* event) {
         }
     }
     return QWidget::eventFilter(watched, event);
+}
+
+bool TranslationPageWidget::handleZoomWheel(const QWidget* widget, QWheelEvent& event) {
+    if (widget->window() != window() || (widget != this && !isAncestorOf(widget))) {
+        return false;
+    }
+    if (!event.modifiers().testFlag(kZoomModifier)) {
+        m_zoomWheel.reset();
+        return false;
+    }
+    const int steps = m_zoomWheel.consume(event);
+    if (steps != 0) {
+        const int current = m_source->document()->defaultFont().pixelSize();
+        const int size = std::clamp(current + steps, TranslationPageSettings::minimumTextFontSize,
+                                    TranslationPageSettings::maximumTextFontSize);
+        if (size != current) {
+            applyTextFontSize(size);
+            snow_shot::storage::ApplicationStorage::instance().configuration().setValue(
+                TranslationPageSettings::textFontSizeKey, size);
+        }
+    }
+    event.accept();
+    return true;
+}
+
+void TranslationPageWidget::applyTextFontSize(int size) {
+    m_source->setTextFontPixelSize(size);
+    m_result->setTextFontPixelSize(size);
 }
 
 void TranslationPageWidget::updateResult(const QString& text) {
@@ -511,6 +587,12 @@ void TranslationPageWidget::retranslateActions() {
         m_copyClose->setText(
             tr("Copy and close (%1)")
                 .arg(snow_shot::shortcuts::formatShortcutDisplayText(copyCloseBinding)));
+    if (m_zoomHint) {
+        m_zoomHint->setText(
+            tr("Zoom text (%1+Mouse wheel)")
+                .arg(snow_shot::shortcuts::ShortcutDisplayService::instance().modifierText(
+                    kZoomModifier)));
+    }
 }
 
 void TranslationPageWidget::applyTheme(const translation::styles::ThemeColorScheme& scheme) {

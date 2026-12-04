@@ -47,6 +47,15 @@ class ExtendedFeaturesSettings final {
 };
 #endif
 
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+struct TranslationPageSettings {
+    inline static const QString textFontSizeKey =
+        QStringLiteral("interface/translation_text_font_size");
+    static constexpr int minimumTextFontSize = 12;
+    static constexpr int maximumTextFontSize = 48;
+};
+#endif
+
 class TextRecognitionSettings final {
   public:
     [[nodiscard]] QString modelType() const;

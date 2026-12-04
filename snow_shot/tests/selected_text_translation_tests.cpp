@@ -41,6 +41,13 @@ void captureOnlyHandsOffCompletedText() {
     SelectedTextTranslationController controller(std::make_unique<FakeCaptureBackend>(state));
     QString delivered;
     int successes = 0;
+    int openings = 0;
+    QObject::connect(&controller, &SelectedTextTranslationController::captureStarted, &controller,
+                     [&] {
+                         require(state->starts == openings + 1 && controller.pending(),
+                                 "publish presentation after sampling the source");
+                         ++openings;
+                     });
     QObject::connect(
         &controller, &SelectedTextTranslationController::textReady, &controller,
         [&](const QString& text) {
@@ -48,16 +55,17 @@ void captureOnlyHandsOffCompletedText() {
                         idleCount,
                     "capture handoff must retain its memory activity reservation");
             delivered = text;
+            require(openings == successes + 1, "present before handing off text");
             ++successes;
         });
     controller.capture();
     controller.capture();
-    require(state->starts == 1 && successes == 0,
-            "submit immediately without activating a page or replacing a pending capture");
+    require(state->starts == 1 && openings == 1 && successes == 0,
+            "start presentation immediately and ignore duplicate pending triggers");
     require(snow_shot::runtime::RuntimeActivityTracker::shared().snapshot().activeCount > idleCount,
             "pending selected-text capture must block memory trimming");
     waitUntil([&]() { return state->polls > 1; }, "poll pending capture without blocking Qt");
-    require(successes == 0, "pending capture must not navigate or notify");
+    require(successes == 0, "pending capture has no text handoff");
     const QString text =
         QString::fromUtf8("  Selected \xe4\xb8\xad\xe6\x96\x87 \xf0\x9f\x8c\x8d\r\nsecond line  ");
     state->result = {SelectedTextStatus::Selected, text};

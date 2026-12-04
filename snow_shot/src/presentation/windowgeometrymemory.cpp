@@ -76,6 +76,10 @@ void WindowGeometryMemory::restoreMainWindow(const QSize& minimumSize) {
     m_restoreMaximized = fitted.maximized;
 }
 
+void WindowGeometryMemory::deferInitialMaximizationUntilActivation() {
+    m_deferInitialMaximization = m_pendingRestoreGeometry.has_value();
+}
+
 void WindowGeometryMemory::captureAcceptedClose() {
     if (m_widget == nullptr || !m_wasShown) {
         return;
@@ -85,7 +89,7 @@ void WindowGeometryMemory::captureAcceptedClose() {
         return;
     }
     m_closeGeometry = normalGeometry;
-    m_closeGeometryMaximized = m_widget->isMaximized();
+    m_closeGeometryMaximized = m_restoreMaximized || m_widget->isMaximized();
     m_hasCloseGeometry = true;
 }
 
@@ -97,6 +101,10 @@ bool WindowGeometryMemory::eventFilter(QObject* watched, QEvent* event) {
     case QEvent::Show:
         m_wasShown = true;
         applyPendingRestore();
+        break;
+    case QEvent::WindowActivate:
+        if (!m_pendingRestoreGeometry && m_widget->isVisible() && !m_widget->isMinimized())
+            applyPendingMaximization();
         break;
     case QEvent::Move:
     case QEvent::Resize:
@@ -116,7 +124,13 @@ void WindowGeometryMemory::applyPendingRestore() {
     const QRect geometry = *m_pendingRestoreGeometry;
     m_pendingRestoreGeometry.reset();
     m_widget->setGeometry(geometry);
+    if (!m_deferInitialMaximization)
+        applyPendingMaximization();
+}
+
+void WindowGeometryMemory::applyPendingMaximization() {
     if (m_restoreMaximized) {
+        m_restoreMaximized = false;
         m_widget->setWindowState(m_widget->windowState() | Qt::WindowMaximized);
     }
 }
@@ -135,8 +149,8 @@ void WindowGeometryMemory::save() {
     if (m_widget->isVisible()) {
         const QRect normalGeometry = persistableNormalGeometry(*m_widget);
         if (normalGeometry.isValid() && !normalGeometry.isEmpty()) {
-            storage::WindowMemorySettings().setMainWindowGeometry(normalGeometry,
-                                                                  m_widget->isMaximized());
+            storage::WindowMemorySettings().setMainWindowGeometry(
+                normalGeometry, m_restoreMaximized || m_widget->isMaximized());
         }
         return;
     }

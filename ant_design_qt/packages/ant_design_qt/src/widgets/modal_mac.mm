@@ -303,4 +303,13 @@ createMacModalSession(QWidget* surface, QWidget* blocker,
     return std::make_unique<CocoaModalSession>(surface, blocker, std::move(interactionChanged));
 }
 
+void raiseMacModalSurfaceWithoutActivating(QWidget* surface) {
+    if (NSWindow* window = nativeWindow(surface); window.visible) {
+        // QWidget::raise() also activates the application on Cocoa.
+        [window orderFront:window];
+    }
+    QEvent orderChanged(QEvent::ZOrderChange);
+    QApplication::sendEvent(surface, &orderChanged);
+}
+
 } // namespace adqt::widgets::detail

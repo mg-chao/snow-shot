@@ -49,6 +49,8 @@ class SelectedTextTranslationController final : public QObject {
     }
 
   signals:
+    // The backend has sampled the source. The result may still be pending.
+    void captureStarted();
     // Emitted when a capture finishes; text is empty when nothing was retrieved.
     void textReady(const QString& text);
 

@@ -16,5 +16,6 @@ class MacModalSession {
 
 std::unique_ptr<MacModalSession> createMacModalSession(
     QWidget* surface, QWidget* blocker, std::function<void(bool)> interactionChanged);
+void raiseMacModalSurfaceWithoutActivating(QWidget* surface);
 
 }  // namespace adqt::widgets::detail
