@@ -41,6 +41,34 @@ void isolatedContaminationCannotDetermineTheBackground() {
             "isolated perimeter contamination must not select the foreground color");
 }
 
+void darkBubbleWithNearBlackCodeBackground() {
+    QImage source(580, 120, QImage::Format_RGB32);
+    const QColor codeBackground(2, 3, 3);
+    source.fill(Qt::white);
+    {
+        QPainter painter(&source);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Qt::black);
+        painter.drawRoundedRect(QRect(17, 31, 546, 67), 33, 33);
+        painter.fillRect(QRect(170, 47, 363, 38), codeBackground);
+        for (int x = 42; x < 530; x += 24) {
+            painter.fillRect(QRect(x, 54, 4, 22), Qt::white);
+        }
+    }
+    ScreenshotOcrLine line;
+    line.quad = {{34, 50}, {532, 54}, {532, 82}, {34, 78}};
+    ScreenshotOcrPresentation presentation;
+    presentation.lines = {line};
+    prepareScreenshotOcrFillColors(presentation, source, source.rect(), true);
+    const QColor fill = presentation.lines[0].backgroundFillColor;
+    require(fill == codeBackground, "black and near-black panels must outweigh white text ink");
+    QRect crop;
+    const auto rendered = renderScreenshotOcrFilteredImage(source, source.rect(), presentation,
+                                                           Qt::white, 1.0, &crop);
+    require(rendered.pixelColor(QPoint(186, 65) - crop.topLeft()) == codeBackground,
+            "background fill must replace white glyphs with the dark panel color");
+}
+
 void splitBackgroundChoosesDominantPaletteColor() {
     QImage source(160, 100, QImage::Format_RGB32);
     const QColor blue(20, 80, 210), dark(30, 40, 50);
@@ -563,6 +591,7 @@ int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     eraseMarginsAreIndependentOfRecognitionAndCanvasScale();
     isolatedContaminationCannotDetermineTheBackground();
+    darkBubbleWithNearBlackCodeBackground();
     splitBackgroundChoosesDominantPaletteColor();
     backgroundFillNeverBlurs();
     mixedRegionsRetainTheBlurFallback();
