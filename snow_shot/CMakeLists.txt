@@ -1029,6 +1029,8 @@ set(SNOW_SHOT_SETTINGS_SOURCES
     src/presentation/components/screenshothistorypagewidget.cpp
     include/snow_shot/presentation/components/historyentrycard.h
     src/presentation/components/historyentrycard.cpp
+    include/snow_shot/presentation/components/historyentrydragframe.h
+    src/presentation/components/historyentrydragframe.cpp
     include/snow_shot/presentation/components/historyentrygrid.h
     src/presentation/components/historyentrygrid.cpp
     include/snow_shot/presentation/components/historyentrylayout.h
@@ -3110,7 +3112,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-screenshot-history-page-tests --grid-only -platform offscreen)
     add_test(NAME snow-shot-pinned-management-grid-tests
         COMMAND snow-shot-pinned-window-management-page-tests --grid-only -platform offscreen)
+    add_test(NAME snow-shot-pinned-management-list-drag-tests
+        COMMAND snow-shot-pinned-window-management-page-tests --list-drag-only -platform offscreen)
     set_tests_properties(snow-shot-screenshot-history-grid-tests snow-shot-pinned-management-grid-tests
+        snow-shot-pinned-management-list-drag-tests
         PROPERTIES LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 45
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

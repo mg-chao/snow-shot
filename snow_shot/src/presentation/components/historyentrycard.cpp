@@ -6,13 +6,9 @@
 #include "widgets/button.h"
 #include "widgets/checkbox.h"
 #include "widgets/detail/button_rendering.h"
-#include "widgets/image.h"
-
-#include <QApplication>
 #include <QBoxLayout>
 #include <QEvent>
 #include <QLabel>
-#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 
@@ -25,7 +21,7 @@ constexpr int kHorizontalPadding = 18;
 constexpr int kVerticalPadding = 16;
 } // namespace
 
-HistoryEntryCard::HistoryEntryCard(QWidget* parent) : QFrame(parent) {
+HistoryEntryCard::HistoryEntryCard(QWidget* parent) : HistoryEntryDragFrame(parent) {
     setFrameShape(QFrame::NoFrame);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     m_layout = new QBoxLayout(QBoxLayout::LeftToRight, this);
@@ -67,11 +63,6 @@ HistoryEntryCard::HistoryEntryCard(QWidget* parent) : QFrame(parent) {
     }
 }
 
-HistoryEntryCard::~HistoryEntryCard() {
-    if (m_dragOrigin)
-        endDragGesture();
-}
-
 adqt::widgets::AdCheckbox* HistoryEntryCard::selectionCheckbox() const {
     return m_selectionCheckbox;
 }
@@ -107,44 +98,14 @@ void HistoryEntryCard::setPreviewWidget(QWidget* preview) {
     updateResponsiveLayout();
 }
 
-void HistoryEntryCard::setDragImage(adqt::widgets::AdImageLoader* loader, const QUrl& source) {
-    m_dragLoader = loader;
-    m_dragSource = source;
-}
-
 void HistoryEntryCard::mousePressEvent(QMouseEvent* event) {
     QWidget* hit = childAt(event->position().toPoint());
-    if (event->button() == Qt::LeftButton && m_dragLoader && !m_dragSource.isEmpty() &&
-        (!hit || hit == m_details)) {
-        m_dragOrigin = event->globalPosition().toPoint();
-        qApp->installEventFilter(this);
+    if (event->button() == Qt::LeftButton && hasDragImage() && (!hit || hit == m_details)) {
+        beginImageDrag(*event);
         event->accept();
         return;
     }
     QFrame::mousePressEvent(event);
-}
-
-void HistoryEntryCard::endDragGesture() {
-    qApp->removeEventFilter(this);
-    m_dragOrigin.reset();
-    m_dragGesture.reset();
-}
-
-void HistoryEntryCard::loadDragImage() {
-    m_dragGesture = std::make_unique<QObject>();
-    auto* reply = m_dragLoader->load(m_dragSource, {}, m_dragGesture.get());
-    if (!reply)
-        return;
-    const auto ready = [this, reply] {
-        const QImage image = reply->image();
-        reply->deleteLater();
-        if (!image.isNull())
-            emit imageDragRequested(m_dragGesture.get(), image);
-    };
-    if (reply->isFinished())
-        ready();
-    else
-        connect(reply, &adqt::widgets::AdImageReply::finished, m_dragGesture.get(), ready);
 }
 
 void HistoryEntryCard::applyTheme(const styles::ThemeColorScheme& scheme) {
@@ -180,32 +141,10 @@ void HistoryEntryCard::updateBackgroundStyle() {
 }
 
 bool HistoryEntryCard::eventFilter(QObject* watched, QEvent* event) {
-    if (m_dragOrigin) {
-        const auto type = event->type();
-        if ((type == QEvent::MouseButtonRelease &&
-             static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) ||
-            type == QEvent::MouseButtonPress ||
-            ((type == QEvent::ShortcutOverride || type == QEvent::KeyPress) &&
-             static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape) ||
-            (type == QEvent::Hide && watched == this) ||
-            (type == QEvent::WindowDeactivate && watched == window())) {
-            endDragGesture();
-        } else if (type == QEvent::MouseMove) {
-            const auto* mouse = static_cast<QMouseEvent*>(event);
-            if (!mouse->buttons().testFlag(Qt::LeftButton)) {
-                endDragGesture();
-            } else if (!m_dragGesture && m_dragLoader &&
-                       (mouse->globalPosition().toPoint() - *m_dragOrigin).manhattanLength() >=
-                           QApplication::startDragDistance()) {
-                loadDragImage();
-                return false;
-            }
-        }
-    }
     if (watched == parentWidget() && event->type() == QEvent::Resize) {
         updateResponsiveLayout();
     }
-    return QFrame::eventFilter(watched, event);
+    return HistoryEntryDragFrame::eventFilter(watched, event);
 }
 
 void HistoryEntryCard::resizeEvent(QResizeEvent* event) {

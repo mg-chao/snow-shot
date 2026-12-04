@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/components/historyentrygrid.h"
 
 #include "snow_shot/presentation/components/actionpopupmenu.h"
+#include "snow_shot/presentation/components/historyentrydragframe.h"
 #include "snow_shot/presentation/components/historyentryviewport.h"
 
 #include "widgets/checkbox.h"
@@ -9,7 +10,6 @@
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QEnterEvent>
-#include <QFrame>
 #include <QHideEvent>
 #include <QMouseEvent>
 #include <QResizeEvent>
@@ -21,12 +21,12 @@
 
 namespace snow_shot::presentation::components {
 
-class HistoryGridTile final : public QFrame {
+class HistoryGridTile final : public HistoryEntryDragFrame {
   public:
     HistoryGridTile(QWidget* parent, const QString& prefix, const QString& id,
                     adqt::widgets::AdImageLoader* loader, const HistoryEntryGrid::MenuFactory& menu,
                     const HistoryEntryGrid::SelectionChanged& selectionChanged)
-        : QFrame(parent) {
+        : HistoryEntryDragFrame(parent) {
         setObjectName(prefix + QStringLiteral("GridTile"));
         setProperty("recordId", id);
         setCursor(Qt::PointingHandCursor);
@@ -83,6 +83,7 @@ class HistoryGridTile final : public QFrame {
         m_revision = cover.revision;
         m_refreshGeneration = generation;
         m_image->setSource(cover.image.source);
+        setDragImage(m_image->imageLoader(), cover.dragSource);
     }
 
     void setSelected(bool selected) {
@@ -115,33 +116,23 @@ class HistoryGridTile final : public QFrame {
     }
 
     void hideEvent(QHideEvent* event) override {
-        m_coverPressed = false;
         QFrame::hideEvent(event);
         setHovered(false);
     }
 
     void contextMenuEvent(QContextMenuEvent* event) override {
-        m_coverPressed = false;
+        endImageDrag();
         m_popup->openContextMenu(*event);
     }
 
     void mousePressEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && QRectF(rect()).contains(event->position())) {
-            m_coverPressed = true;
+        if (event->button() == Qt::LeftButton && QRectF(rect()).contains(event->position()) &&
+            !QRectF(m_checkbox->geometry()).contains(event->position())) {
+            beginImageDrag(*event, [this] { m_checkbox->click(); });
             event->accept();
             return;
         }
         QFrame::mousePressEvent(event);
-    }
-
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        if (event->button() == Qt::LeftButton && std::exchange(m_coverPressed, false)) {
-            event->accept();
-            if (QRectF(rect()).contains(event->position()))
-                m_checkbox->click();
-            return;
-        }
-        QFrame::mouseReleaseEvent(event);
     }
 
     void resizeEvent(QResizeEvent* event) override {
@@ -189,7 +180,6 @@ class HistoryGridTile final : public QFrame {
     ActionPopupMenu* m_popup = nullptr;
     QPointer<adqt::widgets::AdContextMenu> m_menu;
     bool m_hovered = false;
-    bool m_coverPressed = false;
     std::optional<quint64> m_revision;
     quint64 m_refreshGeneration = 0;
     styles::ThemeColorScheme m_scheme;
@@ -230,6 +220,8 @@ void HistoryEntryGrid::updateVisibleEntries(const QSet<QString>& selected, bool 
                 tile = new HistoryGridTile(m_host, m_namePrefix, id, m_loader, m_createMenu,
                                            m_selectionChanged);
                 tile->applyTheme(m_scheme);
+                connect(tile, &HistoryEntryDragFrame::imageDragRequested, this,
+                        &HistoryEntryGrid::imageDragRequested);
                 connect(tile->image(), &adqt::widgets::AdImage::naturalImageSizeChanged, this,
                         [this, id](const QSize& size) { recordCoverSize(id, size); });
             }

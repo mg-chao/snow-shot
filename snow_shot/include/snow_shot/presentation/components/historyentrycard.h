@@ -1,13 +1,8 @@
 #ifndef SNOW_SHOT_PRESENTATION_COMPONENTS_HISTORYENTRYCARD_H
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_HISTORYENTRYCARD_H
 
+#include "snow_shot/presentation/components/historyentrydragframe.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
-
-#include <QFrame>
-#include <QPointer>
-#include <QUrl>
-#include <memory>
-#include <optional>
 
 class QBoxLayout;
 class QHBoxLayout;
@@ -16,13 +11,12 @@ class QLabel;
 namespace adqt::widgets {
 class AdButton;
 class AdCheckbox;
-class AdImageLoader;
 } // namespace adqt::widgets
 
 namespace snow_shot::presentation::components {
 
 // The common entry surface for Screenshot History and Pin to Screen Management.
-class HistoryEntryCard : public QFrame {
+class HistoryEntryCard : public HistoryEntryDragFrame {
     Q_OBJECT
 
   public:
@@ -30,7 +24,6 @@ class HistoryEntryCard : public QFrame {
     static constexpr int kPreviewHeight = 156;
 
     explicit HistoryEntryCard(QWidget* parent = nullptr);
-    ~HistoryEntryCard() override;
 
     [[nodiscard]] adqt::widgets::AdCheckbox* selectionCheckbox() const;
     [[nodiscard]] QLabel* sourceLabel() const;
@@ -41,13 +34,8 @@ class HistoryEntryCard : public QFrame {
 
     void addAction(adqt::widgets::AdButton* button);
     void setPreviewWidget(QWidget* preview);
-    void setDragImage(adqt::widgets::AdImageLoader* loader, const QUrl& source);
     void applyTheme(const styles::ThemeColorScheme& scheme);
     void updateBackgroundStyle();
-
-  signals:
-    // The gesture is destroyed when the originating press ends or its card disappears.
-    void imageDragRequested(QObject* gesture, const QImage& image);
 
   protected:
     void mousePressEvent(QMouseEvent* event) override;
@@ -57,8 +45,6 @@ class HistoryEntryCard : public QFrame {
 
   private:
     void updateResponsiveLayout();
-    void endDragGesture();
-    void loadDragImage();
 
     QBoxLayout* m_layout = nullptr;
     QWidget* m_details = nullptr;
@@ -68,10 +54,6 @@ class HistoryEntryCard : public QFrame {
     QLabel* m_metadataLabel = nullptr;
     QHBoxLayout* m_actions = nullptr;
     QWidget* m_preview = nullptr;
-    QPointer<adqt::widgets::AdImageLoader> m_dragLoader;
-    QUrl m_dragSource;
-    std::optional<QPoint> m_dragOrigin;
-    std::unique_ptr<QObject> m_dragGesture;
     styles::ThemeColorScheme m_scheme;
 };
 
