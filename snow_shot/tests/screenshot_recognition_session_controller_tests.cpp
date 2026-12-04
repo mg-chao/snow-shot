@@ -1355,7 +1355,7 @@ void originalImagePreviewFollowsTextSessionLifecycle() {
     session.beginTextTranslation();
     require(session.originalImageTranslationActive(), "image translation fixture is active");
     requirePreviewVisible("original-image translation retains the original input preview");
-    session.endTextEditing();
+    session.endTextTranslation();
     require(translationSettings.setOriginalImageTranslationEnabled(false),
             "select translation editor fixture");
     session.beginTextTranslation();
@@ -1827,7 +1827,7 @@ void displayedRecognitionSnapshotPreservesCachedResults() {
                 controller->sourceTextDraft() == QStringLiteral("EditedOCR") &&
                 controller->textDraft() == QStringLiteral("Translated OCR"),
             "restoring cached translation must retain the edited source separately from output");
-    controller->endTextEditing();
+    controller->endTextTranslation();
     require(controller->textDraft() == QStringLiteral("EditedOCR") &&
                 controller->sourceTextDraft() == QStringLiteral("EditedOCR") &&
                 controller->recognitionResultsSnapshot().translatedText != nullptr,

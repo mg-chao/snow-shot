@@ -2994,10 +2994,6 @@
             <translation>在识别和翻译结果旁显示原始图像</translation>
         </message>
         <message>
-            <source>Display translated text in the original image</source>
-            <translation>在原始图像中显示翻译后的文字</translation>
-        </message>
-        <message>
             <source>Distance annotation</source>
             <translation>距离标注</translation>
         </message>
@@ -4026,6 +4022,10 @@
             <translation>在主窗口打开固定到屏幕管理页面</translation>
         </message>
         <message>
+            <source>Open the plain-text editor first when this setting is off</source>
+            <translation>关闭此设置时，先打开纯文本编辑器</translation>
+        </message>
+        <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>在主窗口打开截图历史</translation>
         </message>
@@ -4044,10 +4044,6 @@
         <message>
             <source>Original</source>
             <translation>原始</translation>
-        </message>
-        <message>
-            <source>Original image translation</source>
-            <translation>原图翻译</translation>
         </message>
         <message>
             <source>Other</source>
@@ -5188,6 +5184,10 @@
         <message>
             <source>Show toolbar</source>
             <translation>显示工具栏</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>默认在原图上显示翻译结果</translation>
         </message>
         <message>
             <source>Show window buttons</source>

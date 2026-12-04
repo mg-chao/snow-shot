@@ -893,9 +893,9 @@ int main(int argc, char** argv) {
         require(backend.switchEnabled(copyImageBinding),
                 "translation image copy remains available in text mode");
         session.refreshAll();
-        require(!session.state(layoutId).enabled &&
+        require(session.state(layoutId).enabled &&
                     translation.layoutProcessing() == QStringLiteral("original"),
-                "disabled layout selector retains its choice");
+                "layout is configurable when translations open in the editor");
         require(!backend.applySelectValue(layoutBinding, QStringLiteral("unsupported")),
                 "reject unknown mode");
         require(backend.resetSection(settings::SettingsSectionReset::Translation),

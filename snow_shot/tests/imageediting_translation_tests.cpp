@@ -235,6 +235,18 @@ void editCachedTranslation(const ImageEditingSource& source) {
     session->setTextDraft(QStringLiteral("Edited translation"));
     require(text->toPlainText() == QStringLiteral("Edited translation"),
             "the captured translation document accepts independent edits");
+    editor.palette()->textEditRequested();
+    require(!text && session->originalImageTranslationActive() && editor.dirty(),
+            "closing the editor restores the image and keeps the draft unsaved");
+    editor.palette()->copyRequested();
+    require(QApplication::clipboard()->text() == QStringLiteral("Translated text") &&
+                editor.dirty(),
+            "copying the translated image view keeps the edit unsaved");
+    editor.palette()->textEditRequested();
+    text = editor.canvas()->parentWidget()->findChild<QTextEdit*>();
+    require(text && session->translating() && session->editing() &&
+                text->toPlainText() == QStringLiteral("Edited translation"),
+            "Edit reopens the independent draft");
     editor.palette()->copyRequested();
     require(QApplication::clipboard()->text() == text->toPlainText(),
             "Copy publishes the translation currently displayed in its editor");

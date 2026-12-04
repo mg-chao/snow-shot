@@ -31,7 +31,7 @@ menus, settings, tooltips, accessibility text, and status messages:
 | 图像拼接 | Image stitching | 影像拼接 |
 | 图像分割 | Image splitting | 影像分割 |
 | 文本识别 | Text recognition | 文字辨識 |
-| 原图翻译 | Original image translation | 原圖翻譯 |
+| 默认在原图上显示翻译结果 | Show translation on the original image by default | 預設在原圖上顯示翻譯結果 |
 | 屏幕录制 | Screen recording | 螢幕錄製 |
 | 系统音频 | System audio | 系統音訊 |
 | 全局快捷键 | Global shortcuts | 全域快速鍵 |

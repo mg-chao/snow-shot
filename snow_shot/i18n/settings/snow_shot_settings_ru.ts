@@ -2994,10 +2994,6 @@
             <translation>Показывать исходное изображение рядом с результатами распознавания и перевода</translation>
         </message>
         <message>
-            <source>Display translated text in the original image</source>
-            <translation>Показывать переведённый текст на исходном изображении</translation>
-        </message>
-        <message>
             <source>Distance annotation</source>
             <translation>Измерение расстояния</translation>
         </message>
@@ -4026,6 +4022,10 @@
             <translation>Открыть страницу управления закреплёнными окнами в главном окне</translation>
         </message>
         <message>
+            <source>Open the plain-text editor first when this setting is off</source>
+            <translation>Если этот параметр выключен, сначала открывается текстовый редактор</translation>
+        </message>
+        <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>Открыть историю скриншотов в главном окне</translation>
         </message>
@@ -4044,10 +4044,6 @@
         <message>
             <source>Original</source>
             <translation>Оригинал</translation>
-        </message>
-        <message>
-            <source>Original image translation</source>
-            <translation>Перевод исходного изображения</translation>
         </message>
         <message>
             <source>Other</source>
@@ -5188,6 +5184,10 @@
         <message>
             <source>Show toolbar</source>
             <translation>Показывать панель инструментов</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>По умолчанию показывать перевод на исходном изображении</translation>
         </message>
         <message>
             <source>Show window buttons</source>

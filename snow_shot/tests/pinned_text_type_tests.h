@@ -72,6 +72,11 @@ void pinnedThumbnailExitsTextDisplay() {
 void pinnedTextTypeMenuActivatesSelectedResults() {
     using Access = ScreenshotPinnedWindowTestAccess;
     using snow_shot::storage::PinnedTextType;
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
+    const bool previousCopy = settings.copyTranslationResultsAsImage();
+    const auto restoreCopy =
+        qScopeGuard([&] { settings.setCopyTranslationResultsAsImage(previousCopy); });
+    require(settings.setCopyTranslationResultsAsImage(false), "copy the translated text fixture");
     IdleOcrRecognition recognition;
     auto config = cachedOcrPinConfig(&recognition);
     auto translated = std::make_shared<ScreenshotOcrPresentation>();
@@ -245,12 +250,15 @@ void pinnedTextTypeStartsTranslationAfterRecognition() {
     const snow_shot::storage::ScreenshotTranslationSettings settings;
     const auto priorConfiguration = settings.configuration();
     const bool priorOverlay = settings.originalImageTranslationEnabled();
+    const bool priorCopy = settings.copyTranslationResultsAsImage();
     const auto restoreSettings = qScopeGuard([&] {
         settings.setConfiguration(priorConfiguration);
         settings.setOriginalImageTranslationEnabled(priorOverlay);
+        settings.setCopyTranslationResultsAsImage(priorCopy);
     });
     require(settings.setConfiguration({QStringLiteral("en"), QStringLiteral("zh-Hans"),
-                                       QStringLiteral("general"), QStringLiteral("original")}),
+                                       QStringLiteral("general"), QStringLiteral("original")}) &&
+                settings.setCopyTranslationResultsAsImage(false),
             "configure the local translation fixture");
     for (const bool overlay : {true, false}) {
         require(settings.setOriginalImageTranslationEnabled(overlay),
@@ -318,10 +326,11 @@ void pinnedTextTypeStartsTranslationAfterRecognition() {
                        QStringLiteral("Translated text");
             },
             "display streamed translation");
-        require(window.persistenceSnapshot().recognitionVisible &&
-                    window.persistenceSnapshot().translationVisible && translation->isChecked() &&
+        const auto visibleRecord = window.persistenceSnapshot();
+        require(session->editing() == !overlay && visibleRecord.recognitionVisible == overlay &&
+                    visibleRecord.translationVisible == overlay && translation->isChecked() &&
                     window.findChild<ScreenshotPinnedEditController*>() == nullptr,
-                "both translation presentations persist visibility without opening a toolbar");
+                "the default selects the visible result and on-image visibility is persisted");
         original->trigger();
         server.delta(0, QStringLiteral(" late"));
         server.finish(0);
@@ -348,22 +357,12 @@ void pinnedTextTypeStartsTranslationAfterRecognition() {
             ScreenshotPinnedWindow restored;
             auto* restoredSession = Access::hiddenSelectionOffscreen(restored, restoredConfig);
             Access::finishInitialTextDisplay(restored, restoredConfig.persistedRecognitionVisible);
-            translation_tests::waitUntil(
-                [&] { return server.streams.size() == 2; },
-                "restore the visible translation editor using saved settings");
-            server.delta(1, QStringLiteral("Restored translation"));
-            server.finish(1);
-            translation_tests::waitUntil(
-                [&] {
-                    return !restoredSession->workflowState().value(QStringLiteral("busy")).toBool();
-                },
-                "finish restored translation editor");
-            require(restoredSession->editing() &&
-                        restored.persistenceSnapshot().recognitionVisible &&
+            require(!restoredSession->active(), "restoring a pin leaves the editor closed");
+            Access::toggleTextResults(restored);
+            require(restoredSession->editing() && server.streams.size() == 1 &&
                         restoredSession->recognitionClipboardMimeData()->text() ==
-                            QStringLiteral("Restored translation"),
-                    "the translation editor restores its selection and display visibility "
-                    "independently");
+                            QStringLiteral("Translated text late"),
+                    "the editor can reopen the saved translation without another request");
         }
 
         config.recognitionResults.text = result;
@@ -436,7 +435,7 @@ void pinnedTranslatedTextKeepsWindowCommandsWithoutToolbar() {
             QTimer::singleShot(0, &window, [&] {
                 auto* menu = Access::contextMenu(window);
                 require(menu && menu->isPopupVisible(),
-                        "right-clicking translated text opens the pinned window context menu");
+                        "requesting a context menu from translated text opens the pinned menu");
                 if (hideResults) {
                     auto* display =
                         menu->findChild<QAction*>(QStringLiteral("screenshotPinnedOcrAction"));
@@ -448,7 +447,7 @@ void pinnedTranslatedTextKeepsWindowCommandsWithoutToolbar() {
                 inspected = true;
             });
             const QPoint position = editor->viewport()->rect().center();
-            QContextMenuEvent event(QContextMenuEvent::Mouse, position,
+            QContextMenuEvent event(QContextMenuEvent::Keyboard, position,
                                     editor->viewport()->mapToGlobal(position));
             QApplication::sendEvent(editor->viewport(), &event);
             QApplication::processEvents();
