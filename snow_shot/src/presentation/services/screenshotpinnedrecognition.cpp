@@ -222,14 +222,14 @@ ScreenshotRecognitionResults decodeScreenshotPinnedRecognition(const QByteArray&
                 results.translatedText->lines.push_back(std::move(line));
             }
         }
-        results.translatedText->prepareForRendering();
-        QVector<int> paragraphsToRestore;
+        // Older payloads can contain closed rectangle polygons and match by geometry alone.
+        if (version < 3)
+            results.translatedText->prepareForRendering();
         bool smartMerge = false;
-        if (const auto indices = snow_shot::presentation::ocrTranslationSourceIndices(
-                *results.translatedText, *results.text->presentation, &paragraphsToRestore,
-                &smartMerge)) {
-            for (const int index : paragraphsToRestore)
-                results.translatedText->lines[index].paragraph = true;
+        const auto indices = snow_shot::presentation::restoreOcrTranslationLayout(
+            *results.translatedText, *results.text->presentation, &smartMerge);
+        results.translatedText->prepareForRendering();
+        if (indices) {
             prepareScreenshotOcrTranslationLayout(results.translatedText->lines,
                                                   results.text->presentation->lines, *indices, font,
                                                   smartMerge);

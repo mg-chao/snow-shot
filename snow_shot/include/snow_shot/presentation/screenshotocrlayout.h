@@ -18,6 +18,10 @@ mergeOcrLayout(const QVector<ScreenshotOcrLine>& lines, const QPointF& imageOrig
 [[nodiscard]] std::optional<QVector<QVector<int>>> ocrTranslationSourceIndices(
     const ScreenshotOcrPresentation& translation, const ScreenshotOcrPresentation& source,
     QVector<int>* paragraphsToRestore = nullptr, bool* smartMerge = nullptr);
+// Restore captured layout before preparing the translation's render geometry.
+[[nodiscard]] std::optional<QVector<QVector<int>>>
+restoreOcrTranslationLayout(ScreenshotOcrPresentation& translation,
+                            const ScreenshotOcrPresentation& source, bool* smartMerge);
 } // namespace snow_shot::presentation
 
 #endif

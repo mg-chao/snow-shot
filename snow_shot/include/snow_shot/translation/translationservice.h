@@ -181,6 +181,7 @@ class TranslationJob final : public QObject {
     QString m_effectiveTargetLanguage;
     QString m_translationMode;
     QHash<int, SnowShotApiClient::RequestToken> m_requests;
+    std::shared_ptr<SnowShotApiClient::FreeTranslationJob> m_freeTranslationJob;
     SnowShotTranslationResult m_result;
     State m_state = State::Idle;
     quint64 m_generation = 0;

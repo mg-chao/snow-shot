@@ -402,6 +402,7 @@ void TranslationJob::cancel() {
     if (m_client != nullptr)
         for (auto token : requests)
             m_client->cancel(token);
+    m_freeTranslationJob.reset();
     if (busy()) {
         m_state = State::Cancelled;
         for (auto& unit : m_units) {
@@ -532,6 +533,8 @@ void TranslationJob::pump() {
     if (m_state != State::Streaming || m_client == nullptr)
         return;
     const auto generation = m_generation;
+    if (m_preferences.modelId == freeTranslationId && !m_freeTranslationJob)
+        m_freeTranslationJob = SnowShotApiClient::createFreeTranslationJob();
     const bool builtIn = m_preferences.modelId != freeTranslationId &&
                          !m_client->isCustomModel(m_preferences.modelId) &&
                          !m_client->isTextTranslation(m_preferences.modelId);
@@ -603,7 +606,8 @@ void TranslationJob::pump() {
                             pending.state = State::Failed;
                 }
                 pump();
-            });
+            },
+            m_freeTranslationJob);
         if (token != 0)
             m_requests.insert(group, token);
         else {
@@ -613,6 +617,8 @@ void TranslationJob::pump() {
         }
     }
     if (m_requests.isEmpty()) {
+        if (const auto job = std::exchange(m_freeTranslationJob, {}))
+            m_client->finishFreeTranslationJob(*job);
         m_state = std::any_of(m_units.cbegin(), m_units.cend(),
                               [](const auto& unit) { return unit.state == State::Failed; })
                       ? State::Failed

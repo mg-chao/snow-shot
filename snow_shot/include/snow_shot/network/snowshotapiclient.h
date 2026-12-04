@@ -223,9 +223,14 @@ class SnowShotApiClient final : public QObject {
     [[nodiscard]] RequestToken translateFastBatch(const QStringList& texts, const QString& source,
                                                   const QString& target, QObject* receiver,
                                                   BatchTranslationCompletion completion);
+    struct FreeTranslationJob;
+    // A job groups related Free Translation streams for model health tracking.
+    [[nodiscard]] static std::shared_ptr<FreeTranslationJob> createFreeTranslationJob();
+    void finishFreeTranslationJob(const FreeTranslationJob& job);
     [[nodiscard]] RequestToken streamTranslation(const SnowShotTranslationRequest& request,
                                                  QObject* receiver, TranslationDelta delta,
-                                                 TranslationCompletion completion);
+                                                 TranslationCompletion completion,
+                                                 std::shared_ptr<FreeTranslationJob> job = {});
     [[nodiscard]] RequestToken
     streamImageConversion(const SnowShotImageConversionRequest& request, QObject* receiver,
                           TranslationDelta delta,
@@ -287,6 +292,16 @@ class SnowShotApiClient final : public QObject {
     void pumpCustomChatStreams();
     void pumpBuiltInChatStreams();
     bool retryBuiltInTranslation(RequestToken token, const QJsonObject& problem);
+    void requeueChatStream(RequestToken token, Request& request);
+    enum class FreeTranslationOutcome { Complete, FirstTextTimeout, Unavailable, Deadline, Failed };
+    void recordFreeTranslationOutcome(RequestToken token, Request& request,
+                                      FreeTranslationOutcome outcome);
+    bool tryFreeTranslationFallback(RequestToken token, Request& request,
+                                    FreeTranslationOutcome outcome);
+    void noteFreeTranslationRateLimit(Request& request);
+    bool retryFreeTranslationFailure(RequestToken token, Request& request,
+                                     SnowShotTranslationResult& result, const QJsonObject& problem);
+    bool checkFreeTranslationDeadlines(RequestToken token);
     void startChatStream(RequestToken token, const QByteArray& body);
     void drainChatStream(RequestToken token);
     void completeChatStream(RequestToken token);
@@ -318,6 +333,12 @@ class SnowShotApiClient final : public QObject {
     const snow_shot::CustomAiModelConfiguration* customModel(const QString& id) const;
     QString m_baseUrl;
     QString m_freeTranslationBaseUrl;
+    int m_freeTranslationFirstTextMs = 3'000;
+    int m_freeTranslationDeadlineMs;
+    qint64 m_freeTranslationCooldownUntilMs = -1;
+    quint64 m_freeTranslationHealthGeneration = 0;
+    RequestToken m_freeTranslationProbe = 0;
+    int m_freeTranslationTimeoutStreak = 0;
     quint64 m_serverGeneration = 0;
     quint64 m_chatModelsLocaleGeneration = 0;
     QString m_requestedChatModelsLocale;
