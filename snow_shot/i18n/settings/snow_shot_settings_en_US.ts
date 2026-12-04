@@ -2998,10 +2998,6 @@
             <translation>Display the original image beside recognition and translation results</translation>
         </message>
         <message>
-            <source>Display translated text in the original image</source>
-            <translation>Display translated text in the original image</translation>
-        </message>
-        <message>
             <source>Distance annotation</source>
             <translation>Distance annotation</translation>
         </message>
@@ -4030,6 +4026,10 @@
             <translation>Open the pin to screen management page in the main window</translation>
         </message>
         <message>
+            <source>Open the plain-text editor first when this setting is off</source>
+            <translation>Open the plain-text editor first when this setting is off</translation>
+        </message>
+        <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>Open the screenshot history page in the main window</translation>
         </message>
@@ -4048,10 +4048,6 @@
         <message>
             <source>Original</source>
             <translation>Original</translation>
-        </message>
-        <message>
-            <source>Original image translation</source>
-            <translation>Original image translation</translation>
         </message>
         <message>
             <source>Other</source>
@@ -5192,6 +5188,10 @@
         <message>
             <source>Show toolbar</source>
             <translation>Show toolbar</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>Show translation on the original image by default</translation>
         </message>
         <message>
             <source>Show window buttons</source>

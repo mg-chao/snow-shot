@@ -207,10 +207,12 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void redoTextEdit();
 
     void beginTextEditing();
+    void toggleTextEditing();
     void beginTextTranslation();
     [[nodiscard]] bool activateCachedTextTranslation();
     void synchronizeUiState() const;
     void endTextEditing();
+    void endTextTranslation();
     void openTranslationSettings();
     void resetTextEditing();
     void applyTextFormatting(const QString& value);
@@ -400,7 +402,6 @@ class ScreenshotRecognitionSessionController final : public QObject {
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
         std::shared_ptr<ScreenshotOcrTextEditingSession> translationSession;
         QPointer<snow_shot::translation::TranslationJob> translationJob;
-        bool jobInImage = false;
         QString translationText;
         QString successfulTranslation;
         TranslationStatus translationStatus = TranslationStatus::Absent;
@@ -414,6 +415,13 @@ class ScreenshotRecognitionSessionController final : public QObject {
         QFont overlayLayoutFont;
         snow_shot::storage::ScreenshotTranslationConfiguration translationConfiguration;
         bool hasTranslationConfiguration = false;
+
+        [[nodiscard]] bool supportsTranslationOverlay() const {
+            return !formatted && presentation != nullptr;
+        }
+        [[nodiscard]] TranslationStatus translationResultStatus() const {
+            return supportsTranslationOverlay() ? overlayTranslation.status : translationStatus;
+        }
 #endif
     };
 
@@ -493,18 +501,21 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void applyQrContents(const QStringList& contents);
     void handleTextDocumentChanged(const QString& key);
     void handleTranslationDocumentChanged(const QString& key);
-    void prepareIndependentTranslation(TextCacheEntry& entry, const QString& key);
+    void restoreSourceTextPresentation();
     void prepareFullTextTranslation();
     void startTranslation();
-    bool showOverlayTranslation();
+    bool prepareOverlayTranslation();
     void reportOverlayTranslationFailure();
     void failTranslationPreparation(const QString& message);
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    bool showTranslationEditor();
+    bool presentOverlayTranslation();
     void ensureTranslationDocument(TextCacheEntry& entry, const QString& key);
+    bool refreshOverlayTranslationDraft(const QString& key, bool settled);
     [[nodiscard]] static std::optional<QString>
-    completedTranslationText(const TextCacheEntry& entry, bool inImage);
+    completedTranslationText(const TextCacheEntry& entry);
     [[nodiscard]] bool waitingForFullTextTranslation() const;
-    void finishFullTextTranslation(bool inImage, const QString& error);
+    void finishFullTextTranslation(const QString& error);
     bool eventFilter(QObject* watched, QEvent* event) override;
     bool finishOverlayTranslationLines(snow_shot::translation::TranslationJob* job);
     bool publishOverlayUpdates(const QString& key, ScreenshotOcrPresentation& presentation,
@@ -679,10 +690,10 @@ class ScreenshotRecognitionSessionController final : public QObject {
     bool m_editing = false;
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     bool m_translating = false;
-    bool m_translationInImage = false;
+    bool m_translationEditorOpen = false;
 #else
     static constexpr bool m_translating = false;
-    static constexpr bool m_translationInImage = false;
+    static constexpr bool m_translationEditorOpen = false;
 #endif
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     QPointer<adqt::widgets::AdModal> m_translationSettingsModal;

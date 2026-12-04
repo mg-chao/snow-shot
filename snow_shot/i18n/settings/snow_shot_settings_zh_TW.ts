@@ -2998,10 +2998,6 @@
             <translation>在辨識和翻譯結果旁顯示原始影像</translation>
         </message>
         <message>
-            <source>Display translated text in the original image</source>
-            <translation>在原始影像中顯示翻譯後的文字</translation>
-        </message>
-        <message>
             <source>Distance annotation</source>
             <translation>距離標註</translation>
         </message>
@@ -4030,6 +4026,10 @@
             <translation>在主視窗開啟固定到螢幕管理頁面</translation>
         </message>
         <message>
+            <source>Open the plain-text editor first when this setting is off</source>
+            <translation>關閉此設定時，先開啟純文字編輯器</translation>
+        </message>
+        <message>
             <source>Open the screenshot history page in the main window</source>
             <translation>在主視窗開啟截圖歷史</translation>
         </message>
@@ -4048,10 +4048,6 @@
         <message>
             <source>Original</source>
             <translation>原始</translation>
-        </message>
-        <message>
-            <source>Original image translation</source>
-            <translation>原圖翻譯</translation>
         </message>
         <message>
             <source>Other</source>
@@ -5192,6 +5188,10 @@
         <message>
             <source>Show toolbar</source>
             <translation>顯示工具列</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>預設在原圖上顯示翻譯結果</translation>
         </message>
         <message>
             <source>Show window buttons</source>

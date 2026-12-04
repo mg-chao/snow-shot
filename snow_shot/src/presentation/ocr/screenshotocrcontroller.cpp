@@ -732,12 +732,16 @@ void ScreenshotOcrController::beginTextEditing() {
     m_session->beginTextEditing();
 }
 
+void ScreenshotOcrController::toggleTextEditing() {
+    m_session->toggleTextEditing();
+}
+
 void ScreenshotOcrController::beginTextTranslation() {
     m_session->beginTextTranslation();
 }
 
-void ScreenshotOcrController::endTextEditing() {
-    m_session->endTextEditing();
+void ScreenshotOcrController::endTextTranslation() {
+    m_session->endTextTranslation();
 }
 
 void ScreenshotOcrController::openTranslationSettings() {

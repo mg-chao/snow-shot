@@ -17838,7 +17838,7 @@ void pinnedRecognitionSaveSnapshotsAndRoutesOffscreen() {
     auto frozen = ScreenshotPinnedWindowTestAccess::imageOutput(window);
     const QImage translated = pixels(frozen);
     require(translated != recognized, "current translation replaces source OCR text");
-    session->endTextEditing();
+    session->endTextTranslation();
     require(pixels(frozen) == translated,
             "later display changes cannot alter prepared save artifact");
     session->beginTextEditing();
@@ -17910,7 +17910,7 @@ void pinnedRecognitionSaveSnapshotsAndRoutesOffscreen() {
     QObject::connect(&accept, &QTimer::timeout, &window, [&] {
         for (QWidget* widget : QApplication::topLevelWidgets()) {
             if (auto* dialog = qobject_cast<QFileDialog*>(widget)) {
-                session->endTextEditing();
+                session->endTextTranslation();
                 dialog->selectFile(directory.filePath(QStringLiteral("native.png")));
                 QMetaObject::invokeMethod(dialog, "accept", Qt::DirectConnection);
             }

@@ -51,9 +51,9 @@ QString text(const char* source) {
 }
 } // namespace
 
-adqt::widgets::AdModal* createScreenshotTranslationSettingsDialog(
-    translation::TranslationService& service, QWidget* owner, QObject* parent,
-    std::function<void(bool)> displayModeChanged, Qt::WindowModality modality) {
+adqt::widgets::AdModal*
+createScreenshotTranslationSettingsDialog(translation::TranslationService& service, QWidget* owner,
+                                          QObject* parent, Qt::WindowModality modality) {
     using namespace adqt::widgets;
     const QPointer<translation::TranslationService> liveService(&service);
     auto* modal = modal_window::create(parent, owner, {.windowModality = modality});
@@ -136,7 +136,8 @@ adqt::widgets::AdModal* createScreenshotTranslationSettingsDialog(
             QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog",
                               "Language detection confidence threshold"),
             QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog", "Translation service"),
-            QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog", "Original image translation")};
+            QT_TRANSLATE_NOOP("ScreenshotTranslationSettingsDialog",
+                              "Show translation on the original image by default")};
         fields::FormField* const fieldControllers[] = {
             sourceField.field,          targetField.field,
             secondaryTargetField.field, confidenceThresholdField.field,
@@ -300,10 +301,6 @@ adqt::widgets::AdModal* createScreenshotTranslationSettingsDialog(
                                             "previous selections were restored"));
             error->show();
             return;
-        }
-        if (changed && displayModeChanged) {
-            displayModeChanged(true);
-            displayModeChanged(false);
         }
         for (auto* field : {sourceField.field, targetField.field, secondaryTargetField.field,
                             confidenceThresholdField.field, modelsField.field, imageField.field})

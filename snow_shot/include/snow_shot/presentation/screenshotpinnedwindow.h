@@ -642,7 +642,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void initializeTextType(const Config& config);
     void updateTextType(snow_shot::storage::PinnedTextType type);
     void setTextType(snow_shot::storage::PinnedTextType type);
-    void activateSelectedTextResults();
+    void activateSelectedTextResults(bool restoreTranslationOverlay = false);
     void completePendingTextTranslation();
     void ensureRecognitionProviders();
     void deactivateRecognition();

@@ -2283,8 +2283,9 @@ SettingsItemDefinition pinIgnoredExportImageProcessingItem() {
 SettingsItemDefinition originalImageTranslationItem() {
     return switchItem(
         QStringLiteral("translation.original-image"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Original image translation"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Display translated text in the original image"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Show translation on the original image by default"),
+        QT_TRANSLATE_NOOP("SettingsCatalog",
+                          "Open the plain-text editor first when this setting is off"),
         QStringLiteral("screenshot_translation/original_image_translation"),
         SettingsSwitchBinding::OriginalImageTranslation);
 }

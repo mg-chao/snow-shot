@@ -1402,12 +1402,8 @@ void ImageEditingWindow::Impl::bindRecognition() {
         current->setShowOriginalImage(false);
         if (!lifetime || !current || current != session)
             return;
-        const bool openEditor = !current->editing() || current->translating();
-        if (current->editing() || current->translating())
-            current->endTextEditing();
-        if (lifetime && current && current == session && openEditor)
-            current->beginTextEditing();
-        if (lifetime && current && current == session)
+        current->toggleTextEditing();
+        if (lifetime && current && current == session && !current->translating())
             host->setActiveTool(Tool::Ocr);
     });
     QObject::connect(palette, &ScreenshotToolPalette::textTranslateRequested, &q, [this] {
@@ -1419,7 +1415,7 @@ void ImageEditingWindow::Impl::bindRecognition() {
         if (!lifetime || !current || current != session)
             return;
         if (current->translating()) {
-            current->endTextEditing();
+            current->endTextTranslation();
             if (lifetime && current && current == session)
                 host->setActiveTool(Tool::Ocr);
         } else {
@@ -1552,9 +1548,11 @@ bool ImageEditingWindow::Impl::exportContent(ExportOperation operation,
             return false;
         }
         // Copying a preview can publish just one selection of a larger editable result.
-        auto checkpoint = std::make_shared<QByteArray>(intent == ScreenshotRecognitionCopy::Result
-                                                           ? recognitionCheckpoint(recognition)
-                                                           : QByteArray{});
+        auto checkpoint =
+            std::make_shared<QByteArray>(intent == ScreenshotRecognitionCopy::Result &&
+                                                 !recognition->originalImageTranslationActive()
+                                             ? recognitionCheckpoint(recognition)
+                                             : QByteArray{});
         const bool ocrOverlay =
             recognition->mode() == Session::Mode::Text && !recognition->editing();
         const auto draft = ocrOverlay ? recognition->textDraft() : QString{};

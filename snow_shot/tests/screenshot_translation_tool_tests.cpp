@@ -293,6 +293,19 @@ void copyAfterRecognitionOwnsCompletion() {
                 session->seedRecognitionResults(std::move(results));
                 session->activate(ScreenshotRecognitionSessionController::Mode::Text);
                 require(session->activateCachedTextTranslation(), "restore screenshot translation");
+                controller.toggleTextEditing();
+                require(session->translating() && session->editing() &&
+                            session->textDraft() == QStringLiteral("Translated result"),
+                        "screenshot Edit opens the current translation");
+                session->setTextDraft(QStringLiteral("Edited result"));
+                controller.toggleTextEditing();
+                require(session->originalImageTranslationActive() &&
+                            session->textDraft() == QStringLiteral("Translated result"),
+                        "screenshot Edit restores the translated overlay");
+                controller.toggleTextEditing();
+                require(session->textDraft() == QStringLiteral("Edited result"),
+                        "screenshot Edit reopens its translation draft");
+                controller.toggleTextEditing();
                 const snow_shot::storage::ScreenshotTranslationSettings settings;
                 require(settings.setCopyTranslationResultsAsImage(true), "enable image copying");
                 const int previousEnded = ended;

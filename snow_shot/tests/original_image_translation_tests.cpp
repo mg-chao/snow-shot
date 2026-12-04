@@ -512,7 +512,8 @@ void customModelPageAndScreenshotParity(bool originalImage) {
     require(apiSettings.setCustomModels({model}), "configure cross-view custom model");
     configureTranslation(originalImage, model.selectionId());
     SnowShotApiClient api(server.url());
-    SessionProbe screenshot(&api, 1);
+    ScreenshotRecognitionWindow window({});
+    SessionProbe screenshot(&api, 1, QStringLiteral("image"), false, nullptr, nullptr, &window);
     snow_shot::presentation::TranslationPageController page(
         api, snow_shot::storage::ApplicationStorage::instance().configuration(), QLocale::English,
         nullptr, 0);
@@ -551,12 +552,29 @@ void customModelPageAndScreenshotParity(bool originalImage) {
                 !screenshot.errors.isEmpty() && !screenshot.streaming && server.streams.size() == 2,
             "connection edits clear both completed views without automatic submission");
     page.retry();
-    screenshot.controller->endTextEditing();
+    screenshot.controller->endTextTranslation();
     screenshot.controller->beginTextTranslation();
     server.waitForStreams(4);
     require(server.streams[2].body == server.streams[3].body &&
                 server.streams[2].body.value(QStringLiteral("model")) == model.model,
             "explicit retries in both views use the updated custom connection");
+
+    if (originalImage)
+        screenshot.controller->toggleTextEditing();
+    const QPointer<QTextEdit> editor =
+        window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+    const QPointer<QWidget> spinner =
+        window.findChild<QWidget*>(QStringLiteral("screenshotOcrTranslationSpin"));
+    require(screenshot.controller->editing() && screenshot.streaming && editor &&
+                editor->isReadOnly() && spinner && !spinner->isHidden(),
+            "the translation editor is read-only and shows progress during the retry");
+    model.model = QStringLiteral("replacement-provider-model");
+    require(apiSettings.setCustomModels({model}), "edit the active streaming connection");
+    waitUntil([&] { return !screenshot.streaming; }, "the connection change cancels translation");
+    require(screenshot.controller->translating() && screenshot.controller->editing() && editor &&
+                !editor->isReadOnly() && spinner && spinner->isHidden() &&
+                server.streams.size() == 4,
+            "invalidating the job clears progress and unlocks the open translation editor");
     require(apiSettings.setCustomModels(previousModels), "restore cross-view custom models");
 }
 
@@ -614,7 +632,7 @@ void smartLayoutStreamsParagraphsAndSwitchesModes() {
             "switching back merges source OCR rather than cached translated text");
     server.fail(4);
     waitUntil([&]() { return !session.streaming; }, "merged request fails");
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
     session.controller->beginTextTranslation();
     server.waitForStreams(6);
     require(server.streams[5].text == QStringLiteral("source 0 source 1 source 2"),
@@ -968,7 +986,7 @@ void streamsIndividualBoxesAndKeepsOriginals() {
     session.controller->setTextDraft(QStringLiteral("overwrite"));
     require(session.displayed->lines[0].text == QStringLiteral("first"),
             "editor commands must not change overlay translation");
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
     require(session.displayed == session.source, "leaving translation restores source OCR");
     const auto sourceSnapshot = session.controller->recognitionResultsSnapshot();
     require(sourceSnapshot.text->presentation->lines[0].text == QStringLiteral("source 0") &&
@@ -976,7 +994,7 @@ void streamsIndividualBoxesAndKeepsOriginals() {
             "leaving translation must retain separate source and translation snapshots");
     session.controller->beginTextTranslation();
     require(!session.streaming && server.streams.size() == 6, "reuse completed image translation");
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
     session.controller->beginTextEditing();
     require(session.controller->editing() &&
                 session.controller->textDraft().contains(QStringLiteral("source 0")),
@@ -1035,7 +1053,7 @@ void partialFailuresRetryOnlyFailedBoxes() {
             "failure before a delta should keep the second source box");
     require(session.displayed->lines[2].text == QStringLiteral("source 2"),
             "empty completion should keep the third source box");
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
     session.controller->beginTextTranslation();
     server.waitForStreams(7);
     require(session.displayed->lines[0].text == QStringLiteral("partial") &&
@@ -1093,7 +1111,7 @@ void rateLimitingStopsQueuedBoxesAndRetryPreservesCompletedResults() {
                 session.displayed->lines[boxes - 1].text ==
                     QStringLiteral("source %1").arg(boxes - 1),
             "rate limiting must retain translations and the original text of unsent boxes");
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
     session.controller->beginTextTranslation();
     QStringList expectedRetry{QStringLiteral("source 1")};
     for (int index = accepted; index < boxes; ++index)
@@ -1127,7 +1145,7 @@ void backgroundWorkAndIndependentSessions() {
     server.waitForStreams(3);
     second.controller->beginTextTranslation();
     server.waitForStreams(6);
-    first.controller->endTextEditing();
+    first.controller->endTextTranslation();
     require(first.streaming && first.displayed == first.source && !first.overlayState,
             "returning to OCR must preserve translation busy state and source display");
     first.controller->deactivate();
@@ -1155,7 +1173,7 @@ void backgroundFailuresAreReportedOnReturn() {
     SessionProbe session(&api, 1);
     session.controller->beginTextTranslation();
     server.waitForStreams(1);
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
     server.fail(0);
     waitUntil([&]() { return !session.streaming; }, "background failure should settle");
     require(session.errors.isEmpty() && session.displayed == session.source,
@@ -1199,8 +1217,9 @@ void translationSettingsSwitchKeepsReadableSize() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
-void confirmingTranslationDisplayModeRestartsTranslation() {
+void confirmingTranslationDisplayPreferenceAppliesOnNextActivation() {
     configureTranslation();
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
     QWidget owner;
     TranslationServer server;
     SnowShotApiClient api(server.url());
@@ -1223,78 +1242,136 @@ void confirmingTranslationDisplayModeRestartsTranslation() {
     };
 
     changeMode(false, false);
-    require(session.overlayState && server.streams.size() == 2,
-            "Cancel must preserve the active translation and its requests");
+    require(settings.originalImageTranslationEnabled() && session.overlayState &&
+                server.streams.size() == 2,
+            "Cancel preserves the saved default and the active requests");
     changeMode(false, true);
-    require(session.controller->translating() && session.controller->editing() &&
-                !session.overlayState,
-            "confirming disabled original image translation must immediately show the editor");
-    server.waitForStreams(3);
-    require(server.streams[2].text == QStringLiteral("source 0\nsource 1"),
-            "confirming editor mode must retranslate the full source text");
+    require(!settings.originalImageTranslationEnabled() && session.controller->translating() &&
+                !session.controller->editing() && session.overlayState && session.streaming &&
+                server.streams.size() == 2,
+            "changing the default takes effect on the next activation");
     for (int index = 0; index < 2; ++index) {
-        waitUntil([&]() { return server.disconnected(index); },
-                  "confirming a mode change must cancel old overlay streams");
-    }
-    server.delta(2, QStringLiteral("whole translation"));
-    server.finish(2);
-    waitUntil([&]() { return !session.streaming; }, "complete editor translation");
-    changeMode(true, true);
-    require(session.controller->translating() && !session.controller->editing() &&
-                session.overlayState,
-            "confirming enabled original image translation must immediately show the overlay");
-    server.waitForStreams(5);
-    for (int index = 3; index < 5; ++index) {
-        server.delta(index, QStringLiteral("new translation %1").arg(index));
+        server.delta(index, QStringLiteral("translated %1").arg(index));
         server.finish(index);
     }
-    waitUntil([&]() { return !session.streaming; }, "complete refreshed overlay translation");
-    require(session.displayed->lines[0].text == QStringLiteral("new translation 3"),
-            "the refreshed overlay must display the new translation");
+    waitUntil([&] { return !session.streaming; }, "complete the original translation streams");
+    session.controller->endTextTranslation();
+    session.controller->beginTextTranslation();
+    require(session.controller->translating() && session.controller->editing() &&
+                !session.overlayState && server.streams.size() == 2 &&
+                session.controller->textDraft() == QStringLiteral("translated 0\ntranslated 1"),
+            "the new default opens the cached translation in the editor");
+    session.controller->setTextDraft(QStringLiteral("Edited translation"));
     changeMode(true, true);
-    require(!session.streaming && server.streams.size() == 5,
-            "confirming unchanged settings must retain the completed translation");
+    require(session.controller->editing() &&
+                session.controller->textDraft() == QStringLiteral("Edited translation"),
+            "saving the next default preserves the active editor and its draft");
+    session.controller->endTextTranslation();
+    session.controller->beginTextTranslation();
+    require(session.overlayState &&
+                session.controller->textDraft() == QStringLiteral("translated 0\ntranslated 1"),
+            "the next activation shows the cached blocks");
+    session.controller->toggleTextEditing();
+    require(session.controller->textDraft() == QStringLiteral("Edited translation") &&
+                server.streams.size() == 2,
+            "reopening the editor restores the draft without another translation");
 }
 
-void invalidationAndModeChangesCancelOldWork() {
+void translationViewSwitchesKeepTheStreamUntilInvalidation() {
     configureTranslation();
     TranslationServer server;
     SnowShotApiClient api(server.url());
-    SessionProbe session(&api, 4);
+    ScreenshotRecognitionWindow window({});
+    SessionProbe session(&api, 4, QStringLiteral("streaming"), false, nullptr, nullptr, &window);
     session.controller->beginTextTranslation();
     server.waitForStreams(4);
-    require(snow_shot::storage::ScreenshotTranslationSettings().setOriginalImageTranslationEnabled(
-                false),
-            "disable original image translation");
-    require(session.overlayState,
-            "changing the toggle must not replace the currently visible view");
-    session.controller->endTextEditing();
-    session.controller->beginTextTranslation();
-    server.waitForStreams(5);
-    require(session.controller->editing() && !session.overlayState &&
-                server.streams.last().text ==
-                    QStringLiteral("source 0\nsource 1\nsource 2\nsource 3"),
-            "disabled mode must use one whole-text editor request");
+    const auto overlay = session.displayed;
+    session.controller->toggleTextEditing();
+    auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+    require(session.controller->translating() && session.controller->editing() &&
+                !session.overlayState && editor != nullptr && editor->isReadOnly(),
+            "the editor can open read-only while the overlay is streaming");
+    server.delta(0, QStringLiteral("translated first box"));
+    waitUntil(
+        [&] { return editor->toPlainText().startsWith(QStringLiteral("translated first box")); },
+        "the draft receives streamed overlay text");
+    session.controller->toggleTextEditing();
+    require(session.overlayState && session.displayed == overlay &&
+                overlay->lines[0].text == QStringLiteral("translated first box") &&
+                session.streaming && server.streams.size() == 4,
+            "closing the editor restores the same streaming blocks");
+    for (int index = 0; index < 4; ++index)
+        require(!server.disconnected(index), "a view switch keeps each active stream");
+    session.controller->invalidate();
     for (int index = 0; index < 4; ++index) {
         waitUntil([&]() { return server.disconnected(index); },
-                  "mode switch should cancel old streams");
+                  "target invalidation cancels the shared streams");
     }
-    server.delta(4, QStringLiteral("whole text"));
-    server.finish(4);
-    waitUntil([&]() { return !session.streaming; }, "legacy translation should complete");
-    require(session.controller->textDraft() == QStringLiteral("whole text"),
-            "retain legacy editor output");
-    session.controller->endTextEditing();
-    configureTranslation();
-    session.controller->beginTextTranslation();
-    server.waitForStreams(9);
-    session.controller->invalidate();
-    for (int index = 5; index < 9; ++index) {
-        waitUntil([&]() { return server.disconnected(index); },
-                  "target invalidation should cancel all streams");
+    require(server.streams.size() == 4 && !session.controller->hasTarget(),
+            "target invalidation never dispatches another translation");
+}
+
+void translationDraftRestoresBothLayouts() {
+    const snow_shot::storage::ScreenshotTranslationSettings settings;
+    for (const bool imageDefault : {false, true}) {
+        for (const bool merge : {false, true}) {
+            configureTranslation(imageDefault);
+            require(settings.setLayoutProcessing(merge ? QStringLiteral("smart_merge")
+                                                       : QStringLiteral("original")),
+                    "choose the translation layout");
+            TranslationServer server;
+            SnowShotApiClient api(server.url());
+            ScreenshotRecognitionWindow window({});
+            SessionProbe session(&api, 3, QStringLiteral("draft"), false, nullptr, nullptr,
+                                 &window);
+            session.controller->beginTextTranslation();
+            require(session.controller->editing() == !imageDefault &&
+                        session.overlayState == imageDefault,
+                    "the preference selects the initial translation view");
+            const int units = merge ? 1 : 3;
+            server.waitForStreams(units);
+            QStringList translated;
+            for (int index = 0; index < units; ++index) {
+                translated.append(QStringLiteral("Translated block %1").arg(index));
+                server.delta(index, translated.back());
+                server.finish(index);
+            }
+            const QString baseline = translated.join(u'\n');
+            waitUntil([&] { return !session.streaming; }, "finish all translation blocks");
+            if (!imageDefault)
+                session.controller->toggleTextEditing();
+            const auto overlay = session.displayed;
+            require(session.overlayState && overlay != session.source &&
+                        overlay->lines.size() == units &&
+                        overlay->lines.front().smartMergeTranslation == merge,
+                    "the translated overlay follows the chosen layout");
+            const auto quad = overlay->lines.front().quad;
+            session.controller->toggleTextEditing();
+            auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
+            require(session.controller->editing() && session.controller->translating() &&
+                        editor != nullptr && !editor->isReadOnly() &&
+                        editor->toPlainText() == baseline,
+                    "Edit shows the completed blocks in the plain-text draft");
+            const auto draft = QStringLiteral("Edited first line\nEdited second line");
+            session.controller->setTextDraft(draft);
+            require(session.controller->recognitionClipboardMimeData()->text() == draft,
+                    "the editor copies the edited draft");
+            session.controller->toggleTextEditing();
+            require(session.overlayState && session.displayed == overlay &&
+                        overlay->lines.front().quad == quad &&
+                        session.controller->recognitionClipboardMimeData()->text() == baseline,
+                    "the image restores the same translated text and geometry");
+            session.controller->toggleTextEditing();
+            require(session.controller->textDraft() == draft, "reopening resumes the draft");
+            session.controller->undoTextEdit();
+            require(session.controller->textDraft() == baseline, "Undo retains the baseline");
+            session.controller->redoTextEdit();
+            require(session.controller->textDraft() == draft, "Redo restores the draft");
+            session.controller->resetTextEditing();
+            require(session.controller->textDraft() == baseline && server.streams.size() == units,
+                    "Reset uses the cache and view changes send no additional requests");
+        }
     }
-    require(server.streams.size() == 9 && !session.controller->hasTarget(),
-            "invalidated translation must never dispatch more requests");
 }
 
 void quickPrimaryTargetRestartsOriginalBlocks() {
@@ -1425,7 +1502,7 @@ void mixedOriginalBoxesShareOneDetectedTarget() {
     originalTexts.sort();
     require(transmittedTexts == originalTexts,
             "original-image translation keeps each complete original block intact");
-    session.controller->endTextEditing();
+    session.controller->endTextTranslation();
 }
 
 void languageChangesRestartAndProviderDestructionCancels() {
@@ -1664,7 +1741,7 @@ void runOriginalImageTranslationTests() {
     customModelPageAndScreenshotParity(false);
     customModelPageAndScreenshotParity(true);
     translationSettingsSwitchKeepsReadableSize();
-    confirmingTranslationDisplayModeRestartsTranslation();
+    confirmingTranslationDisplayPreferenceAppliesOnNextActivation();
     smartLayoutStreamsParagraphsAndSwitchesModes();
     smartLayoutTranslatesVerticalColumnsInReadingOrder();
     sourceSelectionSurvivesOriginalImageTranslation();
@@ -1675,7 +1752,8 @@ void runOriginalImageTranslationTests() {
     rateLimitingStopsQueuedBoxesAndRetryPreservesCompletedResults();
     backgroundWorkAndIndependentSessions();
     backgroundFailuresAreReportedOnReturn();
-    invalidationAndModeChangesCancelOldWork();
+    translationViewSwitchesKeepTheStreamUntilInvalidation();
+    translationDraftRestoresBothLayouts();
     languageChangesRestartAndProviderDestructionCancels();
     emptyFormattedAndPreparationFailures();
     renderSnapshotsAndLateCallbacksStayIsolated();
@@ -1869,9 +1947,10 @@ void runPinnedOriginalImageTranslationTests() {
         require(mime && mime->hasImage() && !mime->hasText() &&
                     qvariant_cast<QImage>(mime->imageData()).size() == background.size(),
                 "pinned translation copies its full rendered image at source resolution");
-        require(content->copyVisibleContentToClipboard() &&
-                    QApplication::clipboard()->mimeData()->hasImage(),
-                "embedded pinned copy uses the shared translation policy");
+        QApplication::clipboard()->setText(QStringLiteral("Before pinned image copy"));
+        require(content->copyVisibleContentToClipboard(), "start embedded pinned image copy");
+        waitUntil([] { return QApplication::clipboard()->mimeData()->hasImage(); },
+                  "embedded pinned copy uses the shared translation policy");
     }
     const auto partialRecord = pinned->persistenceSnapshot();
     const auto partialResults = controller->recognitionResultsSnapshot();
@@ -1900,7 +1979,7 @@ void runPinnedOriginalImageTranslationTests() {
     QCoreApplication::sendEvent(canvas, &zoom);
     waitUntil([&]() { return pinned->currentNativeGeometry().size() != beforeZoom; },
               "pinned translation should remain zoomable during streaming");
-    QContextMenuEvent rotationMenuEvent(QContextMenuEvent::Mouse, QPoint(8, 8),
+    QContextMenuEvent rotationMenuEvent(QContextMenuEvent::Keyboard, QPoint(8, 8),
                                         pinned->mapToGlobal(QPoint(8, 8)));
     QCoreApplication::sendEvent(pinned, &rotationMenuEvent);
     auto* rotationMenu = pinned->findChild<adqt::widgets::AdContextMenu*>(
@@ -2031,7 +2110,7 @@ void runPinnedOriginalImageTranslationTests() {
                 restoredCopied,
                 "a restored translated overlay must be visible and copyable without new requests");
             if (scenario == 1) {
-                QContextMenuEvent drawingMenuEvent(QContextMenuEvent::Mouse, QPoint(8, 8),
+                QContextMenuEvent drawingMenuEvent(QContextMenuEvent::Keyboard, QPoint(8, 8),
                                                    restored->mapToGlobal(QPoint(8, 8)));
                 QCoreApplication::sendEvent(restored, &drawingMenuEvent);
                 auto* drawingMenu = restored->findChild<adqt::widgets::AdContextMenu*>(
@@ -2057,9 +2136,26 @@ void runPinnedOriginalImageTranslationTests() {
                     "opening the toolbar must preserve the active recognition presentation");
             auto* toggle = editor->toolbarWindow()->findChild<adqt::widgets::AdButton*>(
                 QStringLiteral("screenshotOcrTextTranslateButton"));
-            require(toggle != nullptr && toggle->isVisible() && toggle->isEnabled(),
-                    "the toolbar must expose the active translation toggle immediately");
+            auto* editResult = editor->toolbarWindow()->findChild<adqt::widgets::AdButton*>(
+                QStringLiteral("screenshotOcrTextEditButton"));
+            require(toggle != nullptr && toggle->isVisible() && toggle->isEnabled() &&
+                        editResult != nullptr && editResult->isVisible() && editResult->isEnabled(),
+                    "the toolbar exposes Edit and Text translation immediately");
+            const auto baseline = QStringLiteral("translated\nsource 1");
+            const auto draft = QStringLiteral("Edited translation\nDraft second line");
             if (translated) {
+                editResult->click();
+                using ButtonStyle = adqt::widgets::AdButton::ButtonStyle;
+                require(session->translating() && session->editing() &&
+                            editResult->buttonStyle() == ButtonStyle::Solid &&
+                            toggle->buttonStyle() == ButtonStyle::Solid &&
+                            session->textDraft() == baseline,
+                        "both toolbar controls stay active while editing the captured translation");
+                session->setTextDraft(draft);
+                editResult->click();
+                require(session->originalImageTranslationActive() &&
+                            session->recognitionClipboardMimeData()->text() == baseline,
+                        "Edit restores the captured overlay and its original text");
                 toggle->click();
                 require(!session->translating() && session->active() &&
                             session->recognitionClipboardMimeData()->text() ==
@@ -2069,10 +2165,14 @@ void runPinnedOriginalImageTranslationTests() {
                 sourceViewRecord = restored->persistenceSnapshot();
             }
             toggle->click();
-            require(session->originalImageTranslationActive() &&
+            require(session->translating() && session->editing() &&
                         session->recognitionClipboardMimeData()->text() ==
-                            QStringLiteral("translated\nsource 1"),
-                    "translation can be re-enabled from its separate cache without a provider");
+                            (translated ? draft : baseline),
+                    "explicit activation uses the editor default and retains the cached draft");
+            editResult->click();
+            require(session->originalImageTranslationActive() &&
+                        session->recognitionClipboardMimeData()->text() == baseline,
+                    "closing the default editor shows the cached translation on the image");
         }
         require(server.streams.size() == 2, "restoration must not restart translation");
         restored->close();

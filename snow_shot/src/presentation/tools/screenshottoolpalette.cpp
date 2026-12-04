@@ -3443,7 +3443,7 @@ void ScreenshotToolPalette::setTextEditingState(bool available, bool editing, bo
                                                 bool canRedo) {
     m_textResultAvailable = available;
     m_textEditing = editing;
-    m_textEditingAvailable = available && (editing || m_textTranslating);
+    m_textEditingAvailable = available && editing;
     m_textCanUndo = canUndo;
     m_textCanRedo = canRedo;
     if (m_textEditButton != nullptr) {
@@ -3486,7 +3486,8 @@ void ScreenshotToolPalette::setTextTranslationState(bool available, bool transla
     m_textTranslationStreaming = streaming;
     m_textTranslationInImage = translating && originalImage;
     const bool editingLocked = m_textTranslationInImage || (translating && streaming);
-    m_textEditingAvailable = available && (translating || m_textEditing);
+    const bool editorActive = translating ? !originalImage : m_textEditing;
+    m_textEditingAvailable = available && editorActive;
     if (translating) {
         m_textCanUndo = canUndo;
         m_textCanRedo = canRedo;
@@ -3500,8 +3501,7 @@ void ScreenshotToolPalette::setTextTranslationState(bool available, bool transla
         m_jumpToTranslationPageButton->setEnabled(available);
     }
     if (m_textEditButton != nullptr) {
-        setScreenshotToolPaletteButtonActive(m_textEditButton,
-                                             available && !translating && m_textEditing);
+        setScreenshotToolPaletteButtonActive(m_textEditButton, available && editorActive);
     }
     if (m_textFormattingSelect != nullptr) {
         m_textFormattingSelect->setEnabled(available && !editingLocked);

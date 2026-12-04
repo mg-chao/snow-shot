@@ -8923,7 +8923,8 @@ void ocrToolReplacesSelectionActionToolbarContents() {
     targetSelect->setCurrentValue(QStringLiteral("ko"));
     require(targetRequests == 1 && requestedTarget == QStringLiteral("ko"),
             "quick target publishes a primary-language change");
-    require(translate->isEnabled() &&
+    require(edit->isEnabled() && translate->isEnabled() &&
+                edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 translate->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 !reset->isEnabled() && !textSelects.at(0)->isEnabled() &&
                 !textSelects.at(1)->isEnabled() && settings->isEnabled(),
@@ -8934,10 +8935,11 @@ void ocrToolReplacesSelectionActionToolbarContents() {
             "completed translation should expose Reset, history, and text formatting");
     palette.setTextTranslationState(true, true, false, false, false, false, true);
     require(edit->isEnabled() && translate->isEnabled() && settings->isEnabled() &&
+                edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
+                translate->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Solid &&
                 !reset->isEnabled() && !undo->isEnabled() && !redo->isEnabled() &&
                 !formattingSelect->isEnabled() && !punctuationSelect->isEnabled(),
-            "overlay translation should retain source Edit and settings without translation "
-            "editing controls");
+            "the overlay keeps Text translation active and Edit available");
     palette.setTextTranslationState(true, false, false, false, false, false);
     require(edit->buttonStyle() == adqt::widgets::AdButton::ButtonStyle::Text &&
                 edit->accentRole() == adqt::widgets::AdButton::AccentRole::Neutral &&

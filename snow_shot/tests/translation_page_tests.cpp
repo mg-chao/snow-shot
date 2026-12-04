@@ -104,8 +104,8 @@ void additionalLanguageSelectors() {
     settings::BuiltInSettingsBackend backend(shortcuts);
     backend.setTranslationService(&service);
     settings::SettingsRuntimeSession runtime(settings::builtInSettingsRegistry(), backend);
-    auto* modal = snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &page,
-                                                                                     &page, {});
+    auto* modal =
+        snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &page, &page);
     const QList<AdSelect*> selectors{
         child<AdSelect>(page, "translationSourceLanguage"),
         child<AdSelect>(page, "translationTargetLanguage"),
@@ -234,8 +234,8 @@ void sharedServiceSelectors() {
     require(runtime.state(QStringLiteral("translation.secondary-target-language")).acceptedValue ==
                 QStringLiteral("en"),
             "generated settings shows shared secondary default");
-    auto* modal = snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &page,
-                                                                                     &page, {});
+    auto* modal =
+        snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &page, &page);
     int sharedEdits = 0;
     int sharedCommits = 0;
     const auto watchSharedFields = [&](AdModal* editor) {
@@ -385,8 +385,8 @@ void sharedServiceSelectors() {
                 service.preferences().languageDetectionConfidenceThreshold == 80,
             "cancelling a model draft must not commit it or replace shared preferences");
     sharedEdits = 0;
-    modal = snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &page,
-                                                                               &page, {});
+    modal =
+        snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &page, &page);
     watchSharedFields(modal);
     child<AdSelect>(*modal->contentWidget(), "screenshotTranslationService")
         ->setCurrentValue(QStringLiteral("specialist"));
@@ -444,8 +444,8 @@ void screenshotSettingsPreserveFastTranslationDuringDiscovery() {
     require(service.savePreferences(preferences), "save Fast Translation before opening settings");
 
     QWidget owner;
-    auto* modal = snow_shot::presentation::createScreenshotTranslationSettingsDialog(
-        service, &owner, &owner, {});
+    auto* modal =
+        snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &owner, &owner);
     waitUntil([&] { return server.fastCatalogRequests == 1; }, "hold Fast Translation discovery");
     child<AdSelect>(*modal->contentWidget(), "screenshotTranslationTargetLanguage")
         ->setCurrentValue(QStringLiteral("ja"));
@@ -494,7 +494,7 @@ void screenshotSettingsGeometry() {
         SettingsGeometryObserver observer;
         qApp->installEventFilter(&observer);
         auto* modal = snow_shot::presentation::createScreenshotTranslationSettingsDialog(
-            service, &owner, &owner, {});
+            service, &owner, &owner);
         // Drain successive layout and paint requests, including requests posted by a first paint.
         for (int i = 0; i < 8; ++i)
             flushEvents();
@@ -505,7 +505,8 @@ void screenshotSettingsGeometry() {
                 "screenshot settings body fits its content without vertical blank space");
         const auto labels = body->findChildren<QLabel*>(QStringLiteral("ad-form-item-label"));
         require(labels.size() == 6 &&
-                    labels.at(5)->text() == QStringLiteral("Original image translation") &&
+                    labels.at(5)->text() ==
+                        QStringLiteral("Show translation on the original image by default") &&
                     !body->findChild<QWidget*>(
                         QStringLiteral("screenshotTranslationCopyResultsAsImage")),
                 "screenshot settings excludes the main-settings-only image copy option");
@@ -556,8 +557,7 @@ void screenshotSettingsProviderLifetime() {
                                                                           QLocale::English);
     QWidget owner;
     const QPointer<adqt::widgets::AdModal> modal =
-        snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &owner, &owner,
-                                                                           {});
+        snow_shot::presentation::createScreenshotTranslationSettingsDialog(service, &owner, &owner);
     auto* body = modal->contentWidget();
     auto* retry = child<AdButton>(*body, "screenshotTranslationSettingsRetry");
     client.reset();

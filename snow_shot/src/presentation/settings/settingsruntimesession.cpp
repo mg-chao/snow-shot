@@ -785,13 +785,6 @@ void SettingsRuntimeSession::refreshField(const QString& fieldId,
         if (const auto* select =
                 std::get_if<SettingsSelectDefinition>(&descriptor->definition->payload))
             next.enabled = next.enabled && m_backend.selectEnabled(select->binding);
-        if (const auto* select =
-                std::get_if<SettingsSelectDefinition>(&descriptor->definition->payload);
-            select != nullptr &&
-            select->binding == SettingsSelectBinding::TranslationLayoutProcessing) {
-            next.enabled = next.enabled &&
-                           m_backend.switchValue(SettingsSwitchBinding::OriginalImageTranslation);
-        }
         if (descriptor->configurationKey == QStringLiteral("network/http_proxy"))
             next.enabled =
                 next.enabled && m_backend.selectValue(SettingsSelectBinding::Proxy).toString() ==

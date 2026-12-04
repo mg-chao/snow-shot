@@ -121,8 +121,9 @@ class ScreenshotOcrController final : public QObject {
 
     void setShowOriginalImage(bool show);
     void beginTextEditing();
+    void toggleTextEditing();
     void beginTextTranslation();
-    void endTextEditing();
+    void endTextTranslation();
     void openTranslationSettings();
     void resetTextEditing();
     void applyTextFormatting(const QString& value);

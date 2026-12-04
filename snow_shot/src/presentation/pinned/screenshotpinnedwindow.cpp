@@ -5276,11 +5276,11 @@ void ScreenshotPinnedWindow::finishDeferredPresentationSetup(quint64 generation)
     SNOW_SHOT_PIN_PERF_MILESTONE("window.context_menu_ready");
     SNOW_SHOT_PIN_PERF_MILESTONE("window.controls_ready");
     if (std::exchange(m_initialRecognitionVisible, false)) {
-        m_initialTranslationVisible = false;
+        const bool restoreTranslationOverlay = std::exchange(m_initialTranslationVisible, false);
         if (m_recognitionSession != nullptr &&
             (m_recognitionSession->hasTextResult() ||
              m_textType == snow_shot::storage::PinnedTextType::TranslationResults))
-            activateSelectedTextResults();
+            activateSelectedTextResults(restoreTranslationOverlay);
         schedulePersistence();
     }
     scheduleAutomaticTextRecognition();
@@ -5774,10 +5774,10 @@ void ScreenshotPinnedWindow::setTextType(snow_shot::storage::PinnedTextType type
     activateSelectedTextResults();
 }
 
-void ScreenshotPinnedWindow::activateSelectedTextResults() {
+void ScreenshotPinnedWindow::activateSelectedTextResults(bool restoreTranslationOverlay) {
     m_translateAfterRecognition =
         m_textType == snow_shot::storage::PinnedTextType::TranslationResults;
-    m_preferCachedTranslation = true;
+    m_preferCachedTranslation = restoreTranslationOverlay;
     activateRecognitionMode(static_cast<int>(ScreenshotRecognitionSessionController::Mode::Text),
                             std::nullopt);
     completePendingTextTranslation();
@@ -5974,18 +5974,14 @@ void ScreenshotPinnedWindow::updateRecognitionToolbarState() {
 }
 
 void ScreenshotPinnedWindow::handleTextEditingRequested() {
-    updateTextType(snow_shot::storage::PinnedTextType::RecognitionResults);
-    m_translateAfterRecognition = false;
-    if (m_recognitionSession != nullptr) {
-        if (m_recognitionSession->translating()) {
-            m_recognitionSession->endTextEditing();
-            m_recognitionSession->beginTextEditing();
-        } else if (m_recognitionSession->editing()) {
-            m_recognitionSession->endTextEditing();
-        } else {
-            m_recognitionSession->beginTextEditing();
-        }
+    const QPointer<ScreenshotPinnedWindow> lifetime(this);
+    if (m_recognitionSession == nullptr || !m_recognitionSession->translating() ||
+        m_formattedTextAvailable) {
+        m_translateAfterRecognition = false;
+        updateTextType(snow_shot::storage::PinnedTextType::RecognitionResults);
     }
+    if (lifetime && m_recognitionSession != nullptr)
+        m_recognitionSession->toggleTextEditing();
 }
 
 void ScreenshotPinnedWindow::handleTextTranslationRequested() {
@@ -5994,7 +5990,7 @@ void ScreenshotPinnedWindow::handleTextTranslationRequested() {
         if (m_recognitionSession->translating()) {
             updateTextType(snow_shot::storage::PinnedTextType::RecognitionResults);
             m_translateAfterRecognition = false;
-            m_recognitionSession->endTextEditing();
+            m_recognitionSession->endTextTranslation();
         } else {
             updateTextType(snow_shot::storage::PinnedTextType::TranslationResults);
             m_recognitionSession->beginTextTranslation();

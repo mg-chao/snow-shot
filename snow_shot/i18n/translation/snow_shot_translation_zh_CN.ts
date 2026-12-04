@@ -31,10 +31,6 @@
             <translation>确定</translation>
         </message>
         <message>
-            <source>Original image translation</source>
-            <translation>原图翻译</translation>
-        </message>
-        <message>
             <source>Primary target language</source>
             <translation>主要目标语言</translation>
         </message>
@@ -45,6 +41,10 @@
         <message>
             <source>Secondary target language</source>
             <translation>次要目标语言</translation>
+        </message>
+        <message>
+            <source>Show translation on the original image by default</source>
+            <translation>默认在原图上显示翻译结果</translation>
         </message>
         <message>
             <source>Source language</source>

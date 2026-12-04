@@ -397,26 +397,19 @@ void copyingCompletedTranslations() {
             require(openCopy && openCopy->isEnabled(),
                     "the open batch menu starts with the completed overlay available");
             Access::toggleTextResults(translated);
-            translation_tests::waitUntil([&] { return server.streams.size() == 3; },
-                                         "start the editor translation with an overlay cached");
-            translation_tests::waitUntil(
-                [&] { return openCopy && !openCopy->isEnabled(); },
-                "an open batch menu disables copying while the editor translation streams");
-
-            const QString editorText = QStringLiteral("Completed editor translation");
-            server.delta(2, editorText);
-            server.finish(2);
-            translation_tests::waitUntil([&] { return openCopy && openCopy->isEnabled(); },
-                                         "an open batch menu enables copying the editor result");
+            require(session->editing() && session->textDraft() == expected &&
+                        server.streams.size() == 2 && openCopy && openCopy->isEnabled(),
+                    "opening the cached result in the editor keeps batch copy available");
+            session->setTextDraft(QStringLiteral("Edited translation draft"));
             openCopy->trigger();
-            require(clipboard->text() == editorText, "batch copy uses the completed editor result");
+            require(clipboard->text() == expected, "batch copy uses the completed translation");
             batchMenu->dismissPopup();
             Access::toggleTextResults(translated);
             auto& hiddenEditorCopy = action(owner, "CopyTextToClipboardAction");
             clipboard->clear();
             hiddenEditorCopy.trigger();
-            require(!session->active() && clipboard->text() == editorText,
-                    "batch copy uses the last translation view when it is hidden");
+            require(!session->active() && clipboard->text() == expected,
+                    "batch copy keeps using the completed result when the editor is hidden");
 
             translated.hide();
             fixture.add({220, 330}, {320, 180}, [&](auto& config) {
@@ -429,7 +422,7 @@ void copyingCompletedTranslations() {
             require(restoredCopy.isEnabled(),
                     "restoring a completed overlay retains its copy text");
             restoredCopy.trigger();
-            require(clipboard->text() == expected && server.streams.size() == 3,
+            require(clipboard->text() == expected && server.streams.size() == 2,
                     "restored overlay copies its saved translation without a provider");
         }
     }
