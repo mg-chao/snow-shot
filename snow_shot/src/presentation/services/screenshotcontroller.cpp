@@ -4757,10 +4757,7 @@ void ScreenshotController::Impl::uploadSelectionToCloud() {
                     if (!receiver || receiver->m_impl->m_captureEpoch != epoch ||
                         receiver->m_impl->m_cloudUploadGeneration != generation)
                         return;
-                    impl.m_messages->success(
-                        QStringLiteral("cloud-upload"),
-                        QCoreApplication::translate("ScreenshotController",
-                                                    "Uploaded to cloud. Link copied to clipboard"));
+                    impl.cancelCapture();
                 } else if (result.status == ScreenshotCloudUploadResult::Status::Failed) {
                     impl.m_messages->error(QStringLiteral("cloud-upload"), result.error);
                 }

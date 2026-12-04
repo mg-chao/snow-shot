@@ -186,10 +186,6 @@
             <translation>此截圖無法固定到螢幕</translation>
         </message>
         <message>
-            <source>Uploaded to cloud. Link copied to clipboard</source>
-            <translation>已上傳至雲端，連結已複製到剪貼簿</translation>
-        </message>
-        <message>
             <source>Uploading to cloud... %1%</source>
             <translation>正在上傳至雲端… %1%</translation>
         </message>
