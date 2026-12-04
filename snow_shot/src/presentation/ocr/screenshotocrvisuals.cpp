@@ -5,6 +5,7 @@
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 
+#include <QHash>
 #include <QPainter>
 #include <QPolygon>
 #include <QPolygonF>
@@ -28,7 +29,8 @@ constexpr qreal kBackgroundBlendAmount = 0.5;
 // plus an 8 * 8 interior grid. Only four histogram seeds are refined, never all pairs.
 constexpr int kSamplesPerSide = 24;
 constexpr int kInteriorGrid = 8;
-constexpr float kColorRadiusSquared = 0.025f * 0.025f;
+constexpr float kColorRadius = 0.025f;
+constexpr float kColorRadiusSquared = kColorRadius * kColorRadius;
 
 struct BackgroundSample {
     QRgb rgb;
@@ -239,66 +241,61 @@ QRgb dominantColor(const BackgroundSample* samples, int count, const BackgroundS
                     [first](const BackgroundSample& entry) { return entry.rgb == first; })) {
         return first;
     }
-    struct Bin {
+    struct ColorCluster {
         int weight = 0;
-        int r = 0, g = 0, b = 0;
+        std::array<double, 3> sum{};
+
+        void add(const BackgroundSample& sample) {
+            weight += sample.weight;
+            for (std::size_t i = 0; i < sum.size(); ++i) {
+                sum[i] += static_cast<double>(sample.lab[i]) * sample.weight;
+            }
+        }
+
+        std::array<float, 3> center() const {
+            return {static_cast<float>(sum[0] / weight), static_cast<float>(sum[1] / weight),
+                    static_cast<float>(sum[2] / weight)};
+        }
     };
-    std::array<Bin, 4096> histogram{};
+    // Keep each bin narrower than the clustering radius in OKLab. A coarse RGB bin can
+    // combine black and near-black samples whose RGB average is too far from either color.
+    const auto channelBin = [](float value) {
+        const int bin = static_cast<int>(std::floor(value / (kColorRadius / 2.0f)));
+        // Each OKLab coordinate of an sRGB pixel fits in one signed bin byte.
+        return static_cast<quint32>(bin) & 0xffu;
+    };
+    QHash<quint32, ColorCluster> histogram;
+    histogram.reserve(count);
     for (int i = 0; i < count; ++i) {
         const auto& entry = samples[i];
-        const QRgb rgb = entry.rgb;
-        auto& bin = histogram[static_cast<std::size_t>(
-            ((qRed(rgb) >> 4) << 8) | ((qGreen(rgb) >> 4) << 4) | (qBlue(rgb) >> 4))];
-        bin.weight += entry.weight;
-        bin.r += qRed(rgb) * entry.weight;
-        bin.g += qGreen(rgb) * entry.weight;
-        bin.b += qBlue(rgb) * entry.weight;
+        const auto& [lightness, a, b] = entry.lab;
+        const quint32 key = (channelBin(lightness) << 16) | (channelBin(a) << 8) | channelBin(b);
+        histogram[key].add(entry);
     }
-    std::array<int, 4> seeds{-1, -1, -1, -1};
-    for (int i = 0; i < static_cast<int>(histogram.size()); ++i) {
-        if (histogram[static_cast<std::size_t>(i)].weight == 0) {
-            continue;
-        }
-        for (int rank = 0; rank < 4; ++rank) {
-            if (seeds[static_cast<std::size_t>(rank)] < 0 ||
-                histogram[static_cast<std::size_t>(i)].weight >
-                    histogram[static_cast<std::size_t>(seeds[static_cast<std::size_t>(rank)])]
-                        .weight) {
-                for (int move = 3; move > rank; --move) {
-                    seeds[static_cast<std::size_t>(move)] =
-                        seeds[static_cast<std::size_t>(move - 1)];
-                }
-                seeds[static_cast<std::size_t>(rank)] = i;
-                break;
-            }
-        }
-    }
+    auto seeds = histogram.keys();
+    const auto seedEnd = seeds.begin() + std::min<qsizetype>(4, seeds.size());
+    std::partial_sort(seeds.begin(), seedEnd, seeds.end(), [&](quint32 lhs, quint32 rhs) {
+        const int leftWeight = histogram.constFind(lhs)->weight;
+        const int rightWeight = histogram.constFind(rhs)->weight;
+        return leftWeight != rightWeight ? leftWeight > rightWeight : lhs < rhs;
+    });
     int bestSupport = -1, bestExteriorSupport = -1;
     QRgb bestRgb = first;
-    for (const int seed : seeds) {
-        if (seed < 0) {
-            break;
-        }
-        const auto& bin = histogram[static_cast<std::size_t>(seed)];
-        auto lab =
-            perceptualColor(qRgb(bin.r / bin.weight, bin.g / bin.weight, bin.b / bin.weight));
+    for (auto seed = seeds.begin(); seed != seedEnd; ++seed) {
+        auto lab = histogram.constFind(*seed)->center();
         // Fixed mean-shift steps merge compression noise across quantization boundaries.
         for (int step = 0; step < 2; ++step) {
-            int weight = 0, r = 0, g = 0, b = 0;
+            ColorCluster cluster;
             for (int i = 0; i < count; ++i) {
-                if (colorDistanceSquared(samples[i].lab, lab) <= kColorRadiusSquared) {
-                    const auto& entry = samples[i];
-                    weight += entry.weight;
-                    r += qRed(entry.rgb) * entry.weight;
-                    g += qGreen(entry.rgb) * entry.weight;
-                    b += qBlue(entry.rgb) * entry.weight;
+                const auto& sample = samples[i];
+                if (colorDistanceSquared(sample.lab, lab) <= kColorRadiusSquared) {
+                    cluster.add(sample);
                 }
             }
-            if (weight == 0) {
+            if (cluster.weight == 0) {
                 break;
             }
-            lab = perceptualColor(qRgb((r + weight / 2) / weight, (g + weight / 2) / weight,
-                                       (b + weight / 2) / weight));
+            lab = cluster.center();
         }
         int support = 0, exteriorSupport = 0;
         float nearestDistance = std::numeric_limits<float>::max();
