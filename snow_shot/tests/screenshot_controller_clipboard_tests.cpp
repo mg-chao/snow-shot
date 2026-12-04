@@ -3583,6 +3583,51 @@ void pinOutputsUseHiDpiScaling() {
             "restore pin output settings");
 }
 
+void cloudUploadEndsCaptureOnlyOnSuccess() {
+    using Access = ScreenshotControllerTestAccess;
+    using adqt::widgets::AdMessage;
+    cloud_upload_tests::S3Server server;
+    auto profile = cloud_upload_tests::configuration(server.url());
+    profile.publicBaseUrl = QStringLiteral("https://cdn.test/");
+    require(
+        snow_shot::storage::CloudUploadConfigurationSettings().setSettings({{profile}, profile.id}),
+        "configure cloud upload");
+
+    QList<AdMessage::Type> uploadMessages;
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    Access::prepareSelection(controller, fixture(), selection);
+    const QPointer<ScreenshotOverlayWindow> overlay = Access::presentSelection(controller);
+    require(overlay && overlay->isVisible(), "show the capture before cloud upload");
+    auto* messages = adqt::widgets::AdMessageService::instance(overlay);
+    require(messages, "the capture overlay owns a message service");
+    QObject::connect(messages, &AdMessage::messageOpened, &controller, [&](auto* message) {
+        if (message->key() == QStringLiteral("cloud-upload"))
+            uploadMessages.append(message->type());
+    });
+
+    auto* clipboard = QApplication::clipboard();
+    const auto originalText = QStringLiteral("before-upload");
+    clipboard->setText(originalText);
+    auto& commands = Access::commands(controller);
+    server.status = 403;
+    commands.uploadSelectionToCloud();
+    waitUntil([&] { return uploadMessages.contains(AdMessage::Type::Error); },
+              "a failed cloud upload reports an error");
+    require(server.count == 1 && overlay && overlay->isVisible() &&
+                clipboard->text() == originalText,
+            "a failed upload leaves the capture and clipboard intact");
+
+    server.status = 200;
+    commands.uploadSelectionToCloud();
+    waitUntil([&] { return !overlay || !overlay->isVisible(); },
+              "a successful cloud upload ends the capture");
+    require(server.count == 2 && clipboard->text().startsWith(profile.publicBaseUrl) &&
+                !uploadMessages.contains(AdMessage::Type::Success),
+            "a successful upload copies the cloud link without a success message");
+}
+
 void recognitionImageOutputsMatch(const QString& directory) {
     using Access = ScreenshotControllerTestAccess;
     const snow_shot::storage::ScreenshotSettings settings;
@@ -3617,29 +3662,37 @@ void recognitionImageOutputsMatch(const QString& directory) {
         controller.setAirDropService(&share);
         ScreenshotSelectionParams selection;
         selection.selection = QRect(10, 12, 80, 50);
-        Access::prepareSelection(controller, fixture(), selection);
-        Access::presentSelection(controller);
-        require(
-            !Access::runtime(controller)
-                 .applyAnnotationTransaction(QByteArrayLiteral(
-                     R"({"version":1,"operations":[{"type":"rectangle","bounds":[24,43,12,8]}]})"))
-                 .isEmpty(),
-            "add drawing content before OCR");
         auto& commands = Access::commands(controller);
-        commands.setOcrTool();
-        waitUntil([] { return bool(visibleRecognitionWindow()); }, "show the on-image OCR view");
-        auto displayed = std::make_shared<ScreenshotOcrPresentation>();
-        displayed->selection = selection.selection;
-        ScreenshotOcrLine line;
-        line.text = QStringLiteral("Partial OCR");
-        line.quad = {QPointF(15, 20), QPointF(75, 20), QPointF(75, 35), QPointF(15, 35)};
-        displayed->lines.append(line);
-        visibleRecognitionWindow()->setOcrPresentation(std::move(displayed));
+        const auto presentRecognizedCapture = [&] {
+            Access::prepareSelection(controller, fixture(), selection);
+            Access::presentSelection(controller);
+            require(
+                !Access::runtime(controller)
+                     .applyAnnotationTransaction(QByteArrayLiteral(
+                         R"({"version":1,"operations":[{"type":"rectangle","bounds":[24,43,12,8]}]})"))
+                     .isEmpty(),
+                "add drawing content before OCR");
+            commands.setOcrTool();
+            waitUntil([] { return bool(visibleRecognitionWindow()); },
+                      "show the on-image OCR view");
+            auto displayed = std::make_shared<ScreenshotOcrPresentation>();
+            displayed->selection = selection.selection;
+            ScreenshotOcrLine line;
+            line.text = QStringLiteral("Partial OCR");
+            line.quad = {QPointF(15, 20), QPointF(75, 20), QPointF(75, 35), QPointF(15, 35)};
+            displayed->lines.append(line);
+            visibleRecognitionWindow()->setOcrPresentation(std::move(displayed));
+        };
 
+        presentRecognizedCapture();
         commands.printSelection();
         waitUntil([&] { return !printed.isNull() && !print.busy(); }, "print the capture snapshot");
         commands.airDropSelection();
         waitUntil([&] { return !shared.isNull() && !share.busy(); }, "share the capture snapshot");
+        commands.quickSaveSelection();
+        waitUntil([&] { return !Access::exportActive(controller); }, "save the capture snapshot");
+
+        presentRecognizedCapture();
         const auto previousUploads = server.count;
         commands.uploadSelectionToCloud();
         waitUntil(
@@ -3648,8 +3701,6 @@ void recognitionImageOutputsMatch(const QString& directory) {
                        !controller.findChild<ScreenshotCloudUploadJob*>();
             },
             "upload the capture snapshot");
-        commands.quickSaveSelection();
-        waitUntil([&] { return !Access::exportActive(controller); }, "save the capture snapshot");
         const QImage saved(QDir(directory).filePath(name + QStringLiteral(".png")));
         require(saved.size() == (includeRecognition ? QSize(80, 50) : QSize(40, 25)) &&
                     samePixels(saved, QImage::fromData(server.body)) && samePixels(saved, shared) &&
@@ -4744,6 +4795,7 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--recognition-image-outputs-tests"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        cloudUploadEndsCaptureOnlyOnSuccess();
         recognitionImageOutputsMatch(directory.path());
         systemSaveFreezesCaptureAndHistory(directory.path());
         followUpPinsUseNativeImageResolution();

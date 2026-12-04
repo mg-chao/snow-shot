@@ -186,10 +186,6 @@
             <translation>This screenshot cannot be pinned</translation>
         </message>
         <message>
-            <source>Uploaded to cloud. Link copied to clipboard</source>
-            <translation>Uploaded to cloud. Link copied to clipboard</translation>
-        </message>
-        <message>
             <source>Uploading to cloud... %1%</source>
             <translation>Uploading to cloud... %1%</translation>
         </message>

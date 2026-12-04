@@ -186,10 +186,6 @@
             <translation>Этот скриншот нельзя закрепить на экране</translation>
         </message>
         <message>
-            <source>Uploaded to cloud. Link copied to clipboard</source>
-            <translation>Загружено в облако. Ссылка скопирована в буфер обмена</translation>
-        </message>
-        <message>
             <source>Uploading to cloud... %1%</source>
             <translation>Загрузка в облако… %1%</translation>
         </message>
