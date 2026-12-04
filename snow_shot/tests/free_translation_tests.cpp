@@ -413,20 +413,30 @@ void explicitUnavailabilityAndProbeRecovery() {
                 server.streams.size() == 6,
             "an explicit failure after published text cannot retry with another model");
 
-    SnowShotApiClientTestAccess::expireCooldown(client);
-    SnowShotApiClientTestAccess::durations(client, 225);
-    PendingTranslation timedOutProbe;
-    timedOutProbe.start(client);
-    expectModel(server, 6, freeTranslationPrimaryModel);
-    expectModel(server, 7, freeTranslationFallbackModel);
-    require(SnowShotApiClientTestAccess::coolingDown(client), "a probe timeout renews cooldown");
-    translate(server, 7);
-    waitUntil([&] { return timedOutProbe.completions == 1; }, "the timed-out probe finishes on 2B");
-    PendingTranslation stillCooling;
-    stillCooling.start(client);
-    expectModel(server, 8, freeTranslationFallbackModel);
-    translate(server, 8);
-    waitUntil([&] { return stillCooling.completions == 1; }, "the renewed cooldown routes to 2B");
+    for (const bool emptyResponse : {true, false}) {
+        SnowShotApiClientTestAccess::expireCooldown(client);
+        if (!emptyResponse)
+            SnowShotApiClientTestAccess::durations(client, 225);
+        const auto index = static_cast<int>(server.streams.size());
+        PendingTranslation failedProbe;
+        failedProbe.start(client);
+        expectModel(server, index, freeTranslationPrimaryModel);
+        if (emptyResponse)
+            server.finish(index);
+        expectModel(server, index + 1, freeTranslationFallbackModel);
+        require(SnowShotApiClientTestAccess::coolingDown(client),
+                emptyResponse ? "an empty probe renews cooldown"
+                              : "a probe timeout renews cooldown");
+        translate(server, index + 1);
+        waitUntil([&] { return failedProbe.completions == 1; }, "the failed probe finishes on 2B");
+
+        PendingTranslation stillCooling;
+        stillCooling.start(client);
+        expectModel(server, index + 2, freeTranslationFallbackModel);
+        translate(server, index + 2);
+        waitUntil([&] { return stillCooling.completions == 1; },
+                  "the renewed cooldown routes to 2B");
+    }
 }
 
 void oldPrimaryRepliesCannotChangeProbeHealth() {
@@ -465,7 +475,10 @@ void oldPrimaryRepliesCannotChangeProbeHealth() {
 }
 
 void rateLimitsKeepTheModel() {
-    for (const bool useDate : {false, true}) {
+    enum class RateLimitResponse { HttpStatus, EventStatus, EventCode };
+    for (const auto format : {RateLimitResponse::HttpStatus, RateLimitResponse::EventStatus,
+                              RateLimitResponse::EventCode}) {
+        const bool useDate = format == RateLimitResponse::EventStatus;
         Server server;
         SnowShotApiClient client{QString()};
         configure(server, client);
@@ -488,8 +501,11 @@ void rateLimitsKeepTheModel() {
             if (requestIndex != index)
                 return QByteArray();
             rejectedAt.start();
-            if (!useDate)
+            if (format == RateLimitResponse::HttpStatus)
                 return response("429 Too Many Requests", "{}", "Retry-After: 1\r\n");
+            if (format == RateLimitResponse::EventCode)
+                return response("200 OK", "data: {\"error\":{\"code\":429}}\n\n",
+                                "Content-Type: text/event-stream\r\nRetry-After: 1\r\n");
             resumeAt = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch() + 2,
                                                      QTimeZone::utc());
             const auto header =

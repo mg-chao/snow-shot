@@ -435,10 +435,11 @@ QString problemDetail(const QJsonObject& problem) {
 }
 
 bool isFreeTranslationRateLimit(int status, const QJsonObject& problem) {
-    const auto code = problem.value(QStringLiteral("code")).toString();
+    const auto code = problem.value(QStringLiteral("code"));
+    const auto codeName = code.toString();
     const auto type = problem.value(QStringLiteral("type")).toString();
-    return status == 429 || code == u"rate_limited" || code == u"rate_limit_exceeded" ||
-           type == u"rate_limit_exceeded";
+    return status == 429 || code.toInt() == 429 || codeName == u"rate_limited" ||
+           codeName == u"rate_limit_exceeded" || type == u"rate_limit_exceeded";
 }
 
 bool isFreeTranslationModelUnavailable(const QJsonObject& problem) {
@@ -2218,7 +2219,8 @@ void SnowShotApiClient::recordFreeTranslationOutcome(RequestToken token, Request
     if (probe)
         m_freeTranslationProbe = 0;
     if (outcome == FreeTranslationOutcome::Unavailable ||
-        (probe && (outcome == FreeTranslationOutcome::FirstTextTimeout ||
+        (probe && (outcome == FreeTranslationOutcome::NoContent ||
+                   outcome == FreeTranslationOutcome::FirstTextTimeout ||
                    outcome == FreeTranslationOutcome::Deadline)) ||
         (firstJobTimeout && ++m_freeTranslationTimeoutStreak >= 2)) {
         m_freeTranslationCooldownUntilMs =
@@ -2684,7 +2686,7 @@ void SnowShotApiClient::completeChatStream(RequestToken token) {
     } else if ((current->imageResponse || current->freeTranslation) && !current->hasContent &&
                current->kind != Request::Kind::TableVisionExtract) {
         if (current->freeTranslation &&
-            tryFreeTranslationFallback(token, *current, FreeTranslationOutcome::Failed))
+            tryFreeTranslationFallback(token, *current, FreeTranslationOutcome::NoContent))
             return;
         result.error = tr("The model returned no content");
     }

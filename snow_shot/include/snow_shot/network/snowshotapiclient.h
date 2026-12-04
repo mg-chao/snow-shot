@@ -293,7 +293,14 @@ class SnowShotApiClient final : public QObject {
     void pumpBuiltInChatStreams();
     bool retryBuiltInTranslation(RequestToken token, const QJsonObject& problem);
     void requeueChatStream(RequestToken token, Request& request);
-    enum class FreeTranslationOutcome { Complete, FirstTextTimeout, Unavailable, Deadline, Failed };
+    enum class FreeTranslationOutcome {
+        Complete,
+        NoContent,
+        FirstTextTimeout,
+        Unavailable,
+        Deadline,
+        Failed
+    };
     void recordFreeTranslationOutcome(RequestToken token, Request& request,
                                       FreeTranslationOutcome outcome);
     bool tryFreeTranslationFallback(RequestToken token, Request& request,
