@@ -103,12 +103,16 @@ bool nativeWindowControlsAreHidden(QWidget* surface) {
 class SurfaceLifecycleObserver : public QObject {
  public:
   int disruptions = 0;
+  int orderChanges = 0;
 
  protected:
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (event->type() == QEvent::Hide || event->type() == QEvent::Show ||
         event->type() == QEvent::WinIdChange) {
       ++disruptions;
+    }
+    if (event->type() == QEvent::ZOrderChange) {
+      ++orderChanges;
     }
     return QObject::eventFilter(watched, event);
   }
@@ -221,6 +225,53 @@ class TstModalWindow : public QObject {
     modal.setMode(AdModal::Mode::Window);
     modal.setWindowModeDetached(true);
     requireOpenProducesVisibleWindow(modal, QStringLiteral("Ownerless detached"));
+  }
+
+  void ownerBackedWindowRestacksWithoutActivating() {
+    QWidget owner;
+    owner.show();
+    AdModal existing(&owner);
+    existing.setMode(AdModal::Mode::Window);
+    existing.setWindowModality(Qt::NonModal);
+    existing.setWindowTitle(QStringLiteral("Existing sibling"));
+    existing.open();
+    QWidget* sibling = visibleOverlaySurface(existing.windowTitle());
+    QVERIFY(sibling);
+
+    QWidget source;
+    source.show();
+    source.activateWindow();
+#ifdef Q_OS_MACOS
+    const bool cocoa = QGuiApplication::platformName() == QStringLiteral("cocoa");
+    if (cocoa) {
+      QTRY_VERIFY(source.isActiveWindow());
+    }
+#endif
+    SurfaceLifecycleObserver siblingEvents;
+    sibling->installEventFilter(&siblingEvents);
+
+    AdModal pending(&owner);
+    pending.setMode(AdModal::Mode::Window);
+    pending.setWindowModality(Qt::NonModal);
+    pending.setWindowTitle(QStringLiteral("Pending sibling"));
+    QSignalSpy openChanges(&pending, &AdModal::openChanged);
+    pending.presentWithoutActivating();
+    QWidget* surface = visibleOverlaySurface(pending.windowTitle());
+    QVERIFY(pending.isOpen() && surface);
+    QCOMPARE(openChanges.size(), 1);
+    QCOMPARE(surface->parentWidget(), &owner);
+    QCOMPARE(surface->windowHandle()->transientParent(), owner.windowHandle());
+    QVERIFY(siblingEvents.orderChanges > 0);
+#ifdef Q_OS_MACOS
+    if (cocoa) {
+      QVERIFY(source.isActiveWindow());
+      NSWindow* nativeSurface = reinterpret_cast<NSView*>(surface->winId()).window;
+      NSWindow* nativeSibling = reinterpret_cast<NSView*>(sibling->winId()).window;
+      QVERIFY(orderedAbove(nativeSurface, nativeSibling));
+    }
+#endif
+    pending.close();
+    QVERIFY(existing.isOpen() && sibling->isVisible());
   }
 
   void windowModeNativeContentKeepsOpaqueSurface() {

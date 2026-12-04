@@ -204,6 +204,10 @@
             <source>Translation service</source>
             <translation>Сервис перевода</translation>
         </message>
+        <message>
+            <source>Zoom text (%1+Mouse wheel)</source>
+            <translation>Масштаб текста (%1+колесо мыши)</translation>
+        </message>
     </context>
     <context>
         <name>TranslationService</name>

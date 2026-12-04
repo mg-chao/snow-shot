@@ -151,7 +151,9 @@ void SelectedTextTranslationController::capture() {
     m_pending = true;
     m_activity = runtime::RuntimeActivityTracker::shared().acquire();
     m_pollTimer.start();
-    acceptResult(m_backend->start());
+    const auto result = m_backend->start();
+    emit captureStarted();
+    acceptResult(result);
 }
 
 void SelectedTextTranslationController::shutdown() {
@@ -176,8 +178,7 @@ void SelectedTextTranslationController::acceptResult(const SelectedTextCaptureRe
     m_pollTimer.stop();
     m_pending = false;
     const auto activity = std::move(m_activity);
-    // Every completed capture hands off, even with empty text; the destination opens the
-    // translation page and warns there when nothing was retrieved.
+    // Every completed capture hands off, including empty outcomes.
     emit textReady(result.text);
 }
 } // namespace snow_shot::presentation

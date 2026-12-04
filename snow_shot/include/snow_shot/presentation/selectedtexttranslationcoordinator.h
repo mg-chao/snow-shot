@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QScreen;
 class SnowShotApiClient;
@@ -25,15 +26,20 @@ class SelectedTextTranslationCoordinator final : public QObject {
                                        std::unique_ptr<SelectedTextCaptureBackend> backend = {},
                                        ScreenProvider screenProvider = {});
     ~SelectedTextTranslationCoordinator() override;
-    void capture();
+    void capture(const std::optional<QString>& localSelection = std::nullopt);
     void presentText(const QString& text);
     void shutdown();
 
   signals:
     void mainTranslationRequested(const QString& text);
+    void mainTranslationCaptureStarted();
+    void mainTranslationCaptureFinished(const QString& text);
+    void mainTranslationCaptureCancelled();
 
   private:
-    void routeText(const QString& text, bool standalone, QScreen* screen);
+    void beginCapturePresentation();
+    void finishCapturePresentation(const QString& text);
+    void cancelCapture();
 
     storage::ConfigurationStore& m_configuration;
     SelectedTextTranslationController* m_capture;

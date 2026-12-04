@@ -22,12 +22,19 @@ class StandaloneTranslationWindow final : public QObject {
     explicit StandaloneTranslationWindow(SnowShotApiClient* client, QObject* parent = nullptr);
     ~StandaloneTranslationWindow() override;
     void showTranslation(const QString& text, QScreen* screen);
+    void beginSelectedTextTranslation(QScreen* screen);
+    void finishSelectedTextTranslation(const QString& text);
+    void cancelSelectedTextTranslation();
     void close();
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
+    void preparePage(QScreen* screen);
+    void present(bool activate);
+    void showEmptyTranslationWarning();
+
     SnowShotApiClient* m_client;
     adqt::widgets::AdModal* m_modal;
     QPointer<TranslationPageWidget> m_page;

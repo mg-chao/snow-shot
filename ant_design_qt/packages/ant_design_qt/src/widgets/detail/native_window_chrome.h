@@ -10,5 +10,6 @@ namespace adqt::widgets::detail {
 Qt::WindowFlags nativeWindowChromeFlags();
 void applyNativeWindowChrome(QWidget* surface, bool minimizeEnabled = false,
                              bool maximizeEnabled = false);
+void showWindowWithoutActivating(QWidget* surface);
 
 }  // namespace adqt::widgets::detail

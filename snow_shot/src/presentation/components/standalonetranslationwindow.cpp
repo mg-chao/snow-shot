@@ -106,6 +106,36 @@ StandaloneTranslationWindow::~StandaloneTranslationWindow() {
 }
 
 void StandaloneTranslationWindow::showTranslation(const QString& text, QScreen* screen) {
+    preparePage(screen);
+    present(true);
+    m_page->setSourceText(text);
+    if (text.trimmed().isEmpty()) {
+        showEmptyTranslationWarning();
+    }
+}
+
+void StandaloneTranslationWindow::beginSelectedTextTranslation(QScreen* screen) {
+    preparePage(screen);
+    m_page->beginSelectedTextCapture();
+    present(false);
+}
+
+void StandaloneTranslationWindow::finishSelectedTextTranslation(const QString& text) {
+    if (m_page && m_page->finishSelectedTextCapture(text)) {
+        m_modal->present();
+        if (text.trimmed().isEmpty()) {
+            showEmptyTranslationWarning();
+        }
+    }
+}
+
+void StandaloneTranslationWindow::cancelSelectedTextTranslation() {
+    if (m_page) {
+        m_page->cancelSelectedTextCapture();
+    }
+}
+
+void StandaloneTranslationWindow::preparePage(QScreen* screen) {
     if (!m_page) {
         QSize preferredSize(TRANSLATION_WINDOW_DEFAULT_WIDTH, TRANSLATION_WINDOW_DEFAULT_HEIGHT);
         QRect anchor;
@@ -135,17 +165,24 @@ void StandaloneTranslationWindow::showTranslation(const QString& text, QScreen* 
         connect(m_page, &TranslationPageWidget::closeWindowRequested, this,
                 &StandaloneTranslationWindow::close);
     }
-    m_modal->present();
+}
+
+void StandaloneTranslationWindow::present(bool activate) {
+    if (activate) {
+        m_modal->present();
+    } else {
+        m_modal->presentWithoutActivating();
+    }
     m_page->window()->installEventFilter(this);
     m_lastWindowGeometry = persistableNormalGeometry(*m_page->window());
     installWindowCloseShortcut(m_page->window(), [this] { close(); });
-    m_page->setSourceText(text);
-    if (text.trimmed().isEmpty()) {
-        adqt::widgets::AdMessage::Request request;
-        request.key = QStringLiteral("standalone-translation-empty-selection");
-        request.content = tr("Failed to retrieve selected text");
-        adqt::widgets::AdMessageService::warning(std::move(request), m_page->window());
-    }
+}
+
+void StandaloneTranslationWindow::showEmptyTranslationWarning() {
+    adqt::widgets::AdMessage::Request request;
+    request.key = QStringLiteral("standalone-translation-empty-selection");
+    request.content = tr("Failed to retrieve selected text");
+    adqt::widgets::AdMessageService::warning(std::move(request), m_page->window());
 }
 
 void StandaloneTranslationWindow::close() {

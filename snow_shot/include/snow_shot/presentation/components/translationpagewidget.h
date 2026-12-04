@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_COMPONENTS_TRANSLATIONPAGEWIDGET_H
 
 #include "snow_shot/presentation/styles/themecolorscheme.h"
+#include "snow_shot/presentation/screenshotwheelinput.h"
 
 #include <QWidget>
 #include <QPointer>
@@ -34,6 +35,9 @@ class TranslationPageWidget final : public QWidget {
     ~TranslationPageWidget() override;
     void deactivate();
     void setSourceText(const QString& text);
+    void beginSelectedTextCapture();
+    void cancelSelectedTextCapture();
+    [[nodiscard]] bool finishSelectedTextCapture(const QString& text);
     void applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme);
     void retranslateUi();
     void copyResult(bool closeWindow);
@@ -57,6 +61,8 @@ class TranslationPageWidget final : public QWidget {
     void updateResultOverlays();
     void updateResult(const QString& text);
     void dismissPopups();
+    void applyTextFontSize(int size);
+    bool handleZoomWheel(const QWidget* widget, QWheelEvent& event);
     bool ownsFocusWidget(const QWidget* widget) const;
 
     snow_shot::presentation::TranslationPageController* m_controller = nullptr;
@@ -76,6 +82,7 @@ class TranslationPageWidget final : public QWidget {
     adqt::widgets::AdButton* m_floating = nullptr;
     QPointer<QAction> m_copy;
     QPointer<QAction> m_copyClose;
+    QPointer<QAction> m_zoomHint;
     adqt::widgets::AdButton* m_retry = nullptr;
     adqt::widgets::AdAlert* m_error = nullptr;
     QPointer<adqt::widgets::AdContextMenu> m_menu;
@@ -86,6 +93,8 @@ class TranslationPageWidget final : public QWidget {
     bool m_syncing = false;
     bool m_layoutQueued = false;
     bool m_active = true;
+    bool m_selectedTextCapturePending = false;
+    snow_shot::presentation::WheelStepAccumulator m_zoomWheel;
     int m_layoutColumns = 0;
     int m_formColumns = 0;
 };

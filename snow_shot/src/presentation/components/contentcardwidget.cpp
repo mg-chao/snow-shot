@@ -308,11 +308,19 @@ void ContentCardWidget::destroyActivePage() {
 void ContentCardWidget::showTranslation(const QString& text) {
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     setCurrentRoute(QStringLiteral("/tools/translation"));
-    if (auto* page = qobject_cast<TranslationPageWidget*>(m_activePage.data())) {
+    if (auto* page = translationPage()) {
         page->setSourceText(text);
     }
 #else
     Q_UNUSED(text);
+#endif
+}
+
+TranslationPageWidget* ContentCardWidget::translationPage() const {
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    return qobject_cast<TranslationPageWidget*>(m_activePage.data());
+#else
+    return nullptr;
 #endif
 }
 

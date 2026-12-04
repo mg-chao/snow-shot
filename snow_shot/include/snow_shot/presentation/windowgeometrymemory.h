@@ -30,6 +30,8 @@ class WindowGeometryMemory final : public QObject {
     ~WindowGeometryMemory() override;
 
     void restoreMainWindow(const QSize& minimumSize);
+    // Use the saved normal rectangle during a first show that must leave focus elsewhere.
+    void deferInitialMaximizationUntilActivation();
     void captureAcceptedClose();
 
   protected:
@@ -37,6 +39,7 @@ class WindowGeometryMemory final : public QObject {
 
   private:
     void applyPendingRestore();
+    void applyPendingMaximization();
     void scheduleSave();
     void save();
 
@@ -44,6 +47,7 @@ class WindowGeometryMemory final : public QObject {
     QTimer* m_saveTimer = nullptr;
     std::optional<QRect> m_pendingRestoreGeometry;
     bool m_restoreMaximized = false;
+    bool m_deferInitialMaximization = false;
     QRect m_closeGeometry;
     bool m_closeGeometryMaximized = false;
     bool m_hasCloseGeometry = false;

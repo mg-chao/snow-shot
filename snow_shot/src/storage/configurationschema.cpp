@@ -479,6 +479,10 @@ constexpr ConfigurationIntegerRange kSchemaRange1{kConfigurationSchemaVersion,
 constexpr SchemaString kSchemaStrings4[] = {u"system", u"light", u"dark"};
 constexpr SchemaAllowedValues kSchemaAllowed1 = {kSchemaStrings4, std::size(kSchemaStrings4)};
 constexpr ConfigurationIntegerRange kSchemaRange2{12, 32, 1};
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+constexpr ConfigurationIntegerRange kTranslationTextFontSizeRange{
+    0, TranslationPageSettings::maximumTextFontSize, 1};
+#endif
 constexpr SchemaAllowedValues kSchemaAllowed2 = {nullptr, 0, SchemaAllowedProvider::SkinPositions};
 constexpr SchemaString kSchemaStrings5[] = {u"overlay", u"contain"};
 constexpr SchemaAllowedValues kSchemaAllowed3 = {kSchemaStrings5, std::size(kSchemaStrings5)};
@@ -1060,6 +1064,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Structured},
     {u"interface/translation_window_size", emptyObjectDefault(),
      ConfigurationValueKind::Structured},
+    {u"interface/translation_text_font_size", integerDefault(0), ConfigurationValueKind::Integer,
+     &kTranslationTextFontSizeRange},
 #endif
     {u"text_recognition/save_recognition_result_as_image", booleanDefault(true),
      ConfigurationValueKind::Boolean},
@@ -3132,6 +3138,15 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     }
 #endif
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    if (key == TranslationPageSettings::textFontSizeKey) {
+        const auto size =
+            normalizeIntegerRange(value, 0, TranslationPageSettings::maximumTextFontSize);
+        if (const int pixels = size.value.toInt();
+            pixels > 0 && pixels < TranslationPageSettings::minimumTextFontSize) {
+            return {};
+        }
+        return size;
+    }
     if (key == QStringLiteral("screenshot_translation/source_language") ||
         key == QStringLiteral("screenshot_translation/target_language") ||
         key == QStringLiteral("screenshot_translation/secondary_target_language")) {

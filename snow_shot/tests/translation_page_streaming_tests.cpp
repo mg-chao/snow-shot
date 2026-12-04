@@ -36,6 +36,13 @@ void continuousStreamMakesProgress() {
               "render normalized Unicode text");
     result->selectAll();
     const QString selected = result->textCursor().selectedText();
+    page.show();
+    auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto fontSizeKey = QStringLiteral("interface/translation_text_font_size");
+    require(configuration.setValue(fontSizeKey, 24) &&
+                result->document()->defaultFont().pixelSize() == 24 &&
+                result->textCursor().selectedText() == selected && server.streams.size() == 1,
+            "changing zoom during a stream preserves rendered selection and the request");
     QTimer producer;
     producer.setInterval(1);
     QObject::connect(&producer, &QTimer::timeout, &page,
@@ -50,6 +57,7 @@ void continuousStreamMakesProgress() {
     waitUntil([&] { return !controller->translating(); }, "finish continuous stream");
     require(result->toPlainText() == normalized + controller->resultText().mid(original.size()),
             "rendered offsets retain every Unicode and streamed character exactly once");
+    require(configuration.setValue(fontSizeKey, 0), "restore the theme's translation size");
 }
 
 void streamingUpdatesAreBatched() {

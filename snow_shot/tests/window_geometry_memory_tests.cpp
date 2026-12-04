@@ -235,6 +235,42 @@ void geometryMemoryAppliesRestoreOnlyAfterShow() {
     flushEvents();
 }
 
+void geometryMemoryDefersMaximizationUntilActivation() {
+    const storage::WindowMemorySettings settings;
+    const QRect available = primaryAvailableGeometry();
+    const QRect remembered(available.topLeft() + QPoint(40, 30), QSize(320, 240));
+    for (bool activate : {false, true}) {
+        require(settings.setMainWindowGeometry(remembered, true), "seed maximized geometry");
+        {
+            QWidget window;
+            // Let the test control the first activation independently of the QPA plugin.
+            window.setAttribute(Qt::WA_DontShowOnScreen);
+            snow_shot::presentation::WindowGeometryMemory memory(&window);
+            memory.restoreMainWindow(QSize(100, 100));
+            memory.deferInitialMaximizationUntilActivation();
+            window.show();
+            flushEvents();
+            require(!window.isMaximized() && window.size() == remembered.size() &&
+                        positionNear(window.geometry().topLeft(), remembered.topLeft()),
+                    "inactive presentation opens with the remembered normal geometry");
+            if (activate) {
+                QEvent activation(QEvent::WindowActivate);
+                QCoreApplication::sendEvent(&window, &activation);
+                require(window.isMaximized(), "activation applies the saved maximized state");
+                window.showNormal();
+                QCoreApplication::sendEvent(&window, &activation);
+                require(!window.isMaximized(), "later activation preserves the user's restore");
+            }
+            memory.captureAcceptedClose();
+            window.close();
+        }
+        const auto saved = settings.mainWindowGeometry();
+        require(saved && saved->maximized == !activate &&
+                    saved->normalGeometry.size() == remembered.size(),
+                "closing persists the pending preference or the user's later window state");
+    }
+}
+
 void mainWindowRemembersGeometryAcrossRecreation() {
     MainWindowHarness harness;
     const storage::WindowMemorySettings settings;
@@ -365,6 +401,7 @@ int main(int argc, char** argv) {
     windowMemorySettingsPersistAcrossReload(directory.path());
     persistableCaptureUsesNormalGeometryWhenMaximized();
     geometryMemoryAppliesRestoreOnlyAfterShow();
+    geometryMemoryDefersMaximizationUntilActivation();
     mainWindowRemembersGeometryAcrossRecreation();
     mainWindowRemembersMaximizedState();
     mainWindowClampsUnreachableRememberedGeometry();

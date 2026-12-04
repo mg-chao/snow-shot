@@ -159,6 +159,21 @@ void directTextRouting() {
     require(mainRequests == 1 && mainText == payload && state->starts == 0 && !modal->isOpen(),
             "direct text must preserve its payload and use main-page routing without capture");
 
+    int captureOpens = 0;
+    QString localText;
+    QObject::connect(&coordinator,
+                     &SelectedTextTranslationCoordinator::mainTranslationCaptureStarted,
+                     &coordinator, [&] { ++captureOpens; });
+    QObject::connect(&coordinator,
+                     &SelectedTextTranslationCoordinator::mainTranslationCaptureFinished,
+                     &coordinator, [&](const QString& text) {
+                         require(captureOpens == 1, "open the main page before local handoff");
+                         localText = text;
+                     });
+    coordinator.capture(payload);
+    require(localText == payload && state->starts == 0 && !modal->isOpen(),
+            "a selection from the main window survives switching to the translation route");
+
     require(settings.setStandaloneTranslationWindow(true), "enable direct standalone routing");
     const QString whitespaceOnly = QStringLiteral(" \n\t ");
     coordinator.presentText(whitespaceOnly);
@@ -189,9 +204,18 @@ void routingAndCancellation() {
         });
     auto* modal = coordinator.findChild<AdModal*>();
     int mainRequests = 0;
+    int mainOpens = 0;
     QString mainText;
-    QObject::connect(&coordinator, &SelectedTextTranslationCoordinator::mainTranslationRequested,
+    QObject::connect(&coordinator,
+                     &SelectedTextTranslationCoordinator::mainTranslationCaptureStarted,
+                     &coordinator, [&] {
+                         require(state->starts > mainOpens, "the backend samples the source first");
+                         ++mainOpens;
+                     });
+    QObject::connect(&coordinator,
+                     &SelectedTextTranslationCoordinator::mainTranslationCaptureFinished,
                      &coordinator, [&](const QString& text) {
+                         require(mainOpens > mainRequests, "open the main page before handoff");
                          ++mainRequests;
                          mainText = text;
                      });
@@ -201,14 +225,17 @@ void routingAndCancellation() {
                     settings.setStandaloneTranslationWindow(standalone),
                 "set disabled routing matrix");
         coordinator.capture();
-        require(state->starts == 0 && screenReads == 0 && mainRequests == 0 && !modal->isOpen(),
+        require(state->starts == 0 && screenReads == 0 && mainOpens == 0 && !modal->isOpen(),
                 "master off never captures or presents either destination");
     }
     require(settings.setTranslationPageEnabled(true) &&
                 settings.setStandaloneTranslationWindow(false),
             "enable main-page routing");
-    state->initial = {SelectedTextStatus::Selected, QStringLiteral("main page")};
     coordinator.capture();
+    require(mainOpens == 1 && mainRequests == 0 && !modal->isOpen(),
+            "main-page presentation starts while capture is pending");
+    state->result = {SelectedTextStatus::Selected, QStringLiteral("main page")};
+    waitUntil([&] { return mainRequests == 1; }, "deliver pending main-page capture");
     require(mainRequests == 1 && mainText == QStringLiteral("main page") && !modal->isOpen(),
             "standalone off routes successful capture to the main-page signal");
     state->initial = {SelectedTextStatus::NoSelection, {}};
@@ -217,20 +244,25 @@ void routingAndCancellation() {
             "standalone off routes empty selections to the main-page signal");
     require(settings.setStandaloneTranslationWindow(true), "enable standalone routing");
     state->initial = {};
+    state->result = {};
     coordinator.capture();
+    auto* page = qobject_cast<TranslationPageWidget*>(modal->contentWidget());
+    require(page && modal->isOpen() && page->isVisible(),
+            "standalone page is visible while capture is pending");
+    require(!page->window()->findChild<QLabel*>(QStringLiteral("ad-message-content")),
+            "opening a pending translation does not show a failure warning");
+    auto* controller = page->findChild<TranslationPageController*>();
     const int readsBeforeDuplicate = screenReads;
     const int startsBeforeDuplicate = state->starts;
     coordinator.capture();
     require(screenReads == readsBeforeDuplicate && state->starts == startsBeforeDuplicate,
             "ignored trigger cannot overwrite captured screen or destination");
     state->result = {SelectedTextStatus::Selected, QStringLiteral("standalone")};
-    waitUntil([&] { return modal->isOpen(); }, "capture opens standalone window");
+    waitUntil([&] { return controller->sourceText() == QStringLiteral("standalone"); },
+              "deliver capture in the open standalone page");
     require(mainRequests == 2 && visibleTranslationWindows() == 1 &&
                 modal->windowScreen() == qApp->primaryScreen(),
             "standalone uses trigger screen and never requests main presentation");
-    auto* page = qobject_cast<TranslationPageWidget*>(modal->contentWidget());
-    require(page != nullptr, "standalone hosts the existing translation page");
-    auto* controller = page->findChild<TranslationPageController*>();
     state->initial = {SelectedTextStatus::Selected, QStringLiteral("replacement")};
     coordinator.capture();
     require(modal->contentWidget() == page &&
@@ -250,7 +282,7 @@ void routingAndCancellation() {
     state->result = {SelectedTextStatus::Selected, QStringLiteral("stale")};
     flushEvents();
     require(!modal->isOpen() && mainRequests == 2,
-            "cancelled capture does not open either destination");
+            "cancelled capture does not deliver text or reroute to standalone");
     state->initial = {SelectedTextStatus::Selected, QStringLiteral("fresh")};
     coordinator.capture();
     require(modal->isOpen(), "next trigger reads new routing preference");
@@ -291,6 +323,54 @@ void routingAndCancellation() {
     flushEvents();
 }
 
+void pendingStandaloneHandoffs() {
+    Server server;
+    SnowShotApiClient client(server.url());
+    auto state = std::make_shared<CaptureState>();
+    const storage::ExtendedFeaturesSettings settings;
+    require(settings.setTranslationPageEnabled(true) &&
+                settings.setStandaloneTranslationWindow(true),
+            "enable standalone pending handoffs");
+    SelectedTextTranslationCoordinator coordinator(
+        storage::ApplicationStorage::instance().configuration(), &client, nullptr,
+        std::make_unique<FakeCaptureBackend>(state));
+    auto* modal = coordinator.findChild<AdModal*>();
+    auto* capture = coordinator.findChild<SelectedTextTranslationController*>();
+
+    coordinator.capture();
+    require(modal->isOpen() && capture->pending(), "open before the first capture poll");
+    state->result = {SelectedTextStatus::TimedOut, {}};
+    waitUntil([&] { return !capture->pending(); }, "finish timed-out capture");
+    auto* warning =
+        modal->contentWidget()->window()->findChild<QLabel*>(QStringLiteral("ad-message-content"));
+    require(warning && warning->isVisible(), "show failure after capture completes");
+
+    state->result = {};
+    coordinator.capture();
+    auto* source = modal->contentWidget()->findChild<adqt::widgets::AdTextEdit*>(
+        QStringLiteral("translationSourceText"));
+    source->insertPlainText(QStringLiteral("typed while waiting"));
+    state->result = {SelectedTextStatus::Selected, QStringLiteral("stale selection")};
+    waitUntil([&] { return !capture->pending(); }, "finish capture after a source edit");
+    require(source->toPlainText() == QStringLiteral("typed while waiting"),
+            "a later capture result preserves the user's edit");
+
+    state->result = {};
+    coordinator.capture();
+    modal->close();
+    state->result = {SelectedTextStatus::Selected, QStringLiteral("closed selection")};
+    waitUntil([&] { return !capture->pending(); }, "finish capture after close");
+    require(!modal->isOpen(), "a later capture result leaves the closed page dismissed");
+
+    state->result = {};
+    coordinator.capture();
+    coordinator.presentText(QStringLiteral("newer direct text"));
+    source = modal->contentWidget()->findChild<adqt::widgets::AdTextEdit*>(
+        QStringLiteral("translationSourceText"));
+    require(!capture->pending() && source->toPlainText() == QStringLiteral("newer direct text"),
+            "direct text supersedes the pending capture");
+}
+
 void nativeDisplayCheck() {
     Server server;
     server.holdModels = true;
@@ -304,20 +384,32 @@ void nativeDisplayCheck() {
         storage::ApplicationStorage::instance().configuration(), &client, nullptr,
         std::make_unique<FakeCaptureBackend>(state));
     auto* modal = coordinator.findChild<AdModal*>();
+    QWidget selectionOwner;
+    selectionOwner.setWindowTitle(QStringLiteral("Selected text source"));
+    selectionOwner.resize(320, 200);
     const QPoint previousCursor = QCursor::pos();
     for (QScreen* screen : qApp->screens()) {
         const QRect available = screen->availableGeometry();
+        selectionOwner.show();
+        selectionOwner.raise();
+        selectionOwner.activateWindow();
+        waitUntil([&] { return selectionOwner.isActiveWindow(); },
+                  "activate the source window before capturing");
         QCursor::setPos(available.center());
         state->initial = {};
         state->result = {};
         coordinator.capture();
+        require(modal->isOpen(), "the native translation window opens while capture is pending");
+        QWidget* surface = modal->contentWidget()->window();
+        waitUntil([&] { return surface->windowHandle()->isExposed(); },
+                  "the pending native surface is exposed");
+        require(selectionOwner.isActiveWindow() && !surface->isActiveWindow(),
+                "native pending presentation retains the source window's focus");
         // Moving the pointer during asynchronous capture must not change its destination.
         QCursor::setPos(qApp->screens().last()->availableGeometry().center());
         state->result = {SelectedTextStatus::Selected, QStringLiteral("native display check")};
-        waitUntil([&] { return modal->isOpen(); }, "native capture presents standalone");
-        QWidget* surface = modal->contentWidget()->window();
-        waitUntil([&] { return surface->windowHandle()->isExposed(); },
-                  "native surface is exposed");
+        waitUntil([&] { return surface->isActiveWindow(); },
+                  "native capture completion activates standalone");
         require(surface->screen() == screen && modal->windowScreen() == screen,
                 "native window uses the screen recorded before asynchronous capture");
         require((surface->geometry().center() - available.center()).manhattanLength() <= 2,
@@ -325,8 +417,17 @@ void nativeDisplayCheck() {
         const QRect geometry = surface->geometry();
         QWidget* content = modal->contentWidget();
         surface->showMinimized();
-        state->initial = {SelectedTextStatus::Selected, QStringLiteral("native replacement")};
+        selectionOwner.raise();
+        selectionOwner.activateWindow();
+        waitUntil([&] { return selectionOwner.isActiveWindow(); },
+                  "reactivate the source after minimizing the translation window");
+        state->result = {};
         coordinator.capture();
+        waitUntil([&] { return !surface->isMinimized() && surface->windowHandle()->isExposed(); },
+                  "native retrigger shows the minimized window during capture");
+        require(selectionOwner.isActiveWindow() && !surface->isActiveWindow(),
+                "restoring the destination leaves focus with the source");
+        state->result = {SelectedTextStatus::Selected, QStringLiteral("native replacement")};
         waitUntil([&] { return !surface->isMinimized() && surface->isActiveWindow(); },
                   "native retrigger restores and activates standalone window");
         require(modal->contentWidget() == content && surface->geometry() == geometry,
@@ -648,6 +749,7 @@ int main(int argc, char** argv) {
 #endif
     directTextRouting();
     routingAndCancellation();
+    pendingStandaloneHandoffs();
     pageActionsAndLifecycle();
     windowGeometryMemory();
     storage.shutdown();

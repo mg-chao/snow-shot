@@ -61,11 +61,13 @@ namespace snow_shot::app {
         return false;
     if (!edition::extendedFeatures && key.startsWith(QStringLiteral("extended_features/")))
         return false;
-    if (!edition::textTranslation && (key == QStringLiteral("interface/translation_window_size") ||
-                                      key.startsWith(QStringLiteral("screenshot_translation/")) ||
-                                      key.endsWith(QStringLiteral("/screenshot_translation")) ||
-                                      key.endsWith(QStringLiteral("/translate_selected_text")) ||
-                                      key.endsWith(QStringLiteral("/text_translation"))))
+    if (!edition::textTranslation &&
+        (key == QStringLiteral("interface/translation_window_size") ||
+         key == QStringLiteral("interface/translation_text_font_size") ||
+         key.startsWith(QStringLiteral("screenshot_translation/")) ||
+         key.endsWith(QStringLiteral("/screenshot_translation")) ||
+         key.endsWith(QStringLiteral("/translate_selected_text")) ||
+         key.endsWith(QStringLiteral("/text_translation"))))
         return false;
     if (!edition::qrRecognition && (key == QStringLiteral("screenshot/auto_recognize_qr_code") ||
                                     key.endsWith(QStringLiteral("/qr_code_recognition"))))
