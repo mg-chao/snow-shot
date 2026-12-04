@@ -2263,6 +2263,8 @@ void screenshotGridKeepsPageAndSelection() {
 }
 
 void screenshotGridSharesCoverAndActions() {
+    using history_drag_test::mouse;
+    using history_drag_test::start;
     using storage::HistoryViewMode;
     const storage::InterfaceSettings settings;
     settings.setScreenshotHistoryViewMode(HistoryViewMode::Grid);
@@ -2271,7 +2273,7 @@ void screenshotGridSharesCoverAndActions() {
     const QString prefix = QStringLiteral("screenshotHistory");
     QTemporaryDir directory;
     require(directory.isValid(), "grid image fixtures require a temporary directory");
-    const QSize resultSize(96, 64);
+    const QSize resultSize(960, 640);
     const QSize displaySize(48, 88);
     const auto save = [&](const QString& name, const QSize& size, const QColor& color) {
         QImage image(size, QImage::Format_RGB32);
@@ -2347,6 +2349,42 @@ void screenshotGridSharesCoverAndActions() {
     history_sticky_test::settleLayout();
     history_grid_test::verifyRows(page, prefix, require);
     require(source.readFailures == 0, "fallback and unavailable covers keep history records");
+
+    int dragRequests = 0;
+    QPointer<QObject> gesture;
+    QObject::connect(&page, &ScreenshotHistoryPageWidget::imageDragRequested, &page,
+                     [&](QObject* active, const QImage& image) {
+                         ++dragRequests;
+                         gesture = active;
+                         require(image.size() == resultSize && image.pixelColor(0, 0) == Qt::red,
+                                 "the grid drag exports the full screenshot result");
+                     });
+    auto* dragTile = tileAt(0);
+    auto* dragCheckbox = dragTile->findChild<adqt::widgets::AdCheckbox*>();
+    dragCheckbox->setChecked(true);
+    const QPoint origin = dragTile->rect().center();
+    start(dragTile, origin);
+    mouse(dragTile, QEvent::MouseMove, QPoint(-20, origin.y()));
+    waitUntil([&] { return dragRequests == 1; }, "a grid drag publishes the pressed screenshot");
+    require(gesture, "the drag gesture stays alive while pressed");
+    mouse(dragTile, QEvent::MouseButtonRelease, origin);
+    require(dragRequests == 1 && !gesture && dragCheckbox->isChecked(),
+            "dragging and releasing over a tile preserves its selection");
+    dragCheckbox->setChecked(false);
+
+    auto* displayTile = tileAt(2);
+    const QPoint displayOrigin = displayTile->rect().center();
+    start(displayTile, displayOrigin);
+    history_sticky_test::settleLayout();
+    mouse(displayTile, QEvent::MouseButtonRelease, displayOrigin);
+    require(!displayTile->findChild<adqt::widgets::AdCheckbox*>()->isChecked(),
+            "moving past the drag threshold does not select a display-only tile");
+    auto* unreadableTile = tileAt(1);
+    start(unreadableTile, unreadableTile->rect().center());
+    waitUntil([&] { return source.readFailures > 0; },
+              "dragging an unreadable result fails to load");
+    mouse(unreadableTile, QEvent::MouseButtonRelease, unreadableTile->rect().center());
+    require(dragRequests == 1, "display-only and unreadable screenshots do not export a cover");
 
     const auto open = [&](int index, QContextMenuEvent::Reason reason = QContextMenuEvent::Mouse) {
         auto* menu = history_grid_test::openMenu(tileAt(index), prefix, reason);

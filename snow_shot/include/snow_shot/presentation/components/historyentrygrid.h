@@ -24,12 +24,15 @@ namespace snow_shot::presentation::components {
 class HistoryEntryViewport;
 
 class HistoryEntryGrid final : public QObject {
+    Q_OBJECT
+
   public:
     struct Cover {
         adqt::widgets::AdImageItem image;
         QString timestamp;
         std::optional<quint64> revision;
         QSize estimatedSize = {};
+        QUrl dragSource;
     };
 
     using MenuFactory = std::function<adqt::widgets::AdContextMenu*(QWidget*, const QString&)>;
@@ -46,6 +49,9 @@ class HistoryEntryGrid final : public QObject {
     void applyTheme(const styles::ThemeColorScheme& scheme);
     void setSelection(const QSet<QString>& selected);
     [[nodiscard]] adqt::widgets::AdContextMenu* menu(const QString& id) const;
+
+  signals:
+    void imageDragRequested(QObject* gesture, const QImage& image);
 
   private:
     void recordCoverSize(const QString& id, const QSize& size);

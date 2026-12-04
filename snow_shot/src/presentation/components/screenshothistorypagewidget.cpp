@@ -1155,6 +1155,8 @@ ScreenshotHistoryPageWidget::ScreenshotHistoryPageWidget(
         QStringLiteral("screenshotHistory"),
         [this](QWidget* tile, const QString& id) { return createGridMenu(tile, id); },
         [this](const QString& id, bool selected) { handleEntrySelectionChanged(id, selected); });
+    connect(m_entryGrid, &HistoryEntryGrid::imageDragRequested, this,
+            &ScreenshotHistoryPageWidget::imageDragRequested);
     contentLayout->addWidget(m_entriesHost, 1);
 
     m_emptyIcon = new QLabel(m_entriesHost);
@@ -1594,7 +1596,8 @@ void ScreenshotHistoryPageWidget::rebuildPage() {
             return HistoryEntryGrid::Cover{
                 historyCoverItem(record.id, m_previewCoverText),
                 record.createdUtc.toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")),
-                historyCoverRevision(record), estimate};
+                historyCoverRevision(record), estimate,
+                record.result ? historyImageSource(record.id, QStringLiteral("result")) : QUrl()};
         });
     }
     rebuildEntries();

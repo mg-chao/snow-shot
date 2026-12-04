@@ -734,6 +734,8 @@ PinnedWindowManagementPageWidget::PinnedWindowManagementPageWidget(
         QStringLiteral("pinnedManagement"),
         [this](QWidget* tile, const QString& id) { return createEntryMenu(tile, id, true); },
         [this](const QString& id, bool selected) { handleEntrySelectionChanged(id, selected); });
+    connect(m_entryGrid, &HistoryEntryGrid::imageDragRequested, this,
+            &PinnedWindowManagementPageWidget::imageDragRequested);
     m_entries->installEventFilter(this);
     layout->addWidget(m_entries, 1);
     m_emptyIcon = new QLabel(m_entries);
@@ -1184,10 +1186,13 @@ void PinnedWindowManagementPageWidget::rebuildPage() {
                 history_page::updateEntryMenu(
                     menu, [&](EntryActionId action) { return pinnedEntryAction(action, record); });
             }
+            const auto image = pinnedCoverItem(record.id, m_previewAltText);
             return HistoryEntryGrid::Cover{
-                pinnedCoverItem(record.id, m_previewAltText),
+                image,
                 record.activityUtc().toLocalTime().toString(QStringLiteral("yyyy-MM-dd  HH:mm:ss")),
-                m_source ? m_source->previewRevision(record.id) : std::nullopt};
+                m_source ? m_source->previewRevision(record.id) : std::nullopt,
+                {},
+                image.source};
         });
     } else {
         m_groupNames.clear();

@@ -141,9 +141,14 @@ class Fixture final : public PinnedWindowManagementDataSource {
     }
 };
 
-void pinnedCardDragCancellation() {
+void pinnedEntryDragCancellation(storage::HistoryViewMode mode) {
     using namespace history_drag_test;
     using history_drag_test::mouse;
+    const storage::InterfaceSettings settings;
+    const auto original = settings.pinnedWindowManagementViewMode();
+    const auto restore = qScopeGuard([&] { settings.setPinnedWindowManagementViewMode(original); });
+    settings.setPinnedWindowManagementViewMode(mode);
+    const bool grid = mode == storage::HistoryViewMode::Grid;
     Fixture source;
     storage::PinnedWindowSummary item;
     item.id = QStringLiteral("delayed");
@@ -154,30 +159,37 @@ void pinnedCardDragCancellation() {
     page.resize(980, 640);
     page.show();
     history_sticky_test::settleLayout();
+    QImage image(641, 367, QImage::Format_RGB32);
+    image.fill(Qt::yellow);
     int publications = 0;
     QObject::connect(&page, &PinnedWindowManagementPageWidget::imageDragRequested, &page,
-                     [&](QObject*, const QImage&) { ++publications; });
-    auto* row = page.findChild<QFrame*>(QStringLiteral("pinnedManagementRecord"));
-    require(row && source.fullImageRequests == 0, "cards load only thumbnails before a drag");
-    const QPoint origin(3, 3);
+                     [&](QObject*, const QImage& dragged) {
+                         ++publications;
+                         require(dragged == image, "drag exports the full pinned image");
+                     });
+    auto* row = grid ? history_grid_test::tile(page, QStringLiteral("pinnedManagement"), item.id)
+                     : page.findChild<QFrame*>(QStringLiteral("pinnedManagementRecord"));
+    require(row && source.fullImageRequests == 0, "entries load only thumbnails before a drag");
+    auto* checkbox = row->findChild<adqt::widgets::AdCheckbox*>();
+    const QPoint origin = grid ? row->rect().center() : QPoint(3, 3);
     mouse(row, QEvent::MouseButtonPress, origin);
     mouse(row, QEvent::MouseMove, origin + QPoint(QApplication::startDragDistance() - 1, 0));
     QApplication::processEvents();
     require(source.fullImageRequests == 0, "sub-threshold movement does not load the full image");
     mouse(row, QEvent::MouseButtonRelease, origin);
-    QImage image(12, 7, QImage::Format_RGB32);
-    image.fill(Qt::yellow);
+    require(checkbox->isChecked() == grid, "sub-threshold movement in the grid is still a click");
     quint64 previous = 0;
     for (int i = 0; i < 4; ++i) {
         page.show();
-        start(row, QPoint(3, 3));
+        start(row, origin);
         require(waitFor([&] { return source.fullImageRequests == i + 1; }),
                 "crossing the threshold requests one full image");
+        require(source.lastFullImageId == item.id, "the gesture requests the pressed entry");
         emit source.fullImageReady(item.id, previous, image);
         require(publications == 0, "late replies cannot satisfy another drag");
         previous = source.lastFullRequest;
         if (i == 0) {
-            mouse(row, QEvent::MouseButtonRelease, QPoint(3, 3));
+            mouse(row, QEvent::MouseButtonRelease, origin);
         } else if (i == 1) {
             QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(row, &escape);
@@ -186,17 +198,18 @@ void pinnedCardDragCancellation() {
         } else {
             emit source.fullImageReady(item.id, previous, image);
             require(publications == 1, "the current gesture can publish its own reply");
-            mouse(row, QEvent::MouseButtonRelease, QPoint(3, 3));
+            mouse(row, QEvent::MouseButtonRelease, origin);
         }
         emit source.fullImageReady(item.id, previous, image);
         require(publications == (i == 3 ? 1 : 0), "cancelled or completed replies cannot publish");
+        require(checkbox->isChecked() == grid, "dragging an entry preserves its selection");
     }
     start(row, origin);
     require(waitFor([&] { return source.fullImageRequests == 5; }), "start a drag before removal");
     source.items.clear();
     page.refresh();
     emit source.fullImageReady(item.id, source.lastFullRequest, image);
-    require(publications == 1, "a removed card cannot start a late native drag");
+    require(publications == 1, "a removed entry cannot start a late native drag");
 }
 
 void pinnedCardDragsMatchFullPreviews() {
@@ -1626,6 +1639,13 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--grid-only"))) {
         pinnedGridKeepsScrollAnchorWhenThumbnailsReflow();
         pinnedGridRetainsThumbnailAndEntryActions();
+        pinnedEntryDragCancellation(storage::HistoryViewMode::Grid);
+        storage::ApplicationStorage::instance().shutdown();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--list-drag-only"))) {
+        pinnedEntryDragCancellation(storage::HistoryViewMode::List);
+        pinnedCardDragsMatchFullPreviews();
         storage::ApplicationStorage::instance().shutdown();
         return 0;
     }
@@ -1701,7 +1721,7 @@ int main(int argc, char** argv) {
     second.creationSource = storage::PinnedWindowCreationSource::Screenshot;
     fixture.items = {first, second};
     pinnedDescriptionsUseSmallThemeText(fixture.items);
-    pinnedCardDragCancellation();
+    pinnedEntryDragCancellation(storage::HistoryViewMode::List);
     pinnedCardDragsMatchFullPreviews();
     pinnedThemeChangesDoNotRestyleTwice(fixture.items);
     pinnedRowsRespectSkinMask(fixture.items);
