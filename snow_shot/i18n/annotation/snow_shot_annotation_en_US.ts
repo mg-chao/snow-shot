@@ -307,8 +307,8 @@
             <translation>Cancel screenshot</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>Capture UI during scrolling screenshots</translation>
+            <source>Capture interface</source>
+            <translation>Capture interface</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -1203,10 +1203,6 @@
             <translation>Scrolling screenshot</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>Scrolling screenshot settings</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>Select elements</translation>
         </message>
@@ -1639,10 +1635,6 @@
             <translation>Trim video</translation>
         </message>
         <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>Unable to save scrolling screenshot settings</translation>
-        </message>
-        <message>
             <source>Undo</source>
             <translation>Undo</translation>
         </message>
@@ -1711,6 +1703,10 @@
             <translation>Webcam size</translation>
         </message>
         <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</translation>
+        </message>
+        <message>
             <source>Yellow</source>
             <translation>Yellow</translation>
         </message>
@@ -1762,6 +1758,21 @@
         <message>
             <source>μm</source>
             <translation>μm</translation>
+        </message>
+    </context>
+    <context>
+        <name>SerialNumberToolbar</name>
+        <message>
+            <source>Create text</source>
+            <translation>Create text</translation>
+        </message>
+        <message>
+            <source>Decrease sequence number</source>
+            <translation>Decrease sequence number</translation>
+        </message>
+        <message>
+            <source>Increase sequence number</source>
+            <translation>Increase sequence number</translation>
         </message>
     </context>
     <context>

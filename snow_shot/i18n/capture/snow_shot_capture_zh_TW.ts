@@ -38,6 +38,10 @@
             <translation>取消</translation>
         </message>
         <message>
+            <source>Capture UI during scrolling screenshots</source>
+            <translation>捲動截圖時擷取介面</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>無法插入標註範本</translation>
         </message>
@@ -64,6 +68,14 @@
         <message>
             <source>Finder took too long to return the selected files. Please try again</source>
             <translation>讀取 Finder 中所選檔案的要求逾時，請重試</translation>
+        </message>
+        <message>
+            <source>Hide interface</source>
+            <translation>隱藏介面</translation>
+        </message>
+        <message>
+            <source>I’m using Remote Desktop</source>
+            <translation>我正在使用遠端桌面</translation>
         </message>
         <message>
             <source>Live window display could not be initialized</source>
@@ -140,6 +152,10 @@
         <message>
             <source>The clipboard pin queue is full</source>
             <translation>將剪貼簿內容固定到螢幕的佇列已滿</translation>
+        </message>
+        <message>
+            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</source>
+            <translation>目前選取範圍可能會擷取截圖工具列或捲動截圖的縮圖預覽。要從捲動截圖中排除這些元素嗎？如果你正在使用遠端桌面，排除後可能無法看到或使用這些元素。</translation>
         </message>
         <message>
             <source>The display configuration changed during capture</source>
@@ -224,6 +240,10 @@
         <message>
             <source>This screenshot cannot be pinned</source>
             <translation>此截圖無法固定到螢幕</translation>
+        </message>
+        <message>
+            <source>Unable to save scrolling screenshot settings</source>
+            <translation>無法儲存捲動截圖設定</translation>
         </message>
         <message>
             <source>Uploading to cloud... %1%</source>

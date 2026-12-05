@@ -307,8 +307,8 @@
             <translation>取消截圖</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>捲動截圖時擷取介面</translation>
+            <source>Capture interface</source>
+            <translation>擷取介面</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -1203,10 +1203,6 @@
             <translation>捲動截圖</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>捲動截圖設定</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>選取元素</translation>
         </message>
@@ -1639,10 +1635,6 @@
             <translation>裁剪影片</translation>
         </message>
         <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>無法儲存捲動截圖設定</translation>
-        </message>
-        <message>
             <source>Undo</source>
             <translation>復原</translation>
         </message>
@@ -1711,6 +1703,10 @@
             <translation>攝影機大小</translation>
         </message>
         <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>啟用後，捲動截圖可能會擷取截圖工具列和捲動截圖的縮圖預覽</translation>
+        </message>
+        <message>
             <source>Yellow</source>
             <translation>黃色</translation>
         </message>
@@ -1762,6 +1758,21 @@
         <message>
             <source>μm</source>
             <translation>μm</translation>
+        </message>
+    </context>
+    <context>
+        <name>SerialNumberToolbar</name>
+        <message>
+            <source>Create text</source>
+            <translation>建立文字</translation>
+        </message>
+        <message>
+            <source>Decrease sequence number</source>
+            <translation>減小序號</translation>
+        </message>
+        <message>
+            <source>Increase sequence number</source>
+            <translation>增大序號</translation>
         </message>
     </context>
     <context>

@@ -3355,8 +3355,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     )
     target_link_libraries(snow-shot-language-manager-tests PRIVATE
         ant_design_qt
+        snow_draw_engine_qt_canvas
         Qt6::Widgets
     )
+    snow_shot_import_offscreen_platform(snow-shot-language-manager-tests)
     snow_shot_add_translations(snow-shot-language-manager-tests)
     add_test(
         NAME snow-shot-language-manager-tests
@@ -12354,7 +12356,7 @@ foreach(_conversion_controller_target IN ITEMS snow_shot
     endif()
 endforeach()
 
-# Standalone palette hosts need the same shared form fields as the scrolling settings dialog.
+# Standalone palette hosts use the shared form fields in their recording options.
 # Hosts linked to Settings already own their widget implementations and Qt metaobjects.
 get_property(_palette_form_host_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_palette_form_host_target IN LISTS _palette_form_host_targets)
@@ -12495,6 +12497,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-screenshot-controller-lifetime-tests
         COMMAND snow_shot --controller-lifetime-tests)
+    add_test(NAME snow-shot-scrolling-interface-tests COMMAND snow_shot --scrolling-interface-tests)
+    set_tests_properties(snow-shot-scrolling-interface-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-recording-shortcut-launch-tests COMMAND snow_shot --recording-shortcut-launch-tests)
     set_tests_properties(snow-shot-screenshot-controller-lifetime-tests snow-shot-recording-shortcut-launch-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30

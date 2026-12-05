@@ -12,11 +12,14 @@
 
 #include "capturehistorypolicy_p.h"
 
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeySequence>
+#include <QSaveFile>
 #include <QSet>
 
 #include <algorithm>
@@ -32,6 +35,9 @@ ConfigurationStore& cache() {
     }
     return storage.configuration();
 }
+
+constexpr auto kScrollingInterfaceAcknowledgment =
+    QLatin1StringView("scrolling-interface-acknowledged");
 
 HistoryViewMode historyViewMode(const QString& key) {
     return cache().value(key).toString() == QStringLiteral("grid") ? HistoryViewMode::Grid
@@ -1234,6 +1240,21 @@ bool ScreenshotSettings::captureUiInScrollingScreenshot() const {
 bool ScreenshotSettings::setCaptureUiInScrollingScreenshot(bool enabled) const {
     return cache().setValue(QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot"),
                             enabled);
+}
+
+bool ScreenshotSettings::scrollingInterfacePromptAcknowledged() const {
+    const auto directory = ApplicationStorage::instance().deviceStateDirectory();
+    return !directory.isEmpty() &&
+           QFileInfo(QDir(directory).filePath(kScrollingInterfaceAcknowledgment)).isFile();
+}
+
+bool ScreenshotSettings::acknowledgeScrollingInterfacePrompt() const {
+    const auto directory = ApplicationStorage::instance().deviceStateDirectory();
+    if (directory.isEmpty() || !QDir().mkpath(directory))
+        return false;
+
+    QSaveFile file(QDir(directory).filePath(kScrollingInterfaceAcknowledgment));
+    return file.open(QIODevice::WriteOnly) && file.write("1", 1) == 1 && file.commit();
 }
 
 bool ScreenshotSettings::restoreOriginalScreenColors() const {

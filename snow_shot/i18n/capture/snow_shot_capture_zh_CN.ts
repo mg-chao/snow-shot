@@ -38,6 +38,10 @@
             <translation>取消</translation>
         </message>
         <message>
+            <source>Capture UI during scrolling screenshots</source>
+            <translation>滚动截图时捕获界面</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>无法插入标注模板</translation>
         </message>
@@ -64,6 +68,14 @@
         <message>
             <source>Finder took too long to return the selected files. Please try again</source>
             <translation>读取访达中选中文件的请求超时，请重试</translation>
+        </message>
+        <message>
+            <source>Hide interface</source>
+            <translation>隐藏界面</translation>
+        </message>
+        <message>
+            <source>I’m using Remote Desktop</source>
+            <translation>我正在使用远程桌面</translation>
         </message>
         <message>
             <source>Live window display could not be initialized</source>
@@ -140,6 +152,10 @@
         <message>
             <source>The clipboard pin queue is full</source>
             <translation>将剪贴板内容固定到屏幕的队列已满</translation>
+        </message>
+        <message>
+            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</source>
+            <translation>当前选区可能会捕获截图工具栏或滚动截图的缩略图预览。要从滚动截图中排除这些元素吗？如果你正在使用远程桌面，排除后可能无法看到或使用这些元素。</translation>
         </message>
         <message>
             <source>The display configuration changed during capture</source>
@@ -224,6 +240,10 @@
         <message>
             <source>This screenshot cannot be pinned</source>
             <translation>此截图无法固定到屏幕</translation>
+        </message>
+        <message>
+            <source>Unable to save scrolling screenshot settings</source>
+            <translation>无法保存滚动截图设置</translation>
         </message>
         <message>
             <source>Uploading to cloud... %1%</source>

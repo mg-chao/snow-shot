@@ -80,9 +80,12 @@ ScreenshotToolbarWindow::ScreenshotToolbarWindow(ScreenshotToolbarCommandSink& c
 
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     connect(&configuration, &snow_shot::storage::ConfigurationStore::valueChanged, this,
-            [this](const QString& key, const QJsonValue&) {
+            [this](const QString& key, const QJsonValue& value) {
                 if (key == QStringLiteral("screenshot_ui/toolbar_size")) {
                     setToolbarSize(snow_shot::storage::ScreenshotUiSettings().toolbarSize());
+                } else if (key == QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot")) {
+                    if (auto* toolPalette = palette())
+                        toolPalette->setScrollingCaptureInterface(value.toBool());
                 } else if (key == QStringLiteral("screenshot_ui/selection_display_unit")) {
                     setSelectionDisplayUnit(screenshotSelectionDisplayUnitFromId(
                         snow_shot::storage::ScreenshotUiSettings().selectionDisplayUnit()));
@@ -458,6 +461,8 @@ void ScreenshotToolbarWindow::connectScrollingScreenshotCommands(
     ScreenshotToolPalette& toolPalette) {
     toolPalette.setScrollingAutoScrollIntervalMs(
         snow_shot::storage::ScreenshotSettings().scrollingAutoScrollIntervalMs());
+    toolPalette.setScrollingCaptureInterface(
+        snow_shot::storage::ScreenshotSettings().captureUiInScrollingScreenshot());
     connect(&toolPalette, &ScreenshotToolPalette::scrollingAutoScrollIntervalMsChanged, this,
             [this, &toolPalette](int milliseconds) {
                 const snow_shot::storage::ScreenshotSettings settings;
@@ -470,8 +475,13 @@ void ScreenshotToolbarWindow::connectScrollingScreenshotCommands(
     connect(&toolPalette, &ScreenshotToolPalette::scrollingScreenshotRequested, this, [this]() {
         m_commands.invoke(&ScreenshotToolbarCommandSink::startScrollingScreenshot);
     });
-    connect(&toolPalette, &ScreenshotToolPalette::scrollingCaptureSettingsChanged, this,
-            [this]() { m_commands.restartScrollingScreenshot(); });
+    connect(&toolPalette, &ScreenshotToolPalette::scrollingCaptureInterfaceChanged, this,
+            [&toolPalette](bool enabled) {
+                const snow_shot::storage::ScreenshotSettings settings;
+                if (!settings.setCaptureUiInScrollingScreenshot(enabled))
+                    toolPalette.setScrollingCaptureInterface(
+                        settings.captureUiInScrollingScreenshot());
+            });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingImageSplittingRequested, this,
             [this]() { m_commands.splitScrollingScreenshot(); });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingImageEditingRequested, this,
@@ -721,11 +731,15 @@ void ScreenshotToolbarWindow::setQrEnabled(bool enabled) {
 }
 
 void ScreenshotToolbarWindow::setPlacementContext(QScreen* screen, const QRect& logicalBounds,
-                                                  const QRect& physicalBounds) {
+                                                  const QRect& physicalBounds,
+                                                  bool preserveSurface) {
     m_placementScreen = screen;
     m_movementLogicalBounds = logicalBounds;
     m_movementPhysicalBounds = physicalBounds;
-    ScreenshotFloatingToolPaletteWindow::setPlacementContext(screen, logicalBounds, physicalBounds);
+    // The platform moves the window across screens during a grabbed gesture. An explicit
+    // QWindow::setScreen can recreate its surface and interrupt that grab.
+    ScreenshotFloatingToolPaletteWindow::setPlacementContext(
+        preserveSurface ? nullptr : screen, logicalBounds, physicalBounds, preserveSurface);
 }
 
 void ScreenshotToolbarWindow::setMovementBounds(const QRect& logicalBounds,

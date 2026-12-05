@@ -60,7 +60,7 @@ class ScreenshotToolbarWindow final : public ScreenshotFloatingToolPaletteWindow
     void setTextTransformSelections(const QString& formatting, const QString& punctuation);
     void setTextTargetLanguage(const QString& language);
     void setPlacementContext(QScreen* screen, const QRect& logicalBounds,
-                             const QRect& physicalBounds = QRect());
+                             const QRect& physicalBounds = QRect(), bool preserveSurface = false);
     void setMovementBounds(const QRect& logicalBounds, const QRect& physicalBounds = QRect());
     void resetPositionForSelection(const QPoint& position);
 

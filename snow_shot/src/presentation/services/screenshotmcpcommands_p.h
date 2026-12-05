@@ -18,6 +18,8 @@ void ScreenshotController::mcpCancelCommand() {
     }
     s.m_mcpFileJob.cancel();
     s.m_mcpCompletion = {};
+    if (s.m_pendingScrollingStart && s.m_pendingScrollingStart->fromMcp)
+        s.cancelPendingScrollingStart(true);
     if (s.m_ocrController)
         s.m_ocrController->cancelWorkflow();
     if (s.m_autoFilterController && s.m_autoFilterController->detecting())
@@ -176,17 +178,17 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
                               ? ScreenshotScrollingRecognitionMode::Horizontal
                               : ScreenshotScrollingRecognitionMode::Vertical;
         if (action == QStringLiteral("start")) {
-            if (scrolling) {
+            if (scrolling || s.m_pendingScrollingStart) {
                 completion({}, QStringLiteral("busy"));
                 return;
             }
-            s.invoke(&ScreenshotToolbarCommandSink::startScrollingScreenshot);
-            if (!s.m_scrollingCaptureController || !s.m_scrollingCaptureController->active()) {
+            const auto* command = snow_shot::presentation::captureCommandForAction(
+                &ScreenshotToolbarCommandSink::startScrollingScreenshot);
+            if (!command || !s.commandState(*command).enabled ||
+                !s.requestScrollingScreenshot(mode, true)) {
                 completion({}, QStringLiteral("capture_unavailable"));
                 return;
             }
-            if (mode == ScreenshotScrollingRecognitionMode::Horizontal)
-                static_cast<void>(s.m_scrollingCaptureController->setRecognitionMode(mode));
         } else {
             if (!scrolling) {
                 completion({}, QStringLiteral("scrolling_not_ready"));
@@ -393,7 +395,7 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
                 error = QStringLiteral("capture_unavailable");
         } else if (method == QStringLiteral("snow_shot_screenshot_scrolling")) {
             ready = s.m_scrollingCaptureController->state().value(QStringLiteral("ready")).toBool();
-            if (!s.m_scrollingCaptureController->active()) {
+            if (!s.m_pendingScrollingStart && !s.m_scrollingCaptureController->active()) {
                 ready = true;
                 error = QStringLiteral("capture_unavailable");
             }

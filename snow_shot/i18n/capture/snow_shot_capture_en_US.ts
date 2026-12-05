@@ -38,6 +38,10 @@
             <translation>Cancel</translation>
         </message>
         <message>
+            <source>Capture UI during scrolling screenshots</source>
+            <translation>Capture UI during scrolling screenshots</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>Could not insert the annotation template</translation>
         </message>
@@ -64,6 +68,14 @@
         <message>
             <source>Finder took too long to return the selected files. Please try again</source>
             <translation>Finder took too long to return the selected files. Please try again</translation>
+        </message>
+        <message>
+            <source>Hide interface</source>
+            <translation>Hide interface</translation>
+        </message>
+        <message>
+            <source>I’m using Remote Desktop</source>
+            <translation>I’m using Remote Desktop</translation>
         </message>
         <message>
             <source>Live window display could not be initialized</source>
@@ -140,6 +152,10 @@
         <message>
             <source>The clipboard pin queue is full</source>
             <translation>The clipboard pin queue is full</translation>
+        </message>
+        <message>
+            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</source>
+            <translation>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</translation>
         </message>
         <message>
             <source>The display configuration changed during capture</source>
@@ -224,6 +240,10 @@
         <message>
             <source>This screenshot cannot be pinned</source>
             <translation>This screenshot cannot be pinned</translation>
+        </message>
+        <message>
+            <source>Unable to save scrolling screenshot settings</source>
+            <translation>Unable to save scrolling screenshot settings</translation>
         </message>
         <message>
             <source>Uploading to cloud... %1%</source>

@@ -307,8 +307,8 @@
             <translation>Отменить скриншот</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>Захватывать интерфейс при скриншоте с прокруткой</translation>
+            <source>Capture interface</source>
+            <translation>Захватывать интерфейс</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -1203,10 +1203,6 @@
             <translation>Скриншот с прокруткой</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>Настройки скриншота с прокруткой</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>Выбрать элементы</translation>
         </message>
@@ -1639,10 +1635,6 @@
             <translation>Обрезать видео</translation>
         </message>
         <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>Не удалось сохранить настройки скриншота с прокруткой</translation>
-        </message>
-        <message>
             <source>Undo</source>
             <translation>Отменить</translation>
         </message>
@@ -1711,6 +1703,10 @@
             <translation>Размер веб-камеры</translation>
         </message>
         <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>Если включить эту опцию, на скриншот с прокруткой могут попасть панель инструментов скриншота и миниатюра для его предпросмотра</translation>
+        </message>
+        <message>
             <source>Yellow</source>
             <translation>Жёлтый</translation>
         </message>
@@ -1762,6 +1758,21 @@
         <message>
             <source>μm</source>
             <translation>мкм</translation>
+        </message>
+    </context>
+    <context>
+        <name>SerialNumberToolbar</name>
+        <message>
+            <source>Create text</source>
+            <translation>Создать текст</translation>
+        </message>
+        <message>
+            <source>Decrease sequence number</source>
+            <translation>Уменьшить номер</translation>
+        </message>
+        <message>
+            <source>Increase sequence number</source>
+            <translation>Увеличить номер</translation>
         </message>
     </context>
     <context>

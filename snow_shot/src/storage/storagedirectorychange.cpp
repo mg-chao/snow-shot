@@ -104,7 +104,8 @@ StorageResult inventory(const QString& root, const QString& relative, QVector<En
     for (const auto& child : children) {
         const QString name =
             relative.isEmpty() ? child.fileName() : relative + u'/' + child.fileName();
-        if (relative.isEmpty() && child.fileName().startsWith(u".snow-shot-storage-"))
+        if (relative.isEmpty() &&
+            (name.startsWith(u".snow-shot-storage-") || name == kDeviceStateDirectory))
             continue;
         if (!migrate && relative.isEmpty() && name != u"config.json" &&
             name != u"pinned_windows_v2")

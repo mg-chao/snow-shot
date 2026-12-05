@@ -6,6 +6,8 @@
 
 namespace snow_shot::storage {
 
+inline constexpr QLatin1StringView kDeviceStateDirectory(".snow-shot-device-state");
+
 inline bool storageLink(const QFileInfo& info) {
     return info.isSymLink() || info.isJunction();
 }

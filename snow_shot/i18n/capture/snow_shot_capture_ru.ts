@@ -38,6 +38,10 @@
             <translation>Отмена</translation>
         </message>
         <message>
+            <source>Capture UI during scrolling screenshots</source>
+            <translation>Захватывать интерфейс при скриншоте с прокруткой</translation>
+        </message>
+        <message>
             <source>Could not insert the annotation template</source>
             <translation>Не удалось вставить шаблон разметки</translation>
         </message>
@@ -64,6 +68,14 @@
         <message>
             <source>Finder took too long to return the selected files. Please try again</source>
             <translation>Finder слишком долго не возвращал выбранные файлы. Повторите попытку</translation>
+        </message>
+        <message>
+            <source>Hide interface</source>
+            <translation>Скрыть интерфейс</translation>
+        </message>
+        <message>
+            <source>I’m using Remote Desktop</source>
+            <translation>Я использую удалённый рабочий стол</translation>
         </message>
         <message>
             <source>Live window display could not be initialized</source>
@@ -140,6 +152,10 @@
         <message>
             <source>The clipboard pin queue is full</source>
             <translation>Очередь закрепления содержимого буфера обмена заполнена</translation>
+        </message>
+        <message>
+            <source>The current selection may capture the screenshot toolbar or the scrolling screenshot thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re using Remote Desktop, excluding them may make them disappear from your view and prevent you from using them.</source>
+            <translation>Текущая область выделения может захватить панель инструментов скриншота или миниатюру скриншота с прокруткой. Исключить эти элементы из скриншота с прокруткой? При работе через удалённый рабочий стол эти элементы могут исчезнуть, и вы не сможете ими пользоваться.</translation>
         </message>
         <message>
             <source>The display configuration changed during capture</source>
@@ -224,6 +240,10 @@
         <message>
             <source>This screenshot cannot be pinned</source>
             <translation>Этот скриншот нельзя закрепить на экране</translation>
+        </message>
+        <message>
+            <source>Unable to save scrolling screenshot settings</source>
+            <translation>Не удалось сохранить настройки скриншота с прокруткой</translation>
         </message>
         <message>
             <source>Uploading to cloud... %1%</source>

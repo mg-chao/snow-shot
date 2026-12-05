@@ -51,6 +51,8 @@ struct ScreenshotToolbarPresentationState {
 
 class ScreenshotToolbarPresenter final : public QObject {
   public:
+    enum class PlacementMode { Standard, ScrollingDrag, ScrollingDragFinished };
+
     ScreenshotToolbarPresenter(ScreenshotOverlayCoordinator& overlayCoordinator,
                                const ScreenshotGeometryMapper& geometry,
                                const ScreenshotDisplaySession& displaySession);
@@ -64,7 +66,8 @@ class ScreenshotToolbarPresenter final : public QObject {
     void updateSelectionToolbarState(const ScreenshotToolbarPresentationState& state,
                                      bool reposition = true);
     void raiseToolbarForCanvasInteraction(const ScreenshotToolbarPresentationState& state);
-    void moveToolbar(const ScreenshotToolbarPresentationState& state);
+    void moveToolbar(const ScreenshotToolbarPresentationState& state,
+                     PlacementMode mode = PlacementMode::Standard);
     void moveSelectionToolbar(const ScreenshotToolbarPresentationState& state);
 
   private:

@@ -19,6 +19,7 @@
 #include "snow_shot/presentation/screenshotexporttasks.h"
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
 #include "../../../tests/screenshot_controller_test_access.h"
+#include "../capture/screenshotscrollingpipeline.h"
 #endif
 #include "snow_shot/presentation/screenshotexportnaming.h"
 #include "snow_shot/presentation/screenshotlivewindowrequest.h"
@@ -88,6 +89,7 @@
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include "snow_shot/presentation/screenshotdialogowner.h"
+#include "snow_shot/presentation/components/windowconfirmation.h"
 #include "widgets/modal.h"
 #include "widgets/message.h"
 #include "snow_shot/presentation/screenshotactionresult.h"
@@ -470,6 +472,14 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                                                   CaptureOrigin origin = CaptureOrigin::Other);
     [[nodiscard]] bool requestCancelCaptureViaShortcut();
     void setHistoryLoadingMessageVisible(bool visible);
+    [[nodiscard]] bool requestScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
+                                                  bool fromMcp = false);
+    [[nodiscard]] bool beginScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
+                                                bool presentationJustHidden);
+    void showScrollingInterfacePrompt(ScreenshotOverlayWindow* dialogOwner,
+                                      ScreenshotScrollingRecognitionMode mode, bool fromMcp);
+    void cancelPendingScrollingStart(bool restorePresentation);
+    void restoreScrollingStartPresentation();
     [[nodiscard]] bool stopScrollingCapture(bool restoreScreenshotPresentation);
     void pauseScrollingCaptureForSelectionResize();
     void resumeScrollingCaptureAfterSelectionResize();
@@ -626,7 +636,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void requestTextTranslationServices() override;
     void applyTextTranslationService(const QString& service) override;
     void startScrollingScreenshot() override;
-    void restartScrollingScreenshot() override;
     void splitScrollingScreenshot() override;
     void editScrollingScreenshot() override;
     void openScrollingScreenshotImage(bool editing);
@@ -839,6 +848,18 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     std::unique_ptr<ScreenshotOcrController> m_ocrController;
     std::unique_ptr<ScreenshotSelectionResizeWorkflow> m_selectionResizeWorkflow;
     std::unique_ptr<ScreenshotScrollingCaptureController> m_scrollingCaptureController;
+    struct PendingScrollingStart {
+        QPointer<adqt::widgets::AdModal> modal;
+        QPointer<ScreenshotOverlayWindow> keyboardOwner;
+        quint64 sessionId;
+        quint64 selectionRevision;
+        snow_shot::presentation::WindowShortcutManager::InputSuspensionHandle suspension;
+        bool fromMcp;
+    };
+    std::optional<PendingScrollingStart> m_pendingScrollingStart;
+    bool m_scrollingInterfaceAcknowledged = false;
+    bool m_scrollingToolbarMoved = false;
+    WId m_scrollingDragToolbarId = 0;
     std::unique_ptr<ScreenshotOverlayInputHandler> m_overlayInputHandler;
     std::unique_ptr<ScreenshotOverlayShortcutController> m_overlayShortcutController;
     std::unique_ptr<snow_shot::presentation::ScreenshotShortcutExitConfirmation>
@@ -1017,6 +1038,9 @@ ScreenshotController::Impl::Impl(ScreenshotController& controller,
                 if (key == QStringLiteral("screenshot_selection/smart_selection")) {
                     updateSmartSelectionSettingForCurrentSession(
                         smartSelectionModeForCurrentRequest());
+                } else if (key == QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot")) {
+                    if (m_scrollingCaptureController)
+                        static_cast<void>(m_scrollingCaptureController->restart());
                 } else if (key == QStringLiteral("screenshot/auto_recognize_qr_code")) {
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
                     cancelScheduledAutomaticQrRecognition();
@@ -2090,6 +2114,7 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
                 [this]() { prepareGlobalMouseSelection(); },
                 [this]() { m_presentationServices->resetPresentation(); },
                 [this]() {
+                    cancelPendingScrollingStart(false);
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
                     cancelScheduledAutomaticQrRecognition();
 #endif
@@ -3396,6 +3421,7 @@ void ScreenshotController::Impl::applyTextRecognitionModel(const QString& value,
 }
 
 bool ScreenshotController::Impl::stopScrollingCapture(bool restoreScreenshotPresentation) {
+    cancelPendingScrollingStart(restoreScreenshotPresentation);
     if (m_scrollingCaptureController == nullptr || !m_scrollingCaptureController->active()) {
         return false;
     }
@@ -3537,37 +3563,166 @@ void ScreenshotController::Impl::restoreToolUiAfterScrollingCapture(bool scrolli
 }
 
 void ScreenshotController::Impl::startScrollingScreenshot() {
+    static_cast<void>(requestScrollingScreenshot(ScreenshotScrollingRecognitionMode::Vertical));
+}
+
+bool ScreenshotController::Impl::requestScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
+                                                            bool fromMcp) {
+    if (m_pendingScrollingStart || m_interaction.inactive() || !m_selection.hasPixelSelection() ||
+        !ensureScrollingFeature() || m_scrollingCaptureController->active()) {
+        return false;
+    }
+
+    if (!m_captureState.presentationSuppressed) {
+        if (auto* toolbar = m_overlayCoordinator->ensureToolbar()) {
+            toolbar->setScrollingScreenshotMode(true);
+            toolbar->palette()->setScrollingRecognitionMode(mode);
+            if (!toolbar->isVisible())
+                m_presentationServices->showToolbar();
+        }
+        m_toolbarPresenter->hideSelectionToolbar();
+        const snow_shot::storage::ScreenshotSettings settings;
+        if (settings.captureUiInScrollingScreenshot() && !m_scrollingInterfaceAcknowledged &&
+            !settings.scrollingInterfacePromptAcknowledged() &&
+            m_scrollingCaptureController->initialUiOverlapsSelection(m_selection.pixelSelection(),
+                                                                     mode)) {
+            auto* dialogOwner = screenshotSelectionDialogOwner(m_displaySession, m_geometry,
+                                                               m_selection.normalizedSelection(),
+                                                               keyboardOwnerOverlay());
+            if (dialogOwner && dialogOwner->isVisible()) {
+                showScrollingInterfacePrompt(dialogOwner, mode, fromMcp);
+                return true;
+            }
+        }
+    }
+
+    if (beginScrollingScreenshot(mode, false))
+        return true;
+    restoreScrollingStartPresentation();
+    return false;
+}
+
+bool ScreenshotController::Impl::beginScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
+                                                          bool presentationJustHidden) {
     m_selection.setSelectionRect(m_selection.normalizedSelection());
     deactivateRecognition();
-    if (!ensureScrollingFeature() || m_scrollingCaptureController->active() ||
-        !m_selection.hasPixelSelection()) {
-        return;
-    }
-
-    const QRect selection = m_selection.pixelSelection();
-    if (!m_scrollingCaptureController->start(selection,
-                                             ScreenshotScrollingRecognitionMode::Vertical)) {
-        if (ScreenshotToolbarWindow* toolbar = m_overlayCoordinator->toolbar()) {
-            toolbar->setScrollingScreenshotMode(false);
-        }
-        return;
+    hideColorPicker();
+    if (!m_scrollingCaptureController->start(m_selection.pixelSelection(), mode,
+                                             presentationJustHidden)) {
+        return false;
     }
     static_cast<void>(resetCanvasEditingState());
-
     m_interaction.enterScrollingCapture();
     m_captureState.sessionState = ScreenshotSessionState::Editing;
     m_presentationServices->updateOverlayState();
-    hideColorPicker();
     m_toolbarPresenter->hideSelectionToolbar();
-    if (ScreenshotToolbarWindow* toolbar = m_overlayCoordinator->toolbar()) {
-        toolbar->setScrollingScreenshotMode(true);
-    }
+    return true;
 }
 
-void ScreenshotController::Impl::restartScrollingScreenshot() {
-    if (m_scrollingCaptureController != nullptr) {
-        static_cast<void>(m_scrollingCaptureController->restart());
+void ScreenshotController::Impl::showScrollingInterfacePrompt(
+    ScreenshotOverlayWindow* dialogOwner, ScreenshotScrollingRecognitionMode mode, bool fromMcp) {
+    using adqt::widgets::AdModal;
+    auto* modal = snow_shot::presentation::modal_window::createConfirmation(
+        &owner, dialogOwner,
+        {.closeButtonVisible = false,
+         .closeOnEscape = false,
+         .preferredWidth = 540,
+         .windowModality = Qt::ApplicationModal});
+    modal->setObjectName(QStringLiteral("screenshotScrollingInterfacePrompt"));
+    modal->setClosePolicy(AdModal::ClosePolicy::Manual);
+    const auto translate = [modal] {
+        modal->setWindowTitle(QCoreApplication::translate(
+            "ScreenshotController", "Capture UI during scrolling screenshots"));
+        modal->setText(QCoreApplication::translate(
+            "ScreenshotController",
+            "The current selection may capture the screenshot toolbar or the scrolling screenshot "
+            "thumbnail preview. Exclude these elements from the scrolling screenshot? If you’re "
+            "using Remote Desktop, excluding them may make them disappear from your view and "
+            "prevent you from using them."));
+        modal->setAcceptText(QCoreApplication::translate("ScreenshotController", "Hide interface"));
+        modal->setRejectText(
+            QCoreApplication::translate("ScreenshotController", "I’m using Remote Desktop"));
+    };
+    translate();
+    QObject::connect(&snow_shot::presentation::LanguageManager::instance(),
+                     &snow_shot::presentation::LanguageManager::languageChanged, modal, translate);
+    rememberKeyboardOwner(QApplication::focusWidget());
+    m_pendingScrollingStart = PendingScrollingStart{modal,
+                                                    keyboardOwnerOverlay(),
+                                                    m_captureState.sessionId,
+                                                    m_selection.changeRevision(),
+                                                    m_windowShortcutManager->suspendInput(),
+                                                    fromMcp};
+    QObject::connect(
+        modal, &AdModal::closeRequested, &owner, [this, modal](AdModal::CloseReason reason) {
+            if (!m_pendingScrollingStart || m_pendingScrollingStart->modal != modal ||
+                (reason != AdModal::CloseReason::OkAction &&
+                 reason != AdModal::CloseReason::CancelAction)) {
+                return;
+            }
+            const auto& pending = *m_pendingScrollingStart;
+            if (pending.sessionId != m_captureState.sessionId ||
+                pending.selectionRevision != m_selection.changeRevision()) {
+                cancelPendingScrollingStart(true);
+                return;
+            }
+            const bool captureInterface = reason == AdModal::CloseReason::CancelAction;
+            const snow_shot::storage::ScreenshotSettings settings;
+            if (settings.captureUiInScrollingScreenshot() != captureInterface &&
+                !settings.setCaptureUiInScrollingScreenshot(captureInterface)) {
+                m_messages->error(
+                    QStringLiteral("scrolling-interface-settings"),
+                    QCoreApplication::translate("ScreenshotController",
+                                                "Unable to save scrolling screenshot settings"));
+                return;
+            }
+            if (!m_pendingScrollingStart || m_pendingScrollingStart->modal != modal)
+                return;
+            m_scrollingInterfaceAcknowledged = true;
+            if (!settings.acknowledgeScrollingInterfacePrompt())
+                qWarning("Could not persist the scrolling interface prompt acknowledgment");
+            modal->done(captureInterface ? AdModal::DialogCode::Rejected
+                                         : AdModal::DialogCode::Accepted);
+        });
+    QObject::connect(
+        modal, &AdModal::closed, &owner, [this, modal, mode](AdModal::CloseReason reason) {
+            if (!m_pendingScrollingStart || m_pendingScrollingStart->modal != modal)
+                return;
+            const auto pending = *std::exchange(m_pendingScrollingStart, std::nullopt);
+            m_windowShortcutManager->resumeInput(pending.suspension);
+            if (pending.sessionId != m_captureState.sessionId || m_interaction.inactive())
+                return;
+            const bool chose = reason == AdModal::CloseReason::OkAction ||
+                               reason == AdModal::CloseReason::CancelAction;
+            if (!chose || !beginScrollingScreenshot(mode, true))
+                restoreScrollingStartPresentation();
+            restoreKeyboardOwnerQueued(pending.keyboardOwner);
+            emit owner.mcpCanvasChanged();
+        });
+    modal->open();
+}
+
+void ScreenshotController::Impl::cancelPendingScrollingStart(bool restorePresentation) {
+    const auto pending = std::exchange(m_pendingScrollingStart, std::nullopt);
+    if (!pending)
+        return;
+    if (pending->modal)
+        pending->modal->reject();
+    m_windowShortcutManager->resumeInput(pending->suspension);
+    if (restorePresentation && pending->sessionId == m_captureState.sessionId &&
+        !m_interaction.inactive()) {
+        restoreScrollingStartPresentation();
+        restoreKeyboardOwnerQueued(pending->keyboardOwner);
     }
+    emit owner.mcpCanvasChanged();
+}
+
+void ScreenshotController::Impl::restoreScrollingStartPresentation() {
+    if (auto* toolbar = m_overlayCoordinator->toolbar()) {
+        toolbar->setScrollingScreenshotMode(false);
+        toolbar->setActiveTool(paletteToolForActiveTool(m_interaction.activeTool()));
+    }
+    m_presentationServices->showSelectionToolbar();
 }
 
 void ScreenshotController::Impl::splitScrollingScreenshot() {
@@ -4062,22 +4217,39 @@ QPoint ScreenshotController::Impl::scrollingMovePhysicalPointer(QPoint position)
 void ScreenshotController::Impl::beginScrollingSelectionMove(
     ScreenshotScrollingRecognitionMode axis, QPoint position) {
     if (m_scrollingCaptureController && m_scrollingCaptureController->beginSelectionMove(
-                                            axis, scrollingMovePhysicalPointer(position)))
+                                            axis, scrollingMovePhysicalPointer(position))) {
+        const auto* toolbar = m_overlayCoordinator->toolbar();
+        m_scrollingDragToolbarId = toolbar ? toolbar->internalWinId() : 0;
+        m_scrollingToolbarMoved = false;
         m_presentationServices->setSelectionMovementActive(true);
+    }
 }
 
 void ScreenshotController::Impl::updateScrollingSelectionMove(QPoint position) {
     if (!m_scrollingCaptureController || !m_scrollingCaptureController->movingSelection())
         return;
-    m_scrollingCaptureController->updateSelectionMove(scrollingMovePhysicalPointer(position));
+    if (!m_scrollingCaptureController->updateSelectionMove(scrollingMovePhysicalPointer(position)))
+        return;
     m_selection.setSelectionRect(m_scrollingCaptureController->canvasSelection());
+    m_scrollingToolbarMoved = true;
     m_presentationServices->updateOverlayState();
+    m_presentationServices->moveToolbarForScrollingSelection();
 }
 
 void ScreenshotController::Impl::endScrollingSelectionMove() {
+    const bool toolbarMoved = std::exchange(m_scrollingToolbarMoved, false);
     m_presentationServices->setSelectionMovementActive(false);
     if (!m_scrollingCaptureController || !m_scrollingCaptureController->movingSelection())
         return;
+    if (toolbarMoved) {
+        const QPointer<ScreenshotToolbarWindow> toolbar(m_overlayCoordinator->toolbar());
+        const auto* previousOwner = toolbar ? toolbar->parentWidget() : nullptr;
+        m_presentationServices->moveToolbarForScrollingSelection();
+        if (toolbar && (toolbar->internalWinId() != m_scrollingDragToolbarId ||
+                        toolbar->parentWidget() != previousOwner)) {
+            m_scrollingCaptureController->refreshToolbarExclusion();
+        }
+    }
     m_scrollingCaptureController->endSelectionMove();
     m_presentationServices->updateOverlayState();
 }
@@ -7894,7 +8066,8 @@ bool ScreenshotControllerTestAccess::clipboardFormulaPending(
 
 void ScreenshotControllerTestAccess::prepareSelection(ScreenshotController& controller,
                                                       QImage image,
-                                                      const ScreenshotSelectionParams& selection) {
+                                                      const ScreenshotSelectionParams& selection,
+                                                      bool useFixtureGeometry) {
     auto& state = *controller.m_impl;
     state.m_captureWorkflow->destroyDisplayPool();
     state.m_displaySession.clear();
@@ -7905,6 +8078,9 @@ void ScreenshotControllerTestAccess::prepareSelection(ScreenshotController& cont
     display.canvasRect = display.physicalRect;
     display.logicalRect = display.physicalRect;
     display.imageSourceCanvasRect = display.physicalRect;
+    display.geometryResolved = useFixtureGeometry;
+    if (useFixtureGeometry)
+        display.logicalToPhysicalScale = 1.0;
     display.image = std::move(image);
     display.active = true;
     state.m_displaySession.appendDisplay(std::move(display));
@@ -7998,6 +8174,22 @@ void ScreenshotControllerTestAccess::prepareScrollingSnapshot(
     auto* overlay = presentSelection(controller);
     prepareScrollingSnapshot(*controller.m_impl->m_scrollingCaptureController, std::move(snapshot),
                              controller.m_impl->m_selection.pixelSelection(), overlay);
+}
+
+void ScreenshotControllerTestAccess::setScrollingSource(ScreenshotController& controller,
+                                                        ScrollingSource source) {
+    auto& state = *controller.m_impl;
+    if (!state.ensureScrollingFeature())
+        qFatal("Scrolling interface test could not initialize its controller");
+    state.m_physicalCursor.reset();
+    setScrollingSource(*state.m_scrollingCaptureController, std::move(source));
+}
+
+void ScreenshotControllerTestAccess::addDisplay(ScreenshotController& controller,
+                                                CapturedDisplayModel display) {
+    auto& state = *controller.m_impl;
+    state.m_displaySession.appendDisplay(std::move(display));
+    state.m_geometry.rebuild(state.m_displaySession);
 }
 
 bool ScreenshotControllerTestAccess::scrollingCapturePausedForExport(
@@ -8379,6 +8571,11 @@ bool ScreenshotController::mcpBegin(const QJsonObject& options, QString* error) 
 }
 bool ScreenshotController::mcpSetSelection(const QJsonObject& params, QString* error) {
     Q_ASSERT(QThread::currentThread() == thread());
+    if (m_impl->m_pendingScrollingStart) {
+        if (error)
+            *error = QStringLiteral("busy");
+        return false;
+    }
     if (m_impl->m_captureState.captureInProgress || m_impl->m_interaction.inactive() ||
         m_impl->m_interaction.scrollingCapture()) {
         if (error)
@@ -8411,6 +8608,11 @@ bool ScreenshotController::mcpSetSelection(const QJsonObject& params, QString* e
 }
 bool ScreenshotController::mcpSetTool(const QString& tool, QString* error) {
     Q_ASSERT(QThread::currentThread() == thread());
+    if (m_impl->m_pendingScrollingStart) {
+        if (error)
+            *error = QStringLiteral("busy");
+        return false;
+    }
     for (const auto& entry : mcpTools) {
         if (tool == QLatin1String(entry.first)) {
             m_impl->m_overlayInputHandler->discardReselectionTool();

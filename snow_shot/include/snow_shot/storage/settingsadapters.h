@@ -304,6 +304,8 @@ class ScreenshotSettings final {
     bool setScrollingAutoScrollIntervalMs(int milliseconds) const;
     [[nodiscard]] bool captureUiInScrollingScreenshot() const;
     bool setCaptureUiInScrollingScreenshot(bool enabled) const;
+    [[nodiscard]] bool scrollingInterfacePromptAcknowledged() const;
+    [[nodiscard]] bool acknowledgeScrollingInterfacePrompt() const;
     [[nodiscard]] bool restoreOriginalScreenColors() const;
     bool setRestoreOriginalScreenColors(bool enabled) const;
     [[nodiscard]] QString apiMode() const;

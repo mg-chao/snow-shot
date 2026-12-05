@@ -36,6 +36,32 @@ bool horizontal(ScreenshotScrollingRecognitionMode mode) {
     return mode == ScreenshotScrollingRecognitionMode::Horizontal;
 }
 
+int axisExtent(QSize size, ScreenshotScrollingRecognitionMode mode) {
+    return horizontal(mode) ? size.width() : size.height();
+}
+
+int crossExtent(QSize size, ScreenshotScrollingRecognitionMode mode) {
+    return horizontal(mode) ? size.height() : size.width();
+}
+
+qreal thumbnailScale(ScreenshotScrollingRecognitionMode mode, QSize source, QSize viewport,
+                     int maximumExtent) {
+    if (source.isEmpty())
+        return 1.0;
+    const qreal crossScale = qreal(kThumbnailExtent) / crossExtent(source, mode);
+    const int captureExtent = axisExtent(viewport, mode);
+    return captureExtent > 0 ? std::min(crossScale, qreal(maximumExtent) / captureExtent)
+                             : crossScale;
+}
+
+QSize thumbnailSize(ScreenshotScrollingRecognitionMode mode, QSize source, qreal scale,
+                    int maximumExtent) {
+    const int extent = std::clamp(qCeil(axisExtent(source, mode) * scale), 1, maximumExtent);
+    const int cross =
+        source.isEmpty() ? kThumbnailExtent : std::max(1, qCeil(crossExtent(source, mode) * scale));
+    return horizontal(mode) ? QSize(extent, cross) : QSize(cross, extent);
+}
+
 int imageExtent(const QImage& image, ScreenshotScrollingRecognitionMode mode) {
     return horizontal(mode) ? image.width() : image.height();
 }
@@ -62,6 +88,13 @@ void copyPreviewSpan(const QImage& source, int sourceStart, QImage& destination,
     }
 }
 } // namespace
+
+QSize ScreenshotScrollingThumbnailWidget::initialSize(ScreenshotScrollingRecognitionMode mode,
+                                                      QSize viewportSize, int maximumExtent) {
+    return thumbnailSize(mode, viewportSize,
+                         thumbnailScale(mode, viewportSize, viewportSize, maximumExtent),
+                         maximumExtent);
+}
 
 ScreenshotScrollingThumbnailWidget::ScreenshotScrollingThumbnailWidget(QWidget& parent)
     : QWidget(&parent) {
@@ -530,16 +563,9 @@ QRect ScreenshotScrollingThumbnailWidget::previewRect() const {
 }
 
 qreal ScreenshotScrollingThumbnailWidget::imageScale() const {
-    const int sourceCross = horizontal(m_mode) ? m_sourceSize.height() : m_sourceSize.width();
-    if (!hasPreview() || sourceCross <= 0) {
-        return 1.0;
-    }
-    const qreal crossScale = static_cast<qreal>(kThumbnailExtent) / sourceCross;
-    const int captureExtent =
-        horizontal(m_mode) ? m_captureViewportSize.width() : m_captureViewportSize.height();
-    return captureExtent > 0
-               ? std::min(crossScale, static_cast<qreal>(m_maximumPreviewExtent) / captureExtent)
-               : crossScale;
+    return hasPreview()
+               ? thumbnailScale(m_mode, m_sourceSize, m_captureViewportSize, m_maximumPreviewExtent)
+               : 1.0;
 }
 
 QRectF ScreenshotScrollingThumbnailWidget::imageTargetRect() const {
@@ -597,11 +623,10 @@ bool ScreenshotScrollingThumbnailWidget::isTrimHandleAtPosition(int position) co
 void ScreenshotScrollingThumbnailWidget::updateWidgetMetrics(bool refreshHover) {
     SNOW_SCROLL_DETAIL_SCOPE(ThumbnailMetrics);
     const QScopedValueRollback<bool> metricsGuard(m_updatingMetrics, true);
-    const int extent = std::max(1, std::min(m_maximumPreviewExtent, scaledImageExtent()));
-    const int sourceCross = horizontal(m_mode) ? m_sourceSize.height() : m_sourceSize.width();
-    const int crossExtent =
-        hasPreview() ? std::max(1, qCeil(sourceCross * imageScale())) : kThumbnailExtent;
-    setFixedSize(horizontal(m_mode) ? QSize(extent, crossExtent) : QSize(crossExtent, extent));
+    const QSize size = thumbnailSize(m_mode, hasPreview() ? m_sourceSize : QSize(), imageScale(),
+                                     m_maximumPreviewExtent);
+    setFixedSize(size);
+    const int extent = axisExtent(size, m_mode);
     const int maximum = std::max(0, scaledImageExtent() - extent);
     if (m_scrollBar != nullptr) {
         const QSignalBlocker blocker(m_scrollBar);

@@ -137,6 +137,9 @@ class ApplicationStorage final : public QObject {
     [[nodiscard]] StorageStatus status() const;
     [[nodiscard]] CaptureHistoryPolicy captureHistoryPolicy() const;
     [[nodiscard]] QString configurationDirectory() const;
+    [[nodiscard]] QString deviceStateDirectory() const {
+        return m_deviceStateDirectory;
+    }
     [[nodiscard]] SmartSelectionMode smartSelectionMode() const;
 
     bool requestCaptureHistoryPolicy(const CaptureHistoryPolicy& policy);
@@ -215,6 +218,7 @@ class ApplicationStorage final : public QObject {
     quint64 m_storageGeneration = 0;
     quint64 m_usageGeneration = 0;
     QString m_bootstrapDirectory;
+    QString m_deviceStateDirectory;
     QString m_executableDirectory;
     bool m_isolateAuxiliaryStorage = false;
     std::function<StorageResult()> m_suspendForDirectoryChange;
