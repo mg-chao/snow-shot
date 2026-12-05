@@ -8,6 +8,8 @@
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
+#include "snow_shot/presentation/canvasstatusreadout.h"
+#include "snow_draw_engine_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotselectionmodel.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
@@ -359,7 +361,38 @@ void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode, SecondDisplayCanva
     const auto nativeId = toolbar->internalWinId();
     const auto originalRequests = sources->selectionHistory().size();
     const QPointF pointer(horizontal ? 1000.375 : 500.375, 150.375);
+    const auto findHint = [&] {
+        return overlay->findChild<CanvasStatusReadout*>(
+            QStringLiteral("scrollingSelectionMoveHint"));
+    };
+    require(!findHint(), "scrolling capture must start without a drag hint");
     send(QEvent::MouseButtonPress, pointer);
+    QElapsedTimer pauseDeadline;
+    pauseDeadline.start();
+    while (!findHint() && pauseDeadline.elapsed() < 5000) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    auto* hint = findHint();
+    require(hint && hint->isVisible() &&
+                hint->message() == CanvasStatusReadout::Message::ScrollingSelectionMove,
+            "pausing for a drag must show the resume hint");
+    const auto checkHintAnchor = [&](const QRect& area) {
+        const auto* host = qobject_cast<ScreenshotOverlayWindow*>(hint->parentWidget());
+        require(host && host->canvas(),
+                "the hint must belong to the overlay containing the selection");
+        const auto* canvas = host->canvas();
+        const QRect anchor = canvas->canvasToViewTransform()
+                                 .mapRect(QRectF(area))
+                                 .intersected(QRectF(canvas->rect()))
+                                 .translated(canvas->pos())
+                                 .toRect();
+        require(hint->isVisible() && anchor.contains(hint->geometry()) &&
+                    hint->x() == anchor.left() + 8 &&
+                    hint->geometry().bottom() == anchor.bottom() - 8,
+                "the hint must follow the selection's lower-left corner");
+    };
+    checkHintAnchor(selection);
     send(QEvent::MouseMove, pointer + QPointF(0.25, 0.25));
     require(Access::selection(controller).pixelSelection() == selection,
             "a subpixel drag must round the displacement from the press");
@@ -368,6 +401,7 @@ void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode, SecondDisplayCanva
     require(Access::selection(controller).pixelSelection() ==
                 selection.translated(horizontal ? QPoint(70, 0) : QPoint(0, 65)),
             "a diagonal drag must follow the mouse exactly on the active axis");
+    checkHintAnchor(Access::selection(controller).pixelSelection());
     require(toolbar->contentPosition() != originalPosition,
             "the toolbar must follow the first move");
     require(button->isDown() && sources->selectionHistory().size() == originalRequests,
@@ -381,6 +415,9 @@ void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode, SecondDisplayCanva
     const QRect expected =
         horizontal ? selection.translated(canvasDx, 0) : selection.translated(0, 265);
     require(moved == expected, "the last drag sample must map to the expected selection");
+    checkHintAnchor(moved);
+    require((hint->parentWidget() != overlay) == horizontal,
+            "the hint must move across displays with the selection");
     require(toolbar->contentPosition() != intermediatePosition,
             "the last drag sample must anchor the toolbar before release");
     require(toolbar->parentWidget() == overlay && toolbar->internalWinId() == nativeId &&
@@ -395,6 +432,7 @@ void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode, SecondDisplayCanva
                 "the toolbar must flip at the bottom display edge");
     }
     send(QEvent::MouseButtonRelease, final);
+    require(hint->isHidden(), "release must clear the drag hint before capture resumes");
     QElapsedTimer deadline;
     deadline.start();
     while (sources->selectionHistory().size() == originalRequests && deadline.elapsed() < 5000) {

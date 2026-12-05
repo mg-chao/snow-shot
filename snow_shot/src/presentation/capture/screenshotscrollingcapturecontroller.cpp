@@ -278,7 +278,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         // A direction change invalidates the axis-specific capture and stitch state, but the
         // selection, overlay presentation, and window exclusion must remain active. Advancing
         // the generation drops work from the previous axis without briefly restoring the canvas.
-        movement.end();
+        clearSelectionMove();
         hoverPreview.reset();
         mode = requestedMode;
         ++generation;
@@ -362,7 +362,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         QObject::disconnect(trimConnection);
         hoverPreview.reset();
         clearHoverPresentation();
-        movement.end();
+        clearSelectionMove();
         exportPaused = false;
         imageEditingPaused = false;
         ++generation;
@@ -604,11 +604,27 @@ struct ScreenshotScrollingCaptureController::Impl {
         return invoked;
     }
 
-    bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis, QPointF pointer) {
+    bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis, QPointF pointer,
+                            bool showHint) {
         if (!active || exportPaused || !movement.begin(axis, mode, canvasSelection, pointer))
             return false;
         refreshHoverEligibility();
-        updatePausedState();
+        if (showHint && !context.presentationSuppressed()) {
+            const auto show = [this] {
+                if (!movement.active())
+                    return;
+                moveHintVisible = true;
+                context.overlayCoordinator.setScrollingSelectionMoveHint(context.displaySession,
+                                                                         canvasSelection);
+            };
+            // A live source can still be draining its last frame on the capture thread.
+            if (pipeline && pipelineInitialized)
+                updatePausedState(show);
+            else
+                show();
+        } else {
+            updatePausedState();
+        }
         return true;
     }
 
@@ -620,6 +636,8 @@ struct ScreenshotScrollingCaptureController::Impl {
         if (moved == canvasSelection)
             return false;
         canvasSelection = moved;
+        if (moveHintVisible)
+            context.overlayCoordinator.setScrollingSelectionMoveHint(context.displaySession, moved);
         autoScroller.setSelection(canvasSelection.translated(context.geometry.canvasOrigin()));
         if (thumbnailHost) {
             if (const auto* display =
@@ -646,10 +664,18 @@ struct ScreenshotScrollingCaptureController::Impl {
 #endif
     }
 
+    void clearSelectionMove() {
+        movement.end();
+        if (std::exchange(moveHintVisible, false)) {
+            context.overlayCoordinator.setScrollingSelectionMoveHint(context.displaySession, {});
+            presentationFlushPending = true;
+        }
+    }
+
     void endSelectionMove() {
         if (!movement.active())
             return;
-        movement.end();
+        clearSelectionMove();
         if (active) {
             refreshHoverEligibility();
             updatePausedState();
@@ -782,6 +808,7 @@ struct ScreenshotScrollingCaptureController::Impl {
     }
 
     snow_shot::capture_detail::ScrollingSelectionMovement movement;
+    bool moveHintVisible = false;
     ScreenshotScrollingCaptureController& owner;
     snow_shot::capture_detail::ScreenshotScrollingAutoScroller autoScroller{
         [this](const QRect& selection, const QPoint& delta) {
@@ -981,7 +1008,7 @@ QRect ScreenshotScrollingCaptureController::canvasSelection() const {
 
 bool ScreenshotScrollingCaptureController::beginSelectionMove(
     ScreenshotScrollingRecognitionMode axis, QPointF canvasPointer) {
-    return m_impl->beginSelectionMove(axis, canvasPointer);
+    return m_impl->beginSelectionMove(axis, canvasPointer, true);
 }
 bool ScreenshotScrollingCaptureController::updateSelectionMove(QPointF canvasPointer) {
     return m_impl->updateSelectionMove(canvasPointer);
@@ -1015,7 +1042,7 @@ bool ScreenshotScrollingCaptureController::setTrimRange(int start, int end) {
 }
 bool ScreenshotScrollingCaptureController::moveSelection(QPoint offset) {
     auto& s = *m_impl;
-    if (!s.beginSelectionMove(s.mode, {}))
+    if (!s.beginSelectionMove(s.mode, {}, false))
         return false;
     s.updateSelectionMove(offset);
     s.endSelectionMove();

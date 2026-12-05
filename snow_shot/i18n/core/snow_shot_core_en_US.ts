@@ -316,6 +316,10 @@ so every moment on screen can be expressed clearly and shared easily</translatio
             <translation>Opacity: %1%</translation>
         </message>
         <message>
+            <source>Release to resume capture</source>
+            <translation>Release to resume capture</translation>
+        </message>
+        <message>
             <source>Rendering preview</source>
             <translation>Rendering preview</translation>
         </message>

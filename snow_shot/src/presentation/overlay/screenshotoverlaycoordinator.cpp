@@ -1,5 +1,6 @@
 #include "snow_shot/platform/windowcaptureexclusion.h"
 #include "snow_shot/presentation/screenshotoverlaycoordinator.h"
+#include "snow_shot/presentation/canvasstatusreadout.h"
 
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotcolorpickerwindow.h"
@@ -230,14 +231,9 @@ void ScreenshotOverlayCoordinator::setScrollingCaptureMode(
         });
 }
 
-void ScreenshotOverlayCoordinator::setScrollingResultPreview(
-    const ScreenshotDisplaySession& displaySession, const QImage& image, const QRectF& canvasRect,
-    const ScreenshotScrollingCropGuides& cropGuides) {
-    const QRectF selection = canvasRect.normalized();
-    if (image.isNull() || !selection.isValid() || selection.isEmpty()) {
-        clearScrollingResultPreview(displaySession);
-        return;
-    }
+namespace {
+ScreenshotOverlayWindow* scrollingStatusOwner(const ScreenshotDisplaySession& displaySession,
+                                              const QRectF& selection) {
     ScreenshotOverlayWindow* statusOwner = nullptr;
     bool foundBottomLeftOwner = false;
     const QPointF bottomLeft(selection.left() + std::min(qreal(0.5), selection.width() / 2),
@@ -256,6 +252,47 @@ void ScreenshotOverlayCoordinator::setScrollingResultPreview(
                 foundBottomLeftOwner = true;
             }
         });
+    return statusOwner;
+}
+} // namespace
+
+void ScreenshotOverlayCoordinator::setScrollingSelectionMoveHint(
+    const ScreenshotDisplaySession& displaySession, const QRectF& canvasSelection) {
+    auto* owner =
+        canvasSelection.isEmpty() ? nullptr : scrollingStatusOwner(displaySession, canvasSelection);
+    if (m_scrollingMoveHint && m_scrollingMoveHint->parentWidget() != owner) {
+        auto* previous = m_scrollingMoveHint->parentWidget();
+        const QRect damage = m_scrollingMoveHint->geometry();
+        m_scrollingMoveHint->dismiss();
+        previous->repaint(damage);
+    }
+    if (!owner || !owner->canvas())
+        return;
+    if (!m_scrollingMoveHint) {
+        m_scrollingMoveHint = new CanvasStatusReadout(owner);
+        m_scrollingMoveHint->setObjectName(QStringLiteral("scrollingSelectionMoveHint"));
+        m_scrollingMoveHint->setMessage(CanvasStatusReadout::Message::ScrollingSelectionMove);
+    } else if (m_scrollingMoveHint->parentWidget() != owner) {
+        m_scrollingMoveHint->setParent(owner);
+    }
+    const auto* canvas = owner->canvas();
+    m_scrollingMoveHint->layoutIn(canvas->canvasToViewTransform()
+                                      .mapRect(canvasSelection)
+                                      .intersected(QRectF(canvas->rect()))
+                                      .translated(canvas->pos()));
+    if (m_scrollingMoveHint->isHidden())
+        m_scrollingMoveHint->showPersistent();
+}
+
+void ScreenshotOverlayCoordinator::setScrollingResultPreview(
+    const ScreenshotDisplaySession& displaySession, const QImage& image, const QRectF& canvasRect,
+    const ScreenshotScrollingCropGuides& cropGuides) {
+    const QRectF selection = canvasRect.normalized();
+    if (image.isNull() || !selection.isValid() || selection.isEmpty()) {
+        clearScrollingResultPreview(displaySession);
+        return;
+    }
+    const auto* statusOwner = scrollingStatusOwner(displaySession, selection);
     displaySession.forEachActiveOverlay([&](qsizetype, const CapturedDisplayModel& display,
                                             ScreenshotOverlayWindow* overlay) {
         if (overlay == nullptr) {

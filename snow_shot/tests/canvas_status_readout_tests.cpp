@@ -103,15 +103,20 @@ void messagesRemainPassiveAndAccessible() {
                 readout.focusPolicy() == Qt::NoFocus && readout.textFormat() == Qt::PlainText &&
                 readout.isHidden(),
             "readouts must begin hidden and accept neither pointer nor keyboard input");
-    const std::array messages{Message::Scale,         Message::Opacity,
-                              Message::Locked,        Message::MotionPreview,
-                              Message::ResultPreview, Message::RenderingPreview};
+    const std::array messages{Message::Scale,
+                              Message::Opacity,
+                              Message::Locked,
+                              Message::MotionPreview,
+                              Message::ResultPreview,
+                              Message::RenderingPreview,
+                              Message::ScrollingSelectionMove};
     const std::array expected{QStringLiteral("Scale: 125%"),
                               QStringLiteral("Opacity: 125%"),
                               QStringLiteral("Locked"),
                               QStringLiteral("Motion preview in progress"),
                               QStringLiteral("Result preview in progress"),
-                              QStringLiteral("Rendering preview")};
+                              QStringLiteral("Rendering preview"),
+                              QStringLiteral("Release to resume capture")};
     for (size_t i = 0; i < messages.size(); ++i) {
         readout.setMessage(messages[i], 125);
         require(readout.message() == messages[i] && readout.text() == expected[i] &&

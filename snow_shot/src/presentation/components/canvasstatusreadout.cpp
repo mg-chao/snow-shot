@@ -182,6 +182,8 @@ QString CanvasStatusReadout::formattedMessage() const {
         return tr("Motion preview in progress");
     case Message::ResultPreview:
         return tr("Result preview in progress");
+    case Message::ScrollingSelectionMove:
+        return tr("Release to resume capture");
     case Message::RenderingPreview:
         return tr("Rendering preview");
     case Message::Thinking:

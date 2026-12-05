@@ -316,6 +316,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Непрозрачность: %1%</translation>
         </message>
         <message>
+            <source>Release to resume capture</source>
+            <translation>Отпустите кнопку мыши, чтобы продолжить захват</translation>
+        </message>
+        <message>
             <source>Rendering preview</source>
             <translation>Отрисовка предпросмотра</translation>
         </message>
