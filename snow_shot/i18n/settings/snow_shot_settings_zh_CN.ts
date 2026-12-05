@@ -1994,6 +1994,10 @@
             <translation>应用快捷键</translation>
         </message>
         <message>
+            <source>Applies to</source>
+            <translation>适用场景</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>适用于三种皮肤。覆盖模式填满各个界面并裁剪边缘，适应模式显示完整图像</translation>
         </message>
@@ -2314,6 +2318,10 @@
             <translation>子元素</translation>
         </message>
         <message>
+            <source>Choose actions that use their usual screenshot workflow</source>
+            <translation>选择仍按常规截图流程执行的操作</translation>
+        </message>
+        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>为 Snow Shot 自定义托盘菜单选择图像。系统原生菜单保留系统外观。清空路径可移除此皮肤</translation>
         </message>
@@ -2480,6 +2488,10 @@
         <message>
             <source>Choose when recognized text can be selected on pinned screenshots</source>
             <translation>选择何时可以在固定到屏幕的截图上选择识别出的文本</translation>
+        </message>
+        <message>
+            <source>Choose when to close the screenshot interface and run the action in the background</source>
+            <translation>选择在哪些场景下关闭截图界面并在后台执行操作</translation>
         </message>
         <message>
             <source>Choose when to play the shutter sound</source>
@@ -3130,6 +3142,10 @@
             <translation>橡皮擦</translation>
         </message>
         <message>
+            <source>Excluded actions</source>
+            <translation>排除的操作</translation>
+        </message>
+        <message>
             <source>Execution order</source>
             <translation>执行顺序</translation>
         </message>
@@ -3384,6 +3400,10 @@
         <message>
             <source>Hide other windows</source>
             <translation>隐藏其他窗口</translation>
+        </message>
+        <message>
+            <source>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</source>
+            <translation>如果开始截图时已确定静默执行，则隐藏选区遮罩、截图区域类型提示和截图快捷键提示</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -3816,6 +3836,10 @@
         <message>
             <source>Middle mouse button action</source>
             <translation>鼠标中键操作</translation>
+        </message>
+        <message>
+            <source>Minimal mode</source>
+            <translation>简洁模式</translation>
         </message>
         <message>
             <source>Minimum confidence required to switch to the secondary target language</source>
@@ -4602,6 +4626,10 @@
             <translation>截图上传后执行</translation>
         </message>
         <message>
+            <source>Run screenshot actions in the background</source>
+            <translation>在后台执行截图操作</translation>
+        </message>
+        <message>
             <source>Runs after a successful manual cloud upload</source>
             <translation>手动上传到云端成功后执行</translation>
         </message>
@@ -5208,6 +5236,10 @@
         <message>
             <source>Shutter sound notification</source>
             <translation>快门声音通知</translation>
+        </message>
+        <message>
+            <source>Silent execution</source>
+            <translation>静默执行</translation>
         </message>
         <message>
             <source>Skin blur level</source>

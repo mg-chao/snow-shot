@@ -3669,10 +3669,12 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-pinned-text-color-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --pinned-text-colors-only)
+    add_test(NAME snow-shot-silent-execution-settings-tests
+        COMMAND snow-shot-settings-page-loading-tests --silent-execution-only)
     add_test(NAME snow-shot-pinned-export-options-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --pinned-export-options-only)
     set_tests_properties(snow-shot-pinned-text-color-settings-tests
-        snow-shot-pinned-export-options-settings-tests PROPERTIES
+        snow-shot-pinned-export-options-settings-tests snow-shot-silent-execution-settings-tests PROPERTIES
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
@@ -12516,9 +12518,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow_shot --clipboard-pin-tests --ocr-copy-shortcut-only -platform offscreen)
     add_test(NAME snow-shot-recognition-result-copy-entry-points-tests
         COMMAND snow_shot --clipboard-pin-tests --recognition-result-copy-only -platform offscreen)
+    add_test(NAME snow-shot-silent-execution-tests
+        COMMAND snow_shot --clipboard-pin-tests --silent-execution-only -platform offscreen)
     add_test(NAME snow-shot-recognition-copy-workflow-tests
         COMMAND snow_shot --clipboard-pin-tests --ocr-copy-workflows-only -platform offscreen)
-    set_tests_properties(snow-shot-recognition-copy-workflow-tests PROPERTIES
+    set_tests_properties(snow-shot-recognition-copy-workflow-tests snow-shot-silent-execution-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 120 RUN_SERIAL TRUE
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-screenshot-controller-clipboard-tests

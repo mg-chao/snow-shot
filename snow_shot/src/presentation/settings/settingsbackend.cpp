@@ -1045,6 +1045,8 @@ bool BuiltInSettingsBackend::switchValue(SettingsSwitchBinding binding) const {
 #else
         return false;
 #endif
+    case SettingsSwitchBinding::SilentExecutionMinimalMode:
+        return storage::SilentExecutionSettings().minimalMode();
     case SettingsSwitchBinding::ScreenshotPlayShutterSoundOnExport:
         return storage::ScreenshotSettings().playShutterSoundOnExport();
     case SettingsSwitchBinding::ScreenshotConfirmBeforeExitingViaShortcut:
@@ -1573,6 +1575,8 @@ bool BuiltInSettingsBackend::applySwitchValue(SettingsSwitchBinding binding, boo
     case SettingsSwitchBinding::OcrModelHotStart:
     case SettingsSwitchBinding::OcrHardwareAcceleration:
         return false;
+    case SettingsSwitchBinding::SilentExecutionMinimalMode:
+        return storage::SilentExecutionSettings().setMinimalMode(value);
     case SettingsSwitchBinding::ScreenshotAreaTypeHint:
     case SettingsSwitchBinding::ShowGuidesByDefault:
     case SettingsSwitchBinding::AdaptiveGuideColors:
@@ -1753,6 +1757,10 @@ QVariantList BuiltInSettingsBackend::multiSelectValue(SettingsMultiSelectBinding
     } else if (const auto trigger = exportTriggerForBinding(binding)) {
         for (const auto& value : storage::ScreenshotSettings().selectedExportTaskIds(*trigger))
             values.push_back(value);
+    } else if (binding == SettingsMultiSelectBinding::SilentExecutionScenarios) {
+        return QVariant(storage::SilentExecutionSettings().scenarios()).toList();
+    } else if (binding == SettingsMultiSelectBinding::SilentExecutionExcludedActions) {
+        return QVariant(storage::SilentExecutionSettings().excludedActions()).toList();
     } else if (binding == SettingsMultiSelectBinding::ScreenshotShutterSoundNotification) {
         return QVariant(storage::ScreenshotSettings().shutterSoundTargets()).toList();
     } else if (binding == SettingsMultiSelectBinding::ContextMenuOptions) {
@@ -1789,6 +1797,10 @@ bool BuiltInSettingsBackend::applyMultiSelectValue(SettingsMultiSelectBinding bi
     }
     if (const auto trigger = exportTriggerForBinding(binding))
         return storage::ScreenshotSettings().setSelectedExportTaskIds(*trigger, tools);
+    if (binding == SettingsMultiSelectBinding::SilentExecutionScenarios)
+        return storage::SilentExecutionSettings().setScenarios(tools);
+    if (binding == SettingsMultiSelectBinding::SilentExecutionExcludedActions)
+        return storage::SilentExecutionSettings().setExcludedActions(tools);
     if (binding == SettingsMultiSelectBinding::ScreenshotShutterSoundNotification) {
         return storage::ScreenshotSettings().setShutterSoundTargets(tools);
     }
@@ -3300,6 +3312,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/capture_toolbar_in_recording"))},
         });
+    case SettingsSectionReset::SilentExecution:
     case SettingsSectionReset::GlobalShortcuts:
         return resetAvailableConfigurationValues(sectionDefaults(reset));
     case SettingsSectionReset::SystemGeneral: {

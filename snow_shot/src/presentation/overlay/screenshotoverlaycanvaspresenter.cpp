@@ -368,7 +368,7 @@ void updateOverlayStateForDisplaySession(const ScreenshotDisplaySession& display
             ScreenshotHalfOpenRect::fromRectF(ScreenshotGeometryMapper::displayCanvasRect(display));
         const bool selectionIntersectsDisplay =
             hasSelection && selectionRect.intersects(displayRect);
-        overlay->setScreenshotMaskVisible(true);
+        overlay->setScreenshotMaskVisible(!displaySession.minimalMode);
         if (selectionIntersectsDisplay) {
             overlay->setScreenshotSelectionState(selectionState);
         } else {

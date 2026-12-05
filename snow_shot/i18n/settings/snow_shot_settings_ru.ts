@@ -1994,6 +1994,10 @@
             <translation>Горячие клавиши приложения</translation>
         </message>
         <message>
+            <source>Applies to</source>
+            <translation>Применять в сценариях</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>Применяется ко всем трём оформлениям. «Заполнить» заполняет каждую поверхность и обрезает края, «Вписать» показывает изображение целиком.</translation>
         </message>
@@ -2314,6 +2318,10 @@
             <translation>Дочерние элементы</translation>
         </message>
         <message>
+            <source>Choose actions that use their usual screenshot workflow</source>
+            <translation>Выберите действия, для которых сохраняется обычный порядок работы со снимком</translation>
+        </message>
+        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>Выберите изображение для пользовательского меню Snow Shot в системном трее. Системные меню сохраняют свой вид. Очистите путь, чтобы убрать это оформление.</translation>
         </message>
@@ -2480,6 +2488,10 @@
         <message>
             <source>Choose when recognized text can be selected on pinned screenshots</source>
             <translation>Выберите, когда распознанный текст можно выделять на закреплённых скриншотах</translation>
+        </message>
+        <message>
+            <source>Choose when to close the screenshot interface and run the action in the background</source>
+            <translation>Выберите, когда закрывать интерфейс снимка и выполнять действие в фоновом режиме</translation>
         </message>
         <message>
             <source>Choose when to play the shutter sound</source>
@@ -3130,6 +3142,10 @@
             <translation>Ластик</translation>
         </message>
         <message>
+            <source>Excluded actions</source>
+            <translation>Исключённые действия</translation>
+        </message>
+        <message>
             <source>Execution order</source>
             <translation>Порядок выполнения</translation>
         </message>
@@ -3384,6 +3400,10 @@
         <message>
             <source>Hide other windows</source>
             <translation>Скрыть другие окна</translation>
+        </message>
+        <message>
+            <source>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</source>
+            <translation>Скрывать маску выделения, подсказку типа области и подсказки горячих клавиш, если в начале съёмки уже известно, что действие будет выполнено в фоновом режиме</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -3816,6 +3836,10 @@
         <message>
             <source>Middle mouse button action</source>
             <translation>Действие средней кнопкой мыши</translation>
+        </message>
+        <message>
+            <source>Minimal mode</source>
+            <translation>Минималистичный режим</translation>
         </message>
         <message>
             <source>Minimum confidence required to switch to the secondary target language</source>
@@ -4602,6 +4626,10 @@
             <translation>Выполнять после загрузки скриншота</translation>
         </message>
         <message>
+            <source>Run screenshot actions in the background</source>
+            <translation>Выполнение действий со снимком в фоновом режиме</translation>
+        </message>
+        <message>
             <source>Runs after a successful manual cloud upload</source>
             <translation>Выполняется после успешной ручной загрузки в облако</translation>
         </message>
@@ -5208,6 +5236,10 @@
         <message>
             <source>Shutter sound notification</source>
             <translation>Уведомление со звуком затвора</translation>
+        </message>
+        <message>
+            <source>Silent execution</source>
+            <translation>Фоновое выполнение</translation>
         </message>
         <message>
             <source>Skin blur level</source>

@@ -1554,6 +1554,83 @@ void fullscreenDisablingSettings(const settings::SettingsRegistry& registry,
     drainEvents();
 }
 
+void silentExecutionSettings(const settings::SettingsRegistry& registry,
+                             settings::SettingsRuntimeSession& session) {
+    const snow_shot::storage::SilentExecutionSettings preferences;
+    SettingsPageWidget page(registry, QStringLiteral("global-hotkeys"), session);
+    page.resize(880, 760);
+    page.show();
+    page.reveal({page.pageId(), QStringLiteral("silent-execution"),
+                 QStringLiteral("silent-execution.applies-to")});
+    drainEvents();
+    auto* scenarios = page.findChild<adqt::widgets::AdMultiSelect*>(
+        QStringLiteral("settings-control-silent-execution-applies-to"));
+    auto* minimalMode = page.findChild<adqt::widgets::AdSwitch*>(
+        QStringLiteral("settings-control-silent-execution-minimal-mode"));
+    auto* exclusions = page.findChild<adqt::widgets::AdMultiSelect*>(
+        QStringLiteral("settings-control-silent-execution-excluded-actions"));
+    require(scenarios && minimalMode && exclusions && scenarios->options().size() == 3 &&
+                exclusions->options().size() == 4 &&
+                scenarios->popupWidthMode() ==
+                    adqt::widgets::AdMultiSelect::PopupWidthMode::ContentWidth &&
+                scenarios->placeholder() == QStringLiteral("Select scenarios") &&
+                scenarios->selectedValues().isEmpty() && exclusions->selectedValues().isEmpty() &&
+                minimalMode->isChecked() && minimalMode->accessibleName() == u"Minimal mode",
+            "silent execution starts with empty selectors and Minimal mode on");
+
+    scenarios->setSelectedValues(
+        {QStringLiteral("global_mouse"), QStringLiteral("auto_execute_after_text_recognition")});
+    exclusions->setSelectedValues(
+        {QStringLiteral("copy_to_clipboard"), QStringLiteral("quick_save")});
+    minimalMode->click();
+    drainEvents();
+    require(preferences.scenarios() ==
+                    QStringList{QStringLiteral("global_mouse"),
+                                QStringLiteral("auto_execute_after_text_recognition")} &&
+                preferences.excludedActions() == QStringList{QStringLiteral("copy_to_clipboard"),
+                                                             QStringLiteral("quick_save")} &&
+                !preferences.minimalMode(),
+            "each control stores its own selection");
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    require(storage.flushNow().success, "flush silent execution preferences");
+    const snow_shot::storage::ConfigurationStore reloaded(
+        QDir(storage.configurationDirectory()).filePath(QStringLiteral("config.json")), true,
+        false);
+    require(reloaded.value(QStringLiteral("silent_execution/applies_to")).toArray() ==
+                    QJsonArray::fromVariantList(scenarios->selectedValues()) &&
+                reloaded.value(QStringLiteral("silent_execution/excluded_actions")).toArray() ==
+                    QJsonArray::fromVariantList(exclusions->selectedValues()) &&
+                reloaded.value(QStringLiteral("silent_execution/minimal_mode")) ==
+                    QJsonValue(false),
+            "all preferences survive reloading the configuration");
+
+    auto& language = snow_shot::presentation::LanguageManager::instance();
+    for (const auto& locale : {QStringLiteral("zh_CN"), QStringLiteral("zh_TW"),
+                               QStringLiteral("ru"), QStringLiteral("en_US")}) {
+        require(language.setLanguage(locale), "change language on the open settings page");
+        drainEvents();
+        require(scenarios->placeholder() ==
+                        QCoreApplication::translate("SettingsCatalog", "Select scenarios") &&
+                    scenarios->options().last().label ==
+                        QCoreApplication::translate("SettingsCatalog",
+                                                    "Auto execute after text recognition") &&
+                    exclusions->options().last().label ==
+                        QCoreApplication::translate("SettingsCatalog", "Quick save") &&
+                    minimalMode->accessibleName() ==
+                        QCoreApplication::translate("SettingsCatalog", "Minimal mode") &&
+                    !minimalMode->isChecked() && scenarios->selectedValues().size() == 2 &&
+                    exclusions->selectedValues().size() == 2,
+                "controls retranslate in place and preserve selected IDs");
+    }
+    require(session.reset(settings::SettingsSectionReset::SilentExecution),
+            "reset the silent execution section");
+    drainEvents();
+    require(minimalMode->isChecked() && scenarios->selectedValues().isEmpty() &&
+                exclusions->selectedValues().isEmpty() && preferences.minimalMode() &&
+                preferences.scenarios().isEmpty() && preferences.excludedActions().isEmpty(),
+            "section reset enables Minimal mode and clears the scenarios and exclusions");
+}
+
 void pinnedExportProcessingSettings(const settings::SettingsRegistry& registry,
                                     settings::SettingsRuntimeSession& session) {
     auto& storage = snow_shot::storage::ApplicationStorage::instance();
@@ -2769,6 +2846,10 @@ int main(int argc, char** argv) {
         pinnedTextColorsFollowApplicationPalette(registry, session);
         storage.shutdown();
         return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--silent-execution-only"))) {
+        silentExecutionSettings(registry, session);
+        return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--pinned-export-options-only"))) {
         pinnedExportProcessingSettings(registry, session);

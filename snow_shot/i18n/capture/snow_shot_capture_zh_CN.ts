@@ -90,6 +90,18 @@
             <translation>保存截图</translation>
         </message>
         <message>
+            <source>Screenshot copied to clipboard</source>
+            <translation>截图已复制到剪贴板</translation>
+        </message>
+        <message>
+            <source>Screenshot pinned to screen</source>
+            <translation>截图已固定到屏幕</translation>
+        </message>
+        <message>
+            <source>Screenshot saved</source>
+            <translation>截图已保存</translation>
+        </message>
+        <message>
             <source>Scrolling capture stopped because the display configuration changed. Select the region again</source>
             <translation>显示器配置已更改，滚动截图已停止。请重新选择区域</translation>
         </message>
@@ -100,6 +112,10 @@
         <message>
             <source>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</source>
             <translation>智能选择正在使用窗口模式。请在截图设置中启用辅助功能权限，以选择窗口元素</translation>
+        </message>
+        <message>
+            <source>Text copied to clipboard</source>
+            <translation>文本已复制到剪贴板</translation>
         </message>
         <message>
             <source>The clipboard content could not be pinned</source>
@@ -126,12 +142,20 @@
             <translation>将剪贴板内容固定到屏幕的队列已满</translation>
         </message>
         <message>
+            <source>The display configuration changed during capture</source>
+            <translation>截图期间显示器配置发生了变化</translation>
+        </message>
+        <message>
             <source>The dropped content could not be opened</source>
             <translation>无法打开拖放的内容</translation>
         </message>
         <message>
             <source>The dropped content could not be queued</source>
             <translation>无法将拖放的内容加入队列</translation>
+        </message>
+        <message>
+            <source>The pin window could not be opened</source>
+            <translation>无法打开固定截图窗口</translation>
         </message>
         <message>
             <source>The pinned window could not be restored</source>
@@ -146,8 +170,16 @@
             <translation>无法保存识别结果：%1</translation>
         </message>
         <message>
+            <source>The screen could not be captured</source>
+            <translation>无法捕获屏幕</translation>
+        </message>
+        <message>
             <source>The screenshot clipboard operation could not be started</source>
             <translation>无法启动截图剪贴板操作</translation>
+        </message>
+        <message>
+            <source>The screenshot could not be copied to the clipboard</source>
+            <translation>无法将截图复制到剪贴板</translation>
         </message>
         <message>
             <source>The screenshot could not be copied: %1</source>
@@ -166,6 +198,10 @@
             <translation>无法准备要保存的截图</translation>
         </message>
         <message>
+            <source>The screenshot could not be saved</source>
+            <translation>无法保存截图</translation>
+        </message>
+        <message>
             <source>The screenshot could not be saved: %1</source>
             <translation>无法保存截图：%1</translation>
         </message>
@@ -180,6 +216,10 @@
         <message>
             <source>The scrolling screenshot could not be prepared</source>
             <translation>无法准备滚动截图</translation>
+        </message>
+        <message>
+            <source>The selected screenshot could not be pinned</source>
+            <translation>无法将所选截图固定到屏幕</translation>
         </message>
         <message>
             <source>This screenshot cannot be pinned</source>

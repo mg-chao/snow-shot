@@ -90,6 +90,18 @@
             <translation>Сохранить скриншот</translation>
         </message>
         <message>
+            <source>Screenshot copied to clipboard</source>
+            <translation>Снимок скопирован в буфер обмена</translation>
+        </message>
+        <message>
+            <source>Screenshot pinned to screen</source>
+            <translation>Снимок закреплён на экране</translation>
+        </message>
+        <message>
+            <source>Screenshot saved</source>
+            <translation>Снимок сохранён</translation>
+        </message>
+        <message>
             <source>Scrolling capture stopped because the display configuration changed. Select the region again</source>
             <translation>Захват с прокруткой остановлен: конфигурация дисплеев изменилась. Выберите область заново</translation>
         </message>
@@ -100,6 +112,10 @@
         <message>
             <source>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</source>
             <translation>Умное выделение сейчас работает в режиме окна. Включите доступ «Универсальный доступ» в настройках скриншотов, чтобы выбирать элементы окна</translation>
+        </message>
+        <message>
+            <source>Text copied to clipboard</source>
+            <translation>Текст скопирован в буфер обмена</translation>
         </message>
         <message>
             <source>The clipboard content could not be pinned</source>
@@ -126,12 +142,20 @@
             <translation>Очередь закрепления содержимого буфера обмена заполнена</translation>
         </message>
         <message>
+            <source>The display configuration changed during capture</source>
+            <translation>Во время съёмки изменилась конфигурация экранов</translation>
+        </message>
+        <message>
             <source>The dropped content could not be opened</source>
             <translation>Не удалось открыть перетащенные данные</translation>
         </message>
         <message>
             <source>The dropped content could not be queued</source>
             <translation>Не удалось поставить перетащенные данные в очередь</translation>
+        </message>
+        <message>
+            <source>The pin window could not be opened</source>
+            <translation>Не удалось открыть окно закреплённого снимка</translation>
         </message>
         <message>
             <source>The pinned window could not be restored</source>
@@ -146,8 +170,16 @@
             <translation>Не удалось сохранить результат распознавания: %1</translation>
         </message>
         <message>
+            <source>The screen could not be captured</source>
+            <translation>Не удалось захватить экран</translation>
+        </message>
+        <message>
             <source>The screenshot clipboard operation could not be started</source>
             <translation>Не удалось запустить операцию с буфером обмена для скриншота</translation>
+        </message>
+        <message>
+            <source>The screenshot could not be copied to the clipboard</source>
+            <translation>Не удалось скопировать снимок в буфер обмена</translation>
         </message>
         <message>
             <source>The screenshot could not be copied: %1</source>
@@ -166,6 +198,10 @@
             <translation>Не удалось подготовить скриншот к сохранению</translation>
         </message>
         <message>
+            <source>The screenshot could not be saved</source>
+            <translation>Не удалось сохранить снимок</translation>
+        </message>
+        <message>
             <source>The screenshot could not be saved: %1</source>
             <translation>Не удалось сохранить скриншот: %1</translation>
         </message>
@@ -180,6 +216,10 @@
         <message>
             <source>The scrolling screenshot could not be prepared</source>
             <translation>Не удалось подготовить скриншот с прокруткой</translation>
+        </message>
+        <message>
+            <source>The selected screenshot could not be pinned</source>
+            <translation>Не удалось закрепить выбранный снимок на экране</translation>
         </message>
         <message>
             <source>This screenshot cannot be pinned</source>

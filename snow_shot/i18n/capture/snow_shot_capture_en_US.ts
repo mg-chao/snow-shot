@@ -90,6 +90,18 @@
             <translation>Save screenshot</translation>
         </message>
         <message>
+            <source>Screenshot copied to clipboard</source>
+            <translation>Screenshot copied to clipboard</translation>
+        </message>
+        <message>
+            <source>Screenshot pinned to screen</source>
+            <translation>Screenshot pinned to screen</translation>
+        </message>
+        <message>
+            <source>Screenshot saved</source>
+            <translation>Screenshot saved</translation>
+        </message>
+        <message>
             <source>Scrolling capture stopped because the display configuration changed. Select the region again</source>
             <translation>Scrolling capture stopped because the display configuration changed. Select the region again</translation>
         </message>
@@ -100,6 +112,10 @@
         <message>
             <source>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</source>
             <translation>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</translation>
+        </message>
+        <message>
+            <source>Text copied to clipboard</source>
+            <translation>Text copied to clipboard</translation>
         </message>
         <message>
             <source>The clipboard content could not be pinned</source>
@@ -126,12 +142,20 @@
             <translation>The clipboard pin queue is full</translation>
         </message>
         <message>
+            <source>The display configuration changed during capture</source>
+            <translation>The display configuration changed during capture</translation>
+        </message>
+        <message>
             <source>The dropped content could not be opened</source>
             <translation>The dropped content could not be opened</translation>
         </message>
         <message>
             <source>The dropped content could not be queued</source>
             <translation>The dropped content could not be queued</translation>
+        </message>
+        <message>
+            <source>The pin window could not be opened</source>
+            <translation>The pin window could not be opened</translation>
         </message>
         <message>
             <source>The pinned window could not be restored</source>
@@ -146,8 +170,16 @@
             <translation>The recognition result could not be saved: %1</translation>
         </message>
         <message>
+            <source>The screen could not be captured</source>
+            <translation>The screen could not be captured</translation>
+        </message>
+        <message>
             <source>The screenshot clipboard operation could not be started</source>
             <translation>The screenshot clipboard operation could not be started</translation>
+        </message>
+        <message>
+            <source>The screenshot could not be copied to the clipboard</source>
+            <translation>The screenshot could not be copied to the clipboard</translation>
         </message>
         <message>
             <source>The screenshot could not be copied: %1</source>
@@ -166,6 +198,10 @@
             <translation>The screenshot could not be prepared for saving</translation>
         </message>
         <message>
+            <source>The screenshot could not be saved</source>
+            <translation>The screenshot could not be saved</translation>
+        </message>
+        <message>
             <source>The screenshot could not be saved: %1</source>
             <translation>The screenshot could not be saved: %1</translation>
         </message>
@@ -180,6 +216,10 @@
         <message>
             <source>The scrolling screenshot could not be prepared</source>
             <translation>The scrolling screenshot could not be prepared</translation>
+        </message>
+        <message>
+            <source>The selected screenshot could not be pinned</source>
+            <translation>The selected screenshot could not be pinned</translation>
         </message>
         <message>
             <source>This screenshot cannot be pinned</source>

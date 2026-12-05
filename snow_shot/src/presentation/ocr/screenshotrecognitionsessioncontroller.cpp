@@ -73,6 +73,7 @@
 #include <utility>
 
 namespace {
+using ActionOutcome = ScreenshotActionResult::Outcome;
 
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
 using FormulaFallback = ScreenshotRecognizedDocument::FormulaFallback;
@@ -1544,11 +1545,45 @@ bool ScreenshotRecognitionSessionController::copySourceTextToClipboard(
 void ScreenshotRecognitionSessionController::copyFullTextToClipboard(
     FullTextResult result, ScreenshotClipboardService::PublicationId publication,
     std::function<void(bool)> finished) {
+    requestFullTextCopy(result, publication,
+                        [finished = std::move(finished)](ScreenshotActionResult result) {
+                            if (finished)
+                                finished(result.succeeded());
+                        });
+}
+
+bool ScreenshotRecognitionSessionController::prepareFullTextCopyImage(
+    ScreenshotExportCoordinator::Work render, qint64 workingBytes) {
+    Q_ASSERT(!m_active && !m_target.key.isEmpty() && m_target.image.isNull() &&
+             !m_fullTextImageJob.isValid());
+    m_fullTextImageJob = ScreenshotExportCoordinator::shared().submit(
+        this, ScreenshotExportCoordinator::Priority::Foreground, std::move(render),
+        [this](ScreenshotExportTaskResult result) {
+            if (!m_fullTextImageJob.isValid())
+                return;
+            m_fullTextImageJob = {};
+            if (result.succeeded() && !result.image.isNull()) {
+                m_target.image = std::move(result.image);
+            } else if (result.failureStage == ScreenshotExportFailureStage::Cancelled) {
+                m_fullTextImageFailure = ScreenshotActionResult{ActionOutcome::Cancelled};
+            } else {
+                m_fullTextImageFailure = ScreenshotActionResult{
+                    ActionOutcome::Failed, tr("Unable to read the selected screenshot")};
+            }
+            advanceFullTextCopy();
+        },
+        workingBytes);
+    return m_fullTextImageJob.isValid();
+}
+
+void ScreenshotRecognitionSessionController::requestFullTextCopy(
+    FullTextResult result, ScreenshotClipboardService::PublicationId publication,
+    TextCopyCompletion finished) {
     const QPointer<ScreenshotRecognitionSessionController> self(this);
     cancelFullTextCopy();
     if (!self || !ScreenshotClipboardService::publicationCurrent(publication)) {
         if (finished)
-            finished(false);
+            finished({self ? ActionOutcome::Superseded : ActionOutcome::Cancelled});
         return;
     }
     m_fullTextCopy = FullTextCopy{result, publication, std::move(finished)};
@@ -1557,7 +1592,7 @@ void ScreenshotRecognitionSessionController::copyFullTextToClipboard(
         [this, publication] {
             if (m_fullTextCopy && m_fullTextCopy->publication == publication &&
                 !ScreenshotClipboardService::publicationCurrent(publication))
-                cancelFullTextCopy();
+                finishFullTextCopy({ActionOutcome::Superseded});
         },
         Qt::QueuedConnection);
     if (m_textRequestToken) {
@@ -1583,13 +1618,15 @@ void ScreenshotRecognitionSessionController::cancelFullTextCopy() {
     if (!m_fullTextCopy)
         return;
     ScreenshotClipboardService::cancelPublication(m_fullTextCopy->publication);
-    finishFullTextCopy(false);
+    finishFullTextCopy({ActionOutcome::Cancelled});
 }
 
-bool ScreenshotRecognitionSessionController::finishFullTextCopy(bool published, QString error) {
+bool ScreenshotRecognitionSessionController::finishFullTextCopy(ScreenshotActionResult result) {
     if (!m_fullTextCopy)
         return true;
     auto request = std::exchange(m_fullTextCopy, std::nullopt);
+    std::exchange(m_fullTextImageJob, {}).cancel();
+    m_fullTextImageFailure.reset();
     disconnect(std::exchange(m_fullTextClipboardChanged, {}));
     std::exchange(m_fullTextClipboardCommit, {}).cancel();
     if (m_destroying)
@@ -1598,11 +1635,14 @@ bool ScreenshotRecognitionSessionController::finishFullTextCopy(bool published, 
     if (request->loading && m_actions.setFullTextCopyMessage &&
         !notifyCallback(m_actions.setFullTextCopyMessage, QString{}))
         return false;
-    if (!error.isEmpty() && ScreenshotClipboardService::publicationCurrent(request->publication) &&
-        !showStatus(std::move(error), true))
-        return false;
+    if (result.outcome == ActionOutcome::Failed) {
+        if (!ScreenshotClipboardService::publicationCurrent(request->publication))
+            result = {ActionOutcome::Superseded};
+        else if (!result.detail.isEmpty() && !showStatus(result.detail, true))
+            return false;
+    }
     if (request->finished)
-        request->finished(published);
+        request->finished(std::move(result));
     return !self.isNull();
 }
 
@@ -1615,7 +1655,13 @@ void ScreenshotRecognitionSessionController::advanceFullTextCopy() {
         return;
     const auto publication = m_fullTextCopy->publication;
     if (!ScreenshotClipboardService::publicationCurrent(publication)) {
-        cancelFullTextCopy();
+        finishFullTextCopy({ActionOutcome::Superseded});
+        return;
+    }
+    if (m_fullTextImageJob.isValid())
+        return;
+    if (m_fullTextImageFailure) {
+        finishFullTextCopy(std::move(*m_fullTextImageFailure));
         return;
     }
     const auto entry = m_textCache.constFind(m_target.key);
@@ -1624,10 +1670,11 @@ void ScreenshotRecognitionSessionController::advanceFullTextCopy() {
             static_cast<void>(m_recognition->reprioritize(
                 m_textRequestToken, ScreenshotOcrRequestPriority::Interactive));
         } else if (!hasTarget() || !m_recognition) {
-            finishFullTextCopy(false, tr("Text recognition failed"));
+            finishFullTextCopy({ActionOutcome::Failed, tr("Text recognition failed")});
         } else if (!screenshotOcrImageWithinPixelLimit(m_target.image.size())) {
             finishFullTextCopy(
-                false, tr("Text recognition is unavailable for screenshots larger than 4K"));
+                {ActionOutcome::Failed,
+                 tr("Text recognition is unavailable for screenshots larger than 4K")});
         } else {
             startTextRecognition(ScreenshotOcrRequestPriority::Interactive);
         }
@@ -1642,7 +1689,7 @@ void ScreenshotRecognitionSessionController::advanceFullTextCopy() {
         if (!prepareSourceText([this, publication](QString text) {
                 publishFullTextCopy(publication, std::move(text));
             }))
-            finishFullTextCopy(false, clipboardUnavailableMessage());
+            finishFullTextCopy({ActionOutcome::Failed, clipboardUnavailableMessage()});
     }
 }
 
@@ -1651,7 +1698,7 @@ void ScreenshotRecognitionSessionController::publishFullTextCopy(
     if (!m_fullTextCopy || m_fullTextCopy->publication != publication)
         return;
     if (!ScreenshotClipboardService::publicationCurrent(publication)) {
-        cancelFullTextCopy();
+        finishFullTextCopy({ActionOutcome::Superseded});
         return;
     }
     m_fullTextCopy->stage = FullTextCopy::Stage::Publishing;
@@ -1662,13 +1709,12 @@ void ScreenshotRecognitionSessionController::publishFullTextCopy(
         QApplication::clipboard(), this, std::move(mime), publication,
         [this, publication](const ScreenshotClipboardCommitResult& result) {
             if (m_fullTextCopy && m_fullTextCopy->publication == publication)
-                finishFullTextCopy(result.published(),
-                                   result.superseded ? QString{} : result.errorString());
+                finishFullTextCopy(ScreenshotActionResult::fromClipboard(result));
         });
     if (!self || !m_fullTextCopy || m_fullTextCopy->publication != publication) {
         handle.cancel();
     } else if (!handle.isValid()) {
-        finishFullTextCopy(false, clipboardUnavailableMessage());
+        finishFullTextCopy({ActionOutcome::Failed, clipboardUnavailableMessage()});
     } else {
         m_fullTextClipboardCommit = std::move(handle);
     }
@@ -3177,7 +3223,7 @@ void ScreenshotRecognitionSessionController::prepareFullTextTranslation() {
         startTranslation();
     }
 #else
-    finishFullTextCopy(false, clipboardUnavailableMessage());
+    finishFullTextCopy({ActionOutcome::Failed, clipboardUnavailableMessage()});
 #endif
 }
 
@@ -3248,7 +3294,7 @@ void ScreenshotRecognitionSessionController::finishFullTextTranslation(const QSt
     if (completed) {
         publishFullTextCopy(m_fullTextCopy->publication, *completed);
     } else {
-        finishFullTextCopy(false, error);
+        finishFullTextCopy({ActionOutcome::Failed, error});
     }
 }
 #endif
@@ -3355,7 +3401,7 @@ void ScreenshotRecognitionSessionController::startTranslation() {
                 if (!notify(&ScreenshotRecognitionSessionController::translationCompleted))
                     return;
             } else {
-                if (!m_translating)
+                if (!m_active || !m_translating)
                     error =
                         job->errorText().isEmpty() ? tr("Translation failed") : job->errorText();
                 if (!notify(
@@ -3527,7 +3573,9 @@ void ScreenshotRecognitionSessionController::failTranslationPreparation(const QS
         return;
     }
     const bool inImage = it->supportsTranslationOverlay();
-    const bool reportForCopy = waitingForFullTextTranslation() && !m_translating;
+    const bool presentingTranslation = m_active && m_translating;
+    const bool reportForCopy = waitingForFullTextTranslation() && !presentingTranslation;
+    const QString error = message.isEmpty() ? tr("Translation failed") : message;
     if (auto* view = content(); view != nullptr && m_translating && m_translationEditorOpen)
         view->setTextEditorStreaming(false);
     if (inImage) {
@@ -3536,14 +3584,14 @@ void ScreenshotRecognitionSessionController::failTranslationPreparation(const QS
             return;
     } else {
         it->translationStatus = TextCacheEntry::TranslationStatus::Failed;
-        if (m_translating) {
-            if (!showStatus(message.isEmpty() ? tr("Translation failed") : message, true))
+        if (presentingTranslation) {
+            if (!showStatus(error, true))
                 return;
         }
     }
     if (!updateTextState())
         return;
-    finishFullTextTranslation(reportForCopy ? message : QString{});
+    finishFullTextTranslation(reportForCopy ? error : QString{});
 #else
     Q_UNUSED(message)
 #endif
@@ -3686,7 +3734,7 @@ void ScreenshotRecognitionSessionController::handleTranslationFinished(
             return;
         if (!result.cancelled) {
             error = result.error.isEmpty() ? tr("Translation failed") : result.error;
-            if (m_translating || !waitingForFullTextTranslation()) {
+            if ((m_active && m_translating) || !waitingForFullTextTranslation()) {
                 if (!showStatus(error, true))
                     return;
                 error.clear();
@@ -3701,8 +3749,12 @@ void ScreenshotRecognitionSessionController::handleTranslationFinished(
     if (result.succeeded() &&
         !notify(&ScreenshotRecognitionSessionController::translationCompleted))
         return;
-    if (generation == m_translationGeneration)
-        finishFullTextTranslation(error);
+    if (generation == m_translationGeneration) {
+        if (result.cancelled && waitingForFullTextTranslation())
+            finishFullTextCopy({ActionOutcome::Cancelled});
+        else
+            finishFullTextTranslation(error);
+    }
 #else
     Q_UNUSED(generation)
     Q_UNUSED(key)
@@ -4305,7 +4357,7 @@ void ScreenshotRecognitionSessionController::startTextRecognition(
         m_pendingSourceCopy = 0;
         const QString error = tr("Text recognition request could not be prepared");
         if (waitingForFullTextRecognition()) {
-            if (!finishFullTextCopy(false, error))
+            if (!finishFullTextCopy({ActionOutcome::Failed, error}))
                 return;
         } else if (m_active || m_textModelDownloadShown) {
             if (!showStatus(error, true))
@@ -5095,7 +5147,7 @@ void ScreenshotRecognitionSessionController::handleTextOutput(
         m_pendingSourceCopy = 0;
         const QString error = output.error.isEmpty() ? tr("Text recognition failed") : output.error;
         if (waitingForFullTextRecognition()) {
-            if (!finishFullTextCopy(false, error))
+            if (!finishFullTextCopy({ActionOutcome::Failed, error}))
                 return;
         } else if ((m_active && m_mode == Mode::Text) || modelDownloadWasShown) {
             if (!showStatus(error, true))
@@ -5476,6 +5528,22 @@ void ScreenshotRecognitionSessionController::retireContentAttachment() {
     if (m_content)
         m_content->detachSession(this, m_attachmentToken);
     m_attachmentToken = 0;
+}
+
+void ScreenshotRecognitionSessionController::detachFromCapture() {
+    // A result copy can already be preparing a document or grouping paragraphs. Its
+    // transition and clipboard reservation remain valid after the view is released.
+    disconnect(m_recognitionRetryConnection);
+    disconnect(m_conversionRetryConnection);
+    if (m_content)
+        m_content->detachSession(this, m_attachmentToken);
+    m_attachmentToken = 0;
+    m_content.clear();
+    m_actions = {};
+    m_active = false;
+    m_uiPublicationEnabled = false;
+    m_textModelRefresh.reset();
+    suspendTextBackground();
 }
 
 void ScreenshotRecognitionSessionController::attachContent() {
@@ -6027,6 +6095,8 @@ bool ScreenshotRecognitionSessionController::showStatus(QString message, bool er
 }
 
 void ScreenshotRecognitionSessionController::cancelOutstandingRequests() {
+    std::exchange(m_fullTextImageJob, {}).cancel();
+    m_fullTextImageFailure.reset();
     m_textModelRefresh.reset();
     ++m_textGeneration;
     ++m_textRenderGeneration;
@@ -6096,7 +6166,7 @@ void ScreenshotRecognitionSessionController::handleRecognitionProviderDestroyed(
         translation->overlayTranslation.status == TextCacheEntry::TranslationStatus::Streaming;
     if (waitingForFullTextTranslation() &&
         (mode == Mode::Table || (mode == Mode::Text && overlayWasPending))) {
-        if (!finishFullTextCopy(false, tr("Translation service is unavailable")))
+        if (!finishFullTextCopy({ActionOutcome::Failed, tr("Translation service is unavailable")}))
             return;
     }
     if (mode != Mode::Qr && overlayWasPending) {
@@ -6127,7 +6197,7 @@ void ScreenshotRecognitionSessionController::handleRecognitionProviderDestroyed(
         m_textModelDownloadInProgress = false;
         ++m_textGeneration;
         if (waitingForFullTextRecognition()) {
-            if (!finishFullTextCopy(false, tr("Text recognition failed")))
+            if (!finishFullTextCopy({ActionOutcome::Failed, tr("Text recognition failed")}))
                 return;
             requestWasPending = false;
         }

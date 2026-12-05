@@ -1994,6 +1994,10 @@
             <translation>Application shortcuts</translation>
         </message>
         <message>
+            <source>Applies to</source>
+            <translation>Applies to</translation>
+        </message>
+        <message>
             <source>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</source>
             <translation>Applies to all three skins. Overlay fills each surface and crops the edges. Contain shows the whole image</translation>
         </message>
@@ -2314,6 +2318,10 @@
             <translation>Child elements</translation>
         </message>
         <message>
+            <source>Choose actions that use their usual screenshot workflow</source>
+            <translation>Choose actions that use their usual screenshot workflow</translation>
+        </message>
+        <message>
             <source>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</source>
             <translation>Choose an image for Snow Shot's custom tray menu. Native system menus keep their system appearance. Clear the path to remove this skin</translation>
         </message>
@@ -2480,6 +2488,10 @@
         <message>
             <source>Choose when recognized text can be selected on pinned screenshots</source>
             <translation>Choose when recognized text can be selected on pinned screenshots</translation>
+        </message>
+        <message>
+            <source>Choose when to close the screenshot interface and run the action in the background</source>
+            <translation>Choose when to close the screenshot interface and run the action in the background</translation>
         </message>
         <message>
             <source>Choose when to play the shutter sound</source>
@@ -3130,6 +3142,10 @@
             <translation>Eraser</translation>
         </message>
         <message>
+            <source>Excluded actions</source>
+            <translation>Excluded actions</translation>
+        </message>
+        <message>
             <source>Execution order</source>
             <translation>Execution order</translation>
         </message>
@@ -3384,6 +3400,10 @@
         <message>
             <source>Hide other windows</source>
             <translation>Hide other windows</translation>
+        </message>
+        <message>
+            <source>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</source>
+            <translation>Hide the selection mask, area type hint, and shortcut hints when a silent action is known at the start</translation>
         </message>
         <message>
             <source>Hide the toolbar near the left or right screen edge. Hover over the edge control to show it again</source>
@@ -3816,6 +3836,10 @@
         <message>
             <source>Middle mouse button action</source>
             <translation>Middle mouse button action</translation>
+        </message>
+        <message>
+            <source>Minimal mode</source>
+            <translation>Minimal mode</translation>
         </message>
         <message>
             <source>Minimum confidence required to switch to the secondary target language</source>
@@ -4602,6 +4626,10 @@
             <translation>Run after uploading a screenshot</translation>
         </message>
         <message>
+            <source>Run screenshot actions in the background</source>
+            <translation>Run screenshot actions in the background</translation>
+        </message>
+        <message>
             <source>Runs after a successful manual cloud upload</source>
             <translation>Runs after a successful manual cloud upload</translation>
         </message>
@@ -5208,6 +5236,10 @@
         <message>
             <source>Shutter sound notification</source>
             <translation>Shutter sound notification</translation>
+        </message>
+        <message>
+            <source>Silent execution</source>
+            <translation>Silent execution</translation>
         </message>
         <message>
             <source>Skin blur level</source>

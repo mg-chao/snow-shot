@@ -41,6 +41,16 @@ void hideCustomHeaderButton(NSButton* button) {
 }
 } // namespace
 
+void configureMacDesktopMessage(QWidget* surface) {
+    auto* view = reinterpret_cast<NSView*>(surface->winId());
+    NSWindow* window = view.window;
+    window.hidesOnDeactivate = NO;
+    window.collectionBehavior =
+        (window.collectionBehavior & ~NSWindowCollectionBehaviorMoveToActiveSpace) |
+        NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+    window.level = NSPopUpMenuWindowLevel;
+}
+
 void showMacWindowWithoutActivating(QWidget* surface) {
     surface->winId();
     auto* window = surface->windowHandle();

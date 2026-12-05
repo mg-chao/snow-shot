@@ -544,6 +544,14 @@ constexpr SchemaString kMenuActions[] = {u"pin_to_screen", u"pin_to_screen_and_a
                                          u"stitch_images", u"split_images",
                                          u"edit_images",   u"compress_images"};
 constexpr SchemaAllowedValues kAllowedMenuActions{kMenuActions, std::size(kMenuActions)};
+constexpr SchemaString kSilentScenarioValues[] = {u"global_shortcuts", u"global_mouse",
+                                                  u"auto_execute_after_text_recognition"};
+constexpr SchemaAllowedValues kSilentScenarios = {kSilentScenarioValues,
+                                                  std::size(kSilentScenarioValues)};
+constexpr SchemaString kSilentActionValues[] = {u"copy_to_clipboard", u"pin_to_screen",
+                                                u"text_recognition_copy", u"quick_save"};
+constexpr SchemaAllowedValues kSilentActions = {kSilentActionValues,
+                                                std::size(kSilentActionValues)};
 constexpr SchemaString kDefaultFullscreenDisableScope[] = {u"global_shortcuts"};
 constexpr SchemaString kFullscreenDisableScopeValues[] = {u"global_shortcuts", u"global_mouse"};
 constexpr SchemaAllowedValues kFullscreenDisableScopeAllowed = {
@@ -1161,6 +1169,12 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed20},
     {u"global_shortcuts/fullscreen_disable_scope", stringsDefault(kDefaultFullscreenDisableScope),
      ConfigurationValueKind::StringList, nullptr, &kFullscreenDisableScopeAllowed},
+
+    {u"silent_execution/applies_to", emptyArrayDefault(), ConfigurationValueKind::StringList,
+     nullptr, &kSilentScenarios},
+    {u"silent_execution/minimal_mode", booleanDefault(true), ConfigurationValueKind::Boolean},
+    {u"silent_execution/excluded_actions", emptyArrayDefault(), ConfigurationValueKind::StringList,
+     nullptr, &kSilentActions},
 
     {u"global_mouse/screenshot", emptyObjectDefault(), ConfigurationValueKind::Structured},
 #ifdef Q_OS_MACOS

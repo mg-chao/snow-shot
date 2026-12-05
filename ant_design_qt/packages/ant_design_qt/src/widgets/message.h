@@ -183,6 +183,7 @@ class AdMessage final : public QObject {
 
  private:
   friend class AdMessageHandle;
+  friend class AdMessageService;
 
   void closeHandle(AdMessageHandle* handle, CloseReason reason);
 
@@ -245,6 +246,9 @@ class AdMessageService final {
   static void setConfig(const AdMessage::Config& value);
 
   static AdMessageHandle* open(AdMessage::Request request, QWidget* ownerWindow = nullptr);
+  // Passive, always-on-top feedback on the cursor's screen at open time. No owner is required.
+  // The screen's stack and native surface are released after the last notice finishes closing.
+  static AdMessageHandle* openOnCursorScreen(AdMessage::Request request);
   static AdMessageHandle* info(AdMessage::Request request, QWidget* ownerWindow = nullptr);
   static AdMessageHandle* info(const QString& content, int durationMs = -1,
                                QWidget* ownerWindow = nullptr);

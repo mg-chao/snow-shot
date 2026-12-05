@@ -1,5 +1,9 @@
 #include "message.h"
 #include "detail/feedback_owner.h"
+#include "detail/native_window_chrome.h"
+#ifdef Q_OS_MACOS
+#include "detail/window_surface_mac_p.h"
+#endif
 #include "detail/pointer_region.h"
 
 #include "antd_icons.h"
@@ -13,6 +17,8 @@
 #include <QAccessibleWidget>
 #include <QApplication>
 #include <QChildEvent>
+#include <QCursor>
+#include <QScreen>
 #include <QEvent>
 #include <QFontMetrics>
 #include <QGraphicsOpacityEffect>
@@ -247,8 +253,8 @@ class MessageIconWidget final : public QWidget {
 
 class MessageHostWidget final : public QWidget {
  public:
-  explicit MessageHostWidget(QWidget* parent = nullptr)
-      : QWidget(parent), sequence_(nextMessageHostSequence()) {
+  explicit MessageHostWidget(QWidget* parent = nullptr, Qt::WindowFlags flags = {})
+      : QWidget(parent, flags), sequence_(nextMessageHostSequence()) {
     setObjectName(QStringLiteral("ad-message-host"));
     setAttribute(Qt::WA_TranslucentBackground, true);
     setAttribute(Qt::WA_NoSystemBackground, true);
@@ -815,6 +821,7 @@ void ensureMessageAccessibleFactoryInstalled() {
 struct GlobalMessageState {
   AdMessage::Config config;
   QHash<QWidget*, QPointer<AdMessage>> services;
+  QHash<QScreen*, QPointer<AdMessage>> desktopServices;
 };
 
 GlobalMessageState& globalMessageState() {
@@ -855,6 +862,45 @@ class AdMessagePrivate {
       ownerWindow.clear();
       logicalOwner.clear();
     });
+    watchTheme();
+  }
+
+  void attachScreen(QScreen* screen) {
+    desktopScreen = screen;
+    host = new MessageHostWidget(nullptr,
+                                 Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint |
+                                     Qt::WindowDoesNotAcceptFocus | Qt::WindowTransparentForInput |
+                                     Qt::NoDropShadowWindowHint);
+    host->setAttribute(Qt::WA_ShowWithoutActivating);
+    host->setAttribute(Qt::WA_QuitOnClose, false);
+    host->setAttribute(Qt::WA_MacAlwaysShowToolWindow);
+    host->setScreen(screen);
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
+      detail::configureMacDesktopMessage(host);
+#endif
+    QObject::connect(screen, &QScreen::availableGeometryChanged, q_ptr, [this] { relayout(); });
+    QObject::connect(qApp, &QGuiApplication::screenRemoved, q_ptr,
+                     [this, screen](QScreen* removed) {
+                       if (screen == removed) retireDesktopService(screen);
+                     });
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, q_ptr,
+                     [this, screen] { retireDesktopService(screen); });
+    watchTheme();
+  }
+
+  void retireDesktopService(QScreen* screen) {
+    if (!acceptingRequests) return;
+    acceptingRequests = false;
+    auto& services = globalMessageState().desktopServices;
+    if (services.value(screen) == q_ptr) services.remove(screen);
+    if (host) host->hide();
+    const QPointer<AdMessage> service(q_ptr);
+    closeAll(AdMessage::CloseReason::ScopeHidden, true);
+    if (service) service->deleteLater();
+  }
+
+  void watchTheme() {
     themeChangedConnection = QObject::connect(&adqt::theme::ThemeManager::instance(),
                                               &adqt::theme::ThemeManager::themeChanged, q_ptr,
                                               [this]() { refreshAllAppearance(); });
@@ -883,7 +929,8 @@ class AdMessagePrivate {
     if (!host) {
       return 640;
     }
-    return std::max(80, host->width() - 16);
+    const int width = desktopScreen ? desktopScreen->availableGeometry().width() : host->width();
+    return std::max(80, width - 16);
   }
 
   detail::MessageVisualStyle styleFor(const AdMessage::Request& request) const {
@@ -952,7 +999,7 @@ class AdMessagePrivate {
 
   AdMessageHandle* open(AdMessage::Request request) {
     Q_Q(AdMessage);
-    if (!acceptingRequests || !ownerWindow || !host) {
+    if (!acceptingRequests || (!ownerWindow && !desktopScreen) || !host) {
       return nullptr;
     }
 
@@ -993,8 +1040,10 @@ class AdMessagePrivate {
 
     entries.append({handle, notice});
     byKey.insert(request.key, handle);
-    host->show();
-    restack();
+    if (!desktopScreen) {
+      host->show();
+      restack();
+    }
     relayout();
     notice->animateIn();
     enforceMaximumCount();
@@ -1095,6 +1144,7 @@ class AdMessagePrivate {
 
     relayout();
     QPointer<AdMessageHandle> handleGuard = handle;
+    const QPointer<AdMessage> service(q_ptr);
     emit handle->closed(reason);
     if (closeCallback) {
       closeCallback();
@@ -1106,6 +1156,7 @@ class AdMessagePrivate {
       handleGuard->owner_.clear();
       handleGuard->deleteLater();
     }
+    if (service && desktopScreen && entries.isEmpty()) retireDesktopService(desktopScreen);
   }
 
   void closeAll(AdMessage::CloseReason reason, bool immediate = false) {
@@ -1127,8 +1178,22 @@ class AdMessagePrivate {
     if (!host) {
       return;
     }
-    host->setGeometry(ownerWindow ? ownerWindow->rect() : QRect());
+    if (!desktopScreen && ownerWindow) host->setGeometry(ownerWindow->rect());
     const int frameWidthLimit = maximumFrameWidth();
+    if (desktopScreen) {
+      const auto area = desktopScreen->availableGeometry();
+      int width = 1;
+      int height = std::max(0, config.topOffset);
+      for (const Entry& entry : entries) {
+        if (!entry.notice) continue;
+        entry.notice->setMaximumFrameWidth(frameWidthLimit);
+        const QSize size = entry.notice->sizeHint();
+        width = std::max(width, std::min(frameWidthLimit, size.width()));
+        height += size.height() + 2 * entry.notice->noticePadding();
+      }
+      host->setGeometry(area.x() + (area.width() - width) / 2, area.y(), width,
+                        std::clamp(height, 1, std::max(1, area.height())));
+    }
     qreal visualY = config.topOffset;
     QList<QWidget*> maskedNotices;
     int highestZIndex = 0;
@@ -1173,6 +1238,13 @@ class AdMessagePrivate {
       }
     }
 
+    if (desktopScreen) {
+      if (entries.isEmpty() || !acceptingRequests)
+        host->hide();
+      else if (!host->isVisible())
+        detail::showWindowWithoutActivating(host);
+      return;
+    }
     host->setNoticeMask(maskedNotices);
     host->setZIndex(highestZIndex);
     host->setVisible(!entries.isEmpty());
@@ -1255,6 +1327,7 @@ class AdMessagePrivate {
   QPointer<QWidget> logicalOwner;
   QPointer<QWidget> ownerWindow;
   QPointer<MessageHostWidget> host;
+  QPointer<QScreen> desktopScreen;
   QVector<Entry> entries;
   QHash<QString, QPointer<AdMessageHandle>> byKey;
   QHash<AdMessageHandle*, AdMessage::Request> requests;
@@ -1580,7 +1653,7 @@ AdMessage::Config AdMessageService::config() { return globalMessageState().confi
 void AdMessageService::setConfig(const AdMessage::Config& value) {
   GlobalMessageState& state = globalMessageState();
   state.config = value;
-  const auto services = state.services.values();
+  const auto services = state.services.values() + state.desktopServices.values();
   for (const QPointer<AdMessage>& service : services) {
     if (service) {
       service->setConfig(value);
@@ -1591,6 +1664,21 @@ void AdMessageService::setConfig(const AdMessage::Config& value) {
 AdMessageHandle* AdMessageService::open(AdMessage::Request request, QWidget* ownerWindow) {
   AdMessage* messages = instance(ownerWindow);
   return messages ? messages->open(std::move(request)) : nullptr;
+}
+
+AdMessageHandle* AdMessageService::openOnCursorScreen(AdMessage::Request request) {
+  QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
+  if (!screen) screen = QGuiApplication::primaryScreen();
+  if (!screen) return nullptr;
+  auto& state = globalMessageState();
+  AdMessage* messages = state.desktopServices.value(screen);
+  if (!messages) {
+    messages = new AdMessage(nullptr, qApp);
+    messages->d_ptr->attachScreen(screen);
+    messages->setConfig(state.config);
+    state.desktopServices.insert(screen, messages);
+  }
+  return messages->open(std::move(request));
 }
 
 AdMessageHandle* AdMessageService::info(AdMessage::Request request, QWidget* ownerWindow) {
@@ -1664,7 +1752,8 @@ void AdMessageService::destroyAll(QWidget* ownerWindow) {
     return;
   }
 
-  const auto services = globalMessageState().services.values();
+  const auto& state = globalMessageState();
+  const auto services = state.services.values() + state.desktopServices.values();
   for (const QPointer<AdMessage>& service : services) {
     if (service) {
       service->destroyAll();

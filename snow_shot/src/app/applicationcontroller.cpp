@@ -155,6 +155,7 @@ storage::PinnedWindowRepository* initializedPinnedWindowRepository() {
 
 class ApplicationController::Impl {
   public:
+    using CaptureOrigin = ScreenshotController::CaptureOrigin;
     enum class QuickActionRouting { Default, TryActiveScreenshot };
     enum class OwnedPause { None, Relocation, UpdateHandoff };
 
@@ -288,7 +289,8 @@ class ApplicationController::Impl {
                              if (action != presentation::GlobalShortcutAction::SwitchWindowGroup &&
                                  action != presentation::GlobalShortcutAction::RadialMenu)
                                  dispatchQuickAction(action,
-                                                     QuickActionRouting::TryActiveScreenshot);
+                                                     QuickActionRouting::TryActiveScreenshot,
+                                                     CaptureOrigin::GlobalShortcut);
                          });
         QObject::connect(&globalShortcutManager,
                          &presentation::GlobalShortcutManager::bindingActivated, &q,
@@ -1740,9 +1742,11 @@ class ApplicationController::Impl {
             QObject::connect(mainWindow, &MainWindow::screenshotRequested, &q, [this]() {
                 dispatchQuickAction(presentation::GlobalShortcutAction::Screenshot);
             });
-            QObject::connect(
-                mainWindow, &MainWindow::quickActionRequested, &q,
-                [this](presentation::GlobalShortcutAction action) { dispatchQuickAction(action); });
+            QObject::connect(mainWindow, &MainWindow::quickActionRequested, &q,
+                             [this](presentation::GlobalShortcutAction action) {
+                                 dispatchQuickAction(action, QuickActionRouting::Default,
+                                                     CaptureOrigin::GlobalShortcut);
+                             });
             QObject::connect(
                 mainWindow, &MainWindow::globalMouseDragRequested, &q,
                 [this](presentation::settings::SettingsGlobalMouseAction action) {
@@ -1981,10 +1985,13 @@ class ApplicationController::Impl {
     }
 
     void dispatchQuickAction(presentation::GlobalShortcutAction action,
-                             QuickActionRouting routing = QuickActionRouting::Default) {
+                             QuickActionRouting routing = QuickActionRouting::Default,
+                             CaptureOrigin origin = CaptureOrigin::Other) {
         runtime::RuntimeActivityTracker::shared().markActivity();
         static_cast<void>(actionGate.dispatch(
-            [this, action, routing] { dispatchAvailableQuickAction(action, routing); },
+            [this, action, routing, origin] {
+                dispatchAvailableQuickAction(action, routing, origin);
+            },
             [this, action] {
                 return allowPermissions(
                     presentation::requiredPermissions(action, permissions.microphoneEnabled()));
@@ -1992,9 +1999,9 @@ class ApplicationController::Impl {
     }
 
     void dispatchAvailableQuickAction(presentation::GlobalShortcutAction action,
-                                      QuickActionRouting routing) {
+                                      QuickActionRouting routing, CaptureOrigin origin) {
         if (routing == QuickActionRouting::TryActiveScreenshot && screenshotController &&
-            screenshotController->handleActiveScreenshotShortcut(action))
+            screenshotController->handleActiveScreenshotShortcut(action, origin))
             return;
         switch (action) {
         case presentation::GlobalShortcutAction::Screenshot:
@@ -2009,18 +2016,20 @@ class ApplicationController::Impl {
             break;
         case presentation::GlobalShortcutAction::ScreenshotPinToScreen:
             if (ScreenshotController* controller = ensureScreenshotController()) {
-                controller->captureAndPinSelection();
+                static_cast<void>(
+                    controller->captureForAction(ScreenshotController::CaptureAction::Pin, origin));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenshotOcr:
             if (ScreenshotController* controller = ensureScreenshotController()) {
-                controller->captureAndRecognizeText();
+                static_cast<void>(controller->captureForAction(
+                    ScreenshotController::CaptureAction::RecognizeText, origin));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenshotOcrCopy:
             if (ScreenshotController* controller = ensureScreenshotController()) {
                 static_cast<void>(controller->captureForAction(
-                    ScreenshotController::CaptureAction::RecognizeTextAndCopy));
+                    ScreenshotController::CaptureAction::RecognizeTextAndCopy, origin));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenshotTranslation:
@@ -2038,7 +2047,8 @@ class ApplicationController::Impl {
             break;
         case presentation::GlobalShortcutAction::ScreenshotCopy:
             if (ScreenshotController* controller = ensureScreenshotController()) {
-                controller->captureAndCopySelection();
+                static_cast<void>(controller->captureForAction(
+                    ScreenshotController::CaptureAction::Copy, origin));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenshotSave:
@@ -2049,8 +2059,8 @@ class ApplicationController::Impl {
             break;
         case presentation::GlobalShortcutAction::ScreenshotQuickSave:
             if (ScreenshotController* controller = ensureScreenshotController()) {
-                static_cast<void>(
-                    controller->captureForAction(ScreenshotController::CaptureAction::QuickSave));
+                static_cast<void>(controller->captureForAction(
+                    ScreenshotController::CaptureAction::QuickSave, origin));
             }
             break;
         case presentation::GlobalShortcutAction::ScreenshotPinWindowToScreen:

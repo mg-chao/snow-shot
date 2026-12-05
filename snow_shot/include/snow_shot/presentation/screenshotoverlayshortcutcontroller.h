@@ -30,7 +30,8 @@ class ScreenshotOverlayShortcutController final : public QObject {
     // Mapped actions are consumed by default. Callers with a fallback can require activation.
     [[nodiscard]] bool
     handleGlobalScreenshotShortcut(snow_shot::presentation::GlobalShortcutAction action,
-                                   bool captureReady, bool requireActivation = false);
+                                   bool captureReady, bool requireActivation = false,
+                                   const std::function<bool(const QString&)>& dispatch = {});
 
   private:
     struct Impl;

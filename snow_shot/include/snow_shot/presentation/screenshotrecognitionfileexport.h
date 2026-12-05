@@ -83,6 +83,7 @@ struct ScreenshotRecognitionFileSaveResult {
     QString path;
     QString error;
     bool wasCancelled = false;
+    bool filenameConflict = false;
 
     [[nodiscard]] bool succeeded() const {
         return !path.isEmpty() && error.isEmpty();
@@ -92,6 +93,8 @@ struct ScreenshotRecognitionFileSaveResult {
 class ScreenshotRecognitionFileExport final {
   public:
     [[nodiscard]] static QString noResultMessage();
+    [[nodiscard]] static qint64
+    estimatedWorkingBytes(const ScreenshotRecognitionFileSnapshot& snapshot);
     [[nodiscard]] static ScreenshotRecognitionFileKind
     kindForPath(ScreenshotRecognitionFileKind kind, const QString& path);
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION

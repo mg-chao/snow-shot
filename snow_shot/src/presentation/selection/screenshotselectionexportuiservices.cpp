@@ -800,7 +800,8 @@ bool ScreenshotSelectionExportUiServices::presentPinnedSelection(
 
 bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     const ScreenshotPinnedSelectionRequest& request,
-    std::shared_ptr<ScreenshotExportArtifact> artifact, PinnedArtifactCompletion completion) {
+    std::shared_ptr<ScreenshotExportArtifact> artifact, PinnedArtifactCompletion completion,
+    std::function<void(bool)> firstFrame) {
     SNOW_SHOT_PIN_PERF_SCOPE("ui.present_pinned_artifact");
     if (!request.isPrepared() || artifact == nullptr || !artifact->isValid() ||
         (!request.canvasSession.isEmpty() && request.layoutCompaction.enabled)) {
@@ -872,6 +873,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     auto synchronizedCompletion = [coordinator, persistenceId, operation = artifact->diagnosticId(),
                                    window = QPointer<ScreenshotPinnedWindow>(pinnedWindow),
                                    editable = !request.canvasSession.isEmpty(), artifact,
+                                   firstFrame = std::move(firstFrame),
                                    completion = std::move(completion)](bool success,
                                                                        QImage) mutable {
         snow_shot::diagnostics::logEvent(
@@ -881,6 +883,8 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
              {QStringLiteral("outcome"),
               success ? QStringLiteral("succeeded") : QStringLiteral("failed")}},
             success ? QtInfoMsg : QtWarningMsg);
+        if (firstFrame)
+            firstFrame(success);
         if (!coordinator.isNull()) {
             coordinator->completePresentation(persistenceId, success);
         }
