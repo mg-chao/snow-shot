@@ -7394,39 +7394,40 @@ void scrollingSelectionButtonsDragAndLockAxis() {
     require(languages.setLanguage(QStringLiteral("en_US")), "restore English labels");
     QCoreApplication::processEvents();
     int starts = 0, updates = 0, finishes = 0;
-    QPoint latest;
+    QPointF latest;
     ScreenshotScrollingRecognitionMode axis = ScreenshotScrollingRecognitionMode::Horizontal;
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingSelectionMoveStarted,
-                     [&](ScreenshotScrollingRecognitionMode value, QPoint position) {
+                     [&](ScreenshotScrollingRecognitionMode value, QPointF position) {
                          ++starts;
                          axis = value;
                          latest = position;
                      });
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingSelectionMoveUpdated,
-                     [&](QPoint position) {
+                     [&](QPointF position) {
                          ++updates;
                          latest = position;
                      });
     QObject::connect(&palette, &ScreenshotToolPalette::scrollingSelectionMoveFinished,
                      [&] { ++finishes; });
-    const auto send = [](QWidget* button, QEvent::Type type, QPoint position) {
+    const auto send = [](QWidget* button, QEvent::Type type, QPointF position) {
         const auto changed = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
         const auto buttons = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
-        QMouseEvent event(type, QPointF(button->mapFromGlobal(position)), QPointF(position),
-                          changed, buttons, Qt::NoModifier);
+        QMouseEvent event(type, button->mapFromGlobal(position), position, changed, buttons,
+                          Qt::NoModifier);
         QCoreApplication::sendEvent(button, &event);
     };
     send(horizontal, QEvent::MouseButtonPress, QPoint(30, 40));
     require(starts == 0, "disabled axis must not start a gesture");
-    send(vertical, QEvent::MouseButtonPress, QPoint(30, 40));
+    send(vertical, QEvent::MouseButtonPress, QPointF(30.25, 40.5));
     require(starts == 1 && axis == ScreenshotScrollingRecognitionMode::Vertical &&
-                vertical->isDown(),
+                latest == QPointF(30.25, 40.5) && vertical->isDown(),
             "press must start movement immediately");
-    send(vertical, QEvent::MouseMove, QPoint(-500, 900));
-    require(updates == 1 && latest == QPoint(-500, 900),
+    send(vertical, QEvent::MouseMove, QPointF(-500.5, 900.25));
+    require(updates == 1 && latest == QPointF(-500.5, 900.25),
             "movement outside the button must use global coordinates");
-    send(vertical, QEvent::MouseButtonRelease, QPoint(-500, 910));
-    require(finishes == 1 && updates == 2 && !vertical->isDown(),
+    send(vertical, QEvent::MouseButtonRelease, QPointF(-500.25, 910.75));
+    require(finishes == 1 && updates == 2 && latest == QPointF(-500.25, 910.75) &&
+                !vertical->isDown(),
             "release outside must end the gesture");
     send(vertical, QEvent::MouseButtonPress, QPoint(30, 40));
     QEvent ungrab(QEvent::UngrabMouse);

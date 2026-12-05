@@ -487,11 +487,11 @@ void ScreenshotToolbarWindow::connectScrollingScreenshotCommands(
     connect(&toolPalette, &ScreenshotToolPalette::scrollingImageEditingRequested, this,
             [this]() { m_commands.editScrollingScreenshot(); });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingSelectionMoveStarted, this,
-            [this](ScreenshotScrollingRecognitionMode axis, QPoint position) {
+            [this](ScreenshotScrollingRecognitionMode axis, QPointF position) {
                 m_commands.beginScrollingSelectionMove(axis, position);
             });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingSelectionMoveUpdated, this,
-            [this](QPoint position) { m_commands.updateScrollingSelectionMove(position); });
+            [this](QPointF position) { m_commands.updateScrollingSelectionMove(position); });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingSelectionMoveFinished, this,
             [this]() { m_commands.endScrollingSelectionMove(); });
     connect(&toolPalette, &ScreenshotToolPalette::scrollingAutoScrollChanged, this,

@@ -6,11 +6,11 @@
 #include <algorithm>
 
 namespace snow_shot::capture_detail {
-// All coordinates are physical canvas pixels; the desktop may span multiple monitors.
+// Pointer positions, selection and bounds share the canvas coordinate system.
 class ScrollingSelectionMovement {
   public:
     bool begin(ScreenshotScrollingRecognitionMode requestedAxis,
-               ScreenshotScrollingRecognitionMode captureAxis, QRect selection, QPoint pointer) {
+               ScreenshotScrollingRecognitionMode captureAxis, QRect selection, QPointF pointer) {
         if (m_active || requestedAxis != captureAxis || selection.isEmpty())
             return false;
         m_active = true;
@@ -19,11 +19,11 @@ class ScrollingSelectionMovement {
         m_pointer = pointer;
         return true;
     }
-    QRect update(QPoint pointer, QRect bounds) const {
+    QRect update(QPointF pointer, QRect bounds) const {
         QRect result = m_selection;
         if (!m_active || bounds.isEmpty())
             return result;
-        const QPoint delta = pointer - m_pointer;
+        const QPoint delta = (pointer - m_pointer).toPoint();
         if (m_axis == ScreenshotScrollingRecognitionMode::Horizontal)
             result.moveLeft(
                 std::clamp(result.x() + delta.x(), bounds.x(),
@@ -45,6 +45,6 @@ class ScrollingSelectionMovement {
     bool m_active = false;
     ScreenshotScrollingRecognitionMode m_axis = ScreenshotScrollingRecognitionMode::Vertical;
     QRect m_selection;
-    QPoint m_pointer;
+    QPointF m_pointer;
 };
 } // namespace snow_shot::capture_detail

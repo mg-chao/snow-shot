@@ -643,10 +643,9 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void setScrollingScreenshotAutoScroll(bool enabled) override;
     void setScrollingScreenshotAutoScrollIntervalMs(int milliseconds) override;
     void beginScrollingSelectionMove(ScreenshotScrollingRecognitionMode axis,
-                                     QPoint position) override;
-    void updateScrollingSelectionMove(QPoint position) override;
+                                     QPointF position) override;
+    void updateScrollingSelectionMove(QPointF position) override;
     void endScrollingSelectionMove() override;
-    QPoint scrollingMovePhysicalPointer(QPoint position) const;
     void pinSelectionToScreen() override {
         pinSelection(true);
     }
@@ -4206,18 +4205,11 @@ void ScreenshotController::Impl::completePinExport(
     scheduleDeferredExportCleanup();
 }
 
-QPoint ScreenshotController::Impl::scrollingMovePhysicalPointer(QPoint position) const {
-    if (m_physicalCursor) {
-        if (const auto physical = m_physicalCursor->position())
-            return *physical;
-    }
-    return m_geometry.physicalPositionForLogicalPoint(m_displaySession, position);
-}
-
 void ScreenshotController::Impl::beginScrollingSelectionMove(
-    ScreenshotScrollingRecognitionMode axis, QPoint position) {
-    if (m_scrollingCaptureController && m_scrollingCaptureController->beginSelectionMove(
-                                            axis, scrollingMovePhysicalPointer(position))) {
+    ScreenshotScrollingRecognitionMode axis, QPointF position) {
+    if (m_scrollingCaptureController &&
+        m_scrollingCaptureController->beginSelectionMove(
+            axis, m_geometry.canvasPositionForLogicalPoint(m_displaySession, position))) {
         const auto* toolbar = m_overlayCoordinator->toolbar();
         m_scrollingDragToolbarId = toolbar ? toolbar->internalWinId() : 0;
         m_scrollingToolbarMoved = false;
@@ -4225,10 +4217,11 @@ void ScreenshotController::Impl::beginScrollingSelectionMove(
     }
 }
 
-void ScreenshotController::Impl::updateScrollingSelectionMove(QPoint position) {
+void ScreenshotController::Impl::updateScrollingSelectionMove(QPointF position) {
     if (!m_scrollingCaptureController || !m_scrollingCaptureController->movingSelection())
         return;
-    if (!m_scrollingCaptureController->updateSelectionMove(scrollingMovePhysicalPointer(position)))
+    if (!m_scrollingCaptureController->updateSelectionMove(
+            m_geometry.canvasPositionForLogicalPoint(m_displaySession, position)))
         return;
     m_selection.setSelectionRect(m_scrollingCaptureController->canvasSelection());
     m_scrollingToolbarMoved = true;
@@ -8181,7 +8174,6 @@ void ScreenshotControllerTestAccess::setScrollingSource(ScreenshotController& co
     auto& state = *controller.m_impl;
     if (!state.ensureScrollingFeature())
         qFatal("Scrolling interface test could not initialize its controller");
-    state.m_physicalCursor.reset();
     setScrollingSource(*state.m_scrollingCaptureController, std::move(source));
 }
 

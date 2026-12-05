@@ -604,7 +604,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         return invoked;
     }
 
-    bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis, QPoint pointer) {
+    bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis, QPointF pointer) {
         if (!active || exportPaused || !movement.begin(axis, mode, canvasSelection, pointer))
             return false;
         refreshHoverEligibility();
@@ -612,7 +612,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         return true;
     }
 
-    bool updateSelectionMove(QPoint pointer) {
+    bool updateSelectionMove(QPointF pointer) {
         if (!active || !movement.active())
             return false;
         const QRect moved =
@@ -980,11 +980,11 @@ QRect ScreenshotScrollingCaptureController::canvasSelection() const {
 }
 
 bool ScreenshotScrollingCaptureController::beginSelectionMove(
-    ScreenshotScrollingRecognitionMode axis, QPoint physicalPointer) {
-    return m_impl->beginSelectionMove(axis, physicalPointer);
+    ScreenshotScrollingRecognitionMode axis, QPointF canvasPointer) {
+    return m_impl->beginSelectionMove(axis, canvasPointer);
 }
-bool ScreenshotScrollingCaptureController::updateSelectionMove(QPoint physicalPointer) {
-    return m_impl->updateSelectionMove(physicalPointer);
+bool ScreenshotScrollingCaptureController::updateSelectionMove(QPointF canvasPointer) {
+    return m_impl->updateSelectionMove(canvasPointer);
 }
 void ScreenshotScrollingCaptureController::refreshToolbarExclusion() {
     m_impl->refreshToolbarExclusion();
