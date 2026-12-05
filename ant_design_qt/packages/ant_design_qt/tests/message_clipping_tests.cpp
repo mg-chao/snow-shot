@@ -151,6 +151,30 @@ class MessageClippingTest final : public QObject {
     QTRY_VERIFY(!host);
   }
 
+  void desktopNoticesAddTopInsetWithoutChangingWindowPlacement() {
+    QWidget owner;
+    showOwner(&owner);
+    using adqt::widgets::AdMessageService;
+    auto request = persistentRequest(QStringLiteral("Saved"));
+    request.hideWhenClipped = true;
+    auto* windowHandle = AdMessageService::open(request, &owner);
+    auto* desktopHandle = AdMessageService::openOnCursorScreen(request);
+    QVERIFY(windowHandle && desktopHandle);
+    auto* windowNotice = windowHandle->noticeWidget();
+    auto* desktopNotice = desktopHandle->noticeWidget();
+    const int windowY = windowNotice->y();
+
+    QCOMPARE(desktopNotice->y(), windowY + 83);
+    QVERIFY(desktopNotice->isVisible());
+
+    auto config = AdMessageService::config();
+    config.topOffset += 16;
+    AdMessageService::setConfig(config);
+    QCOMPARE(windowNotice->y(), windowY + 16);
+    QCOMPARE(desktopNotice->y(), windowNotice->y() + 83);
+    QVERIFY(desktopNotice->isVisible());
+  }
+
   void desktopNoticesFollowTheCursorBetweenScreens() {
     const auto screens = QGuiApplication::screens();
     if (screens.size() < 2) QSKIP("Exercised with the two-screen offscreen configuration");

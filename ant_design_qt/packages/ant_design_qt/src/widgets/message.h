@@ -247,6 +247,7 @@ class AdMessageService final {
 
   static AdMessageHandle* open(AdMessage::Request request, QWidget* ownerWindow = nullptr);
   // Passive, always-on-top feedback on the cursor's screen at open time. No owner is required.
+  // The stack adds 83 logical pixels of clearance to Config::topOffset.
   // The screen's stack and native surface are released after the last notice finishes closing.
   static AdMessageHandle* openOnCursorScreen(AdMessage::Request request);
   static AdMessageHandle* info(AdMessage::Request request, QWidget* ownerWindow = nullptr);

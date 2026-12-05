@@ -48,6 +48,7 @@ constexpr char kFinalizeTaskKey[] = "AdMessage.Finalize";
 constexpr char kRaiseTaskKey[] = "AdMessage.Raise";
 constexpr char kSpinnerFrameKey[] = "AdMessage.Spinner";
 constexpr char kClickResetTaskKey[] = "AdMessage.ClickReset";
+constexpr int kDesktopTopInset = 83;
 
 quint64 nextMessageHostSequence() {
   static quint64 sequence = 1;
@@ -1180,10 +1181,11 @@ class AdMessagePrivate {
     }
     if (!desktopScreen && ownerWindow) host->setGeometry(ownerWindow->rect());
     const int frameWidthLimit = maximumFrameWidth();
+    const int topOffset = config.topOffset + (desktopScreen ? kDesktopTopInset : 0);
     if (desktopScreen) {
       const auto area = desktopScreen->availableGeometry();
       int width = 1;
-      int height = std::max(0, config.topOffset);
+      int height = std::max(0, topOffset);
       for (const Entry& entry : entries) {
         if (!entry.notice) continue;
         entry.notice->setMaximumFrameWidth(frameWidthLimit);
@@ -1194,7 +1196,7 @@ class AdMessagePrivate {
       host->setGeometry(area.x() + (area.width() - width) / 2, area.y(), width,
                         std::clamp(height, 1, std::max(1, area.height())));
     }
-    qreal visualY = config.topOffset;
+    qreal visualY = topOffset;
     QList<QWidget*> maskedNotices;
     int highestZIndex = 0;
 
