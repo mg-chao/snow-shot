@@ -1703,6 +1703,10 @@
             <translation>Размер веб-камеры</translation>
         </message>
         <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>Если включить эту опцию, на скриншот с прокруткой могут попасть панель инструментов скриншота и миниатюра для его предпросмотра</translation>
+        </message>
+        <message>
             <source>Yellow</source>
             <translation>Жёлтый</translation>
         </message>

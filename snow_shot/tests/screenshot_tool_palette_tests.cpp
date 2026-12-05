@@ -7496,6 +7496,11 @@ void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
         palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingAutoScrollIntervalEditor"));
     require(checkbox && interval && checkbox->isVisible() && checkbox->isChecked(),
             "Capture interface must be visible and checked by default");
+    constexpr auto tooltipSource =
+        "When enabled, scrolling screenshots may include the screenshot toolbar and the "
+        "scrolling screenshot thumbnail preview";
+    require(checkbox->toolTip() == QString::fromLatin1(tooltipSource),
+            "the checkbox must explain which interface elements may be captured");
     require(palette.findChild<QWidget*>(QStringLiteral("screenshotScrollingSettingsButton")) ==
                 nullptr,
             "the scrolling Settings button must be removed");
@@ -7522,6 +7527,14 @@ void scrollingCaptureInterfaceCheckboxFollowsToolbarLayout() {
                 "the label and accessible name must retranslate together");
         require(locale == QStringLiteral("en_US") || label != QStringLiteral("Capture interface"),
                 "each catalog must translate the checkbox");
+        const QString description =
+            QCoreApplication::translate("ScreenshotToolPalette", tooltipSource);
+        require(checkbox->toolTip() == description &&
+                    checkbox->accessibleDescription() == description,
+                "the tooltip and accessible description must retranslate together");
+        require(locale == QStringLiteral("en_US") ||
+                    description != QString::fromLatin1(tooltipSource),
+                "each catalog must translate the checkbox tooltip");
         for (const qreal scale : {0.8, 1.0, 1.5}) {
             palette.setPhysicalScale(scale);
             palette.prepareForDisplay();

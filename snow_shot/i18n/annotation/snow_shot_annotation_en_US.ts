@@ -1703,6 +1703,10 @@
             <translation>Webcam size</translation>
         </message>
         <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</translation>
+        </message>
+        <message>
             <source>Yellow</source>
             <translation>Yellow</translation>
         </message>
