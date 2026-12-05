@@ -4980,7 +4980,7 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
                     button == m_scrollingMoveHorizontalButton
                         ? ScreenshotScrollingRecognitionMode::Horizontal
                         : ScreenshotScrollingRecognitionMode::Vertical,
-                    mouse->globalPosition().toPoint());
+                    mouse->globalPosition());
                 return true;
             }
         }
@@ -4990,13 +4990,13 @@ bool ScreenshotToolPalette::eventFilter(QObject* watched, QEvent* event) {
                 if (!(mouse->buttons() & Qt::LeftButton))
                     finishScrollingSelectionMove();
                 else
-                    emit scrollingSelectionMoveUpdated(mouse->globalPosition().toPoint());
+                    emit scrollingSelectionMoveUpdated(mouse->globalPosition());
                 return true;
             }
             if (event->type() == QEvent::MouseButtonRelease &&
                 static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
                 emit scrollingSelectionMoveUpdated(
-                    static_cast<QMouseEvent*>(event)->globalPosition().toPoint());
+                    static_cast<QMouseEvent*>(event)->globalPosition());
                 finishScrollingSelectionMove();
                 return true;
             }

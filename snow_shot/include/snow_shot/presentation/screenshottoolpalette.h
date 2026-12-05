@@ -641,8 +641,8 @@ class ScreenshotToolPalette final : public QWidget,
     void quickSaveRequested();
     void scrollingRecognitionModeChanged(ScreenshotScrollingRecognitionMode mode);
     void scrollingSelectionMoveStarted(ScreenshotScrollingRecognitionMode axis,
-                                       QPoint globalPosition);
-    void scrollingSelectionMoveUpdated(QPoint globalPosition);
+                                       QPointF globalPosition);
+    void scrollingSelectionMoveUpdated(QPointF globalPosition);
     void scrollingSelectionMoveFinished();
     void scrollingAutoScrollChanged(bool enabled);
     void scrollingAutoScrollIntervalMsChanged(int milliseconds);

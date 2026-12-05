@@ -104,8 +104,8 @@ class ScreenshotToolbarCommandSink {
     virtual void setScrollingScreenshotRecognitionMode(ScreenshotScrollingRecognitionMode) {}
     virtual void setScrollingScreenshotAutoScroll(bool) {}
     virtual void setScrollingScreenshotAutoScrollIntervalMs(int) {}
-    virtual void beginScrollingSelectionMove(ScreenshotScrollingRecognitionMode, QPoint) {}
-    virtual void updateScrollingSelectionMove(QPoint) {}
+    virtual void beginScrollingSelectionMove(ScreenshotScrollingRecognitionMode, QPointF) {}
+    virtual void updateScrollingSelectionMove(QPointF) {}
     virtual void endScrollingSelectionMove() {}
     virtual void pinSelectionToScreen() = 0;
     virtual void pinWindowSelectionToScreen() {}

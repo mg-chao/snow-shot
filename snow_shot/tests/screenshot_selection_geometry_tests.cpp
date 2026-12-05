@@ -1246,11 +1246,13 @@ void globalMouseDesktopPointsMapAcrossMixedScaleDisplays() {
                 canvasPoint,
             "global drag mapping must invert display presentation without quantizing the pointer");
     snow_shot::capture_detail::ScrollingSelectionMovement movement;
-    require(movement.begin(ScreenshotScrollingRecognitionMode::Horizontal,
-                           ScreenshotScrollingRecognitionMode::Horizontal,
-                           QRect(199, 199, 600, 400), begin),
-            "begin mixed-DPI scrolling movement");
-    require(movement.update(finish, QRect(0, 0, 4320, 1800)) == QRect(2700, 199, 600, 400),
+    require(
+        movement.begin(ScreenshotScrollingRecognitionMode::Horizontal,
+                       ScreenshotScrollingRecognitionMode::Horizontal, QRect(199, 199, 600, 400),
+                       geometry.canvasPositionForLogicalPoint(displays, QPointF(-1100.5, -100.5))),
+        "begin mixed-DPI scrolling movement");
+    require(movement.update(geometry.canvasPositionForLogicalPoint(displays, QPoint(300, 200)),
+                            QRect(0, 0, 4320, 1800)) == QRect(2700, 199, 600, 400),
             "scrolling movement must cross mixed-DPI displays without scaling or off-axis drift");
     ScreenshotDisplaySession empty;
     require(geometry.physicalPositionForLogicalPoint(empty, QPoint(-10, 20)) == QPoint(-10, 20),

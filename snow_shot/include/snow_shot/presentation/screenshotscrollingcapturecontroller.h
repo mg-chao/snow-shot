@@ -61,8 +61,8 @@ class ScreenshotScrollingCaptureController final : public QObject {
     // Acknowledges native input dispatch; capture continues asynchronously.
     [[nodiscard]] QJsonObject scrollOnce(const QString& direction, QString* error);
     [[nodiscard]] bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis,
-                                          QPoint physicalPointer);
-    [[nodiscard]] bool updateSelectionMove(QPoint physicalPointer);
+                                          QPointF canvasPointer);
+    [[nodiscard]] bool updateSelectionMove(QPointF canvasPointer);
     void refreshToolbarExclusion();
     void endSelectionMove();
     [[nodiscard]] bool movingSelection() const;

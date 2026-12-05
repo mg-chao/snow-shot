@@ -59,6 +59,7 @@ snow_shot::storage::StorageInitializationOptions isolatedStorageOptions(const QS
 
 using Access = ScreenshotControllerTestAccess;
 using ScrollingMode = ScreenshotScrollingRecognitionMode;
+enum class SecondDisplayCanvas { None, Pixels, Points };
 
 struct ScrollingSources {
     void add(QRect rect) {
@@ -104,17 +105,17 @@ class FixtureScrollingSource final : public snow_shot::capture_detail::Scrolling
     QImage frame;
 };
 
-ScreenshotOverlayWindow* prepareScrollingSelection(ScreenshotController& controller,
-                                                   QRect selection,
-                                                   const std::shared_ptr<ScrollingSources>& sources,
-                                                   bool secondDisplay = false,
-                                                   int displayWidth = 800) {
+ScreenshotOverlayWindow*
+prepareScrollingSelection(ScreenshotController& controller, QRect selection,
+                          const std::shared_ptr<ScrollingSources>& sources,
+                          SecondDisplayCanvas second = SecondDisplayCanvas::None,
+                          int displayWidth = 800) {
     QImage image(displayWidth, 600, QImage::Format_RGBA8888);
     image.fill(Qt::white);
     ScreenshotSelectionParams params;
     params.selection = selection;
     Access::prepareSelection(controller, std::move(image), params, true);
-    if (secondDisplay) {
+    if (second != SecondDisplayCanvas::None) {
         CapturedDisplayModel display;
         display.stableId = QStringLiteral("scrolling-fixture-second-display");
         display.logicalRect = QRect(displayWidth, 0, displayWidth, 600);
@@ -122,6 +123,8 @@ ScreenshotOverlayWindow* prepareScrollingSelection(ScreenshotController& control
         display.image = QImage(display.physicalRect.size(), QImage::Format_RGBA8888);
         display.image.fill(Qt::white);
         display.logicalToPhysicalScale = 2.0;
+        display.canvasUsesPoints = second == SecondDisplayCanvas::Points;
+        display.backingScale = 2.0;
         display.geometryResolved = true;
         display.active = true;
         Access::addDisplay(controller, std::move(display));
@@ -321,14 +324,13 @@ void scrollingInterfacePromptChoices(const QString& devicePath) {
             "restore the isolated test device");
 }
 
-void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode) {
+void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode, SecondDisplayCanvas second) {
     const bool horizontal = mode == ScrollingMode::Horizontal;
     constexpr int displayWidth = 1440;
     const QRect selection = horizontal ? QRect(930, 150, 175, 180) : QRect(80, 120, 350, 210);
     ScreenshotController controller;
     const auto sources = std::make_shared<ScrollingSources>();
-    auto* overlay =
-        prepareScrollingSelection(controller, selection, sources, horizontal, displayWidth);
+    auto* overlay = prepareScrollingSelection(controller, selection, sources, second, displayWidth);
     Access::commands(controller).startScrollingScreenshot();
     waitForScrollingFrame(controller);
     auto* toolbar = overlay->findChild<ScreenshotToolbarWindow*>();
@@ -345,32 +347,39 @@ void scrollingToolbarFollowsSelectionDrag(ScrollingMode mode) {
         horizontal ? QStringLiteral("screenshotScrollingMoveHorizontalButton")
                    : QStringLiteral("screenshotScrollingMoveVerticalButton"));
     require(button && button->isEnabled(), "the active axis must expose its move control");
-    const auto send = [button](QEvent::Type type, QPoint position) {
+    const auto send = [button](QEvent::Type type, QPointF position) {
         const auto changed = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
         const auto held = type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton;
-        QMouseEvent event(type, QPointF(button->mapFromGlobal(position)), QPointF(position),
-                          changed, held, Qt::NoModifier);
+        QMouseEvent event(type, button->mapFromGlobal(position), position, changed, held,
+                          Qt::NoModifier);
         QCoreApplication::sendEvent(button, &event);
     };
 
     const auto originalPosition = toolbar->contentPosition();
     const auto nativeId = toolbar->internalWinId();
     const auto originalRequests = sources->selectionHistory().size();
-    const QPoint pointer(horizontal ? 1000 : 500, 150);
+    const QPointF pointer(horizontal ? 1000.375 : 500.375, 150.375);
     send(QEvent::MouseButtonPress, pointer);
-    const QPoint within = pointer + (horizontal ? QPoint(70, 0) : QPoint(0, 65));
+    send(QEvent::MouseMove, pointer + QPointF(0.25, 0.25));
+    require(Access::selection(controller).pixelSelection() == selection,
+            "a subpixel drag must round the displacement from the press");
+    const QPointF within = pointer + QPoint(70, 65);
     send(QEvent::MouseMove, within);
-    require(Access::selection(controller).pixelSelection() != selection,
-            "the first move must translate the selection before release");
+    require(Access::selection(controller).pixelSelection() ==
+                selection.translated(horizontal ? QPoint(70, 0) : QPoint(0, 65)),
+            "a diagonal drag must follow the mouse exactly on the active axis");
     require(toolbar->contentPosition() != originalPosition,
             "the toolbar must follow the first move");
     require(button->isDown() && sources->selectionHistory().size() == originalRequests,
             "the initial gesture must stay pressed and hold capture paused");
     const auto intermediatePosition = toolbar->contentPosition();
-    const QPoint final = horizontal ? QPoint(1680, 150) : QPoint(500, 415);
+    const QPointF final = horizontal ? QPointF(1680.375, 150.375) : QPointF(500.375, 415.375);
     send(QEvent::MouseMove, final);
     const QRect moved = Access::selection(controller).pixelSelection();
-    const QRect expected = horizontal ? selection.translated(920, 0) : selection.translated(0, 265);
+    // From x=1440 the second display has two backing pixels per point.
+    const int canvasDx = second == SecondDisplayCanvas::Pixels ? 920 : 680;
+    const QRect expected =
+        horizontal ? selection.translated(canvasDx, 0) : selection.translated(0, 265);
     require(moved == expected, "the last drag sample must map to the expected selection");
     require(toolbar->contentPosition() != intermediatePosition,
             "the last drag sample must anchor the toolbar before release");
@@ -945,9 +954,11 @@ int runScreenshotControllerLifetimeTests(int argc, char** argv) {
 
     if (application.arguments().contains(QStringLiteral("--scrolling-interface-tests"))) {
         scrollingInterfacePromptChoices(temporary.path());
-        scrollingToolbarFollowsSelectionDrag(ScrollingMode::Vertical);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        scrollingToolbarFollowsSelectionDrag(ScrollingMode::Horizontal);
+        scrollingToolbarFollowsSelectionDrag(ScrollingMode::Vertical, SecondDisplayCanvas::None);
+        for (const auto canvas : {SecondDisplayCanvas::Pixels, SecondDisplayCanvas::Points}) {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            scrollingToolbarFollowsSelectionDrag(ScrollingMode::Horizontal, canvas);
+        }
         snow_shot::capture_detail::ScreenshotScrollingPipeline::waitForShutdowns();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         storage.shutdown();
