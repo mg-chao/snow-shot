@@ -3355,8 +3355,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     )
     target_link_libraries(snow-shot-language-manager-tests PRIVATE
         ant_design_qt
+        snow_draw_engine_qt_canvas
         Qt6::Widgets
     )
+    snow_shot_import_offscreen_platform(snow-shot-language-manager-tests)
     snow_shot_add_translations(snow-shot-language-manager-tests)
     add_test(
         NAME snow-shot-language-manager-tests

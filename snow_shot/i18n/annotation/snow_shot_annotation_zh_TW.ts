@@ -1757,6 +1757,21 @@
         </message>
     </context>
     <context>
+        <name>SerialNumberToolbar</name>
+        <message>
+            <source>Create text</source>
+            <translation>建立文字</translation>
+        </message>
+        <message>
+            <source>Decrease sequence number</source>
+            <translation>減小序號</translation>
+        </message>
+        <message>
+            <source>Increase sequence number</source>
+            <translation>增大序號</translation>
+        </message>
+    </context>
+    <context>
         <name>snow_shot::presentation::GlobalCanvasController</name>
         <message>
             <source>Could not change canvas click-through</source>

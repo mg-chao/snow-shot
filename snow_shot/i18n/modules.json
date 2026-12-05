@@ -80,7 +80,8 @@
   "annotation": [
     "ScreenshotQuickTextAnnotationToolbar",
     "snow_shot::presentation::GlobalCanvasController",
-    "ScreenshotToolPalette"
+    "ScreenshotToolPalette",
+    "SerialNumberToolbar"
   ],
   "export": [
     "ScreenshotClipboardService",

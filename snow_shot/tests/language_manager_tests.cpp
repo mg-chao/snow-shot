@@ -1,14 +1,18 @@
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
+#include "snow_draw_engine_qt/snow_canvas_widget.h"
 
 #include "locale/locale.h"
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QMouseEvent>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QTranslator>
 
+#include <array>
 #include <cstdlib>
 #include <iostream>
 
@@ -17,6 +21,37 @@ void require(bool condition, const char* message) {
     if (!condition) {
         std::cerr << message << '\n';
         std::exit(1);
+    }
+}
+
+void selectSequenceNumber(SnowCanvasWidget& canvas) {
+    canvas.resize(240, 180);
+    canvas.show();
+    QApplication::processEvents();
+    const QPointF badge(120, 70);
+    for (const auto tool : {SnowCanvasTool::SerialNumber, SnowCanvasTool::Select}) {
+        require(canvas.setCanvasTool(tool), "activate sequence number creation or selection");
+        QMouseEvent press(QEvent::MouseButtonPress, badge, canvas.mapToGlobal(badge),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, badge, canvas.mapToGlobal(badge),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &press);
+        QApplication::sendEvent(&canvas, &release);
+    }
+}
+
+void requireSequenceNumberToolTips(const SnowCanvasWidget& canvas,
+                                   const std::array<QString, 3>& expected) {
+    QApplication::processEvents();
+    const std::array names{QStringLiteral("snowSerialNumberToolbarDecreaseButton"),
+                           QStringLiteral("snowSerialNumberToolbarIncreaseButton"),
+                           QStringLiteral("snowSerialNumberToolbarCreateTextButton")};
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const auto* button = canvas.findChild<QToolButton*>(names[i]);
+        require(button && button->isVisible(), "the selected sequence number shows all actions");
+        require(button->toolTip() == expected[i], "sequence number tooltip follows the language");
+        require(button->accessibleName() == expected[i],
+                "sequence number accessible name matches its translated tooltip");
     }
 }
 } // namespace
@@ -77,7 +112,16 @@ int main(int argc, char** argv) {
                                             2) == QStringLiteral("2 pinned windows"),
             "source-language catalog compaction must preserve singular and plural forms");
 
+    SnowCanvasWidget canvas;
+    selectSequenceNumber(canvas);
+    const std::array englishToolTips{QStringLiteral("Decrease sequence number"),
+                                     QStringLiteral("Increase sequence number"),
+                                     QStringLiteral("Create text")};
+    requireSequenceNumberToolTips(canvas, englishToolTips);
+
     require(manager.setLanguage(QStringLiteral("zh_CN")), "Simplified Chinese should load");
+    requireSequenceNumberToolTips(canvas, {QStringLiteral("减小序号"), QStringLiteral("增大序号"),
+                                           QStringLiteral("创建文本")});
     require(QCoreApplication::translate("SettingsCatalog",
                                         "Keep selection width and height consistent") ==
                 QString::fromUtf8("保持选区宽高一致"),
@@ -128,6 +172,8 @@ int main(int argc, char** argv) {
             "Simplified Chinese management should use the same window terminology");
 
     require(manager.setLanguage(QStringLiteral("zh_TW")), "Traditional Chinese should load");
+    requireSequenceNumberToolTips(canvas, {QStringLiteral("減小序號"), QStringLiteral("增大序號"),
+                                           QStringLiteral("建立文字")});
     require(QCoreApplication::translate("MouseOperations", "Side button 1 (back) drag") ==
                     QString::fromUtf8("側鍵 1（後退）拖曳") &&
                 QCoreApplication::translate("MouseOperations",
@@ -177,6 +223,9 @@ int main(int argc, char** argv) {
             "Traditional Chinese management should use the same window terminology");
 
     require(manager.setLanguage(QStringLiteral("ru")), "Russian should load by its language tag");
+    requireSequenceNumberToolTips(canvas, {QStringLiteral("Уменьшить номер"),
+                                           QStringLiteral("Увеличить номер"),
+                                           QStringLiteral("Создать текст")});
     require(manager.languagePreference() == QStringLiteral("ru_RU") &&
                 manager.currentLocale().name() == QStringLiteral("ru_RU") &&
                 settings.language() == QStringLiteral("ru_RU"),
@@ -207,6 +256,7 @@ int main(int argc, char** argv) {
                 QCoreApplication::translate("adqt::widgets::AdPagination", "Previous page") ==
                     QStringLiteral("Previous page"),
             "switching back to compact English must remove previous localized translations");
+    requireSequenceNumberToolTips(canvas, englishToolTips);
 
     require(manager.setLanguage(QStringLiteral("system")),
             "Follow system should be a persistent preference");
