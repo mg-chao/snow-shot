@@ -47,6 +47,9 @@ class ScreenshotFloatingToolPaletteWindow : public QWidget {
                              const QRect& physicalBounds = QRect(),
                              bool preservePhysicalSize = false);
     void setStyleToolbarAboveMain(bool above);
+    [[nodiscard]] bool styleToolbarAboveMain() const {
+        return m_styleToolbarAboveMain;
+    }
     void prepareForDisplay();
     // Retire the platform window and backing store while keeping the reusable
     // widget and palette graph alive.

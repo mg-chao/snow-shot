@@ -26,13 +26,13 @@ class WindowCaptureExclusion final {
     }
 
     // Exclusion is best effort and must never change a window's visibility.
-    bool exclude(QWidget* window) {
+    bool exclude(QWidget* window, bool reapply = false) {
         if (window == nullptr || !m_setter)
             return false;
         window = window->window();
         for (const auto& existing : m_windows) {
             if (existing->window == window)
-                return true;
+                return !reapply || m_setter(window, true);
         }
         // Revalidate every new owner: the QWidget can survive replacement of its
         // native surface, which then needs its own native exclusion state.

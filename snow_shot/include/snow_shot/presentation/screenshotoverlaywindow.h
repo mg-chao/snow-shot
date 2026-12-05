@@ -106,6 +106,9 @@ class ScreenshotOverlayWindow final : public QWidget {
     void setCanvasClearBackgroundEnabled(bool enabled);
     [[nodiscard]] QJsonObject scrollingDiagnostics() const;
     void setScrollingCaptureMode(bool enabled);
+    [[nodiscard]] QRect initialScrollingThumbnailGeometry(const QRect& localSelection,
+                                                          ScreenshotScrollingRecognitionMode mode,
+                                                          const QSize& viewportSize) const;
     void beginScrollingThumbnail(
         const QRect& localSelection,
         ScreenshotScrollingRecognitionMode mode = ScreenshotScrollingRecognitionMode::Vertical,

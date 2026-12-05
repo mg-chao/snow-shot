@@ -182,6 +182,7 @@ int main(int argc, char* argv[]) {
         return runOcrProxyStartupTests(argc, argv);
     }
     if (argc == 2 && (QString::fromLocal8Bit(argv[1]) == u"--controller-lifetime-tests" ||
+                      QString::fromLocal8Bit(argv[1]) == u"--scrolling-interface-tests" ||
                       QString::fromLocal8Bit(argv[1]) == u"--recording-shortcut-launch-tests")) {
         return runScreenshotControllerLifetimeTests(argc, argv);
     }

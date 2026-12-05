@@ -27,6 +27,8 @@ class ScreenshotScrollingThumbnailWidget final : public QWidget {
   public:
     explicit ScreenshotScrollingThumbnailWidget(QWidget& parent);
 
+    [[nodiscard]] static QSize initialSize(ScreenshotScrollingRecognitionMode mode,
+                                           QSize viewportSize, int maximumExtent);
     void reset();
     void clearHover();
     void releaseNativeSurface();
