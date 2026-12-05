@@ -38,6 +38,7 @@
 
 #include <QByteArray>
 #include <QApplication>
+#include <QCoreApplication>
 #include <QCursor>
 #include <QContextMenuEvent>
 #include <QEnterEvent>
@@ -239,12 +240,14 @@ bool focusWidgetIsWithin(const QWidget* focusWidget, const QWidget* scope) {
 
 class SerialToolbarButton final : public QToolButton {
   public:
-    SerialToolbarButton(QWidget* parent, const adqt::icons::IconRef& glyph)
-        : QToolButton(parent), m_glyph(glyph) {
+    SerialToolbarButton(QWidget* parent, const adqt::icons::IconRef& glyph,
+                        const char* toolTipSource)
+        : QToolButton(parent), m_glyph(glyph), m_toolTipSource(toolTipSource) {
         setAttribute(Qt::WA_Hover);
         connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
                 this, &SerialToolbarButton::refreshAppearance);
         refreshAppearance();
+        retranslate();
     }
 
     QColor feedbackFill() const {
@@ -270,10 +273,18 @@ class SerialToolbarButton final : public QToolButton {
         QToolButton::changeEvent(event);
         if (event->type() == QEvent::PaletteChange) {
             refreshAppearance();
+        } else if (event->type() == QEvent::LanguageChange) {
+            retranslate();
         }
     }
 
   private:
+    void retranslate() {
+        const QString label = QCoreApplication::translate("SerialNumberToolbar", m_toolTipSource);
+        setToolTip(label);
+        setAccessibleName(label);
+    }
+
     void refreshAppearance() {
         const auto colors = palette();
         auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
@@ -296,6 +307,7 @@ class SerialToolbarButton final : public QToolButton {
     }
 
     adqt::icons::IconRef m_glyph;
+    const char* m_toolTipSource;
     QColor m_hoverFill;
     QColor m_pressedFill;
 };
@@ -318,15 +330,13 @@ class SerialNumberToolbar final : public QWidget {
     }
 
     QToolButton* addButton(const QString& objectName, const adqt::icons::IconRef& icon,
-                           const QString& toolTip) {
-        auto* button = new SerialToolbarButton(m_layout->parentWidget(), icon);
+                           const char* toolTipSource) {
+        auto* button = new SerialToolbarButton(m_layout->parentWidget(), icon, toolTipSource);
         button->setObjectName(objectName);
         button->setText(QString());
         button->setIconSize(QSize(kSerialToolbarIconSize, kSerialToolbarIconSize));
         button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        button->setToolTip(toolTip);
         button->setToolTipDuration(-1);
-        button->setAccessibleName(toolTip);
         button->setAutoRaise(true);
         button->setCursor(Qt::ArrowCursor);
         button->setFixedSize(kSerialToolbarButtonSize, kSerialToolbarButtonSize);
@@ -1004,13 +1014,16 @@ void SnowCanvasWidget::Impl::initializeSerialNumberToolbar() {
 
     serialNumberDecreaseButton = serialNumberToolbar->addButton(
         QStringLiteral("snowSerialNumberToolbarDecreaseButton"),
-        snow::draw_engine::icons::toolbar::SerialDecrease(), QStringLiteral("Decrease"));
+        snow::draw_engine::icons::toolbar::SerialDecrease(),
+        QT_TRANSLATE_NOOP("SerialNumberToolbar", "Decrease sequence number"));
     serialNumberIncreaseButton = serialNumberToolbar->addButton(
         QStringLiteral("snowSerialNumberToolbarIncreaseButton"),
-        snow::draw_engine::icons::toolbar::SerialIncrease(), QStringLiteral("Increase"));
-    serialNumberCreateTextButton = serialNumberToolbar->addButton(
-        QStringLiteral("snowSerialNumberToolbarCreateTextButton"),
-        snow::draw_engine::icons::toolbar::SerialTextFields(), QStringLiteral("Create Text"));
+        snow::draw_engine::icons::toolbar::SerialIncrease(),
+        QT_TRANSLATE_NOOP("SerialNumberToolbar", "Increase sequence number"));
+    serialNumberCreateTextButton =
+        serialNumberToolbar->addButton(QStringLiteral("snowSerialNumberToolbarCreateTextButton"),
+                                       snow::draw_engine::icons::toolbar::SerialTextFields(),
+                                       QT_TRANSLATE_NOOP("SerialNumberToolbar", "Create text"));
 
     QObject::connect(serialNumberDecreaseButton, &QToolButton::clicked, &widget, [this]() {
         adjustSelectedSerialNumbers(-1);
