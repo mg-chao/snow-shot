@@ -65,29 +65,18 @@ class FakePlatform final : public PermissionGuidePlatform {
     PermissionGuideApplication app;
     PermissionGuideEnvironment state{
         true, true, false, {{1, QRectF(100, 80, 740, 620), 0, 1, true}}, {{0, 0, 1440, 900}}};
-    std::function<void()> changed;
     qint64 now = 0;
     int queries = 0;
-    int preparations = 0;
-    bool observing = false;
+    quint32 lastTrackedWindow = 0;
     PermissionGuideApplication application() override {
         return app;
     }
-    PermissionGuideEnvironment environment() override {
+    PermissionGuideEnvironment environment(quint32 trackedWindow) override {
         ++queries;
+        lastTrackedWindow = trackedWindow;
         return state;
     }
-    void start(std::function<void()> callback) override {
-        changed = std::move(callback);
-        observing = true;
-    }
-    void stop() override {
-        observing = false;
-        changed = {};
-    }
-    void prepareWindow(QWidget*) override {
-        ++preparations;
-    }
+    void prepareWindow(QWidget*) override {}
     qint64 monotonicMilliseconds() const override {
         return now;
     }
@@ -138,39 +127,66 @@ void lifecycle(const PermissionGuideApplication& app) {
     require(!service.openSettings(P::ScreenRecording) && !controller.widget() && opened == 0,
             "failed Settings open never starts guidance");
     native->opens = true;
+    fake->state.settingsActive = false;
+    fake->state.snowShotActive = true;
     require(service.openSettings(P::ScreenRecording), "open succeeds");
     auto* widget = controller.widget();
+    require(widget && widget->isVisible() && controller.tracking(),
+            "attach to an already visible Settings window while Snow Shot stays active");
+    fake->state.settingsActive = true;
+    fake->state.snowShotActive = false;
+    controller.updatePlacement();
     require(widget && widget->isVisible() && controller.tracking() && service.polling(),
             "successful opening displays and observes guidance");
-    require(opened == 1 && fake->observing, "successful signal starts native observers");
+    require(opened == 1, "successful opening emits one notification");
     service.openSettings(P::Accessibility);
     require(controller.widget() == widget, "repeated clicks reuse one guide");
     fake->state.windows[0].bounds.translate(80, 40);
     controller.updatePlacement();
     require(widget->geometry().right() == 907, "guide tracks movement");
     fake->state.settingsActive = false;
+    fake->state.snowShotActive = true;
     controller.updatePlacement();
-    require(!widget->isVisible() && !controller.tracking() && !service.polling(),
-            "inactive Settings suspends guide polling");
+    require(widget->isVisible() && controller.tracking() && service.polling(),
+            "activating Snow Shot keeps guidance on the Settings window");
+    fake->state.snowShotActive = false;
+    controller.updatePlacement();
+    require(!widget->isVisible() && controller.tracking() && !service.polling(),
+            "activating another app hides guidance while retaining the Settings window");
     fake->state.settingsActive = true;
-    fake->changed();
-    flush();
-    require(widget->isVisible(), "activation notification resumes guide");
+    controller.updatePlacement();
+    require(widget->isVisible(), "returning to Settings shows the guide again");
+    fake->state.settingsActive = false;
+    fake->state.snowShotActive = true;
     fake->state.windows[0].onScreen = false;
     controller.updatePlacement();
-    require(!widget->isVisible(), "minimize hides guide");
+    require(!widget->isVisible(), "minimize hides guide while Snow Shot is active");
     fake->now = 10000;
     controller.updatePlacement();
     require(!widget->isVisible(), "minimize never becomes screen-bottom fallback");
     fake->state.windows[0].onScreen = true;
     controller.updatePlacement();
+    require(widget->isVisible(), "guide returns when the Settings window is visible again");
+    fake->state.settingsActive = true;
+    fake->state.snowShotActive = false;
     widget->setInteracting(true);
     controller.dismiss();
     require(widget->isVisible(), "dismissal waits for native drag to finish");
     widget->setInteracting(false);
-    require(!widget->isVisible() && !controller.tracking() && !fake->observing &&
-                !service.polling(),
+    require(!widget->isVisible() && !controller.tracking() && !service.polling(),
             "drag completion releases all observation");
+    require(service.openSettings(P::ScreenRecording), "start a fresh session to test window close");
+    fake->state.settingsActive = false;
+    controller.updatePlacement();
+    require(fake->lastTrackedWindow == 1 && controller.tracking(),
+            "foreground change can arrive before the Settings window disappears");
+    fake->state.windows.clear();
+    controller.updatePlacement();
+    require(!widget->isVisible() && !controller.tracking() && !service.polling() &&
+                fake->lastTrackedWindow == 1,
+            "closing the tracked window ends the guide session even if Settings keeps running");
+    fake->state.settingsActive = true;
+    fake->state.windows = {{1, QRectF(100, 80, 740, 620), 0, 1, true}};
     service.openSettings(P::InputMonitoring);
     native->value.statuses[2] = S::Granted;
     service.refresh();
@@ -178,9 +194,12 @@ void lifecycle(const PermissionGuideApplication& app) {
     require(!widget->isVisible() && !controller.tracking(), "confirmed authorization closes guide");
     service.openSettings(P::ScreenRecording);
     fake->state.settingsRunning = false;
+    fake->state.settingsActive = false;
+    fake->state.windows.clear();
     controller.updatePlacement();
-    require(!widget->isVisible() && !fake->observing, "Settings termination closes session");
+    require(!widget->isVisible() && !controller.tracking(), "Settings termination closes session");
     fake->state.settingsRunning = true;
+    fake->state.settingsActive = true;
     fake->state.windows = {{99, QRectF(0, 0, 50, 50), 3, 1, true}};
     service.openSettings(P::ScreenRecording);
     require(!widget->isVisible(), "discovery does not show in a guessed location immediately");
@@ -246,19 +265,16 @@ void buttonInteractions(const PermissionGuideApplication& app) {
                 "release outside cancels the action and releases interaction state");
         send(QEvent::MouseButtonPress, Qt::LeftButton);
         require(button->isDown(), "single press reaches guide button");
-        // The non-focusable guide cannot become key when clicking activates Snow Shot.
-        // A workspace notification or placement timer can run before mouse release.
+        // The placement timer can see a foreground change before mouse release.
         fake->state.settingsActive = false;
-        fake->state.guideActive = false;
-        fake->changed();
-        flush();
+        fake->state.snowShotActive = false;
         controller.updatePlacement();
         require(widget->isVisible() && button->isDown(),
                 "focus change must not hide a guide button before release");
         send(QEvent::MouseButtonRelease, Qt::NoButton);
         require(!widget->interacting(), "button release ends interaction");
         if (close) {
-            require(!widget->isVisible() && !fake->observing,
+            require(!widget->isVisible() && !controller.tracking(),
                     "single close click dismisses after interaction finishes");
         } else {
             require(native->requests == 1 && !button->isEnabled(),
@@ -308,11 +324,10 @@ void destruction(const PermissionGuideApplication& app) {
     fake->app = app;
     auto controller = std::make_unique<PermissionGuideController>(service, std::move(platform));
     controller->showFor(P::Accessibility);
-    auto late = fake->changed;
     QPointer<PermissionGuideWidget> widget(controller->widget());
     widget->setInteracting(true);
     controller.reset();
-    late();
+    flush();
     require(widget && !widget->isVisible() && !service.polling(),
             "drag source survives owner destruction");
     widget->setInteracting(false);

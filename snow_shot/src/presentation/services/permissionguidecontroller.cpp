@@ -1,12 +1,17 @@
 #include "snow_shot/presentation/permissionguidecontroller.h"
 #include "snow_shot/presentation/components/permissionguidewidget.h"
 #include <QApplication>
-#include <QPointer>
 #include <algorithm>
 #include <chrono>
 #include <QtMath>
 
 namespace snow_shot::presentation {
+namespace {
+bool isSettingsWindow(const PermissionGuideWindow& window) {
+    return window.layer == 0 && window.alpha > 0.01 && window.bounds.width() >= 300 &&
+           window.bounds.height() >= 200;
+}
+} // namespace
 qint64 PermissionGuidePlatform::monotonicMilliseconds() const {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -17,8 +22,7 @@ std::optional<PermissionGuideWindow>
 selectPermissionGuideWindow(const QVector<PermissionGuideWindow>& windows, quint32 previous) {
     std::optional<PermissionGuideWindow> first;
     for (const auto& window : windows) {
-        if (!window.onScreen || window.layer != 0 || window.alpha <= 0.01 ||
-            window.bounds.width() < 300 || window.bounds.height() < 200)
+        if (!window.onScreen || !isSettingsWindow(window))
             continue;
         if (window.id == previous)
             return window;
@@ -77,7 +81,6 @@ PermissionGuideController::PermissionGuideController(
     connect(qApp, &QCoreApplication::aboutToQuit, this, &PermissionGuideController::dismiss);
 }
 PermissionGuideController::~PermissionGuideController() {
-    m_platform->stop();
     m_service.observe(this, false);
     if (m_widget) {
         disconnect(m_widget, nullptr, this, nullptr);
@@ -116,19 +119,10 @@ void PermissionGuideController::showFor(AppPermission permission) {
     if (m_widget->interacting())
         return;
     setVisible(false);
-    m_platform->stop();
     m_permission = permission;
     m_windowId = 0;
-    m_foundWindow = false;
-    m_sawSettings = false;
-    m_fallback = false;
     m_dismissAfterInteraction = false;
     m_discoveryStarted = m_platform->monotonicMilliseconds();
-    m_platform->start([guard = QPointer<PermissionGuideController>(this)] {
-        if (guard)
-            QMetaObject::invokeMethod(guard, &PermissionGuideController::updatePlacement,
-                                      Qt::QueuedConnection);
-    });
     updateContent();
     updatePlacement();
 }
@@ -140,7 +134,6 @@ void PermissionGuideController::dismiss() {
     m_permission.reset();
     m_dismissAfterInteraction = false;
     m_timer.stop();
-    m_platform->stop();
     setVisible(false);
 }
 void PermissionGuideController::setVisible(bool visible) {
@@ -158,47 +151,33 @@ void PermissionGuideController::setVisible(bool visible) {
 void PermissionGuideController::updateContent() {
     if (m_widget && m_permission)
         m_widget->setPermission(*m_permission, m_service.snapshot().status(*m_permission),
-                                m_service.requestPending(), m_fallback);
+                                m_service.requestPending(), m_windowId == 0);
 }
 void PermissionGuideController::updatePlacement() {
     if (!m_permission || !m_widget || m_widget->interacting())
         return;
-    const auto environment = m_platform->environment();
-    if (environment.settingsRunning)
-        m_sawSettings = true;
-    if (!environment.settingsRunning &&
-        (m_sawSettings || (m_platform->monotonicMilliseconds() - m_discoveryStarted) >= 5000)) {
+    const auto environment = m_platform->environment(m_windowId);
+    const auto window = selectPermissionGuideWindow(environment.windows, m_windowId);
+    if (m_windowId && !window &&
+        std::none_of(environment.windows.begin(), environment.windows.end(),
+                     [this](const auto& candidate) { return candidate.id == m_windowId; })) {
         dismiss();
         return;
     }
-    if (!environment.settingsActive && !environment.guideActive) {
-        setVisible(false);
-        if (environment.settingsRunning)
-            m_timer.stop(); // Workspace activation will resume discovery.
-        else
-            m_timer.start(100); // Settings is still launching.
-        return;
-    }
-    const auto window = selectPermissionGuideWindow(environment.windows, m_windowId);
-    if (window) {
+    if (window)
         m_windowId = window->id;
-        m_foundWindow = true;
-    }
-    const bool hiddenSettingsWindow =
-        std::any_of(environment.windows.begin(), environment.windows.end(),
-                    [](const PermissionGuideWindow& candidate) {
-                        return candidate.layer == 0 && candidate.alpha > 0.01 &&
-                               candidate.bounds.width() >= 300 && candidate.bounds.height() >= 200;
-                    });
-    if (!window && (m_foundWindow || hiddenSettingsWindow)) {
-        setVisible(false); // Minimized/off-space; never place a detached helper.
-        m_timer.start(1000);
+    const bool discovering =
+        !m_windowId && m_platform->monotonicMilliseconds() - m_discoveryStarted < 5000;
+    if (!environment.settingsRunning && !discovering) {
+        dismiss();
         return;
     }
-    m_fallback = !window;
-    if (m_fallback && (m_platform->monotonicMilliseconds() - m_discoveryStarted) < 5000) {
+    const bool showFallback =
+        !m_windowId && !discovering && environment.settingsActive &&
+        std::none_of(environment.windows.begin(), environment.windows.end(), isSettingsWindow);
+    if (!(environment.settingsActive || environment.snowShotActive) || (!window && !showFallback)) {
         setVisible(false);
-        m_timer.start(100);
+        m_timer.start(discovering ? 100 : 250);
         return;
     }
     updateContent();
@@ -213,7 +192,7 @@ void PermissionGuideController::updatePlacement() {
     } else {
         setVisible(false);
     }
-    m_timer.start(m_fallback ? 1000 : 100);
+    m_timer.start(window ? 100 : 250);
 }
 #ifndef Q_OS_MACOS
 namespace {
@@ -221,11 +200,9 @@ class NoPermissionGuidePlatform final : public PermissionGuidePlatform {
     PermissionGuideApplication application() override {
         return {};
     }
-    PermissionGuideEnvironment environment() override {
+    PermissionGuideEnvironment environment(quint32) override {
         return {};
     }
-    void start(std::function<void()>) override {}
-    void stop() override {}
     void prepareWindow(QWidget*) override {}
 };
 } // namespace
