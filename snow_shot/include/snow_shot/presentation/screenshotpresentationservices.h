@@ -63,6 +63,7 @@ class ScreenshotPresentationServices final {
     void showToolbar();
     void showSelectionToolbar();
     void moveToolbar();
+    void moveToolbarForScrollingSelection();
     void repositionToolbarForContentChange();
     void raiseToolbarForCanvasInteraction();
     void setSelectionToolbarHovered(bool hovered);

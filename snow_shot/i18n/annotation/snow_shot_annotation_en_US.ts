@@ -307,8 +307,8 @@
             <translation>Cancel screenshot</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>Capture UI during scrolling screenshots</translation>
+            <source>Capture interface</source>
+            <translation>Capture interface</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -1203,10 +1203,6 @@
             <translation>Scrolling screenshot</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>Scrolling screenshot settings</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>Select elements</translation>
         </message>
@@ -1637,10 +1633,6 @@
         <message>
             <source>Trim video</source>
             <translation>Trim video</translation>
-        </message>
-        <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>Unable to save scrolling screenshot settings</translation>
         </message>
         <message>
             <source>Undo</source>

@@ -15,19 +15,16 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_draw_engine_qt/snow_canvas_runtime.h"
 #include "snow_draw_engine_qt/snow_canvas_widget.h"
-#include "widgets/button.h"
+#include "widgets/checkbox.h"
 #include "widgets/modal.h"
-#include "widgets/switch.h"
 
 #include <QApplication>
 #include <QColorSpace>
 #include <QElapsedTimer>
 #include <QHash>
-#include <QPointer>
 #include <QPainter>
 #include <QTemporaryDir>
 #include <QThread>
-#include <QWindow>
 
 #include <atomic>
 #include <condition_variable>
@@ -74,10 +71,20 @@ struct SourceState {
     std::condition_variable changed;
     std::deque<QImage> frames;
     bool stopped = false;
+    bool holdStop = false;
     void push(const QImage& image) {
         std::lock_guard lock(mutex);
         frames.push_back(image);
         changed.notify_all();
+    }
+    void holdRetirement(bool held) {
+        std::lock_guard lock(mutex);
+        holdStop = held;
+        changed.notify_all();
+    }
+    bool stopEntered() {
+        std::lock_guard lock(mutex);
+        return stopped;
     }
 };
 std::atomic<int> liveSources = 0;
@@ -117,9 +124,10 @@ class ManualSource final : public ScrollingFrameSource {
         return {};
     }
     void stop() override {
-        std::lock_guard lock(m_state->mutex);
+        std::unique_lock lock(m_state->mutex);
         m_state->stopped = true;
         m_state->changed.notify_all();
+        m_state->changed.wait(lock, [this] { return !m_state->holdStop; });
     }
 
   private:
@@ -159,16 +167,6 @@ class OverlayEvents final : public ScreenshotOverlayEventSink {
 class ToolbarCommands final : public ScreenshotToolbarCommandSink,
                               public ScreenshotSelectionToolbarCommandSink {
   public:
-    ScreenshotScrollingCaptureController* capture = nullptr;
-    int restarts = 0;
-    QPointer<QWidget> settingsSurface;
-    QPointer<QWindow> settingsNativeWindow;
-    void restartScrollingScreenshot() override {
-        require(settingsSurface.isNull() && settingsNativeWindow.isNull(),
-                "recapture must wait for the settings surface and native window teardown");
-        ++restarts;
-        require(capture->restart(), "changed settings must restart the active scrolling session");
-    }
     void setMoveTool() override {}
     void setCanvasTool(SnowCanvasTool) override {}
     void setWatermarkConfigFromToolbar(const SnowCanvasWatermarkConfig&) override {}
@@ -233,8 +231,71 @@ void destructionKeepsControllerAvailableToStateObservers() {
     require(notifications == 1, "scrolling destruction must publish its final state once");
 }
 
+void firstOverlapUsesVisiblePanelsAndRenderedThumbnail() {
+    OverlayEvents events;
+    SnowCanvasRuntime runtime;
+    snow_shot::presentation::WindowShortcutManager shortcuts;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget);
+    overlay.setCaptureGeometry(QRect(0, 0, 800, 700));
+    overlay.show();
+    CapturedDisplayModel display;
+    display.logicalRect = overlay.captureGeometry();
+    display.physicalRect = display.logicalRect;
+    display.active = true;
+    display.geometryResolved = true;
+    display.image = QImage(display.physicalRect.size(), QImage::Format_RGB32);
+    display.image.fill(Qt::white);
+    ScreenshotDisplaySession displays;
+    displays.appendDisplay(display, &overlay);
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    ToolbarCommands commands;
+    ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
+    coordinator.setToolbarCommandSinks(commands, commands);
+    coordinator.attachToolbarToOverlay(&overlay);
+    ScreenshotScrollingCaptureController capture({displays, geometry, coordinator});
+
+    using Mode = ScreenshotScrollingRecognitionMode;
+    require(!capture.initialUiOverlapsSelection(QRect(60, 60, 120, 90), Mode::Vertical),
+            "space beside the selection must keep the thumbnail clear");
+    for (const auto mode : {Mode::Vertical, Mode::Horizontal}) {
+        const QRect selection =
+            mode == Mode::Vertical ? QRect(400, 100, 380, 200) : QRect(100, 400, 200, 296);
+        // A selection flush against both sides on the thumbnail axis forces clamping.
+        const QRect cramped = mode == Mode::Vertical ? selection.united(QRect(0, 100, 1, 1))
+                                                     : selection.united(QRect(100, 0, 1, 1));
+        const QRect planned =
+            overlay.initialScrollingThumbnailGeometry(cramped, mode, cramped.size());
+        require(capture.initialUiOverlapsSelection(cramped, mode),
+                "the preflight must include the constrained first thumbnail before it exists");
+        require(overlay.scrollingThumbnailWindow() == nullptr && !capture.active(),
+                "preflight must read geometry without creating capture windows");
+        overlay.beginScrollingThumbnail(cramped, mode, cramped.size());
+        QImage preview(mode == Mode::Vertical ? QSize(128, 64) : QSize(64, 128),
+                       QImage::Format_RGBA8888);
+        preview.fill(Qt::blue);
+        const int extent = mode == Mode::Vertical ? cramped.height() : cramped.width();
+        overlay.updateScrollingThumbnail(preview, cramped.size(),
+                                         ScreenshotScrollingStitchChange::Initial, {0, extent});
+        require(overlay.scrollingThumbnailWindow()->geometry() == planned,
+                "the predicted footprint must match the first rendered thumbnail");
+        overlay.clearScrollingThumbnail();
+    }
+
+    auto* toolbar = coordinator.toolbar();
+    toolbar->setScrollingScreenshotMode(true);
+    coordinator.showToolbar();
+    toolbar->resetPositionForSelection(QPoint(90, 290));
+    auto* panel = toolbar->palette()->mainPanel();
+    const QPoint edge = panel->mapToGlobal(QPoint(panel->width() / 2, 0));
+    const QRect touching(edge.x(), edge.y() - 12, 32, 12);
+    require(!capture.initialUiOverlapsSelection(touching, Mode::Vertical) &&
+                capture.initialUiOverlapsSelection(touching.adjusted(0, 0, 0, 1), Mode::Vertical),
+            "touching the toolbar edge must differ from capturing a row of toolbar pixels");
+}
+
 void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool autoScroll) {
-    using namespace adqt::widgets;
+    using namespace snow_shot::storage;
     const snow_shot::storage::ScreenshotSettings settings;
     require(settings.setCaptureUiInScrollingScreenshot(false), "seed excluded capture UI");
     requests.clear();
@@ -270,7 +331,16 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
         [] { require(false, "recapture must not fail"); },
         [] { return true; },
     });
-    commands.capture = &capture;
+    int restarts = 0;
+    auto& configuration = ApplicationStorage::instance().configuration();
+    QObject::connect(&configuration, &ConfigurationStore::valueChanged, &capture,
+                     [&](const QString& key, const auto&) {
+                         if (key ==
+                                 QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot") &&
+                             capture.restart()) {
+                             ++restarts;
+                         }
+                     });
     require(!capture.restart() && requests.isEmpty(), "inactive capture must not restart");
     const QRect selection(40, 30, 64, 64);
     require(capture.start(selection, mode), "start scrolling capture");
@@ -280,6 +350,10 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     toolbar->setScrollingScreenshotMode(true);
     toolbar->palette()->setScrollingRecognitionMode(mode);
     coordinator.showToolbar();
+    auto* checkbox = toolbar->palette()->findChild<adqt::widgets::AdCheckbox*>(
+        QStringLiteral("screenshotScrollingCaptureInterface"));
+    require(checkbox && !checkbox->isChecked(),
+            "the checkbox must load the persisted exclusion setting");
     QCoreApplication::processEvents();
     until([] { return liveSources == 1; });
     require(requests.size() == 1 && !requests.back().excludedIds.isEmpty(),
@@ -299,45 +373,33 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
 
     for (const bool captureInterface : {true, false}) {
         const auto previousGeneration = requests.back().generation;
-        auto* settingsButton = toolbar->palette()->findChild<AdButton*>(
-            QStringLiteral("screenshotScrollingSettingsButton"));
-        require(settingsButton != nullptr, "scrolling settings button must exist");
-        require(settingsButton->isEnabled(), "scrolling settings button must be enabled");
-        settingsButton->click();
-        QCoreApplication::processEvents();
-        auto* modal = toolbar->palette()->findChild<AdModal*>(
-            QStringLiteral("screenshotScrollingSettingsModal"));
-        require(modal && modal->isOpen() && modal->windowModality() == Qt::ApplicationModal,
-                "scrolling settings protect every display in the active capture");
-        auto* editor = modal->contentWidget()->findChild<AdSwitch*>();
-        require(editor != nullptr, "capture interface switch must exist");
-        commands.settingsSurface = modal->contentWidget()->window();
-        commands.settingsNativeWindow = commands.settingsSurface->windowHandle();
-        require(commands.settingsNativeWindow != nullptr,
-                "settings must create a native window before capture resumes");
-        const int previousRestarts = commands.restarts;
-        editor->setChecked(captureInterface);
-        modal->acceptButton()->click();
-        require(!modal->isOpen() && commands.restarts == previousRestarts &&
-                    requests.back().generation == previousGeneration,
-                "accepting settings must leave recapture pending while its surface still exists");
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(commands.settingsSurface != nullptr && commands.restarts == previousRestarts,
-                "destroying the dialog must not restart capture before its separate surface");
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        require(commands.settingsSurface.isNull() && commands.settingsNativeWindow.isNull() &&
-                    commands.restarts == previousRestarts,
-                "native teardown must finish before the queued recapture command");
-        until([&] { return commands.restarts == previousRestarts + 1; });
+        const auto retired = requests.back().source;
+        retired->holdRetirement(true);
+        const int previousRestarts = restarts;
+        if (captureInterface)
+            checkbox->click();
+        else
+            require(settings.setCaptureUiInScrollingScreenshot(false),
+                    "change the shared setting externally");
+        require(settings.captureUiInScrollingScreenshot() == captureInterface &&
+                    checkbox->isChecked() == captureInterface && restarts == previousRestarts + 1,
+                "a changed value must update the checkbox and restart immediately");
+        require(settings.setCaptureUiInScrollingScreenshot(captureInterface) &&
+                    restarts == previousRestarts + 1,
+                "writing the same value must preserve the in-progress restart");
+        until([&] { return retired->stopEntered(); });
+        require(requests.back().generation == previousGeneration,
+                "a source must wait for the previous exclusion lease to retire");
         require(overlay.mask().isEmpty(), "restarting scrolling must leave the overlay unmasked");
         require(capture.active() && capture.canvasSelection() == selection &&
                     capture.recognitionMode() == mode &&
                     capture.state().value(QStringLiteral("auto_scroll")).toBool() == autoScroll,
-                "recapture must close settings and preserve selection, direction and auto-scroll");
+                "recapture must preserve selection, direction and auto-scroll");
         require(capture.trimmedSize().isEmpty() &&
                     !capture.state().value(QStringLiteral("ready")).toBool(),
-                "recapture after closing settings must discard the previous result and trim");
-        until([] { return liveSources == 1; });
+                "recapture must discard the previous result and trim");
+        retired->holdRetirement(false);
+        until([&] { return requests.back().generation > previousGeneration && liveSources == 1; });
         require(requests.back().generation > previousGeneration &&
                     requests.back().selection == selection &&
                     requests.back().excludedIds ==
@@ -358,9 +420,30 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
                 "the new result must contain only recaptured pixels with a reset trim range");
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
-    require(commands.restarts == 2 && requests.size() == 3 &&
+    require(restarts == 2 && requests.size() == 3 &&
                 previousSnapshot.materialize().pixelColor(0, 0) == QColor(Qt::red),
             "each changed setting must recapture once while detached snapshots remain valid");
+
+    const auto retired = requests.back().source;
+    retired->holdRetirement(true);
+    checkbox->click();
+    until([&] { return retired->stopEntered(); });
+    checkbox->click();
+    checkbox->click();
+    const auto center = selection.center();
+    require(capture.beginSelectionMove(mode, center),
+            "selection movement can begin during retirement");
+    require(capture.updateSelectionMove(center + QPoint(12, 15)), "move the paused selection");
+    const QRect moved = capture.canvasSelection();
+    retired->holdRetirement(false);
+    ScreenshotScrollingPipeline::waitForShutdowns();
+    QCoreApplication::processEvents();
+    require(requests.size() == 3, "retiring a capture must respect a new selection pause");
+    capture.endSelectionMove();
+    until([] { return requests.size() == 4 && liveSources == 1; });
+    require(restarts == 5 && requests.back().selection == moved &&
+                requests.back().excludedIds.isEmpty() && excludedWindows.isEmpty(),
+            "rapid toggles must open one source at the final selection with the latest setting");
     capture.stop(false);
     require(overlay.mask().isEmpty(), "stopping scrolling must leave the overlay unmasked");
     until([] { return liveSources == 0 && excludedWindows.isEmpty(); },
@@ -563,6 +646,7 @@ int main(int argc, char** argv) {
             ScreenshotScrollingRecognitionMode::Horizontal);
     } else {
         destructionKeepsControllerAvailableToStateObservers();
+        firstOverlapUsesVisiblePanelsAndRenderedThumbnail();
         changedSettingsRecapture(ScreenshotScrollingRecognitionMode::Vertical, false);
         changedSettingsRecapture(ScreenshotScrollingRecognitionMode::Horizontal, true);
     }

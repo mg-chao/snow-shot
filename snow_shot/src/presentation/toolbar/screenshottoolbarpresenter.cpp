@@ -160,7 +160,8 @@ void ScreenshotToolbarPresenter::raiseToolbarForCanvasInteraction(
     });
 }
 
-void ScreenshotToolbarPresenter::moveToolbar(const ScreenshotToolbarPresentationState& state) {
+void ScreenshotToolbarPresenter::moveToolbar(const ScreenshotToolbarPresentationState& state,
+                                             PlacementMode mode) {
     ScreenshotToolbarWindow* toolbar = m_overlayCoordinator.toolbar();
     if (toolbar == nullptr) {
         return;
@@ -180,9 +181,11 @@ void ScreenshotToolbarPresenter::moveToolbar(const ScreenshotToolbarPresentation
         return;
     }
 
+    const bool dragging = mode == PlacementMode::ScrollingDrag;
     toolbar->setPlacementContext(placementGeometry.screen, placementGeometry.logicalBounds,
-                                 placementGeometry.physicalBounds);
-    toolbar->prepareForDisplay();
+                                 placementGeometry.physicalBounds, dragging);
+    if (!dragging)
+        toolbar->prepareForDisplay();
 
     const ScreenshotToolbarPlacementSnapshot toolbarGeometry = toolbar->placementSnapshot();
     if (!toolbarGeometry.bottom.isValid()) {
@@ -194,8 +197,11 @@ void ScreenshotToolbarPresenter::moveToolbar(const ScreenshotToolbarPresentation
             state, m_geometry, display, toolbarGeometry, placementGeometry.logicalBounds,
             kSelectionToolbarGap);
 
-    m_overlayCoordinator.attachToolbarToOverlay(overlay);
-    toolbar->setStyleToolbarAboveMain(placement.usesTopRightPlacement);
+    if (mode == PlacementMode::Standard || (!dragging && toolbar->parentWidget() != overlay))
+        m_overlayCoordinator.attachToolbarToOverlay(overlay);
+    if (mode == PlacementMode::Standard ||
+        toolbar->styleToolbarAboveMain() != placement.usesTopRightPlacement)
+        toolbar->setStyleToolbarAboveMain(placement.usesTopRightPlacement);
     toolbar->resetPositionForSelection(placement.contentPosition);
 }
 

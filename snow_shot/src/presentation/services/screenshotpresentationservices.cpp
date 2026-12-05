@@ -252,6 +252,16 @@ void ScreenshotPresentationServices::moveToolbar() {
     m_context.toolbarPresenter.moveToolbar(toolbarPresentationState());
 }
 
+void ScreenshotPresentationServices::moveToolbarForScrollingSelection() {
+    if (m_context.captureState.presentationSuppressed || !m_context.interaction.scrollingCapture())
+        return;
+    using PlacementMode = ScreenshotToolbarPresenter::PlacementMode;
+    m_context.toolbarPresenter.moveToolbar(toolbarPresentationState(),
+                                           m_selectionMovementActive
+                                               ? PlacementMode::ScrollingDrag
+                                               : PlacementMode::ScrollingDragFinished);
+}
+
 void ScreenshotPresentationServices::repositionToolbarForContentChange() {
     if (m_selectionMovementActive)
         return;
@@ -328,6 +338,7 @@ qint64 ScreenshotPresentationServices::nowNanoseconds() const {
 }
 
 void ScreenshotPresentationServices::resetPresentation() {
+    m_selectionMovementActive = false;
     m_context.overlayCoordinator.updateSelectionGridGuide(nullptr, {}, Qt::transparent);
     m_state->scheduler->stop();
     m_state->frameClock.reset();

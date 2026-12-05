@@ -307,8 +307,8 @@
             <translation>取消截圖</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>捲動截圖時擷取介面</translation>
+            <source>Capture interface</source>
+            <translation>擷取介面</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -1203,10 +1203,6 @@
             <translation>捲動截圖</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>捲動截圖設定</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>選取元素</translation>
         </message>
@@ -1637,10 +1633,6 @@
         <message>
             <source>Trim video</source>
             <translation>裁剪影片</translation>
-        </message>
-        <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>無法儲存捲動截圖設定</translation>
         </message>
         <message>
             <source>Undo</source>

@@ -13,6 +13,7 @@
 #include "snow_shot/storage/storageusagetracker.h"
 
 #include "capturehistorypolicy_p.h"
+#include "storagedirectoryutils_p.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -302,6 +303,12 @@ StorageResult ApplicationStorage::initialize(const StorageInitializationOptions&
                    ? app::distribution::writableDataDirectory()
                    : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
             : options.appDataDirectory;
+    const QString localDirectory =
+        options.appDataDirectory.isEmpty() && !app::distribution::isStoreManaged()
+            ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+            : m_bootstrapDirectory;
+    m_deviceStateDirectory =
+        localDirectory.isEmpty() ? QString() : QDir(localDirectory).filePath(kDeviceStateDirectory);
     const QString effectiveDirectory = selection.effectiveDirectory;
     m_status = {};
     m_status.requestedDirectory = selection.requestedDirectory;

@@ -307,8 +307,8 @@
             <translation>Отменить скриншот</translation>
         </message>
         <message>
-            <source>Capture UI during scrolling screenshots</source>
-            <translation>Захватывать интерфейс при скриншоте с прокруткой</translation>
+            <source>Capture interface</source>
+            <translation>Захватывать интерфейс</translation>
         </message>
         <message>
             <source>Cartoonist</source>
@@ -1203,10 +1203,6 @@
             <translation>Скриншот с прокруткой</translation>
         </message>
         <message>
-            <source>Scrolling screenshot settings</source>
-            <translation>Настройки скриншота с прокруткой</translation>
-        </message>
-        <message>
             <source>Select elements</source>
             <translation>Выбрать элементы</translation>
         </message>
@@ -1637,10 +1633,6 @@
         <message>
             <source>Trim video</source>
             <translation>Обрезать видео</translation>
-        </message>
-        <message>
-            <source>Unable to save scrolling screenshot settings</source>
-            <translation>Не удалось сохранить настройки скриншота с прокруткой</translation>
         </message>
         <message>
             <source>Undo</source>
