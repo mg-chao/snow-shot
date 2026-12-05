@@ -316,6 +316,10 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>不透明度：%1%</translation>
         </message>
         <message>
+            <source>Release to resume capture</source>
+            <translation>停止拖动后恢复捕获</translation>
+        </message>
+        <message>
             <source>Rendering preview</source>
             <translation>正在渲染预览</translation>
         </message>

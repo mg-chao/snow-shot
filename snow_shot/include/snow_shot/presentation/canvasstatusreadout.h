@@ -18,6 +18,7 @@ class CanvasStatusReadout final : public QLabel {
         Locked,
         MotionPreview,
         ResultPreview,
+        ScrollingSelectionMove,
         RenderingPreview,
         Thinking
     };

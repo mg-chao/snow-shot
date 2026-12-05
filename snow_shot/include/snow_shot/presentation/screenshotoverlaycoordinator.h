@@ -15,6 +15,7 @@
 #include <QImage>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QRect>
 #include <QRectF>
 #include <QVector>
@@ -22,6 +23,7 @@
 #include <cstdint>
 #include <optional>
 
+class CanvasStatusReadout;
 class ScreenshotColorPickerWindow;
 class ScreenshotDisplaySession;
 class ScreenshotOverlayEventSink;
@@ -67,6 +69,8 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
                             bool intelligentSelecting, bool manualSelecting, bool dragging,
                             bool updateCursors = true);
     void setScrollingCaptureMode(const ScreenshotDisplaySession& displaySession, bool enabled);
+    void setScrollingSelectionMoveHint(const ScreenshotDisplaySession& displaySession,
+                                       const QRectF& canvasSelection);
     void setScrollingResultPreview(const ScreenshotDisplaySession& displaySession,
                                    const QImage& image, const QRectF& canvasRect,
                                    const ScreenshotScrollingCropGuides& cropGuides = {});
@@ -190,6 +194,7 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
     void flushDeferredOverlayMaintenance(const ScreenshotDisplaySession& displaySession);
 
     ScreenshotOverlayUiHost m_uiHost;
+    QPointer<CanvasStatusReadout> m_scrollingMoveHint;
     QPoint m_colorPickerInitialCursorGlobalPosition;
     ScreenshotOverlayPool m_overlayPool;
     ScreenshotOverlayCanvasPresenter m_canvasPresenter;
