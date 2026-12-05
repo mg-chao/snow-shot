@@ -1928,7 +1928,8 @@ void explicitToolCommandEnablesOnlyVisibleCaptureToolbar() {
     using Visibility = ScreenshotCaptureWorkflow::ToolbarVisibility;
     using Presentation = ScreenshotCaptureWorkflow::PresentationMode;
     for (const auto mode : {Mode::Normal, Mode::ExternalDrag}) {
-        for (const auto presentation : {Presentation::Visible, Presentation::Silent}) {
+        for (const auto presentation :
+             {Presentation::Visible, Presentation::Minimal, Presentation::Silent}) {
             ScreenshotCaptureState state;
             ScreenshotDisplaySession displays;
             ScreenshotGeometryMapper geometry;
@@ -1940,6 +1941,8 @@ void explicitToolCommandEnablesOnlyVisibleCaptureToolbar() {
                                          intelligent, runtime);
             workflow.startCapture(mode, Preparation::OnDemand, Visibility::Suppressed,
                                   presentation);
+            require(displays.minimalMode == (presentation == Presentation::Minimal),
+                    "capture startup latches minimal mode for the requested session");
             const quint64 sessionId = state.sessionId;
             const int captureRequests = runtime.captureAllAsyncCalls;
             workflow.enableCaptureToolbar();
@@ -1955,8 +1958,8 @@ void explicitToolCommandEnablesOnlyVisibleCaptureToolbar() {
                     "requested tool is active");
             workflow.cancelCapture();
             workflow.startCapture(mode, Preparation::OnDemand, Visibility::Suppressed);
-            require(workflow.suppressCaptureToolbar(),
-                    "an explicit tool override must not change the next quick capture's policy");
+            require(!displays.minimalMode && workflow.suppressCaptureToolbar(),
+                    "the next quick capture restores its ordinary presentation and toolbar policy");
         }
     }
 }
@@ -2295,8 +2298,11 @@ void colorPickerFollowsCaptureSessionLifetime() {
     ScreenshotIntelligentSelectionModel intelligentSelection;
     CaptureRuntime runtime;
     runtime.seedActiveDisplayOnPrepare = true;
-    auto workflow = makeWorkflow(state, displays, geometry, interaction, selection,
-                                 intelligentSelection, runtime);
+    ScreenshotCaptureWorkflowContext context{
+        state, runtime, geometry, displays, interaction, selection, intelligentSelection, {}};
+    QStringList failures;
+    context.captureFailed = [&](const QString& reason) { failures.append(reason); };
+    ScreenshotCaptureWorkflow workflow(std::move(context));
     workflow.startCapture(ScreenshotCaptureWorkflow::StartMode::ExternalDrag,
                           ScreenshotCaptureWorkflow::ToolbarPreparation::OnDemand);
     require(runtime.colorPickerAlive && runtime.createColorPickerCalls == 1 &&
@@ -2326,7 +2332,10 @@ void colorPickerFollowsCaptureSessionLifetime() {
     ScreenshotCaptureResult failed;
     failed.requestId = runtime.lastCaptureRequest.requestId;
     failed.purpose = ScreenshotCapturePurpose::Initial;
+    failed.failure = QStringLiteral("Frame acquisition failed");
     runtime.deliverResult(failed);
+    require(failures == QStringList{QStringLiteral("The screen could not be captured")},
+            "capture failure must report the user-facing message");
     require(!runtime.colorPickerAlive && runtime.releaseColorPickerCalls == 3,
             "asynchronous capture failure must release the picker");
     const int preparations = runtime.prepareColorPickerCalls;

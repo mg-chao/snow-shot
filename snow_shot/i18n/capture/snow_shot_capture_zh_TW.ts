@@ -102,6 +102,18 @@
             <translation>儲存截圖</translation>
         </message>
         <message>
+            <source>Screenshot copied to clipboard</source>
+            <translation>截圖已複製到剪貼簿</translation>
+        </message>
+        <message>
+            <source>Screenshot pinned to screen</source>
+            <translation>截圖已固定到螢幕</translation>
+        </message>
+        <message>
+            <source>Screenshot saved</source>
+            <translation>截圖已儲存</translation>
+        </message>
+        <message>
             <source>Scrolling capture stopped because the display configuration changed. Select the region again</source>
             <translation>顯示器設定已變更，捲動截圖已停止。請重新選取區域</translation>
         </message>
@@ -112,6 +124,10 @@
         <message>
             <source>Smart selection is using window mode. Enable Accessibility access in screenshot settings to select window elements</source>
             <translation>智慧選取正在使用視窗模式。請在截圖設定中啟用輔助使用權限，以選取視窗元素</translation>
+        </message>
+        <message>
+            <source>Text copied to clipboard</source>
+            <translation>文字已複製到剪貼簿</translation>
         </message>
         <message>
             <source>The clipboard content could not be pinned</source>
@@ -142,12 +158,20 @@
             <translation>目前選取範圍可能會擷取截圖工具列或捲動截圖的縮圖預覽。要從捲動截圖中排除這些元素嗎？如果你正在使用遠端桌面，排除後可能無法看到或使用這些元素。</translation>
         </message>
         <message>
+            <source>The display configuration changed during capture</source>
+            <translation>截圖期間顯示器設定已變更</translation>
+        </message>
+        <message>
             <source>The dropped content could not be opened</source>
             <translation>無法開啟拖放的內容</translation>
         </message>
         <message>
             <source>The dropped content could not be queued</source>
             <translation>無法將拖放的內容加入佇列</translation>
+        </message>
+        <message>
+            <source>The pin window could not be opened</source>
+            <translation>無法開啟固定截圖視窗</translation>
         </message>
         <message>
             <source>The pinned window could not be restored</source>
@@ -162,8 +186,16 @@
             <translation>無法儲存辨識結果：%1</translation>
         </message>
         <message>
+            <source>The screen could not be captured</source>
+            <translation>無法擷取螢幕</translation>
+        </message>
+        <message>
             <source>The screenshot clipboard operation could not be started</source>
             <translation>無法啟動截圖剪貼簿操作</translation>
+        </message>
+        <message>
+            <source>The screenshot could not be copied to the clipboard</source>
+            <translation>無法將截圖複製到剪貼簿</translation>
         </message>
         <message>
             <source>The screenshot could not be copied: %1</source>
@@ -182,6 +214,10 @@
             <translation>無法準備要儲存的截圖</translation>
         </message>
         <message>
+            <source>The screenshot could not be saved</source>
+            <translation>無法儲存截圖</translation>
+        </message>
+        <message>
             <source>The screenshot could not be saved: %1</source>
             <translation>無法儲存截圖：%1</translation>
         </message>
@@ -196,6 +232,10 @@
         <message>
             <source>The scrolling screenshot could not be prepared</source>
             <translation>無法準備捲動截圖</translation>
+        </message>
+        <message>
+            <source>The selected screenshot could not be pinned</source>
+            <translation>無法將所選截圖固定到螢幕</translation>
         </message>
         <message>
             <source>This screenshot cannot be pinned</source>

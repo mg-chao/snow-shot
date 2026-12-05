@@ -91,6 +91,10 @@
 #include "snow_shot/presentation/screenshotdialogowner.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
 #include "widgets/modal.h"
+#include "widgets/message.h"
+#include "snow_shot/presentation/screenshotactionresult.h"
+#include "snow_shot/presentation/screenshotsilentexecution.h"
+#include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/historypinplacement.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshothistoryservice.h"
@@ -203,12 +207,116 @@ bool subscribePinnedImage(const ScreenshotPinnedSelectionResultHandle& result, Q
     });
 }
 
+using CaptureAction = ScreenshotController::CaptureAction;
+using snow_shot::presentation::ScreenshotCaptureCommand;
+using ClipboardPublication = ScreenshotClipboardService::PublicationId;
+using ActionOutcome = ScreenshotActionResult::Outcome;
+
+enum class ActionFeedback { Capture, Desktop, None };
+
+struct CaptureCommandInvocation {
+    ActionFeedback feedback = ActionFeedback::Capture;
+    bool quickOcr = false;
+};
+
+struct PendingCaptureCommand {
+    const ScreenshotCaptureCommand* command = nullptr;
+    CaptureCommandInvocation invocation;
+};
+
+struct CaptureActionStart {
+    bool accepted = false;
+    QString error{};
+};
+
+QString captureActionMessage(CaptureAction action, bool success) {
+    switch (action) {
+    case CaptureAction::Copy:
+        return success ? QCoreApplication::translate("ScreenshotController",
+                                                     "Screenshot copied to clipboard")
+                       : QCoreApplication::translate(
+                             "ScreenshotController",
+                             "The screenshot could not be copied to the clipboard");
+    case CaptureAction::Pin:
+        return success ? QCoreApplication::translate("ScreenshotController",
+                                                     "Screenshot pinned to screen")
+                       : QCoreApplication::translate("ScreenshotController",
+                                                     "The selected screenshot could not be pinned");
+    case CaptureAction::RecognizeText:
+    case CaptureAction::RecognizeTextAndCopy:
+        return success
+                   ? QCoreApplication::translate("ScreenshotController", "Text copied to clipboard")
+                   : QCoreApplication::translate("ScreenshotRecognitionSessionController",
+                                                 "Text recognition failed");
+    case CaptureAction::QuickSave:
+        return success ? QCoreApplication::translate("ScreenshotController", "Screenshot saved")
+                       : QCoreApplication::translate("ScreenshotController",
+                                                     "The screenshot could not be saved");
+    default:
+        Q_UNREACHABLE();
+    }
+}
+
+void showSilentResult(bool success, QString text) {
+    adqt::widgets::AdMessage::Request message;
+    message.type =
+        success ? adqt::widgets::AdMessage::Type::Success : adqt::widgets::AdMessage::Type::Error;
+    message.content = std::move(text);
+    adqt::widgets::AdMessageService::openOnCursorScreen(std::move(message));
+}
+
 struct ScreenshotImageOutputOptions {
     ScreenshotExportTasks tasks;
     qreal imageScale = 1.0;
     ScreenshotClipboardService::PublicationId publication = 0;
-    bool reportFailure = true;
+    ActionFeedback feedback = ActionFeedback::Capture;
 };
+
+ScreenshotActionResult fileActionResult(const ScreenshotExportTaskResult& result) {
+    if (result.succeeded())
+        return {ActionOutcome::Succeeded};
+    if (result.failureStage == ScreenshotExportFailureStage::Cancelled)
+        return {ActionOutcome::Cancelled};
+    return {ActionOutcome::Failed, result.error};
+}
+
+QString exportQueueFullMessage() {
+    return QCoreApplication::translate("ScreenshotController",
+                                       "The screenshot export queue is full");
+}
+
+#if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION || SNOW_SHOT_ENABLE_IMAGE_CONVERSION ||                  \
+    SNOW_SHOT_ENABLE_LATEX_RECOGNITION || SNOW_SHOT_ENABLE_QR_RECOGNITION ||                       \
+    SNOW_SHOT_ENABLE_TABLE_RECOGNITION
+ScreenshotExportJobHandle saveRecognitionFile(QObject* receiver,
+                                              ScreenshotRecognitionFileSnapshot snapshot,
+                                              QString path,
+                                              std::optional<QString> quickSaveBaseName,
+                                              ScreenshotExportCoordinator::Completion complete) {
+    const auto workingBytes = ScreenshotRecognitionFileExport::estimatedWorkingBytes(snapshot);
+    return ScreenshotExportCoordinator::shared().submit(
+        receiver, ScreenshotExportCoordinator::Priority::Foreground,
+        [snapshot = std::move(snapshot), path = std::move(path),
+         baseName =
+             std::move(quickSaveBaseName)](const ScreenshotExportCancellation& cancellation) {
+            const auto cancelled = [&] { return cancellation.isCancellationRequested(); };
+            const auto saved =
+                baseName
+                    ? ScreenshotRecognitionFileExport::quickSave(snapshot, path, *baseName,
+                                                                 cancelled)
+                    : ScreenshotRecognitionFileExport::saveToPath(snapshot, path, true, cancelled);
+            if (!saved.succeeded())
+                return ScreenshotExportTaskResult::failure(
+                    saved.wasCancelled ? ScreenshotExportFailureStage::Cancelled
+                                       : ScreenshotExportFailureStage::File,
+                    saved.error);
+            ScreenshotExportTaskResult result;
+            result.savedPath = saved.path;
+            return result;
+        },
+        std::move(complete), workingBytes);
+}
+#endif
 
 struct ScreenshotSelectionImageOutput {
     ScreenshotExportSource source;
@@ -278,7 +386,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
 
     explicit Impl(ScreenshotController& controller,
                   snow_shot::presentation::PinnedWindowGroupManager* groupManager,
-                  ScreenshotOcrRecognitionService* sharedOcrRecognition,
+                  ScreenshotOcrRecognitionPort* sharedOcrRecognition,
                   SnowShotApiClient* sharedApiClient);
 
     void createPresentationInfrastructure();
@@ -320,7 +428,13 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     [[nodiscard]] std::function<void()> beginSelectionCaptureActivity();
     [[nodiscard]] bool beginCapture(
         PendingSelectionAction action = PendingSelectionAction::None,
-        ScreenshotCaptureWorkflow::StartMode mode = ScreenshotCaptureWorkflow::StartMode::Normal);
+        ScreenshotCaptureWorkflow::StartMode mode = ScreenshotCaptureWorkflow::StartMode::Normal,
+        CaptureOrigin origin = CaptureOrigin::Other);
+    void setPendingSelectionAction(PendingSelectionAction action, CaptureOrigin origin);
+    CaptureCommandInvocation commandInvocation(const ScreenshotCaptureCommand& command,
+                                               CaptureOrigin origin, bool quickOcr) const;
+    void showDesktopActionResult(CaptureAction action, ScreenshotActionResult result);
+    CaptureActionStart copyRecognitionInBackground(CaptureAction action);
     void prepareGlobalMouseSelection();
     void updateGlobalMousePointer(const QPointF& canvasPosition);
     void applyGlobalMouseDrag();
@@ -351,9 +465,11 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     commandState(const snow_shot::presentation::ScreenshotCaptureCommand& command) const;
     [[nodiscard]] bool recognitionSelectionTooLarge() const;
     bool invoke(ScreenshotToolbarCommandSink::Action action) override;
-    bool invokeCaptureCommand(const snow_shot::presentation::ScreenshotCaptureCommand& command);
+    bool invokeCaptureCommand(const ScreenshotCaptureCommand& command,
+                              CaptureCommandInvocation invocation);
     bool canActivateDrawingShortcut(const QString& toolId) const;
-    [[nodiscard]] bool activateScreenshotShortcut(const QString& actionId);
+    [[nodiscard]] bool activateScreenshotShortcut(const QString& actionId,
+                                                  CaptureOrigin origin = CaptureOrigin::Other);
     [[nodiscard]] bool requestCancelCaptureViaShortcut();
     void setHistoryLoadingMessageVisible(bool visible);
     [[nodiscard]] bool requestScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
@@ -382,7 +498,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
         ExportDetachMode mode = ExportDetachMode::Immediate,
         ScreenshotCaptureFocusDisposition focus = ScreenshotCaptureFocusDisposition::KeepCurrent);
     void scheduleDeferredExportCleanup();
-    void trackExportJob(const ScreenshotExportJobHandle& handle);
     void completeScrollingResultExport(quint64 generation);
     void restoreToolUiAfterScrollingCapture(bool scrollingCaptureStopped);
     [[nodiscard]] bool resetCanvasEditingState(bool preserveTool = false);
@@ -494,7 +609,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void setFilterStyleFromToolbar(const SnowCanvasFilterStyle& style, quint32 properties) override;
     void setOcrTool() override;
     void recognizeTextAndCopy() override;
-    void activateOcrTool(bool copyAndEnd);
+    void activateOcrTool(bool copyAndEnd, bool quickOcr = false);
     void setTextTranslationTool() override;
     void setTableTool() override;
     void setDocumentTool() override;
@@ -535,7 +650,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void pinSelectionToScreen() override {
         pinSelection(true);
     }
-    void pinSelection(bool userInitiated);
+    CaptureActionStart pinSelection(bool userInitiated,
+                                    ActionFeedback feedback = ActionFeedback::Capture);
     void pinWindowSelectionToScreen() override;
     void cancelLivePinInitialization();
     void completePinExport(bool success, quint64 generation,
@@ -568,7 +684,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void saveRecognitionResultWithSystemDialog(const ScreenshotRecognitionFileSnapshot& snapshot);
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
     void saveRecognizedDocument(ScreenshotRecognitionFileSnapshot snapshot, QString path,
-                                QString quickSaveBaseName = {});
+                                std::optional<QString> quickSaveBaseName = std::nullopt);
 #endif
     [[nodiscard]] ScreenshotSelectionImageOutput selectionImageOutput() const;
     [[nodiscard]] std::shared_ptr<ScreenshotExportArtifact>
@@ -577,7 +693,10 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     saveSelectionWithSystemDialog(ScreenshotSelectionImageOutput output,
                                   std::shared_ptr<std::optional<ScreenshotHistoryEntry>> history,
                                   ScreenshotExportTasks tasks);
-    void quickSaveSelection() override;
+    void quickSaveSelection() override {
+        quickSaveSelection(ActionFeedback::Capture);
+    }
+    CaptureActionStart quickSaveSelection(ActionFeedback feedback);
     void uploadSelectionToCloud() override;
     void cancelCloudUpload();
     QPointer<ScreenshotCloudUploadJob> m_cloudUploadJob;
@@ -593,11 +712,15 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
                           std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
                           snow_shot::storage::CaptureHistorySource historySource,
                           std::shared_ptr<ScreenshotExportArtifact> artifact = {},
-                          bool manualSave = true);
+                          bool manualSave = true,
+                          ActionFeedback feedback = ActionFeedback::Capture);
     void cancelCapture() override;
     void cancelCaptureWithFocus(ScreenshotCaptureFocusDisposition focus);
     void copySelectionToClipboard() override;
-    void copySelection(bool userInitiated);
+    CaptureActionStart copySelection(bool userInitiated,
+                                     ActionFeedback feedback = ActionFeedback::Capture);
+    void publishRecognitionPayload(std::unique_ptr<QMimeData> mime,
+                                   ScreenshotImageOutputOptions output, bool userInitiated);
     bool commitRecognitionCopy(std::unique_ptr<QMimeData> mime,
                                ScreenshotClipboardService::PublicationId publication,
                                bool userInitiated);
@@ -702,7 +825,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     std::unique_ptr<ScreenshotToolbarPresenter> m_toolbarPresenter;
     std::unique_ptr<ScreenshotToolCommandWorkflow> m_toolCommandWorkflow;
     quint64 m_selectionToolActivationGeneration = 0;
-    ScreenshotOcrRecognitionService* m_ocrRecognition = nullptr;
+    ScreenshotOcrRecognitionPort* m_ocrRecognition = nullptr;
     std::unique_ptr<ScreenshotOcrRecognitionService> m_ownedOcrRecognition;
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
     struct AutomaticQrConfirmation {
@@ -787,7 +910,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     ScreenshotExportJobHandle m_documentSaveJob;
 #endif
     std::vector<std::weak_ptr<ScreenshotExportArtifact>> m_saveArtifacts;
-    std::vector<ScreenshotExportJobHandle> m_exportJobs;
+    QHash<quint64, ScreenshotExportJobHandle> m_recognitionSaveJobs;
+    quint64 m_nextRecognitionSaveId = 0;
     ScreenshotClipboardCommitScope m_clipboardScope;
     ScreenshotExportJobHandle m_clipboardPinJob;
     QString m_pendingClipboardReservation;
@@ -804,13 +928,12 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     bool m_clipboardDecodeBeforePresentation = false;
     ScreenshotExportQueue m_historyPinQueue{ScreenshotExportCoordinator::shared()};
     quint64 m_historyPinEpoch = 0;
-    PendingSelectionAction m_pendingSelectionAction = PendingSelectionAction::None;
+    PendingCaptureCommand m_pendingCaptureCommand;
+    QSet<QObject*> m_backgroundCopies;
     ScreenshotGlobalMouseDrag m_globalMouseDrag;
     std::function<Qt::KeyboardModifiers()> m_globalMouseActivationModifiers;
-    bool m_pendingOcrFromQuickOcrAction = false;
     bool m_ocrFromQuickOcrAction = false;
     bool m_ocrTranslateAfterRecognition = false;
-    bool m_activatingQuickOcr = false;
     quint64 m_ocrActivationId = 0;
     quint64 m_ocrAutoActionHandledActivationId = 0;
     SnowCanvasRuntime m_canvasRuntime;
@@ -845,7 +968,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
 
 ScreenshotController::Impl::Impl(ScreenshotController& controller,
                                  snow_shot::presentation::PinnedWindowGroupManager* groupManager,
-                                 ScreenshotOcrRecognitionService* sharedOcrRecognition,
+                                 ScreenshotOcrRecognitionPort* sharedOcrRecognition,
                                  SnowShotApiClient* sharedApiClient)
     : owner(controller),
       m_deferredPresentation(controller,
@@ -1279,7 +1402,8 @@ snow_shot::presentation::ScreenshotCaptureCommandState ScreenshotController::Imp
 }
 
 bool ScreenshotController::Impl::recognitionSelectionTooLarge() const {
-    const auto pixels = m_selection.pixelSelection().size();
+    const auto pixels =
+        screenshotSelectionRenderSpec(m_displaySession, m_selection.pixelSelection()).pixelSize;
     return !pixels.isEmpty() && !screenshotOcrImageWithinPixelLimit(pixels);
 }
 
@@ -1294,32 +1418,75 @@ bool ScreenshotController::Impl::canActivateDrawingShortcut(const QString& toolI
 
 bool ScreenshotController::Impl::invoke(ScreenshotToolbarCommandSink::Action action) {
     const auto* command = snow_shot::presentation::captureCommandForAction(action);
-    return command && invokeCaptureCommand(*command);
+    return command &&
+           invokeCaptureCommand(*command, commandInvocation(*command, CaptureOrigin::Other, false));
 }
 
-bool ScreenshotController::Impl::invokeCaptureCommand(
-    const snow_shot::presentation::ScreenshotCaptureCommand& command) {
+bool ScreenshotController::Impl::invokeCaptureCommand(const ScreenshotCaptureCommand& command,
+                                                      CaptureCommandInvocation invocation) {
     if (!commandState(command).enabled)
         return false;
-    (this->*command.execute)();
-    return true;
+    if (!command.supportsSilentExecution) {
+        (this->*command.execute)();
+        return true;
+    }
+
+    const auto action = command.pending;
+    const auto feedback = invocation.feedback;
+    const bool silent = feedback == ActionFeedback::Desktop;
+    const QPointer<ScreenshotController> lifetime(&owner);
+    const quint64 sessionId = m_captureState.sessionId;
+    CaptureActionStart start;
+    switch (action) {
+    case CaptureAction::RecognizeText:
+    case CaptureAction::RecognizeTextAndCopy:
+        if (!silent) {
+            activateOcrTool(action == CaptureAction::RecognizeTextAndCopy, invocation.quickOcr);
+            return true;
+        }
+        start = copyRecognitionInBackground(action);
+        break;
+    case CaptureAction::Copy:
+        start = copySelection(true, feedback);
+        break;
+    case CaptureAction::Pin:
+        start = pinSelection(true, feedback);
+        break;
+    case CaptureAction::QuickSave:
+        start = quickSaveSelection(feedback);
+        break;
+    default:
+        Q_UNREACHABLE();
+    }
+    if (!silent || start.accepted || !lifetime || sessionId != m_captureState.sessionId)
+        return true;
+    const auto key = action == CaptureAction::QuickSave ? kSaveMessageKey : kCopyMessageKey;
+    m_messages->error(QString::fromLatin1(key),
+                      start.error.isEmpty() ? captureActionMessage(action, false) : start.error);
+    return false;
 }
 
-bool ScreenshotController::Impl::activateScreenshotShortcut(const QString& actionId) {
+bool ScreenshotController::Impl::activateScreenshotShortcut(const QString& actionId,
+                                                            CaptureOrigin origin) {
     const auto* command = snow_shot::presentation::captureCommandForShortcut(actionId);
     if (!command)
         return false;
     const auto state = commandState(*command);
     if (!state.enabled)
         return false;
-    if (command->pending == PendingSelectionAction::RecognizeTextAndCopy)
-        return invokeCaptureCommand(*command);
+    const auto invocation =
+        commandInvocation(*command, origin, origin == CaptureOrigin::GlobalShortcut);
+    if (command->pending == CaptureAction::RecognizeTextAndCopy)
+        return invokeCaptureCommand(*command, invocation);
     if (auto* toolbar = m_overlayCoordinator->toolbar()) {
         if (auto* palette = toolbar->palette()) {
             if (m_interaction.selecting())
                 toolbar->setRecognitionEnabled(
                     makeScreenshotToolbarPresentationState(m_interaction, m_selection)
                         .ocrAvailable);
+            if (invocation.feedback == ActionFeedback::Desktop && !state.checked)
+                return palette->canActivateScreenshotShortcut(actionId) &&
+                       invokeCaptureCommand(*command, invocation);
             return palette->activateScreenshotShortcut(actionId);
         }
     }
@@ -1327,7 +1494,7 @@ bool ScreenshotController::Impl::activateScreenshotShortcut(const QString& actio
         setMoveTool();
         return true;
     }
-    return invokeCaptureCommand(*command);
+    return invokeCaptureCommand(*command, {invocation.feedback});
 }
 
 bool ScreenshotController::Impl::requestCancelCaptureViaShortcut() {
@@ -1480,7 +1647,7 @@ bool ScreenshotController::Impl::ensureRecognitionFeature() {
             std::make_unique<ScreenshotOcrRecognitionService>(ocrOptions, &owner);
         m_ocrRecognition = m_ownedOcrRecognition.get();
         if (applicationStorage.isInitialized())
-            snow_shot::presentation::bindOcrProxyConfiguration(*m_ocrRecognition,
+            snow_shot::presentation::bindOcrProxyConfiguration(*m_ownedOcrRecognition,
                                                                applicationStorage.configuration());
     }
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
@@ -1570,9 +1737,7 @@ bool ScreenshotController::Impl::ensureRecognitionFeature() {
                 }
                 const QString action =
                     snow_shot::storage::ScreenshotSettings().autoExecuteAfterTextRecognition();
-                return action != QStringLiteral("copy_text_and_end_screenshot") &&
-                       (action != QStringLiteral("quick_copy_text_and_end_screenshot") ||
-                        !m_ocrFromQuickOcrAction);
+                return !snow_shot::presentation::ocrCopiesAndEnds(action, m_ocrFromQuickOcrAction);
             },
             [this] { return requestCancelCaptureViaShortcut(); },
             [this](std::unique_ptr<QMimeData> mime, auto publication, bool userInitiated) {
@@ -2040,7 +2205,14 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
             },
 #ifdef Q_OS_MACOS
             [this]() { m_sessionFocus->afterHide(); },
+#else
+            [] {},
 #endif
+            [this](const QString& error) {
+                if (m_pendingCaptureCommand.invocation.feedback == ActionFeedback::Desktop) {
+                    QTimer::singleShot(0, &owner, [error] { showSilentResult(false, error); });
+                }
+            },
         });
 }
 
@@ -2960,21 +3132,21 @@ void ScreenshotController::Impl::activateRecognitionToolForSelection(ScreenshotA
 }
 
 void ScreenshotController::Impl::setOcrTool() {
-    activateOcrTool(false);
+    invoke(&ScreenshotToolbarCommandSink::setOcrTool);
 }
 
 void ScreenshotController::Impl::recognizeTextAndCopy() {
     activateOcrTool(true);
 }
 
-void ScreenshotController::Impl::activateOcrTool(bool copyAndEnd) {
+void ScreenshotController::Impl::activateOcrTool(bool copyAndEnd, bool quickOcr) {
     const bool reuseTextWorkflow = copyAndEnd && m_ocrController && m_ocrController->active() &&
                                    m_ocrController->mode() == ScreenshotOcrController::Mode::Text;
     const bool translationAwaitingOcr =
         reuseTextWorkflow && m_ocrTranslateAfterRecognition &&
         m_interaction.activeTool() == ScreenshotActiveTool::TextTranslation;
     ++m_ocrActivationId;
-    m_ocrFromQuickOcrAction = m_activatingQuickOcr;
+    m_ocrFromQuickOcrAction = quickOcr;
     m_ocrTranslateAfterRecognition = translationAwaitingOcr;
     const bool scrollingCaptureStopped = stopScrollingCapture(true);
     if (!reuseTextWorkflow && resetCanvasEditingState()) {
@@ -3024,8 +3196,7 @@ void ScreenshotController::Impl::handleAutomaticTextRecognitionAction(bool avail
     if (action == QStringLiteral("copy_text") || action == QStringLiteral("quick_copy_text")) {
         static_cast<void>(
             m_ocrController->copyRecognitionToClipboard(ScreenshotRecognitionCopy::SourceText));
-    } else if (action == QStringLiteral("copy_text_and_end_screenshot") ||
-               action == QStringLiteral("quick_copy_text_and_end_screenshot")) {
+    } else if (snow_shot::presentation::ocrCopiesAndEnds(action, m_ocrFromQuickOcrAction)) {
         m_ocrController->scheduleCopyRecognitionAndEndCapture();
     } else if (action == QStringLiteral("enable_edit_mode")) {
         m_ocrController->beginTextEditing();
@@ -3372,12 +3543,6 @@ void ScreenshotController::Impl::scheduleDeferredExportCleanup() {
             SNOW_SHOT_PIN_PERF_MILESTONE("cleanup.deferred_finished");
         }
     });
-}
-
-void ScreenshotController::Impl::trackExportJob(const ScreenshotExportJobHandle& handle) {
-    if (handle.isValid()) {
-        m_exportJobs.push_back(handle);
-    }
 }
 
 void ScreenshotController::Impl::completeScrollingResultExport(quint64 generation) {
@@ -3729,19 +3894,23 @@ void ScreenshotController::Impl::pinWindowSelectionToScreen() {
     });
 }
 
-void ScreenshotController::Impl::pinSelection(bool userInitiated) {
+CaptureActionStart ScreenshotController::Impl::pinSelection(bool userInitiated,
+                                                            ActionFeedback feedback) {
+    const bool desktop = feedback == ActionFeedback::Desktop;
+    const auto focus = desktop ? ScreenshotCaptureFocusDisposition::RestorePrevious
+                               : ScreenshotCaptureFocusDisposition::KeepCurrent;
     if (!ensureExportFeature()) {
-        return;
+        return {};
     }
     const bool scrolling =
         m_scrollingCaptureController != nullptr && m_scrollingCaptureController->active();
     ScreenshotImageOutputOptions output{userInitiated ? tasksFor(ExportTrigger::ScreenshotPin)
                                                       : ScreenshotExportTasks{},
-                                        imageExportScale()};
+                                        imageExportScale(), 0, feedback};
     if (scrolling) {
         const QSize sourceSize = m_scrollingCaptureController->trimmedSize();
         if (sourceSize.isEmpty()) {
-            return;
+            return {};
         }
         SNOW_SHOT_PIN_PERF_BEGIN("scrolling-selection", sourceSize.width(), sourceSize.height());
         SNOW_SHOT_PIN_PERF_MILESTONE("controller.enter");
@@ -3750,7 +3919,7 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             m_displaySession, ScreenshotHalfOpenRect::fromRect(selection).center());
         if (display == nullptr || display->screen == nullptr) {
             SNOW_SHOT_PIN_PERF_FINISH(false);
-            return;
+            return {};
         }
         const QPointer<ScreenshotController> receiver(&owner);
         const QPointer<QScreen> targetScreen(display->screen);
@@ -3760,12 +3929,12 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             historyEligible && m_historyService != nullptr && resetCanvasEditingState();
         auto historyCandidate = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
         if (shouldSnapshotHistory && !prepareHistoryCandidate(historyCandidate.get())) {
-            return;
+            return {};
         }
         const std::optional<quint64> exportGeneration = beginImageExport();
         if (!exportGeneration.has_value()) {
             SNOW_SHOT_PIN_PERF_FINISH(false);
-            return;
+            return {};
         }
         SNOW_SHOT_PIN_PERF_MILESTONE("controller.export_scheduled");
         // The detached snapshot owns the shared source used by presentation and export
@@ -3781,14 +3950,14 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             *display->screen, windowSize, autoResizeWindow);
         if (!fit.valid || targetScreen == nullptr || m_selectionExportUiServices == nullptr) {
             SNOW_SHOT_PIN_PERF_FINISH(false);
-            if (imageExportNotificationCurrent(*exportGeneration)) {
+            if (!desktop && imageExportNotificationCurrent(*exportGeneration)) {
                 m_messages->error(
                     QString::fromLatin1(kCopyMessageKey),
                     QCoreApplication::translate("ScreenshotController",
                                                 "The scrolling screenshot could not be pinned"));
             }
             completeScrollingResultExport(*exportGeneration);
-            return;
+            return {};
         }
         const bool scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
             [receiver, targetScreen, fit, historyCandidate, output,
@@ -3799,13 +3968,14 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
                 }
                 if (!snapshot.isValid() || targetScreen == nullptr) {
                     SNOW_SHOT_PIN_PERF_FINISH(false);
-                    if (receiver->m_impl->imageExportNotificationCurrent(generation)) {
-                        receiver->m_impl->m_messages->error(
-                            QString::fromLatin1(kCopyMessageKey),
-                            QCoreApplication::translate(
-                                "ScreenshotController",
-                                "The scrolling screenshot could not be prepared"));
-                    }
+                    auto error = QCoreApplication::translate(
+                        "ScreenshotController", "The scrolling screenshot could not be prepared");
+                    if (output.feedback == ActionFeedback::Desktop)
+                        receiver->m_impl->showDesktopActionResult(
+                            CaptureAction::Pin, {ActionOutcome::Failed, std::move(error)});
+                    else if (receiver->m_impl->imageExportNotificationCurrent(generation))
+                        receiver->m_impl->m_messages->error(QString::fromLatin1(kCopyMessageKey),
+                                                            error);
                     receiver->m_impl->completeScrollingResultExport(generation);
                     receiver->m_impl->scheduleDeferredExportCleanup();
                     return;
@@ -3825,8 +3995,12 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
                                 !receiver->m_impl->imageExportCurrent(generation)) {
                                 return;
                             }
-                            if (!success &&
-                                receiver->m_impl->imageExportNotificationCurrent(generation)) {
+                            if (output.feedback == ActionFeedback::Desktop)
+                                receiver->m_impl->showDesktopActionResult(
+                                    CaptureAction::Pin,
+                                    {success ? ActionOutcome::Succeeded : ActionOutcome::Failed});
+                            else if (!success &&
+                                     receiver->m_impl->imageExportNotificationCurrent(generation)) {
                                 receiver->m_impl->m_messages->error(
                                     QString::fromLatin1(kCopyMessageKey),
                                     QCoreApplication::translate(
@@ -3841,7 +4015,10 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
                 if (!presented) {
                     artifact->cancel();
                     SNOW_SHOT_PIN_PERF_FINISH(false);
-                    if (receiver->m_impl->imageExportNotificationCurrent(generation)) {
+                    if (output.feedback == ActionFeedback::Desktop)
+                        receiver->m_impl->showDesktopActionResult(CaptureAction::Pin,
+                                                                  {ActionOutcome::Failed});
+                    else if (receiver->m_impl->imageExportNotificationCurrent(generation)) {
                         receiver->m_impl->m_messages->error(
                             QString::fromLatin1(kCopyMessageKey),
                             QCoreApplication::translate(
@@ -3854,17 +4031,17 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             });
         if (!scheduled) {
             SNOW_SHOT_PIN_PERF_FINISH(false);
-            m_messages->error(
-                QString::fromLatin1(kCopyMessageKey),
-                QCoreApplication::translate("ScreenshotController",
-                                            "The scrolling screenshot could not be prepared"));
+            auto error = QCoreApplication::translate(
+                "ScreenshotController", "The scrolling screenshot could not be prepared");
+            if (!desktop)
+                m_messages->error(QString::fromLatin1(kCopyMessageKey), error);
             completeScrollingResultExport(*exportGeneration);
-            return;
+            return {false, std::move(error)};
         }
         SNOW_SHOT_PIN_PERF_MILESTONE("controller.snapshot_requested");
         playExportShutterSound(userInitiated);
-        detachCaptureForExport(ExportDetachMode::DeferredPresentation);
-        return;
+        detachCaptureForExport(ExportDetachMode::DeferredPresentation, focus);
+        return {true};
     }
     [[maybe_unused]] const QRect perfSelection = m_selection.pixelSelection();
     SNOW_SHOT_PIN_PERF_BEGIN("normal-selection", perfSelection.width(), perfSelection.height());
@@ -3888,22 +4065,23 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
     const std::optional<quint64> exportGeneration = beginImageExport();
     if (!exportGeneration.has_value()) {
         SNOW_SHOT_PIN_PERF_FINISH(false);
-        return;
+        return {};
     }
     const bool editingReady = (keepEditable || (historyEligible && m_historyService != nullptr)) &&
                               resetCanvasEditingState();
     if (keepEditable && !editingReady) {
         SNOW_SHOT_PIN_PERF_FINISH(false);
         static_cast<void>(finishImageExport(*exportGeneration));
-        return;
+        return {};
     }
     const bool shouldSnapshotHistory =
         historyEligible && m_historyService != nullptr && editingReady;
     auto historyCandidate = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
     if (shouldSnapshotHistory && !prepareHistoryCandidate(historyCandidate.get())) {
         static_cast<void>(finishImageExport(*exportGeneration));
-        m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-        return;
+        if (!desktop)
+            m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
+        return {};
     }
 
     const ScreenshotResultStyle style = m_selection.resultStyle();
@@ -3915,8 +4093,10 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
     if (!request.has_value()) {
         SNOW_SHOT_PIN_PERF_FINISH(false);
         static_cast<void>(finishImageExport(*exportGeneration));
-        m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-        return;
+        if (!desktop)
+            m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
+        return {false, QCoreApplication::translate("ScreenshotOcrController",
+                                                   "Unable to read the selected screenshot")};
     }
     request->recognitionResults = recognitionResults;
     request->recognitionVisible = recognitionVisible;
@@ -3932,8 +4112,9 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
         SNOW_SHOT_PIN_PERF_FINISH(false);
         static_cast<void>(finishImageExport(*exportGeneration));
         qWarning("Failed to schedule screenshot pin rendering");
-        m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-        return;
+        if (!desktop)
+            m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
+        return {};
     }
 
     playExportShutterSound(userInitiated);
@@ -3951,6 +4132,15 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
                       m_selection.pixelSelection().size(), style, compaction))
                 : std::nullopt));
     const QPointer<ScreenshotController> receiver(&owner);
+    std::function<void(bool)> firstFrame;
+    if (desktop) {
+        firstFrame = [receiver](bool success) {
+            if (receiver)
+                receiver->m_impl->showDesktopActionResult(
+                    CaptureAction::Pin,
+                    {success ? ActionOutcome::Succeeded : ActionOutcome::Failed});
+        };
+    }
     const bool presented = m_selectionExportUiServices->presentPinnedArtifact(
         *request, artifact,
         [receiver, historyCandidate, output, generation = *exportGeneration](
@@ -3967,18 +4157,22 @@ void ScreenshotController::Impl::pinSelection(bool userInitiated) {
             receiver->m_impl->completePinExport(success, generation, std::move(pinnedArtifact),
                                                 std::move(historyCandidate), std::move(output),
                                                 false);
-        });
+        },
+        std::move(firstFrame));
     if (!presented) {
         artifact->cancel();
         resultHandle.cancel();
         SNOW_SHOT_PIN_PERF_FINISH(false);
         static_cast<void>(finishImageExport(*exportGeneration));
         qWarning("Failed to present screenshot pin export");
-        m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
-        return;
+        if (!desktop)
+            m_captureWorkflow->cancelCapture(ScreenshotCaptureFocusDisposition::KeepCurrent);
+        return {false, QCoreApplication::translate("ScreenshotController",
+                                                   "The pin window could not be opened")};
     }
     SNOW_SHOT_PIN_PERF_MILESTONE("controller.export_scheduled");
-    detachCaptureForExport(ExportDetachMode::DeferredPresentation);
+    detachCaptureForExport(ExportDetachMode::DeferredPresentation, focus);
+    return {true};
 }
 
 void ScreenshotController::Impl::completePinExport(
@@ -4966,36 +5160,57 @@ void ScreenshotController::Impl::uploadSelectionToCloud() {
     }
 }
 
-void ScreenshotController::Impl::quickSaveSelection() {
+CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback feedback) {
     const snow_shot::storage::ScreenshotSettings namingSettings;
     const auto names = captureExportContext(namingSettings.imageSaveDirectory(),
                                             namingSettings.autoSaveFilenameFormat());
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
     SNOW_SHOT_ENABLE_QR_RECOGNITION || SNOW_SHOT_ENABLE_TABLE_RECOGNITION
     const QPointer<ScreenshotController> snapshotLifetime(&owner);
-    const auto fileSnapshot =
+    const quint64 sessionId = m_captureState.sessionId;
+    auto fileSnapshot =
         m_ocrController != nullptr ? m_ocrController->fileExportSnapshot() : std::nullopt;
-    if (!snapshotLifetime)
-        return;
+    if (!snapshotLifetime || sessionId != m_captureState.sessionId)
+        return {true};
     if (fileSnapshot) {
-        if (fileSnapshot->isMissingTableResult()) {
-            m_messages->error(QString::fromLatin1(kSaveMessageKey),
-                              ScreenshotRecognitionFileExport::noResultMessage());
-            return;
+        const bool desktop = feedback == ActionFeedback::Desktop;
+        if (desktop ? !fileSnapshot->hasContent() : fileSnapshot->isMissingTableResult()) {
+            const auto error = ScreenshotRecognitionFileExport::noResultMessage();
+            if (!desktop)
+                m_messages->error(QString::fromLatin1(kSaveMessageKey), error);
+            return {false, error};
         }
         if (!m_selection.hasPixelSelection() || !ensureExportFeature() ||
             !resetCanvasEditingState())
-            return;
-        const snow_shot::storage::ScreenshotSettings settings;
+            return {};
         const QDateTime timestamp = QDateTime::currentDateTime();
         const auto directory = snow_shot::storage::expandScreenshotExportDirectory(
-            settings.imageSaveDirectory(), timestamp, names);
+            namingSettings.imageSaveDirectory(), timestamp, names);
         const auto baseName = ScreenshotImageFileService::suggestedBaseName(
-            settings.autoSaveFilenameFormat(), timestamp, names);
+            namingSettings.autoSaveFilenameFormat(), timestamp, names);
+        if (desktop) {
+            const auto id = ++m_nextRecognitionSaveId;
+            auto job = saveRecognitionFile(
+                &owner, std::move(*fileSnapshot), directory, std::optional{baseName},
+                [snapshotLifetime, id](const ScreenshotExportTaskResult& result) {
+                    if (!snapshotLifetime)
+                        return;
+                    auto& impl = *snapshotLifetime->m_impl;
+                    impl.m_recognitionSaveJobs.remove(id);
+                    impl.showDesktopActionResult(CaptureAction::QuickSave,
+                                                 fileActionResult(result));
+                });
+            if (!job.isValid())
+                return {false, exportQueueFullMessage()};
+            m_recognitionSaveJobs.insert(id, std::move(job));
+            detachCaptureForExport(ExportDetachMode::Immediate,
+                                   ScreenshotCaptureFocusDisposition::RestorePrevious);
+            return {true};
+        }
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
         if (fileSnapshot->document) {
-            saveRecognizedDocument(*fileSnapshot, directory, baseName);
-            return;
+            saveRecognizedDocument(*fileSnapshot, directory, std::optional{baseName});
+            return {true};
         }
 #endif
         const auto result =
@@ -5006,90 +5221,95 @@ void ScreenshotController::Impl::quickSaveSelection() {
                 QCoreApplication::translate("ScreenshotController",
                                             "The recognition result could not be saved: %1")
                     .arg(result.error));
-            return;
+            return {};
         }
         detachCaptureForExport(ExportDetachMode::Immediate,
                                ScreenshotCaptureFocusDisposition::RestorePrevious);
-        return;
+        return {true};
     }
 #endif
     const bool scrolling = m_scrollingCaptureController && m_scrollingCaptureController->active();
     if ((!scrolling && !m_selection.hasPixelSelection()) || !ensureExportFeature() ||
         !resetCanvasEditingState()) {
-        return;
+        return {};
     }
     auto history = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
     const bool historyEligible = !isScreenshotRecognitionTool(m_interaction.activeTool());
     if (historyEligible && m_historyService && !prepareHistoryCandidate(history.get())) {
-        return;
+        return {};
     }
     const auto generation = beginImageExport();
     if (!generation) {
-        return;
+        return {};
     }
     const QPointer<ScreenshotController> receiver(&owner);
-    const auto save = [receiver, generation = *generation, history,
-                       names](std::shared_ptr<ScreenshotExportArtifact> artifact,
-                              ScreenshotExportTasks tasks) {
+    const auto save = [receiver, generation = *generation, history, names,
+                       feedback](std::shared_ptr<ScreenshotExportArtifact> artifact,
+                                 ScreenshotExportTasks tasks, bool detached) {
         if (!receiver || !receiver->m_impl->imageExportCurrent(generation))
-            return;
+            return false;
         artifact->setExportContext(names);
         auto& impl = *receiver->m_impl;
         std::erase_if(impl.m_saveArtifacts, [](const auto& weak) { return weak.expired(); });
         impl.m_saveArtifacts.push_back(artifact);
-        const auto complete = [receiver, artifact, generation, tasks,
-                               history](ScreenshotExportTaskResult result) {
+        const auto complete = [receiver, artifact, generation, tasks, history,
+                               feedback](ScreenshotExportTaskResult result) {
+            if (!receiver || !receiver->m_impl->imageExportCurrent(generation))
+                return;
+            if (feedback == ActionFeedback::Desktop)
+                receiver->m_impl->showDesktopActionResult(CaptureAction::QuickSave,
+                                                          fileActionResult(result));
             if (receiver && result.succeeded())
                 tasks.run(receiver, artifact,
                           ScreenshotEncodedExport::fromSave(
                               result, ScreenshotImageFileService::formatForPath(result.savedPath)
                                           .value_or(tasks.options.format)));
-            if (receiver) {
+            if (receiver)
                 receiver->m_impl->completeFileSave(
                     std::move(result), generation, history,
-                    snow_shot::storage::CaptureHistorySource::SavedToFile, artifact, false);
-            }
+                    snow_shot::storage::CaptureHistorySource::SavedToFile, artifact, false,
+                    feedback);
         };
-        if (!artifact->requestQuickSave(receiver, complete, {}, tasks.cloud.has_value())) {
-            complete(ScreenshotExportTaskResult::failure(
-                ScreenshotExportFailureStage::Queue,
-                QCoreApplication::translate("ScreenshotController",
-                                            "The screenshot export queue is full")));
-        }
+        if (artifact->requestQuickSave(receiver, complete, {}, tasks.cloud.has_value()))
+            return true;
+        if (detached)
+            complete(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
+                                                         exportQueueFullMessage()));
+        return false;
     };
     auto tasks = tasksFor(ExportTrigger::ScreenshotSave);
-    auto saveSource = [save, tasks](ScreenshotSelectionImageOutput output) mutable {
+    auto saveSource = [save, tasks](ScreenshotSelectionImageOutput output, bool detached) mutable {
         auto artifact = scaledExport(std::move(output.source), output.scale, tasks);
-        save(std::move(artifact), std::move(tasks));
+        return save(std::move(artifact), std::move(tasks), detached);
     };
     bool scheduled = false;
     if (scrolling) {
         scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
             [saveSource, scale = imageExportScale()](ScreenshotScrollingSnapshot snapshot) mutable {
                 saveSource(
-                    {ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale});
+                    {ScreenshotExportSource::fromScrollingSnapshot(std::move(snapshot)), scale},
+                    true);
             });
         if (scheduled)
             playExportShutterSound();
     } else {
         auto output = selectionImageOutput();
         if (output.source.isValid()) {
-            scheduled = true;
             playExportShutterSound();
-            saveSource(std::move(output));
+            scheduled = saveSource(std::move(output), false);
         }
     }
     if (!scheduled) {
-        completeFileSave(ScreenshotExportTaskResult::failure(
-                             ScreenshotExportFailureStage::Queue,
-                             QCoreApplication::translate("ScreenshotController",
-                                                         "The screenshot export queue is full")),
-                         *generation, history,
-                         snow_shot::storage::CaptureHistorySource::SavedToFile, {}, false);
-        return;
+        const auto failure = ScreenshotExportTaskResult::failure(
+            ScreenshotExportFailureStage::Queue, exportQueueFullMessage());
+        completeFileSave(failure, *generation, history,
+                         snow_shot::storage::CaptureHistorySource::SavedToFile, {}, false,
+                         feedback);
+        return {false, failure.error};
     }
     detachCaptureForExport(ExportDetachMode::Immediate,
                            ScreenshotCaptureFocusDisposition::RestorePrevious);
+    return {true};
 }
 
 void ScreenshotController::Impl::printSelection() {
@@ -5684,10 +5904,11 @@ void ScreenshotController::Impl::saveRecognitionResultWithSystemDialog(
 
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
 void ScreenshotController::Impl::saveRecognizedDocument(ScreenshotRecognitionFileSnapshot snapshot,
-                                                        QString path, QString quickSaveBaseName) {
+                                                        QString path,
+                                                        std::optional<QString> quickSaveBaseName) {
     if (m_documentSaveJob.isValid())
         return;
-    const bool manualSave = quickSaveBaseName.isEmpty();
+    const bool manualSave = !quickSaveBaseName;
     const QPointer<ScreenshotController> lifetime(&owner);
     const auto complete = [this, lifetime, epoch = m_captureEpoch,
                            revision = m_selection.changeRevision(),
@@ -5712,32 +5933,11 @@ void ScreenshotController::Impl::saveRecognizedDocument(ScreenshotRecognitionFil
                     .arg(result.error));
         }
     };
-    m_documentSaveJob = ScreenshotExportCoordinator::shared().submit(
-        &owner, ScreenshotExportCoordinator::Priority::Foreground,
-        [snapshot = std::move(snapshot), path = std::move(path),
-         baseName = std::move(quickSaveBaseName),
-         manualSave](const ScreenshotExportCancellation& cancellation) {
-            const auto cancelled = [&] { return cancellation.isCancellationRequested(); };
-            const auto saved =
-                manualSave
-                    ? ScreenshotRecognitionFileExport::saveToPath(snapshot, path, true, cancelled)
-                    : ScreenshotRecognitionFileExport::quickSave(snapshot, path, baseName,
-                                                                 cancelled);
-            if (!saved.succeeded())
-                return ScreenshotExportTaskResult::failure(
-                    saved.wasCancelled ? ScreenshotExportFailureStage::Cancelled
-                                       : ScreenshotExportFailureStage::File,
-                    saved.error);
-            ScreenshotExportTaskResult result;
-            result.savedPath = saved.path;
-            return result;
-        },
-        complete, std::numeric_limits<qint64>::max());
+    m_documentSaveJob = saveRecognitionFile(&owner, std::move(snapshot), std::move(path),
+                                            std::move(quickSaveBaseName), complete);
     if (!m_documentSaveJob.isValid())
-        complete(ScreenshotExportTaskResult::failure(
-            ScreenshotExportFailureStage::Queue,
-            QCoreApplication::translate("ScreenshotController",
-                                        "The screenshot export queue is full")));
+        complete(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Queue,
+                                                     exportQueueFullMessage()));
 }
 #endif
 
@@ -5897,13 +6097,13 @@ void ScreenshotController::Impl::completeFileSave(
     ScreenshotExportTaskResult result, quint64 generation,
     std::shared_ptr<std::optional<ScreenshotHistoryEntry>> historyCandidate,
     snow_shot::storage::CaptureHistorySource historySource,
-    std::shared_ptr<ScreenshotExportArtifact> artifact, bool manualSave) {
+    std::shared_ptr<ScreenshotExportArtifact> artifact, bool manualSave, ActionFeedback feedback) {
     const bool notify = imageExportNotificationCurrent(generation);
     if (!finishImageExport(generation)) {
         return;
     }
     m_exportJob = {};
-    if (!result.succeeded() && notify) {
+    if (!result.succeeded() && feedback == ActionFeedback::Capture && notify) {
         m_messages->error(QString::fromLatin1(kSaveMessageKey),
                           QCoreApplication::translate("ScreenshotController",
                                                       "The screenshot could not be saved: %1")
@@ -6124,13 +6324,13 @@ bool ScreenshotController::Impl::commitRecognitionCopy(
     bool userInitiated) {
     const QPointer<ScreenshotController> receiver(&owner);
     const auto epoch = m_captureEpoch;
-    std::optional<ScreenshotImageOutputOptions> imageOutput;
+    ScreenshotImageOutputOptions output;
+    output.publication = publication;
+    output.feedback = ActionFeedback::None;
     if (mime->hasImage()) {
         if (!ensureExportFeature())
             return false;
-        imageOutput = ScreenshotImageOutputOptions{
-            tasksFor(ExportTrigger::ScreenshotCopy, userInitiated), 1.0, publication,
-            /*reportFailure=*/false};
+        output.tasks = tasksFor(ExportTrigger::ScreenshotCopy, userInitiated);
     }
     if (!receiver || m_captureEpoch != epoch ||
         !ScreenshotClipboardService::publicationCurrent(publication))
@@ -6139,48 +6339,70 @@ bool ScreenshotController::Impl::commitRecognitionCopy(
     // The payload survives teardown. A listener can replace the clipboard as capture ends.
     detachCaptureForExport(ExportDetachMode::Immediate,
                            ScreenshotCaptureFocusDisposition::RestorePrevious);
-    if (!receiver || m_shuttingDown || !ScreenshotClipboardService::publicationCurrent(publication))
-        return true;
-
-    if (imageOutput) {
-        if (const auto generation = beginImageExport()) {
-            playExportShutterSound(userInitiated);
-            saveImageForCopy(qvariant_cast<QImage>(mime->imageData()), *generation,
-                             std::move(*imageOutput),
-                             snow_shot::storage::CaptureHistorySource::CopiedToClipboard, {});
-        }
-    } else {
-        static_cast<void>(m_clipboardScope.commitMimeData(
-            QApplication::clipboard(), receiver, mime.release(), [](auto) {}, publication));
-    }
+    if (receiver && !m_shuttingDown)
+        publishRecognitionPayload(std::move(mime), std::move(output), userInitiated);
     return true;
 }
 
-void ScreenshotController::Impl::copySelection(bool userInitiated) {
-    constexpr auto historySource = snow_shot::storage::CaptureHistorySource::CopiedToClipboard;
-    if (m_ocrController && m_ocrController->active()) {
-        static_cast<void>(m_ocrController->copyRecognitionAndEndCapture(
-            ScreenshotRecognitionCopy::Result, userInitiated));
+void ScreenshotController::Impl::publishRecognitionPayload(std::unique_ptr<QMimeData> mime,
+                                                           ScreenshotImageOutputOptions output,
+                                                           bool userInitiated) {
+    if (m_shuttingDown || !ScreenshotClipboardService::publicationCurrent(output.publication))
+        return;
+    if (mime->hasImage()) {
+        if (const auto generation = beginImageExport()) {
+            playExportShutterSound(userInitiated);
+            saveImageForCopy(qvariant_cast<QImage>(mime->imageData()), *generation,
+                             std::move(output),
+                             snow_shot::storage::CaptureHistorySource::CopiedToClipboard, {});
+        }
         return;
     }
+    const auto action = mime->hasText() && !mime->hasUrls() ? CaptureAction::RecognizeTextAndCopy
+                                                            : CaptureAction::Copy;
+    const auto feedback = output.feedback;
+    const QPointer<ScreenshotController> receiver(&owner);
+    const auto handle = m_clipboardScope.commitMimeData(
+        QApplication::clipboard(), &owner, mime.release(),
+        [receiver, feedback, action](const ScreenshotClipboardCommitResult& result) {
+            if (receiver && feedback == ActionFeedback::Desktop)
+                receiver->m_impl->showDesktopActionResult(
+                    result.published() ? action : CaptureAction::Copy,
+                    ScreenshotActionResult::fromClipboard(result));
+        },
+        output.publication);
+    if (!handle.isValid() && receiver && feedback == ActionFeedback::Desktop &&
+        ScreenshotClipboardService::publicationCurrent(output.publication))
+        showDesktopActionResult(CaptureAction::Copy, {ActionOutcome::Failed});
+}
+
+CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
+                                                             ActionFeedback feedback) {
+    constexpr auto historySource = snow_shot::storage::CaptureHistorySource::CopiedToClipboard;
+    if (m_ocrController && m_ocrController->active()) {
+        if (feedback == ActionFeedback::Desktop)
+            return copyRecognitionInBackground(CaptureAction::Copy);
+        return {m_ocrController->copyRecognitionAndEndCapture(ScreenshotRecognitionCopy::Result,
+                                                              userInitiated)};
+    }
     if (!ensureExportFeature())
-        return;
+        return {};
     const bool scrolling =
         m_scrollingCaptureController != nullptr && m_scrollingCaptureController->active();
     ScreenshotImageOutputOptions output{
         tasksFor(ExportTrigger::ScreenshotCopy, userInitiated), imageExportScale(),
-        ScreenshotClipboardService::reservePublication(QApplication::clipboard())};
+        ScreenshotClipboardService::reservePublication(QApplication::clipboard()), feedback};
     const bool historyEligible = !isScreenshotRecognitionTool(m_interaction.activeTool());
     if (scrolling) {
         const bool shouldSnapshotHistory =
             historyEligible && m_historyService != nullptr && resetCanvasEditingState();
         auto historyCandidate = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
         if (shouldSnapshotHistory && !prepareHistoryCandidate(historyCandidate.get())) {
-            return;
+            return {};
         }
         const std::optional<quint64> exportGeneration = beginImageExport();
         if (!exportGeneration.has_value()) {
-            return;
+            return {};
         }
         const QPointer<ScreenshotController> receiver(&owner);
         const bool scheduled = m_scrollingCaptureController->requestTrimmedSnapshot(
@@ -6194,22 +6416,23 @@ void ScreenshotController::Impl::copySelection(bool userInitiated) {
                     std::move(snapshot), generation, output, historySource, historyCandidate);
             });
         if (!scheduled) {
-            m_messages->error(
-                QString::fromLatin1(kCopyMessageKey),
-                QCoreApplication::translate("ScreenshotController",
-                                            "The scrolling screenshot could not be prepared"));
+            auto error = QCoreApplication::translate(
+                "ScreenshotController", "The scrolling screenshot could not be prepared");
+            if (feedback == ActionFeedback::Capture)
+                m_messages->error(QString::fromLatin1(kCopyMessageKey), error);
             completeScrollingResultExport(*exportGeneration);
-            return;
+            ScreenshotClipboardService::cancelPublication(output.publication);
+            return {false, std::move(error)};
         }
         playExportShutterSound(userInitiated);
         detachCaptureForExport(ExportDetachMode::Immediate,
                                ScreenshotCaptureFocusDisposition::RestorePrevious);
-        return;
+        return {true};
     }
     deactivateRecognition();
     const std::optional<quint64> exportGeneration = beginImageExport();
     if (!exportGeneration.has_value()) {
-        return;
+        return {};
     }
     const bool shouldSnapshotHistory =
         historyEligible && m_historyService != nullptr && resetCanvasEditingState();
@@ -6234,17 +6457,24 @@ void ScreenshotController::Impl::copySelection(bool userInitiated) {
     if (!scheduled) {
         static_cast<void>(finishImageExport(*exportGeneration));
         qWarning("Failed to schedule screenshot clipboard export");
-        m_captureWorkflow->cancelCapture();
-        return;
+        ScreenshotClipboardService::cancelPublication(output.publication);
+        if (feedback == ActionFeedback::Capture)
+            m_captureWorkflow->cancelCapture();
+        return {false, QCoreApplication::translate(
+                           "ScreenshotController",
+                           "The screenshot clipboard operation could not be started")};
     }
     if (shouldSnapshotHistory && !prepareHistoryCandidate(historyCandidate.get())) {
         static_cast<void>(finishImageExport(*exportGeneration));
-        m_captureWorkflow->cancelCapture();
-        return;
+        ScreenshotClipboardService::cancelPublication(output.publication);
+        if (feedback == ActionFeedback::Capture)
+            m_captureWorkflow->cancelCapture();
+        return {};
     }
     playExportShutterSound(userInitiated);
     detachCaptureForExport(ExportDetachMode::Immediate,
                            ScreenshotCaptureFocusDisposition::RestorePrevious);
+    return {true};
 }
 
 void ScreenshotController::Impl::saveImageForCopy(
@@ -6279,24 +6509,29 @@ void ScreenshotController::Impl::exportArtifact(
     std::erase_if(m_saveArtifacts, [](const auto& weak) { return weak.expired(); });
     m_saveArtifacts.push_back(artifact);
     const auto complete = [receiver, generation, historyCandidate, historySource, artifact,
-                           tasks = output.tasks, reportFailure = output.reportFailure](
-                              bool success, QString error, ScreenshotEncodedExport file = {}) {
+                           tasks = output.tasks, feedback = output.feedback](
+                              ScreenshotActionResult result, ScreenshotEncodedExport file = {}) {
         if (!receiver || !receiver->m_impl || !receiver->m_impl->imageExportCurrent(generation))
             return;
         auto& impl = *receiver->m_impl;
-        const bool report =
-            reportFailure && !error.isEmpty() && impl.imageExportNotificationCurrent(generation);
+        const bool success = result.succeeded();
+        const bool reportInCapture =
+            feedback == ActionFeedback::Capture && impl.imageExportNotificationCurrent(generation);
+        if (feedback == ActionFeedback::Desktop)
+            impl.showDesktopActionResult(CaptureAction::Copy, result);
+        if (!receiver)
+            return;
         impl.completeCopyExport(success, generation, historySource, historyCandidate, artifact);
         if (!receiver)
             return;
         if (success)
             tasks.run(receiver, artifact, std::move(file));
-        else if (report)
+        else if (reportInCapture && !result.detail.isEmpty())
             impl.m_messages->error(
                 QString::fromLatin1(kCopyMessageKey),
                 QCoreApplication::translate("ScreenshotController",
                                             "The screenshot could not be copied: %1")
-                    .arg(error));
+                    .arg(result.detail));
     };
     const auto prepared =
         [receiver, complete, generation, publication = output.publication,
@@ -6307,22 +6542,26 @@ void ScreenshotController::Impl::exportArtifact(
             ScreenshotExportClipboardResult result) {
             if (!receiver || !receiver->m_impl || !receiver->m_impl->imageExportCurrent(generation))
                 return;
+            if (!ScreenshotClipboardService::publicationCurrent(publication)) {
+                complete({ActionOutcome::Superseded});
+                return;
+            }
             if (!result.succeeded()) {
-                complete(false, result.error);
+                complete({ActionOutcome::Failed, std::move(result.error)});
                 return;
             }
             const auto file = ScreenshotEncodedExport::fromClipboard(result, format, reusePng);
             const auto handle = receiver->m_impl->m_clipboardScope.commit(
                 QApplication::clipboard(), receiver, std::move(result.payload),
                 [complete, file](ScreenshotClipboardCommitResult commit) {
-                    complete(commit.published(),
-                             commit.succeeded() ? QString{} : commit.errorString(), file);
+                    complete(ScreenshotActionResult::fromClipboard(commit), file);
                 },
                 publication);
             if (!handle.isValid())
-                complete(false, QCoreApplication::translate(
-                                    "ScreenshotController",
-                                    "The screenshot clipboard operation could not be started"));
+                complete({ActionOutcome::Failed,
+                          QCoreApplication::translate(
+                              "ScreenshotController",
+                              "The screenshot clipboard operation could not be started")});
         };
     const auto& tasks = output.tasks;
     const bool scheduled =
@@ -6332,9 +6571,10 @@ void ScreenshotController::Impl::exportArtifact(
                                              prepared, tasks.options.pdf, tasks.requestedAt)
             : artifact->requestClipboard(receiver, prepared);
     if (!scheduled)
-        complete(false, QCoreApplication::translate(
-                            "ScreenshotController",
-                            "The screenshot clipboard operation could not be started"));
+        complete({ActionOutcome::Failed,
+                  QCoreApplication::translate(
+                      "ScreenshotController",
+                      "The screenshot clipboard operation could not be started")});
 }
 
 void ScreenshotController::Impl::completeCopyExport(
@@ -6720,9 +6960,12 @@ void ScreenshotController::Impl::prepareGlobalMouseSelection() {
     m_overlayInputHandler->beginExternalSelectionDrag(
         globalMouseCanvasPosition(m_globalMouseDrag.start()), end);
     if (lifetime && m_globalMouseDrag.id() == id) {
-        const bool directExport = m_pendingSelectionAction == PendingSelectionAction::Copy ||
-                                  m_pendingSelectionAction == PendingSelectionAction::Pin ||
-                                  m_pendingSelectionAction == PendingSelectionAction::QuickSave;
+        const auto* command = m_pendingCaptureCommand.command;
+        const bool directExport =
+            command &&
+            (m_pendingCaptureCommand.invocation.feedback == ActionFeedback::Desktop ||
+             command->pending == CaptureAction::Copy || command->pending == CaptureAction::Pin ||
+             command->pending == CaptureAction::QuickSave);
         finishGlobalMouseDragIfReleased(directExport);
     }
 }
@@ -6767,8 +7010,7 @@ void ScreenshotController::Impl::invalidateDelayedCapture() {
 void ScreenshotController::Impl::resetPendingCaptureRequest() {
     endGlobalMouseDrag();
     invalidateDelayedCapture();
-    m_pendingSelectionAction = PendingSelectionAction::None;
-    m_pendingOcrFromQuickOcrAction = false;
+    m_pendingCaptureCommand = {};
     m_ocrTranslateAfterRecognition = false;
 }
 
@@ -6820,8 +7062,122 @@ void ScreenshotController::Impl::restoreSelectionPreferences() {
         snow_shot::presentation::kScreenshotSelectionMinimumSize));
 }
 
+void ScreenshotController::Impl::setPendingSelectionAction(PendingSelectionAction action,
+                                                           CaptureOrigin origin) {
+    const auto* command = snow_shot::presentation::captureCommandForPendingAction(action);
+    m_pendingCaptureCommand =
+        command ? PendingCaptureCommand{command,
+                                        commandInvocation(*command, origin,
+                                                          action == CaptureAction::RecognizeText)}
+                : PendingCaptureCommand{};
+}
+
+CaptureCommandInvocation
+ScreenshotController::Impl::commandInvocation(const ScreenshotCaptureCommand& command,
+                                              CaptureOrigin origin, bool quickOcr) const {
+    CaptureCommandInvocation invocation{
+        ActionFeedback::Capture, quickOcr && command.pending == CaptureAction::RecognizeText};
+    const bool autoOcr = command.pending == CaptureAction::RecognizeText;
+    if (!command.supportsSilentExecution || !m_mcpOptions.isEmpty() ||
+        (origin == CaptureOrigin::Other && !autoOcr))
+        return invocation;
+    const snow_shot::storage::SilentExecutionSettings settings;
+    const auto scenarios = settings.scenarios();
+    if (scenarios.isEmpty())
+        return invocation;
+    const auto followUp =
+        autoOcr ? snow_shot::storage::ScreenshotSettings().autoExecuteAfterTextRecognition()
+                : QString{};
+    if (snow_shot::presentation::shouldExecuteScreenshotCommandSilently(
+            command, origin, invocation.quickOcr, followUp, scenarios, settings.excludedActions()))
+        invocation.feedback = ActionFeedback::Desktop;
+    return invocation;
+}
+
+void ScreenshotController::Impl::showDesktopActionResult(CaptureAction action,
+                                                         ScreenshotActionResult result) {
+    if (m_shuttingDown ||
+        (result.outcome != ActionOutcome::Succeeded && result.outcome != ActionOutcome::Failed))
+        return;
+    if (result.detail.isEmpty())
+        result.detail = captureActionMessage(action, result.succeeded());
+    showSilentResult(result.succeeded(), std::move(result.detail));
+}
+
+CaptureActionStart ScreenshotController::Impl::copyRecognitionInBackground(CaptureAction action) {
+    if (!ensureRecognitionFeature())
+        return {};
+    auto* clipboard = QApplication::clipboard();
+    if (!clipboard)
+        return {};
+    const bool fullText = action != CaptureAction::Copy;
+    const bool translate = action == CaptureAction::RecognizeTextAndCopy &&
+                           (m_ocrController->translating() ||
+                            (m_ocrTranslateAfterRecognition &&
+                             m_interaction.activeTool() == ScreenshotActiveTool::TextTranslation));
+    const QPointer<ScreenshotController> lifetime(&owner);
+    const quint64 sessionId = m_captureState.sessionId;
+    ClipboardPublication publication = 0;
+    QString error;
+    std::unique_ptr<ScreenshotRecognitionSessionController> background;
+    if (fullText) {
+        background = m_ocrController->takeTextCopySession(error);
+    } else {
+        publication = ScreenshotClipboardService::reservePublication(clipboard);
+        const auto tasks = tasksFor(ExportTrigger::ScreenshotCopy);
+        background = m_ocrController->takeResultCopySession(
+            publication,
+            [lifetime, publication, tasks](ScreenshotRecognitionSessionController* session,
+                                           std::unique_ptr<QMimeData> mime, QString reason) {
+                session->deleteLater();
+                if (!lifetime || !ScreenshotClipboardService::publicationCurrent(publication))
+                    return;
+                auto& impl = *lifetime->m_impl;
+                if (!mime) {
+                    impl.showDesktopActionResult(CaptureAction::Copy,
+                                                 {ActionOutcome::Failed, std::move(reason)});
+                    return;
+                }
+                impl.publishRecognitionPayload(
+                    std::move(mime), {tasks, 1.0, publication, ActionFeedback::Desktop}, true);
+            },
+            error);
+    }
+    if (!lifetime || sessionId != m_captureState.sessionId) {
+        ScreenshotClipboardService::cancelPublication(publication);
+        return {true};
+    }
+    if (!background) {
+        ScreenshotClipboardService::cancelPublication(publication);
+        return {false, std::move(error)};
+    }
+    if (fullText)
+        publication = ScreenshotClipboardService::reservePublication(clipboard);
+    // The accepted job survives teardown, even if an observer starts a new capture.
+    const QPointer<ScreenshotRecognitionSessionController> session(background.release());
+    session->setParent(&owner);
+    m_backgroundCopies.insert(session);
+    QObject::connect(session, &QObject::destroyed, &owner,
+                     [this](QObject* job) { m_backgroundCopies.remove(job); });
+    detachCaptureForExport(ExportDetachMode::Immediate,
+                           ScreenshotCaptureFocusDisposition::RestorePrevious);
+    if (lifetime && session && fullText) {
+        using Result = ScreenshotRecognitionSessionController::FullTextResult;
+        session->requestFullTextCopy(
+            translate ? Result::Translation : Result::Recognition, publication,
+            [session, lifetime, action](ScreenshotActionResult result) {
+                if (session)
+                    session->deleteLater();
+                if (lifetime)
+                    lifetime->m_impl->showDesktopActionResult(action, std::move(result));
+            });
+    }
+    return {true};
+}
+
 bool ScreenshotController::Impl::beginCapture(PendingSelectionAction action,
-                                              ScreenshotCaptureWorkflow::StartMode mode) {
+                                              ScreenshotCaptureWorkflow::StartMode mode,
+                                              CaptureOrigin origin) {
     if (!canBeginCapture())
         return false;
     const QPointer<ScreenshotController> lifetime(&owner);
@@ -6860,8 +7216,7 @@ bool ScreenshotController::Impl::beginCapture(PendingSelectionAction action,
     if (!lifetime)
         return false;
     m_pendingHistoryEditRecordId.clear();
-    m_pendingSelectionAction = action;
-    m_pendingOcrFromQuickOcrAction = action == PendingSelectionAction::RecognizeText;
+    setPendingSelectionAction(action, origin);
     invalidateRecognitionSession();
     static_cast<void>(stopScrollingCapture(false));
     if (m_historyService != nullptr) {
@@ -6875,8 +7230,7 @@ bool ScreenshotController::Impl::beginCapture(PendingSelectionAction action,
     if (!lifetime)
         return false;
     if (!canBeginCapture(true, false)) {
-        m_pendingSelectionAction = PendingSelectionAction::None;
-        m_pendingOcrFromQuickOcrAction = false;
+        m_pendingCaptureCommand = {};
 #ifdef Q_OS_MACOS
         m_sessionFocus->abandonPrepared();
 #endif
@@ -6885,19 +7239,24 @@ bool ScreenshotController::Impl::beginCapture(PendingSelectionAction action,
     }
     using ToolbarPreparation = ScreenshotCaptureWorkflow::ToolbarPreparation;
     using ToolbarVisibility = ScreenshotCaptureWorkflow::ToolbarVisibility;
-    const bool entersEditing =
-        action != PendingSelectionAction::Pin && action != PendingSelectionAction::Copy &&
-        action != PendingSelectionAction::QuickSave && action != PendingSelectionAction::StartVideo;
+    using PresentationMode = ScreenshotCaptureWorkflow::PresentationMode;
+    auto presentation = PresentationMode::Visible;
+    if (m_mcpOptions.value(QStringLiteral("presentation")).toString() == QStringLiteral("silent"))
+        presentation = PresentationMode::Silent;
+    const bool silent = m_pendingCaptureCommand.invocation.feedback == ActionFeedback::Desktop;
+    if (presentation == PresentationMode::Visible && silent &&
+        snow_shot::storage::SilentExecutionSettings().minimalMode())
+        presentation = PresentationMode::Minimal;
+    const bool entersEditing = !silent && action != PendingSelectionAction::Pin &&
+                               action != PendingSelectionAction::Copy &&
+                               action != PendingSelectionAction::QuickSave &&
+                               action != PendingSelectionAction::StartVideo;
     m_captureWorkflow->startCapture(
         mode, entersEditing ? ToolbarPreparation::Prewarm : ToolbarPreparation::OnDemand,
-        m_mcpOptions.value(QStringLiteral("presentation")).toString() == QStringLiteral("silent")
-            ? ToolbarVisibility::Suppressed
-            : (entersEditing ? ToolbarVisibility::ShowAfterSelection
-                             : ToolbarVisibility::Suppressed),
-        m_mcpOptions.value(QStringLiteral("presentation")).toString() == QStringLiteral("silent")
-            ? ScreenshotCaptureWorkflow::PresentationMode::Silent
-            : ScreenshotCaptureWorkflow::PresentationMode::Visible,
-        std::move(beforeAcquisition));
+        entersEditing && presentation != PresentationMode::Silent
+            ? ToolbarVisibility::ShowAfterSelection
+            : ToolbarVisibility::Suppressed,
+        presentation, std::move(beforeAcquisition));
     return true;
 }
 
@@ -7055,32 +7414,35 @@ void ScreenshotController::Impl::tryStartScheduledAutomaticQrRecognition() {
 #endif
 
 void ScreenshotController::Impl::handleSelectionConfirmed() {
-    scheduleAutomaticQrRecognition();
-
-    const PendingSelectionAction action =
-        std::exchange(m_pendingSelectionAction, PendingSelectionAction::None);
+    const auto [command, invocation] = std::exchange(m_pendingCaptureCommand, {});
+    const bool silent = invocation.feedback == ActionFeedback::Desktop;
+    if (!silent)
+        scheduleAutomaticQrRecognition();
     auto* toolbar = m_captureWorkflow->suppressCaptureToolbar()
                         ? m_overlayCoordinator->toolbar()
                         : m_overlayCoordinator->ensureToolbar();
-    if (action == PendingSelectionAction::None) {
-        if (toolbar != nullptr && !m_captureWorkflow->suppressCaptureToolbar())
+    if (!command) {
+        if (toolbar && !m_captureWorkflow->suppressCaptureToolbar())
             toolbar->restoreRememberedDrawingTool();
         return;
     }
 
-    if (toolbar != nullptr)
+    if (toolbar && !silent)
         toolbar->suppressRememberedDrawingTool();
-    // The input handler has committed the region and guards session lifetime
-    // around this callback. Dispatch before it presents any editing UI.
-    const auto* command = snow_shot::presentation::captureCommandForPendingAction(action);
-    if (!command)
+    // Dispatch before a confirmed selection presents editing UI. If the command
+    // cannot start, the selection remains editable.
+    const QPointer<ScreenshotController> lifetime(&owner);
+    const quint64 sessionId = m_captureState.sessionId;
+    if (invokeCaptureCommand(*command, invocation) || !lifetime ||
+        sessionId != m_captureState.sessionId || m_captureState.presentationSuppressed)
         return;
-    const QScopedValueRollback<bool> quickOcr(
-        m_activatingQuickOcr, std::exchange(m_pendingOcrFromQuickOcrAction, false) &&
-                                  action == PendingSelectionAction::RecognizeText);
-    if (!invokeCaptureCommand(*command) && !m_captureState.presentationSuppressed &&
-        (command->tool == ScreenshotActiveTool::Ocr ||
-         command->tool == ScreenshotActiveTool::TextTranslation) &&
+    if (silent) {
+        m_captureWorkflow->enableCaptureToolbar();
+        if (auto* editingToolbar = m_overlayCoordinator->ensureToolbar())
+            editingToolbar->suppressRememberedDrawingTool();
+        scheduleAutomaticQrRecognition();
+    }
+    if (command->tool && isScreenshotRecognitionTool(*command->tool) &&
         recognitionSelectionTooLarge()) {
         m_messages->warning(QStringLiteral("screenshot-ocr-pixel-limit"),
                             QCoreApplication::translate(
@@ -7102,9 +7464,8 @@ void ScreenshotController::Impl::shutdown() {
         cancel();
     clearCanvasColorSampling();
     m_keyboardOwnerOverlay.clear();
-    for (const auto& handle : m_exportJobs) {
+    for (const auto& handle : std::exchange(m_recognitionSaveJobs, {}))
         handle.cancel();
-    }
     m_clipboardScope.cancelAll();
     m_exportJob.cancel();
     m_exportJob = {};
@@ -7133,6 +7494,7 @@ void ScreenshotController::Impl::shutdown() {
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
     m_qrController.reset();
 #endif
+    qDeleteAll(std::exchange(m_backgroundCopies, {}));
     m_ocrController.reset();
     static_cast<void>(stopScrollingCapture(false));
     if (m_captureWorkflow != nullptr) {
@@ -7176,7 +7538,7 @@ void ScreenshotController::Impl::shutdown() {
 
 ScreenshotController::ScreenshotController(
     QObject* parent, snow_shot::presentation::PinnedWindowGroupManager* groupManager,
-    ScreenshotOcrRecognitionService* sharedOcrRecognition, SnowShotApiClient* sharedApiClient)
+    ScreenshotOcrRecognitionPort* sharedOcrRecognition, SnowShotApiClient* sharedApiClient)
     : QObject(parent),
       m_impl(std::make_unique<Impl>(*this, groupManager, sharedOcrRecognition, sharedApiClient)) {}
 
@@ -7259,7 +7621,9 @@ bool ScreenshotController::blocksApplicationUpdate(bool includeCaptureSuspension
            m_impl->clipboardPinPending() || m_impl->m_historyPinQueue.active() ||
            (m_impl->m_selectionExportUiServices &&
             m_impl->m_selectionExportUiServices->restoringWindows()) ||
-           !m_impl->m_activeImageExports.isEmpty() ||
+           !m_impl->m_activeImageExports.isEmpty() || !m_impl->m_backgroundCopies.isEmpty() ||
+           !m_impl->m_recognitionSaveJobs.isEmpty() ||
+           m_impl->m_clipboardScope.pendingCount() > 0 ||
            static_cast<bool>(m_impl->m_cancelSaveDialog) ||
            ScreenshotExportCoordinator::shared().pendingJobCount() > 0 ||
            (m_impl->m_screenRecordingController != nullptr &&
@@ -7275,7 +7639,9 @@ bool ScreenshotController::blocksMemoryTrimming(bool includeCaptureSuspension) c
            state.m_historyPinQueue.active() ||
            (state.m_selectionExportUiServices &&
             state.m_selectionExportUiServices->restoringWindows()) ||
-           !state.m_activeImageExports.isEmpty() || static_cast<bool>(state.m_cancelSaveDialog) ||
+           !state.m_activeImageExports.isEmpty() || !state.m_backgroundCopies.isEmpty() ||
+           !state.m_recognitionSaveJobs.isEmpty() || state.m_clipboardScope.pendingCount() > 0 ||
+           static_cast<bool>(state.m_cancelSaveDialog) ||
            (state.m_historyService && state.m_historyService->navigationInProgress()) ||
            (state.m_scrollingCaptureController && state.m_scrollingCaptureController->active()) ||
            (state.m_screenRecordingController &&
@@ -7328,7 +7694,8 @@ bool ScreenshotController::beginGlobalMouseCapture(
     m_impl->m_globalMouseDrag.begin(gestureId, position, space);
     m_impl->m_overlayInputHandler->setExternalDragActive(true);
     const QPointer<ScreenshotController> lifetime(this);
-    if (!m_impl->beginCapture(pending, ScreenshotCaptureWorkflow::StartMode::ExternalDrag)) {
+    if (!m_impl->beginCapture(pending, ScreenshotCaptureWorkflow::StartMode::ExternalDrag,
+                              CaptureOrigin::GlobalMouse)) {
         if (lifetime)
             m_impl->endGlobalMouseDrag();
         return false;
@@ -7372,7 +7739,7 @@ void ScreenshotController::cancelGlobalMouseCapture(quint64 gestureId) {
     }
 }
 
-bool ScreenshotController::captureForAction(CaptureAction action) {
+bool ScreenshotController::captureForAction(CaptureAction action, CaptureOrigin origin) {
     using namespace snow_shot::app;
     if ((action == CaptureAction::RecognizeTable && !edition::tableRecognition) ||
         (action == CaptureAction::RecognizeQr && !edition::qrRecognition) ||
@@ -7381,16 +7748,17 @@ bool ScreenshotController::captureForAction(CaptureAction action) {
         ((action == CaptureAction::ConvertMarkdown || action == CaptureAction::ConvertHtml) &&
          !edition::imageConversion))
         return false;
-    return m_impl->beginCapture(action);
+    return m_impl->beginCapture(action, ScreenshotCaptureWorkflow::StartMode::Normal, origin);
 }
 
 bool ScreenshotController::handleActiveScreenshotShortcut(
-    snow_shot::presentation::GlobalShortcutAction action) {
-    return handleActiveScreenshotShortcut(action, false);
+    snow_shot::presentation::GlobalShortcutAction action, CaptureOrigin origin) {
+    return handleActiveScreenshotShortcut(action, false, origin);
 }
 
 bool ScreenshotController::handleActiveScreenshotShortcut(
-    snow_shot::presentation::GlobalShortcutAction action, bool requireActivation) {
+    snow_shot::presentation::GlobalShortcutAction action, bool requireActivation,
+    CaptureOrigin origin) {
     const auto state = m_impl->m_captureState.sessionState;
     if (state == ScreenshotSessionState::IdleCold || state == ScreenshotSessionState::IdlePrepared)
         return false;
@@ -7403,9 +7771,12 @@ bool ScreenshotController::handleActiveScreenshotShortcut(
                        !captureAcquisitionActive() &&
                        !m_impl->m_captureState.presentationSuppressed &&
                        m_impl->m_captureWorkflow && !m_impl->m_captureWorkflow->captureSuspended();
-    return m_impl->m_overlayShortcutController != nullptr &&
-           m_impl->m_overlayShortcutController->handleGlobalScreenshotShortcut(action, ready,
-                                                                               requireActivation);
+    if (!m_impl->m_overlayShortcutController)
+        return false;
+    return m_impl->m_overlayShortcutController->handleGlobalScreenshotShortcut(
+        action, ready, requireActivation, [this, origin](const QString& id) {
+            return m_impl->activateScreenshotShortcut(id, origin);
+        });
 }
 
 void ScreenshotController::pinFilesToScreen(QStringList paths,
@@ -7641,7 +8012,7 @@ void ScreenshotController::pinHistoryRecord(const QString& recordId) {
 void ScreenshotController::pinClipboardContentToScreen() {
     if (!handleActiveScreenshotShortcut(
             snow_shot::presentation::GlobalShortcutAction::ScreenshotPinToScreen,
-            /*requireActivation=*/true))
+            /*requireActivation=*/true, CaptureOrigin::Other))
         m_impl->pinClipboardContentToScreen();
 }
 
@@ -7763,7 +8134,8 @@ bool ScreenshotControllerTestAccess::imageEditingHandoffPending(
 
 ScreenshotController::CaptureAction
 ScreenshotControllerTestAccess::pendingCaptureAction(const ScreenshotController& controller) {
-    return controller.m_impl->m_pendingSelectionAction;
+    const auto* command = controller.m_impl->m_pendingCaptureCommand.command;
+    return command ? command->pending : ScreenshotController::CaptureAction::None;
 }
 
 void ScreenshotControllerTestAccess::setDisplayScale(ScreenshotController& controller,
@@ -7850,7 +8222,7 @@ void ScreenshotControllerTestAccess::prepareGlobalMouseSelection(
     auto& state = *controller.m_impl;
     state.m_interaction.enterOverlayVisible(false);
     state.m_captureState.sessionState = ScreenshotSessionState::OverlayVisible;
-    state.m_pendingSelectionAction = action;
+    state.setPendingSelectionAction(action, ScreenshotController::CaptureOrigin::GlobalMouse);
     state.m_overlayCoordinator->applyDisplayModels(state.m_displaySession);
     state.m_presentationServices->updateOverlayState();
     state.m_globalMouseDrag.begin(id, start);
@@ -7859,14 +8231,13 @@ void ScreenshotControllerTestAccess::prepareGlobalMouseSelection(
 }
 
 void ScreenshotControllerTestAccess::confirmCaptureSelection(
-    ScreenshotController& controller, ScreenshotController::CaptureAction action) {
+    ScreenshotController& controller, ScreenshotController::CaptureAction action,
+    ScreenshotController::CaptureOrigin origin) {
     auto& state = *controller.m_impl;
     state.m_overlayCoordinator->resetToolbarForNewCapture();
     state.m_interaction.enterOverlayVisible(false);
     state.m_captureState.sessionState = ScreenshotSessionState::OverlayVisible;
-    state.m_pendingSelectionAction = action;
-    state.m_pendingOcrFromQuickOcrAction =
-        action == ScreenshotController::CaptureAction::RecognizeText;
+    state.setPendingSelectionAction(action, origin);
     state.m_overlayInputHandler->confirmSelection();
 }
 

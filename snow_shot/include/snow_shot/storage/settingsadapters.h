@@ -276,6 +276,16 @@ class GlobalShortcutSettings final {
     bool setFullscreenDisableScope(const QStringList& scope) const;
 };
 
+class SilentExecutionSettings final {
+  public:
+    [[nodiscard]] QStringList scenarios() const;
+    bool setScenarios(const QStringList& values) const;
+    [[nodiscard]] QStringList excludedActions() const;
+    bool setExcludedActions(const QStringList& values) const;
+    [[nodiscard]] bool minimalMode() const;
+    bool setMinimalMode(bool enabled) const;
+};
+
 class ScreenshotSettings final {
   public:
     [[nodiscard]] QStringList shutterSoundTargets() const;

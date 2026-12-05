@@ -1,6 +1,8 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QEvent>
+#include <QScreen>
+#include <QCursor>
 #include <QTest>
 #include <QWidget>
 
@@ -118,6 +120,86 @@ class MessageClippingTest final : public QObject {
     owner.resize(720, 480);
     QCoreApplication::processEvents();
     QVERIFY(handle->noticeWidget()->isVisible());
+  }
+
+  void desktopStackUsesCursorScreenAndReleasesLastSurface() {
+    QWidget owner;
+    showOwner(&owner);
+    QPointer<QWidget> active = QApplication::activeWindow();
+    using adqt::widgets::AdMessageService;
+    auto* first = AdMessageService::openOnCursorScreen(persistentRequest(QStringLiteral("First")));
+    auto* second =
+        AdMessageService::openOnCursorScreen(persistentRequest(QStringLiteral("Second")));
+    QVERIFY(first && second);
+    QPointer<QWidget> host = first->noticeWidget()->window();
+    QCOMPARE(second->noticeWidget()->window(), host.data());
+    QVERIFY(host->isVisible() && host->isWindow());
+    QVERIFY(host->windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+    QVERIFY(host->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+    QVERIFY(host->windowFlags().testFlag(Qt::WindowTransparentForInput));
+    auto* screen = QGuiApplication::screenAt(QCursor::pos());
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    QCOMPARE(host->screen(), screen);
+    const QRect area = screen->availableGeometry();
+    QVERIFY(qAbs(host->geometry().center().x() - area.center().x()) <= 1);
+    QCOMPARE(host->y(), area.y());
+    QVERIFY(host->height() < area.height());
+    QCOMPARE(QApplication::activeWindow(), active.data());
+    first->close();
+    QVERIFY(host && host->isVisible());
+    second->close();
+    QTRY_VERIFY(!host);
+  }
+
+  void desktopNoticesAddTopInsetWithoutChangingWindowPlacement() {
+    QWidget owner;
+    showOwner(&owner);
+    using adqt::widgets::AdMessageService;
+    auto request = persistentRequest(QStringLiteral("Saved"));
+    request.hideWhenClipped = true;
+    auto* windowHandle = AdMessageService::open(request, &owner);
+    auto* desktopHandle = AdMessageService::openOnCursorScreen(request);
+    QVERIFY(windowHandle && desktopHandle);
+    auto* windowNotice = windowHandle->noticeWidget();
+    auto* desktopNotice = desktopHandle->noticeWidget();
+    const int windowY = windowNotice->y();
+
+    QCOMPARE(desktopNotice->y(), windowY + 83);
+    QVERIFY(desktopNotice->isVisible());
+
+    auto config = AdMessageService::config();
+    config.topOffset += 16;
+    AdMessageService::setConfig(config);
+    QCOMPARE(windowNotice->y(), windowY + 16);
+    QCOMPARE(desktopNotice->y(), windowNotice->y() + 83);
+    QVERIFY(desktopNotice->isVisible());
+  }
+
+  void desktopNoticesFollowTheCursorBetweenScreens() {
+    const auto screens = QGuiApplication::screens();
+    if (screens.size() < 2) QSKIP("Exercised with the two-screen offscreen configuration");
+    using adqt::widgets::AdMessageService;
+    const auto previous = QCursor::pos();
+    QCursor::setPos(screens[0]->geometry().center());
+    auto* first =
+        AdMessageService::openOnCursorScreen(persistentRequest(QStringLiteral("First screen")));
+    QCursor::setPos(screens[1]->geometry().center());
+    auto* second =
+        AdMessageService::openOnCursorScreen(persistentRequest(QStringLiteral("Second screen")));
+    QCursor::setPos(previous);
+    QVERIFY(first && second);
+    QPointer<QWidget> firstHost = first->noticeWidget()->window();
+    QPointer<QWidget> secondHost = second->noticeWidget()->window();
+    QVERIFY(firstHost != secondHost);
+    QCOMPARE(firstHost->screen(), screens[0]);
+    QCOMPARE(secondHost->screen(), screens[1]);
+    QVERIFY(screens[0]->availableGeometry().contains(firstHost->geometry()));
+    QVERIFY(screens[1]->availableGeometry().contains(secondHost->geometry()));
+    first->close();
+    QTRY_VERIFY(!firstHost);
+    QVERIFY(secondHost && secondHost->isVisible());
+    second->close();
+    QTRY_VERIFY(!secondHost);
   }
 
   void clippingSuppressionIsOptIn() {

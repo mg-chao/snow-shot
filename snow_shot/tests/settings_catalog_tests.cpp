@@ -766,12 +766,10 @@ void builtInCatalogIsCompleteAndValid() {
                 storage::ConfigurationSchema::defaultValue(selectionResizeMode->configurationKey)
                         .toString() == QStringLiteral("follow_mouse_movement"),
             "selection resize mode must offer both follow styles and default to mouse movement");
-    qsizetype sectionCount = 0;
     QSet<QString> itemIds;
     bool foundUpdates = false;
     QSet<QString> objectNames;
     for (const auto& page : catalog.pages()) {
-        sectionCount += page.sections.size();
         require(!page.id.isEmpty() && !page.route.isEmpty() && page.title.isValid() &&
                     page.description.isValid(),
                 "page metadata must be complete");
@@ -830,16 +828,6 @@ void builtInCatalogIsCompleteAndValid() {
             }
         }
     }
-#ifdef Q_OS_MACOS
-    require(sectionCount == 58, "macOS includes permissions and merged storage and desktop groups");
-#elif defined(Q_OS_WIN)
-    require(
-        sectionCount == 59,
-        "Windows includes the context menu shortcut category with capture and recording groups");
-#else
-    require(sectionCount == 58,
-            "catalog includes capture and recording groups with merged storage and desktop groups");
-#endif
     // Verify platform membership directly; shared features have their own binding and metadata
     // assertions, so adding one must not require maintaining an unrelated catalog-wide total.
     const QSet<QString> windowsOnlyItems{
@@ -2578,6 +2566,32 @@ void globalShortcutActionsHaveStableContracts() {
                 shortcutsPage->description.translated() == QStringLiteral("Global shortcuts page"),
             "global shortcuts must expose the renamed page and description");
 
+    const auto& sections = shortcutsPage->sections;
+    const auto other = std::find_if(sections.cbegin(), sections.cend(),
+                                    [](const auto& section) { return section.id == u"other"; });
+    require(other != sections.cend() && std::next(other) != sections.cend(),
+            "Other is followed by a settings section");
+    const auto& silent = *std::next(other);
+    require(
+        silent.id == u"silent-execution" && silent.title.translated() == u"Silent execution" &&
+            silent.reset == settings::SettingsSectionReset::SilentExecution &&
+            silent.items.size() == 3,
+        "the silent execution section sits directly below Other with three resettable settings");
+    const auto* scenarios =
+        std::get_if<settings::SettingsMultiSelectDefinition>(&silent.items[0].payload);
+    const auto* minimalMode =
+        std::get_if<settings::SettingsSwitchDefinition>(&silent.items[1].payload);
+    const auto* exclusions =
+        std::get_if<settings::SettingsMultiSelectDefinition>(&silent.items[2].payload);
+    require(scenarios && scenarios->options.size() == 3 &&
+                scenarios->placeholder.translated() == u"Select scenarios" && exclusions &&
+                exclusions->options.size() == 4,
+            "scenario and exclusion selectors support independent choices");
+    require(minimalMode &&
+                minimalMode->binding ==
+                    settings::SettingsSwitchBinding::SilentExecutionMinimalMode &&
+                silent.items[1].title.translated() == u"Minimal mode",
+            "the silent execution switch is labeled Minimal mode");
     struct ShortcutExpectation {
         Action action;
         const char* sectionId;

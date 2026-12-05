@@ -8,7 +8,9 @@
 #include "snow_shot/translation/translationservice.h"
 #endif
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
+#include "snow_shot/presentation/screenshotactionresult.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
+#include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "snow_shot/presentation/screenshotqrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
 #include "snow_shot/presentation/screenshotrecognitionimage.h"
@@ -176,6 +178,15 @@ class ScreenshotRecognitionSessionController final : public QObject {
     void copyFullTextToClipboard(FullTextResult result,
                                  ScreenshotClipboardService::PublicationId publication,
                                  std::function<void(bool published)> finished = {});
+    using TextCopyCompletion = std::function<void(ScreenshotActionResult)>;
+    // Submit immutable input for a detached session whose target has no raster yet.
+    [[nodiscard]] bool prepareFullTextCopyImage(ScreenshotExportCoordinator::Work render,
+                                                qint64 workingBytes);
+    void requestFullTextCopy(FullTextResult result,
+                             ScreenshotClipboardService::PublicationId publication,
+                             TextCopyCompletion finished);
+    // Release the capture's presentation while preserving work owned by this session.
+    void detachFromCapture();
     void cancelFullTextCopy();
     void suspendTextBackground();
     void renderTextBackground();
@@ -311,17 +322,19 @@ class ScreenshotRecognitionSessionController final : public QObject {
         enum class Stage { Recognition, Formatting, Translation, Publishing };
         FullTextResult result;
         ScreenshotClipboardService::PublicationId publication;
-        std::function<void(bool)> finished;
+        TextCopyCompletion finished;
         Stage stage = Stage::Recognition;
         bool loading = false;
     };
     std::optional<FullTextCopy> m_fullTextCopy;
+    ScreenshotExportJobHandle m_fullTextImageJob;
+    std::optional<ScreenshotActionResult> m_fullTextImageFailure;
     QMetaObject::Connection m_fullTextClipboardChanged;
     ScreenshotClipboardCommitHandle m_fullTextClipboardCommit;
     void advanceFullTextCopy();
     [[nodiscard]] bool waitingForFullTextRecognition() const;
     void publishFullTextCopy(ScreenshotClipboardService::PublicationId publication, QString text);
-    bool finishFullTextCopy(bool published, QString error = {});
+    bool finishFullTextCopy(ScreenshotActionResult result);
     void copyPendingSourceText();
     ScreenshotClipboardService::PublicationId m_pendingSourceCopy = 0;
     void cancelClipboardCopy();

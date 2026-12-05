@@ -1371,6 +1371,59 @@ void qtDeadlineFramesMergeAnimationGuidesAndMagnifierBursts() {
             "the merged Qt deadline scheduler must become idle when animation and input finish");
 }
 
+void minimalModeHidesMaskAndHintsForOneCapture() {
+    Fixture fixture(QSize(1200, 800), false);
+    fixture.displays.startup->resumeLiveInput();
+    // Keep the selection and pointer clear of the top-center and bottom-left hint widgets.
+    const QRectF selection(fixture.geometry.canvasBounds().center(), QSizeF(24, 24));
+    const QPointF pointer(fixture.overlay.width() - 12, fixture.overlay.height() / 2);
+    const auto presentSession = [&](bool minimalMode) {
+        fixture.displays.minimalMode = minimalMode;
+        fixture.displays.startup->sessionId = ++fixture.captureState.sessionId;
+        fixture.interaction.enterOverlayVisible(true);
+        fixture.requestSelection(selection);
+        fixture.requestPointer(pointer);
+        fixture.flushFrame();
+    };
+    presentSession(false);
+    auto* areaHint = fixture.overlay.findChild<QWidget*>(
+        QStringLiteral("screenshotRegionTypeControl"), Qt::FindDirectChildrenOnly);
+    auto* shortcuts =
+        fixture.overlay.findChild<QWidget*>(QStringLiteral("screenshotShortcutHints"));
+    auto* renderer = fixture.overlay.screenshotRendererForTesting();
+    require(renderer->maskVisible(), "ordinary preselection displays the mask");
+    require(areaHint && areaHint->isVisible(), "ordinary preselection displays the area type hint");
+    require(shortcuts && shortcuts->isVisible(), "ordinary preselection displays shortcut hints");
+
+    presentSession(true);
+    require(!renderer->maskVisible() && !areaHint->isVisible() && !shortcuts->isVisible() &&
+                fixture.displayedSelection() == selection,
+            "minimal preselection hides all three decorations and still presents the selection");
+    fixture.interaction.setMoveTool(true, true);
+    const QRectF moved = selection.translated(20, 60);
+    fixture.requestSelection(moved);
+    fixture.flushFrame();
+    fixture.requestPointer(pointer + QPointF(-30, 40));
+    fixture.flushFrame();
+    require(!renderer->maskVisible() && !areaHint->isVisible() && !shortcuts->isVisible() &&
+                fixture.displayedSelection() == moved,
+            "moving the selection or the pointer keeps minimal mode active");
+
+    fixture.interaction.enterOverlayVisible(true);
+    fixture.requestSelection(selection);
+    fixture.requestPointer(pointer);
+    fixture.flushFrame();
+    fixture.displays.minimalMode = false;
+    fixture.services->updateOverlayState();
+    fixture.flushFrame();
+    require(renderer->maskVisible() && areaHint->isVisible() && shortcuts->isVisible(),
+            "returning to regular presentation restores the same capture's decorations");
+
+    presentSession(false);
+    require(renderer->maskVisible() && areaHint->isVisible() && shortcuts->isVisible(),
+            "the next ordinary capture restores the mask and both hints on the reused overlay");
+}
+
 void pointerOnlyHintVisibilityUsesTheLatestPresentedSelection() {
     Fixture fixture(QSize(1200, 800), false);
     fixture.displays.startup->resumeLiveInput();
@@ -2575,6 +2628,7 @@ int main(int argc, char* argv[]) {
     pointerBurstsDoNotPublishSemanticChanges();
     pointerUpdatesWithHiddenGuidesRemainAvailableForLaterPresentation();
     qtDeadlineFramesMergeAnimationGuidesAndMagnifierBursts();
+    minimalModeHidesMaskAndHintsForOneCapture();
     pointerOnlyHintVisibilityUsesTheLatestPresentedSelection();
     displayMovementRecomputesTheAnchoredPointerLocalPosition();
     layoutGenerationChangesRefreshTheAnchoredPointer();

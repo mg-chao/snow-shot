@@ -39,6 +39,7 @@ struct PresentationLifecycle {
     quint64 displayRevision = 0;
     bool captureInProgress = false;
     bool suppressed = false;
+    bool minimalMode = false;
     bool cursorAvailable = false;
     bool cursorVisible = false;
     bool operator==(const PresentationLifecycle&) const = default;
@@ -51,6 +52,7 @@ PresentationLifecycle presentationLifecycle(const ScreenshotPresentationServices
             context.overlayCoordinator.presentationRevision(),
             context.captureState.captureInProgress,
             context.captureState.presentationSuppressed,
+            context.displaySession.minimalMode,
             context.displaySession.cursorAvailable,
             context.displaySession.cursorVisible};
 }
@@ -475,7 +477,9 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
     m_state->visual = visual;
     m_state->hints = std::move(hints);
     m_state->dragMode = dragMode;
-    m_state->hintMode = screenshotShortcutHintModeForContext(m_state->hints);
+    m_state->hintMode = lifecycle.minimalMode
+                            ? ScreenshotShortcutHintMode::Hidden
+                            : screenshotShortcutHintModeForContext(m_state->hints);
     m_state->sessionId = m_context.captureState.sessionId;
     m_state->initialized = true;
     m_state->semanticDirty = true;
@@ -765,15 +769,15 @@ void ScreenshotPresentationServices::presentOverlayState(const QRectF& selection
             }
         }
     }
-    const bool preselection = m_context.interaction.preselectionActive(m_context.selection);
-    if (semanticChanged || geometryChanged ||
-        (preselection && m_uiPreferences.screenshotAreaTypeHintEnabled)) {
+    const bool showAreaTypeHint = !m_context.displaySession.minimalMode &&
+                                  m_uiPreferences.screenshotAreaTypeHintEnabled &&
+                                  m_context.interaction.preselectionActive(m_context.selection);
+    if (semanticChanged || geometryChanged || showAreaTypeHint) {
         m_context.displaySession.forEachOverlay([&](qsizetype, ScreenshotOverlayWindow* overlay) {
             if (overlay)
-                overlay->setRegionTypeControlVisible(
-                    m_uiPreferences.screenshotAreaTypeHintEnabled && overlay == cursorOwner &&
-                        preselection,
-                    m_context.selection.regionType(), m_state->selectionGlobal, cursorPosition);
+                overlay->setRegionTypeControlVisible(showAreaTypeHint && overlay == cursorOwner,
+                                                     m_context.selection.regionType(),
+                                                     m_state->selectionGlobal, cursorPosition);
         });
     }
     if (semanticChanged || m_guideLinesVisible || m_state->pointerOwner) {

@@ -103,7 +103,8 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
             continue;
         }
 #endif
-        if (includeEntry(key) && !historyViewModeKeys().contains(key))
+        if (includeEntry(key) && !historyViewModeKeys().contains(key) &&
+            !key.startsWith(u"silent_execution/"))
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -302,7 +303,7 @@ void cloudSyncConfiguration() {
     const auto shutterOnExportKey = QStringLiteral("screenshot/play_shutter_sound_on_export");
     const auto ignoredPinExportKey =
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
-    require(keys.size() == 358 &&
+    require(keys.size() == 361 &&
                 unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
                 unique.contains(QStringLiteral("system/context_menu_merge")) &&
                 unique.contains(QStringLiteral("pin_to_screen/border_width")) &&
@@ -310,7 +311,13 @@ void cloudSyncConfiguration() {
                 unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
                 unique.size() == keys.size() &&
                 std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 200,
-            "cloud allowlist requires all 358 unique schema keys and 200 platform records");
+            "cloud allowlist requires all 361 unique schema keys and 200 platform records");
+    for (const auto* name : {"applies_to", "minimal_mode", "excluded_actions"}) {
+        const auto key = QStringLiteral("silent_execution/") + QString::fromLatin1(name);
+        require(unique.contains(key) && !cloudSettingPlatformSpecific(key) &&
+                    cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
+                "silent execution preferences sync across platforms in Full");
+    }
     require(unique.contains(ignoredPinExportKey) &&
                 !cloudSettingPlatformSpecific(ignoredPinExportKey) &&
                 cloudSettingSupported(ignoredPinExportKey) == !snow_shot::app::edition::isMini,

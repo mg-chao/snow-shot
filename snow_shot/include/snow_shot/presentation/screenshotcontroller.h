@@ -23,7 +23,7 @@ enum class GlobalShortcutAction;
 struct AppPermissionSnapshot;
 struct ImageSplitSource;
 } // namespace snow_shot::presentation
-class ScreenshotOcrRecognitionService;
+class ScreenshotOcrRecognitionPort;
 class ScreenshotQrRecognitionPort;
 class SnowShotApiClient;
 class ScreenshotExportArtifact;
@@ -59,10 +59,13 @@ class ScreenshotController : public QObject {
         PinWindow,
     };
     Q_ENUM(CaptureAction)
-    [[nodiscard]] bool captureForAction(CaptureAction action);
+    enum class CaptureOrigin { Other, GlobalShortcut, GlobalMouse };
+    [[nodiscard]] bool captureForAction(CaptureAction action,
+                                        CaptureOrigin origin = CaptureOrigin::Other);
     // Consumes supported global tool shortcuts in an active capture, including rejected tools.
     [[nodiscard]] bool
-    handleActiveScreenshotShortcut(snow_shot::presentation::GlobalShortcutAction action);
+    handleActiveScreenshotShortcut(snow_shot::presentation::GlobalShortcutAction action,
+                                   CaptureOrigin origin = CaptureOrigin::GlobalShortcut);
     void pinDroppedContent(ScreenshotClipboardContentSnapshot snapshot, QStringList paths);
     // Finishes once the first file is presented, consumed as a duplicate, or fails.
     void pinFilesToScreen(QStringList paths, std::function<void()> firstFileFinished = {},
@@ -70,7 +73,7 @@ class ScreenshotController : public QObject {
     explicit ScreenshotController(
         QObject* parent = nullptr,
         snow_shot::presentation::PinnedWindowGroupManager* groupManager = nullptr,
-        ScreenshotOcrRecognitionService* sharedOcrRecognition = nullptr,
+        ScreenshotOcrRecognitionPort* sharedOcrRecognition = nullptr,
         SnowShotApiClient* sharedApiClient = nullptr);
     ~ScreenshotController() override;
     void pinSelectedFilesToScreen(snow_shot::platform::SelectedFileTarget target);
@@ -196,7 +199,7 @@ class ScreenshotController : public QObject {
 
     [[nodiscard]] bool
     handleActiveScreenshotShortcut(snow_shot::presentation::GlobalShortcutAction action,
-                                   bool requireActivation);
+                                   bool requireActivation, CaptureOrigin origin);
 };
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTCONTROLLER_H

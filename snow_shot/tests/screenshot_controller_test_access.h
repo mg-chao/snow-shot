@@ -59,8 +59,9 @@ class ScreenshotControllerTestAccess {
     static void prepareGlobalMouseSelection(ScreenshotController& controller,
                                             ScreenshotController::CaptureAction action, quint64 id,
                                             const QPointF& start);
-    static void confirmCaptureSelection(ScreenshotController& controller,
-                                        ScreenshotController::CaptureAction action);
+    static void confirmCaptureSelection(
+        ScreenshotController& controller, ScreenshotController::CaptureAction action,
+        ScreenshotController::CaptureOrigin origin = ScreenshotController::CaptureOrigin::Other);
     [[nodiscard]] static ScreenshotController::CaptureAction
     pendingCaptureAction(const ScreenshotController& controller);
     [[nodiscard]] static bool exportActive(const ScreenshotController& controller);

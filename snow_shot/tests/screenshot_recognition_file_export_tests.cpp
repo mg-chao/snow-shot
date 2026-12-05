@@ -9,14 +9,16 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTranslator>
 #include <QUrl>
 #include <QtEndian>
 
-#include <stdexcept>
 #include <iostream>
+#include <stdexcept>
+#include <thread>
 
 namespace {
 void require(bool condition, const char* message) {
@@ -452,6 +454,55 @@ void quickSaveAvoidsEitherPairCollision() {
             "quick save must preserve existing primary files too");
 }
 
+void concurrentQuickSavesKeepBothResults() {
+    using Kind = ScreenshotRecognitionFileKind;
+    for (const bool withCompanions : {false, true}) {
+        QTemporaryDir directory;
+        require(directory.isValid(), "concurrent quick save directory unavailable");
+        const ScreenshotRecognitionFileSnapshot first{withCompanions ? Kind::Markdown : Kind::Qr,
+                                                      QStringLiteral("first result")};
+        const ScreenshotRecognitionFileSnapshot second{withCompanions ? Kind::Html : Kind::Qr,
+                                                       QStringLiteral("second result")};
+        QSemaphore firstStaged;
+        QSemaphore secondStaged;
+        const int beforePublication = withCompanions ? 6 : 5;
+        const auto save = [&](const ScreenshotRecognitionFileSnapshot& snapshot,
+                              ScreenshotRecognitionFileSaveResult& result, QSemaphore& staged,
+                              QSemaphore& otherStaged) {
+            int cancellationChecks = 0;
+            result = ScreenshotRecognitionFileExport::quickSave(
+                snapshot, directory.path(), QStringLiteral("Auto"), [&] {
+                    // Both saves stage their outputs for the same stem before either publishes.
+                    if (++cancellationChecks == beforePublication) {
+                        staged.release();
+                        return !otherStaged.tryAcquire(1, 5000);
+                    }
+                    return false;
+                });
+        };
+        ScreenshotRecognitionFileSaveResult firstResult;
+        ScreenshotRecognitionFileSaveResult secondResult;
+        std::jthread firstWriter([&] { save(first, firstResult, firstStaged, secondStaged); });
+        std::jthread secondWriter([&] { save(second, secondResult, secondStaged, firstStaged); });
+        firstWriter.join();
+        secondWriter.join();
+
+        require(firstResult.succeeded() && secondResult.succeeded() &&
+                    QFileInfo(firstResult.path).completeBaseName() !=
+                        QFileInfo(secondResult.path).completeBaseName(),
+                "same-name quick saves must succeed at distinct stems");
+        for (const auto& path :
+             ScreenshotRecognitionFileExport::outputPaths(firstResult.path, first))
+            require(read(path) == first.source.toUtf8(), "first quick save keeps all its outputs");
+        for (const auto& path :
+             ScreenshotRecognitionFileExport::outputPaths(secondResult.path, second))
+            require(read(path) == second.source.toUtf8(), "second quick save keeps all its outputs");
+        require(QDir(directory.path()).entryList(QDir::Files | QDir::Hidden).size() ==
+                    (withCompanions ? 4 : 2),
+                "conflicting quick saves must remove partial and staged files");
+    }
+}
+
 void emptyAndFailedPairLeaveNoPartialOutput() {
     QTemporaryDir directory;
     require(directory.isValid(), "failure save directory unavailable");
@@ -605,6 +656,7 @@ int main(int argc, char** argv) {
         savesQrValuesAsOneTextFile();
         savesLatexAsOneTextFile();
         quickSaveAvoidsEitherPairCollision();
+        concurrentQuickSavesKeepBothResults();
         longQuickSaveNamesPreservePairsAndCollisions();
         emptyAndFailedPairLeaveNoPartialOutput();
         manualOverwriteConfirmsAndReplacesBothFiles();

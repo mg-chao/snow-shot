@@ -112,7 +112,8 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         std::function<void(bool, std::shared_ptr<ScreenshotExportArtifact>)>;
     [[nodiscard]] bool presentPinnedArtifact(const ScreenshotPinnedSelectionRequest& request,
                                              std::shared_ptr<ScreenshotExportArtifact> artifact,
-                                             PinnedArtifactCompletion completion = {});
+                                             PinnedArtifactCompletion completion = {},
+                                             std::function<void(bool)> firstFrame = {});
     [[nodiscard]] bool
     presentPinnedImageArtifact(std::shared_ptr<ScreenshotExportArtifact> artifact, QScreen* screen,
                                const QRect& nativeGeometry, const QSize& initialWindowSize,

@@ -21,6 +21,7 @@ struct ScreenshotCaptureCommand {
     QLatin1StringView item;
     ScreenshotToolbarCommandSink::Action execute;
     std::optional<ScreenshotActiveTool> tool;
+    bool supportsSilentExecution = false;
 };
 
 inline constexpr ScreenshotCaptureCommand screenshotCaptureCommands[] = {
@@ -28,7 +29,8 @@ inline constexpr ScreenshotCaptureCommand screenshotCaptureCommands[] = {
      QLatin1StringView("pin_to_screen"),
      QLatin1StringView("pin-to-screen"),
      &ScreenshotToolbarCommandSink::pinSelectionToScreen,
-     {}},
+     {},
+     true},
     {ScreenshotController::CaptureAction::PinWindow,
      QLatin1StringView("pin_window_to_screen"),
      QLatin1StringView("pin-window-to-screen"),
@@ -36,10 +38,10 @@ inline constexpr ScreenshotCaptureCommand screenshotCaptureCommands[] = {
      {}},
     {ScreenshotController::CaptureAction::RecognizeText, QLatin1StringView("text_recognition"),
      QLatin1StringView("text-recognition"), &ScreenshotToolbarCommandSink::setOcrTool,
-     ScreenshotActiveTool::Ocr},
+     ScreenshotActiveTool::Ocr, true},
     {ScreenshotController::CaptureAction::RecognizeTextAndCopy,
      QLatin1StringView("text_recognition_copy"), QLatin1StringView("text-recognition"),
-     &ScreenshotToolbarCommandSink::recognizeTextAndCopy, ScreenshotActiveTool::Ocr},
+     &ScreenshotToolbarCommandSink::recognizeTextAndCopy, ScreenshotActiveTool::Ocr, true},
     {ScreenshotController::CaptureAction::RecognizeTextTranslation,
      QLatin1StringView("text_translation"), QLatin1StringView("text-translation"),
      &ScreenshotToolbarCommandSink::setTextTranslationTool, ScreenshotActiveTool::TextTranslation},
@@ -83,7 +85,8 @@ inline constexpr ScreenshotCaptureCommand screenshotCaptureCommands[] = {
      QLatin1StringView("copy_to_clipboard"),
      QLatin1StringView("copy"),
      &ScreenshotToolbarCommandSink::copySelectionToClipboard,
-     {}},
+     {},
+     true},
     {ScreenshotController::CaptureAction::Save,
      QLatin1StringView("save_as_file"),
      QLatin1StringView("save-as-file"),
@@ -98,7 +101,8 @@ inline constexpr ScreenshotCaptureCommand screenshotCaptureCommands[] = {
      QLatin1StringView("quick_save"),
      QLatin1StringView("quick-save"),
      &ScreenshotToolbarCommandSink::quickSaveSelection,
-     {}},
+     {},
+     true},
     {ScreenshotController::CaptureAction::None,
      QLatin1StringView("print"),
      QLatin1StringView("print"),

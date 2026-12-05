@@ -142,7 +142,7 @@ bool ScreenshotOverlayCoordinator::preparePreCaptureOverlayWindows(
         }
         overlay->setCaptureGeometry(display.logicalRect);
         overlay->setCanvasClearBackgroundEnabled(false);
-        overlay->setScreenshotMaskVisible(true);
+        overlay->setScreenshotMaskVisible(!displaySession.minimalMode);
     }
 
     return true;

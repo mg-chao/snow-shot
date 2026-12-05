@@ -160,6 +160,9 @@ struct SettingsFormField::Impl {
                 } else if constexpr (std::is_same_v<Payload, SettingsMultiSelectDefinition>) {
                     metadata.placeholder = payload.placeholder;
                     const auto handle = fields::multiSelect(metadata, {}, options);
+                    if (payload.fitPopupToContents)
+                        handle.editor->setPopupWidthMode(
+                            adqt::widgets::AdMultiSelect::PopupWidthMode::ContentWidth);
                     field = handle.field;
                     editor = handle.editor;
                 } else if constexpr (std::is_same_v<Payload, SettingsSwitchDefinition>) {

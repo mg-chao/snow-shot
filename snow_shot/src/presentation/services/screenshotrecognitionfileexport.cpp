@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotrecognitionfileexport.h"
 #include "snow_shot/storage/exportfilename.h"
 #include "snow_shot/presentation/screenshotdocumentexport.h"
+#include "screenshotexportfiletransfer_p.h"
 
 #include <QAbstractButton>
 #include <QCoreApplication>
@@ -11,6 +12,7 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QTemporaryFile>
+#include <limits>
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
 #include <QDesktopServices>
 #include <QTemporaryDir>
@@ -30,6 +32,14 @@
 namespace {
 QString message(const char* source) {
     return QCoreApplication::translate("ScreenshotRecognitionFileExport", source);
+}
+
+ScreenshotRecognitionFileSaveResult outputAlreadyExists() {
+    return {{},
+            message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
+                                      "An output file already exists")),
+            false,
+            true};
 }
 
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
@@ -564,6 +574,17 @@ ScreenshotRecognitionFileSaveResult ScreenshotRecognitionFileExport::openTempora
 }
 #endif
 
+qint64 ScreenshotRecognitionFileExport::estimatedWorkingBytes(
+    const ScreenshotRecognitionFileSnapshot& snapshot) {
+    constexpr auto maximum = std::numeric_limits<qint64>::max();
+    if (snapshot.kind >= ScreenshotRecognitionFileKind::Table)
+        return maximum; // Workbook and document writers can materialize several parts at once.
+    // The source is implicitly shared. Only the UTF-8 output buffer needs admission.
+    constexpr qint64 bytesPerCodeUnit = 3;
+    const qint64 codeUnits = snapshot.source.size();
+    return codeUnits >= maximum / bytesPerCodeUnit ? maximum : codeUnits * bytesPerCodeUnit + 1;
+}
+
 QString ScreenshotRecognitionFileExport::noResultMessage() {
     return QCoreApplication::translate("ScreenshotRecognitionFileExport",
                                        "No recognition result is available to save.");
@@ -632,9 +653,7 @@ ScreenshotRecognitionFileSaveResult saveDocument(const ScreenshotRecognitionFile
     }
     for (const auto& output : outputs)
         if (QFileInfo::exists(output) && !overwrite)
-            return {{},
-                    message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                              "An output file already exists"))};
+            return outputAlreadyExists();
     QTemporaryDir staging(parent.filePath(QStringLiteral(".snow-document-XXXXXX")));
     if (!staging.isValid())
         return {
@@ -681,8 +700,12 @@ ScreenshotRecognitionFileSaveResult saveDocument(const ScreenshotRecognitionFile
         }
         QString backup;
         if (QFileInfo::exists(target)) {
+            if (!overwrite) {
+                rollback();
+                return outputAlreadyExists();
+            }
             backup = staging.filePath(QStringLiteral("backup-") + QFileInfo(target).fileName());
-            if (!overwrite || !QDir().rename(target, backup)) {
+            if (!QDir().rename(target, backup)) {
                 rollback();
                 return {{},
                         message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
@@ -734,9 +757,7 @@ ScreenshotRecognitionFileExport::saveToPath(const ScreenshotRecognitionFileSnaps
                                               "An existing output file could not be replaced"))};
     }
     if (!allowOverwrite && !existingPaths(paths).isEmpty())
-        return {{},
-                message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                          "An output file already exists"))};
+        return outputAlreadyExists();
 
     QByteArray bytes;
 #if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
@@ -797,19 +818,11 @@ ScreenshotRecognitionFileExport::saveToPath(const ScreenshotRecognitionFileSnaps
     }
     if (!allowOverwrite && !existingPaths(paths).isEmpty()) {
         rollback();
-        return {{},
-                message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                          "An output file already exists"))};
+        return outputAlreadyExists();
     }
     for (qsizetype index = 0; index < paths.size(); ++index) {
-        if (!QFileInfo::exists(paths.at(index)))
+        if (!allowOverwrite || !QFileInfo::exists(paths.at(index)))
             continue;
-        if (!allowOverwrite) {
-            rollback();
-            return {{},
-                    message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                              "An output file already exists"))};
-        }
         if (!QFileInfo(paths.at(index)).isFile()) {
             rollback();
             return {{},
@@ -828,8 +841,15 @@ ScreenshotRecognitionFileExport::saveToPath(const ScreenshotRecognitionFileSnaps
         backups[index] = backup;
     }
     for (qsizetype index = 0; index < paths.size(); ++index) {
-        if (!QFile::rename(staged.at(index), paths.at(index))) {
+        namespace transfer = screenshot_export_file_transfer;
+        const auto publication =
+            allowOverwrite
+                ? transfer::Publication{QFile::rename(staged.at(index), paths.at(index)), false, {}}
+                : transfer::moveExclusive(staged.at(index), paths.at(index));
+        if (!publication.success) {
             rollback();
+            if (publication.conflict)
+                return outputAlreadyExists();
             return {{},
                     message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
                                               "The result file could not be published"))};
@@ -883,8 +903,7 @@ ScreenshotRecognitionFileExport::quickSave(const ScreenshotRecognitionFileSnapsh
         const QString path = QDir(target).filePath(stem + ending);
         if (existingPaths(outputPaths(path, snapshot)).isEmpty()) {
             const auto result = saveToPath(snapshot, path, false, cancelled);
-            if (result.error != message(QT_TRANSLATE_NOOP("ScreenshotRecognitionFileExport",
-                                                          "An output file already exists")))
+            if (!result.filenameConflict)
                 return result;
         }
     }

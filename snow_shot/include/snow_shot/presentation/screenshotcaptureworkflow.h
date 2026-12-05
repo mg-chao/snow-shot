@@ -62,6 +62,7 @@ struct ScreenshotCaptureWorkflowContext {
         [](ScreenshotCaptureFocusDisposition) {};
     // Runs after presentation teardown, unlike captureTerminated's model cleanup hook.
     std::function<void()> captureEnded = []() {};
+    std::function<void(const QString&)> captureFailed = [](const QString&) {};
 };
 
 class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink {
@@ -75,7 +76,7 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
     enum class StartMode { Normal, ExternalDrag };
     enum class ToolbarPreparation { Prewarm, OnDemand };
     enum class ToolbarVisibility { ShowAfterSelection, Suppressed };
-    enum class PresentationMode { Visible, Silent };
+    enum class PresentationMode { Visible, Minimal, Silent };
     void startCapture(StartMode mode = StartMode::Normal,
                       ToolbarPreparation toolbarPreparation = ToolbarPreparation::Prewarm,
                       ToolbarVisibility toolbarVisibility = ToolbarVisibility::ShowAfterSelection,
@@ -103,6 +104,8 @@ class ScreenshotCaptureWorkflow final : private ScreenshotCaptureWorkerEventSink
 
   private:
     void prepareToEndCapture(std::optional<ScreenshotCaptureFocusDisposition> focus);
+    void failCaptureForDisplayChange();
+    void failCapture(const QString& message);
     void endActiveCapture();
     void clearCapturePresentationReadiness();
     void resetCaptureModels();

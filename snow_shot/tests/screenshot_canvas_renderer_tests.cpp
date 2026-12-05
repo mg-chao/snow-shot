@@ -2217,6 +2217,17 @@ void configurableSelectionMaskUsesRequestedPixels() {
     require(renderCanvas(canvas).pixelColor(4, 5) == maskColor,
             "the screenshot renderer must paint the exact custom mask pixels");
 
+    renderer.setSelection(QRectF(-6, -4, 12, 8), true);
+    renderer.setMaskVisible(false);
+    const auto undimmed = renderCanvas(canvas);
+    require(undimmed.pixelColor(0, 0).alpha() == 0 && renderer.hasSelection() &&
+                renderer.selectionBorderVisible() && renderer.selectionHandlesVisible(),
+            "an undimmed selection keeps its border and resize handles");
+    renderer.setSelectionBorderVisible(false);
+    renderer.setSelection(QRectF(-6, -4, 12, 8), false);
+    require(renderCanvas(canvas) != undimmed,
+            "selection controls are painted with the mask hidden");
+
     renderer.setMaskColor(QColor());
     require(renderer.maskColor() == QColor(0, 0, 0, 128),
             "an invalid custom mask color must restore the safe default");

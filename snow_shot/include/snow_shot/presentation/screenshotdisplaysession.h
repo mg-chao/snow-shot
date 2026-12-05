@@ -18,6 +18,7 @@ class ScreenshotDisplaySession final {
     };
 
   public:
+    bool minimalMode = false;
     bool cursorVisible = false;
     bool cursorAvailable = false;
 

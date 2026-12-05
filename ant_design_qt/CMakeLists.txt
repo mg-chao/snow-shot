@@ -561,6 +561,16 @@ if(ADQT_BUILD_TESTS)
     set_tests_properties(adqt-message-clipping-tests PROPERTIES
         LABELS "unit" ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/message_screens.json" CONTENT [=[
+{"windowFrameMargins":false,"screens":[
+  {"name":"right","x":0,"y":0,"width":1600,"height":1000},
+  {"name":"left","x":-1280,"y":0,"width":1280,"height":800}
+]}
+]=])
+    add_test(NAME adqt-message-cursor-screen-tests COMMAND adqt-message-clipping-tests
+        desktopNoticesFollowTheCursorBetweenScreens -platform offscreen:configfile=message_screens.json)
+    set_tests_properties(adqt-message-cursor-screen-tests PROPERTIES LABELS "unit" TIMEOUT 30)
+
     add_executable(adqt-notification-tests packages/ant_design_qt/tests/tst_notification.cpp)
     target_link_libraries(adqt-notification-tests PRIVATE adqt::widgets Qt6::Test)
     if(TARGET Qt6::QOffscreenIntegrationPlugin)

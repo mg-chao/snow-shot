@@ -1148,6 +1148,35 @@ bool GlobalShortcutSettings::setFullscreenDisableScope(const QStringList& scope)
                             QJsonArray::fromStringList(scope));
 }
 
+QStringList SilentExecutionSettings::scenarios() const {
+    return cache().value(QStringLiteral("silent_execution/applies_to")).toVariant().toStringList();
+}
+
+bool SilentExecutionSettings::setScenarios(const QStringList& values) const {
+    return cache().setValue(QStringLiteral("silent_execution/applies_to"),
+                            QJsonArray::fromStringList(values));
+}
+
+QStringList SilentExecutionSettings::excludedActions() const {
+    return cache()
+        .value(QStringLiteral("silent_execution/excluded_actions"))
+        .toVariant()
+        .toStringList();
+}
+
+bool SilentExecutionSettings::setExcludedActions(const QStringList& values) const {
+    return cache().setValue(QStringLiteral("silent_execution/excluded_actions"),
+                            QJsonArray::fromStringList(values));
+}
+
+bool SilentExecutionSettings::minimalMode() const {
+    return cache().value(QStringLiteral("silent_execution/minimal_mode")).toBool();
+}
+
+bool SilentExecutionSettings::setMinimalMode(bool enabled) const {
+    return cache().setValue(QStringLiteral("silent_execution/minimal_mode"), enabled);
+}
+
 QStringList ScreenshotSettings::shutterSoundTargets() const {
     return cache()
         .value(QStringLiteral("screenshot/shutter_sound_notification"))
