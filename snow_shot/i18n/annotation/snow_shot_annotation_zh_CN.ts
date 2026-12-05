@@ -1703,6 +1703,10 @@
             <translation>摄像头大小</translation>
         </message>
         <message>
+            <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
+            <translation>启用后，滚动截图可能会捕获截图工具栏和滚动截图的缩略图预览</translation>
+        </message>
+        <message>
             <source>Yellow</source>
             <translation>黄色</translation>
         </message>

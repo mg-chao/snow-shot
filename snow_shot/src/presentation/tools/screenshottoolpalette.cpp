@@ -10530,8 +10530,13 @@ void ScreenshotToolPalette::updateScrollingCaptureInterfaceMetrics() {
     constexpr int labelGap = 7;
     constexpr int endPadding = 4;
     const QString label = tr("Capture interface");
+    const QString description =
+        tr("When enabled, scrolling screenshots may include the screenshot toolbar and the "
+           "scrolling screenshot thumbnail preview");
     checkbox->setText(label);
     checkbox->setAccessibleName(label);
+    checkbox->setToolTip(description);
+    checkbox->setAccessibleDescription(description);
 
     auto tokens = adqt::widgets::AdCheckbox::ComponentTokens{};
     tokens.metrics.checkboxSize = scaledMetric(indicatorSize);
