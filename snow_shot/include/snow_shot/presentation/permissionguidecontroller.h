@@ -25,7 +25,7 @@ struct PermissionGuideWindow {
 struct PermissionGuideEnvironment {
     bool settingsRunning = false;
     bool settingsActive = false;
-    bool guideActive = false;
+    bool snowShotActive = false;
     QVector<PermissionGuideWindow> windows;
     QVector<QRect> availableScreens;
 };
@@ -34,9 +34,7 @@ class PermissionGuidePlatform {
   public:
     virtual ~PermissionGuidePlatform() = default;
     virtual PermissionGuideApplication application() = 0;
-    virtual PermissionGuideEnvironment environment() = 0;
-    virtual void start(std::function<void()> changed) = 0;
-    virtual void stop() = 0;
+    virtual PermissionGuideEnvironment environment(quint32 trackedWindow = 0) = 0;
     virtual void prepareWindow(QWidget* window) = 0;
     virtual qint64 monotonicMilliseconds() const;
 };
@@ -74,9 +72,6 @@ class PermissionGuideController final : public QObject {
     qint64 m_discoveryStarted = 0;
     std::optional<AppPermission> m_permission;
     quint32 m_windowId = 0;
-    bool m_foundWindow = false;
-    bool m_sawSettings = false;
-    bool m_fallback = false;
     bool m_dismissAfterInteraction = false;
 };
 } // namespace snow_shot::presentation
