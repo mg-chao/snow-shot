@@ -21,7 +21,7 @@
 namespace snow_shot::storage {
 namespace {
 
-static_assert(std::size(detail::kCloudSettingKeys) == 320);
+static_assert(std::size(detail::kCloudSettingKeys) == 321);
 
 const auto kTranslationModelKey = QStringLiteral("screenshot_translation/model");
 const auto kInterfaceLanguageKey = QStringLiteral("interface/language");

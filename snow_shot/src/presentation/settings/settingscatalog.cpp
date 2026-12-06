@@ -2443,6 +2443,15 @@ QVector<SettingsItemDefinition> screenRecordingVideoItems() {
          QStringLiteral("screen_recording/video_quality"),
          SettingsSliderDefinition{SettingsSliderBinding::ScreenRecordingVideoQuality,
                                   settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "%"))}},
+        {QStringLiteral("screen-recording.mouse-effects-frame-rate"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Mouse effects frame rate")),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog",
+                                        "Set how often mouse positions are sampled for effects "
+                                        "such as trails. Sampling runs at least as fast as video")),
+         {},
+         QStringLiteral("screen_recording/mouse_effects_frame_rate"),
+         SettingsIntegerDefinition{SettingsIntegerBinding::ScreenRecordingMouseEffectsFrameRate,
+                                   settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "fps"))}},
         fixedSelectItem(
             QStringLiteral("screen-recording.audio-quality"),
             QT_TRANSLATE_NOOP("SettingsCatalog", "Audio quality"),
@@ -7099,6 +7108,9 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsIntegerBinding::TranslationLanguageDetectionConfidenceThreshold:
                         expectedKey = QStringLiteral(
                             "screenshot_translation/language_detection_confidence_threshold");
+                        break;
+                    case SettingsIntegerBinding::ScreenRecordingMouseEffectsFrameRate:
+                        expectedKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
                         break;
                     }
                     if (itemDefinition.configurationKey != expectedKey || schemaEntry == nullptr ||

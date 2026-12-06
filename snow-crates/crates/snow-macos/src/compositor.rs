@@ -13,7 +13,7 @@ use objc2_core_video::*;
 use objc2_foundation::{NSDictionary, NSNumber};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice,
-    MTLPixelFormat, MTLTextureUsage,
+    MTLOrigin, MTLPixelFormat, MTLSize, MTLTextureUsage,
 };
 use snow_media::{
     ColorDescription, PixelFormat, TransferFunction,
@@ -254,7 +254,20 @@ impl Compositor {
             let encoder = command
                 .blitCommandEncoder()
                 .ok_or_else(|| MacError::Unsupported("Metal blit encoder unavailable".into()))?;
-            encoder.copyFromTexture_toTexture(&source_texture, &destination_texture);
+            // A whole-texture blit can copy row padding as pixels when IOSurfaces
+            // have matching extents but different strides. Copy only the texels.
+            let origin = MTLOrigin { x: 0, y: 0, z: 0 };
+            encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+                &source_texture,
+                0,
+                0,
+                origin,
+                MTLSize { width, height, depth: 1 },
+                &destination_texture,
+                0,
+                0,
+                origin,
+            );
             // Discrete GPUs keep the blit in managed storage until this runs.
             // Apple silicon treats it as a no-op.
             encoder.synchronizeTexture_slice_level(&destination_texture, 0, 0);
@@ -1235,41 +1248,94 @@ mod tests {
     }
 
     #[test]
-    fn identical_metal_copy_preserves_packed_bytes() {
-        use objc2_core_video::{
-            CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferLockBaseAddress,
-            CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
-        };
-        let size = PixelSize::new(32, 18).unwrap();
-        let mut compositor =
-            Compositor::new(size, snow_media::PixelFormat::Bgra8, 4).expect("metal compositor");
-        let source = compositor.compose(&[], true).unwrap();
-        unsafe {
-            assert_eq!(
-                CVPixelBufferLockBaseAddress(
-                    source.native_buffer(),
-                    CVPixelBufferLockFlags::empty()
-                ),
-                0
-            );
-            let stride = CVPixelBufferGetBytesPerRow(source.native_buffer());
-            let ptr = CVPixelBufferGetBaseAddress(source.native_buffer()).cast::<u8>();
-            for y in 0..18 {
-                for x in 0..32 {
-                    let pixel = ptr.add(y * stride + x * 4);
-                    pixel.write((x * 3) as u8);
-                    pixel.add(1).write((y * 5) as u8);
-                    pixel.add(2).write(9);
-                    pixel.add(3).write(255);
+    fn identical_metal_copy_preserves_pixels_across_different_strides() {
+        let size = PixelSize::new(1648, 932).unwrap();
+        for (format, fourcc, bytes_per_pixel) in [
+            (PixelFormat::Bgra8, kCVPixelFormatType_32BGRA, 4),
+            (PixelFormat::Rgba16Float, kCVPixelFormatType_64RGBAHalf, 8),
+        ] {
+            let mut compositor = Compositor::new(size, format, 4).unwrap();
+            let width = size.width as usize;
+            let height = size.height as usize;
+            let row_bytes = width * bytes_per_pixel;
+            let output_stride = CVPixelBufferGetBytesPerRow(&compositor.allocate_output().unwrap());
+            // Reproduce the 64 bytes of BGRA padding on the affected layout. If
+            // this device already pads the output, request a wider input stride.
+            let alignment = if row_bytes.next_multiple_of(256) > output_stride {
+                256
+            } else {
+                (output_stride + 1).next_power_of_two()
+            };
+            let alignment = CFNumber::new_i64(alignment as i64);
+            let metal_compatible = CFBoolean::new(true);
+            let surface_properties = CFDictionary::<CFType, CFType>::empty();
+            let source = unsafe {
+                let attrs = CFDictionary::<CFType, CFType>::from_slices(
+                    &[
+                        kCVPixelBufferBytesPerRowAlignmentKey.as_ref(),
+                        kCVPixelBufferMetalCompatibilityKey.as_ref(),
+                        kCVPixelBufferIOSurfacePropertiesKey.as_ref(),
+                    ],
+                    &[
+                        alignment.as_ref(),
+                        metal_compatible.as_ref(),
+                        surface_properties.as_ref(),
+                    ],
+                );
+                let mut buffer = std::ptr::null_mut();
+                let status = CVPixelBufferCreate(
+                    None,
+                    width,
+                    height,
+                    fourcc,
+                    Some(attrs.as_opaque()),
+                    NonNull::from(&mut buffer),
+                );
+                assert_eq!(status, 0, "padded {format:?} pixel buffer allocation");
+                let buffer = CFRetained::from_raw(NonNull::new(buffer).unwrap());
+                let stride = CVPixelBufferGetBytesPerRow(&buffer);
+                assert!(stride > output_stride && stride > row_bytes);
+                assert_eq!(
+                    CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::empty()),
+                    0
+                );
+                let ptr = CVPixelBufferGetBaseAddress(&buffer).cast::<u8>();
+                assert!(!ptr.is_null());
+                // Distinguish padding, rows, and columns with a pattern that
+                // is also valid component data for the half-float format.
+                ptr.write_bytes(0xa5, (height - 1) * stride + row_bytes);
+                for y in 0..height {
+                    let row = std::slice::from_raw_parts_mut(ptr.add(y * stride), row_bytes);
+                    for (x, component) in row.chunks_exact_mut(2).enumerate() {
+                        let value = 0x3c00 | ((x + 31 * y) % 1024) as u16;
+                        component.copy_from_slice(&value.to_ne_bytes());
+                    }
                 }
+                assert_eq!(
+                    CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::empty()),
+                    0
+                );
+                PixelBuffer::from_retained(buffer, compositor.color).unwrap()
+            };
+            let copied = compositor.copy_identical(&source).unwrap();
+            assert_eq!(
+                unsafe { CVPixelBufferGetBytesPerRow(copied.native_buffer()) },
+                output_stride
+            );
+            let expected = source.to_cpu().unwrap();
+            let actual = copied.to_cpu().unwrap();
+            for (y, (actual, expected)) in actual
+                .bytes
+                .chunks_exact(row_bytes)
+                .zip(expected.bytes.chunks_exact(row_bytes))
+                .enumerate()
+            {
+                assert!(
+                    actual == expected,
+                    "{format:?} row {y} differs after Metal copy"
+                );
             }
-            CVPixelBufferUnlockBaseAddress(source.native_buffer(), CVPixelBufferLockFlags::empty());
         }
-        let copied = compositor.copy_identical(&source).unwrap();
-        assert_eq!(
-            source.to_cpu().unwrap().bytes.as_ref(),
-            copied.to_cpu().unwrap().bytes.as_ref()
-        );
     }
 
     #[test]

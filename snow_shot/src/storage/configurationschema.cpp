@@ -581,6 +581,7 @@ constexpr SchemaString kRecordingAudioQualities[] = {u"medium", u"high", u"highe
 constexpr SchemaAllowedValues kRecordingAudioQualityAllowed = {kRecordingAudioQualities,
                                                                std::size(kRecordingAudioQualities)};
 constexpr ConfigurationIntegerRange kSchemaRange6{100, 2000, 100};
+constexpr ConfigurationIntegerRange kMouseEffectsFrameRateRange{30, 120, 1};
 constexpr ConfigurationIntegerRange kSchemaRange7{32, 128, 8};
 constexpr ConfigurationIntegerRange kSchemaRange8{0, 7, 1};
 constexpr ConfigurationIntegerRange kSchemaRange9{50, 500, 1};
@@ -1292,6 +1293,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      nullptr, &kRecordingAudioQualityAllowed},
     {u"screen_recording/video_quality", integerDefault(80), ConfigurationValueKind::Integer,
      &kSchemaRange3},
+    {u"screen_recording/mouse_effects_frame_rate", integerDefault(60),
+     ConfigurationValueKind::Integer, &kMouseEffectsFrameRateRange},
     {u"screen_recording/encoding_preset", stringDefault(u"veryfast"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed27},
 

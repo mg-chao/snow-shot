@@ -70,13 +70,15 @@ class ScreenRecordingSettingsBody final : public QWidget {
             }
         };
         const QString videoQualityId = QStringLiteral("screen-recording.video-quality");
+        const QString mouseEffectsFrameRateId =
+            QStringLiteral("screen-recording.mouse-effects-frame-rate");
         const auto* encoder = m_registry.field(QStringLiteral("screen-recording.encoder"));
         const auto* preset = m_registry.field(QStringLiteral("screen-recording.encoding-preset"));
         for (const auto& descriptor : m_registry.fields()) {
             if (&descriptor == encoder || &descriptor == preset)
                 continue;
             addField(descriptor);
-            if (descriptor.id == videoQualityId) {
+            if (descriptor.id == mouseEffectsFrameRateId) {
                 if (encoder)
                     addField(*encoder);
                 if (preset)
@@ -90,12 +92,12 @@ class ScreenRecordingSettingsBody final : public QWidget {
             auto* item = field->controller()->item();
             m_form->layout()->removeWidget(item);
             const auto& id = field->descriptor().id;
-            const bool ownRow = id == videoQualityId;
-            const bool startsRow = ownRow || id == QStringLiteral("screen-recording.api-mode");
+            const bool startsRow =
+                id == videoQualityId || id == QStringLiteral("screen-recording.api-mode");
             if (startsRow && cell % 2)
                 ++cell;
             grid->addWidget(item, cell / 2, cell % 2, Qt::AlignTop);
-            cell += ownRow ? 2 : 1;
+            ++cell;
         }
         static_cast<QVBoxLayout*>(m_form->layout())->addLayout(grid);
         m_form->setAutoFillBackground(false);

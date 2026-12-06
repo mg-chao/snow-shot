@@ -596,6 +596,8 @@ class RecordingSettings final {
     bool setScreenRecordingClarity(const QString& clarity) const;
     [[nodiscard]] int frameRate() const;
     bool setFrameRate(int frameRate) const;
+    [[nodiscard]] int mouseEffectsFrameRate() const;
+    bool setMouseEffectsFrameRate(int frameRate) const;
     [[nodiscard]] QString animatedImageClarity() const;
     bool setAnimatedImageClarity(const QString& clarity) const;
     [[nodiscard]] int animatedImageFrameRate() const;

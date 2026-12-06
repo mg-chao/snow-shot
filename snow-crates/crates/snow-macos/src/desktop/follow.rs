@@ -39,11 +39,7 @@ pub(super) struct FollowState {
     layout_topology: u64,
 }
 
-pub(super) fn cursor_position() -> Option<(f64, f64)> {
-    let event = objc2_core_graphics::CGEvent::new(None)?;
-    let point = objc2_core_graphics::CGEvent::location(Some(&event));
-    (point.x.is_finite() && point.y.is_finite()).then_some((point.x, point.y))
-}
+pub(super) use crate::cursor::position as cursor_position;
 
 pub(super) fn capture_config(config: &DesktopConfig, display: &DisplayInfo) -> CaptureConfig {
     CaptureConfig {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use snow_recording_model::{
     CursorFrameRecord, CursorShapeCompositionMode, CursorShapeRecord, FinalizedTimeline,
-    InputMouseButton, RecordedInput, RecordedInputEvent, RenderConfig, RenderFrame,
+    InputMouseButton, PointerSample, RecordedInput, RecordedInputEvent, RenderConfig, RenderFrame,
 };
 
 use crate::keyboard_overlay::{KeyboardOverlay, KeyboardOverlayConfig, KeycapRasterizer};
@@ -29,6 +29,7 @@ pub struct RecordedEffects {
     pub input_effects: InputEffectsState,
     continuity: u64,
     pointer: CoalescedPointer,
+    sampled_pointer: Option<PointerSample>,
     last_admission: Option<(u64, u64)>,
     last_frame: Option<u64>,
     playback: PlaybackRenderer,
@@ -121,6 +122,7 @@ impl RecordedEffects {
             input_effects,
             continuity: 0,
             pointer: CoalescedPointer::new(),
+            sampled_pointer: None,
             last_admission: None,
             last_frame: None,
             playback,
@@ -205,6 +207,25 @@ impl RecordedEffects {
                 let moved = self.pointer.observe(*position, *at_ms);
                 effects.mouse_trail_rgba[3] != 0 && (moved || broken)
             }
+            RecordedInput::PointerSample(sample) => {
+                let previous = self.sampled_pointer.replace(*sample);
+                let trail = effects.mouse_trail_rgba[3] != 0;
+                if trail {
+                    self.input_effects.observe_pointer_sample(
+                        *sample,
+                        self.source_size,
+                        (self.config.output_width, self.config.output_height),
+                    );
+                }
+                let moved = sample.break_before
+                    || previous.and_then(|previous| previous.position) != sample.position;
+                let highlight_changed = effects.show_cursor
+                    && effects.mouse_highlight_rgba[3] != 0
+                    && previous.is_none_or(|previous| {
+                        previous.highlight_position() != sample.highlight_position()
+                    });
+                (trail && moved) || highlight_changed
+            }
             RecordedInput::Click(click) => {
                 effects.mouse_click_rgba[3] != 0
                     && click.down
@@ -234,6 +255,9 @@ impl RecordedEffects {
                     ),
                 );
                 self.pointer.reproject(*transform);
+                if let Some(sample) = &mut self.sampled_pointer {
+                    sample.position = sample.position.map(|point| transform.project(point));
+                }
                 if let Some(cursor) = &mut self.cursor {
                     (cursor.x, cursor.y) = transform.project((cursor.x, cursor.y));
                 }
@@ -242,7 +266,7 @@ impl RecordedEffects {
             RecordedInput::Cursor(cursor) => {
                 self.cursor = Some(cursor.clone());
             }
-            RecordedInput::Pointer { .. } => {}
+            RecordedInput::Pointer { .. } | RecordedInput::PointerSample(_) => {}
             RecordedInput::Scroll(key) => {
                 if effects.record_mouse_scrolling {
                     self.input_effects.queue_key(key.clone());
@@ -271,6 +295,9 @@ impl RecordedEffects {
                 self.input_effects.reset_inputs(event.timestamp_ms);
                 self.cursor = None;
                 self.pointer.clear();
+                if let Some(sample) = &mut self.sampled_pointer {
+                    sample.position = None;
+                }
             }
             RecordedInput::KeyboardReset => self.input_effects.reset_keyboard(event.timestamp_ms),
         }
@@ -357,7 +384,7 @@ impl RecordedEffects {
         self.last_frame = Some(frame.timestamp_ms);
         self.webcam.draw_to(surface);
         let now = frame.timestamp_ms;
-        if self.config.effects.mouse_trail_rgba[3] != 0 {
+        if self.config.effects.mouse_trail_rgba[3] != 0 && self.sampled_pointer.is_none() {
             self.pointer.advance(
                 &mut self.input_effects,
                 self.source_size,
@@ -368,17 +395,27 @@ impl RecordedEffects {
         let effects = &self.config.effects;
         if effects.show_cursor
             && effects.mouse_highlight_rgba[3] != 0
-            && let Some(cursor) = self.cursor.as_ref().filter(|cursor| {
-                cursor.visible
-                    && cursor.x >= 0
-                    && cursor.y >= 0
-                    && cursor.x < self.source_size.0 as i32
-                    && cursor.y < self.source_size.1 as i32
-            })
+            && let Some((x, y)) = self
+                .sampled_pointer
+                .map_or_else(
+                    || {
+                        self.cursor
+                            .as_ref()
+                            .filter(|cursor| cursor.visible)
+                            .map(|cursor| (cursor.x, cursor.y))
+                    },
+                    PointerSample::highlight_position,
+                )
+                .filter(|&(x, y)| {
+                    x >= 0
+                        && y >= 0
+                        && x < self.source_size.0 as i32
+                        && y < self.source_size.1 as i32
+                })
         {
             draw_highlight_to(
                 surface,
-                scale_point(cursor.x, cursor.y, self.source_size, surface.size()),
+                scale_point(x, y, self.source_size, surface.size()),
                 effects.mouse_highlight_rgba,
                 cfg!(windows) && S::OPAQUE,
                 effects.mouse_highlight_radius,
@@ -390,11 +427,23 @@ impl RecordedEffects {
             && let Some(cursor) = self.cursor.as_ref().filter(|cursor| cursor.visible)
             && let Some(id) = cursor.shape_id
         {
-            let shape = self
-                .shapes
-                .get(&id)
-                .ok_or("recorded cursor references an unavailable shape")?;
-            draw_cursor_to(surface, cursor, shape, self.source_size)?;
+            let mut cursor = cursor.clone();
+            if effects.mouse_highlight_rgba[3] != 0
+                && let Some(sample) = self.sampled_pointer
+            {
+                if let Some(position) = sample.highlight_position() {
+                    (cursor.x, cursor.y) = position;
+                } else {
+                    cursor.visible = false;
+                }
+            }
+            if cursor.visible {
+                let shape = self
+                    .shapes
+                    .get(&id)
+                    .ok_or("recorded cursor references an unavailable shape")?;
+                draw_cursor_to(surface, &cursor, shape, self.source_size)?;
+            }
         }
         self.input_effects.draw_keyboard_to(surface, now)?;
         let playback_frame = RenderFrame {
@@ -1227,6 +1276,133 @@ mod tests {
         }
         assert!(replay.render_tiles(frame(3, 140, 0.0)).unwrap().is_empty());
     }
+
+    #[test]
+    fn independently_sampled_replay_preserves_turns_and_sample_ages() {
+        const SIZE: (u32, u32) = (120, 100);
+        const COLOR: [u8; 4] = [255, 40, 60, 180];
+        let mut policy = config(PlaybackOverlay::None);
+        policy.effects.show_cursor = false;
+        policy.effects.mouse_trail_rgba = COLOR;
+        policy.effects.mouse_trail_duration_ms = 100;
+        let mut replay = RecordedEffects::new(policy.clone(), SIZE, None).unwrap();
+        let mut coalesced = RecordedEffects::new(policy, SIZE, None).unwrap();
+        let mut live = InputEffectsState::new(100);
+        let points = [(5, (10, 10)), (14, (105, 10)), (22, (105, 90))];
+        for (sequence, (at_ms, position)) in points.into_iter().enumerate() {
+            let sample = PointerSample {
+                position: Some(position),
+                at_ms,
+                cursor_visible: true,
+                break_before: false,
+            };
+            replay
+                .observe(&input(
+                    sequence as u64,
+                    at_ms,
+                    RecordedInput::PointerSample(sample),
+                ))
+                .unwrap();
+            live.observe_pointer_sample(sample, SIZE, SIZE);
+            if sequence != 1 {
+                coalesced
+                    .observe(&input(
+                        sequence as u64,
+                        at_ms,
+                        RecordedInput::PointerSample(sample),
+                    ))
+                    .unwrap();
+            }
+        }
+        let mut surface = TileSurface::new(SIZE);
+        live.trail.draw_to(&mut surface, 41, COLOR);
+        let tiles = |tiles: Vec<Tile>| {
+            tiles
+                .into_iter()
+                .map(|tile| (tile.x, tile.y, tile.pixels))
+                .collect::<Vec<_>>()
+        };
+        let rendered = tiles(replay.render_tiles(frame(0, 41, 0.0)).unwrap());
+        assert!(!rendered.is_empty());
+        assert_eq!(rendered, tiles(surface.snapshot()));
+        assert_ne!(
+            rendered,
+            tiles(coalesced.render_tiles(frame(0, 41, 0.0)).unwrap())
+        );
+        let revision = replay.observation_revision();
+        let stationary = PointerSample {
+            position: Some((105, 90)),
+            at_ms: 118,
+            cursor_visible: true,
+            break_before: false,
+        };
+        replay
+            .observe(&input(3, 118, RecordedInput::PointerSample(stationary)))
+            .unwrap();
+        assert_eq!(replay.observation_revision(), revision);
+        assert!(replay.render_tiles(frame(1, 122, 0.0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sampled_highlight_and_cursor_use_the_latest_visible_position() {
+        let mut policy = config(PlaybackOverlay::None);
+        policy.effects.mouse_highlight_rgba = [255, 255, 0, 128];
+        policy.effects.mouse_highlight_radius = 8;
+        let mut effects = RecordedEffects::new(policy, (120, 100), None).unwrap();
+        let cursor_rgba = [15, 35, 255, 255];
+        for (sequence, event) in [
+            RecordedInput::CursorShape(CursorShapeRecord {
+                shape_id: 1,
+                hotspot_x: 0,
+                hotspot_y: 0,
+                width: 1,
+                height: 1,
+                mode: CursorShapeCompositionMode::AlphaBlend,
+                shape_rgba: cursor_rgba.to_vec(),
+            }),
+            RecordedInput::Cursor(CursorFrameRecord {
+                timestamp_ms: 0,
+                x: 20,
+                y: 20,
+                visible: true,
+                shape_id: Some(1),
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            effects.observe(&input(sequence as u64, 0, event)).unwrap();
+        }
+        for (sequence, position, at_ms, cursor_visible) in [
+            (2, (55, 50), 10, true),
+            (3, (95, 60), 20, true),
+            (4, (95, 60), 35, false),
+        ] {
+            effects
+                .observe(&input(
+                    sequence,
+                    at_ms,
+                    RecordedInput::PointerSample(PointerSample {
+                        position: Some(position),
+                        at_ms,
+                        cursor_visible,
+                        break_before: false,
+                    }),
+                ))
+                .unwrap();
+            if at_ms == 20 {
+                let tiles = effects.render_tiles(frame(1, 30, 0.0)).unwrap();
+                assert_eq!(tiles.len(), 1);
+                let pixel = |x: usize, y: usize| &tiles[0].pixels[(y * 128 + x) * 4..][..4];
+                assert_eq!(pixel(95, 60), cursor_rgba);
+                assert_ne!(pixel(96, 60), [0; 4]);
+                assert_eq!(pixel(20, 20), [0; 4]);
+                assert_eq!(pixel(55, 50), [0; 4]);
+            }
+        }
+        assert!(effects.render_tiles(frame(2, 40, 0.0)).unwrap().is_empty());
+    }
+
     #[test]
     fn masked_cursor_preserves_exact_copy_xor_and_clipped_hotspots() {
         let mut effects =

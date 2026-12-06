@@ -37,6 +37,22 @@ impl RecordingRegion {
             height,
         }
     }
+
+    pub(crate) fn desktop_rect(self) -> snow_media::geometry::DesktopRect {
+        use snow_media::geometry::{DesktopRect, DesktopSpace};
+
+        DesktopRect {
+            space: if cfg!(target_os = "macos") {
+                DesktopSpace::Points
+            } else {
+                DesktopSpace::PhysicalPixels
+            },
+            x: f64::from(self.x),
+            y: f64::from(self.y),
+            width: f64::from(self.width),
+            height: f64::from(self.height),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

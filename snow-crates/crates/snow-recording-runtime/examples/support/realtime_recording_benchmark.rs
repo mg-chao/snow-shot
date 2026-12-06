@@ -1169,6 +1169,7 @@ fn run_sample(
         format: ExportFormat::Mp4,
         capture_fps: options.fps,
         output_fps: options.fps,
+        mouse_effects_fps: 60,
         maximum_width,
         maximum_height,
         codec: options.codec,

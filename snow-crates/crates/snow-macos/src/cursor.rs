@@ -15,6 +15,14 @@ use std::{
 pub fn cursor_visible() -> bool {
     CGCursorIsVisible()
 }
+
+/// Quartz desktop position in points, without fetching the cursor image.
+pub fn position() -> Option<(f64, f64)> {
+    let event = CGEvent::new(None)?;
+    let point = CGEvent::location(Some(&event));
+    (point.x.is_finite() && point.y.is_finite()).then_some((point.x, point.y))
+}
+
 #[derive(Clone, PartialEq)]
 pub struct CursorShape {
     pub width: u32,
@@ -41,27 +49,22 @@ pub struct CursorSampler {
 impl CursorSampler {
     pub fn sample(&mut self) -> MacResult<CursorSample> {
         objc2::rc::autoreleasepool(|_| {
-            let event = CGEvent::new(None).ok_or(MacError::Inactive)?;
-            let location = CGEvent::location(Some(&event));
+            let (x, y) = position().ok_or(MacError::Inactive)?;
             // Deprecated but still public. On systems where it returns nil we
             // report shape unavailability; ScreenCaptureKit remains the default.
             #[allow(deprecated)]
             let cursor = NSCursor::currentSystemCursor();
             let Some(cursor) = cursor else {
                 self.cached = None;
-                return Ok(CursorSample {
-                    x: location.x,
-                    y: location.y,
-                    shape: None,
-                });
+                return Ok(CursorSample { x, y, shape: None });
             };
             if let Some((old, shape, at)) = &self.cached
                 && std::ptr::eq::<AnyObject>(old.as_ref(), cursor.as_ref())
                 && at.elapsed() < Duration::from_millis(100)
             {
                 return Ok(CursorSample {
-                    x: location.x,
-                    y: location.y,
+                    x,
+                    y,
                     shape: Some(shape.clone()),
                 });
             }
@@ -72,11 +75,7 @@ impl CursorSampler {
                 image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
             };
             let Some(native) = native else {
-                return Ok(CursorSample {
-                    x: location.x,
-                    y: location.y,
-                    shape: None,
-                });
+                return Ok(CursorSample { x, y, shape: None });
             };
             let width = CGImage::width(Some(&native));
             let height = CGImage::height(Some(&native));
@@ -103,8 +102,8 @@ impl CursorSampler {
             };
             self.cached = Some((cursor, shape.clone(), Instant::now()));
             Ok(CursorSample {
-                x: location.x,
-                y: location.y,
+                x,
+                y,
                 shape: Some(shape),
             })
         })

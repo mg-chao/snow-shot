@@ -21,6 +21,7 @@ pub(crate) mod keyboard_rasterizer;
 #[path = "macos/schedule.rs"]
 mod macos_schedule;
 pub(crate) mod mouse_hook;
+mod mouse_position;
 mod output_schedule;
 mod webcam;
 mod worker_startup;

@@ -9,14 +9,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::thread::JoinHandle;
-#[cfg(not(target_os = "macos"))]
-use std::time::Duration;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::keyboard_hook::{KeyObservation, KeyboardInput};
-use crate::mouse_hook::{
-    MouseClickObservation, MouseHookObserver, MouseMovement, ObservedMouseButton,
-};
+use crate::mouse_hook::{MouseClickObservation, MouseHookObserver, ObservedMouseButton};
+use crate::mouse_position::{MousePositionProjection, MousePositionStream};
 use crate::{DirectRecordingConfig, RecordingState, ScreenRecorderError, error::Result};
 use crossbeam_channel::{Receiver, Sender};
 use snow_audio_recorder::{
@@ -24,9 +21,7 @@ use snow_audio_recorder::{
     AudioTrackConfig, RecordedAudioTrack,
 };
 use snow_core::recording_clock::RecordingClock;
-use snow_media::geometry::{
-    DesktopRect, DesktopSpace, DesktopTransform, PixelRect, PixelSize, aspect_fit,
-};
+use snow_media::geometry::{DesktopRect, DesktopTransform, PixelRect, PixelSize, aspect_fit};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_export::StreamingEncoder;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -727,7 +722,9 @@ fn run_capture(
         } else {
             let capture = negotiation
                 .take_capture_deadline()
-                .map(|deadline| DirectCapture::cpu_with_deadline(config, true, Some(deadline)))
+                .map(|deadline| {
+                    DirectCapture::cpu_with_deadline(config, config.show_cursor, Some(deadline))
+                })
                 .transpose()?;
             (
                 StreamingEncoder::builder(source)
@@ -735,7 +732,7 @@ fn run_capture(
                     .create()?,
                 match capture {
                     Some(capture) => capture,
-                    None => DirectCapture::cpu(config, true)?,
+                    None => DirectCapture::cpu(config, config.show_cursor)?,
                 },
                 None,
             )
@@ -745,7 +742,7 @@ fn run_capture(
         StreamingEncoder::builder(source)
             .recording_source()
             .create()?,
-        DirectCapture::cpu(config, true)?,
+        DirectCapture::cpu(config, config.show_cursor)?,
     );
     let clock = RecordingClock::new(Instant::now());
     clock.controller().mark_pause(clock.started_at());
@@ -966,6 +963,7 @@ fn run_capture(
             if let Some(frame) = &latest {
                 let now = Instant::now();
                 let slot_ms = (u128::from(slot.pts) * 1000 / u128::from(config.output_fps)) as u64;
+                input.write_pointer_samples(&clock, slot.at, None)?;
                 input.begin_slot(slot_ms);
                 input.update_geometry(
                     &clock,
@@ -992,12 +990,6 @@ fn run_capture(
                 input.drain(&clock, false, fresh_since, None)?;
                 if let Some(cursor) = frame.metadata().cursor() {
                     input.cursor(&clock, now, cursor, frame.dimensions())?;
-                    let position = cursor
-                        .visible
-                        .then(|| input.point((cursor.x, cursor.y), frame.dimensions()));
-                    input.pointer(&clock, now, Some(position), slot_ms)?;
-                } else {
-                    input.pointer(&clock, now, Some(None), slot_ms)?;
                 }
                 input.end_slot();
             }
@@ -1065,6 +1057,7 @@ fn run_capture(
         }
         Ok(())
     })();
+    input.stop_pointer_samples();
     if let Err(cause) = capture_result {
         let failed_at = Instant::now();
         capture.stop();
@@ -1089,7 +1082,10 @@ fn run_capture(
     }
     capture.stop();
     encoder.retain_failed_output();
-    if let Err(error) = input.drain(&clock, true, fresh_since, Some(stop)) {
+    if let Err(error) = input
+        .write_pointer_samples(&clock, clock.active_elapsed_duration(stop), Some(stop))
+        .and_then(|()| input.drain(&clock, true, fresh_since, Some(stop)))
+    {
         return Err(crate::capture_failure::preserve(
             &mut encoder,
             &clock,
@@ -1460,9 +1456,10 @@ pub(crate) struct InputRecorder {
     logical: (u32, u32),
     region_origin: (i32, i32),
     geometry: InputGeometry,
-    mouse: MouseHookObserver,
+    mouse: Option<MouseHookObserver>,
     clicks: Receiver<MouseClickObservation>,
-    movement: Receiver<MouseMovement>,
+    mouse_positions: Option<MousePositionStream>,
+    mouse_projection: MousePositionProjection,
     keyboard: Option<KeyboardInput>,
     style: Option<crate::KeyboardOverlayConfig>,
     include_modifiers: bool,
@@ -1475,35 +1472,38 @@ pub(crate) struct InputRecorder {
     #[cfg(not(target_os = "macos"))]
     raw_shapes: VecDeque<snow_cursor::CursorShape>,
     admission_ms: Option<u64>,
-    latest_movement: Option<MouseMovement>,
-    pointer_break: bool,
 }
 impl InputRecorder {
     pub fn new(config: &DirectRecordingConfig, path: &Path, logical: (u32, u32)) -> Result<Self> {
         let (click_tx, clicks) = crossbeam_channel::bounded(128);
-        let (movement_tx, movement) = crossbeam_channel::bounded(64);
-        let mouse = if config.follow_mouse {
-            MouseHookObserver::start_desktop_with_movement(
-                click_tx,
-                Some((movement_tx, movement.clone())),
-            )
-        } else {
-            MouseHookObserver::start_with_movement(
-                (
-                    config.region.x,
-                    config.region.y,
-                    config.region.width,
-                    config.region.height,
-                ),
-                click_tx,
-                Some((movement_tx, movement.clone())),
-            )
-        }
-        .map_err(ScreenRecorderError::Encode)?;
+        let mouse = (config.mouse_click_rgba[3] != 0
+            || config.record_mouse_clicks
+            || config.record_mouse_scrolling)
+            .then(|| {
+                if config.follow_mouse {
+                    MouseHookObserver::start_desktop(click_tx)
+                } else {
+                    MouseHookObserver::start(
+                        (
+                            config.region.x,
+                            config.region.y,
+                            config.region.width,
+                            config.region.height,
+                        ),
+                        click_tx,
+                    )
+                }
+            })
+            .transpose()
+            .map_err(ScreenRecorderError::Encode)?;
         let keyboard = (config.show_keyboard && config.keyboard.is_some())
             .then(KeyboardInput::start)
             .transpose()
             .map_err(ScreenRecorderError::Encode)?;
+        let mouse_positions = config
+            .needs_mouse_positions()
+            .then(|| MousePositionStream::start(config.effective_mouse_effects_fps()))
+            .transpose()?;
         Ok(Self {
             follow_mouse: config.follow_mouse,
             writer: InputStoreWriter::new(path)?,
@@ -1517,22 +1517,13 @@ impl InputRecorder {
             },
             geometry: InputGeometry {
                 source: (config.region.width, config.region.height),
-                desktop: DesktopRect {
-                    space: if cfg!(target_os = "macos") {
-                        DesktopSpace::Points
-                    } else {
-                        DesktopSpace::PhysicalPixels
-                    },
-                    x: f64::from(config.region.x),
-                    y: f64::from(config.region.y),
-                    width: f64::from(config.region.width),
-                    height: f64::from(config.region.height),
-                },
+                desktop: config.region.desktop_rect(),
                 destination: fitted_rect((config.region.width, config.region.height), logical)?,
             },
             mouse,
             clicks,
-            movement,
+            mouse_positions,
+            mouse_projection: MousePositionProjection::default(),
             keyboard,
             style: config.keyboard.clone(),
             include_modifiers: config
@@ -1547,8 +1538,6 @@ impl InputRecorder {
             #[cfg(not(target_os = "macos"))]
             raw_shapes: VecDeque::new(),
             admission_ms: None,
-            latest_movement: None,
-            pointer_break: false,
         })
     }
     pub fn push(
@@ -1559,8 +1548,12 @@ impl InputRecorder {
     ) -> Result<()> {
         let timestamp_ms = self
             .admission_ms
-            .unwrap_or_else(|| clock.active_elapsed_ms(at))
-            .max(self.last_ms);
+            .unwrap_or_else(|| clock.active_elapsed_ms(at));
+        self.push_at(timestamp_ms, event)
+    }
+
+    fn push_at(&mut self, timestamp_ms: u64, event: RecordedInput) -> Result<()> {
+        let timestamp_ms = timestamp_ms.max(self.last_ms);
         self.writer.push(&RecordedInputEvent {
             timestamp_ms,
             sequence: self.sequence,
@@ -1574,15 +1567,17 @@ impl InputRecorder {
         Ok(())
     }
     pub fn reset(&mut self, clock: &RecordingClock, at: Instant) -> Result<()> {
+        self.write_pointer_samples(clock, clock.active_elapsed_duration(at), Some(at))?;
+        self.mouse_projection.clear();
+        if let Some(mouse) = &self.mouse_positions {
+            mouse.reset(clock.is_active_at(at).then_some(at));
+        }
         self.keyboard_filter.reset();
         while self.clicks.try_recv().is_ok() {}
-        while self.movement.try_recv().is_ok() {}
         if let Some(keyboard) = &self.keyboard {
             keyboard.reset();
         }
         self.last_shape = None;
-        self.latest_movement = None;
-        self.pointer_break = false;
         self.push(clock, at, RecordedInput::Reset)
     }
     pub fn begin_slot(&mut self, timestamp_ms: u64) {
@@ -1599,7 +1594,7 @@ impl InputRecorder {
         end: Option<Instant>,
     ) -> Result<()> {
         let now = Instant::now();
-        let generation = self.mouse.generation();
+        let generation = self.mouse.as_ref().map_or(0, MouseHookObserver::generation);
         let key_generation = self
             .keyboard
             .as_ref()
@@ -1675,62 +1670,33 @@ impl InputRecorder {
                 self.push(clock, now, key)?;
             }
         }
-        while let Ok(event) = self.movement.try_recv() {
-            if accept(event.at) {
-                self.pointer_break |= event.position.is_none()
-                    || self
-                        .latest_movement
-                        .as_ref()
-                        .is_some_and(|last| last.continuity != event.continuity);
-                self.latest_movement = Some(event);
+        Ok(())
+    }
+
+    /// Publish every due sample before the next slot changes the viewport.
+    pub fn write_pointer_samples(
+        &mut self,
+        clock: &RecordingClock,
+        through: Duration,
+        stop: Option<Instant>,
+    ) -> Result<()> {
+        if let Some(mouse) = &self.mouse_positions {
+            for sample in mouse.take_through(clock, through, stop) {
+                let projected = self.mouse_projection.observe(
+                    sample,
+                    self.geometry.desktop,
+                    self.geometry.destination,
+                );
+                self.push_at(projected.at_ms, RecordedInput::PointerSample(projected))?;
             }
         }
         Ok(())
     }
-    /// Exactly one coalesced pointer is admitted per output slot. A native
-    /// capture sample wins over hooks; hook timestamps remain useful on macOS.
-    pub fn pointer(
-        &mut self,
-        clock: &RecordingClock,
-        at: Instant,
-        captured: Option<Option<(i32, i32)>>,
-        captured_at_ms: u64,
-    ) -> Result<()> {
-        let continuity = self.latest_movement.as_ref().map_or(0, |m| m.continuity);
-        if self.pointer_break {
-            self.push(
-                clock,
-                at,
-                RecordedInput::Pointer {
-                    position: None,
-                    continuity,
-                    at_ms: captured_at_ms,
-                },
-            )?;
-            self.pointer_break = false;
+
+    pub fn stop_pointer_samples(&mut self) {
+        if let Some(mouse) = &mut self.mouse_positions {
+            mouse.stop();
         }
-        let (position, at_ms) = captured.map_or_else(
-            || {
-                self.latest_movement
-                    .as_ref()
-                    .map_or((None, captured_at_ms), |m| {
-                        (
-                            m.position.map(|p| self.hook_point(p)),
-                            clock.active_elapsed_ms(m.at),
-                        )
-                    })
-            },
-            |p| (p, captured_at_ms),
-        );
-        self.push(
-            clock,
-            at,
-            RecordedInput::Pointer {
-                position,
-                continuity,
-                at_ms,
-            },
-        )
     }
     fn point(&self, point: (i32, i32), source: (u32, u32)) -> (i32, i32) {
         project_canvas_point(point, source, self.geometry.destination)
@@ -1766,6 +1732,13 @@ impl InputRecorder {
                     geometry.destination,
                 )?;
                 self.push(clock, at, RecordedInput::PointerViewport(transform))?;
+                // Admit a newly visible point after replay moves the existing trail.
+                if let Some(sample) = self
+                    .mouse_projection
+                    .recover_clipped(geometry.desktop, geometry.destination)
+                {
+                    self.push(clock, at, RecordedInput::PointerSample(sample))?;
+                }
                 if self.geometry.source != geometry.source
                     || self.geometry.destination != geometry.destination
                     || self.geometry.desktop.width != geometry.desktop.width
@@ -1775,6 +1748,7 @@ impl InputRecorder {
                     self.shapes.clear();
                 }
             } else {
+                self.mouse_projection.clear();
                 self.keyboard_filter.reset();
                 self.last_shape = None;
                 self.shapes.clear();
@@ -1945,6 +1919,139 @@ fn key_record(event: snow_recording_effects::keyboard_overlay::KeyEvent) -> KeyE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_store_keeps_samples_before_viewport_changes_and_stop() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sampled-inputs");
+        let mut config = test_config(directory.path().join("out.mp4"));
+        config.follow_mouse = true;
+        config.region = crate::RecordingRegion::new(-200, 10, 100, 100);
+        let mut input = InputRecorder::new(&config, &path, (200, 200)).unwrap();
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        let at = |ms| origin + Duration::from_millis(ms);
+        input.mouse_positions = Some(MousePositionStream::from_test_positions([
+            (at(8), Some((-175.0, 35.0))),
+            (at(16), Some((-150.0, 35.0))),
+            (at(25), Some((-125.0, 60.0))),
+            (at(26), Some((-115.0, 60.0))),
+        ]));
+        input
+            .write_pointer_samples(&clock, Duration::from_millis(20), None)
+            .unwrap();
+        let mut source = config.region.desktop_rect();
+        source.x += 50.0;
+        input
+            .update_geometry(
+                &clock,
+                at(20),
+                (100, 100),
+                Some(DesktopTransform::new(source, PixelSize::new(100, 100).unwrap()).unwrap()),
+            )
+            .unwrap();
+        input
+            .write_pointer_samples(&clock, Duration::from_millis(26), Some(at(26)))
+            .unwrap();
+        input.finish().unwrap();
+        let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
+        for (ms, expected) in [(8, (50, 50)), (16, (100, 50)), (25, (50, 100))] {
+            if ms == 25 {
+                let viewport = reader.next_event().unwrap().unwrap();
+                assert_eq!(viewport.timestamp_ms, 20);
+                assert!(matches!(viewport.event, RecordedInput::PointerViewport(_)));
+            }
+            let event = reader.next_event().unwrap().unwrap();
+            let RecordedInput::PointerSample(sample) = event.event else {
+                panic!("expected a mouse sample")
+            };
+            assert_eq!(
+                (event.timestamp_ms, sample.at_ms, sample.position),
+                (ms, ms, Some(expected))
+            );
+        }
+        assert!(reader.next_event().unwrap().is_none());
+    }
+
+    #[test]
+    fn follow_mouse_deferred_replays_the_pointer_on_the_first_panned_frame() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("sampled-inputs");
+        let mut config = test_config(directory.path().join("out.mp4"));
+        config.follow_mouse = true;
+        config.region = crate::RecordingRegion::new(0, 0, 100, 100);
+        let size = (100, 100);
+        let mut input = InputRecorder::new(&config, &path, size).unwrap();
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        let at = |ms| origin + Duration::from_millis(ms);
+        input.mouse_positions = Some(MousePositionStream::from_test_positions([(
+            at(30),
+            Some((150.0, 50.0)),
+        )]));
+
+        input
+            .write_pointer_samples(&clock, Duration::from_millis(33), None)
+            .unwrap();
+        input.begin_slot(33);
+        let mut source = config.region.desktop_rect();
+        source.x = 100.0;
+        let transform = DesktopTransform::new(source, PixelSize::new(100, 100).unwrap()).unwrap();
+        input
+            .update_geometry(&clock, at(34), size, Some(transform))
+            .unwrap();
+        let cursor_rgba = [15, 35, 255, 255];
+        for event in [
+            RecordedInput::CursorShape(CursorShapeRecord {
+                shape_id: 1,
+                hotspot_x: 0,
+                hotspot_y: 0,
+                width: 1,
+                height: 1,
+                mode: snow_recording_model::CursorShapeCompositionMode::AlphaBlend,
+                shape_rgba: cursor_rgba.to_vec(),
+            }),
+            RecordedInput::Cursor(CursorFrameRecord {
+                timestamp_ms: 33,
+                x: 60,
+                y: 60,
+                visible: true,
+                shape_id: Some(1),
+            }),
+        ] {
+            input.push(&clock, at(34), event).unwrap();
+        }
+        input.finish().unwrap();
+
+        config.show_cursor = true;
+        config.mouse_highlight_rgba = [255, 255, 0, 128];
+        let mut effects = snow_recording_effects::recorded::RecordedEffects::new(
+            config.render_config(size, PlaybackOverlay::None),
+            size,
+            None,
+        )
+        .unwrap();
+        let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
+        while let Some(event) = reader.next_event().unwrap() {
+            if let RecordedInput::PointerSample(sample) = &event.event
+                && sample.position.is_some()
+            {
+                assert_eq!((event.timestamp_ms, sample.at_ms), (33, 30));
+            }
+            effects.observe(&event).unwrap();
+        }
+        let tiles = effects
+            .render_tiles(snow_recording_model::RenderFrame {
+                timestamp_ms: 33,
+                index: 1,
+                pts: 1,
+                progress: 0.0,
+            })
+            .unwrap();
+        let pixel = |x: usize, y: usize| &tiles[0].pixels[(y * 128 + x) * 4..][..4];
+        assert_eq!(pixel(50, 50), cursor_rgba);
+        assert_ne!(pixel(51, 50), [0; 4]);
+    }
 
     #[test]
     fn follow_mouse_deferred_geometry_preserves_input_and_records_reprojection() {
@@ -2132,6 +2239,7 @@ mod tests {
             format: ExportFormat::Mp4,
             capture_fps: 30,
             output_fps: 30,
+            mouse_effects_fps: 60,
             maximum_width: None,
             maximum_height: None,
             codec: VideoCodec::H264,

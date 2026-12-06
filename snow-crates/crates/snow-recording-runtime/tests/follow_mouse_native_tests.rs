@@ -201,6 +201,7 @@ fn config(path: &Path, initial: (i32, i32)) -> DirectRecordingConfig {
         format: ExportFormat::Mp4,
         capture_fps: 15,
         output_fps: 15,
+        mouse_effects_fps: 60,
         maximum_width: None,
         maximum_height: None,
         codec: VideoCodec::H264,

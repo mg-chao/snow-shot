@@ -1,3 +1,4 @@
+use crate::mouse_position::{MousePositionProjection, MousePositionStream};
 use crate::{ScreenRecorderError, error::Result};
 use snow_core::recording_clock::RecordingClock;
 use snow_macos::input::{InputEvent, InputObserver, InputStatus};
@@ -13,13 +14,13 @@ use snow_recording_effects::{
     mouse_hook::ObservedMouseButton,
     surface::{Surface, Tile, TileSurface},
 };
+use snow_recording_model::PointerSample;
 use std::collections::VecDeque;
-
-mod trail;
-use trail::FrameTrail;
+use std::time::{Duration, Instant};
 
 #[derive(Clone)]
 pub struct NativeEffectsConfig {
+    pub mouse_effects_fps: u32,
     pub click_rgba: [u8; 4],
     pub trail_rgba: [u8; 4],
     pub trail_duration_ms: u64,
@@ -36,6 +37,7 @@ pub struct NativeEffectsConfig {
 impl Default for NativeEffectsConfig {
     fn default() -> Self {
         Self {
+            mouse_effects_fps: crate::DirectRecordingConfig::DEFAULT_MOUSE_EFFECTS_FPS,
             keyboard_filter: Default::default(),
             click_rgba: [64, 160, 255, 220],
             trail_rgba: [255, 64, 80, 230],
@@ -54,6 +56,9 @@ impl Default for NativeEffectsConfig {
 pub(crate) struct Effects {
     input: Option<InputObserver>,
     cursor: Option<snow_macos::cursor::CursorSampler>,
+    mouse_positions: Option<MousePositionStream>,
+    mouse_projection: MousePositionProjection,
+    sampled_cursor: Option<Option<(i32, i32)>>,
     config: NativeEffectsConfig,
     output: PixelSize,
     surface: TileSurface,
@@ -63,7 +68,6 @@ pub(crate) struct Effects {
     show_cursor: bool,
     input_effects: InputEffectsState,
     keyboard_filter: KeyboardFilter,
-    trail: FrameTrail,
     generation: u64,
     status: InputStatus,
     render_policy: snow_recording_model::EffectsConfig,
@@ -104,9 +108,10 @@ impl RenderedEffects {
 
 impl Effects {
     pub fn new(
-        config: NativeEffectsConfig,
+        mut config: NativeEffectsConfig,
         output: PixelSize,
         cursor_mode: snow_media::CursorMode,
+        mouse_effects_fps: u32,
     ) -> Result<Option<Self>> {
         if !snow_recording_model::render::MOUSE_HIGHLIGHT_RADIUS_RANGE
             .contains(&config.highlight_radius)
@@ -115,30 +120,28 @@ impl Effects {
                 "mouse highlight radius must be between 8 and 128 pixels".into(),
             ));
         }
+        if cursor_mode == snow_media::CursorMode::Hidden {
+            config.highlight_rgba = [0; 4];
+        }
         let separate = cursor_mode == snow_media::CursorMode::Separate;
+        let sampling = config.trail || config.highlight_rgba[3] != 0;
         let observing = config.clicks
-            || config.trail
             || config.show_keyboard
             || config.record_mouse_clicks
             || config.record_mouse_scrolling;
-        if !observing && !separate && config.highlight_rgba[3] == 0 {
+        if !observing && !separate && !sampling {
             return Ok(None);
         }
         let input = observing
             .then(|| {
                 InputObserver::start(
                     config.show_keyboard,
-                    config.clicks
-                        || config.trail
-                        || config.record_mouse_clicks
-                        || config.record_mouse_scrolling,
+                    config.clicks || config.record_mouse_clicks || config.record_mouse_scrolling,
                 )
                 .map_err(super::macos::native_error)
             })
             .transpose()?;
-        let cursor = if separate
-            || (cursor_mode != snow_media::CursorMode::Hidden && config.highlight_rgba[3] != 0)
-        {
+        let cursor = if separate {
             let mut sampler = snow_macos::cursor::CursorSampler::default();
             if sampler
                 .sample()
@@ -168,9 +171,12 @@ impl Effects {
                 )
             })
             .transpose()?;
-        Ok(Some(Self::with_sources(
-            config, output, separate, input, cursor, keyboard,
-        )))
+        let mut effects = Self::with_sources(config, output, separate, input, cursor, keyboard);
+        if sampling {
+            effects.mouse_positions = Some(MousePositionStream::start(mouse_effects_fps)?);
+            effects.sampled_cursor = Some(None);
+        }
+        Ok(Some(effects))
     }
 
     fn with_sources(
@@ -184,8 +190,10 @@ impl Effects {
         Self {
             input,
             cursor,
+            mouse_positions: None,
+            mouse_projection: MousePositionProjection::default(),
+            sampled_cursor: None,
             keyboard_filter: KeyboardFilter::default(),
-            trail: FrameTrail::new(),
             input_effects: InputEffectsState::new(config.trail_duration_ms).with_keyboard(keyboard),
             render_policy: snow_recording_model::EffectsConfig {
                 mouse_trail_rgba: if config.trail {
@@ -235,13 +243,32 @@ impl Effects {
         self.held_buttons = [false; 5];
         self.pending_input.clear();
         self.highlight.clear();
-        self.trail.clear();
+        self.mouse_projection.clear();
+        self.sampled_cursor = self.sampled_cursor.map(|_| None);
+        self.last_cursor = None;
         self.keyboard_filter.reset();
         self.input_effects.reset_inputs(now);
         self.dirty = true;
         if let Some(input) = &self.input {
             while input.events.try_recv().is_ok() {}
         }
+    }
+
+    pub fn reset_mouse_sampling(&self, since: Option<Instant>) {
+        if let Some(mouse) = &self.mouse_positions {
+            mouse.reset(since);
+        }
+    }
+
+    fn observe_mouse_position(&mut self, sample: PointerSample) {
+        let output = (self.output.width, self.output.height);
+        if self.config.trail {
+            self.input_effects
+                .observe_pointer_sample(sample, output, output);
+        }
+        let center = sample.highlight_position();
+        let previous = self.sampled_cursor.replace(center).flatten();
+        self.dirty |= self.config.highlight_rgba[3] != 0 && previous != center;
     }
     pub fn highlight_tiles(&self) -> Vec<Tile> {
         self.rendered.highlight.clone()
@@ -254,9 +281,17 @@ impl Effects {
         clock: &RecordingClock,
         transform: DesktopTransform,
         destination: PixelRect,
-        now: u64,
+        through: Duration,
     ) -> Result<(Vec<Tile>, Option<String>)> {
+        let now = through.as_millis() as u64;
         let geometry = (transform, destination);
+        if let Some(mouse) = &self.mouse_positions {
+            let (viewport, rect) = self.last_geometry.unwrap_or(geometry);
+            for sample in mouse.take_through(clock, through, None) {
+                let projected = self.mouse_projection.observe(sample, viewport.source, rect);
+                self.observe_mouse_position(projected);
+            }
+        }
         if self.last_geometry != Some(geometry) {
             if let Some((previous, previous_destination)) = self.last_geometry {
                 let reproject = snow_recording_model::PointerTransform::between(
@@ -267,7 +302,15 @@ impl Effects {
                 )
                 .map_err(|error| ScreenRecorderError::InvalidConfig(error.to_string()))?;
                 self.input_effects.reproject_pointer(reproject, reproject);
-                self.trail.reproject(reproject);
+                if let Some(center) = self.sampled_cursor.as_mut().and_then(Option::as_mut) {
+                    *center = reproject.project(*center);
+                }
+                if let Some(sample) = self
+                    .mouse_projection
+                    .recover_clipped(transform.source, destination)
+                {
+                    self.observe_mouse_position(sample);
+                }
             }
             self.dirty = true;
             self.last_geometry = Some(geometry);
@@ -398,9 +441,6 @@ impl Effects {
                     }
                 }
             }
-            if self.config.trail && matches!(event.kind, 5..=7 | 27) {
-                self.dirty |= self.trail.observe(point, at_ms);
-            }
             if self.config.show_keyboard
                 && let Some(style) = &self.config.keyboard
                 && let Some(event) =
@@ -413,28 +453,32 @@ impl Effects {
                 self.key_event(event.event(at_ms, style));
             }
         }
-        let cursor_shape = if let Some(cursor) = &mut self.cursor {
+        let sampled_cursor = self.sampled_cursor.map(|point| {
+            point.filter(|&(x, y)| {
+                x >= destination.x as i32
+                    && y >= destination.y as i32
+                    && x < (destination.x + destination.width) as i32
+                    && y < (destination.y + destination.height) as i32
+            })
+        });
+        let cursor_shape = if let Some(cursor) = &mut self.cursor
+            && sampled_cursor != Some(None)
+        {
             let sample = cursor.sample().map_err(super::macos::native_error)?;
             let shape = sample.shape.ok_or_else(|| {
                 ScreenRecorderError::UnsupportedFeature(
                     "public system cursor shape became unavailable".into(),
                 )
             })?;
-            project(sample.x, sample.y, transform, destination).map(|(x, y)| (x, y, shape))
+            sampled_cursor
+                .unwrap_or_else(|| project(sample.x, sample.y, transform, destination))
+                .map(|(x, y)| (x, y, shape))
         } else {
             None
         };
         if self.last_cursor != cursor_shape {
             self.dirty = true;
             self.last_cursor = cursor_shape;
-        }
-        if self.config.trail {
-            self.trail.advance(
-                &mut self.input_effects,
-                (self.output.width, self.output.height),
-                (self.output.width, self.output.height),
-                now,
-            );
         }
         let animating = self
             .input_effects
@@ -444,10 +488,12 @@ impl Effects {
         }
         self.surface.clear();
         self.highlight.clear();
-        if let Some((x, y, _)) = &self.last_cursor {
+        if let Some(center) =
+            sampled_cursor.unwrap_or_else(|| self.last_cursor.as_ref().map(|&(x, y, _)| (x, y)))
+        {
             snow_recording_effects::mouse_effects::draw_highlight_to(
                 &mut self.highlight,
-                (*x, *y),
+                center,
                 self.config.highlight_rgba,
                 false,
                 self.config.highlight_radius,
@@ -536,16 +582,7 @@ pub(crate) fn project(
     transform: DesktopTransform,
     destination: PixelRect,
 ) -> Option<(i32, i32)> {
-    let r = transform.source;
-    if !x.is_finite() || !y.is_finite() || x < r.x || y < r.y || x >= r.right() || y >= r.bottom() {
-        return None;
-    }
-    Some((
-        (f64::from(destination.x) + (x - r.x) / r.width * f64::from(destination.width)).floor()
-            as i32,
-        (f64::from(destination.y) + (y - r.y) / r.height * f64::from(destination.height)).floor()
-            as i32,
-    ))
+    crate::mouse_position::project(x, y, transform.source, destination)
 }
 #[cfg(test)]
 mod tests {
@@ -594,15 +631,21 @@ mod tests {
             y: 64,
             button: ObservedMouseButton::Left,
         });
-        effects.draw(&clock, transform, destination, 617).unwrap();
+        effects
+            .draw(&clock, transform, destination, Duration::from_millis(617))
+            .unwrap();
         let mut moved = transform;
         moved.source.x += 50.0;
-        let (_, interruption) = effects.draw(&clock, moved, destination, 634).unwrap();
+        let (_, interruption) = effects
+            .draw(&clock, moved, destination, Duration::from_millis(634))
+            .unwrap();
         assert!(interruption.is_none());
         assert!(effects.held_buttons[0]);
         let click = effects.input_effects.clicks.front().unwrap();
         assert_eq!((click.timestamp_ms, click.x, click.y), (600, 50, 64));
-        effects.draw(&clock, moved, destination, 651).unwrap();
+        effects
+            .draw(&clock, moved, destination, Duration::from_millis(651))
+            .unwrap();
         assert_eq!(effects.input_effects.clicks.front().unwrap().x, 50);
     }
 
@@ -612,7 +655,7 @@ mod tests {
         for now in [0, 17, 34, 100, 500] {
             assert!(
                 effects
-                    .draw(&clock, transform, destination, now)
+                    .draw(&clock, transform, destination, Duration::from_millis(now))
                     .unwrap()
                     .0
                     .is_empty()
@@ -627,7 +670,7 @@ mod tests {
         });
         assert!(
             !effects
-                .draw(&clock, transform, destination, 617)
+                .draw(&clock, transform, destination, Duration::from_millis(617))
                 .unwrap()
                 .0
                 .is_empty()
@@ -636,7 +679,7 @@ mod tests {
         assert!(visible_revision > 0);
         assert!(
             effects
-                .draw(&clock, transform, destination, 2000)
+                .draw(&clock, transform, destination, Duration::from_millis(2000))
                 .unwrap()
                 .0
                 .is_empty()
@@ -646,7 +689,7 @@ mod tests {
         for now in [2017, 2034, 3000] {
             assert!(
                 effects
-                    .draw(&clock, transform, destination, now)
+                    .draw(&clock, transform, destination, Duration::from_millis(now))
                     .unwrap()
                     .0
                     .is_empty()
@@ -678,12 +721,20 @@ mod tests {
                 if reset {
                     effects.reset(now);
                 }
-                effects.dirty |= effects.trail.observe(position, now);
+                effects.observe_mouse_position(PointerSample {
+                    position,
+                    at_ms: now,
+                    cursor_visible: true,
+                    break_before: false,
+                });
             }
             reference.dirty = true;
-            let actual = cached.draw(&clock, transform, destination, now).unwrap().0;
+            let actual = cached
+                .draw(&clock, transform, destination, Duration::from_millis(now))
+                .unwrap()
+                .0;
             let expected = reference
-                .draw(&clock, transform, destination, now)
+                .draw(&clock, transform, destination, Duration::from_millis(now))
                 .unwrap()
                 .0;
             assert_eq!(actual.len(), expected.len(), "{now}");
@@ -692,6 +743,77 @@ mod tests {
                 assert_eq!(actual.pixels, expected.pixels, "{now}");
             }
         }
+    }
+
+    #[test]
+    fn one_video_slot_renders_every_due_mouse_position() {
+        let (mut effects, clock, transform, destination) = effects_fixture();
+        let (mut reference, _, _, _) = effects_fixture();
+        let (mut coalesced, _, _, _) = effects_fixture();
+        let positions = [
+            (5, (20, 32)),
+            (14, (130, 32)),
+            (22, (130, 96)),
+            (47, (220, 96)),
+        ];
+        effects.mouse_positions = Some(MousePositionStream::from_test_positions(positions.map(
+            |(ms, (x, y))| {
+                (
+                    clock.started_at() + Duration::from_millis(ms),
+                    Some((f64::from(x), f64::from(y))),
+                )
+            },
+        )));
+        for (index, &(at_ms, point)) in positions[..3].iter().enumerate() {
+            let sample = PointerSample {
+                position: Some(point),
+                at_ms,
+                cursor_visible: true,
+                break_before: false,
+            };
+            reference.observe_mouse_position(sample);
+            if index != 1 {
+                coalesced.observe_mouse_position(sample);
+            }
+        }
+        let through = Duration::from_millis(41);
+        let layers = |effects: &mut Effects| {
+            effects
+                .draw(&clock, transform, destination, through)
+                .unwrap()
+                .0
+                .into_iter()
+                .map(|tile| (tile.x, tile.y, tile.pixels))
+                .collect::<Vec<_>>()
+        };
+        let rendered = layers(&mut effects);
+        assert!(!rendered.is_empty());
+        assert_eq!(rendered, layers(&mut reference));
+        assert_ne!(rendered, layers(&mut coalesced));
+        assert_eq!(effects.sampled_cursor, Some(Some((130, 96))));
+    }
+
+    #[test]
+    fn native_pan_recovers_a_pointer_clipped_by_the_previous_viewport() {
+        let (mut effects, clock, transform, destination) = effects_fixture();
+        effects.config.highlight_rgba = [255, 255, 0, 128];
+        effects.mouse_positions = Some(MousePositionStream::from_test_positions([(
+            clock.started_at() + Duration::from_millis(10),
+            Some((300.0, 64.0)),
+        )]));
+        effects
+            .draw(&clock, transform, destination, Duration::from_millis(17))
+            .unwrap();
+        assert!(effects.highlight_tiles().is_empty());
+
+        let mut source = transform.source;
+        source.x = 256.0;
+        let panned = DesktopTransform::new(source, transform.output).unwrap();
+        effects
+            .draw(&clock, panned, destination, Duration::from_millis(34))
+            .unwrap();
+        assert_eq!(effects.sampled_cursor, Some(Some((44, 64))));
+        assert!(!effects.highlight_tiles().is_empty());
     }
 
     #[test]

@@ -2366,6 +2366,14 @@ bool RecordingSettings::setFrameRate(int frameRate) const {
     return cache().setValue(QStringLiteral("screen_recording/frame_rate"), frameRate);
 }
 
+int RecordingSettings::mouseEffectsFrameRate() const {
+    return cache().value(QStringLiteral("screen_recording/mouse_effects_frame_rate")).toInt();
+}
+
+bool RecordingSettings::setMouseEffectsFrameRate(int frameRate) const {
+    return cache().setValue(QStringLiteral("screen_recording/mouse_effects_frame_rate"), frameRate);
+}
+
 QString RecordingSettings::animatedImageClarity() const {
     return cache().value(QStringLiteral("screen_recording/animated_image_clarity")).toString();
 }

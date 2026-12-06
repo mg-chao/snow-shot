@@ -29,7 +29,8 @@ pub(super) fn prepare(
     if !config.excluded_windows.is_empty() || !config.excluded_processes.is_empty() {
         return Ok(None);
     }
-    let Some((capture, observation)) = prepare_capture(config, true, diagnostics)? else {
+    let Some((capture, observation)) = prepare_capture(config, config.show_cursor, diagnostics)?
+    else {
         return Ok(None);
     };
     let device = capture.device().clone();
@@ -63,7 +64,7 @@ pub(super) fn recover(
     capture.stop();
     encoder.recover_to_software(reason)?;
     canvas.take();
-    *capture = crate::direct::capture::DirectCapture::cpu(config, true)?;
+    *capture = crate::direct::capture::DirectCapture::cpu(config, config.show_cursor)?;
     if paused {
         capture.pause();
     }

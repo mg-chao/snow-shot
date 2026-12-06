@@ -155,6 +155,7 @@ pub(crate) fn run() -> Result<()> {
         format: ExportFormat::Mp4,
         capture_fps: fps,
         output_fps: fps,
+        mouse_effects_fps: 60,
         maximum_width: output_size.map(|size| size.0),
         maximum_height: output_size.map(|size| size.1),
         codec: VideoCodec::H264,

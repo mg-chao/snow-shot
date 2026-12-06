@@ -337,21 +337,23 @@ impl GpuVisualCompositor {
         // CPU rasterization and camera conversion never hold the shared D3D
         // immediate-context lock needed by capture and hardware encoding.
         let source_size = frame.dimensions();
-        state.update_pointer_viewport(frame.metadata().capture_transform(), source_size)?;
+        state.update_pointer_viewport(config, frame.metadata().capture_transform(), source_size)?;
         self.tiles.clear();
         state
             .input_effects
             .trail
             .set_lifetime_ms(config.mouse_trail_duration_ms);
         if config.mouse_trail_rgba[3] != 0 {
-            state.input_effects.trail.observe(
-                cursor
-                    .filter(|cursor| cursor.visible)
-                    .map(|cursor| (cursor.x, cursor.y)),
-                source_size,
-                self.size,
-                timestamp,
-            );
+            if state.sampled_highlight.is_none() {
+                state.input_effects.trail.observe(
+                    cursor
+                        .filter(|cursor| cursor.visible)
+                        .map(|cursor| (cursor.x, cursor.y)),
+                    source_size,
+                    self.size,
+                    timestamp,
+                );
+            }
             state
                 .input_effects
                 .trail
@@ -475,18 +477,12 @@ impl GpuVisualCompositor {
         }
         if config.show_cursor
             && config.mouse_highlight_rgba[3] != 0
-            && let Some(sample) = cursor.filter(|c| {
-                c.visible
-                    && c.x >= 0
-                    && c.y >= 0
-                    && c.x < source_size.0 as i32
-                    && c.y < source_size.1 as i32
-            })
+            && let Some((x, y)) = state.highlight_position(cursor, source_size)
         {
             self.cursor_renderer.highlight(
                 &background,
                 &self.scratch[index],
-                scale_point(sample.x, sample.y, source_size, self.size),
+                scale_point(x, y, source_size, self.size),
                 config.mouse_highlight_rgba,
                 config.mouse_highlight_radius,
             )?;
@@ -508,16 +504,19 @@ impl GpuVisualCompositor {
             index = 1 - index;
         }
         if config.show_cursor
-            && let Some(cursor) = cursor
+            && let Some(mut cursor) = cursor.cloned()
         {
-            let shape = resolve_cursor_shape(&mut state.cursor_shape, cursor).cloned();
+            if config.mouse_highlight_rgba[3] != 0 {
+                state.align_cursor_with_highlight(&mut cursor);
+            }
+            let shape = resolve_cursor_shape(&mut state.cursor_shape, &cursor).cloned();
             if cursor.visible
                 && let Some(shape) = shape
             {
                 self.overlay_upload_bytes += self.cursor_renderer.cursor(
                     &background,
                     &self.scratch[index],
-                    cursor,
+                    &cursor,
                     &shape,
                     source_size,
                 )?;
@@ -866,6 +865,7 @@ mod tests {
             format: ExportFormat::Mp4,
             capture_fps: 30,
             output_fps: 30,
+            mouse_effects_fps: 60,
             maximum_width: None,
             maximum_height: None,
             codec: VideoCodec::H264,
