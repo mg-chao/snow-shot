@@ -25,6 +25,8 @@ class NativeWindowMonitor {
 
 class NativeWindowPresentation {
   public:
+    // Native placement can fail outside an explicit present() call.
+    std::function<void()> presentationLost;
     virtual ~NativeWindowPresentation() = default;
     // Compositor thumbnails need no frames. Texture presenters consume immutable
     // native leases; CPU pixels are materialized only for explicit image actions.

@@ -546,12 +546,12 @@ void McpMediaService::request(const ScreenshotMcpRequest& r,
         reply({}, QStringLiteral("unavailable"));
         return;
     }
-    const auto current = [&](const QJsonObject& state) {
-        if (!r.expectedRevision) {
+    const auto current = [expected = r.expectedRevision, reply](const QJsonObject& state) {
+        if (!expected) {
             reply(state, QStringLiteral("revision_required"));
             return false;
         }
-        if (*r.expectedRevision !=
+        if (*expected !=
             static_cast<quint64>(state.value(QStringLiteral("revision")).toInteger())) {
             reply(state, QStringLiteral("stale_revision"));
             return false;
@@ -712,10 +712,27 @@ void McpMediaService::request(const ScreenshotMcpRequest& r,
         return;
     }
     if (r.method == QStringLiteral("snow_shot_pinned_update")) {
-        QString error;
-        const bool ok =
-            window->automationUpdate(p.value(QStringLiteral("properties")).toObject(), &error);
-        reply(s.pinState(id), ok ? QString() : error);
+        const auto properties = p.value(QStringLiteral("properties")).toObject();
+        const QString key = QString::number(r.connectionId) + u':' + r.requestId;
+        s.cancellations.insert(key, [reply] { reply({}, QStringLiteral("cancelled")); });
+        const auto finishUpdate = [guard, window = QPointer(window), currentRequest, current, reply,
+                                   id, properties](QImage frame, QString error) {
+            if (!guard || !currentRequest())
+                return;
+            auto& service = *guard->m_impl;
+            const auto state = service.pinState(id);
+            if (!window || service.groups.liveWindow(id) != window) {
+                reply(state, QStringLiteral("window_closed"));
+                return;
+            }
+            if (!current(state))
+                return;
+            if (error.isEmpty())
+                static_cast<void>(window->automationUpdate(properties, &error, frame));
+            if (guard && currentRequest())
+                reply(guard->m_impl->pinState(id), error);
+        };
+        window->prepareAutomationUpdate(properties, finishUpdate);
         return;
     }
     if (r.method == QStringLiteral("snow_shot_pinned_action")) {

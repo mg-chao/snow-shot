@@ -114,6 +114,8 @@ class ScreenshotExportSource final {
     // once on that same thread; receiver destruction may retire its callback. Freeze mutable
     // UI state before construction; the loader must not hand live widgets to a worker.
     using ImageLoader = std::function<bool(QObject*, std::function<void(QImage)>)>;
+    using ImageResultLoader =
+        std::function<bool(QObject*, std::function<void(ScreenshotExportImageResult)>)>;
     // These synchronous callbacks run on export workers. Captured sources/row readers must
     // own their immutable inputs and remain valid until execution actually retires, including
     // after cancellation. They must not access GUI objects or artifact/cache request APIs.
@@ -147,6 +149,11 @@ class ScreenshotExportSource final {
                       std::optional<ScreenshotClipboardPlacement> placement = {},
                       std::optional<ScreenshotClipboardAppearance> appearance = {});
     [[nodiscard]] static ScreenshotExportSource
+    fromDeferredImageResult(ImageResultLoader loader, ImagePreparation preparation,
+                            std::function<qint64(QSize)> workingBytes,
+                            std::optional<ScreenshotClipboardPlacement> placement = {},
+                            std::optional<ScreenshotClipboardAppearance> appearance = {});
+    [[nodiscard]] static ScreenshotExportSource
     fromProducer(ImageProducer producer, RowSourceFactory rowSourceFactory = {},
                  std::optional<ScreenshotClipboardPlacement> placement = {},
                  std::optional<ScreenshotClipboardAppearance> appearance = {});
@@ -170,7 +177,7 @@ class ScreenshotExportSource final {
     [[nodiscard]] bool isValid() const;
 
   private:
-    ImageLoader m_imageLoader;
+    ImageResultLoader m_imageLoader;
     ImageProducer m_imageProducer;
     ImagePreparation m_loadedImagePreparation;
     std::function<qint64(QSize)> m_loadedImageWorkingBytes;

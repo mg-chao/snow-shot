@@ -134,7 +134,10 @@ class WindowsLiveWindow final : public live_window_detail::NativeWindowMonitor {
 class WindowsLivePresentation final : public live_window_detail::NativeWindowPresentation {
   public:
     explicit WindowsLivePresentation(const LiveWindowTarget& target)
-        : m_surface(hwnd(target.nativeId)) {}
+        : m_surface(hwnd(target.nativeId), [this] {
+              if (presentationLost)
+                  presentationLost();
+          }) {}
     bool present(const LiveWindowPresentation& presentation, const QRectF& crop,
                  const QRect& sourceBounds, QString* error) override {
         if (m_surface.present(presentation, crop, sourceBounds))

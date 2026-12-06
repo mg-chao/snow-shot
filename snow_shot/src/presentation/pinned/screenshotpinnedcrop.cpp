@@ -335,6 +335,12 @@ void ScreenshotPinnedWindow::cancelCropPreparation() {
 void ScreenshotPinnedWindow::applyCrop() {
     if (!cropActionsAllowed())
         return;
+    if (isLiveWindow() && m_originalImage.isNull()) {
+        const QRect pixels = crop_geometry::pixelBounds(*m_cropRect, m_originalPixelSize);
+        if (!pixels.isEmpty())
+            commitPreparedCrop(pixels, {}, {}, m_imageTransform, {}, false);
+        return;
+    }
     if (m_originalImage.isNull()) {
         requestMaterializedImage([this, generation = m_contentReplacementGeneration](bool ready) {
             if (ready && generation == m_contentReplacementGeneration)
@@ -500,6 +506,7 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
                    previous.y() + previous.height() * pixels.y() / m_originalPixelSize.height(),
                    previous.width() * pixels.width() / m_originalPixelSize.width(),
                    previous.height() * pixels.height() / m_originalPixelSize.height());
+        m_pendingLiveTransform.reset();
         ++m_liveFrameGeneration;
     }
     m_cropRect.reset();
@@ -522,7 +529,7 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     m_formattedTextAvailable = false;
     m_formattedTextDevicePixelRatio = 1;
     m_originalImage = original;
-    m_originalPixelSize = original.size();
+    m_originalPixelSize = original.isNull() ? pixels.size() : original.size();
     m_ocrSupported = screenshotOcrImageWithinPixelLimit(m_originalPixelSize);
     m_transformedImage = isLiveWindow() && !transform.isIdentity() ? QImage() : transformed;
     m_imageTransform = transform;

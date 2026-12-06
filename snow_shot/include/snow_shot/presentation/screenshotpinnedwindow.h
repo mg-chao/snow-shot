@@ -313,7 +313,11 @@ class ScreenshotPinnedWindow final : public QWidget {
     }
     [[nodiscard]] QJsonObject automationState() const;
     [[nodiscard]] bool blocksMemoryTrimming() const;
-    [[nodiscard]] bool automationUpdate(const QJsonObject& properties, QString* error);
+    // Prepare any live pixels before the caller rechecks its revision and applies the update.
+    void prepareAutomationUpdate(const QJsonObject& properties,
+                                 std::function<void(QImage, QString)> completion);
+    [[nodiscard]] bool automationUpdate(const QJsonObject& properties, QString* error,
+                                        const QImage& liveFrame = {});
     [[nodiscard]] bool automationAction(const QString& action);
     [[nodiscard]] QJsonObject automationEdit(const QString& action, const QJsonObject& payload,
                                              QString* error);
@@ -391,6 +395,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     quint64 m_liveFrameGeneration = 0;
     bool m_livePresentationUpdatePending = false;
     bool m_liveNativePresentation = false;
+    bool m_livePresentationConnected = false;
+    std::optional<QTransform> m_pendingLiveTransform;
+    int m_pendingLiveQuarterTurns = 0;
     bool m_liveSnapshotPending = false;
     friend class snow_shot::presentation::PinnedWindowSelectionController;
 
@@ -499,6 +506,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool initializeLivePresentation(QString* error = nullptr);
     void scheduleLivePresentation();
     bool synchronizeLivePresentation(QString* error = nullptr);
+    bool commitLiveTransform(const QTransform& transform, int quarterTurns);
+    void requestLiveTransformFrame();
     void updateLiveState();
     void queueLiveFrame(QImage frame);
     void installLiveFrame(QImage original);
@@ -744,7 +753,8 @@ class ScreenshotPinnedWindow final : public QWidget {
                            ScreenshotClipboardService::PublicationId publicationId);
     bool applyImageOperation(const QTransform& operation, int quarterTurnDelta = 0);
     bool resetImageTransform();
-    bool applyImageTransform(const QTransform& transform, int quarterTurns);
+    bool applyImageTransform(const QTransform& transform, int quarterTurns,
+                             const QImage* preparedLiveFrame = nullptr);
     bool commitImageTransformGeometry(const QTransform& transform, int quarterTurns);
     void commitPreparedAnimationTransform(const QTransform& transform, int quarterTurns,
                                           QImage original, QImage transformed, int frameIndex,
@@ -752,7 +762,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     [[nodiscard]] QRect imageTransformGeometry(int quarterTurns) const;
     void rebuildTransformedImage(QRectF displayedCanvas);
     bool canScaleContent() const;
-    const char* applyAutomationGeometry(const QJsonObject& properties, bool& exitEditing);
+    const char* validateAutomationUpdate(const QJsonObject& properties);
+    const char* applyAutomationGeometry(const QJsonObject& properties, bool& exitEditing,
+                                        const QImage& liveFrame);
     bool applyScale(double percent, std::optional<QPointF> nativeCursor = {},
                     bool exitingRecognition = false);
     void applyPointerScale(double percent, const QPointF& nativeCursor);

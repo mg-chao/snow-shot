@@ -306,11 +306,8 @@ ScreenshotExportSource
 ScreenshotExportSource::fromImageLoader(ImageLoader loader,
                                         std::optional<ScreenshotClipboardPlacement> placement,
                                         std::optional<ScreenshotClipboardAppearance> appearance) {
-    ScreenshotExportSource source;
-    source.m_imageLoader = std::move(loader);
-    source.m_clipboardPlacement = std::move(placement);
-    source.m_clipboardAppearance = std::move(appearance);
-    return source;
+    return fromDeferredImage(std::move(loader), {}, {}, std::move(placement),
+                             std::move(appearance));
 }
 
 ScreenshotExportSource
@@ -318,7 +315,28 @@ ScreenshotExportSource::fromDeferredImage(ImageLoader loader, ImagePreparation p
                                           std::function<qint64(QSize)> workingBytes,
                                           std::optional<ScreenshotClipboardPlacement> placement,
                                           std::optional<ScreenshotClipboardAppearance> appearance) {
-    auto source = fromImageLoader(std::move(loader), std::move(placement), std::move(appearance));
+    ImageResultLoader loadResult;
+    if (loader) {
+        loadResult = [loader = std::move(loader)](QObject* receiver, auto complete) {
+            return loader(receiver, [complete = std::move(complete)](QImage image) {
+                complete({std::move(image), {}});
+            });
+        };
+    }
+    return fromDeferredImageResult(std::move(loadResult), std::move(preparation),
+                                   std::move(workingBytes), std::move(placement),
+                                   std::move(appearance));
+}
+
+ScreenshotExportSource ScreenshotExportSource::fromDeferredImageResult(
+    ImageResultLoader loader, ImagePreparation preparation,
+    std::function<qint64(QSize)> workingBytes,
+    std::optional<ScreenshotClipboardPlacement> placement,
+    std::optional<ScreenshotClipboardAppearance> appearance) {
+    ScreenshotExportSource source;
+    source.m_imageLoader = std::move(loader);
+    source.m_clipboardPlacement = std::move(placement);
+    source.m_clipboardAppearance = std::move(appearance);
     source.m_loadedImagePreparation = std::move(preparation);
     source.m_loadedImageWorkingBytes = std::move(workingBytes);
     return source;
@@ -991,14 +1009,15 @@ void ScreenshotExportArtifact::startImage() {
         return;
     }
     if (m_impl->source.m_imageLoader) {
-        const bool scheduled = m_impl->source.m_imageLoader(this, [guarded](QImage image) mutable {
-            if (guarded && !guarded->isCancelled()) {
-                if (guarded->m_impl->source.m_loadedImagePreparation && !image.isNull())
-                    guarded->prepareLoadedImage(std::move(image));
-                else
-                    guarded->completeImage({std::move(image), {}});
-            }
-        });
+        const bool scheduled =
+            m_impl->source.m_imageLoader(this, [guarded](ScreenshotExportImageResult result) {
+                if (guarded && !guarded->isCancelled()) {
+                    if (guarded->m_impl->source.m_loadedImagePreparation && result.succeeded())
+                        guarded->prepareLoadedImage(std::move(result.image));
+                    else
+                        guarded->completeImage(std::move(result));
+                }
+            });
         if (!scheduled) {
             completeImage(
                 {{}, QStringLiteral("The screenshot image request could not be started")});

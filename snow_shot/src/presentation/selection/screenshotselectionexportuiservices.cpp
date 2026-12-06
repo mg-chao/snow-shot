@@ -1292,7 +1292,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedDocument(const QImage& ba
 bool ScreenshotSelectionExportUiServices::presentLiveWindow(
     std::shared_ptr<snow_shot::presentation::LiveWindowSource> source, QScreen* screen,
     const QRect& nativeGeometry, const QSize& initialWindowSize, PinnedCompletion completion) {
-    if (!source || source->initialFrame().isNull() || !screen || !nativeGeometry.isValid())
+    if (!source || !screen || !nativeGeometry.isValid())
         return false;
     auto* window = m_windowPool ? m_windowPool->acquire(screen) : nullptr;
     if (!window)
