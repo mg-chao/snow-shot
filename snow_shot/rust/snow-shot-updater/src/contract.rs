@@ -1,13 +1,11 @@
 use crate::error::{Result, UpdateError, require};
 use crate::fsutil;
 use base64::Engine;
-use rsa::BigUint;
-use rsa::RsaPublicKey;
-use rsa::pss::Pss;
+use rsa::sha2::Sha256;
+use rsa::{BoxedUint, PublicKey};
 use semver::{BuildMetadata, Version};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
 use time::OffsetDateTime;
@@ -289,14 +287,14 @@ pub fn verify_release_for_platform(
         "invalid_release_public_key",
         "Invalid release public key",
     )?;
-    let public_key = RsaPublicKey::new(
-        BigUint::from_bytes_be(&modulus),
-        BigUint::from_bytes_be(&exponent),
+    let public_key = PublicKey::new(
+        BoxedUint::from_be_slice_vartime(&modulus),
+        BoxedUint::from_be_slice_vartime(&exponent),
     )
     .map_err(|_| UpdateError::new("invalid_release_public_key", "Invalid release public key"))?;
-    let digest = Sha256::digest(&payload);
+    // pss_verify requires a salt of the hash output length (32 bytes for SHA-256).
     public_key
-        .verify(Pss::new_with_salt::<Sha256>(32), &digest, &signature)
+        .pss_verify::<Sha256>(&payload, &signature)
         .map_err(|_| {
             UpdateError::new(
                 "release_signature_invalid",
@@ -426,10 +424,12 @@ pub fn verify_release_file_for_platform(path: &Path, platform: &str) -> Result<U
 pub(crate) mod tests {
     use super::*;
     use proptest::prelude::*;
-    use rand::rngs::OsRng;
-    use rsa::RsaPrivateKey;
+    use rand::{SeedableRng, rngs::ChaCha8Rng};
+    use rsa::sha2::Digest;
     use rsa::traits::PublicKeyParts;
+    use rsa::{PrivateKey, Pss};
     use serde_json::json;
+    use std::sync::OnceLock;
 
     fn file(path: &str) -> Value {
         json!({"path": path, "size": 0, "sha256": "0".repeat(64)})
@@ -488,8 +488,8 @@ pub(crate) mod tests {
 
     #[test]
     fn offline_verification_is_explicit_and_operational_verification_is_architecture_bound() {
-        let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
-        let trusted = trusted_key(&private, None);
+        let private = test_signing_key();
+        let trusted = trusted_key(private, None);
         for platform in ["windows-x64", "windows-arm64"] {
             let mut payload = valid_payload();
             payload["platform"] = json!(platform);
@@ -501,7 +501,7 @@ pub(crate) mod tests {
                         .replace(crate::edition::PLATFORM, platform)
                 );
             }
-            let signed = sign_payload(&payload, &private, 32);
+            let signed = sign_payload(&payload, private, 32);
             assert!(verify_release_for_platform(&signed, Some(&trusted), platform).is_ok());
             assert_eq!(
                 verify_release(&signed, Some(&trusted)).is_ok(),
@@ -517,26 +517,33 @@ pub(crate) mod tests {
         assert!(verify_release_for_platform(b"{}", Some(&trusted), "macos-arm64").is_err());
     }
 
-    pub(crate) fn trusted_key(private: &RsaPrivateKey, exponent: Option<Vec<u8>>) -> Vec<u8> {
+    pub(crate) fn test_signing_key() -> &'static PrivateKey {
+        static KEY: OnceLock<PrivateKey> = OnceLock::new();
+        // Reproducible test-only key, never part of the updater's trust store.
+        KEY.get_or_init(|| PrivateKey::new(&mut ChaCha8Rng::seed_from_u64(0), 3072).unwrap())
+    }
+
+    pub(crate) fn trusted_key(private: &PrivateKey, exponent: Option<&[u8]>) -> Vec<u8> {
         let public = private.to_public_key();
+        let public_exponent = public.e_bytes();
         serde_json::to_vec(&json!({"keys":[{
             "id":"test",
-            "modulus":base64::engine::general_purpose::STANDARD.encode(public.n().to_bytes_be()),
-            "exponent":base64::engine::general_purpose::STANDARD.encode(exponent.unwrap_or_else(|| public.e().to_bytes_be()))
+            "modulus":base64::engine::general_purpose::STANDARD.encode(public.n_bytes()),
+            "exponent":base64::engine::general_purpose::STANDARD.encode(exponent.unwrap_or(&public_exponent))
         }]}))
         .unwrap()
     }
 
     pub(crate) fn sign_payload(
         payload: &Value,
-        private: &RsaPrivateKey,
+        private: &PrivateKey,
         salt_length: usize,
     ) -> Vec<u8> {
         let payload = serde_json::to_vec(payload).unwrap();
         let signature = private
             .sign_with_rng(
-                &mut OsRng,
-                Pss::new_with_salt::<Sha256>(salt_length),
+                &mut ChaCha8Rng::seed_from_u64(1),
+                Pss::<Sha256>::new_with_salt(salt_length),
                 &Sha256::digest(&payload),
             )
             .unwrap();
@@ -617,10 +624,10 @@ pub(crate) mod tests {
 
     #[test]
     fn rsa_pss_envelope_enforces_key_payload_and_exact_salt() {
-        let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
-        let trusted = trusted_key(&private, None);
+        let private = test_signing_key();
+        let trusted = trusted_key(private, None);
         let payload = valid_payload();
-        let envelope = sign_payload(&payload, &private, 32);
+        let envelope = sign_payload(&payload, private, 32);
         let release = verify_release(&envelope, Some(&trusted)).unwrap();
         assert_eq!(release.version, "2.0.0");
         assert_eq!(
@@ -635,7 +642,7 @@ pub(crate) mod tests {
             "snow-shot-mini"
         });
         assert_eq!(
-            verify_release(&sign_payload(&other_product, &private, 32), Some(&trusted))
+            verify_release(&sign_payload(&other_product, private, 32), Some(&trusted))
                 .unwrap_err()
                 .code,
             "update_product_mismatch"
@@ -644,14 +651,14 @@ pub(crate) mod tests {
             let mut unbound = payload.clone();
             unbound.as_object_mut().unwrap().remove("product");
             assert_eq!(
-                verify_release(&sign_payload(&unbound, &private, 32), Some(&trusted))
+                verify_release(&sign_payload(&unbound, private, 32), Some(&trusted))
                     .unwrap_err()
                     .code,
                 "update_product_mismatch"
             );
         }
 
-        let wrong_salt = sign_payload(&payload, &private, 20);
+        let wrong_salt = sign_payload(&payload, private, 20);
         assert_eq!(
             verify_release(&wrong_salt, Some(&trusted))
                 .unwrap_err()
@@ -659,7 +666,7 @@ pub(crate) mod tests {
             "release_signature_invalid"
         );
 
-        let wrong_key = trusted_key(&private, Some(vec![3]));
+        let wrong_key = trusted_key(private, Some(&[3]));
         assert_eq!(
             verify_release(&envelope, Some(&wrong_key))
                 .unwrap_err()
@@ -678,6 +685,19 @@ pub(crate) mod tests {
             "release_signature_invalid"
         );
 
+        let mut changed: Value = serde_json::from_slice(&envelope).unwrap();
+        let signature = decode_base64(changed.get("signature")).unwrap();
+        let with_extra_byte = [&[0][..], signature.as_slice()].concat();
+        for invalid in [&signature[1..], &with_extra_byte] {
+            changed["signature"] = json!(base64::engine::general_purpose::STANDARD.encode(invalid));
+            assert_eq!(
+                verify_release(&serde_json::to_vec(&changed).unwrap(), Some(&trusted))
+                    .unwrap_err()
+                    .code,
+                "release_signature_invalid"
+            );
+        }
+
         let malformed = br#"{"schema":1,"keyId":"test","payload":"%%%","signature":"%%%"}"#;
         assert_eq!(
             verify_release(malformed, Some(&trusted)).unwrap_err().code,
@@ -693,19 +713,19 @@ pub(crate) mod tests {
 
     #[test]
     fn signed_release_rejects_schema_platform_and_package_mutations() {
-        let private = RsaPrivateKey::new(&mut OsRng, 3072).unwrap();
-        let trusted = trusted_key(&private, None);
+        let private = test_signing_key();
+        let trusted = trusted_key(private, None);
 
         let mut payload = valid_payload();
         payload["platform"] = Value::String("macos-arm64".to_owned());
         let error =
-            verify_release(&sign_payload(&payload, &private, 32), Some(&trusted)).unwrap_err();
+            verify_release(&sign_payload(&payload, private, 32), Some(&trusted)).unwrap_err();
         assert_eq!(error.code, "unsupported_update_release");
 
         let mut payload = valid_payload();
         payload["schema"] = Value::from(2);
         assert_eq!(
-            verify_release(&sign_payload(&payload, &private, 32), Some(&trusted))
+            verify_release(&sign_payload(&payload, private, 32), Some(&trusted))
                 .unwrap_err()
                 .code,
             "unsupported_update_release"
@@ -714,7 +734,7 @@ pub(crate) mod tests {
         let mut payload = valid_payload();
         payload["packages"].as_array_mut().unwrap().pop();
         assert_eq!(
-            verify_release(&sign_payload(&payload, &private, 32), Some(&trusted))
+            verify_release(&sign_payload(&payload, private, 32), Some(&trusted))
                 .unwrap_err()
                 .code,
             "incomplete_windows_release"
@@ -723,7 +743,7 @@ pub(crate) mod tests {
         let mut payload = valid_payload();
         payload["packages"][if crate::edition::MINI { 2 } else { 4 }]["variant"] =
             Value::String("online".to_owned());
-        assert!(verify_release(&sign_payload(&payload, &private, 32), Some(&trusted)).is_err());
+        assert!(verify_release(&sign_payload(&payload, private, 32), Some(&trusted)).is_err());
     }
 
     proptest! {
