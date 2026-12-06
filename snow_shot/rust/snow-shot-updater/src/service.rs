@@ -3529,14 +3529,14 @@ mod tests {
     fn signed_fixture() -> &'static (Vec<u8>, Vec<u8>) {
         static FIXTURE: std::sync::OnceLock<(Vec<u8>, Vec<u8>)> = std::sync::OnceLock::new();
         FIXTURE.get_or_init(|| {
-            let private = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 3072).unwrap();
+            let private = crate::contract::tests::test_signing_key();
             (
                 crate::contract::tests::sign_payload(
                     &crate::contract::tests::valid_payload(),
-                    &private,
+                    private,
                     32,
                 ),
-                crate::contract::tests::trusted_key(&private, None),
+                crate::contract::tests::trusted_key(private, None),
             )
         })
     }
@@ -3663,10 +3663,10 @@ mod tests {
                 })
             }
         }
-        let private = rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, 3072).unwrap();
-        let keys = crate::contract::tests::trusted_key(&private, None);
+        let private = crate::contract::tests::test_signing_key();
+        let keys = crate::contract::tests::trusted_key(private, None);
         let payload = crate::contract::tests::valid_payload();
-        let signed = crate::contract::tests::sign_payload(&payload, &private, 32);
+        let signed = crate::contract::tests::sign_payload(&payload, private, 32);
         for mutation in [false, true] {
             let mut rejected = payload.clone();
             if mutation {
@@ -3690,7 +3690,7 @@ mod tests {
                         .replace(github::REPOSITORY, "https://gitee.com/mg-chao/snow-apps")
                 );
             }
-            let rejected_signed = crate::contract::tests::sign_payload(&rejected, &private, 32);
+            let rejected_signed = crate::contract::tests::sign_payload(&rejected, private, 32);
             let network = FakeNetwork::routed([
                 (format!("{}?per_page=100&page=1", github::API), vec![reply(StatusCode::OK, &serde_json::to_vec(&json!([github_fixture("2.0.0", &[crate::edition::FEED_NAME])] )).unwrap())]),
                 (format!("{}/releases/download/v2.0.0_snow-shot/{feed}", github::REPOSITORY, feed = crate::edition::FEED_NAME), vec![reply(StatusCode::OK, &signed)]),

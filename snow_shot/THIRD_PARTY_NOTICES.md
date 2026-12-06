@@ -112,7 +112,8 @@ dependency licenses are included in the generated Rust dependency notice bundle.
 
 The GPL-3.0-only `snow-shot-updater` sidecar is implemented in Rust and is
 distributed as part of Snow Shot. Its resolved normal and build dependency
-graph—including Tokio, Reqwest with native platform TLS, Serde, RSA/SHA-256,
+graph—including Tokio, Reqwest with native platform TLS, Serde, RustCrypto RSA
+(MIT OR Apache-2.0) for RSA-PSS/SHA-256 release verification,
 SemVer, ZIP/Deflate, and Microsoft windows-rs—is collected into the same
 versioned notice bundle from its independently locked Cargo package.
 ZIP processing uses `zip` (MIT), `flate2` (MIT OR Apache-2.0), and the pure Rust
