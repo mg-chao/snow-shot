@@ -30,7 +30,8 @@ use snow_recording_export::{
     StreamingEncoder, StreamingEncoderBuilder, StreamingEncoderConfig, StreamingEncoderReport,
     VideoCodec, scaled_output_dimensions,
 };
-use snow_recording_model::{PointerSample, VideoEncodeConfig, VideoEncodingSpeed};
+use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
+use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
 
 use crate::RecordingState;
 use crate::adapter::video::resolve_capture_target;
@@ -50,7 +51,7 @@ use crate::mouse_hook::MouseClickObservation;
 use crate::mouse_hook::MouseHookObserver;
 #[cfg(feature = "bench-synthetic-input")]
 use crate::mouse_hook::ObservedMouseButton;
-use crate::mouse_position::{MousePositionProjection, MousePositionStream};
+use crate::mouse_position::MousePositionStream;
 use snow_recording_effects::InputEffectsState;
 use snow_recording_effects::keyboard_filter::{KeyboardFilter, KeyboardFilterConfig};
 
@@ -222,7 +223,7 @@ impl DirectRecordingConfig {
             show_cursor: false,
             keyboard: None,
             mouse_trail_rgba: [0, 0, 0, 0],
-            mouse_trail_duration_ms: 500,
+            mouse_trail_duration_ms: snow_recording_model::render::DEFAULT_MOUSE_TRAIL_DURATION_MS,
             mouse_click_rgba: [0, 0, 0, 0],
             mouse_highlight_radius: snow_recording_model::render::DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
             mouse_highlight_rgba: [0; 4],
@@ -319,7 +320,9 @@ impl DirectRecordingConfig {
         {
             return Err("capture exclusions exceed 4096 entries".into());
         }
-        if !(100..=2000).contains(&self.mouse_trail_duration_ms) {
+        if !snow_recording_model::render::MOUSE_TRAIL_DURATION_MS
+            .contains(&self.mouse_trail_duration_ms)
+        {
             return Err("trail duration must be between 100 and 2000 ms".into());
         }
         if self.region.width == 0 || self.region.height == 0 {
@@ -2067,12 +2070,16 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                 );
                 (desktop, frame.dimensions())
             });
-            let destination = pointer_rect(source_size);
+            compositor.input_effects.set_desktop_view(
+                PointerViewport {
+                    desktop,
+                    content: pointer_rect(source_size),
+                },
+                source_size,
+                compositor.output_size,
+            );
             for sample in mouse.take_through(&clock, slot.at, None) {
-                let projected = compositor
-                    .mouse_projection
-                    .observe(sample, desktop, destination);
-                changed |= compositor.observe_mouse_position(&config, projected, source_size);
+                changed |= compositor.observe_mouse_position(&config, sample);
             }
         }
         if let Some((frame, _received)) = new_frame {
@@ -2988,7 +2995,6 @@ fn pointer_rect((width, height): (u32, u32)) -> PixelRect {
 
 struct VisualCompositor {
     pointer_viewport: Option<(snow_media::geometry::DesktopRect, (u32, u32))>,
-    mouse_projection: MousePositionProjection,
     // Some(None) is a sampled pointer with no visible highlight.
     sampled_highlight: Option<Option<(i32, i32)>>,
     webcam: snow_recording_effects::webcam::WebcamOverlay,
@@ -3026,7 +3032,6 @@ impl VisualCompositor {
     fn new(output_size: (u32, u32)) -> Self {
         Self {
             pointer_viewport: None,
-            mouse_projection: MousePositionProjection::default(),
             sampled_highlight: None,
             webcam: Default::default(),
             output_size,
@@ -3108,36 +3113,47 @@ impl VisualCompositor {
             output_rect,
         )?;
         self.input_effects.reproject_pointer(source, output);
-        if let Some(point) = self.sampled_highlight.as_mut().and_then(Option::as_mut) {
-            *point = source.project(*point);
+        if self.sampled_highlight.is_some() {
+            self.input_effects.set_desktop_view(
+                PointerViewport {
+                    desktop: transform.source,
+                    content: destination,
+                },
+                source_size,
+                self.output_size,
+            );
+            self.sampled_highlight = Some(
+                self.input_effects
+                    .desktop_sample_in_view()
+                    .and_then(|s| s.highlight_position()),
+            );
         }
         self.pointer_viewport = Some((transform.source, source_size));
-        let recovered = self
-            .mouse_projection
-            .recover_clipped(transform.source, destination)
-            .is_some_and(|sample| self.observe_mouse_position(config, sample, source_size));
-        Ok(recovered)
+        Ok(
+            config.show_cursor
+                || config.mouse_trail_rgba[3] != 0
+                || config.mouse_click_rgba[3] != 0,
+        )
     }
 
     fn reset_mouse_position(&mut self) {
-        self.input_effects.trail.clear();
-        self.mouse_projection.clear();
+        self.input_effects.reset_pointer();
         self.sampled_highlight = self.sampled_highlight.map(|_| None);
     }
 
     fn observe_mouse_position(
         &mut self,
         config: &DirectRecordingConfig,
-        sample: PointerSample,
-        source_size: (u32, u32),
+        sample: DesktopPointerSample,
     ) -> bool {
-        if config.mouse_trail_rgba[3] != 0 {
-            self.input_effects
-                .observe_pointer_sample(sample, source_size, self.output_size);
-        }
-        let highlight = sample.highlight_position();
-        let previous = self.sampled_highlight.replace(highlight).flatten();
-        config.show_cursor && config.mouse_highlight_rgba[3] != 0 && previous != highlight
+        self.input_effects
+            .observe_desktop(sample, config.mouse_trail_rgba[3] != 0);
+        let center = self
+            .input_effects
+            .desktop_sample_in_view()
+            .and_then(|s| s.highlight_position());
+        let previous = self.sampled_highlight.replace(center).flatten();
+        config.show_cursor && config.mouse_highlight_rgba[3] != 0 && previous != center
     }
 
     fn highlight_position(
@@ -4120,6 +4136,79 @@ mod tests {
     }
 
     #[test]
+    fn desktop_trail_crosses_viewport_between_two_outside_samples_and_respects_gaps() {
+        let mut config = config();
+        config.mouse_trail_rgba = [255, 64, 80, 255];
+        config.follow_mouse = true;
+        config.region = RecordingRegion::new(0, 0, 100, 100);
+        let size = (100, 100);
+        let mut compositor = VisualCompositor::new(size);
+        compositor.configure_follow_mouse(&config);
+        let view = PointerViewport {
+            desktop: config.region.desktop_rect(),
+            content: pointer_rect(size),
+        };
+        compositor.input_effects.set_desktop_view(view, size, size);
+        let observe = |compositor: &mut VisualCompositor, x, at_ms, break_before| {
+            compositor.observe_mouse_position(
+                &config,
+                DesktopPointerSample {
+                    position: Some((x, 50.25)),
+                    at_ms,
+                    cursor_visible: true,
+                    break_before,
+                },
+            );
+        };
+        let render = |compositor: &mut VisualCompositor, now| {
+            let mut pixels = vec![0; 100 * 100 * 4];
+            compositor
+                .input_effects
+                .trail
+                .draw(&mut pixels, size, now, config.mouse_trail_rgba);
+            pixels
+        };
+        observe(&mut compositor, -90.0, 0, false);
+        observe(&mut compositor, -50.0, 10, false);
+        assert!(!compositor.has_active_animation(&config, 10));
+        observe(&mut compositor, 350.0, 20, false);
+        assert!(compositor.has_active_animation(&config, 20));
+        let initial = render(&mut compositor, 20);
+        assert!(
+            initial
+                .chunks_exact(4)
+                .skip(50 * 100)
+                .take(100)
+                .all(|p| p[0] > 0)
+        );
+        let mut away = view;
+        away.desktop.x += 500.375;
+        away.desktop.width *= 0.75;
+        for _ in 0..5 {
+            compositor.input_effects.set_desktop_view(away, size, size);
+            assert!(render(&mut compositor, 20).iter().all(|&v| v == 0));
+            compositor.input_effects.set_desktop_view(view, size, size);
+            assert_eq!(render(&mut compositor, 20), initial);
+        }
+        compositor.reset_mouse_position();
+        observe(&mut compositor, -90.0, 30, false);
+        observe(&mut compositor, 350.0, 40, true);
+        assert!(!compositor.has_active_animation(&config, 40));
+        assert!(render(&mut compositor, 40).iter().all(|&v| v == 0));
+        compositor.input_effects.observe_desktop(
+            DesktopPointerSample {
+                position: None,
+                at_ms: 41,
+                cursor_visible: false,
+                break_before: false,
+            },
+            true,
+        );
+        observe(&mut compositor, -90.0, 42, false);
+        assert!(!compositor.has_active_animation(&config, 42));
+    }
+
+    #[test]
     fn follow_mouse_direct_recovers_a_clipped_pointer_on_pan() {
         let mut config = config();
         config.follow_mouse = true;
@@ -4133,10 +4222,15 @@ mod tests {
         let clock = RecordingClock::new(origin);
         let mut source = config.region.desktop_rect();
         for sample in mouse.take_through(&clock, Duration::ZERO, None) {
-            let projected = compositor
-                .mouse_projection
-                .observe(sample, source, pointer_rect(size));
-            compositor.observe_mouse_position(&config, projected, size);
+            compositor.input_effects.set_desktop_view(
+                PointerViewport {
+                    desktop: source,
+                    content: pointer_rect(size),
+                },
+                size,
+                size,
+            );
+            compositor.observe_mouse_position(&config, sample);
         }
         assert_eq!(compositor.highlight_position(None, size), None);
 
@@ -5087,25 +5181,39 @@ mod tests {
             None,
         )
         .unwrap();
+        let view = PointerViewport {
+            desktop: RecordingRegion::new(0, 0, size.0, size.1).desktop_rect(),
+            content: pointer_rect(size),
+        };
+        for compositor in [&mut live, &mut straight] {
+            compositor.input_effects.set_desktop_view(view, size, size);
+        }
+        replay
+            .observe(&snow_recording_model::RecordedInputEvent {
+                timestamp_ms: 0,
+                sequence: 0,
+                event: snow_recording_model::RecordedInput::DesktopPointerViewport(view),
+            })
+            .unwrap();
         for (sequence, (at_ms, point)) in [(5, (10, 10)), (14, (105, 10)), (22, (105, 90))]
             .into_iter()
             .enumerate()
         {
-            let sample = PointerSample {
-                position: Some(point),
+            let sample = DesktopPointerSample {
+                position: Some((f64::from(point.0), f64::from(point.1))),
                 at_ms,
                 cursor_visible: true,
                 break_before: false,
             };
-            live.observe_mouse_position(&config, sample, size);
+            live.observe_mouse_position(&config, sample);
             if sequence != 1 {
-                straight.observe_mouse_position(&config, sample, size);
+                straight.observe_mouse_position(&config, sample);
             }
             replay
                 .observe(&snow_recording_model::RecordedInputEvent {
                     timestamp_ms: at_ms,
-                    sequence: sequence as u64,
-                    event: snow_recording_model::RecordedInput::PointerSample(sample),
+                    sequence: sequence as u64 + 1,
+                    event: snow_recording_model::RecordedInput::DesktopPointerSample(sample),
                 })
                 .unwrap();
         }

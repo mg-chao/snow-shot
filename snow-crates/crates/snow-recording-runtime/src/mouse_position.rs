@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use smallvec::SmallVec;
 use snow_core::recording_clock::RecordingClock;
-use snow_media::geometry::{DesktopRect, PixelRect};
-use snow_recording_model::PointerSample;
+pub(crate) use snow_recording_model::input::DesktopPointerSample as MousePositionSample;
 
 use crate::output_schedule::OutputSchedule;
 
@@ -39,83 +38,6 @@ struct DesktopPosition {
 struct Observation {
     at: Instant,
     position: Option<DesktopPosition>,
-}
-
-pub(crate) struct MousePositionSample {
-    at_ms: u64,
-    position: Option<DesktopPosition>,
-    break_before: bool,
-}
-
-impl MousePositionSample {
-    fn project(&self, source: DesktopRect, destination: PixelRect) -> PointerSample {
-        PointerSample {
-            position: self
-                .position
-                .and_then(|point| project(point.x, point.y, source, destination)),
-            at_ms: self.at_ms,
-            cursor_visible: self.position.is_some_and(|point| point.visible),
-            break_before: self.break_before,
-        }
-    }
-}
-
-/// Retains the latest desktop point if the current viewport clips it.
-#[derive(Default)]
-pub(crate) struct MousePositionProjection {
-    clipped: Option<MousePositionSample>,
-}
-
-impl MousePositionProjection {
-    pub(crate) fn observe(
-        &mut self,
-        sample: MousePositionSample,
-        source: DesktopRect,
-        destination: PixelRect,
-    ) -> PointerSample {
-        let projected = sample.project(source, destination);
-        self.clipped =
-            (projected.position.is_none() && sample.position.is_some()).then_some(sample);
-        projected
-    }
-
-    pub(crate) fn recover_clipped(
-        &mut self,
-        source: DesktopRect,
-        destination: PixelRect,
-    ) -> Option<PointerSample> {
-        let projected = self.clipped.as_ref()?.project(source, destination);
-        projected.position?;
-        self.clipped = None;
-        Some(projected)
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.clipped = None;
-    }
-}
-
-pub(crate) fn project(
-    x: f64,
-    y: f64,
-    source: DesktopRect,
-    destination: PixelRect,
-) -> Option<(i32, i32)> {
-    if !x.is_finite()
-        || !y.is_finite()
-        || x < source.x
-        || y < source.y
-        || x >= source.right()
-        || y >= source.bottom()
-    {
-        return None;
-    }
-    Some((
-        (f64::from(destination.x) + (x - source.x) / source.width * f64::from(destination.width))
-            .floor() as i32,
-        (f64::from(destination.y) + (y - source.y) / source.height * f64::from(destination.height))
-            .floor() as i32,
-    ))
 }
 
 #[derive(Default)]
@@ -161,7 +83,11 @@ impl Samples {
             if stop.is_none_or(|stop| next.at < stop) && clock.is_active_at(next.at) {
                 due.push(MousePositionSample {
                     at_ms: elapsed.as_millis() as u64,
-                    position: next.position,
+                    position: next
+                        .position
+                        .filter(|p| p.x.is_finite() && p.y.is_finite())
+                        .map(|p| (p.x, p.y)),
+                    cursor_visible: next.position.is_some_and(|p| p.visible),
                     break_before: std::mem::take(&mut self.overflowed),
                 });
             }

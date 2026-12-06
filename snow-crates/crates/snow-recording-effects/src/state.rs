@@ -1,6 +1,7 @@
 //! Clocked input state used by live CPU/GPU adapters, previews and recorded replay.
 use std::collections::VecDeque;
 
+use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
 use snow_recording_model::{EffectsConfig, PointerSample};
 
 use crate::keyboard_overlay::{KeyEvent, KeyboardOverlay};
@@ -70,17 +71,17 @@ impl CoalescedPointer {
             // original observation age or add extra mouse-polling taper points.
             effects.observe_pointer(position, source, output, at_ms);
         }
-        effects.observe_pointer(self.position, source, output, now);
     }
 }
 
 #[derive(Default)]
 pub struct InputEffectsState {
     pub trail: LaserTrail,
+    desktop_sample: Option<DesktopPointerSample>,
     pub clicks: VecDeque<RenderClick>,
     pub keyboard: Option<KeyboardOverlay>,
     pub pending_keys: VecDeque<KeyEvent>,
-    pub(crate) precise_clicks: PreciseClicks,
+    precise_clicks: PreciseClicks,
 }
 
 #[derive(Clone, Copy)]
@@ -90,7 +91,7 @@ struct PreciseClick {
     rounded: (i32, i32),
     point: (f64, f64),
 }
-pub(crate) struct PreciseClicks([Option<PreciseClick>; CLICK_QUEUE_DEPTH]);
+struct PreciseClicks([Option<PreciseClick>; CLICK_QUEUE_DEPTH]);
 impl Default for PreciseClicks {
     fn default() -> Self {
         Self([None; CLICK_QUEUE_DEPTH])
@@ -98,6 +99,34 @@ impl Default for PreciseClicks {
 }
 
 impl InputEffectsState {
+    pub fn set_desktop_view(
+        &mut self,
+        view: PointerViewport,
+        canvas: (u32, u32),
+        output: (u32, u32),
+    ) {
+        self.trail.set_desktop_view(view, canvas, output);
+    }
+
+    /// Returns whether an accepted observation moved or broke the path.
+    pub fn observe_desktop(&mut self, sample: DesktopPointerSample, trail: bool) -> bool {
+        if self
+            .desktop_sample
+            .is_some_and(|last| sample.at_ms < last.at_ms)
+        {
+            return false;
+        }
+        let previous = self.desktop_sample.replace(sample);
+        if trail {
+            self.trail.observe_desktop(sample);
+        }
+        sample.break_before || previous.and_then(|last| last.position) != sample.position
+    }
+
+    pub fn desktop_sample_in_view(&self) -> Option<PointerSample> {
+        Some(self.desktop_sample?.in_view(self.trail.desktop_viewport()?))
+    }
+
     /// Move spatial history with the desktop; do not renew ages or release held keys.
     pub fn reproject_pointer(
         &mut self,
@@ -189,8 +218,13 @@ impl InputEffectsState {
         }
     }
 
-    pub fn reset_inputs(&mut self, now: u64) {
+    pub fn reset_pointer(&mut self) {
+        self.desktop_sample = None;
         self.trail.clear();
+    }
+
+    pub fn reset_inputs(&mut self, now: u64) {
+        self.reset_pointer();
         self.clicks.clear();
         self.precise_clicks.0.fill(None);
         self.reset_keyboard(now);
@@ -291,7 +325,6 @@ impl InputEffectsState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::{EffectsPreview, PreviewConfig};
     use crate::surface::TileSurface;
 
     #[test]
@@ -465,34 +498,14 @@ mod tests {
     }
 
     #[test]
-    fn native_high_rate_coalescing_matches_live_preview_cadence_and_decay() {
+    fn legacy_coalescing_uses_the_last_observation_time_in_each_frame() {
         const SIZE: (u32, u32) = (1024, 128);
         const COLOR: [u8; 4] = [255, 64, 80, 230];
         for lifetime in [100, 500, 2000] {
             for interval in [1, 2, 8] {
                 let mut pointer = CoalescedPointer::new();
                 let mut effects = InputEffectsState::new(lifetime);
-                let mut preview = EffectsPreview::new(
-                    PreviewConfig {
-                        keyboard_filter: Default::default(),
-                        webcam: None,
-                        region: (0, 0, SIZE.0, SIZE.1),
-                        canvas: SIZE,
-                        output: SIZE,
-                        trail: COLOR,
-                        trail_duration_ms: lifetime,
-                        click: [0; 4],
-                        highlight_radius:
-                            snow_recording_model::render::DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
-                        highlight: [0; 4],
-                        record_mouse_clicks: false,
-                        record_mouse_scrolling: false,
-                        show_keyboard: false,
-                        keyboard: None,
-                        generation: 0,
-                    },
-                    None,
-                );
+                let mut reference = LaserTrail::new(lifetime);
                 for frame in 0..46 {
                     let now = if frame < 40 {
                         frame * 17
@@ -510,14 +523,16 @@ mod tests {
                             }
                         }
                         if let Some((point, at)) = latest {
-                            preview.observe(point, at);
+                            reference.observe(point, SIZE, SIZE, at);
                         }
                     }
                     let mut surface = TileSurface::new(SIZE);
                     pointer.advance(&mut effects, SIZE, SIZE, now);
                     effects.trail.draw_to(&mut surface, now, COLOR);
                     let actual = surface.snapshot();
-                    let expected = preview.render(now).unwrap().mouse;
+                    let mut expected_surface = TileSurface::new(SIZE);
+                    reference.draw_to(&mut expected_surface, now, COLOR);
+                    let expected = expected_surface.snapshot();
                     assert_eq!(actual.len(), expected.len());
                     for (actual, expected) in actual.iter().zip(expected) {
                         assert_eq!((actual.x, actual.y), (expected.x, expected.y));

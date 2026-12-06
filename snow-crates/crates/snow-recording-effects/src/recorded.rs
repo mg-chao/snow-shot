@@ -106,10 +106,8 @@ impl RecordedEffects {
         if let Some(keyboard) = &mut keyboard {
             keyboard.set_top_reservation(playback.top_reservation());
         }
-        let input_effects = InputEffectsState {
-            keyboard,
-            ..InputEffectsState::new(config.effects.mouse_trail_duration_ms)
-        };
+        let input_effects =
+            InputEffectsState::new(config.effects.mouse_trail_duration_ms).with_keyboard(keyboard);
         Ok(Self {
             config,
             source_size,
@@ -181,18 +179,38 @@ impl RecordedEffects {
         {
             return Err("effect input admission order is not monotonic".into());
         }
-        self.last_admission = Some((event.timestamp_ms, event.sequence));
         let effects = &self.config.effects;
         let changes_pixels = match &event.event {
-            RecordedInput::CursorShape(_) => effects.show_cursor,
+            RecordedInput::CursorShape(shape) => {
+                self.store_shape(shape);
+                self.config.effects.show_cursor
+            }
             // Capture may sample a stationary cursor on every slot. Its timestamp
             // does not affect rendering; only its visual state invalidates pixels.
             RecordedInput::Cursor(next) => {
-                effects.show_cursor
+                let changed = effects.show_cursor
                     && self.cursor.as_ref().is_none_or(|previous| {
                         (previous.x, previous.y, previous.visible, previous.shape_id)
                             != (next.x, next.y, next.visible, next.shape_id)
-                    })
+                    });
+                self.cursor = Some(next.clone());
+                changed
+            }
+            RecordedInput::DesktopPointerSample(sample) => {
+                if self.input_effects.trail.desktop_viewport().is_none() {
+                    return Err("desktop pointer sample has no viewport".into());
+                }
+                let trail = effects.mouse_trail_rgba[3] != 0;
+                let moved = self.input_effects.observe_desktop(*sample, trail);
+                let projected = self.input_effects.desktop_sample_in_view();
+                let previous_center = self
+                    .sampled_pointer
+                    .and_then(PointerSample::highlight_position);
+                self.sampled_pointer = projected;
+                (trail && moved && self.input_effects.trail.has_active_animation(sample.at_ms))
+                    || (effects.show_cursor
+                        && effects.mouse_highlight_rgba[3] != 0
+                        && previous_center != projected.and_then(PointerSample::highlight_position))
             }
             RecordedInput::Pointer {
                 position,
@@ -226,55 +244,53 @@ impl RecordedEffects {
                     });
                 (trail && moved) || highlight_changed
             }
-            RecordedInput::Click(click) => {
-                effects.mouse_click_rgba[3] != 0
-                    && click.down
-                    && observed_button(click.button).has_ring()
-            }
-            // Keycap invalidation follows the source clock after the whole input
-            // batch is queued. Admission alone cannot relabel a visible scroll row.
-            RecordedInput::Key(_) | RecordedInput::Scroll(_) => false,
-            RecordedInput::KeyboardReset => {
-                effects.show_keyboard
-                    || effects.record_mouse_clicks
-                    || effects.record_mouse_scrolling
-            }
-            RecordedInput::Reset => true,
-            RecordedInput::PointerViewport(_) => true,
-        };
-        if changes_pixels {
-            self.observation_revision = self.observation_revision.wrapping_add(1);
-        }
-        match &event.event {
-            RecordedInput::PointerViewport(transform) => {
-                self.input_effects.reproject_pointer(
-                    *transform,
-                    transform.for_output(
-                        self.source_size,
-                        (self.config.output_width, self.config.output_height),
-                    ),
+            RecordedInput::DesktopPointerViewport(view) => {
+                let rect = view.content;
+                if rect.x + rect.width > self.source_size.0
+                    || rect.y + rect.height > self.source_size.1
+                {
+                    return Err("pointer content rectangle exceeds the recorded canvas".into());
+                }
+                if let Some(previous) = self.input_effects.trail.desktop_viewport() {
+                    let transform = snow_recording_model::PointerTransform::between(
+                        previous.desktop,
+                        previous.content,
+                        view.desktop,
+                        view.content,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    self.reproject_pointer(transform);
+                }
+                self.input_effects.set_desktop_view(
+                    *view,
+                    self.source_size,
+                    (self.config.output_width, self.config.output_height),
                 );
-                self.pointer.reproject(*transform);
-                if let Some(sample) = &mut self.sampled_pointer {
-                    sample.position = sample.position.map(|point| transform.project(point));
+                if let Some(projected) = self.input_effects.desktop_sample_in_view() {
+                    self.sampled_pointer = Some(projected);
                 }
-                if let Some(cursor) = &mut self.cursor {
-                    (cursor.x, cursor.y) = transform.project((cursor.x, cursor.y));
+                true
+            }
+            RecordedInput::PointerViewport(transform) => {
+                self.reproject_pointer(*transform);
+                // Earlier writers could pan using relative transforms before the first
+                // desktop sample after a reset. The next absolute view is a new baseline.
+                if self.input_effects.desktop_sample_in_view().is_none() {
+                    self.input_effects.trail.forget_desktop_view();
                 }
+                true
             }
-            RecordedInput::CursorShape(shape) => self.store_shape(shape),
-            RecordedInput::Cursor(cursor) => {
-                self.cursor = Some(cursor.clone());
-            }
-            RecordedInput::Pointer { .. } | RecordedInput::PointerSample(_) => {}
+            // Keycap invalidation follows the source clock after the whole batch is queued.
             RecordedInput::Scroll(key) => {
                 if effects.record_mouse_scrolling {
                     self.input_effects.queue_key(key.clone());
                 }
+                false
             }
             RecordedInput::Click(click) => {
                 let button = observed_button(click.button);
-                if click.down && button.has_ring() && self.config.effects.mouse_click_rgba[3] != 0 {
+                let draw_ring = click.down && button.has_ring() && effects.mouse_click_rgba[3] != 0;
+                if draw_ring {
                     self.input_effects.click(RenderClick {
                         timestamp_ms: click.key.at_ms,
                         x: click.x,
@@ -282,14 +298,16 @@ impl RecordedEffects {
                         button,
                     });
                 }
-                if self.config.effects.record_mouse_clicks {
+                if effects.record_mouse_clicks {
                     self.input_effects.queue_key(click.key.clone());
                 }
+                draw_ring
             }
             RecordedInput::Key(key) => {
-                if self.config.effects.show_keyboard {
+                if effects.show_keyboard {
                     self.input_effects.queue_key(key.clone());
                 }
+                false
             }
             RecordedInput::Reset => {
                 self.input_effects.reset_inputs(event.timestamp_ms);
@@ -298,10 +316,37 @@ impl RecordedEffects {
                 if let Some(sample) = &mut self.sampled_pointer {
                     sample.position = None;
                 }
+                true
             }
-            RecordedInput::KeyboardReset => self.input_effects.reset_keyboard(event.timestamp_ms),
+            RecordedInput::KeyboardReset => {
+                self.input_effects.reset_keyboard(event.timestamp_ms);
+                effects.show_keyboard
+                    || effects.record_mouse_clicks
+                    || effects.record_mouse_scrolling
+            }
+        };
+        self.last_admission = Some((event.timestamp_ms, event.sequence));
+        if changes_pixels {
+            self.observation_revision = self.observation_revision.wrapping_add(1);
         }
         Ok(())
+    }
+
+    fn reproject_pointer(&mut self, transform: snow_recording_model::PointerTransform) {
+        self.input_effects.reproject_pointer(
+            transform,
+            transform.for_output(
+                self.source_size,
+                (self.config.output_width, self.config.output_height),
+            ),
+        );
+        self.pointer.reproject(transform);
+        if let Some(sample) = &mut self.sampled_pointer {
+            sample.position = sample.position.map(|point| transform.project(point));
+        }
+        if let Some(cursor) = &mut self.cursor {
+            (cursor.x, cursor.y) = transform.project((cursor.x, cursor.y));
+        }
     }
 
     fn store_shape(&mut self, shape: &CursorShapeRecord) {
@@ -554,6 +599,9 @@ mod tests {
     use super::*;
     use crate::keyboard_overlay::KeyEvent;
     use crate::mouse_effects::draw_clicks_to;
+    use snow_recording_model::input::{
+        DesktopPointerSample, DesktopRect, DesktopSpace, PixelRect, PointerViewport,
+    };
     use snow_recording_model::{EffectsConfig, PlaybackOverlay, RecordedMouseClick};
     #[test]
     fn follow_mouse_replay_reprojects_clicks_and_pending_pointer_without_resetting_keys() {
@@ -632,6 +680,165 @@ mod tests {
     fn pixels() -> Vec<u8> {
         [20, 40, 60, 255].repeat(120 * 100)
     }
+
+    fn desktop_view(left: f64) -> PointerViewport {
+        PointerViewport {
+            desktop: DesktopRect {
+                space: DesktopSpace::PhysicalPixels,
+                x: left,
+                y: 0.0,
+                width: 120.0,
+                height: 100.0,
+            },
+            content: PixelRect::from_size((120, 100)),
+        }
+    }
+
+    #[test]
+    fn rejected_viewport_leaves_admission_order_and_frame_revision_unchanged() {
+        let mut effects =
+            RecordedEffects::new(config(PlaybackOverlay::None), (120, 100), None).unwrap();
+        let mut oversized = desktop_view(0.0);
+        oversized.content.x = 1;
+        assert!(
+            effects
+                .observe(&input(
+                    0,
+                    0,
+                    RecordedInput::DesktopPointerViewport(oversized)
+                ))
+                .is_err()
+        );
+        assert_eq!(effects.observation_revision(), 0);
+        effects
+            .observe(&input(
+                0,
+                0,
+                RecordedInput::DesktopPointerViewport(desktop_view(0.0)),
+            ))
+            .unwrap();
+        assert_eq!(effects.observation_revision(), 1);
+    }
+
+    #[test]
+    fn absolute_viewport_after_a_legacy_relative_pan_moves_clicks_only_once() {
+        let mut policy = config(PlaybackOverlay::None);
+        policy.effects.mouse_click_rgba = [255; 4];
+        let mut replay = RecordedEffects::new(policy, (120, 100), None).unwrap();
+        for (sequence, event) in [
+            RecordedInput::DesktopPointerViewport(desktop_view(0.0)),
+            RecordedInput::Reset,
+            RecordedInput::Click(RecordedMouseClick {
+                x: 60,
+                y: 20,
+                button: InputMouseButton::Left,
+                down: true,
+                key: KeyEvent {
+                    at_ms: 2,
+                    key: 1,
+                    down: true,
+                    label: "Left".into(),
+                    modifiers: vec![],
+                },
+            }),
+            RecordedInput::PointerViewport(snow_recording_model::PointerTransform {
+                scale: [1.0; 2],
+                offset: [-20.0, 0.0],
+            }),
+            RecordedInput::DesktopPointerViewport(desktop_view(20.0)),
+            RecordedInput::DesktopPointerSample(DesktopPointerSample {
+                at_ms: 5,
+                position: Some((60.0, 20.0)),
+                cursor_visible: true,
+                break_before: false,
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            replay
+                .observe(&input(sequence as u64, sequence as u64, event))
+                .unwrap();
+        }
+        assert_eq!(replay.input_effects.clicks[0].x, 40);
+        assert_eq!(
+            replay
+                .input_effects
+                .desktop_sample_in_view()
+                .unwrap()
+                .position,
+            Some((40, 20))
+        );
+    }
+
+    #[test]
+    fn delayed_desktop_samples_render_the_same_after_an_intermediate_cleanup_frame() {
+        let mut policy = config(PlaybackOverlay::None);
+        policy.effects.mouse_trail_rgba = [255, 0, 0, 255];
+        let mut frequent = RecordedEffects::new(policy.clone(), (120, 100), None).unwrap();
+        let mut sparse = RecordedEffects::new(policy, (120, 100), None).unwrap();
+        let sample = |at_ms, x| {
+            RecordedInput::DesktopPointerSample(DesktopPointerSample {
+                position: Some((x, 30.0)),
+                at_ms,
+                cursor_visible: true,
+                break_before: false,
+            })
+        };
+        let draw = |replay: &mut RecordedEffects, at| {
+            let mut rgba = pixels();
+            replay.apply_rgba(&mut rgba, frame(at, at, 0.0)).unwrap();
+            rgba
+        };
+        for replay in [&mut frequent, &mut sparse] {
+            replay
+                .observe(&input(
+                    0,
+                    0,
+                    RecordedInput::DesktopPointerViewport(desktop_view(0.0)),
+                ))
+                .unwrap();
+            replay.observe(&input(1, 0, sample(0, 10.0))).unwrap();
+            replay.observe(&input(2, 50, sample(50, 50.0))).unwrap();
+            assert_ne!(draw(replay, 50), pixels());
+        }
+        assert_eq!(draw(&mut frequent, 550), pixels());
+        for replay in [&mut frequent, &mut sparse] {
+            replay.observe(&input(3, 560, sample(540, 100.0))).unwrap();
+        }
+        let actual = draw(&mut frequent, 560);
+        assert_ne!(actual, pixels());
+        assert_eq!(actual, draw(&mut sparse, 560));
+
+        // An older observation can arrive later in the store. It must not rewind
+        // the current pointer or break the stroke made by the newer observation.
+        let revision = frequent.observation_revision();
+        frequent
+            .observe(&input(
+                4,
+                570,
+                RecordedInput::DesktopPointerSample(DesktopPointerSample {
+                    at_ms: 510,
+                    position: None,
+                    cursor_visible: false,
+                    break_before: true,
+                }),
+            ))
+            .unwrap();
+        assert_eq!(frequent.observation_revision(), revision);
+        assert_eq!(
+            frequent
+                .input_effects
+                .desktop_sample_in_view()
+                .unwrap()
+                .highlight_position(),
+            Some((100, 30))
+        );
+        assert_eq!(draw(&mut frequent, 570), draw(&mut sparse, 570));
+        assert_eq!(draw(&mut frequent, 1040), pixels());
+        assert!(!frequent.needs_frame(1040));
+    }
+
     #[test]
     fn stationary_cursor_samples_do_not_invalidate_visible_pixels() {
         let mut effects =
@@ -1107,7 +1314,10 @@ mod tests {
             None,
         )
         .unwrap();
-        let mut sequence = 0;
+        let viewport =
+            RecordedInput::DesktopPointerViewport(live.trail.desktop_viewport().unwrap());
+        replay.observe(&input(0, 0, viewport)).unwrap();
+        let mut sequence = 1;
         for (index, at) in [0, 17, 34, 51, 100, 200, 500, 800, 2000]
             .into_iter()
             .enumerate()
@@ -1119,11 +1329,12 @@ mod tests {
                 .observe(&input(
                     sequence,
                     at,
-                    RecordedInput::Pointer {
-                        position: Some(position),
-                        continuity,
+                    RecordedInput::DesktopPointerSample(DesktopPointerSample {
+                        position: Some((f64::from(position.0), f64::from(position.1))),
+                        cursor_visible: true,
+                        break_before: at == 51,
                         at_ms: at,
-                    },
+                    }),
                 ))
                 .unwrap();
             sequence += 1;

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::keyboard_hook::{KeyObservation, KeyboardInput};
 use crate::mouse_hook::{MouseClickObservation, MouseHookObserver, ObservedMouseButton};
-use crate::mouse_position::{MousePositionProjection, MousePositionStream};
+use crate::mouse_position::MousePositionStream;
 use crate::{DirectRecordingConfig, RecordingState, ScreenRecorderError, error::Result};
 use crossbeam_channel::{Receiver, Sender};
 use snow_audio_recorder::{
@@ -29,6 +29,7 @@ use snow_recording_export::{ExportExecutionMode, ExportFormat, SoftwareH264Prior
 use snow_recording_export::{StreamingEncoderConfig, write_deferred_output_settings};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_model::CursorShapeCompositionMode;
+use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
 use snow_recording_model::{
     BundleAssetKind, CursorFrameRecord, CursorShapeRecord, FinalizedTimeline, InputMouseButton,
     InputStoreWriter, KeyEventRecord, PlaybackOverlay, RecordedInput, RecordedInputEvent,
@@ -1425,6 +1426,14 @@ struct InputGeometry {
     desktop: DesktopRect,
     destination: PixelRect,
 }
+impl InputGeometry {
+    fn pointer_view(self) -> PointerViewport {
+        PointerViewport {
+            desktop: self.desktop,
+            content: self.destination,
+        }
+    }
+}
 fn fitted_rect(source: (u32, u32), logical: (u32, u32)) -> Result<PixelRect> {
     aspect_fit(
         PixelSize::new(source.0, source.1).map_err(|e| invalid(e.to_string()))?,
@@ -1450,16 +1459,17 @@ fn project_canvas_point(
 }
 pub(crate) struct InputRecorder {
     follow_mouse: bool,
+    visible_positions_only: bool,
     writer: InputStoreWriter,
     sequence: u64,
     last_ms: u64,
     logical: (u32, u32),
     region_origin: (i32, i32),
     geometry: InputGeometry,
+    last_pointer_sample: Option<DesktopPointerSample>,
     mouse: Option<MouseHookObserver>,
     clicks: Receiver<MouseClickObservation>,
     mouse_positions: Option<MousePositionStream>,
-    mouse_projection: MousePositionProjection,
     keyboard: Option<KeyboardInput>,
     style: Option<crate::KeyboardOverlayConfig>,
     include_modifiers: bool,
@@ -1504,8 +1514,9 @@ impl InputRecorder {
             .needs_mouse_positions()
             .then(|| MousePositionStream::start(config.effective_mouse_effects_fps()))
             .transpose()?;
-        Ok(Self {
+        let mut recorder = Self {
             follow_mouse: config.follow_mouse,
+            visible_positions_only: !config.follow_mouse && config.mouse_trail_rgba[3] == 0,
             writer: InputStoreWriter::new(path)?,
             sequence: 0,
             last_ms: 0,
@@ -1515,6 +1526,7 @@ impl InputRecorder {
             } else {
                 (config.region.x, config.region.y)
             },
+            last_pointer_sample: None,
             geometry: InputGeometry {
                 source: (config.region.width, config.region.height),
                 desktop: config.region.desktop_rect(),
@@ -1523,7 +1535,6 @@ impl InputRecorder {
             mouse,
             clicks,
             mouse_positions,
-            mouse_projection: MousePositionProjection::default(),
             keyboard,
             style: config.keyboard.clone(),
             include_modifiers: config
@@ -1538,7 +1549,12 @@ impl InputRecorder {
             #[cfg(not(target_os = "macos"))]
             raw_shapes: VecDeque::new(),
             admission_ms: None,
-        })
+        };
+        recorder.push_at(
+            0,
+            RecordedInput::DesktopPointerViewport(recorder.geometry.pointer_view()),
+        )?;
+        Ok(recorder)
     }
     pub fn push(
         &mut self,
@@ -1568,7 +1584,6 @@ impl InputRecorder {
     }
     pub fn reset(&mut self, clock: &RecordingClock, at: Instant) -> Result<()> {
         self.write_pointer_samples(clock, clock.active_elapsed_duration(at), Some(at))?;
-        self.mouse_projection.clear();
         if let Some(mouse) = &self.mouse_positions {
             mouse.reset(clock.is_active_at(at).then_some(at));
         }
@@ -1578,6 +1593,7 @@ impl InputRecorder {
             keyboard.reset();
         }
         self.last_shape = None;
+        self.last_pointer_sample = None;
         self.push(clock, at, RecordedInput::Reset)
     }
     pub fn begin_slot(&mut self, timestamp_ms: u64) {
@@ -1681,13 +1697,25 @@ impl InputRecorder {
         stop: Option<Instant>,
     ) -> Result<()> {
         if let Some(mouse) = &self.mouse_positions {
-            for sample in mouse.take_through(clock, through, stop) {
-                let projected = self.mouse_projection.observe(
-                    sample,
-                    self.geometry.desktop,
-                    self.geometry.destination,
-                );
-                self.push_at(projected.at_ms, RecordedInput::PointerSample(projected))?;
+            for mut sample in mouse.take_through(clock, through, stop) {
+                // A fixed highlight needs only an exit marker while the pointer is outside.
+                if self.visible_positions_only
+                    && !sample
+                        .position
+                        .is_some_and(|p| self.geometry.pointer_view().contains(p))
+                {
+                    sample.position = None;
+                    sample.cursor_visible = false;
+                }
+                if self.last_pointer_sample.is_some_and(|last| {
+                    (!sample.break_before || sample.position.is_none())
+                        && last.position == sample.position
+                        && last.cursor_visible == sample.cursor_visible
+                }) {
+                    continue;
+                }
+                self.push_at(sample.at_ms, RecordedInput::DesktopPointerSample(sample))?;
+                self.last_pointer_sample = Some(sample);
             }
         }
         Ok(())
@@ -1725,20 +1753,6 @@ impl InputRecorder {
         };
         if self.geometry != geometry {
             if self.follow_mouse {
-                let transform = snow_recording_model::PointerTransform::between(
-                    self.geometry.desktop,
-                    self.geometry.destination,
-                    geometry.desktop,
-                    geometry.destination,
-                )?;
-                self.push(clock, at, RecordedInput::PointerViewport(transform))?;
-                // Admit a newly visible point after replay moves the existing trail.
-                if let Some(sample) = self
-                    .mouse_projection
-                    .recover_clipped(geometry.desktop, geometry.destination)
-                {
-                    self.push(clock, at, RecordedInput::PointerSample(sample))?;
-                }
                 if self.geometry.source != geometry.source
                     || self.geometry.destination != geometry.destination
                     || self.geometry.desktop.width != geometry.desktop.width
@@ -1748,12 +1762,17 @@ impl InputRecorder {
                     self.shapes.clear();
                 }
             } else {
-                self.mouse_projection.clear();
                 self.keyboard_filter.reset();
                 self.last_shape = None;
                 self.shapes.clear();
                 self.push(clock, at, RecordedInput::Reset)?;
+                self.last_pointer_sample = None;
             }
+            self.push(
+                clock,
+                at,
+                RecordedInput::DesktopPointerViewport(geometry.pointer_view()),
+            )?;
             self.geometry = geometry;
             return Ok(true);
         }
@@ -1934,6 +1953,7 @@ mod tests {
         input.mouse_positions = Some(MousePositionStream::from_test_positions([
             (at(8), Some((-175.0, 35.0))),
             (at(16), Some((-150.0, 35.0))),
+            (at(18), Some((-150.0, 35.0))),
             (at(25), Some((-125.0, 60.0))),
             (at(26), Some((-115.0, 60.0))),
         ]));
@@ -1955,20 +1975,34 @@ mod tests {
             .unwrap();
         input.finish().unwrap();
         let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
-        for (ms, expected) in [(8, (50, 50)), (16, (100, 50)), (25, (50, 100))] {
+        let read_view = |reader: &mut snow_recording_model::InputStoreReader| {
+            let event = reader.next_event().unwrap().unwrap();
+            let RecordedInput::DesktopPointerViewport(view) = event.event else {
+                panic!("expected desktop viewport")
+            };
+            (event.timestamp_ms, view)
+        };
+        let (time, mut view) = read_view(&mut reader);
+        assert_eq!(time, 0);
+        for (ms, desktop, expected) in [
+            (8, (-175.0, 35.0), (50, 50)),
+            (16, (-150.0, 35.0), (100, 50)),
+            (25, (-125.0, 60.0), (50, 100)),
+        ] {
             if ms == 25 {
-                let viewport = reader.next_event().unwrap().unwrap();
-                assert_eq!(viewport.timestamp_ms, 20);
-                assert!(matches!(viewport.event, RecordedInput::PointerViewport(_)));
+                let (time, next) = read_view(&mut reader);
+                assert_eq!(time, 20);
+                view = next;
             }
             let event = reader.next_event().unwrap().unwrap();
-            let RecordedInput::PointerSample(sample) = event.event else {
-                panic!("expected a mouse sample")
+            let RecordedInput::DesktopPointerSample(sample) = event.event else {
+                panic!("expected a desktop mouse sample")
             };
             assert_eq!(
                 (event.timestamp_ms, sample.at_ms, sample.position),
-                (ms, ms, Some(expected))
+                (ms, ms, Some(desktop))
             );
+            assert_eq!(sample.in_view(view).position, Some(expected));
         }
         assert!(reader.next_event().unwrap().is_none());
     }
@@ -1990,6 +2024,25 @@ mod tests {
             Some((150.0, 50.0)),
         )]));
 
+        input
+            .push(
+                &clock,
+                at(10),
+                RecordedInput::Click(RecordedMouseClick {
+                    x: 95,
+                    y: 40,
+                    button: InputMouseButton::Left,
+                    down: true,
+                    key: KeyEventRecord {
+                        at_ms: 10,
+                        key: 1,
+                        down: true,
+                        label: "Left".into(),
+                        modifiers: Vec::new(),
+                    },
+                }),
+            )
+            .unwrap();
         input
             .write_pointer_samples(&clock, Duration::from_millis(33), None)
             .unwrap();
@@ -2023,6 +2076,7 @@ mod tests {
         }
         input.finish().unwrap();
 
+        config.mouse_click_rgba = [255, 64, 64, 255];
         config.show_cursor = true;
         config.mouse_highlight_rgba = [255, 255, 0, 128];
         let mut effects = snow_recording_effects::recorded::RecordedEffects::new(
@@ -2033,13 +2087,15 @@ mod tests {
         .unwrap();
         let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
         while let Some(event) = reader.next_event().unwrap() {
-            if let RecordedInput::PointerSample(sample) = &event.event
+            if let RecordedInput::DesktopPointerSample(sample) = &event.event
                 && sample.position.is_some()
             {
-                assert_eq!((event.timestamp_ms, sample.at_ms), (33, 30));
+                assert_eq!((event.timestamp_ms, sample.at_ms), (30, 30));
             }
             effects.observe(&event).unwrap();
         }
+        let click = effects.input_effects.clicks.front().unwrap();
+        assert_eq!((click.x, click.y, click.timestamp_ms), (-5, 40, 10));
         let tiles = effects
             .render_tiles(snow_recording_model::RenderFrame {
                 timestamp_ms: 33,
@@ -2063,6 +2119,24 @@ mod tests {
         let mut input = InputRecorder::new(&config, &path, (200, 200)).unwrap();
         assert_eq!(input.hook_point((-150, 60)), (100, 100));
         let clock = RecordingClock::new(Instant::now());
+        input
+            .push_at(
+                0,
+                RecordedInput::Click(RecordedMouseClick {
+                    x: 100,
+                    y: 100,
+                    button: InputMouseButton::Left,
+                    down: true,
+                    key: KeyEventRecord {
+                        at_ms: 0,
+                        key: 1,
+                        down: true,
+                        label: "Left".into(),
+                        modifiers: vec![],
+                    },
+                }),
+            )
+            .unwrap();
         let source = DesktopRect {
             space: input.geometry.desktop.space,
             x: -150.0,
@@ -2084,12 +2158,78 @@ mod tests {
         );
         input.writer.finish().unwrap();
         let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
-        let event = reader.next_event().unwrap().unwrap();
-        let RecordedInput::PointerViewport(mapping) = event.event else {
-            panic!("moving capture must preserve effects instead of resetting input")
-        };
-        assert_eq!(mapping.project((100, 100)), (0, 120));
+        config.mouse_click_rgba = [255; 4];
+        let mut replay = snow_recording_effects::RecordedEffects::new(
+            config.render_config((200, 200), PlaybackOverlay::None),
+            (200, 200),
+            None,
+        )
+        .unwrap();
+        for is_view in [true, false, true] {
+            let event = reader.next_event().unwrap().unwrap();
+            assert_eq!(
+                matches!(event.event, RecordedInput::DesktopPointerViewport(_)),
+                is_view
+            );
+            replay.observe(&event).unwrap();
+        }
+        let click = replay.input_effects.clicks.front().unwrap();
+        assert_eq!((click.x, click.y, click.timestamp_ms), (0, 120, 0));
         assert!(reader.next_event().unwrap().is_none());
+    }
+
+    #[test]
+    fn fixed_highlight_store_omits_off_crop_motion_and_restarts_after_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("highlight-inputs");
+        let mut config = test_config(directory.path().join("out.mp4"));
+        config.show_cursor = true;
+        config.mouse_highlight_rgba = [255; 4];
+        config.region = crate::RecordingRegion::new(-100, 0, 100, 100);
+        let clock = RecordingClock::new(Instant::now());
+        let at = |ms| clock.started_at() + Duration::from_millis(ms);
+        let mut input = InputRecorder::new(&config, &path, (100, 100)).unwrap();
+        input.mouse_positions = Some(MousePositionStream::from_test_positions([
+            (at(1), Some((-10.5, 4.0))),
+            (at(2), Some((20.0, 5.0))),
+            (at(3), Some((800.0, 500.0))),
+            (at(4), Some((-4.0, 7.0))),
+        ]));
+        input
+            .write_pointer_samples(&clock, Duration::from_millis(4), None)
+            .unwrap();
+        input.reset(&clock, at(5)).unwrap();
+        input.mouse_positions = Some(MousePositionStream::from_test_positions([(
+            at(6),
+            Some((-4.0, 7.0)),
+        )]));
+        input
+            .write_pointer_samples(&clock, Duration::from_millis(6), None)
+            .unwrap();
+        input.finish().unwrap();
+        let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
+        let mut samples = Vec::new();
+        let mut view_times = Vec::new();
+        while let Some(event) = reader.next_event().unwrap() {
+            match event.event {
+                RecordedInput::DesktopPointerSample(sample) => {
+                    samples.push((sample.at_ms, sample.position))
+                }
+                RecordedInput::DesktopPointerViewport(_) => view_times.push(event.timestamp_ms),
+                RecordedInput::Reset => assert_eq!(event.timestamp_ms, 5),
+                _ => panic!("unexpected highlight event"),
+            }
+        }
+        assert_eq!(
+            samples,
+            [
+                (1, Some((-10.5, 4.0))),
+                (2, None),
+                (4, Some((-4.0, 7.0))),
+                (6, Some((-4.0, 7.0)))
+            ]
+        );
+        assert_eq!(view_times, [0]);
     }
 
     #[test]
