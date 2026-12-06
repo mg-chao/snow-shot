@@ -1,10 +1,11 @@
-//! Run through scripts/run-recording-laser-perf.ps1 (Release only).
-//! Compares just overlay raster/composition against the former 350 ms circle trail.
+//! Use a Release performance preset. Measures overlay raster/composition for the
+//! default trail and for two seconds of motion at multiple pointer sample rates.
 //! Optional first argument writes PPM previews for visual inspection.
-#[path = "../src/laser_trail.rs"]
-mod laser_trail;
-
-use laser_trail::LaserTrail;
+use snow_recording_effects::{InputEffectsState, laser_trail::LaserTrail};
+use snow_recording_model::input::{
+    DesktopPointerSample, DesktopRect, DesktopSpace, PixelRect, PointerViewport,
+};
+use snow_recording_model::render::DEFAULT_MOUSE_TRAIL_DURATION_MS;
 use std::hint::black_box;
 use std::io::Write;
 use std::path::Path;
@@ -36,6 +37,36 @@ fn samples(size: (u32, u32), pattern: &str) -> Vec<Point> {
             )
         })
         .collect()
+}
+
+fn desktop_trail(size: (u32, u32), duration_ms: u64, points: &[Point]) -> LaserTrail {
+    let mut effects = InputEffectsState::new(duration_ms);
+    effects.set_desktop_view(
+        PointerViewport {
+            desktop: DesktopRect {
+                space: DesktopSpace::PhysicalPixels,
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(size.0),
+                height: f64::from(size.1),
+            },
+            content: PixelRect::from_size(size),
+        },
+        size,
+        size,
+    );
+    for &(x, y, at_ms) in points {
+        effects.observe_desktop(
+            DesktopPointerSample {
+                position: Some((f64::from(x), f64::from(y))),
+                at_ms,
+                cursor_visible: true,
+                break_before: false,
+            },
+            true,
+        );
+    }
+    effects.trail
 }
 
 fn legacy(rgba: &mut [u8], size: (u32, u32), points: &[Point], now: u64) {
@@ -105,18 +136,13 @@ fn ppm(path: &Path, size: (u32, u32), rgba: &[u8]) -> std::io::Result<()> {
 
 fn main() -> std::io::Result<()> {
     if cfg!(debug_assertions) {
-        return Err(std::io::Error::other(
-            "use the windows-msvc-performance Release environment",
-        ));
+        return Err(std::io::Error::other("use a Release performance preset"));
     }
     println!("size,pattern,legacy_p50_us,laser_p50_us,legacy_p95_us,laser_p95_us");
     for size in [(1920, 1080), (3840, 2160)] {
         for pattern in ["line", "loop", "zigzag", "uturn"] {
             let points = samples(size, pattern);
-            let mut trail = LaserTrail::default();
-            for &(x, y, time) in &points {
-                trail.observe(Some((x, y)), size, size, time);
-            }
+            let mut trail = desktop_trail(size, DEFAULT_MOUSE_TRAIL_DURATION_MS, &points);
             let mut rgba = vec![0; (size.0 * size.1 * 4) as usize];
             let old = measure(|| {
                 legacy(black_box(&mut rgba), size, black_box(&points), 944);
@@ -132,6 +158,26 @@ fn main() -> std::io::Result<()> {
             trail.clear();
             assert!(!trail.has_active_animation(1944));
         }
+        for hz in [60_u32, 120, 1000] {
+            // Same geometry and duration at each rate. The legacy effect only supports 350 ms.
+            let points: Vec<_> = (0..=2 * hz)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(hz);
+                    let x = (0.15 + 0.35 * t) * f64::from(size.0);
+                    let y = (0.2 + 0.45 * (1.0 - (1.0 - t).abs())) * f64::from(size.1);
+                    (
+                        x.round() as i32,
+                        y.round() as i32,
+                        u64::from(i) * 1000 / u64::from(hz),
+                    )
+                })
+                .collect();
+            let mut trail = desktop_trail(size, 2000, &points);
+            let mut rgba = vec![0; (size.0 * size.1 * 4) as usize];
+            let (p50, p95) =
+                measure(|| trail.draw(black_box(&mut rgba), size, black_box(2000), COLOR));
+            println!("{}x{},2s-{hz}hz,,{p50:.2},,{p95:.2}", size.0, size.1);
+        }
     }
     if let Some(directory) = std::env::args_os().nth(1) {
         let directory = Path::new(&directory);
@@ -139,10 +185,7 @@ fn main() -> std::io::Result<()> {
         let size = (640, 240);
         for pattern in ["line", "loop", "zigzag", "uturn"] {
             let points = samples(size, pattern);
-            let mut trail = LaserTrail::default();
-            for &(x, y, time) in &points {
-                trail.observe(Some((x, y)), size, size, time);
-            }
+            let mut trail = desktop_trail(size, DEFAULT_MOUSE_TRAIL_DURATION_MS, &points);
             for (name, time) in [("fresh", 944), ("decay", 1194), ("expired", 1444)] {
                 let background = [246, 246, 248, 255];
                 let mut rgba = background.repeat((size.0 * size.1) as usize);

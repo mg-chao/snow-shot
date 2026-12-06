@@ -39,6 +39,8 @@ impl KeyboardOverlayFont {
 
 pub const DEFAULT_MOUSE_HIGHLIGHT_RADIUS: u32 = 41;
 pub const MOUSE_HIGHLIGHT_RADIUS_RANGE: std::ops::RangeInclusive<u32> = 8..=128;
+pub const DEFAULT_MOUSE_TRAIL_DURATION_MS: u64 = 500;
+pub const MOUSE_TRAIL_DURATION_MS: std::ops::RangeInclusive<u64> = 100..=2000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EffectsConfig {
@@ -63,7 +65,7 @@ impl Default for EffectsConfig {
             record_mouse_clicks: false,
             record_mouse_scrolling: false,
             mouse_trail_rgba: [0; 4],
-            mouse_trail_duration_ms: 500,
+            mouse_trail_duration_ms: DEFAULT_MOUSE_TRAIL_DURATION_MS,
             mouse_click_rgba: [0; 4],
             mouse_highlight_rgba: [0; 4],
             mouse_highlight_radius: DEFAULT_MOUSE_HIGHLIGHT_RADIUS,
@@ -76,7 +78,7 @@ impl EffectsConfig {
         if !MOUSE_HIGHLIGHT_RADIUS_RANGE.contains(&self.mouse_highlight_radius) {
             return Err("mouse highlight radius must be between 8 and 128 pixels".into());
         }
-        if !(100..=2000).contains(&self.mouse_trail_duration_ms) {
+        if !MOUSE_TRAIL_DURATION_MS.contains(&self.mouse_trail_duration_ms) {
             return Err("trail duration must be between 100 and 2000 ms".into());
         }
         if let Some(style) = &self.keyboard {

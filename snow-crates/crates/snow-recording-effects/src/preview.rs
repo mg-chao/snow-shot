@@ -12,6 +12,13 @@ use crate::mouse_hook::{MouseClickObservation, MouseHookObserver, MouseMovement}
 use crate::state::InputEffectsState;
 use crate::surface::{Tile, TileSurface};
 use crossbeam_channel::{Receiver, Sender, bounded, select_biased};
+use snow_recording_model::input::{
+    DesktopPointerSample, DesktopRect, DesktopSpace, PixelRect, PointerViewport,
+};
+
+// Holds more than one preview frame of movement even at an 8 kHz report rate.
+const MOVEMENT_QUEUE_DEPTH: usize = 256;
+const PREVIEW_FRAME_MS: u64 = 17;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PreviewConfig {
@@ -68,7 +75,8 @@ impl PreviewConfig {
         {
             return Err("mouse highlight radius must be between 8 and 128 pixels".into());
         }
-        if !(100..=2000).contains(&self.trail_duration_ms) {
+        if !snow_recording_model::render::MOUSE_TRAIL_DURATION_MS.contains(&self.trail_duration_ms)
+        {
             return Err("trail duration must be between 100 and 2000 ms".into());
         }
         if [
@@ -123,8 +131,9 @@ pub struct EffectsPreview {
     pub input_effects: InputEffectsState,
     surface: TileSurface,
     keyboard_surface: TileSurface,
-    position: Option<(i32, i32)>,
     continuity: u64,
+    next_movement_sequence: u64,
+    last_render_ms: u64,
     webcam: crate::webcam::WebcamOverlay,
     keyboard_filter: KeyboardFilter,
 }
@@ -157,43 +166,103 @@ impl EffectsPreview {
             .keyboard
             .as_ref()
             .map_or(64, |style| style.keycap_size);
-        let input_effects = InputEffectsState {
-            keyboard: rasterizer.map(|r| {
+        let mut input_effects =
+            InputEffectsState::new(config.trail_duration_ms).with_keyboard(rasterizer.map(|r| {
                 KeyboardOverlay::new(output, r)
                     .with_keycap_size(keycap_size)
                     .with_icon_color(config.keyboard.as_ref().map_or([255; 4], |s| s.text_rgba))
-            }),
-            ..InputEffectsState::new(config.trail_duration_ms)
-        };
+            }));
+        let (x, y, width, height) = config.region;
+        input_effects.set_desktop_view(
+            PointerViewport {
+                desktop: DesktopRect {
+                    space: if cfg!(target_os = "macos") {
+                        DesktopSpace::Points
+                    } else {
+                        DesktopSpace::PhysicalPixels
+                    },
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    width: f64::from(width),
+                    height: f64::from(height),
+                },
+                content: PixelRect::from_size(output),
+            },
+            output,
+            output,
+        );
         Self {
             config,
             input_effects,
             surface: TileSurface::new(output),
             keyboard_surface: TileSurface::new(output),
-            position: None,
             continuity: 0,
+            next_movement_sequence: 0,
+            last_render_ms: 0,
             webcam: Default::default(),
             keyboard_filter: KeyboardFilter::default(),
         }
     }
+    /// Observe a region-relative position in native desktop units.
     pub fn observe(&mut self, position: Option<(i32, i32)>, at: u64) {
-        self.position = position;
-        if self.config.trail[3] != 0 {
-            self.input_effects.observe_pointer(
-                position,
-                (self.config.region.2, self.config.region.3),
-                self.config.effects_output(),
-                at,
-            );
-        }
+        self.observe_input(position, at, self.continuity);
     }
-    /// Preserve a path break when the observer coalesced an exit and re-entry.
     pub fn observe_input(&mut self, position: Option<(i32, i32)>, at: u64, continuity: u64) {
-        if self.continuity != continuity {
-            self.observe(None, at);
-            self.continuity = continuity;
+        let (left, top, _, _) = self.config.region;
+        let desktop = position.map(|(x, y)| {
+            (
+                f64::from(left) + f64::from(x),
+                f64::from(top) + f64::from(y),
+            )
+        });
+        self.observe_position(desktop, at, continuity != self.continuity);
+        self.continuity = continuity;
+    }
+
+    fn highlight_position(&self) -> Option<(i32, i32)> {
+        self.input_effects
+            .desktop_sample_in_view()?
+            .highlight_position()
+    }
+
+    fn observe_position(
+        &mut self,
+        position: Option<(f64, f64)>,
+        at_ms: u64,
+        break_before: bool,
+    ) -> bool {
+        let previous = self.highlight_position();
+        self.input_effects.observe_desktop(
+            DesktopPointerSample {
+                position,
+                at_ms,
+                cursor_visible: position.is_some(),
+                break_before,
+            },
+            self.config.trail[3] != 0,
+        );
+        self.trail.has_active_animation(at_ms)
+            || (self.config.highlight[3] != 0 && self.highlight_position() != previous)
+    }
+
+    fn observe_movements(
+        &mut self,
+        first: MouseMovement,
+        queued: &Receiver<MouseMovement>,
+        elapsed: impl Fn(Instant) -> u64,
+    ) -> bool {
+        let mut dirty = false;
+        // Keep every turn between repaints, but give other inputs a turn during a flood.
+        for movement in std::iter::once(first).chain(queued.try_iter().take(MOVEMENT_QUEUE_DEPTH)) {
+            let (x, y) = movement.desktop_position;
+            dirty |= self.observe_position(
+                (x.is_finite() && y.is_finite()).then_some((x, y)),
+                elapsed(movement.at),
+                movement.sequence != self.next_movement_sequence,
+            );
+            self.next_movement_sequence = movement.sequence.wrapping_add(1);
         }
-        self.observe(position, at);
+        dirty
     }
     pub fn click(&mut self, click: RenderClick) {
         self.input_effects.click(click);
@@ -249,14 +318,7 @@ impl EffectsPreview {
             );
             self.webcam.draw_to(&mut self.surface);
         }
-        self.observe(self.position, now);
-        if let Some(position) = self.position {
-            let center = crate::mouse_effects::scale_point(
-                position.0,
-                position.1,
-                (self.config.region.2, self.config.region.3),
-                self.config.effects_output(),
-            );
+        if let Some(center) = self.highlight_position() {
             crate::mouse_effects::draw_highlight_to(
                 &mut self.surface,
                 center,
@@ -275,6 +337,7 @@ impl EffectsPreview {
         );
         self.input_effects
             .draw_keyboard_to(&mut self.keyboard_surface, now)?;
+        self.last_render_ms = now;
         Ok(PreviewLayers {
             mouse: self.surface.snapshot(),
             keyboard: self.keyboard_surface.snapshot(),
@@ -283,13 +346,15 @@ impl EffectsPreview {
     pub fn next_frame_at(&mut self, now: u64) -> Option<u64> {
         let keyboard = self.input_effects.next_key_frame_at(now);
         let motion = (self.trail.has_active_animation(now) || !self.clicks.is_empty())
-            .then(|| now.saturating_add(16));
+            .then(|| self.last_render_ms.saturating_add(PREVIEW_FRAME_MS));
         let camera = self
             .config
             .webcam
             .as_ref()
-            .is_some_and(|webcam| webcam.source.snapshot(Instant::now()).error.is_none())
-            .then(|| now.saturating_add(33));
+            .is_some_and(|webcam| {
+                self.webcam.visible() || webcam.source.snapshot(Instant::now()).error.is_none()
+            })
+            .then(|| self.last_render_ms.saturating_add(33));
         [keyboard, motion, camera].into_iter().flatten().min()
     }
     pub fn allocated_bytes(&self) -> usize {
@@ -400,7 +465,7 @@ fn initialize(config: &PreviewConfig) -> Result<(Input, EffectsPreview), String>
         .map(|_| KeyboardInput::start())
         .transpose()?;
     let (click_tx, clicks) = bounded(CLICK_QUEUE_DEPTH);
-    let (move_tx, mouse) = bounded(1);
+    let (move_tx, mouse) = bounded(MOVEMENT_QUEUE_DEPTH);
     let observer = if config.trail[3] != 0
         || config.highlight[3] != 0
         || config.click[3] != 0
@@ -487,7 +552,6 @@ fn run(
         let mut next_frame = elapsed(Instant::now());
         let mut keyboard_generation = 0;
         let mut mouse_generation = 0;
-        let mut pending_position: Option<MouseMovement> = None;
         loop {
             let now = elapsed(Instant::now());
             let generation = input
@@ -523,13 +587,6 @@ fn run(
             }
             dirty |= effects.input_effects.keyboard_needs_frame(now) || !effects.clicks.is_empty();
             if dirty && now >= next_frame {
-                if let Some(movement) = pending_position.take() {
-                    effects.observe_input(
-                        movement.position,
-                        elapsed(movement.at),
-                        movement.continuity,
-                    );
-                }
                 revision += 1;
                 let result = effects.render(now);
                 let failed = result.is_err();
@@ -553,7 +610,7 @@ fn run(
                 if failed {
                     break;
                 }
-                next_frame = now.saturating_add(17);
+                next_frame = now.saturating_add(PREVIEW_FRAME_MS);
                 dirty = false;
             }
             let now = elapsed(Instant::now());
@@ -583,9 +640,10 @@ fn run(
                     }
                     _ => return,
                 },
+                // Service an elapsed frame deadline even during continuous mouse movement.
+                recv(timer) -> _ => { dirty = true; },
                 recv(mouse) -> event => if let Ok(event) = event {
-                    pending_position = Some(event);
-                    dirty = true;
+                    dirty |= effects.observe_movements(event, mouse, elapsed);
                 },
                 recv(clicks) -> event => if let Ok(event) = event {
                     effects.mouse_event(&event, elapsed(event.at));
@@ -600,7 +658,6 @@ fn run(
                         if event.generation == generation { effects.key_event(event.event(elapsed(event.at), style)); }
                 },
                 recv(reset_timer) -> _ => {},
-                recv(timer) -> _ => { dirty = true; },
             }
         }
         // A rasterization failure is reported once and does not cause automatic retries.
@@ -798,7 +855,7 @@ mod tests {
     use crate::keyboard_overlay::{KeyEvent, Keycap};
     use crate::laser_trail::LaserTrail;
     use crate::mouse_effects::draw_clicks_to;
-    use crate::mouse_hook::ObservedMouseButton;
+    use crate::mouse_hook::{MovementSender, ObservedMouseButton};
     use crate::surface::{RgbaSurface, Surface, TILE_SIZE};
     use std::collections::VecDeque;
 
@@ -1135,7 +1192,7 @@ mod tests {
         assert!(preview.config == next);
         assert_eq!(preview.pending_keys.len(), pending);
         assert_eq!(render_trail(&mut preview), trail);
-        assert_eq!(preview.position, Some((80, 70)));
+        assert_eq!(preview.highlight_position(), Some((80, 70)));
         // Real scene changes must still reconstruct observers and invalidate old frames.
         for change in 0..5 {
             let mut changed = next.clone();
@@ -1277,6 +1334,9 @@ mod tests {
                 .iter()
                 .all(|a| second.mouse.iter().all(|b| a.x != b.x || a.y != b.y))
         );
+        // An observed position just outside must also clear the in-area highlight.
+        preview.observe(Some((1920, 800)), 50);
+        assert!(preview.render(50).unwrap().is_empty());
         preview.observe(None, 60);
         assert!(preview.render(60).unwrap().is_empty());
         preview.config.highlight = [0; 4];
@@ -1379,7 +1439,20 @@ mod tests {
                 assert_eq!(bounds, (123, canvas.1 - 217, 272, canvas.1 - 68));
                 assert_eq!(count, 150 * 150);
                 assert_eq!(preview.next_frame_at(0), Some(33));
+                for at in [5, 18, 32, 33] {
+                    assert!(!preview.observe_position(
+                        Some((-10_000.0 - at as f64, 0.0)),
+                        at,
+                        false
+                    ));
+                    assert_eq!(preview.next_frame_at(at), Some(33));
+                }
                 source.report_error("disconnected".into());
+                assert_eq!(
+                    preview.next_frame_at(33),
+                    Some(33),
+                    "clear the last visible camera frame"
+                );
                 assert!(preview.render(33).unwrap().is_empty());
                 assert_eq!(
                     preview.next_frame_at(33),
@@ -1606,19 +1679,164 @@ mod tests {
         assert_eq!(preview.next_frame_at(1810), None);
     }
     #[test]
-    fn coalesced_region_exit_breaks_the_trail_without_losing_the_old_tail() {
+    fn preview_matches_video_when_the_pointer_turns_outside_between_repaints() {
+        let mut cfg = config();
+        cfg.region = (-200, -100, 64, 48);
+        cfg.canvas = (128, 96);
+        cfg.output = (320, 240);
+        cfg.trail = [255; 4];
+        let mut preview = EffectsPreview::new(cfg.clone(), None);
+        let mut video = LaserTrail::new(cfg.trail_duration_ms);
+        video.set_desktop_view(
+            PointerViewport {
+                desktop: DesktopRect {
+                    space: DesktopSpace::Points,
+                    x: -200.0,
+                    y: -100.0,
+                    width: 64.0,
+                    height: 48.0,
+                },
+                content: PixelRect::from_size(cfg.canvas),
+            },
+            cfg.canvas,
+            cfg.canvas,
+        );
+
+        let (tx, rx) = bounded(MOVEMENT_QUEUE_DEPTH);
+        let mut movement = MovementSender::new((tx, rx.clone()));
+        let origin = Instant::now();
+        let elapsed = |at: Instant| at.duration_since(origin).as_millis() as u64;
+        // Leave across the right edge, turn down, then return through the same edge.
+        for (i, (x, y)) in [
+            (20.25, 8.25),
+            (50.75, 8.25),
+            (74.5, 8.25),
+            (85.5, 8.25),
+            (85.5, 22.0),
+            (85.5, 34.75),
+            (84.25, 35.25),
+            (70.0, 35.25),
+            (49.25, 35.25),
+            (30.5, 35.25),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let desktop = (x - 200.0, y - 100.0);
+            let at_ms = i as u64;
+            movement.send(origin + Duration::from_millis(at_ms), desktop);
+            video.observe_desktop(DesktopPointerSample {
+                position: Some(desktop),
+                at_ms,
+                cursor_visible: true,
+                break_before: false,
+            });
+        }
+        assert!(preview.observe_movements(rx.try_recv().unwrap(), &rx, elapsed));
+        assert_eq!(preview.highlight_position(), Some((61, 70)));
+        for now in [17, 250, 510] {
+            let tiles = preview.render(now).unwrap().mouse;
+            let mut video_pixels = vec![0; 128 * 96 * 4];
+            video.draw(&mut video_pixels, cfg.canvas, now, cfg.trail);
+            if now == 510 {
+                assert!(tiles.is_empty());
+                assert!(preview.next_frame_at(now).is_none());
+                continue;
+            }
+            assert_eq!(tiles.len(), 1);
+            let tile = &tiles[0];
+            assert_eq!((tile.x, tile.y), (0, 0));
+            let alpha = |x: usize, y: usize| tile.pixels[(y * TILE_SIZE as usize + x) * 4 + 3];
+            for y in 0..96 {
+                for x in 0..128 {
+                    assert_eq!(
+                        alpha(x, y),
+                        video_pixels[(y * 128 + x) * 4],
+                        "pixel ({x}, {y}) at {now} ms"
+                    );
+                }
+            }
+            assert!((10..22).any(|y| alpha(127, y) > 0), "exit reaches the edge");
+            assert!(
+                (60..76).any(|y| alpha(127, y) > 0),
+                "return reaches the edge"
+            );
+            assert!(
+                (26..54).all(|y| (0..128).all(|x| alpha(x, y) == 0)),
+                "outside turn stays outside"
+            );
+        }
+    }
+
+    #[test]
+    fn trail_head_tracks_the_same_motion_at_preview_and_recording_sample_rates() {
+        let mut cfg = config();
+        cfg.region = (0, 0, 128, 48);
+        cfg.canvas = (128, 48);
+        cfg.output = cfg.canvas;
+        cfg.trail = [255; 4];
+        let mut preview = EffectsPreview::new(cfg.clone(), None);
+        let mut video = InputEffectsState::new(cfg.trail_duration_ms);
+        video.set_desktop_view(
+            preview.trail.desktop_viewport().unwrap(),
+            cfg.canvas,
+            cfg.output,
+        );
+        // The hook can report eight distinct positions per millisecond while capture polls at 60 Hz.
+        for report in 0..=800 {
+            preview.observe_position(Some((10.0 + report as f64 / 8.0, 20.0)), report / 8, false);
+        }
+        for tick in 0..=6 {
+            let at_ms = tick * 1000 / 60;
+            video.observe_desktop(
+                DesktopPointerSample {
+                    position: Some((10.0 + at_ms as f64, 20.0)),
+                    at_ms,
+                    cursor_visible: true,
+                    break_before: false,
+                },
+                true,
+            );
+        }
+        let preview = preview.render(100).unwrap();
+        let mut rgba = vec![0; (cfg.canvas.0 * cfg.canvas.1 * 4) as usize];
+        video.trail.draw(&mut rgba, cfg.canvas, 100, cfg.trail);
+        let head = |pixels: &[u8]| {
+            (0..128)
+                .rfind(|x| pixels[(20 * 128 + x) * 4] >= 128)
+                .unwrap()
+        };
+        let preview_head = head(&preview.mouse[0].pixels);
+        let video_head = head(&rgba);
+        assert!(
+            preview_head.abs_diff(video_head) <= 1,
+            "{preview_head} vs {video_head}"
+        );
+        assert!(video_head.abs_diff(110) <= 2, "trail head at {video_head}");
+    }
+
+    #[test]
+    fn movement_queue_overflow_breaks_the_trail_without_losing_the_old_tail() {
         let mut preview = EffectsPreview::new(config(), None);
-        preview.observe_input(Some((20, 20)), 0, 0);
-        preview.observe_input(Some((60, 20)), 20, 0);
-        // The native observer saw an exit, but the UI cadence receives only the re-entry.
-        preview.observe_input(Some((500, 20)), 40, 1);
-        preview.observe_input(Some((540, 20)), 60, 1);
+        let (tx, rx) = bounded(2);
+        let mut movement = MovementSender::new((tx, rx.clone()));
+        let origin = Instant::now();
+        let elapsed = |at: Instant| at.duration_since(origin).as_millis() as u64;
+        let mut send =
+            |x, ms| movement.send(origin + Duration::from_millis(ms), (x - 400.0, -180.0));
+        send(20.0, 0);
+        send(60.0, 20);
+        assert!(preview.observe_movements(rx.try_recv().unwrap(), &rx, elapsed));
+        send(200.0, 30); // Dropped before the preview consumes the next batch.
+        send(500.0, 40);
+        send(540.0, 60);
+        assert!(preview.observe_movements(rx.try_recv().unwrap(), &rx, elapsed));
         let tiles = preview.render(80).unwrap();
         assert!(tiles.iter().any(|tile| tile.x == 0));
         assert!(tiles.iter().any(|tile| tile.x >= 384));
         assert!(
             !tiles.iter().any(|tile| tile.x == 128 || tile.x == 256),
-            "coalescing must not connect positions across a region exit"
+            "missing samples must not connect the two paths"
         );
         assert!(preview.render(600).unwrap().is_empty());
         assert_eq!(preview.next_frame_at(600), None);
@@ -1637,9 +1855,20 @@ mod tests {
             value.canvas = (256, 128);
             let mut preview = EffectsPreview::new(value.clone(), Some(Box::new(Solid)));
             let mut video_trail = LaserTrail::new(duration);
+            let view = preview.trail.desktop_viewport().unwrap();
+            video_trail.set_desktop_view(view, value.canvas, value.output);
             for (index, point) in [(120, 96), (130, 100), (140, 96)].into_iter().enumerate() {
-                preview.observe(Some(point), index as u64 * 50);
-                video_trail.observe(Some(point), value.output, value.output, index as u64 * 50);
+                let at_ms = index as u64 * 50;
+                preview.observe(Some(point), at_ms);
+                video_trail.observe_desktop(DesktopPointerSample {
+                    position: Some((
+                        view.desktop.x + f64::from(point.0),
+                        view.desktop.y + f64::from(point.1),
+                    )),
+                    at_ms,
+                    cursor_visible: true,
+                    break_before: false,
+                });
             }
             let click = RenderClick {
                 timestamp_ms: 0,

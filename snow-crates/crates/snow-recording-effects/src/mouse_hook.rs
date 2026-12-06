@@ -85,9 +85,52 @@ impl MouseClickObservation {
 #[derive(Clone, Copy, Debug)]
 pub struct MouseMovement {
     pub at: Instant,
-    pub position: Option<(i32, i32)>,
-    /// Changes on region exit, even if that movement is coalesced before presentation.
-    pub continuity: u64,
+    /// Native desktop points on macOS and physical pixels on Windows.
+    pub desktop_position: (f64, f64),
+    /// A skipped sequence marks a lost observation, including native input interruptions.
+    pub sequence: u64,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) struct MovementSender {
+    sender: crossbeam_channel::Sender<MouseMovement>,
+    queued: crossbeam_channel::Receiver<MouseMovement>,
+    next_sequence: u64,
+}
+
+#[cfg(any(windows, target_os = "macos", test))]
+impl MovementSender {
+    pub(crate) fn new(
+        (sender, queued): (
+            crossbeam_channel::Sender<MouseMovement>,
+            crossbeam_channel::Receiver<MouseMovement>,
+        ),
+    ) -> Self {
+        Self {
+            sender,
+            queued,
+            next_sequence: 0,
+        }
+    }
+
+    fn advance_sequence(&mut self) {
+        self.next_sequence = self.next_sequence.wrapping_add(1);
+    }
+
+    pub(crate) fn send(&mut self, at: Instant, desktop_position: (f64, f64)) {
+        let event = MouseMovement {
+            at,
+            desktop_position,
+            sequence: self.next_sequence,
+        };
+        self.advance_sequence();
+        if let Err(crossbeam_channel::TrySendError::Full(event)) = self.sender.try_send(event) {
+            // Keep the latest position when presentation stalls. The consumer sees
+            // the sequence gap on the first retained sample after the dropped one.
+            let _ = self.queued.try_recv();
+            let _ = self.sender.try_send(event);
+        }
+    }
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -117,6 +160,7 @@ mod platform {
         atomic::{AtomicU64, Ordering},
     };
     use std::thread::JoinHandle;
+    use std::time::Instant;
 
     use crossbeam_channel::Sender;
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
@@ -128,18 +172,12 @@ mod platform {
         WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
     };
 
-    use super::{MouseClickObservation, MouseMovement, ObservedMouseButton};
+    use super::{MouseClickObservation, MouseMovement, MovementSender, ObservedMouseButton};
 
-    #[derive(Clone)]
     struct HookContext {
         sender: Sender<MouseClickObservation>,
         region: Option<(i32, i32, u32, u32)>,
-        movement: Option<(
-            Sender<MouseMovement>,
-            crossbeam_channel::Receiver<MouseMovement>,
-        )>,
-        continuity: u64,
-        was_inside: bool,
+        movement: Option<MovementSender>,
         held: [bool; 5],
         generation: Arc<AtomicU64>,
     }
@@ -172,12 +210,18 @@ mod platform {
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL
             );
             if button.is_some() || wparam.0 as u32 == WM_MOUSEMOVE {
-                let hook = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
                 HOOK_CONTEXT.with(|slot| {
                     let mut context = slot.borrow_mut();
                     let Some(context) = context.as_mut() else {
                         return;
                     };
+                    if wparam.0 as u32 == WM_MOUSEMOVE {
+                        if let Some(movement) = &mut context.movement {
+                            movement
+                                .send(Instant::now(), (f64::from(hook.pt.x), f64::from(hook.pt.y)));
+                        }
+                        return;
+                    }
                     let ((x, y), inside) =
                         super::observation_position(context.region, (hook.pt.x, hook.pt.y));
                     if let Some(button) = button.filter(|button| {
@@ -208,26 +252,6 @@ mod platform {
                         {
                             context.generation.fetch_add(1, Ordering::AcqRel);
                             context.held = [false; 5];
-                        }
-                    }
-                    if wparam.0 as u32 == WM_MOUSEMOVE {
-                        if context.was_inside && !inside {
-                            context.continuity = context.continuity.wrapping_add(1);
-                        }
-                        context.was_inside = inside;
-                        let Some((sender, drain)) = context.movement.as_ref() else {
-                            return;
-                        };
-                        let event = MouseMovement {
-                            at: std::time::Instant::now(),
-                            continuity: context.continuity,
-                            position: inside.then_some((x, y)),
-                        };
-                        if let Err(crossbeam_channel::TrySendError::Full(event)) =
-                            sender.try_send(event)
-                        {
-                            let _ = drain.try_recv();
-                            let _ = sender.try_send(event);
                         }
                     }
                 });
@@ -288,9 +312,7 @@ mod platform {
                         *slot.borrow_mut() = Some(HookContext {
                             sender,
                             region,
-                            movement,
-                            continuity: 0,
-                            was_inside: false,
+                            movement: movement.map(MovementSender::new),
                             held: [false; 5],
                             generation: hook_generation,
                         })
@@ -381,8 +403,6 @@ mod platform {
                     sender,
                     region: Some((10, 10, 100, 100)),
                     movement: None,
-                    continuity: 0,
-                    was_inside: false,
                     held: [false; 5],
                     generation: Arc::new(AtomicU64::new(0)),
                 })
@@ -426,8 +446,6 @@ mod platform {
                     sender,
                     region: Some((10, 10, 100, 100)),
                     movement: None,
-                    continuity: 0,
-                    was_inside: false,
                     held: [false; 5],
                     generation: Arc::new(AtomicU64::new(0)),
                 })
@@ -519,12 +537,14 @@ mod platform {
                 snow_core::qos::apply_current_thread();
                 let mut held = [false;5];
                 let mut input_generation = input.generation();
-                let mut continuity = 0;
-                let mut was_inside = false;
+                let mut movement = movement.map(MovementSender::new);
                 loop {
                     let current = input.generation();
                     if current != input_generation {
                         input_generation = current; held = [false;5];
+                        if let Some(movement) = &mut movement {
+                            movement.advance_sequence();
+                        }
                         shared.fetch_add(1, Ordering::AcqRel);
                     }
                     crossbeam_channel::select_biased! {
@@ -532,6 +552,16 @@ mod platform {
                         recv(input.events) -> event => {
                             let Ok(event) = event else { break; };
                             if event.generation != input_generation { continue; }
+                            if matches!(event.kind, 5..=7 | 27) {
+                                if let Some(movement) = &mut movement {
+                                    if let Some(at) = event.instant() {
+                                        movement.send(at, (event.x, event.y));
+                                    } else {
+                                        movement.advance_sequence();
+                                    }
+                                }
+                                continue;
+                            }
                             let Some(at) = event.instant() else { continue; };
                             // The compatibility recording region is in desktop points on macOS.
                             let ((x, y), inside) = super::observation_position(
@@ -543,12 +573,6 @@ mod platform {
                                 if sender.try_send(MouseClickObservation { at,x,y,button,down,modifiers:crate::keyboard_hook::macos_modifier_sides(event.modifiers) }).is_err() {
                                     shared.fetch_add(1,Ordering::AcqRel); held = [false;5];
                                 }
-                            }
-                            if matches!(event.kind,5..=7|27) && let Some((sender,drain)) = &movement {
-                                if was_inside && !inside { continuity += 1; }
-                                was_inside = inside;
-                                let event = MouseMovement { at, position: inside.then_some((x,y)), continuity };
-                                if let Err(crossbeam_channel::TrySendError::Full(event)) = sender.try_send(event) { let _ = drain.try_recv(); let _ = sender.try_send(event); }
                             }
                         },
                         default(Duration::from_millis(50)) => {},

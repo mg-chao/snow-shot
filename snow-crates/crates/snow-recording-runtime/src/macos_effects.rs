@@ -1,4 +1,4 @@
-use crate::mouse_position::{MousePositionProjection, MousePositionStream};
+use crate::mouse_position::MousePositionStream;
 use crate::{ScreenRecorderError, error::Result};
 use snow_core::recording_clock::RecordingClock;
 use snow_macos::input::{InputEvent, InputObserver, InputStatus};
@@ -14,7 +14,7 @@ use snow_recording_effects::{
     mouse_hook::ObservedMouseButton,
     surface::{Surface, Tile, TileSurface},
 };
-use snow_recording_model::PointerSample;
+use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,7 @@ impl Default for NativeEffectsConfig {
             keyboard_filter: Default::default(),
             click_rgba: [64, 160, 255, 220],
             trail_rgba: [255, 64, 80, 230],
-            trail_duration_ms: 500,
+            trail_duration_ms: snow_recording_model::render::DEFAULT_MOUSE_TRAIL_DURATION_MS,
             clicks: false,
             trail: false,
             keyboard: None,
@@ -57,7 +57,6 @@ pub(crate) struct Effects {
     input: Option<InputObserver>,
     cursor: Option<snow_macos::cursor::CursorSampler>,
     mouse_positions: Option<MousePositionStream>,
-    mouse_projection: MousePositionProjection,
     sampled_cursor: Option<Option<(i32, i32)>>,
     config: NativeEffectsConfig,
     output: PixelSize,
@@ -191,7 +190,6 @@ impl Effects {
             input,
             cursor,
             mouse_positions: None,
-            mouse_projection: MousePositionProjection::default(),
             sampled_cursor: None,
             keyboard_filter: KeyboardFilter::default(),
             input_effects: InputEffectsState::new(config.trail_duration_ms).with_keyboard(keyboard),
@@ -243,7 +241,6 @@ impl Effects {
         self.held_buttons = [false; 5];
         self.pending_input.clear();
         self.highlight.clear();
-        self.mouse_projection.clear();
         self.sampled_cursor = self.sampled_cursor.map(|_| None);
         self.last_cursor = None;
         self.keyboard_filter.reset();
@@ -260,13 +257,13 @@ impl Effects {
         }
     }
 
-    fn observe_mouse_position(&mut self, sample: PointerSample) {
-        let output = (self.output.width, self.output.height);
-        if self.config.trail {
-            self.input_effects
-                .observe_pointer_sample(sample, output, output);
-        }
-        let center = sample.highlight_position();
+    fn observe_mouse_position(&mut self, sample: DesktopPointerSample) {
+        self.input_effects
+            .observe_desktop(sample, self.config.trail);
+        let center = self
+            .input_effects
+            .desktop_sample_in_view()
+            .and_then(|s| s.highlight_position());
         let previous = self.sampled_cursor.replace(center).flatten();
         self.dirty |= self.config.highlight_rgba[3] != 0 && previous != center;
     }
@@ -285,13 +282,6 @@ impl Effects {
     ) -> Result<(Vec<Tile>, Option<String>)> {
         let now = through.as_millis() as u64;
         let geometry = (transform, destination);
-        if let Some(mouse) = &self.mouse_positions {
-            let (viewport, rect) = self.last_geometry.unwrap_or(geometry);
-            for sample in mouse.take_through(clock, through, None) {
-                let projected = self.mouse_projection.observe(sample, viewport.source, rect);
-                self.observe_mouse_position(projected);
-            }
-        }
         if self.last_geometry != Some(geometry) {
             if let Some((previous, previous_destination)) = self.last_geometry {
                 let reproject = snow_recording_model::PointerTransform::between(
@@ -302,18 +292,30 @@ impl Effects {
                 )
                 .map_err(|error| ScreenRecorderError::InvalidConfig(error.to_string()))?;
                 self.input_effects.reproject_pointer(reproject, reproject);
-                if let Some(center) = self.sampled_cursor.as_mut().and_then(Option::as_mut) {
-                    *center = reproject.project(*center);
-                }
-                if let Some(sample) = self
-                    .mouse_projection
-                    .recover_clipped(transform.source, destination)
-                {
-                    self.observe_mouse_position(sample);
-                }
+            }
+            if self.mouse_positions.is_some() {
+                let output = (self.output.width, self.output.height);
+                self.input_effects.set_desktop_view(
+                    PointerViewport {
+                        desktop: transform.source,
+                        content: destination,
+                    },
+                    output,
+                    output,
+                );
+                self.sampled_cursor = Some(
+                    self.input_effects
+                        .desktop_sample_in_view()
+                        .and_then(|s| s.highlight_position()),
+                );
             }
             self.dirty = true;
             self.last_geometry = Some(geometry);
+        }
+        if let Some(mouse) = &self.mouse_positions {
+            for sample in mouse.take_through(clock, through, None) {
+                self.observe_mouse_position(sample);
+            }
         }
         let generation = self.input.as_ref().map_or(0, InputObserver::generation);
         let status = self
@@ -582,7 +584,11 @@ pub(crate) fn project(
     transform: DesktopTransform,
     destination: PixelRect,
 ) -> Option<(i32, i32)> {
-    crate::mouse_position::project(x, y, transform.source, destination)
+    PointerViewport {
+        desktop: transform.source,
+        content: destination,
+    }
+    .visible_position((x, y))
 }
 #[cfg(test)]
 mod tests {
@@ -595,7 +601,7 @@ mod tests {
             trail: true,
             ..Default::default()
         };
-        let effects = Effects::with_sources(config, size, false, None, None, None);
+        let mut effects = Effects::with_sources(config, size, false, None, None, None);
         let transform = DesktopTransform::new(
             snow_media::geometry::DesktopRect {
                 space: snow_media::geometry::DesktopSpace::Points,
@@ -613,6 +619,14 @@ mod tests {
             width: 256,
             height: 128,
         };
+        effects.input_effects.set_desktop_view(
+            PointerViewport {
+                desktop: transform.source,
+                content: destination,
+            },
+            (size.width, size.height),
+            (size.width, size.height),
+        );
         (
             effects,
             RecordingClock::new(std::time::Instant::now()),
@@ -721,8 +735,8 @@ mod tests {
                 if reset {
                     effects.reset(now);
                 }
-                effects.observe_mouse_position(PointerSample {
-                    position,
+                effects.observe_mouse_position(DesktopPointerSample {
+                    position: position.map(|(x, y)| (f64::from(x), f64::from(y))),
                     at_ms: now,
                     cursor_visible: true,
                     break_before: false,
@@ -765,8 +779,8 @@ mod tests {
             },
         )));
         for (index, &(at_ms, point)) in positions[..3].iter().enumerate() {
-            let sample = PointerSample {
-                position: Some(point),
+            let sample = DesktopPointerSample {
+                position: Some((f64::from(point.0), f64::from(point.1))),
                 at_ms,
                 cursor_visible: true,
                 break_before: false,
@@ -791,6 +805,171 @@ mod tests {
         assert_eq!(rendered, layers(&mut reference));
         assert_ne!(rendered, layers(&mut coalesced));
         assert_eq!(effects.sampled_cursor, Some(Some((130, 96))));
+    }
+
+    #[test]
+    fn desktop_trail_retains_the_offscreen_turn_in_live_and_editable_frames() {
+        use snow_recording_effects::{recorded::RecordedEffects, surface::TILE_SIZE};
+        use snow_recording_model::{RecordedInput, RecordedInputEvent, RenderConfig, RenderFrame};
+
+        let (mut live, clock, mut transform, _) = effects_fixture();
+        let size = (256, 128);
+        transform.source.x = -128.25;
+        transform.source.y = -55.5;
+        transform.source.width = 128.0;
+        transform.source.height = 96.0;
+        let crop = PixelRect {
+            x: 64,
+            y: 16,
+            width: 128,
+            height: 96,
+        };
+        let points = [
+            (80, 20),
+            (118, 20),
+            (144, 20),
+            (164, 20),
+            (164, 40),
+            (164, 75),
+            (164, 78),
+            (145, 78),
+            (118, 78),
+            (85, 78),
+        ];
+        let samples: Vec<_> = points
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| DesktopPointerSample {
+                position: Some((
+                    transform.source.x + f64::from(x),
+                    transform.source.y + f64::from(y),
+                )),
+                at_ms: i as u64 * 10,
+                cursor_visible: true,
+                break_before: false,
+            })
+            .collect();
+        live.mouse_positions = Some(MousePositionStream::from_test_positions(
+            samples.iter().map(|s| {
+                (
+                    clock.started_at() + Duration::from_millis(s.at_ms),
+                    s.position,
+                )
+            }),
+        ));
+        let mut replay = RecordedEffects::new(
+            RenderConfig {
+                output_width: size.0,
+                output_height: size.1,
+                output_fps: 60,
+                playback_overlay: snow_recording_model::PlaybackOverlay::None,
+                effects: snow_recording_model::EffectsConfig {
+                    show_cursor: false,
+                    mouse_trail_rgba: live.config.trail_rgba,
+                    mouse_trail_duration_ms: live.config.trail_duration_ms,
+                    ..Default::default()
+                },
+            },
+            size,
+            None,
+        )
+        .unwrap();
+        let mut sequence = 0;
+        let mut admit = |replay: &mut RecordedEffects, time, event| {
+            replay
+                .observe(&RecordedInputEvent {
+                    timestamp_ms: time,
+                    sequence,
+                    event,
+                })
+                .unwrap();
+            sequence += 1;
+        };
+        let view = |t: DesktopTransform| {
+            RecordedInput::DesktopPointerViewport(PointerViewport {
+                desktop: t.source,
+                content: crop,
+            })
+        };
+        admit(&mut replay, 0, view(transform));
+        for sample in samples {
+            admit(
+                &mut replay,
+                sample.at_ms,
+                RecordedInput::DesktopPointerSample(sample),
+            );
+        }
+        for (i, now) in [90, 100, 600].into_iter().enumerate() {
+            if i == 1 {
+                transform.source.x += 96.0;
+                admit(&mut replay, now, view(transform));
+            }
+            let tiles = live
+                .draw(&clock, transform, crop, Duration::from_millis(now))
+                .unwrap()
+                .0;
+            let saved = replay
+                .render_tiles(RenderFrame {
+                    timestamp_ms: now,
+                    index: i as u64,
+                    pts: i as u64,
+                    progress: 0.0,
+                })
+                .unwrap();
+            assert_eq!(tiles.len(), saved.len());
+            let mut visible = Vec::new();
+            for (tile, saved) in tiles.iter().zip(saved) {
+                assert_eq!(
+                    (tile.x, tile.y, &tile.pixels),
+                    (saved.x, saved.y, &saved.pixels)
+                );
+                for (offset, _) in tile
+                    .pixels
+                    .chunks_exact(4)
+                    .enumerate()
+                    .filter(|(_, p)| p[3] != 0)
+                {
+                    let x = tile.x + offset as u32 % TILE_SIZE;
+                    let y = tile.y + offset as u32 / TILE_SIZE;
+                    assert!(
+                        (64..192).contains(&x) && (16..112).contains(&y),
+                        "painted letterbox at {x},{y}"
+                    );
+                    visible.push((x, y));
+                }
+            }
+            match i {
+                0 => {
+                    assert!(
+                        visible.iter().any(|&(x, y)| x == 191 && y < 40),
+                        "exit reaches edge"
+                    );
+                    assert!(
+                        visible.iter().any(|&(x, y)| x == 191 && y > 85),
+                        "return reaches edge"
+                    );
+                    assert!(
+                        !visible.iter().any(|&(_, y)| (48..80).contains(&y)),
+                        "no chord across the crop"
+                    );
+                }
+                1 => {
+                    assert!(
+                        visible
+                            .iter()
+                            .any(|&(x, y)| x > 124 && (56..78).contains(&y)),
+                        "pan reveals offscreen bend"
+                    );
+                    assert!(
+                        !visible
+                            .iter()
+                            .any(|&(x, y)| x < 108 && (56..78).contains(&y)),
+                        "no shortcut between exit and return"
+                    );
+                }
+                _ => assert!(visible.is_empty(), "original samples expired"),
+            }
+        }
     }
 
     #[test]
