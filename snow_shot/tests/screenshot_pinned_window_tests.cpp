@@ -9617,9 +9617,11 @@ void pinnedThumbnailUsesOpaqueThemeBackground(SnowCanvasRuntime&) {
             "pinned window was not deleted after the thumbnail background test");
 }
 
-void pinnedControlsHideBelowMinimumNativeSize(SnowCanvasRuntime&) {
+void pinnedControlsHideBelowMinimumLogicalSize() {
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "a primary screen is required");
+    const qreal scale = snow_shot::presentation::pinnedGeometryScale(screen->devicePixelRatio());
+    const int nativeMinimum = qCeil(183 * scale);
 
     const auto verifyControls = [screen](const QSize& nativeSize, bool expectedVisible) {
         QImage background(400, 400, QImage::Format_ARGB32_Premultiplied);
@@ -9649,9 +9651,9 @@ void pinnedControlsHideBelowMinimumNativeSize(SnowCanvasRuntime&) {
                 "minimum-size controls test pin was not deleted");
     };
 
-    verifyControls(QSize(383, 383), true);
-    verifyControls(QSize(382, 383), false);
-    verifyControls(QSize(383, 382), false);
+    verifyControls(QSize(nativeMinimum, nativeMinimum), true);
+    verifyControls(QSize(nativeMinimum - 1, nativeMinimum), false);
+    verifyControls(QSize(nativeMinimum, nativeMinimum - 1), false);
 }
 
 void pinnedPhysicalAuthoritySurvivesObservations() {
@@ -9832,7 +9834,7 @@ void pinnedControlsVisibilityPolicy() {
     QObject owner;
     QList<bool> visibility;
     Presence presence(&owner, [&](bool visible) { visibility.append(visible); });
-    Presence::Presentation normal{true, false, false, false, QSize(383, 383)};
+    Presence::Presentation normal{true, false, false, false, QSizeF(183, 183)};
     presence.setPresentation(normal);
     presence.enter();
     require(visibility.isEmpty(), "an inactive pin must ignore pointer entry");
@@ -9863,9 +9865,9 @@ void pinnedControlsVisibilityPolicy() {
     suppressed = normal;
     suppressed.controlsEnabled = false;
     verifySuppression(suppressed);
-    for (const QSize size : {QSize(), QSize(382, 383), QSize(383, 382)}) {
+    for (const QSizeF size : {QSizeF(), QSizeF(182.75, 183), QSizeF(183, 182.75)}) {
         suppressed = normal;
-        suppressed.nativeSize = size;
+        suppressed.logicalSize = size;
         verifySuppression(suppressed);
     }
     const auto notifications = visibility.size();
@@ -9919,7 +9921,7 @@ void pinnedWindowButtonsFollowSettings() {
     window.resize(window.size() + QSize(20, 20));
     QCoreApplication::sendEvent(edit, &enter);
     require(!panel->isVisible(), "resizing and pointer events must preserve disabled controls");
-    platform->observed.setSize(snow_shot::presentation::pinnedOuterSize(QSize(382, 400)));
+    platform->observed.setSize(snow_shot::presentation::pinnedOuterSize(QSize(182, 400)));
     window.resize(platform->observed.size());
     require(settings.setShowWindowButtons(true) && !panel->isVisible(),
             "enabling window buttons must preserve the minimum-size restriction");
@@ -10014,7 +10016,7 @@ void pinnedPointerPresenceIsDebounced() {
 
     QCoreApplication::sendEvent(&window, &enter);
     require(inside() && panel->isVisible(), "re-entry must reveal without pointer sampling");
-    platform->observed.setSize(snow_shot::presentation::pinnedOuterSize(QSize(382, 400)));
+    platform->observed.setSize(snow_shot::presentation::pinnedOuterSize(QSize(182, 400)));
     window.resize(platform->observed.size());
     require(inside() && !panel->isVisible(), "small pins must suppress the controls");
     platform->observed.setSize(snow_shot::presentation::pinnedOuterSize(QSize(600, 400)));
@@ -30935,6 +30937,7 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--pointer-presence-only"))) {
             pinnedControlsVisibilityPolicy();
+            pinnedControlsHideBelowMinimumLogicalSize();
             pinnedWindowButtonsFollowSettings();
             pinnedPointerPresenceFollowsEvents();
             pinnedPointerPresenceIsDebounced();
@@ -31382,7 +31385,7 @@ int main(int argc, char* argv[]) {
         pinnedImportedColorsMatchLiveRendering();
         pinnedControlsMatchReferenceStyle(sourceRuntime);
         pinnedThumbnailUsesOpaqueThemeBackground(sourceRuntime);
-        pinnedControlsHideBelowMinimumNativeSize(sourceRuntime);
+        pinnedControlsHideBelowMinimumLogicalSize();
         pinnedLargeImageRemainsOpenWhenEnteringDrawingMode(sourceRuntime);
         pinnedDrawingModeClosePreference();
         pinnedCloseCommitsPendingAnnotationText();

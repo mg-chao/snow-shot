@@ -2320,6 +2320,7 @@ bool ScreenshotPinnedWindow::event(QEvent* event) {
         m_preserveScaleForSettledGeometry = false;
         scheduleNativeScaleAdoption();
         updateBorderOutline();
+        updateControlsVisibility();
     }
     if (nativeGeometryMayHaveSettled) {
         if (m_nativeGeometryController != nullptr &&
@@ -4914,7 +4915,7 @@ void ScreenshotPinnedWindow::updateControlsVisibility() {
         return;
     m_pointerPresence->setPresentation(
         {isVisible(), m_thumbnailMode, m_editController != nullptr && m_editController->editMode(),
-         m_clickThroughActive, currentContentNativeGeometry().size(),
+         m_clickThroughActive, contentViewRect().size(),
          snow_shot::storage::PinToScreenSettings().showWindowButtons()});
 }
 
