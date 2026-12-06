@@ -149,7 +149,7 @@ materializeScreenshotToolPaletteOptionPopoverEditor(
 
 void configureScreenshotToolPaletteOptionPopoverEditor(
     adqt::widgets::AdPopover* popover, const QVector<adqt::widgets::AdButton*>& buttons,
-    int optionSpacing, const ScreenshotToolPaletteButtonMetrics& metrics);
+    int baseOptionSpacing, const ScreenshotToolPaletteButtonMetrics& metrics);
 
 void updateScreenshotToolPaletteOptionPopoverEditor(
     const QVector<adqt::widgets::AdButton*>& buttons, const QVector<int>& values, int activeValue);

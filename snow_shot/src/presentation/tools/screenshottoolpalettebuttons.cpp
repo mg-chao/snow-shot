@@ -1994,7 +1994,7 @@ ScreenshotToolPaletteOptionPopoverEditor materializeScreenshotToolPaletteOptionP
         columns > 0 && config.options.size() > columns ? new QGridLayout(content) : nullptr;
     QLayout* layout = grid ? static_cast<QLayout*>(grid) : new QHBoxLayout(content);
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(config.optionSpacing);
+    layout->setSpacing(scaledMetric(config.optionSpacing, metrics.physicalScale));
     for (const ScreenshotToolPaletteOptionPopoverOption& option : config.options) {
         auto* button =
             createScreenshotToolPaletteToolButton(content, nullptr, option.iconRef, metrics);
@@ -2026,20 +2026,37 @@ ScreenshotToolPaletteOptionPopoverEditor materializeScreenshotToolPaletteOptionP
 
 void configureScreenshotToolPaletteOptionPopoverEditor(
     adqt::widgets::AdPopover* popover, const QVector<adqt::widgets::AdButton*>& buttons,
-    int optionSpacing, const ScreenshotToolPaletteButtonMetrics& metrics) {
-    if (popover == nullptr) {
+    int baseOptionSpacing, const ScreenshotToolPaletteButtonMetrics& metrics) {
+    QWidget* content = popover != nullptr ? popover->contentWidget() : nullptr;
+    if (content == nullptr) {
         return;
     }
     for (adqt::widgets::AdButton* button : buttons) {
         configureScreenshotToolPaletteBaseButton(button, nullptr, metrics);
     }
-    if (QWidget* content = popover->contentWidget()) {
-        if (QLayout* layout = content->layout()) {
-            layout->setSpacing(optionSpacing);
-            layout->invalidate();
-            layout->activate();
-            content->adjustSize();
-        }
+
+    auto* scaleScope = content->findChild<adqt::widgets::AdControlScaleScope*>(
+        QString(), Qt::FindDirectChildrenOnly);
+    if (scaleScope == nullptr) {
+        scaleScope = new adqt::widgets::AdControlScaleScope(content, content);
+    }
+    scaleScope->publishScale(adqt::widgets::AdControlScaleContext::fromDprsAndContentScale(
+        1.0, 1.0, metrics.physicalScale));
+
+    if (QLayout* layout = content->layout()) {
+        layout->setSpacing(scaledMetric(baseOptionSpacing, metrics.physicalScale));
+        layout->invalidate();
+        layout->activate();
+        content->adjustSize();
+    }
+
+    constexpr int kPopoverPadding = 12;
+    const int padding = scaledMetric(kPopoverPadding, metrics.physicalScale);
+    const QMargins margins(padding, padding, padding, padding);
+    if (popover->contentMargins() == margins) {
+        popover->refreshPopupLayout();
+    } else {
+        popover->setContentMargins(margins);
     }
 }
 
