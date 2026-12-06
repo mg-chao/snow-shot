@@ -5,12 +5,14 @@ Live preview, direct recording and editable playback share the laser renderer in
 original coordinates and caches their output positions for drawing. Panning or
 resizing reprojects the desktop path, including turns outside the old crop.
 
-Version 5 editable recordings write the initial viewport and every geometry
+Editable recordings write the initial viewport and every geometry
 change independently of mouse movement. This anchors click rings even before the
-first pointer sample. With a fixed capture region and only the highlight enabled,
-the recorder writes a single exit when the pointer leaves and resumes on re-entry.
-Trails and moving capture regions retain off-crop positions. Versions 1–4 keep
-their canvas coordinates, fixed gain per movement and original sampling cadence.
+first pointer sample. Starting with input store version 6, fixed capture regions
+write pointer positions inside the crop and the intersections of sampled trail
+segments with the crop boundary. Each crossing keeps its interpolated observation
+time. Follow-mouse recordings keep desktop positions so a later pan can reveal
+the trail. Versions 1–4 keep their canvas coordinates, fixed gain per movement and
+original sampling cadence.
 
 The reference is Excalidraw's `packages/excalidraw/laser-trails.ts`,
 `animated-trail.ts`, and `@excalidraw/laser-pointer` 1.3.1. Quality priorities are

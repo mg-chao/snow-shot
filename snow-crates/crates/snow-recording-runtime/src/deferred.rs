@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use crate::keyboard_hook::{KeyObservation, KeyboardInput};
 use crate::mouse_hook::{MouseClickObservation, MouseHookObserver, ObservedMouseButton};
-use crate::mouse_position::MousePositionStream;
+use crate::mouse_position::{FixedPointerTrail, MousePositionStream};
 use crate::{DirectRecordingConfig, RecordingState, ScreenRecorderError, error::Result};
 use crossbeam_channel::{Receiver, Sender};
 use snow_audio_recorder::{
@@ -1459,7 +1459,7 @@ fn project_canvas_point(
 }
 pub(crate) struct InputRecorder {
     follow_mouse: bool,
-    visible_positions_only: bool,
+    fixed_pointer_trail: Option<FixedPointerTrail>,
     writer: InputStoreWriter,
     sequence: u64,
     last_ms: u64,
@@ -1516,7 +1516,8 @@ impl InputRecorder {
             .transpose()?;
         let mut recorder = Self {
             follow_mouse: config.follow_mouse,
-            visible_positions_only: !config.follow_mouse && config.mouse_trail_rgba[3] == 0,
+            fixed_pointer_trail: (!config.follow_mouse && config.mouse_trail_rgba[3] != 0)
+                .then(|| FixedPointerTrail::new(config.mouse_trail_duration_ms)),
             writer: InputStoreWriter::new(path)?,
             sequence: 0,
             last_ms: 0,
@@ -1593,8 +1594,14 @@ impl InputRecorder {
             keyboard.reset();
         }
         self.last_shape = None;
-        self.last_pointer_sample = None;
+        self.reset_pointer_history();
         self.push(clock, at, RecordedInput::Reset)
+    }
+    fn reset_pointer_history(&mut self) {
+        self.last_pointer_sample = None;
+        if let Some(trail) = &mut self.fixed_pointer_trail {
+            trail.reset();
+        }
     }
     pub fn begin_slot(&mut self, timestamp_ms: u64) {
         self.admission_ms = Some(timestamp_ms);
@@ -1697,13 +1704,15 @@ impl InputRecorder {
         stop: Option<Instant>,
     ) -> Result<()> {
         if let Some(mouse) = &self.mouse_positions {
+            let view = self.geometry.pointer_view();
             for mut sample in mouse.take_through(clock, through, stop) {
-                // A fixed highlight needs only an exit marker while the pointer is outside.
-                if self.visible_positions_only
-                    && !sample
-                        .position
-                        .is_some_and(|p| self.geometry.pointer_view().contains(p))
-                {
+                if let Some(trail) = &mut self.fixed_pointer_trail {
+                    for edge in trail.edges(view, sample).into_iter().flatten() {
+                        // The crossing only becomes known when this observation arrives.
+                        self.push_at(sample.at_ms, RecordedInput::PointerTrailEdge(edge))?;
+                    }
+                }
+                if !self.follow_mouse && !sample.position.is_some_and(|p| view.contains(p)) {
                     sample.position = None;
                     sample.cursor_visible = false;
                 }
@@ -1766,7 +1775,7 @@ impl InputRecorder {
                 self.last_shape = None;
                 self.shapes.clear();
                 self.push(clock, at, RecordedInput::Reset)?;
-                self.last_pointer_sample = None;
+                self.reset_pointer_history();
             }
             self.push(
                 clock,
@@ -2230,6 +2239,146 @@ mod tests {
             ]
         );
         assert_eq!(view_times, [0]);
+    }
+
+    #[test]
+    fn fixed_trail_store_keeps_crossings_and_omits_off_crop_coordinates() {
+        use snow_recording_effects::RecordedEffects;
+        use snow_recording_model::{InputStoreReader, RenderFrame};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("trail-inputs");
+        let mut config = test_config(directory.path().join("out.mp4"));
+        config.show_cursor = false;
+        config.mouse_trail_rgba = [255, 64, 80, 255];
+        config.region = crate::RecordingRegion::new(-100, -50, 100, 100);
+        let size = (100, 100);
+        let clock = RecordingClock::new(Instant::now());
+        let at = |ms| clock.started_at() + Duration::from_millis(ms);
+        let desktop = |(x, y): (i32, i32)| (f64::from(x - 100), f64::from(y - 50));
+        let stream = |positions: &[(u64, Option<(i32, i32)>)]| {
+            MousePositionStream::from_test_positions(
+                positions
+                    .iter()
+                    .map(|&(ms, point)| (at(ms), point.map(desktop))),
+            )
+        };
+        let mut input = InputRecorder::new(&config, &path, size).unwrap();
+        input.mouse_positions = Some(stream(&[
+            (0, Some((20, 20))),
+            (16, Some((70, 20))),
+            (32, Some((140, 20))),
+            (48, Some((150, 50))),
+            (64, Some((140, 80))),
+            (80, Some((70, 80))),
+            (96, Some((20, 80))),
+            (112, None),
+            (128, Some((150, 50))),
+            (160, Some((-50, 50))),
+            (176, Some((-120, 65))),
+            (192, Some((-150, 30))),
+        ]));
+        for ms in [32, 64, 96, 160] {
+            input
+                .write_pointer_samples(&clock, Duration::from_millis(ms), None)
+                .unwrap();
+        }
+        input.reset(&clock, at(200)).unwrap();
+        input.mouse_positions = Some(stream(&[
+            (220, Some((150, 30))),
+            (720, Some((150, 30))),
+            (736, Some((-50, 30))),
+        ]));
+        input
+            .write_pointer_samples(&clock, Duration::from_millis(736), None)
+            .unwrap();
+        input.finish().unwrap();
+
+        let mut reader = InputStoreReader::open(&path).unwrap();
+        let mut events = Vec::new();
+        let mut positions = Vec::new();
+        let mut edges = Vec::new();
+        while let Some(event) = reader.next_event().unwrap() {
+            match event.event {
+                RecordedInput::DesktopPointerSample(sample) => {
+                    if let Some(point) = sample.position {
+                        positions.push((sample.at_ms, point));
+                    }
+                }
+                RecordedInput::PointerTrailEdge(edge) => edges.push((
+                    event.timestamp_ms,
+                    edge.at_ms,
+                    edge.position,
+                    edge.break_before,
+                )),
+                RecordedInput::DesktopPointerViewport(_) | RecordedInput::Reset => {}
+                _ => panic!("unexpected pointer event"),
+            }
+            events.push(event);
+        }
+        assert_eq!(
+            positions,
+            [
+                (0, (20, 20)),
+                (16, (70, 20)),
+                (80, (70, 80)),
+                (96, (20, 80))
+            ]
+            .map(|(at, point)| (at, desktop(point)))
+        );
+        assert_eq!(
+            edges,
+            [
+                (32, 23, desktop((100, 20)), false),
+                (80, 73, desktop((100, 80)), true),
+                (160, 136, desktop((100, 50)), true),
+                (160, 152, desktop((0, 50)), false),
+            ]
+        );
+
+        let mut effects = RecordedEffects::new(
+            config.render_config(size, PlaybackOverlay::None),
+            size,
+            None,
+        )
+        .unwrap();
+        let mut events = events.iter().peekable();
+        let mut render = |at_ms| {
+            while events
+                .peek()
+                .is_some_and(|event| event.timestamp_ms <= at_ms)
+            {
+                effects.observe(events.next().unwrap()).unwrap();
+            }
+            let mut rgba = vec![0; 100 * 100 * 4];
+            effects
+                .apply_rgba(
+                    &mut rgba,
+                    RenderFrame {
+                        index: at_ms,
+                        pts: at_ms,
+                        timestamp_ms: at_ms,
+                        progress: 0.0,
+                    },
+                )
+                .unwrap();
+            rgba
+        };
+        let red = |rgba: &[u8], x: usize, y: usize| rgba[(y * 100 + x) * 4];
+        let around_crop = render(96);
+        assert!(red(&around_crop, 99, 20) > 0, "trail reaches the exit edge");
+        assert!(
+            red(&around_crop, 99, 80) > 0,
+            "trail resumes at the entry edge"
+        );
+        assert!((0..100).all(|x| red(&around_crop, x, 50) == 0));
+
+        let before_crossing = render(159);
+        assert!((0..100).all(|x| red(&before_crossing, x, 50) == 0));
+        let across_crop = render(160);
+        assert!((0..100).all(|x| red(&across_crop, x, 50) > 0));
+        assert!(render(220).iter().all(|&value| value == 0));
+        assert!(render(736).iter().all(|&value| value == 0));
     }
 
     #[test]

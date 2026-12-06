@@ -12,7 +12,7 @@ use crate::{
     read_recording_bundle_footer,
 };
 
-const INPUT_MAGIC: &[u8; 11] = b"SNOWINPUT\0\x05";
+const INPUT_MAGIC: &[u8; 11] = b"SNOWINPUT\0\x06";
 pub const MAX_INPUT_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -174,6 +174,14 @@ pub struct DesktopPointerSample {
     pub break_before: bool,
 }
 
+/// A clipped trail endpoint at a fixed capture boundary, independent of cursor visibility.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct PointerTrailEdge {
+    pub position: (f64, f64),
+    pub at_ms: u64,
+    pub break_before: bool,
+}
+
 impl PointerViewport {
     pub fn contains(self, (x, y): (f64, f64)) -> bool {
         let src = self.desktop;
@@ -251,6 +259,7 @@ pub enum RecordedInput {
     /// Desktop samples use this absolute mapping, including on the first frame after a pan.
     DesktopPointerViewport(PointerViewport),
     DesktopPointerSample(DesktopPointerSample),
+    PointerTrailEdge(PointerTrailEdge),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -284,6 +293,13 @@ impl RecordedInputEvent {
                         .is_some_and(|(x, y)| !x.is_finite() || !y.is_finite()) =>
             {
                 return Err(invalid("invalid desktop pointer observation"));
+            }
+            RecordedInput::PointerTrailEdge(edge)
+                if edge.at_ms > self.timestamp_ms
+                    || !edge.position.0.is_finite()
+                    || !edge.position.1.is_finite() =>
+            {
+                return Err(invalid("invalid pointer trail edge"));
             }
             RecordedInput::PointerSample(sample) if sample.at_ms > self.timestamp_ms => {
                 return Err(invalid(
@@ -425,6 +441,7 @@ impl InputStoreReader {
         input.read_exact(&mut magic)?;
         if ![
             INPUT_MAGIC,
+            b"SNOWINPUT\0\x05",
             b"SNOWINPUT\0\x04",
             b"SNOWINPUT\0\x03",
             b"SNOWINPUT\0\x02",
@@ -548,7 +565,7 @@ mod tests {
         writer.push(&event).unwrap();
         writer.finish().unwrap();
         let mut bytes = std::fs::read(&path).unwrap();
-        for version in [3, 4] {
+        for version in 1..=5 {
             bytes[INPUT_MAGIC.len() - 1] = version;
             std::fs::write(&path, &bytes).unwrap();
             let mut reader = InputStoreReader::open(&path).unwrap();
@@ -586,6 +603,21 @@ mod tests {
             },
         ] {
             assert!(validate(RecordedInput::DesktopPointerSample(bad)).is_err());
+        }
+        let edge = PointerTrailEdge {
+            position: (-150.0, 30.5),
+            at_ms: 10,
+            break_before: true,
+        };
+        assert!(validate(RecordedInput::PointerTrailEdge(edge)).is_ok());
+        for bad in [
+            PointerTrailEdge {
+                position: (f64::INFINITY, 30.5),
+                ..edge
+            },
+            PointerTrailEdge { at_ms: 11, ..edge },
+        ] {
+            assert!(validate(RecordedInput::PointerTrailEdge(bad)).is_err());
         }
         let view = PointerViewport {
             desktop: snow_media::geometry::DesktopRect {

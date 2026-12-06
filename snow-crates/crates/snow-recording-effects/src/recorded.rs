@@ -212,6 +212,26 @@ impl RecordedEffects {
                         && effects.mouse_highlight_rgba[3] != 0
                         && previous_center != projected.and_then(PointerSample::highlight_position))
             }
+            RecordedInput::PointerTrailEdge(edge) => {
+                let view = self
+                    .input_effects
+                    .trail
+                    .desktop_viewport()
+                    .ok_or("pointer trail edge has no viewport")?;
+                let rect = view.desktop;
+                let (x, y) = edge.position;
+                if x < rect.x || x > rect.right() || y < rect.y || y > rect.bottom() {
+                    return Err("pointer trail edge is outside its viewport".into());
+                }
+                if effects.mouse_trail_rgba[3] != 0 {
+                    self.input_effects.trail.observe_edge(*edge);
+                    self.input_effects
+                        .trail
+                        .has_active_animation(event.timestamp_ms)
+                } else {
+                    false
+                }
+            }
             RecordedInput::Pointer {
                 position,
                 continuity,

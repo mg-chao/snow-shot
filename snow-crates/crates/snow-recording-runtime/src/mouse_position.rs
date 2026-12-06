@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use smallvec::SmallVec;
 use snow_core::recording_clock::RecordingClock;
 pub(crate) use snow_recording_model::input::DesktopPointerSample as MousePositionSample;
+use snow_recording_model::input::{DesktopRect, PointerTrailEdge, PointerViewport};
 
 use crate::output_schedule::OutputSchedule;
 
@@ -14,6 +15,99 @@ const MAX_PENDING: usize = 2048;
 const MAX_CONFIGURED_FPS: u32 = 120;
 // Samples have millisecond timestamps.
 const MAX_SAMPLING_FPS: u32 = 1000;
+
+/// Keeps just enough native motion to clip a fixed-region trail before writing it.
+pub(crate) struct FixedPointerTrail {
+    lifetime_ms: u64,
+    previous: Option<MousePositionSample>,
+    last_movement_ms: u64,
+}
+
+impl FixedPointerTrail {
+    pub(crate) fn new(lifetime_ms: u64) -> Self {
+        Self {
+            lifetime_ms,
+            previous: None,
+            last_movement_ms: 0,
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.previous = None;
+    }
+
+    pub(crate) fn edges(
+        &mut self,
+        view: PointerViewport,
+        sample: MousePositionSample,
+    ) -> [Option<PointerTrailEdge>; 2] {
+        if self.previous.is_some_and(|last| sample.at_ms < last.at_ms) {
+            return [None; 2];
+        }
+        let previous = self.previous.replace(sample);
+        if !sample.break_before && previous.is_some_and(|last| last.position == sample.position) {
+            return [None; 2];
+        }
+        let previous_movement_ms = std::mem::replace(&mut self.last_movement_ms, sample.at_ms);
+        let (Some(previous), Some(end)) = (previous, sample.position) else {
+            return [None; 2];
+        };
+        let Some(start) = previous.position.filter(|_| {
+            !sample.break_before
+                && sample.at_ms.saturating_sub(previous_movement_ms) < self.lifetime_ms
+        }) else {
+            return [None; 2];
+        };
+        let starts_inside = view.contains(start);
+        let ends_inside = view.contains(end);
+        if starts_inside && ends_inside {
+            return [None; 2];
+        }
+        let rect = view.desktop;
+        let Some([enter, exit]) = clip_segment(rect, start, end) else {
+            return [None; 2];
+        };
+        if enter == exit && !starts_inside && !ends_inside {
+            return [None; 2];
+        }
+        let edge = |fraction: f64, break_before| PointerTrailEdge {
+            position: (
+                (start.0 + (end.0 - start.0) * fraction).clamp(rect.x, rect.right()),
+                (start.1 + (end.1 - start.1) * fraction).clamp(rect.y, rect.bottom()),
+            ),
+            at_ms: previous.at_ms
+                + ((sample.at_ms - previous.at_ms) as f64 * fraction).round() as u64,
+            break_before,
+        };
+        [
+            (!starts_inside).then(|| edge(enter, true)),
+            (!ends_inside).then(|| edge(exit, false)),
+        ]
+    }
+}
+
+/// Intersect the observed segment with the crop and return its entering and leaving fractions.
+fn clip_segment(rect: DesktopRect, start: (f64, f64), end: (f64, f64)) -> Option<[f64; 2]> {
+    let mut enter: f64 = 0.0;
+    let mut exit: f64 = 1.0;
+    for (start, end, min, max) in [
+        (start.0, end.0, rect.x, rect.right()),
+        (start.1, end.1, rect.y, rect.bottom()),
+    ] {
+        let delta = end - start;
+        if delta == 0.0 {
+            if start < min || start >= max {
+                return None;
+            }
+        } else {
+            let a = (min - start) / delta;
+            let b = (max - start) / delta;
+            enter = enter.max(a.min(b));
+            exit = exit.min(a.max(b));
+        }
+    }
+    (enter <= exit).then_some([enter, exit])
+}
 
 pub(crate) fn effective_fps(configured: u32, capture: u32, output: u32) -> u32 {
     let configured = if configured == 0 {
