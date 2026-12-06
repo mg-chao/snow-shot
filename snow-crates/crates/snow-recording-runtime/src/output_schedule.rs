@@ -37,9 +37,11 @@ impl OutputSchedule {
     }
 
     pub fn wait(&self, elapsed: Duration) -> Duration {
-        self.at(self.next)
-            .saturating_sub(elapsed)
-            .min(Duration::from_millis(10))
+        self.until_next(elapsed).min(Duration::from_millis(10))
+    }
+
+    pub fn until_next(&self, elapsed: Duration) -> Duration {
+        self.at(self.next).saturating_sub(elapsed)
     }
 
     pub fn poll(&mut self, elapsed: Duration) -> Option<OutputSlot> {

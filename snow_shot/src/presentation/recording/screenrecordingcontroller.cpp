@@ -1650,6 +1650,7 @@ struct ScreenRecordingController::Impl {
                 config.capture_backend = recordingCaptureBackendPreference(settings);
                 config.capture_fps = video->captureFps;
                 config.output_fps = video->targetFps;
+                config.mouse_effects_fps = static_cast<uint32_t>(settings.mouseEffectsFrameRate());
                 config.maximum_width = static_cast<uint32_t>(video->maximumSize.width());
                 config.maximum_height = static_cast<uint32_t>(video->maximumSize.height());
                 config.codec = video->codec;

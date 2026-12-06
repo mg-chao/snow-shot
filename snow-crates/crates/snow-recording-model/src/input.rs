@@ -11,7 +11,7 @@ use crate::{
     read_recording_bundle_footer,
 };
 
-const INPUT_MAGIC: &[u8; 11] = b"SNOWINPUT\0\x03";
+const INPUT_MAGIC: &[u8; 11] = b"SNOWINPUT\0\x04";
 pub const MAX_INPUT_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -157,6 +157,21 @@ impl PointerTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PointerSample {
+    pub position: Option<(i32, i32)>,
+    /// Observation time on the pause-free recording clock.
+    pub at_ms: u64,
+    pub cursor_visible: bool,
+    pub break_before: bool,
+}
+
+impl PointerSample {
+    pub fn highlight_position(self) -> Option<(i32, i32)> {
+        self.position.filter(|_| self.cursor_visible)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum RecordedInput {
     CursorShape(CursorShapeRecord),
@@ -165,7 +180,7 @@ pub enum RecordedInput {
     Key(KeyEventRecord),
     /// Break trails and release held input on pause/resume or capture geometry changes.
     Reset,
-    /// The sole trail stream: accepted output-slot positions, never raw polling events.
+    /// Legacy output-slot positions with coalesced trail rendering.
     Pointer {
         position: Option<(i32, i32)>,
         continuity: u64,
@@ -178,6 +193,8 @@ pub enum RecordedInput {
     Scroll(KeyEventRecord),
     /// Reproject existing mouse effects through a moving viewport, without resetting keys.
     PointerViewport(PointerTransform),
+    /// Independently timed position, consumed even when other samples share a video frame.
+    PointerSample(PointerSample),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -193,6 +210,11 @@ impl RecordedInputEvent {
     pub fn validate(&self) -> Result<()> {
         match &self.event {
             RecordedInput::PointerViewport(transform) => transform.validate()?,
+            RecordedInput::PointerSample(sample) if sample.at_ms > self.timestamp_ms => {
+                return Err(invalid(
+                    "pointer sample cannot precede its observation time",
+                ));
+            }
             RecordedInput::CursorShape(shape) => {
                 let expected = u64::from(shape.width) * u64::from(shape.height) * 4;
                 if shape.width == 0
@@ -326,7 +348,14 @@ impl InputStoreReader {
         let mut input = BufReader::with_capacity(64 * 1024, file.take(len));
         let mut magic = [0u8; INPUT_MAGIC.len()];
         input.read_exact(&mut magic)?;
-        if &magic != INPUT_MAGIC && &magic != b"SNOWINPUT\0\x02" && &magic != b"SNOWINPUT\0\x01" {
+        if ![
+            INPUT_MAGIC,
+            b"SNOWINPUT\0\x03",
+            b"SNOWINPUT\0\x02",
+            b"SNOWINPUT\0\x01",
+        ]
+        .contains(&&magic)
+        {
             return Err(invalid("unsupported input store format"));
         }
         Ok(Self {
@@ -391,6 +420,65 @@ impl InputStoreReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_samples_roundtrip_and_replay_at_each_observation_time() {
+        let path = path();
+        let mut writer = InputStoreWriter::new(&path).unwrap();
+        let events =
+            [(5, Some((10, 10))), (14, Some((70, 10))), (22, None)].map(|(at, position)| {
+                RecordedInputEvent {
+                    timestamp_ms: at,
+                    sequence: at,
+                    event: RecordedInput::PointerSample(PointerSample {
+                        position,
+                        at_ms: at,
+                        cursor_visible: position.is_some(),
+                        break_before: false,
+                    }),
+                }
+            });
+        for event in &events {
+            writer.push(event).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut reader = InputStoreReader::open(&path).unwrap();
+        let mut received = Vec::new();
+        reader
+            .replay_until(21, |event| {
+                received.push(event);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(received, events[..2]);
+        assert_eq!(reader.next_event().unwrap(), Some(events[2].clone()));
+        assert!(reader.next_event().unwrap().is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn legacy_input_store_still_reads_output_slot_pointers() {
+        let path = path();
+        let mut writer = InputStoreWriter::new(&path).unwrap();
+        let event = RecordedInputEvent {
+            timestamp_ms: 40,
+            sequence: 1,
+            event: RecordedInput::Pointer {
+                position: Some((20, 40)),
+                continuity: 2,
+                at_ms: 35,
+            },
+        };
+        writer.push(&event).unwrap();
+        writer.finish().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[INPUT_MAGIC.len() - 1] = 3;
+        std::fs::write(&path, bytes).unwrap();
+        let mut reader = InputStoreReader::open(&path).unwrap();
+        assert_eq!(reader.next_event().unwrap(), Some(event));
+        assert!(reader.next_event().unwrap().is_none());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn follow_mouse_viewport_roundtrips_and_rejects_invalid_transforms() {

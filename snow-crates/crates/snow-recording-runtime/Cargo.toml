@@ -30,6 +30,7 @@ uuid.workspace = true
 snow-d3d11 = { path = "../snow-d3d11" }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",

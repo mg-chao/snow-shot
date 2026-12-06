@@ -134,6 +134,7 @@ pub(super) fn native_config(
         },
         audio,
         effects: NativeEffectsConfig {
+            mouse_effects_fps: config.mouse_effects_fps,
             keyboard_filter: config.keyboard_filter,
             clicks: effects.mouse_click_rgba[3] != 0,
             trail: effects.mouse_trail_rgba[3] != 0,
@@ -276,8 +277,8 @@ impl DirectSession {
                             Some(Command::Pause(at)) => {
                                 recording.pause_capture_at(at);
                             }
-                            Some(Command::Resume(_)) => {
-                                recording.resume_capture();
+                            Some(Command::Resume(at)) => {
+                                recording.resume_capture(at);
                             }
                             Some(Command::Stop(at)) => {
                                 recording.freeze_source(at);
@@ -472,6 +473,7 @@ mod tests {
             format: ExportFormat::Mp4,
             capture_fps: 60,
             output_fps: 30,
+            mouse_effects_fps: 60,
             maximum_width: None,
             maximum_height: None,
             codec: VideoCodec::H264,

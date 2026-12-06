@@ -1837,6 +1837,20 @@
       "valueKind": "Integer"
     },
     {
+      "allowedStringValues": [],
+      "defaultJsonType": 2,
+      "defaultStringIsNull": false,
+      "defaultValue": 60,
+      "integerRange": [
+        30,
+        120,
+        1
+      ],
+      "key": "screen_recording/mouse_effects_frame_rate",
+      "maximumListItems": -1,
+      "valueKind": "Integer"
+    },
+    {
       "allowedStringValues": [
         "ultrafast",
         "veryfast",

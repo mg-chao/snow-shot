@@ -287,9 +287,22 @@ impl NativeRecordingSession {
             .audio
             .as_ref()
             .map(|a| LiveAudioMixer::new(a.system.enabled, a.microphone.enabled));
-        let effects = Effects::new(config.effects.clone(), config.output, config.capture.cursor)?;
+        let mouse_effects_fps = crate::mouse_position::effective_fps(
+            config.effects.mouse_effects_fps,
+            config.capture.fps,
+            config.fps,
+        );
+        let effects = Effects::new(
+            config.effects.clone(),
+            config.output,
+            config.capture.cursor,
+            mouse_effects_fps,
+        )?;
         // Startup (including audio-device initialization) is outside the recording timeline.
         let clock = RecordingClock::new(Instant::now());
+        if let Some(effects) = &effects {
+            effects.reset_mouse_sampling(Some(clock.started_at()));
+        }
         let webcam_capture =
             crate::webcam::CaptureLease::with_options(config.webcam.as_ref(), config.fps);
         Ok(Self {
@@ -329,6 +342,7 @@ impl NativeRecordingSession {
         })
     }
     pub(crate) fn preserve_failure(&mut self, error: ScreenRecorderError) -> ScreenRecorderError {
+        self.effects.take();
         if self.config.capture.cancellation.is_canceled() {
             return ScreenRecorderError::ExportCanceled;
         }
@@ -354,6 +368,7 @@ impl NativeRecordingSession {
                 mixer.reset_alignment(None);
             }
             if let Some(effects) = &mut self.effects {
+                effects.reset_mouse_sampling(None);
                 effects.reset(self.clock.active_elapsed_ms(at));
             }
             self.capture.release_capture_access();
@@ -365,9 +380,9 @@ impl NativeRecordingSession {
     }
     pub(super) fn resume_at(&mut self, at: Instant) {
         self.clock.controller().mark_resume(at);
-        self.resume_capture();
+        self.resume_capture(at);
     }
-    pub(super) fn resume_capture(&mut self) {
+    pub(super) fn resume_capture(&mut self, at: Instant) {
         if self.paused {
             self.paused = false;
             if let Some(webcam) = &self.config.webcam {
@@ -375,6 +390,9 @@ impl NativeRecordingSession {
             }
             if let Some(audio) = &self.audio {
                 audio.resume();
+            }
+            if let Some(effects) = &self.effects {
+                effects.reset_mouse_sampling(Some(at));
             }
         }
     }
@@ -423,7 +441,9 @@ impl NativeRecordingSession {
             }) => {
                 self.video_schedule.clear();
                 if let Some(effects) = &mut self.effects {
-                    effects.reset(self.clock.active_elapsed_ms(Instant::now()));
+                    let at = Instant::now();
+                    effects.reset_mouse_sampling(Some(at));
+                    effects.reset(self.clock.active_elapsed_ms(at));
                 }
                 self.geometry_changes.push((generation, transform));
                 self.media
@@ -504,12 +524,11 @@ impl NativeRecordingSession {
         } = scheduled;
         self.interrupted = false;
         let pts = slot.pts;
-        let timestamp_ms = slot.at.as_millis().min(u128::from(u64::MAX)) as u64;
         let size = frame.image.size();
         let destination = aspect_fit(size, self.logical_output.unwrap_or(self.config.output))
             .map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))?;
         let (tiles, interruption) = if let Some(effects) = &mut self.effects {
-            effects.draw(&self.clock, frame.transform, destination, timestamp_ms)?
+            effects.draw(&self.clock, frame.transform, destination, slot.at)?
         } else {
             (Vec::new(), None)
         };
@@ -718,6 +737,7 @@ impl NativeRecordingSession {
         Ok(NativeRecordingEvent::Frame { pts })
     }
     fn prepare_finish(&mut self) -> Result<u64> {
+        self.effects.take();
         if self.config.capture.cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }

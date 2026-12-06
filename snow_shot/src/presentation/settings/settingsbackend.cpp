@@ -1657,6 +1657,8 @@ int BuiltInSettingsBackend::integerValue(SettingsIntegerBinding binding) const {
         return storage::ApplicationStorage::instance().pinnedWindowPolicy().maxDiskMiB;
     case SettingsIntegerBinding::ScreenshotDelaySeconds:
         return storage::ScreenshotSettings().delaySeconds();
+    case SettingsIntegerBinding::ScreenRecordingMouseEffectsFrameRate:
+        return storage::RecordingSettings().mouseEffectsFrameRate();
     case SettingsIntegerBinding::TranslationLanguageDetectionConfidenceThreshold:
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
         return m_translationService != nullptr
@@ -1674,6 +1676,8 @@ int BuiltInSettingsBackend::integerValue(SettingsIntegerBinding binding) const {
 bool BuiltInSettingsBackend::applyIntegerValue(SettingsIntegerBinding binding, int value) {
     auto policy = storage::ApplicationStorage::instance().captureHistoryPolicy();
     switch (binding) {
+    case SettingsIntegerBinding::ScreenRecordingMouseEffectsFrameRate:
+        return storage::RecordingSettings().setMouseEffectsFrameRate(value);
     case SettingsIntegerBinding::PinTextMaximumWidth:
     case SettingsIntegerBinding::PinTextFontSize: {
         const auto* field = builtInSettingsRegistry().fieldForInteger(binding);
@@ -3302,6 +3306,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/video_quality"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/video_quality"))},
+            {QStringLiteral("screen_recording/mouse_effects_frame_rate"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/mouse_effects_frame_rate"))},
         });
     case SettingsSectionReset::ScreenRecordingCapture:
         return resetValues({

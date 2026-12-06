@@ -2350,15 +2350,20 @@ void featureLinksAdvancedControlsAndResets(const settings::SettingsRegistry& reg
 
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
     const QString video = QStringLiteral("screen_recording/video_quality");
+    const QString mouseRate = QStringLiteral("screen_recording/mouse_effects_frame_rate");
     const QString animation = QStringLiteral("screen_recording/animated_image_frame_rate");
     const QString codec = QStringLiteral("screen_recording/encoder");
     const QString overlay = QStringLiteral("screen_recording/show_keyboard");
-    require(configuration.setValues(
-                {{video, 37}, {animation, 5}, {codec, QStringLiteral("h265")}, {overlay, true}}),
+    require(configuration.setValues({{video, 37},
+                                     {mouseRate, 101},
+                                     {animation, 5},
+                                     {codec, QStringLiteral("h265")},
+                                     {overlay, true}}),
             "prepare distinct recording preferences");
     require(session.reset(settings::SettingsSectionReset::ScreenRecordingVideo) &&
                 configuration.value(video) ==
                     snow_shot::storage::ConfigurationSchema::defaultValue(video) &&
+                configuration.value(mouseRate).toInt() == 60 &&
                 configuration.value(animation).toInt() == 5 &&
                 configuration.value(codec).toString() == QStringLiteral("h265") &&
                 configuration.value(overlay).toBool(),

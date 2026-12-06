@@ -1,7 +1,7 @@
 //! Clocked input state used by live CPU/GPU adapters, previews and recorded replay.
 use std::collections::VecDeque;
 
-use snow_recording_model::EffectsConfig;
+use snow_recording_model::{EffectsConfig, PointerSample};
 
 use crate::keyboard_overlay::{KeyEvent, KeyboardOverlay};
 use crate::laser_trail::LaserTrail;
@@ -168,6 +168,18 @@ impl InputEffectsState {
         at_ms: u64,
     ) {
         self.trail.observe(position, source, output, at_ms);
+    }
+
+    pub fn observe_pointer_sample(
+        &mut self,
+        sample: PointerSample,
+        source: (u32, u32),
+        output: (u32, u32),
+    ) {
+        if sample.break_before {
+            self.observe_pointer(None, source, output, sample.at_ms);
+        }
+        self.observe_pointer(sample.position, source, output, sample.at_ms);
     }
 
     pub fn reset_keyboard(&mut self, now: u64) {

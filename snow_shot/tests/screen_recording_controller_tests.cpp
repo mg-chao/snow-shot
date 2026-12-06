@@ -98,6 +98,7 @@
 #include "widgets/progress.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
+#include "widgets/input_number.h"
 #include "widgets/switch.h"
 #include "snow_shot/presentation/settings/settingsregistry.h"
 #include "snow_shot/presentation/settings/settingsformfield.h"
@@ -5035,6 +5036,12 @@ void recordingSettingsDialog() {
         form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"));
     require(frameRate && frameRate->currentValue().toInt() == 24,
             "video recording preferences must default to 24 fps");
+    const QString mouseRateId = QStringLiteral("screen-recording.mouse-effects-frame-rate");
+    auto* mouseRate = form->findChild<AdInputNumber*>(mouseRateId);
+    require(mouseRate && mouseRate->minimum() == 30 && mouseRate->maximum() == 120 &&
+                mouseRate->decimals() == 0 && mouseRate->singleStep() == 1 &&
+                mouseRate->value() == 60,
+            "mouse effects use an integer input from 30 through 120 fps with a 60 fps default");
     const auto& registry = settings::builtInSettingsRegistry();
     const QStringList mainPageOnly{
         QStringLiteral("screen-recording.auto-hide-toolbar"),
@@ -5069,8 +5076,8 @@ void recordingSettingsDialog() {
                 "recording preferences must keep descriptions out of the compact form rows");
     }
     const int apiModeCount = form->field(QStringLiteral("screen-recording.api-mode")) ? 1 : 0;
-    // Video/audio (5), animation (3), encoding (2), capture (1).
-    require(form->items().size() == expectedCount && expectedCount == 11 + apiModeCount,
+    // Video/audio (6), animation (3), encoding (2), capture (1).
+    require(form->items().size() == expectedCount && expectedCount == 12 + apiModeCount,
             "recording popup must contain exactly the requested settings categories");
     auto* recordingToolbar = qobject_cast<ScreenRecordingToolbarWindow*>(toolbarPalette->window());
     require(recordingToolbar != nullptr, "recording settings have their recording toolbar");
@@ -5113,6 +5120,8 @@ void recordingSettingsDialog() {
                         ->definition->description.translated() &&
                 form->field(QStringLiteral("screen-recording.frame-rate"))->label() ==
                     QStringLiteral("Translated: Frame rate") &&
+                form->field(mouseRateId)->label() ==
+                    QStringLiteral("Translated: Mouse effects frame rate") &&
                 form->findChild<AdSelect*>(QStringLiteral("screen-recording.encoder"))
                         ->options()
                         .first()
@@ -5131,15 +5140,19 @@ void recordingSettingsDialog() {
     }
     const auto items = form->items();
     auto* videoRow = form->field(QStringLiteral("screen-recording.video-quality"));
+    auto* mouseRateRow = form->field(mouseRateId);
     auto* encoderRow = form->field(QStringLiteral("screen-recording.encoder"));
     auto* presetRow = form->field(QStringLiteral("screen-recording.encoding-preset"));
     auto* audioRow = form->field(QStringLiteral("screen-recording.audio-quality"));
     auto* tracksRow = form->field(QStringLiteral("screen-recording.separate-audio-tracks"));
-    require(items.indexOf(encoderRow) == items.indexOf(videoRow) + 1 &&
+    require(items.indexOf(mouseRateRow) == items.indexOf(videoRow) + 1 &&
+                items.indexOf(encoderRow) == items.indexOf(mouseRateRow) + 1 &&
                 items.indexOf(presetRow) == items.indexOf(encoderRow) + 1 &&
                 items.indexOf(audioRow) == items.indexOf(presetRow) + 1 &&
                 items.indexOf(tracksRow) == items.indexOf(audioRow) + 1 &&
                 videoRow->geometry().bottom() < encoderRow->geometry().top() &&
+                videoRow->geometry().top() == mouseRateRow->geometry().top() &&
+                videoRow->geometry().right() < mouseRateRow->geometry().left() &&
                 videoRow->geometry().left() == encoderRow->geometry().left() &&
                 videoRow->geometry().right() == encoderRow->geometry().right() &&
                 encoderRow->geometry().right() < presetRow->geometry().left() &&
@@ -5147,10 +5160,8 @@ void recordingSettingsDialog() {
                 encoderRow->geometry().bottom() < audioRow->geometry().top() &&
                 audioRow->geometry().right() < tracksRow->geometry().left() &&
                 audioRow->geometry().top() == tracksRow->geometry().top(),
-            "encoder and preset share the row after video quality, followed by the audio row");
+            "mouse effects sit to the right of video quality, above the encoder and audio rows");
     for (int index = 0; index < items.size(); ++index) {
-        require(items[index] == videoRow || items[index]->y() != videoRow->y(),
-                "video quality has its own row");
         require(form->rect().contains(items[index]->geometry()),
                 "each field fits the compact form");
         for (int other = 0; other < index; ++other)
@@ -5194,6 +5205,7 @@ void recordingSettingsDialog() {
             "recording quality must stay local until the adjustment finishes");
     require(QMetaObject::invokeMethod(quality, "editingFinished", Qt::DirectConnection),
             "complete the recording quality adjustment");
+    mouseRate->setValue(110);
     const auto toggle = [form](const char* id, bool value) {
         auto* control = form->findChild<AdSwitch*>(QString::fromLatin1(id));
         require(control != nullptr, "recording toggle must exist");
@@ -5203,20 +5215,23 @@ void recordingSettingsDialog() {
     toggle("screen-recording.separate-audio-tracks", true);
     toggle("screen-recording.capture-toolbar", false);
     const snow_shot::storage::RecordingSettings saved;
-    require(
-        saved.screenRecordingClarity() == QStringLiteral("4k") && saved.frameRate() == 60 &&
-            saved.animatedImageClarity() == QStringLiteral("1080p") &&
-            saved.animatedImageFrameRate() == 15 && saved.encoder() == QStringLiteral("h265_hw") &&
-            saved.encodingPreset() == QStringLiteral("medium") && saved.videoQuality() == 65 &&
-            !saved.loopAnimatedImages() && saved.separateAudioTracks() &&
-            !saved.captureToolbarInRecording() && saved.audioQuality() == QStringLiteral("highest"),
-        "every recording popup editor must persist through the shared settings backend");
-    require(saved.setFrameRate(30) && saved.setAudioQuality(QStringLiteral("medium")),
+    require(saved.screenRecordingClarity() == QStringLiteral("4k") && saved.frameRate() == 60 &&
+                saved.animatedImageClarity() == QStringLiteral("1080p") &&
+                saved.animatedImageFrameRate() == 15 &&
+                saved.encoder() == QStringLiteral("h265_hw") &&
+                saved.encodingPreset() == QStringLiteral("medium") && saved.videoQuality() == 65 &&
+                saved.mouseEffectsFrameRate() == 110 && !saved.loopAnimatedImages() &&
+                saved.separateAudioTracks() && !saved.captureToolbarInRecording() &&
+                saved.audioQuality() == QStringLiteral("highest"),
+            "every recording popup editor must persist through the shared settings backend");
+    require(saved.setFrameRate(30) && saved.setMouseEffectsFrameRate(95) &&
+                saved.setAudioQuality(QStringLiteral("medium")),
             "external settings write must succeed");
     QCoreApplication::processEvents();
     require(form->findChild<AdSelect*>(QStringLiteral("screen-recording.frame-rate"))
                         ->currentValue()
                         .toInt() == 30 &&
+                mouseRate->value() == 95 &&
                 form->findChild<AdSelect*>(QStringLiteral("screen-recording.audio-quality"))
                         ->currentValue()
                         .toString() == QStringLiteral("medium"),
@@ -5285,6 +5300,7 @@ void recordingSettingsDialog() {
     require(!button->isEnabled() && (retired.isNull() || !retired->isOpen()),
             "recording must disable and dismiss the preferences window");
     require(lastDirectConfig.capture_fps == 30 && lastDirectConfig.output_fps == 30 &&
+                lastDirectConfig.mouse_effects_fps == 95 &&
                 lastDirectConfig.maximum_width == 3840 && lastDirectConfig.maximum_height == 2160 &&
                 lastDirectConfig.codec == SNOW_CAPTURE_VIDEO_CODEC_H265 &&
                 lastDirectConfig.encoder_preference == SNOW_CAPTURE_ENCODER_PREFERENCE_HARDWARE &&
@@ -5832,13 +5848,15 @@ void recordingPostProcessingLifecycle() {
         controls->recordingProgressBarSizeChanged(25);
         controls->recordingProgressBarColorChanged(QColor(20, 100, 200, 128));
         const int oldStarts = renderStarts.load();
+        require(settings.setMouseEffectsFrameRate(90), "set the deferred mouse effects rate");
         controller.startRecording();
         waitForRecording(controller);
         require(lastDeferredOptions.overlay == SNOW_RECORDING_PLAYBACK_OVERLAY_PLAYBACK_TIME &&
+                    lastDirectConfig.mouse_effects_fps == 90 &&
                     lastDeferredOptions.progress_bar_size == 25 &&
                     lastDeferredOptions.progress_bar_rgba == 0x1464c880 &&
                     !controls->recordingBusy(),
-                "automatic mode snapshots playback effect and RGBA color");
+                "automatic mode snapshots playback and mouse effects settings");
         controller.stopRecordingAndCopy();
         wait([&] { return renderStarts > oldStarts; }, "stopping must start deferred rendering");
         QPointer<AdModal> modal =

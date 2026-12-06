@@ -94,7 +94,7 @@ pub(crate) fn run_capture(
                         paused = true;
                     }
                     Command::Resume(at) if paused => {
-                        recording.resume_capture();
+                        recording.resume_capture(at);
                         if let Some(audio) = &audio {
                             audio.resume();
                         }
@@ -155,6 +155,7 @@ pub(crate) fn run_capture(
             {
                 let slot_ms = (u128::from(slot.pts) * 1000 / u128::from(config.output_fps)) as u64;
                 let at = Instant::now();
+                input.write_pointer_samples(&clock, slot.at, None)?;
                 input.begin_slot(slot_ms);
                 let transform = recording.source_transform();
                 if input.update_geometry(
@@ -170,7 +171,6 @@ pub(crate) fn run_capture(
                     last_cursor = None;
                 }
                 input.drain(&clock, false, since, None)?;
-                let mut captured_pointer = None;
                 if let Some(cursor) = &mut cursor {
                     let sample = cursor.sample().map_err(native_error)?;
                     let transform = recording.source_transform();
@@ -217,7 +217,6 @@ pub(crate) fn run_capture(
                         }
                     }
                     let (x, y) = point.unwrap_or((0, 0));
-                    captured_pointer = Some(point);
                     input.native_cursor(
                         &clock,
                         at,
@@ -231,12 +230,12 @@ pub(crate) fn run_capture(
                         },
                     )?;
                 }
-                input.pointer(&clock, at, captured_pointer, slot_ms)?;
                 input.end_slot();
             }
         }
         Ok(())
     })();
+    input.stop_pointer_samples();
     if let Err(error) = capture_result {
         return Err(recording.preserve_failure(error));
     }
@@ -251,7 +250,8 @@ pub(crate) fn run_capture(
         webcam.finish(duration_ms);
     }
     input
-        .drain(&clock, true, since, Some(stop))
+        .write_pointer_samples(&clock, clock.active_elapsed_duration(stop), Some(stop))
+        .and_then(|()| input.drain(&clock, true, since, Some(stop)))
         .map_err(|error| recording.preserve_failure(error))?;
     if !admitted {
         return Err(ScreenRecorderError::Encode(

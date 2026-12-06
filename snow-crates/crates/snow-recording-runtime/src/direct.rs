@@ -23,13 +23,14 @@ use snow_capture::{
 };
 use snow_core::recording_clock::RecordingClock;
 use snow_cursor::{AttachedCursorSample, CursorCompositionMode, CursorShape, CursorShapeState};
+use snow_media::geometry::PixelRect;
 use snow_recording_export::resize::RecordingResizePlan;
 use snow_recording_export::{
     ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
     StreamingEncoder, StreamingEncoderBuilder, StreamingEncoderConfig, StreamingEncoderReport,
     VideoCodec, scaled_output_dimensions,
 };
-use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
+use snow_recording_model::{PointerSample, VideoEncodeConfig, VideoEncodingSpeed};
 
 use crate::RecordingState;
 use crate::adapter::video::resolve_capture_target;
@@ -49,6 +50,7 @@ use crate::mouse_hook::MouseClickObservation;
 use crate::mouse_hook::MouseHookObserver;
 #[cfg(feature = "bench-synthetic-input")]
 use crate::mouse_hook::ObservedMouseButton;
+use crate::mouse_position::{MousePositionProjection, MousePositionStream};
 use snow_recording_effects::InputEffectsState;
 use snow_recording_effects::keyboard_filter::{KeyboardFilter, KeyboardFilterConfig};
 
@@ -156,6 +158,9 @@ pub struct DirectRecordingConfig {
     pub format: ExportFormat,
     pub capture_fps: u32,
     pub output_fps: u32,
+    /// Requested mouse sampling rate, capped at 120 before applying the video rate floor.
+    /// Zero uses the default rate.
+    pub mouse_effects_fps: u32,
     pub maximum_width: Option<u32>,
     pub maximum_height: Option<u32>,
     pub codec: VideoCodec,
@@ -184,6 +189,8 @@ pub struct DirectRecordingConfig {
 }
 
 impl DirectRecordingConfig {
+    pub const DEFAULT_MOUSE_EFFECTS_FPS: u32 = 60;
+
     pub fn audio_only(output_path: PathBuf) -> Self {
         Self {
             follow_mouse: false,
@@ -203,6 +210,7 @@ impl DirectRecordingConfig {
             format: ExportFormat::M4a,
             capture_fps: 0,
             output_fps: 0,
+            mouse_effects_fps: Self::DEFAULT_MOUSE_EFFECTS_FPS,
             maximum_width: None,
             maximum_height: None,
             codec: VideoCodec::H264,
@@ -248,8 +256,21 @@ impl DirectRecordingConfig {
             },
         }
     }
+    #[cfg(any(test, feature = "bench-synthetic-input"))]
     fn needs_cursor_observations(&self) -> bool {
         self.show_cursor || self.mouse_trail_rgba[3] != 0
+    }
+
+    pub(crate) fn needs_mouse_positions(&self) -> bool {
+        self.mouse_trail_rgba[3] != 0 || (self.show_cursor && self.mouse_highlight_rgba[3] != 0)
+    }
+
+    pub(crate) fn effective_mouse_effects_fps(&self) -> u32 {
+        crate::mouse_position::effective_fps(
+            self.mouse_effects_fps,
+            self.capture_fps,
+            self.output_fps,
+        )
     }
 
     pub fn validate(&self) -> std::result::Result<(), String> {
@@ -992,16 +1013,13 @@ impl DirectRecordingSession {
             None
         };
         #[cfg(feature = "bench-synthetic-input")]
-        let include_cursor = !self.bench_skip_cursor || self.config.needs_cursor_observations();
-        #[cfg(not(feature = "bench-synthetic-input"))]
-        let include_cursor = true;
-        // Following needs only desktop position when neither cursor nor trail
-        // is rendered. Avoid decoding cursor bitmaps in that common case.
         let include_cursor = if self.config.follow_mouse {
-            self.config.needs_cursor_observations()
+            self.config.show_cursor
         } else {
-            include_cursor
+            !self.bench_skip_cursor || self.config.needs_cursor_observations()
         };
+        #[cfg(not(feature = "bench-synthetic-input"))]
+        let include_cursor = self.config.show_cursor;
         let (click_tx, click_rx) = crossbeam_channel::bounded(CLICK_QUEUE_DEPTH);
         #[cfg(feature = "bench-synthetic-input")]
         let bench_click_tx = self.bench_synthetic_input.then(|| click_tx.clone());
@@ -1264,6 +1282,20 @@ impl DirectRecordingSession {
                             compositor.resize_pool = Some(open_resize_pool(usize::from(selected))?);
                         }
                     }
+                    let sample_positions = config.needs_mouse_positions();
+                    #[cfg(feature = "bench-synthetic-input")]
+                    let sample_positions = sample_positions && bench_cursor_rx.is_none();
+                    let mouse_positions = sample_positions
+                        .then(|| MousePositionStream::start(config.effective_mouse_effects_fps()))
+                        .transpose()?;
+                    if let Some(mouse) = &mouse_positions {
+                        mouse.reset(Some(clock.started_at()));
+                        compositor.sampled_highlight = Some(None);
+                        compositor
+                            .input_effects
+                            .trail
+                            .set_lifetime_ms(config.mouse_trail_duration_ms);
+                    }
                     let _ = ready_tx.send(());
                     run_direct_worker(DirectWorkerInputs {
                         capture_viewport,
@@ -1275,6 +1307,7 @@ impl DirectRecordingSession {
                         align_capture,
                         capture_stream,
                         mouse_hook,
+                        mouse_positions,
                         click_rx,
                         keyboard_input,
                         compositor,
@@ -1616,6 +1649,7 @@ struct DirectWorkerInputs {
     encoder: RecordingEncoder,
     capture_stream: DirectCapture,
     mouse_hook: MouseHookObserver,
+    mouse_positions: Option<MousePositionStream>,
     click_rx: Receiver<MouseClickObservation>,
     keyboard_input: Option<KeyboardInput>,
     compositor: VisualCompositor,
@@ -1645,6 +1679,7 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
         mut encoder,
         capture_stream,
         mouse_hook,
+        mut mouse_positions,
         click_rx,
         mut keyboard_input,
         mut compositor,
@@ -1749,7 +1784,10 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     latest_frame = None;
                     compositor.background_sequence = None;
                     compositor.input_effects.clicks.clear();
-                    compositor.input_effects.trail.clear();
+                    compositor.reset_mouse_position();
+                    if let Some(mouse) = &mouse_positions {
+                        mouse.reset(None);
+                    }
                     overlay_was_active = false;
                     capture_stream.pause();
                     reset_keyboard(
@@ -1772,6 +1810,9 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     latest_cursor = None;
                     latest_frame = None;
                     compositor.background_sequence = None;
+                    if let Some(mouse) = &mouse_positions {
+                        mouse.reset(Some(at));
+                    }
                     reset_keyboard(
                         keyboard_input.as_ref(),
                         &mut compositor,
@@ -1990,6 +2031,10 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
             }
             fallback_reason = Some(reason);
             fresh_since = Instant::now();
+            compositor.reset_mouse_position();
+            if let Some(mouse) = &mouse_positions {
+                mouse.reset((!paused).then_some(fresh_since));
+            }
             continue;
         }
         if let Some((at, cancel)) = direct_termination(&cancellation, &stop_boundary) {
@@ -2010,6 +2055,26 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                 && latest_cursor.as_ref() != Some(&cursor);
             latest_cursor = Some(cursor);
         }
+        if let Some(mouse) = &mouse_positions
+            && let Some(frame) = latest_frame
+                .as_ref()
+                .or_else(|| new_frame.as_ref().map(|(frame, _)| frame))
+        {
+            let (desktop, source_size) = compositor.pointer_viewport.unwrap_or_else(|| {
+                let desktop = frame.metadata().capture_transform().map_or_else(
+                    || config.region.desktop_rect(),
+                    |transform| transform.source,
+                );
+                (desktop, frame.dimensions())
+            });
+            let destination = pointer_rect(source_size);
+            for sample in mouse.take_through(&clock, slot.at, None) {
+                let projected = compositor
+                    .mouse_projection
+                    .observe(sample, desktop, destination);
+                changed |= compositor.observe_mouse_position(&config, projected, source_size);
+            }
+        }
         if let Some((frame, _received)) = new_frame {
             changed |= latest_frame.as_ref().is_none_or(|previous: &DirectFrame| {
                 !frame.metadata().is_duplicate()
@@ -2019,7 +2084,8 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
             if config.follow_mouse {
                 changed |=
                     admit_follow_cursor(&config, &mut latest_cursor, frame.metadata().cursor());
-                compositor.update_pointer_viewport(
+                changed |= compositor.update_pointer_viewport(
+                    &config,
                     frame.metadata().capture_transform(),
                     frame.dimensions(),
                 )?;
@@ -2111,6 +2177,10 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                         }
                         fallback_reason = Some(reason);
                         fresh_since = Instant::now();
+                        compositor.reset_mouse_position();
+                        if let Some(mouse) = &mouse_positions {
+                            mouse.reset(Some(fresh_since));
+                        }
                         continue;
                     }
                     return Err(encoder.preserve_failure(error));
@@ -2158,6 +2228,9 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
     }
 
     // Stop observation before potentially expensive encoder draining/finalization.
+    if let Some(mouse) = &mut mouse_positions {
+        mouse.stop();
+    }
     webcam_capture.stop();
     drop(keyboard_input.take());
     if canceled {
@@ -2904,8 +2977,20 @@ impl ResizeFrameDomain {
     }
 }
 
+fn pointer_rect((width, height): (u32, u32)) -> PixelRect {
+    PixelRect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }
+}
+
 struct VisualCompositor {
     pointer_viewport: Option<(snow_media::geometry::DesktopRect, (u32, u32))>,
+    mouse_projection: MousePositionProjection,
+    // Some(None) is a sampled pointer with no visible highlight.
+    sampled_highlight: Option<Option<(i32, i32)>>,
     webcam: snow_recording_effects::webcam::WebcamOverlay,
     output_size: (u32, u32),
     background: RasterBuffer,
@@ -2941,6 +3026,8 @@ impl VisualCompositor {
     fn new(output_size: (u32, u32)) -> Self {
         Self {
             pointer_viewport: None,
+            mouse_projection: MousePositionProjection::default(),
+            sampled_highlight: None,
             webcam: Default::default(),
             output_size,
             background: RasterBuffer::new(),
@@ -2976,17 +3063,7 @@ impl VisualCompositor {
     fn configure_follow_mouse(&mut self, config: &DirectRecordingConfig) {
         if config.follow_mouse {
             self.pointer_viewport = Some((
-                snow_media::geometry::DesktopRect {
-                    space: if cfg!(target_os = "macos") {
-                        snow_media::geometry::DesktopSpace::Points
-                    } else {
-                        snow_media::geometry::DesktopSpace::PhysicalPixels
-                    },
-                    x: f64::from(config.region.x),
-                    y: f64::from(config.region.y),
-                    width: f64::from(config.region.width),
-                    height: f64::from(config.region.height),
-                },
+                config.region.desktop_rect(),
                 (config.region.width, config.region.height),
             ));
         }
@@ -3005,37 +3082,84 @@ impl VisualCompositor {
 
     fn update_pointer_viewport(
         &mut self,
+        config: &DirectRecordingConfig,
         transform: Option<snow_media::geometry::DesktopTransform>,
         source_size: (u32, u32),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let (Some((previous, previous_size)), Some(transform)) = (self.pointer_viewport, transform)
         else {
-            return Ok(());
+            return Ok(false);
         };
         if (previous, previous_size) == (transform.source, source_size) {
-            return Ok(());
+            return Ok(false);
         }
-        let rect = |size: (u32, u32)| snow_media::geometry::PixelRect {
-            x: 0,
-            y: 0,
-            width: size.0,
-            height: size.1,
-        };
+        let destination = pointer_rect(source_size);
         let source = snow_recording_model::PointerTransform::between(
             previous,
-            rect(previous_size),
+            pointer_rect(previous_size),
             transform.source,
-            rect(source_size),
+            destination,
         )?;
+        let output_rect = pointer_rect(self.output_size);
         let output = snow_recording_model::PointerTransform::between(
             previous,
-            rect(self.output_size),
+            output_rect,
             transform.source,
-            rect(self.output_size),
+            output_rect,
         )?;
         self.input_effects.reproject_pointer(source, output);
+        if let Some(point) = self.sampled_highlight.as_mut().and_then(Option::as_mut) {
+            *point = source.project(*point);
+        }
         self.pointer_viewport = Some((transform.source, source_size));
-        Ok(())
+        let recovered = self
+            .mouse_projection
+            .recover_clipped(transform.source, destination)
+            .is_some_and(|sample| self.observe_mouse_position(config, sample, source_size));
+        Ok(recovered)
+    }
+
+    fn reset_mouse_position(&mut self) {
+        self.input_effects.trail.clear();
+        self.mouse_projection.clear();
+        self.sampled_highlight = self.sampled_highlight.map(|_| None);
+    }
+
+    fn observe_mouse_position(
+        &mut self,
+        config: &DirectRecordingConfig,
+        sample: PointerSample,
+        source_size: (u32, u32),
+    ) -> bool {
+        if config.mouse_trail_rgba[3] != 0 {
+            self.input_effects
+                .observe_pointer_sample(sample, source_size, self.output_size);
+        }
+        let highlight = sample.highlight_position();
+        let previous = self.sampled_highlight.replace(highlight).flatten();
+        config.show_cursor && config.mouse_highlight_rgba[3] != 0 && previous != highlight
+    }
+
+    fn highlight_position(
+        &self,
+        cursor: Option<&AttachedCursorSample>,
+        source_size: (u32, u32),
+    ) -> Option<(i32, i32)> {
+        self.sampled_highlight
+            .unwrap_or_else(|| cursor.filter(|c| c.visible).map(|c| (c.x, c.y)))
+            .filter(|&(x, y)| {
+                x >= 0 && y >= 0 && x < source_size.0 as i32 && y < source_size.1 as i32
+            })
+    }
+
+    fn align_cursor_with_highlight(&self, cursor: &mut AttachedCursorSample) {
+        if let Some(position) = self.sampled_highlight {
+            if let Some((x, y)) = position {
+                (cursor.x, cursor.y) = (x, y);
+            } else {
+                cursor.visible = false;
+            }
+        }
     }
 
     fn key_event(
@@ -3065,7 +3189,11 @@ impl VisualCompositor {
         timestamp_ms: u64,
         cursor: Option<&AttachedCursorSample>,
     ) -> Result<RasterBuffer> {
-        self.update_pointer_viewport(frame.metadata().capture_transform(), frame.dimensions())?;
+        self.update_pointer_viewport(
+            config,
+            frame.metadata().capture_transform(),
+            frame.dimensions(),
+        )?;
         let fallback;
         let effects = if let Some(effects) = &self.effects {
             effects
@@ -3252,18 +3380,17 @@ impl VisualCompositor {
                     dimensions: self.output_size,
                 });
         }
-        let cursor = cursor.cloned();
+        let mut cursor = cursor.cloned();
+        if effects.mouse_highlight_rgba[3] != 0
+            && let Some(cursor) = &mut cursor
+        {
+            self.align_cursor_with_highlight(cursor);
+        }
         if effects.show_cursor
             && effects.mouse_highlight_rgba[3] != 0
-            && let Some(sample) = cursor.as_ref().filter(|c| {
-                c.visible
-                    && c.x >= 0
-                    && c.y >= 0
-                    && c.x < source_size.0 as i32
-                    && c.y < source_size.1 as i32
-            })
+            && let Some((x, y)) = self.highlight_position(cursor.as_ref(), source_size)
         {
-            let center = scale_point(sample.x, sample.y, source_size, self.output_size);
+            let center = scale_point(x, y, source_size, self.output_size);
             if let Some(rows) = touched.as_mut() {
                 snow_recording_effects::mouse_effects::draw_highlight_to(
                     &mut TrackedSurface {
@@ -3290,7 +3417,9 @@ impl VisualCompositor {
         }
         #[cfg(feature = "bench-compositor-timing")]
         let stage = Instant::now();
-        if effects.mouse_trail_rgba[3] != 0 {
+        if effects.mouse_trail_rgba[3] == 0 {
+            self.input_effects.trail.clear();
+        } else if self.sampled_highlight.is_none() {
             self.input_effects.trail.observe(
                 cursor
                     .as_ref()
@@ -3300,8 +3429,6 @@ impl VisualCompositor {
                 self.output_size,
                 timestamp_ms,
             );
-        } else {
-            self.input_effects.trail.clear();
         }
         #[cfg(feature = "bench-compositor-timing")]
         self.timings
@@ -3906,6 +4033,7 @@ mod tests {
             region: RecordingRegion::new(0, 0, 4, 4),
             capture_fps: 30,
             output_fps: 30,
+            mouse_effects_fps: 60,
             loop_animated_images: true,
             show_cursor: true,
             show_keyboard: true,
@@ -3950,7 +4078,7 @@ mod tests {
         )
         .unwrap();
         state
-            .update_pointer_viewport(Some(transform), (50, 50))
+            .update_pointer_viewport(&config, Some(transform), (50, 50))
             .unwrap();
         let click = &state.input_effects.clicks[0];
         assert_eq!((click.x, click.y, click.timestamp_ms), (0, 30, 10));
@@ -3959,7 +4087,7 @@ mod tests {
         assert_eq!(state.input_effects.pending_keys.len(), 1);
         // Reusing a frame/viewport must not reproject history a second time.
         state
-            .update_pointer_viewport(Some(transform), (50, 50))
+            .update_pointer_viewport(&config, Some(transform), (50, 50))
             .unwrap();
         assert_eq!(state.input_effects.clicks[0].y, 30);
     }
@@ -3989,6 +4117,46 @@ mod tests {
         config.mouse_trail_rgba = [0; 4];
         assert!(!admit_follow_cursor(&config, &mut latest, None));
         assert!(latest.is_none());
+    }
+
+    #[test]
+    fn follow_mouse_direct_recovers_a_clipped_pointer_on_pan() {
+        let mut config = config();
+        config.follow_mouse = true;
+        config.region = RecordingRegion::new(0, 0, 100, 100);
+        config.mouse_highlight_rgba = [255, 255, 0, 128];
+        let size = (100, 100);
+        let mut compositor = VisualCompositor::new(size);
+        compositor.configure_follow_mouse(&config);
+        let origin = Instant::now();
+        let mouse = MousePositionStream::from_test_positions([(origin, Some((150.0, 50.0)))]);
+        let clock = RecordingClock::new(origin);
+        let mut source = config.region.desktop_rect();
+        for sample in mouse.take_through(&clock, Duration::ZERO, None) {
+            let projected = compositor
+                .mouse_projection
+                .observe(sample, source, pointer_rect(size));
+            compositor.observe_mouse_position(&config, projected, size);
+        }
+        assert_eq!(compositor.highlight_position(None, size), None);
+
+        source.x = 100.0;
+        let transform = snow_media::geometry::DesktopTransform::new(
+            source,
+            snow_media::geometry::PixelSize::new(100, 100).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            compositor
+                .update_pointer_viewport(&config, Some(transform), size)
+                .unwrap()
+        );
+        assert_eq!(compositor.highlight_position(None, size), Some((50, 50)));
+        assert!(
+            !compositor
+                .update_pointer_viewport(&config, Some(transform), size)
+                .unwrap()
+        );
     }
 
     #[test]
@@ -4897,6 +5065,66 @@ mod tests {
         }
         let mut native = VisualCompositor::new((7, 5));
         assert_eq!(&*native.compose(&config, &frame, 0).unwrap(), &pixels);
+    }
+
+    #[test]
+    fn a_held_desktop_frame_renders_mouse_positions_from_between_video_slots() {
+        let size = (120, 100);
+        let original = vec![255; (size.0 * size.1 * 4) as usize];
+        let frame: CapturedFrame =
+            snow_capture::frame::Frame::from_rgba8(size.0, size.1, original.clone())
+                .unwrap()
+                .into();
+        let mut config = config();
+        config.show_cursor = false;
+        config.show_keyboard = false;
+        config.mouse_trail_rgba = [255, 40, 60, 180];
+        let mut live = VisualCompositor::new(size);
+        let mut straight = VisualCompositor::new(size);
+        let mut replay = snow_recording_effects::recorded::RecordedEffects::new(
+            config.render_config(size, snow_recording_model::PlaybackOverlay::None),
+            size,
+            None,
+        )
+        .unwrap();
+        for (sequence, (at_ms, point)) in [(5, (10, 10)), (14, (105, 10)), (22, (105, 90))]
+            .into_iter()
+            .enumerate()
+        {
+            let sample = PointerSample {
+                position: Some(point),
+                at_ms,
+                cursor_visible: true,
+                break_before: false,
+            };
+            live.observe_mouse_position(&config, sample, size);
+            if sequence != 1 {
+                straight.observe_mouse_position(&config, sample, size);
+            }
+            replay
+                .observe(&snow_recording_model::RecordedInputEvent {
+                    timestamp_ms: at_ms,
+                    sequence: sequence as u64,
+                    event: snow_recording_model::RecordedInput::PointerSample(sample),
+                })
+                .unwrap();
+        }
+        assert!(live.has_active_animation(&config, 41));
+        let rendered = live.compose(&config, &frame, 41).unwrap();
+        assert_ne!(&*rendered, &*straight.compose(&config, &frame, 41).unwrap());
+        let mut expected = original;
+        replay
+            .apply_rgba(
+                &mut expected,
+                snow_recording_model::RenderFrame {
+                    timestamp_ms: 41,
+                    index: 1,
+                    pts: 1,
+                    progress: 0.0,
+                },
+            )
+            .unwrap();
+        assert_eq!(&*rendered, expected.as_slice());
     }
 
     #[test]

@@ -3874,6 +3874,10 @@
             <translation>Mouse combinations for screenshot actions</translation>
         </message>
         <message>
+            <source>Mouse effects frame rate</source>
+            <translation>Mouse effects frame rate</translation>
+        </message>
+        <message>
             <source>Mouse gestures for screenshots and pinned windows</source>
             <translation>Mouse gestures for screenshots and pinned windows</translation>
         </message>
@@ -4958,6 +4962,10 @@
             <translation>Set how much Ctrl+mouse wheel changes pinned window opacity</translation>
         </message>
         <message>
+            <source>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</source>
+            <translation>Set how often mouse positions are sampled for effects such as trails. Sampling runs at least as fast as video</translation>
+        </message>
+        <message>
             <source>Set quality for image files saved outside the Snow Shot dialog</source>
             <translation>Set quality for image files saved outside the Snow Shot dialog</translation>
         </message>
@@ -5924,6 +5932,10 @@
         <message>
             <source>Zip archives (*.zip);;All files (*.*)</source>
             <translation>Zip archives (*.zip);;All files (*.*)</translation>
+        </message>
+        <message>
+            <source>fps</source>
+            <translation>fps</translation>
         </message>
         <message>
             <source>px</source>

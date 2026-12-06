@@ -759,6 +759,7 @@ pub struct SnowCaptureDirectRecordingConfig {
     follow_mouse_smooth_movement: u32,
     follow_mouse_reduce_jitter: u32,
     audio_bitrate_kbps: u32,
+    mouse_effects_fps: u32,
 }
 
 #[repr(C)]
@@ -768,7 +769,12 @@ struct SnowCaptureDirectRecordingConfigHeader {
     struct_size: u32,
 }
 
-pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 20;
+pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 21;
+const DIRECT_RECORDING_CONFIG_V20_FIELDS_SIZE: usize =
+    std::mem::offset_of!(SnowCaptureDirectRecordingConfig, mouse_effects_fps);
+const DIRECT_RECORDING_CONFIG_V20_SIZE: u32 = DIRECT_RECORDING_CONFIG_V20_FIELDS_SIZE
+    .next_multiple_of(std::mem::align_of::<SnowCaptureDirectRecordingConfig>())
+    as u32;
 const DIRECT_RECORDING_CONFIG_V19_FIELDS_SIZE: usize =
     std::mem::offset_of!(SnowCaptureDirectRecordingConfig, audio_bitrate_kbps);
 const DIRECT_RECORDING_CONFIG_V19_SIZE: u32 = DIRECT_RECORDING_CONFIG_V19_FIELDS_SIZE
@@ -842,6 +848,7 @@ fn direct_config_size(version: u32) -> Result<u32, String> {
         17 => Ok(DIRECT_RECORDING_CONFIG_V17_SIZE),
         18 => Ok(DIRECT_RECORDING_CONFIG_V18_SIZE),
         19 => Ok(DIRECT_RECORDING_CONFIG_V19_SIZE),
+        20 => Ok(DIRECT_RECORDING_CONFIG_V20_SIZE),
         DIRECT_RECORDING_CONFIG_VERSION => Ok(DIRECT_RECORDING_CONFIG_SIZE),
         _ => Err(format!(
             "unsupported direct recording config version: {version}"
@@ -1415,6 +1422,11 @@ fn parse_direct_recording_config(
         capture_backend,
         capture_fps: config.capture_fps,
         output_fps: config.output_fps,
+        mouse_effects_fps: if config.version >= 21 && config.mouse_effects_fps != 0 {
+            config.mouse_effects_fps
+        } else {
+            DirectRecordingConfig::DEFAULT_MOUSE_EFFECTS_FPS
+        },
         maximum_width: (config.maximum_width != 0).then_some(config.maximum_width),
         maximum_height: (config.maximum_height != 0).then_some(config.maximum_height),
         codec,
@@ -1491,6 +1503,8 @@ unsafe fn read_direct_recording_config(
         DIRECT_RECORDING_CONFIG_V18_FIELDS_SIZE
     } else if header.version == 19 {
         DIRECT_RECORDING_CONFIG_V19_FIELDS_SIZE
+    } else if header.version == 20 {
+        DIRECT_RECORDING_CONFIG_V20_FIELDS_SIZE
     } else {
         required_size as usize
     };
@@ -2489,14 +2503,14 @@ mod tests {
         let file = CString::new("recording.m4a").unwrap();
         let mut config = direct_config(&file);
         config.output_format = 4;
-        for version in [19, DIRECT_RECORDING_CONFIG_VERSION] {
+        for version in [19, 20, DIRECT_RECORDING_CONFIG_VERSION] {
             config.version = version;
             config.struct_size = direct_config_size(version).unwrap();
             for rate in [0, 128, 160, 192, 200] {
                 config.audio_bitrate_kbps = rate;
                 let raw = unsafe { read_direct_recording_config(&config) }.unwrap();
                 let parsed = parse_direct_recording_config(&raw);
-                if version == 20 && rate == 200 {
+                if version >= 20 && rate == 200 {
                     assert!(parsed.is_err());
                 } else {
                     let parsed = parsed.unwrap();
@@ -2568,13 +2582,14 @@ mod tests {
 
     #[test]
     fn direct_recording_exclusion_abi_layout() {
-        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 20);
+        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 21);
+        assert_eq!(direct_config_size(20).unwrap(), 336);
         assert_eq!(direct_config_size(19).unwrap(), 336);
         assert_eq!(
             std::mem::offset_of!(SnowCaptureDirectRecordingConfig, exclusions),
             192
         );
-        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 336);
+        assert_eq!(DIRECT_RECORDING_CONFIG_SIZE, 344);
         assert_eq!(direct_config_size(18).unwrap(), 328);
         assert_eq!(direct_config_size(17).unwrap(), 320);
         assert_eq!(direct_config_size(16).unwrap(), 304);
@@ -2613,6 +2628,23 @@ mod tests {
         let owned = parse_direct_recording_config(&parsed).unwrap();
         assert!(owned.excluded_windows.is_empty());
         assert!(owned.excluded_processes.is_empty());
+    }
+
+    #[test]
+    fn mouse_effects_rate_reads_v21_and_defaults_for_v20_or_zero() {
+        let mut config = direct_config(c"recording.mp4");
+        config.mouse_effects_fps = 117;
+        let read = |config: &SnowCaptureDirectRecordingConfig| {
+            parse_direct_recording_config(&read_config_from_exact_prefix(config).unwrap()).unwrap()
+        };
+        assert_eq!(read(&config).mouse_effects_fps, 117);
+        config.version = 20;
+        config.struct_size = direct_config_size(20).unwrap();
+        assert_eq!(read(&config).mouse_effects_fps, 60);
+        config.version = DIRECT_RECORDING_CONFIG_VERSION;
+        config.struct_size = DIRECT_RECORDING_CONFIG_SIZE;
+        config.mouse_effects_fps = 0;
+        assert_eq!(read(&config).mouse_effects_fps, 60);
     }
 
     #[test]
@@ -3028,6 +3060,7 @@ mod tests {
             exclusions: Default::default(),
             audio_mode: 0,
             audio_bitrate_kbps: 0,
+            mouse_effects_fps: 0,
             system_audio_gain_db: 0,
             microphone_gain_db: 0,
             mouse_highlight_radius: snow_screen_recorder::EffectsConfig::default()
