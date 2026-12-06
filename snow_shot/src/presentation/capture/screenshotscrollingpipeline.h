@@ -15,6 +15,7 @@
 #include <functional>
 #include <variant>
 #include <memory>
+#include <optional>
 #include <QVector>
 #include <cstdint>
 
@@ -62,6 +63,7 @@ struct ScrollingPipelineFrame {
     ScrollClock::duration processingDuration{};
     bool changed = false;
     bool fatalError = false;
+    CaptureFailure::Kind failureKind = CaptureFailure::Kind::Other;
     int event = -1;
     ScreenshotScrollingStitchChange change = ScreenshotScrollingStitchChange::Replaced;
     int addedRows = 0;
@@ -80,7 +82,8 @@ class ScreenshotScrollingPipeline final : public QObject {
     using ViewportPreviewCallback = std::function<void(QImage)>;
 
     ScreenshotScrollingPipeline(FrameCallback frameCallback, ErrorCallback errorCallback,
-                                QObject* parent = nullptr);
+                                QObject* parent = nullptr,
+                                std::optional<std::uint64_t> maxOutputPixels = std::nullopt);
     ~ScreenshotScrollingPipeline() override;
     // Terminal, nonblocking teardown. Native source shutdown and accepted snapshot jobs finish
     // off the caller's thread; completion is then queued to receiver. Destroying the pipeline

@@ -22,8 +22,6 @@ mod png_export;
 #[cfg(feature = "png-export")]
 pub use png_export::*;
 
-const DEFAULT_MAX_OUTPUT_HEIGHT: u32 = 2_160 * 32;
-
 #[cfg(feature = "perf-instrumentation")]
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_stitch_perf_reset_thread() {
@@ -69,7 +67,7 @@ mod perf_ffi_tests {
         assert_eq!(output, snow_stitch_images::perf::snapshot());
     }
 }
-const DEFAULT_MAX_OUTPUT_PIXELS: u64 = 3_840 * 2_160 * 32;
+const DEFAULT_MAX_OUTPUT_PIXELS: u64 = 3_840 * 2_160 * 64;
 const DEFAULT_MIN_OVERLAP_ROWS: u32 = 48;
 const DEFAULT_MIN_OVERLAP_RATIO: f32 = 0.15;
 const DEFAULT_ACCEPTED_HISTORY_CAPACITY: usize = 4;
@@ -321,15 +319,9 @@ impl StitchImageSnapshot {
 }
 
 #[derive(Clone)]
-struct StitchLimits {
-    max_output_height: u32,
-    max_output_pixels: u64,
-}
-
-#[derive(Clone)]
 struct StitchConfig {
     axis: StitchAxis,
-    limits: StitchLimits,
+    max_output_pixels: u64,
     min_overlap_rows: u32,
     min_overlap_ratio: f32,
     accepted_history_capacity: usize,
@@ -339,10 +331,7 @@ impl Default for StitchConfig {
     fn default() -> Self {
         Self {
             axis: StitchAxis::Vertical,
-            limits: StitchLimits {
-                max_output_height: DEFAULT_MAX_OUTPUT_HEIGHT,
-                max_output_pixels: DEFAULT_MAX_OUTPUT_PIXELS,
-            },
+            max_output_pixels: DEFAULT_MAX_OUTPUT_PIXELS,
             min_overlap_rows: DEFAULT_MIN_OVERLAP_ROWS,
             min_overlap_ratio: DEFAULT_MIN_OVERLAP_RATIO,
             accepted_history_capacity: DEFAULT_ACCEPTED_HISTORY_CAPACITY,
@@ -352,9 +341,9 @@ impl Default for StitchConfig {
 
 impl StitchConfig {
     fn validate(&self) -> Result<(), StitchError> {
-        if self.limits.max_output_height == 0 || self.limits.max_output_pixels == 0 {
+        if self.max_output_pixels == 0 {
             return Err(StitchError::InvalidOptions {
-                message: "output limits must be greater than zero".to_owned(),
+                message: "output pixel limit must be greater than zero".to_owned(),
             });
         }
         if self.min_overlap_rows == 0
@@ -423,12 +412,15 @@ impl StitchSession {
         config.validate()?;
         let axis = config.axis;
         Ok(Self {
+            stitcher: Stitcher::new_with_pixel_limit(
+                StitchOptions {
+                    axis,
+                    record_decisions: true,
+                    ..StitchOptions::default()
+                },
+                config.max_output_pixels,
+            )?,
             config,
-            stitcher: Stitcher::new(StitchOptions {
-                axis,
-                record_decisions: true,
-                ..StitchOptions::default()
-            })?,
             execution: execution::Execution::default(),
         })
     }
@@ -454,18 +446,7 @@ impl StitchSession {
             .stitcher
             .image_dimensions()
             .expect("a successful push initializes the stitcher");
-        let pixels = u64::from(width) * u64::from(height);
         let output_extent = self.config.axis.primary_extent(width, height);
-        if output_extent > self.config.limits.max_output_height
-            || pixels > self.config.limits.max_output_pixels
-        {
-            return Err(StitchError::InvalidFrame {
-                message: format!(
-                    "stitched output {}x{} exceeds configured limits",
-                    width, height
-                ),
-            });
-        }
         let dimensions = FrameDimensions { width, height };
         if initial {
             return Ok(FrameOutcome {
@@ -694,7 +675,6 @@ pub enum SnowStitchUnmatchedReason {
 #[derive(Clone, Copy)]
 pub struct SnowStitchConfig {
     struct_size: u32,
-    max_output_height: u32,
     max_output_pixels: u64,
     min_overlap_rows: u32,
     min_overlap_ratio: f32,
@@ -788,8 +768,16 @@ pub struct SnowStitchExportProgress {
     percent: f32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(C)]
+pub enum SnowStitchErrorKind {
+    Other = 0,
+    OutputTooLarge = 1,
+}
+
 thread_local! {
-    static LAST_ERROR: RefCell<CString> = RefCell::new(CString::new("").expect("empty C string"));
+    static LAST_ERROR: RefCell<(CString, SnowStitchErrorKind)> =
+        RefCell::new((CString::default(), SnowStitchErrorKind::Other));
 }
 
 fn sanitize_cstring(value: impl AsRef<str>) -> CString {
@@ -804,18 +792,29 @@ fn sanitize_cstring(value: impl AsRef<str>) -> CString {
 }
 
 fn set_last_error(error: impl ToString) {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = sanitize_cstring(error.to_string()));
+    set_last_error_with_kind(error, SnowStitchErrorKind::Other);
+}
+
+fn set_last_error_with_kind(error: impl ToString, kind: SnowStitchErrorKind) {
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = (sanitize_cstring(error.to_string()), kind));
+}
+
+fn set_last_push_error(error: StitchError) {
+    let kind = match error {
+        StitchError::OutputTooLarge { .. } => SnowStitchErrorKind::OutputTooLarge,
+        _ => SnowStitchErrorKind::Other,
+    };
+    set_last_error_with_kind(error, kind);
 }
 
 fn clear_last_error() {
-    LAST_ERROR.with(|slot| *slot.borrow_mut() = CString::new("").expect("empty C string"));
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = (CString::default(), SnowStitchErrorKind::Other));
 }
 
 fn ffi_config(config: StitchConfig) -> SnowStitchConfig {
     SnowStitchConfig {
         struct_size: size_of::<SnowStitchConfig>() as u32,
-        max_output_height: config.limits.max_output_height,
-        max_output_pixels: config.limits.max_output_pixels,
+        max_output_pixels: config.max_output_pixels,
         min_overlap_rows: config.min_overlap_rows,
         min_overlap_ratio: config.min_overlap_ratio,
         accepted_history_capacity: config.accepted_history_capacity as u32,
@@ -844,10 +843,7 @@ fn rust_config(config: &SnowStitchConfig) -> Result<StitchConfig, String> {
     };
     let config = StitchConfig {
         axis,
-        limits: StitchLimits {
-            max_output_height: config.max_output_height,
-            max_output_pixels: config.max_output_pixels,
-        },
+        max_output_pixels: config.max_output_pixels,
         min_overlap_rows: config.min_overlap_rows,
         min_overlap_ratio: config.min_overlap_ratio,
         accepted_history_capacity,
@@ -1131,7 +1127,7 @@ pub unsafe extern "C" fn snow_stitch_session_push_owned(
             1
         }
         Err(error) => {
-            set_last_error(error);
+            set_last_push_error(error);
             0
         }
     }
@@ -1191,7 +1187,7 @@ pub unsafe extern "C" fn snow_stitch_session_push_external_rgba(
             1
         }
         Err(error) => {
-            set_last_error(error);
+            set_last_push_error(error);
             0
         }
     }
@@ -1552,7 +1548,12 @@ pub unsafe extern "C" fn snow_stitch_owned_image_destroy(image: *mut SnowStitchO
 
 #[unsafe(no_mangle)]
 pub extern "C" fn snow_stitch_last_error_message() -> *const c_char {
-    LAST_ERROR.with(|slot| slot.borrow().as_ptr())
+    LAST_ERROR.with(|slot| slot.borrow().0.as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_stitch_last_error_kind() -> SnowStitchErrorKind {
+    LAST_ERROR.with(|slot| slot.borrow().1)
 }
 
 #[cfg(test)]
@@ -1587,6 +1588,63 @@ mod tests {
     unsafe extern "C" fn release_test_pixels(context: *mut c_void) {
         let owner = unsafe { Box::from_raw(context.cast::<ExternalTestPixels>()) };
         owner.released.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn default_limits_allow_tall_and_wide_results_beyond_the_old_axis_limit() {
+        for (axis, width, height) in [
+            (StitchAxis::Vertical, 5, 70_901),
+            (StitchAxis::Horizontal, 70_901, 5),
+        ] {
+            let config = StitchConfig {
+                axis,
+                ..StitchConfig::default()
+            };
+            assert_eq!(config.max_output_pixels, 530_841_600);
+            let mut session = StitchSession::new(config).unwrap();
+            let frame = Frame::new(
+                width,
+                height,
+                PixelFormat::Rgba8,
+                vec![0x5a; (width * height * 4) as usize],
+            );
+            let outcome = session.push_owned_frame(frame).unwrap();
+            assert_eq!(outcome.output_dimensions.width, width);
+            assert_eq!(outcome.output_dimensions.height, height);
+        }
+    }
+
+    #[test]
+    fn oversized_external_frame_reports_typed_error() {
+        let mut config = ffi_config(StitchConfig::default());
+        config.max_output_pixels = 24;
+        let session = unsafe { snow_stitch_session_create(&config) };
+        let released = Arc::new(AtomicUsize::new(0));
+        let (bytes, context) = external_test_pixels(&released);
+        let mut outcome: SnowStitchFrameOutcome = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe {
+                snow_stitch_session_push_external_rgba(
+                    session,
+                    5,
+                    5,
+                    bytes,
+                    100,
+                    Some(release_test_pixels),
+                    context,
+                    &mut outcome,
+                )
+            },
+            0
+        );
+        assert_eq!(
+            snow_stitch_last_error_kind(),
+            SnowStitchErrorKind::OutputTooLarge
+        );
+        assert_eq!(released.load(Ordering::SeqCst), 1);
+        assert_eq!(unsafe { snow_stitch_session_reset(session) }, 1);
+        assert_eq!(snow_stitch_last_error_kind(), SnowStitchErrorKind::Other);
+        unsafe { snow_stitch_session_destroy(session) };
     }
 
     fn external_test_pixels(released: &Arc<AtomicUsize>) -> (*const u8, *mut c_void) {

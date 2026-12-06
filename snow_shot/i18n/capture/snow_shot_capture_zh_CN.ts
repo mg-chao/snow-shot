@@ -74,6 +74,10 @@
             <translation>隐藏界面</translation>
         </message>
         <message>
+            <source>Image too large. Processing stopped</source>
+            <translation>尺寸过大，已停止处理</translation>
+        </message>
+        <message>
             <source>I’m using Remote Desktop</source>
             <translation>我正在使用远程桌面</translation>
         </message>

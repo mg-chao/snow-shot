@@ -74,6 +74,10 @@
             <translation>Скрыть интерфейс</translation>
         </message>
         <message>
+            <source>Image too large. Processing stopped</source>
+            <translation>Изображение слишком большое. Обработка остановлена</translation>
+        </message>
+        <message>
             <source>I’m using Remote Desktop</source>
             <translation>Я использую удалённый рабочий стол</translation>
         </message>

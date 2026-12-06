@@ -214,6 +214,9 @@ const char* unmatchedReasonName(SnowStitchUnmatchedReason reason) {
 
 class ScreenshotScrollingCaptureWorker final : public QObject {
   public:
+    explicit ScreenshotScrollingCaptureWorker(std::optional<std::uint64_t> maxOutputPixels)
+        : m_maxOutputPixels(maxOutputPixels) {}
+
     ~ScreenshotScrollingCaptureWorker() override {
         if (m_stitchSession != nullptr) {
             snow_stitch_session_destroy(m_stitchSession);
@@ -271,8 +274,10 @@ class ScreenshotScrollingCaptureWorker final : public QObject {
                                                             input.release(), &outcome);
         }
         if (pushed == 0) {
-            qWarning("Scrolling screenshot stitching failed: %s", snow_stitch_last_error_message());
             result.fatalError = true;
+            if (snow_stitch_last_error_kind() == SNOW_STITCH_ERROR_OUTPUT_TOO_LARGE)
+                result.failureKind = CaptureFailure::Kind::OutputTooLarge;
+            qWarning("Scrolling screenshot stitching failed: %s", snow_stitch_last_error_message());
             return result;
         }
 
@@ -531,6 +536,8 @@ class ScreenshotScrollingCaptureWorker final : public QObject {
         config.axis = m_mode == ScreenshotScrollingRecognitionMode::Horizontal
                           ? SNOW_STITCH_AXIS_HORIZONTAL
                           : SNOW_STITCH_AXIS_VERTICAL;
+        if (m_maxOutputPixels)
+            config.max_output_pixels = *m_maxOutputPixels;
         m_stitchSession = snow_stitch_session_create(&config);
         if (m_stitchSession == nullptr) {
             qWarning("Failed to create scrolling stitch session: %s",
@@ -539,6 +546,7 @@ class ScreenshotScrollingCaptureWorker final : public QObject {
         return m_stitchSession != nullptr;
     }
 
+    const std::optional<std::uint64_t> m_maxOutputPixels;
     SnowStitchSession* m_stitchSession = nullptr;
     QSize m_lastOutputSize;
     quint64 m_generation = 0;
@@ -757,7 +765,8 @@ ScreenshotScrollingStitchChange stitchChange(int event) {
 } // namespace
 
 struct ScreenshotScrollingPipeline::Impl {
-    Impl(ScreenshotScrollingPipeline& ownerValue, FrameCallback frames, ErrorCallback errors)
+    Impl(ScreenshotScrollingPipeline& ownerValue, FrameCallback frames, ErrorCallback errors,
+         std::optional<std::uint64_t> maxOutputPixels)
         : owner(ownerValue), frameCallback(std::move(frames)), errorCallback(std::move(errors)) {
         const QPointer<ScreenshotScrollingPipeline> receiver(&owner);
         const QPointer<QObject> delivery(deliveryContext.get());
@@ -776,7 +785,7 @@ struct ScreenshotScrollingPipeline::Impl {
             });
         producer->moveToThread(&captureThread);
         QObject::connect(&captureThread, &QThread::finished, producer, &QObject::deleteLater);
-        worker = new ScreenshotScrollingCaptureWorker;
+        worker = new ScreenshotScrollingCaptureWorker(maxOutputPixels);
         worker->moveToThread(&stitchThread);
         QObject::connect(&stitchThread, &QThread::finished, worker, &QObject::deleteLater);
         captureThread.setObjectName(QStringLiteral("snow-shot-scrolling-capture"));
@@ -933,9 +942,11 @@ struct ScreenshotScrollingPipeline::Impl {
     qint64 processedFrames = 0;
 };
 
-ScreenshotScrollingPipeline::ScreenshotScrollingPipeline(FrameCallback frames, ErrorCallback errors,
-                                                         QObject* parent)
-    : QObject(parent), m_impl(std::make_unique<Impl>(*this, std::move(frames), std::move(errors))) {
+ScreenshotScrollingPipeline::ScreenshotScrollingPipeline(
+    FrameCallback frames, ErrorCallback errors, QObject* parent,
+    std::optional<std::uint64_t> maxOutputPixels)
+    : QObject(parent),
+      m_impl(std::make_unique<Impl>(*this, std::move(frames), std::move(errors), maxOutputPixels)) {
 }
 ScreenshotScrollingPipeline::~ScreenshotScrollingPipeline() {
     shutdown(nullptr, {});

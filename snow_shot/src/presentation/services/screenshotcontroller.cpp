@@ -1770,14 +1770,22 @@ bool ScreenshotController::Impl::ensureScrollingFeature() {
             []() {
                 return snow_shot::storage::ScreenshotSettings().captureUiInScrollingScreenshot();
             },
-            [this]() {
+            [this](snow_shot::CaptureFailure::Kind kind) {
                 if (auto* toolbar = m_overlayCoordinator->toolbar())
                     toolbar->setScrollingScreenshotMode(false);
-                m_messages->warning(QStringLiteral("scrolling-capture-failed"),
-                                    QCoreApplication::translate(
-                                        "ScreenshotController",
-                                        "Scrolling capture stopped. Check screen permissions and "
-                                        "display settings, then try again"));
+                if (kind == snow_shot::CaptureFailure::Kind::OutputTooLarge) {
+                    m_messages->warning(
+                        QStringLiteral("scrolling-output-too-large"),
+                        QCoreApplication::translate("ScreenshotController",
+                                                    "Image too large. Processing stopped"));
+                } else {
+                    m_messages->warning(
+                        QStringLiteral("scrolling-capture-failed"),
+                        QCoreApplication::translate(
+                            "ScreenshotController",
+                            "Scrolling capture stopped. Check screen permissions and display "
+                            "settings, then try again"));
+                }
             },
             [this] { return m_captureState.presentationSuppressed; },
         },
