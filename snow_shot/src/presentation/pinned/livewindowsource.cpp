@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QMetaObject>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <QWidget>
 #include <atomic>
@@ -328,11 +329,11 @@ std::shared_ptr<SharedWindowMonitor> sharedMonitor(const LiveWindowTarget& targe
 // without retaining or joining the shell.
 class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureWorker> {
   public:
-    LiveCaptureWorker(LiveWindowTarget target, QRect selection, QObject* receiver,
+    LiveCaptureWorker(LiveWindowTarget target, QRect selection, QRectF fixedCrop, QObject* receiver,
                       std::function<void(CapturedWindowFrame)> deliver,
                       std::function<void(const CaptureFailure&)> fail)
-        : m_target(std::move(target)), m_selection(selection), m_receiver(receiver),
-          m_deliver(std::move(deliver)), m_fail(std::move(fail)) {}
+        : m_target(std::move(target)), m_selection(selection), m_fixedCrop(fixedCrop),
+          m_receiver(receiver), m_deliver(std::move(deliver)), m_fail(std::move(fail)) {}
     void start() {
         std::thread([self = shared_from_this()] { self->captureLoop(); }).detach();
     }
@@ -392,10 +393,9 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
         live_window_detail::FrameCropper cropper;
         quint64 sequence = 0;
         quint64 lastRequest = 0;
-        QRectF initialBounds;
         QRect initialRegion;
-        QRectF crop;
-        QSize cropPixels;
+        QRectF crop = m_fixedCrop;
+        QSize cropPixels = crop.size().toSize();
         auto requestDeadline = std::chrono::steady_clock::time_point::max();
         while (!m_stopped) {
             bool requested = false;
@@ -403,6 +403,8 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
             quint64 generation = 0;
             {
                 std::unique_lock lock(m_workMutex);
+                // An action can become a continuous display consumer in its delivery callback.
+                m_workChanged.wait(lock, [this] { return m_stopped || !m_deliveryQueued; });
                 if (!m_continuous && !m_captureRequested) {
                     lock.unlock();
                     capture.reset();
@@ -411,13 +413,6 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
                     m_workChanged.wait(
                         lock, [this] { return m_stopped || m_continuous || m_captureRequested; });
                 }
-                if (m_stopped)
-                    break;
-                if (!m_continuous && !m_captureRequested)
-                    continue;
-                // Coalesce at the shared raw-frame broker before allocating or
-                // cropping another image while the GUI still has a delivery queued.
-                m_workChanged.wait(lock, [this] { return m_stopped || !m_deliveryQueued; });
                 if (m_stopped)
                     break;
                 if (!m_continuous && !m_captureRequested)
@@ -463,7 +458,7 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
             if (frame.pixelSize().isEmpty() || (frame.duplicate && !requested && !crop.isEmpty()))
                 continue;
             if (crop.isEmpty()) {
-                initialBounds = frame.desktopBounds;
+                const QRectF initialBounds = frame.desktopBounds;
                 const QRectF intersection = QRectF(m_selection).intersected(initialBounds);
                 if (intersection.isEmpty()) {
                     {
@@ -544,6 +539,7 @@ class LiveCaptureWorker final : public std::enable_shared_from_this<LiveCaptureW
     }
     LiveWindowTarget m_target;
     QRect m_selection;
+    QRectF m_fixedCrop;
     std::mutex m_dispatchMutex;
     QObject* m_receiver;
     snow_shot::runtime::RuntimeActivityLease m_retirementActivity;
@@ -571,11 +567,25 @@ class CapturedLiveWindowSource final
         m_retryTimer.setSingleShot(true);
         m_retryTimer.setTimerType(Qt::PreciseTimer);
         connect(&m_retryTimer, &QTimer::timeout, this, [this] { inspectSource(); });
+        if (m_native) {
+            m_native->presentationLost = [this] {
+                // Finish the native window procedure before detaching its host.
+                QMetaObject::invokeMethod(
+                    this,
+                    [this] {
+                        if (!m_stopped && !m_retryNative && m_presentation.owner &&
+                            m_state == LiveWindowState::Live && !usesNativePresentation())
+                            setPresentation(m_presentation, nullptr);
+                    },
+                    Qt::QueuedConnection);
+            };
+        }
     }
     ~CapturedLiveWindowSource() override {
         shutdown();
     }
     void initialize(InitializationCompletion completion) override {
+        const auto keepAlive = shared_from_this();
         if (m_initialized || m_initializing || m_stopped) {
             const bool initialized = m_initialized && !m_stopped;
             completion(initialized, initialized ? CaptureFailure()
@@ -596,11 +606,26 @@ class CapturedLiveWindowSource final
         m_initializing = true;
         connect(m_monitor.get(), &SharedWindowMonitor::changed, this, [this] { inspectSource(); });
         m_initializationCompletion = std::move(completion);
-        m_worker = std::make_shared<LiveCaptureWorker>(
-            m_target, m_selection, this,
-            [this](CapturedWindowFrame frame) { acceptFrame(std::move(frame)); },
-            [this](const CaptureFailure& failure) { failCapture(failure); });
-        m_worker->start();
+        if (m_native && !m_native->consumesFrames()) {
+            const auto monitor = m_monitor;
+            monitor->refresh();
+            if (!m_initializationCompletion || m_stopped)
+                return;
+            const auto current = monitor->state();
+            m_initialDesktopRegion = m_selection.intersected(current.desktopBounds);
+            if (current.state != LiveWindowState::Live || m_initialDesktopRegion.isEmpty()) {
+                m_initializing = false;
+                std::exchange(m_initializationCompletion, {})(false, initializationFailureText());
+                return;
+            }
+            m_crop = m_initialDesktopRegion.translated(-current.desktopBounds.topLeft());
+            m_initialized = true;
+            m_initializing = false;
+            setState(LiveWindowState::Live);
+            if (m_initializationCompletion)
+                std::exchange(m_initializationCompletion, {})(true, {});
+            return;
+        }
         requestCapture();
     }
     QImage initialFrame() const override {
@@ -642,36 +667,27 @@ class CapturedLiveWindowSource final
             return false;
         m_presentation = presentation;
         const bool before = usesNativePresentation();
-        const bool native = m_native && !m_nativeDisabled &&
+        const bool native = m_native && !m_nativeDisabled && !m_retryNative &&
                             m_native->supportsTransform(presentation.imageTransform) &&
                             m_state == LiveWindowState::Live;
         if (native) {
             m_frameHandoffPending = false;
             if (!m_native->present(presentation, presentationCrop(),
                                    m_monitor->state().desktopBounds, error)) {
-                if (m_native->consumesFrames()) {
-                    disableNativePresentation();
-                    return !m_stopped;
-                }
-                setState(LiveWindowState::Unavailable, error ? *error : QString());
-                if (m_stopped)
-                    return false;
-                scheduleRetry();
-                setContinuous(false);
-                if (before != usesNativePresentation())
-                    emit nativePresentationChanged(usesNativePresentation());
-                return false;
+                fallbackToFrames();
+                return !m_stopped;
             }
             if (m_stopped)
                 return false;
             if (m_native->consumesFrames() && m_nativeFrame && presentation.visible &&
                 !m_native->presentFrame(m_nativeFrame, m_nativeFrameBounds)) {
-                disableNativePresentation();
+                fallbackToFrames();
                 return !m_stopped;
             }
             m_retryAttempt = 0;
         } else {
-            if (before && presentation.visible && m_state == LiveWindowState::Live) {
+            if (before && presentation.visible && m_state == LiveWindowState::Live &&
+                !m_deliveringImage) {
                 if (!m_frameHandoffPending) {
                     m_frameHandoffPending = true;
                     requestCapture();
@@ -690,6 +706,9 @@ class CapturedLiveWindowSource final
     }
     bool usesNativePresentation() const override {
         return m_native && m_native->presenting();
+    }
+    bool requiresFrameForTransform(const QTransform& transform) const override {
+        return usesNativePresentation() && !m_native->supportsTransform(transform);
     }
     void shutdown() override {
         const auto keepAlive = weak_from_this().lock();
@@ -720,11 +739,16 @@ class CapturedLiveWindowSource final
     }
 
   private:
-    void disableNativePresentation() {
-        m_nativeDisabled = true;
+    void fallbackToFrames() {
+        m_nativeDisabled = m_native->consumesFrames();
+        if (!m_nativeDisabled) {
+            m_retryNative = true;
+            scheduleRetry();
+        }
         stopNativePresentation();
         setContinuous(m_presentation.visible && m_state == LiveWindowState::Live);
-        requestCapture();
+        if (m_presentation.visible)
+            requestCapture();
         emit nativePresentationChanged(false);
     }
     void stopNativePresentation() {
@@ -792,36 +816,60 @@ class CapturedLiveWindowSource final
         }
         if (!m_initialized)
             return;
+        if (m_native && !m_native->consumesFrames() && !m_presentation.owner) {
+            setState(LiveWindowState::Live);
+            return;
+        }
+        if (m_retryNative && std::chrono::steady_clock::now() >= m_retryAt)
+            m_retryNative = false;
+        const bool tryNative = m_native && !m_nativeDisabled && !m_retryNative &&
+                               m_presentation.owner &&
+                               m_native->supportsTransform(m_presentation.imageTransform);
         if (m_state != LiveWindowState::Live) {
-            // A state observation is not a frame. Keep image actions disabled
-            // until a fresh capture confirms that content is available again.
+            if (tryNative && !m_native->consumesFrames()) {
+                if (!m_native->present(m_presentation, presentationCrop(), current.desktopBounds,
+                                       nullptr)) {
+                    fallbackToFrames();
+                    return;
+                }
+                m_retryAttempt = 0;
+                setContinuous(false);
+                setState(LiveWindowState::Live);
+                if (!m_stopped)
+                    emit nativePresentationChanged(true);
+                return;
+            }
+            // A frame-based presenter needs fresh pixels to confirm recovery.
             if (!m_retryPending && std::chrono::steady_clock::now() >= m_retryAt) {
                 m_retryPending = true;
                 requestCapture();
             }
             return;
         }
-        if (m_native && !m_nativeDisabled && m_presentation.owner &&
-            m_native->supportsTransform(m_presentation.imageTransform)) {
-            QString error;
-            if (!m_native->present(m_presentation, presentationCrop(), current.desktopBounds,
-                                   &error)) {
-                if (m_native->consumesFrames()) {
-                    disableNativePresentation();
-                    return;
-                }
-                setState(LiveWindowState::Unavailable, error);
-                if (m_stopped)
-                    return;
-                scheduleRetry();
-                emit nativePresentationChanged(false);
-            }
+        if (tryNative) {
+            if (!m_native->consumesFrames())
+                setPresentation(m_presentation, nullptr);
+            else if (!m_native->present(m_presentation, presentationCrop(), current.desktopBounds,
+                                        nullptr))
+                fallbackToFrames();
         }
     }
+    void ensureCaptureWorker() {
+        if (m_worker)
+            return;
+        m_worker = std::make_shared<LiveCaptureWorker>(
+            m_target, m_selection, m_native && !m_native->consumesFrames() ? m_crop : QRectF(),
+            this, [this](CapturedWindowFrame frame) { acceptFrame(std::move(frame)); },
+            [this](const CaptureFailure& failure) { failCapture(failure); });
+        m_worker->start();
+    }
     quint64 requestCapture() {
+        ensureCaptureWorker();
         return m_worker->requestCapture();
     }
     void setContinuous(bool continuous) {
+        if (continuous)
+            ensureCaptureWorker();
         if (m_worker)
             m_worker->setContinuous(
                 continuous, !m_native || m_nativeDisabled || !m_native->consumesFrames() ||
@@ -883,11 +931,13 @@ class CapturedLiveWindowSource final
             return;
         if (m_nativeFrame && usesNativePresentation() &&
             !m_native->presentFrame(m_nativeFrame, m_nativeFrameBounds)) {
-            disableNativePresentation();
+            fallbackToFrames();
         }
         if (m_stopped)
             return;
-        if (!image.isNull())
+        const QScopedValueRollback<bool> delivery(m_deliveringImage, !image.isNull());
+        if (!image.isNull() &&
+            (!usesNativePresentation() || m_native->consumesFrames() || m_frameHandoffPending))
             emit frameChanged(image);
         if (m_stopped)
             return;
@@ -911,17 +961,32 @@ class CapturedLiveWindowSource final
         }
         if (m_stopped)
             return;
-        if (resumed && m_presentation.owner) {
-            QString error;
-            if (setPresentation(m_presentation, &error))
-                m_retryAttempt = 0;
-        } else
+        if (resumed && m_presentation.owner)
+            setPresentation(m_presentation, nullptr);
+        if (!m_retryNative)
             m_retryAttempt = 0;
     }
     void failCapture(const CaptureFailure& error) {
         const auto keepAlive = shared_from_this();
         if (m_stopped)
             return;
+        const auto monitor = m_monitor;
+        monitor->refresh();
+        if (m_stopped)
+            return;
+        const auto state = monitor->state();
+        if (state.state == LiveWindowState::Live && m_native && !m_native->consumesFrames() &&
+            (!m_presentation.owner || usesNativePresentation())) {
+            if (m_frameHandoffPending) {
+                m_frameHandoffPending = false;
+                m_presentation.imageTransform.reset();
+            }
+            setContinuous(false);
+            const auto pending = std::exchange(m_pendingFrames, {});
+            for (const auto& request : pending)
+                request.second({}, error);
+            return;
+        }
         m_retryPending = false;
         scheduleRetry();
         setContinuous(false);
@@ -932,11 +997,6 @@ class CapturedLiveWindowSource final
             emit nativePresentationChanged(false);
         if (m_stopped)
             return;
-        const auto monitor = m_monitor;
-        monitor->refresh();
-        if (m_stopped)
-            return;
-        const auto state = monitor->state();
         setState(state.state == LiveWindowState::Live ? LiveWindowState::Unavailable : state.state,
                  state.error, error);
         if (m_stopped)
@@ -968,6 +1028,8 @@ class CapturedLiveWindowSource final
     std::shared_ptr<const live_window_detail::NativeWindowFrame> m_nativeFrame;
     QRectF m_nativeFrameBounds;
     bool m_nativeDisabled = false;
+    bool m_retryNative = false;
+    bool m_deliveringImage = false;
     std::shared_ptr<SharedWindowMonitor> m_monitor;
     QTimer m_retryTimer;
     CaptureFailure m_failure;

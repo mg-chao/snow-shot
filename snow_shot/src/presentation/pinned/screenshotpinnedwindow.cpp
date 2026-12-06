@@ -2452,7 +2452,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
         !contentCanvasRect.isValid() || contentCanvasRect.isEmpty() ||
         !surfaceCanvasRect.isValid() || surfaceCanvasRect.isEmpty() ||
         !surfaceCanvasRect.contains(contentCanvasRect) ||
-        (!imageSource.isValid() && !config.imageLoader) ||
+        (!imageSource.isValid() && !config.imageLoader && !config.liveSource) ||
         (config.formattedTextDocument != nullptr &&
          (!std::isfinite(config.formattedTextDevicePixelRatio) ||
           config.formattedTextDevicePixelRatio <= 0.0)) ||
@@ -2857,8 +2857,7 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
                                                    PresentationPolicy::PreserveFocus);
     SNOW_SHOT_PIN_PERF_MILESTONE("window.post_show_stacking");
 #if defined(Q_OS_WIN) || defined(_WIN32)
-    // For live pins, the first paint attaches the native preview and dismisses
-    // the capture overlay before the explicit native paint flush.
+    // A materialized live pin attaches its presenter during its first paint.
     const bool paintBeforeActivation =
         !deferContent && !isLiveWindow() && paintFirstFrameSynchronously();
 #else
@@ -2873,6 +2872,18 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
             return true;
     }
 
+    const bool liveWithoutRaster = isLiveWindow() && !m_imageSource.isValid() && !m_imageLoader;
+    if (liveWithoutRaster) {
+        m_completePresentationAfterFirstFrame = true;
+        const QPointer<ScreenshotPinnedWindow> window(this);
+        const bool initialized = initializeLivePresentation();
+        if (!window || m_closing)
+            return true;
+        if (!initialized) {
+            finishPresentation(false);
+            return true;
+        }
+    }
     if (config.presentationPolicy == PresentationPolicy::Activate && !hideToTopActive() &&
         !m_clickThroughActive) {
         raise();
@@ -2888,6 +2899,8 @@ bool ScreenshotPinnedWindow::present(const Config& requestedConfig,
         }
     }
     SNOW_SHOT_PIN_PERF_MILESTONE("window.activation_complete");
+    if (liveWithoutRaster)
+        return true;
     if (deferContent) {
         m_completePresentationAfterFirstFrame = true;
         requestMaterializedImage([this](bool succeeded) {
@@ -3526,7 +3539,7 @@ bool ScreenshotPinnedWindow::menuCommandAvailable(MenuCommand command) const {
     case MenuCommand::ImageEditing:
     case MenuCommand::ImageCompression:
         return m_firstContentFramePublished &&
-               (!m_transformedImage.isNull() || m_imageSource.isValid());
+               (isLiveWindow() || !m_transformedImage.isNull() || m_imageSource.isValid());
     case MenuCommand::ShowAllWindows:
     case MenuCommand::HideOtherWindows:
     case MenuCommand::CloseOtherWindows:
@@ -5312,10 +5325,12 @@ void ScreenshotPinnedWindow::scheduleAutomaticTextRecognition() {
 }
 
 void ScreenshotPinnedWindow::finishPresentation(bool succeeded, QImage image) {
-    if (succeeded && isLiveWindow()) {
+    if (succeeded && isLiveWindow() && !m_livePresentationConnected) {
         QString error;
         succeeded = initializeLivePresentation(&error);
     }
+    if (succeeded && isLiveWindow())
+        updateLiveState();
     if (!succeeded) {
         cancelPendingEdit();
         m_sourcePinAvailable = false;
@@ -5329,7 +5344,10 @@ void ScreenshotPinnedWindow::finishPresentation(bool succeeded, QImage image) {
     }
     if (m_presentationCompletion) {
         auto completion = std::exchange(m_presentationCompletion, {});
+        const QPointer<ScreenshotPinnedWindow> window(this);
         completion(succeeded, image);
+        if (!window)
+            return;
     }
     if (!succeeded && isLiveWindow() && !m_closing)
         QTimer::singleShot(0, this, &ScreenshotPinnedWindow::closeLiveWindow);
@@ -7209,7 +7227,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
 void ScreenshotPinnedWindow::beginExportDrag(ExportOptions options) {
     if (!m_exportDragOrigin || m_closing)
         return;
-    if (m_originalImage.isNull()) {
+    if (!isLiveWindow() && m_originalImage.isNull()) {
         m_exportDragPreparing = true;
         const auto generation = m_exportDragGeneration;
         requestMaterializedImage([this, generation, options](bool succeeded) {
@@ -8763,7 +8781,7 @@ ScreenshotPinnedWindow::beginCopyRequest(bool closeAfter) {
 
 bool ScreenshotPinnedWindow::applyImageOperation(const QTransform& operation,
                                                  int quarterTurnDelta) {
-    if (m_originalImage.isNull()) {
+    if (m_originalImage.isNull() && !isLiveWindow()) {
         requestMaterializedImage([this, operation, quarterTurnDelta](bool succeeded) {
             if (succeeded && !m_closing) {
                 applyImageOperation(operation, quarterTurnDelta);
@@ -8774,19 +8792,24 @@ bool ScreenshotPinnedWindow::applyImageOperation(const QTransform& operation,
     if (!restoreFromThumbnailImmediately())
         return false;
     const QTransform combined = contentReplacementTransform() * operation;
-    const int priorQuarterTurns =
-        m_requestedAnimationTransform ? m_requestedAnimationQuarterTurns : m_quarterTurns;
+    const int priorQuarterTurns = m_pendingLiveTransform          ? m_pendingLiveQuarterTurns
+                                  : m_requestedAnimationTransform ? m_requestedAnimationQuarterTurns
+                                                                  : m_quarterTurns;
     const int quarterTurns = ((priorQuarterTurns + quarterTurnDelta) % 4 + 4) % 4;
-    return applyImageTransform(normalizedImageTransform(combined, m_originalImage.size()),
+    return applyImageTransform(normalizedImageTransform(combined, m_originalPixelSize),
                                quarterTurns);
 }
 
 bool ScreenshotPinnedWindow::resetImageTransform() {
+    if (m_pendingLiveTransform) {
+        m_pendingLiveTransform.reset();
+        ++m_liveFrameGeneration;
+    }
     if (contentReplacementTransform().isIdentity() &&
         (m_requestedAnimationTransform ? m_requestedAnimationQuarterTurns : m_quarterTurns) == 0) {
         return true;
     }
-    if (m_originalImage.isNull()) {
+    if (m_originalImage.isNull() && !isLiveWindow()) {
         requestMaterializedImage([this](bool succeeded) {
             if (succeeded && !m_closing) {
                 resetImageTransform();
@@ -8799,23 +8822,33 @@ bool ScreenshotPinnedWindow::resetImageTransform() {
     return applyImageTransform(QTransform(), 0);
 }
 
-bool ScreenshotPinnedWindow::applyImageTransform(const QTransform& transform, int quarterTurns) {
+bool ScreenshotPinnedWindow::applyImageTransform(const QTransform& transform, int quarterTurns,
+                                                 const QImage* preparedLiveFrame) {
     cancelCropInteraction();
     if (m_interactionCropRect)
         endControlledInteraction(true);
     if (m_cropJob.isValid())
         return false;
-    if (isLiveWindow()) {
-        if (!commitImageTransformGeometry(transform, quarterTurns))
+    if (isLiveWindow() && m_liveSource->requiresFrameForTransform(transform) &&
+        (!preparedLiveFrame || preparedLiveFrame->isNull())) {
+        // An automation transaction can only use the result it already prepared.
+        if (preparedLiveFrame)
             return false;
-        ++m_liveFrameGeneration;
-        m_automationRevision = snow_shot::presentation::nextAutomationRevision();
-        // The installed base already contains any committed crop. Reuse it so
-        // orientation changes neither crop it twice nor wait for another capture.
-        installLiveFrame(m_originalImage);
-        scheduleLivePresentation();
-        updateControlsGeometry();
+        const bool pending = m_pendingLiveTransform.has_value();
+        m_pendingLiveTransform = transform;
+        m_pendingLiveQuarterTurns = quarterTurns;
+        if (!pending)
+            requestLiveTransformFrame();
         return true;
+    }
+    if (m_pendingLiveTransform) {
+        m_pendingLiveTransform.reset();
+        ++m_liveFrameGeneration;
+    }
+    if (isLiveWindow()) {
+        if (preparedLiveFrame && !preparedLiveFrame->isNull())
+            queueLiveFrame(*preparedLiveFrame);
+        return commitLiveTransform(transform, quarterTurns);
     }
     if (m_animationPlayback) {
         m_requestedAnimationTransform = transform;
@@ -8891,7 +8924,8 @@ bool ScreenshotPinnedWindow::commitImageTransformGeometry(const QTransform& tran
 }
 
 QTransform ScreenshotPinnedWindow::contentReplacementTransform() const {
-    return m_requestedAnimationTransform.value_or(m_imageTransform);
+    return m_pendingLiveTransform.value_or(
+        m_requestedAnimationTransform.value_or(m_imageTransform));
 }
 
 bool ScreenshotPinnedWindow::animationTransformPending() const {
@@ -11517,28 +11551,61 @@ bool validPinnedUpdateProperties(const QJsonObject& properties) {
     }
     return true;
 }
+
+struct PinnedUpdateOrientation {
+    QTransform transform;
+    int quarterTurns;
+};
+
+std::optional<PinnedUpdateOrientation> pinnedUpdateOrientation(const QJsonObject& properties,
+                                                               QTransform transform,
+                                                               int quarterTurns,
+                                                               const QSize& sourceSize) {
+    const auto rotation = properties.value(QStringLiteral("rotation")).toString();
+    const auto flip = properties.value(QStringLiteral("flip")).toString();
+    if (rotation.isEmpty() && flip.isEmpty())
+        return std::nullopt;
+
+    if (rotation == QStringLiteral("reset")) {
+        transform.reset();
+        quarterTurns = 0;
+    } else if (!rotation.isEmpty()) {
+        const int delta = rotation == QStringLiteral("clockwise") ? 1 : -1;
+        QTransform operation;
+        operation.rotate(90.0 * delta);
+        transform *= operation;
+        quarterTurns = (quarterTurns + delta + 4) % 4;
+    }
+    if (!flip.isEmpty()) {
+        QTransform operation;
+        if (flip == QStringLiteral("horizontal"))
+            operation.scale(-1.0, 1.0);
+        else
+            operation.scale(1.0, -1.0);
+        transform *= operation;
+    }
+    return PinnedUpdateOrientation{normalizedImageTransform(transform, sourceSize), quarterTurns};
+}
 } // namespace
 
-bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QString* error) {
-    auto fail = [error](const char* code) {
-        if (error)
-            *error = QString::fromLatin1(code);
-        return false;
-    };
+const char* ScreenshotPinnedWindow::validateAutomationUpdate(const QJsonObject& properties) {
     if (m_closing || !m_firstContentFramePublished)
-        return fail("not_ready");
+        return "not_ready";
     if (isLiveWindow() && (properties.contains(QStringLiteral("thumbnail")) ||
                            properties.contains(QStringLiteral("hide_to_top"))))
-        return fail("unsupported_action");
+        return "unsupported_action";
     if (!validPinnedUpdateProperties(properties))
-        return fail("invalid_parameters");
+        return "invalid_parameters";
+    const auto rotation = properties.value(QStringLiteral("rotation")).toString();
+    if (m_pendingLiveTransform && ((!rotation.isEmpty() && rotation != QStringLiteral("reset")) ||
+                                   properties.contains(QStringLiteral("flip"))))
+        return "busy";
     if (m_lockedMode) {
         if (properties.contains(QStringLiteral("geometry")) ||
             properties.contains(QStringLiteral("scale_percent"))) {
             showLockedReadout();
-            return fail("locked");
+            return "locked";
         }
-        const QString rotation = properties.value(QStringLiteral("rotation")).toString();
         const int quarterTurns =
             rotation == QStringLiteral("reset")              ? 0
             : rotation == QStringLiteral("clockwise")        ? (m_quarterTurns + 1) % 4
@@ -11546,13 +11613,55 @@ bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QSt
                                                              : m_quarterTurns;
         if ((quarterTurns % 2) != (m_quarterTurns % 2) &&
             rejectLockedGeometryChange(imageTransformGeometry(quarterTurns)))
-            return fail("locked");
+            return "locked";
     }
     const bool enteringClickThrough =
         !m_clickThroughActive && properties.value(QStringLiteral("click_through")).toBool();
     if (properties.contains(QStringLiteral("scale_percent")) && !canScaleContent() &&
         !enteringClickThrough)
-        return fail("action_unavailable");
+        return "action_unavailable";
+    return nullptr;
+}
+
+void ScreenshotPinnedWindow::prepareAutomationUpdate(
+    const QJsonObject& properties, std::function<void(QImage, QString)> completion) {
+    if (const char* failure = validateAutomationUpdate(properties)) {
+        completion({}, QString::fromLatin1(failure));
+        return;
+    }
+    const auto orientation = isLiveWindow()
+                                 ? pinnedUpdateOrientation(properties, m_imageTransform,
+                                                           m_quarterTurns, m_originalPixelSize)
+                                 : std::nullopt;
+    if (!orientation || !m_liveSource->requiresFrameForTransform(orientation->transform)) {
+        completion({}, {});
+        return;
+    }
+
+    const QPointer<ScreenshotPinnedWindow> window(this);
+    m_liveSource->requestFrame(
+        [window, generation = m_liveFrameGeneration, completion = std::move(completion)](
+            const QImage& frame, const snow_shot::CaptureFailure& failure) {
+            if (!window || window->m_closing || !window->isLiveWindow())
+                completion({}, QStringLiteral("window_closed"));
+            else if (window->m_liveFrameGeneration != generation || window->m_pendingLiveTransform)
+                completion({}, QStringLiteral("stale_revision"));
+            else if (frame.isNull() || failure.failed())
+                completion({}, QStringLiteral("capture_failed"));
+            else
+                completion(frame, {});
+        });
+}
+
+bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QString* error,
+                                              const QImage& liveFrame) {
+    auto fail = [error](const char* code) {
+        if (error)
+            *error = QString::fromLatin1(code);
+        return false;
+    };
+    if (const char* failure = validateAutomationUpdate(properties))
+        return fail(failure);
 
     // A failed native operation must leave the previously accepted presentation usable.
     // During a thumbnail animation the stable rectangle is the transition's origin.
@@ -11574,7 +11683,7 @@ bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QSt
                                ? m_selectionController->selectedWindows()
                                : QList<QPointer<ScreenshotPinnedWindow>>{};
     bool exitEditing = false;
-    if (const char* failure = applyAutomationGeometry(properties, exitEditing)) {
+    if (const char* failure = applyAutomationGeometry(properties, exitEditing, liveFrame)) {
         if (m_closing)
             return fail(failure);
         using HideState = ScreenshotPinnedHideToTopController::State;
@@ -11645,7 +11754,8 @@ bool ScreenshotPinnedWindow::automationUpdate(const QJsonObject& properties, QSt
 }
 
 const char* ScreenshotPinnedWindow::applyAutomationGeometry(const QJsonObject& properties,
-                                                            bool& exitEditing) {
+                                                            bool& exitEditing,
+                                                            const QImage& liveFrame) {
     if (properties.contains(QStringLiteral("geometry"))) {
         if (m_geometryAnimating &&
             !setThumbnailMode(m_thumbnailMode, Transition::Immediate, &exitEditing))
@@ -11671,6 +11781,18 @@ const char* ScreenshotPinnedWindow::applyAutomationGeometry(const QJsonObject& p
     if (properties.contains(QStringLiteral("hide_to_top")) &&
         !setHideToTop(properties.value(QStringLiteral("hide_to_top")).toBool(), &exitEditing))
         return "action_unavailable";
+    if (isLiveWindow()) {
+        const auto orientation = pinnedUpdateOrientation(properties, m_imageTransform,
+                                                         m_quarterTurns, m_originalPixelSize);
+        if (!orientation)
+            return nullptr;
+        if (orientation->transform == m_imageTransform &&
+            orientation->quarterTurns == m_quarterTurns && !m_pendingLiveTransform)
+            return nullptr;
+        return applyImageTransform(orientation->transform, orientation->quarterTurns, &liveFrame)
+                   ? nullptr
+                   : "geometry_failed";
+    }
     const auto rotation = properties.value(QStringLiteral("rotation")).toString();
     if (!rotation.isEmpty() && !executeImageCommand(rotation == QStringLiteral("reset")
                                                         ? QStringLiteral("reset_transform")

@@ -11,7 +11,7 @@ namespace snow_shot::presentation {
 // deliberately live elsewhere: a source refresh must never control the pin's placement.
 class LiveWindowPresentationSurface final {
   public:
-    explicit LiveWindowPresentationSurface(HWND source);
+    explicit LiveWindowPresentationSurface(HWND source, std::function<void()> lost = {});
     ~LiveWindowPresentationSurface();
     bool present(const LiveWindowPresentation& presentation, const QRectF& crop,
                  const QRect& sourceBounds);

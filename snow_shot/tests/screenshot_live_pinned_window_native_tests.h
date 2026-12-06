@@ -533,9 +533,7 @@ void run() {
         "native shell fixture resolves exactly one real source top-level window");
     const QRect selection(hit - QPoint(64, 40), QSize(128, 80));
     auto source = initializeSource(*target, selection);
-    const auto initialFrame = source->initialFrame();
-    require(colorMatches(initialFrame, fixture.color),
-            "native pin initialization receives actual unedited source pixels");
+    require(source->initialFrame().isNull(), "DWM pin startup needs only source geometry");
     int stopped = 0;
     QObject::connect(source.get(), &Source::stopped, [&] { ++stopped; });
     ScreenshotPinnedWindow window;
@@ -559,19 +557,28 @@ void run() {
         window.closeLiveWindow();
         return;
     }
+    QImage initialFrame;
+    bool snapshotReady = false;
+    source->requestFrame([&](const QImage& image, const snow_shot::CaptureFailure&) {
+        initialFrame = image;
+        snapshotReady = true;
+    });
+    live_pinned_tests::wait([&] { return snapshotReady; },
+                            "capture the native reference after DWM attaches");
+    require(colorMatches(initialFrame, fixture.color) && owner(shell(window)) == host,
+            "on-demand capture reads the source underneath the live pin");
     ScreenshotPinnedWindowTestAccess::shadowState(window, true, true);
     QCoreApplication::processEvents();
     DwmFlush();
-    const QImage shellPixels = capturePresentedPixels(Access::contentGeometry(window));
+    const QRect content = Access::contentGeometry(window);
+    const QImage shellPixels = capturePresentedPixels(content.adjusted(-1, 0, 0, 0));
     auto* border = window.findChild<QWidget*>(QStringLiteral("screenshotPinnedBorder"));
     require(GetWindow(initialShell, GW_HWNDNEXT) == host,
             "native content stays immediately below the Qt decoration and input layer");
     requireColorNear(shellPixels.pixelColor(0, shellPixels.height() / 2),
                      border->property("borderColor").value<QColor>(), 2,
-                     "native live content must be composited underneath the Qt border");
-    const int rim = qCeil(window.devicePixelRatioF());
-    const QRect interior = shellPixels.rect().adjusted(rim, rim, -rim, -rim);
-    requirePinnedPixels(shellPixels.copy(interior), initialFrame.copy(interior), 0,
+                     "the Qt border touches the outside edge of the native live content");
+    requirePinnedPixels(shellPixels.copy(QRect(QPoint(1, 0), content.size())), initialFrame, 0,
                         "live native content alignment");
     ScreenshotPinnedWindowTestAccess::shadowState(window, false, false);
     QCoreApplication::processEvents();

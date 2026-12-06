@@ -35,9 +35,11 @@ std::mutex backendMutex;
 std::condition_variable backendChanged;
 std::atomic<int> sourceWidth{100};
 std::atomic<int> sourceHeight{80};
+std::atomic<int> sourceX{100};
 int activeMonitors = 0;
 int createdMonitors = 0;
 bool nativeFramesEnabled = false;
+bool thumbnailEnabled = false;
 bool nativePresentationFails = false;
 std::atomic<int> nativeReadbacks{0};
 std::atomic<bool> nativeReadbackFails{false};
@@ -183,7 +185,7 @@ uint8_t snow_capture_stream_frame_info(const SnowCaptureStreamFrame* frame,
 uint8_t snow_capture_stream_frame_window_geometry(const SnowCaptureStreamFrame* frame,
                                                   SnowCaptureWindowGeometry* geometry) {
     *geometry = {};
-    geometry->x = 100;
+    geometry->x = sourceX;
     geometry->y = 200;
     geometry->width = frame->width;
     geometry->height = frame->height;
@@ -282,7 +284,7 @@ class FakeNativeMonitor final : public NativeWindowMonitor {
     }
     NativeState inspect() override {
         const auto state = sourceState.load();
-        return {state, QRect(100, 200, sourceWidth, sourceHeight),
+        return {state, QRect(sourceX, 200, sourceWidth, sourceHeight),
                 state == LiveWindowState::Unavailable
                     ? QCoreApplication::translate("LiveWindowSource",
                                                   "The selected window is no longer available")
@@ -307,6 +309,10 @@ class FakeNativePresentation final : public NativeWindowPresentation {
     }
     bool present(const LiveWindowPresentation& value, const QRectF&, const QRect&,
                  QString*) override {
+        if (thumbnailEnabled && nativePresentationFails) {
+            m_presenting = false;
+            return false;
+        }
         m_presenting = value.visible;
         return true;
     }
@@ -324,12 +330,96 @@ std::unique_ptr<NativeWindowMonitor> createNativeWindowMonitor(const LiveWindowT
     return std::make_unique<FakeNativeMonitor>(target.nativeId);
 }
 std::unique_ptr<NativeWindowPresentation> createNativeWindowPresentation(const LiveWindowTarget&) {
+    if (!nativeFramesEnabled && !thumbnailEnabled)
+        return {};
     return std::make_unique<FakeNativePresentation>();
 }
 } // namespace snow_shot::presentation::live_window_detail
 
 namespace {
 void shutdownDoesNotWaitForNativeCleanup();
+void thumbnailsCaptureOnlyOnDemand() {
+    using namespace snow_shot::presentation;
+    thumbnailEnabled = true;
+    const LiveWindowTarget target{42, 7, QRect(100, 200, 100, 80), QPoint(150, 240)};
+    const QRect selection(120, 220, 60, 40);
+    QWidget shell;
+    LiveWindowPresentation presentation;
+    presentation.owner = &shell;
+    for (bool failAttachment : {false, true}) {
+        nativePresentationFails = failAttachment;
+        const int initialStreams = createdStreams;
+        auto source = createLiveWindowSource(target, selection);
+        bool ready = false;
+        source->initialize([&](bool ok, const auto&) { ready = ok; });
+        require(ready && source->initialFrame().isNull() &&
+                    source->initialDesktopRegion() == selection,
+                "Thumbnail initialization completes from source geometry.");
+        int displayedFrames = 0;
+        sourceState = LiveWindowState::Minimized;
+        notifyNativeState();
+        sourceState = LiveWindowState::Live;
+        notifyNativeState();
+        require(source->state() == LiveWindowState::Live && createdStreams == initialStreams,
+                "Source monitoring before shell attachment does not start capture.");
+        QObject::connect(source.get(), &LiveWindowSource::frameChanged,
+                         [&](const QImage&) { ++displayedFrames; });
+        require(source->setPresentation(presentation),
+                "The shell accepts native or fallback display.");
+        if (!failAttachment) {
+            sourceX = 700;
+            sourceWidth = 30;
+            notifyNativeState();
+            presentation.effectiveOpacity = 0.8;
+            require(source->setPresentation(presentation) && source->usesNativePresentation() &&
+                        createdStreams == initialStreams,
+                    "Opening and updating a thumbnail never creates a pixel stream.");
+            sourceState = LiveWindowState::Minimized;
+            notifyNativeState();
+            sourceState = LiveWindowState::Live;
+            notifyNativeState();
+            require(source->usesNativePresentation() && createdStreams == initialStreams,
+                    "Restoring source visibility resumes DWM without WGC.");
+            captureFails = true;
+            for (auto status :
+                 {SNOW_CAPTURE_ERROR_OTHER, SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT}) {
+                captureErrorStatus = status;
+                int failures = 0;
+                source->requestFrame(
+                    [&](const QImage& image, const snow_shot::CaptureFailure& error) {
+                        require(image.isNull() && error.failed(),
+                                "Snapshot failure reaches its caller.");
+                        ++failures;
+                    });
+                require(waitFor([&] { return failures == 1 && activeStreams == 0; }) &&
+                            source->state() == LiveWindowState::Live &&
+                            source->usesNativePresentation(),
+                        "An unsuccessful action releases capture while retaining its thumbnail.");
+            }
+            captureFails = false;
+            captureErrorStatus = SNOW_CAPTURE_ERROR_OTHER;
+            QImage image;
+            source->requestFrame([&](const QImage& frame, const auto&) { image = frame; });
+            require(
+                waitFor([&] { return !image.isNull() && activeStreams == 0; }) &&
+                    image.size() == selection.size() && image.pixelColor(0, 0).alpha() == 255 &&
+                    image.pixelColor(10, 0).alpha() == 0 && displayedFrames == 0,
+                "A new snapshot uses the original local crop after the source moves and shrinks.");
+            nativePresentationFails = true;
+            sourceX = 100;
+            sourceWidth = 100;
+            notifyNativeState();
+        }
+        require(waitFor([&] { return displayedFrames > 0 && activeStreams == 1; }) &&
+                    !source->usesNativePresentation(),
+                "A failed attachment or update starts continuous fallback display.");
+        nativePresentationFails = false;
+        require(waitFor([&] { return source->usesNativePresentation() && activeStreams == 0; }),
+                "A working thumbnail retires the fallback capture stream.");
+        source->shutdown();
+    }
+    thumbnailEnabled = false;
+}
 void nativePresentationAvoidsContinuousReadback() {
     using namespace snow_shot::presentation;
     nativeFramesEnabled = true;
@@ -762,6 +852,7 @@ int main(int argc, char** argv) {
     nativePresentationAvoidsContinuousReadback();
     require(waitFor([] { return activeStreams == 0; }), "Previous native streams are retired.");
     sourceState = LiveWindowState::Live;
+    thumbnailsCaptureOnlyOnDemand();
     captureFails = true;
     captureErrorStatus = SNOW_CAPTURE_ERROR_BLOCKING_FIRST_FRAME_TIMEOUT;
     auto timedOut = createLiveWindowSource(target, QRect(100, 200, 60, 40));

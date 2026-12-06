@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 
 #include "snow_shot/presentation/livewindowsource.h"
+#include "snow_shot/presentation/automationrevision.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/pinnedwindowselectioncontroller.h"
@@ -218,10 +219,19 @@ QRectF ScreenshotPinnedWindow::liveSourceViewport() const {
 bool ScreenshotPinnedWindow::initializeLivePresentation(QString* error) {
     if (!m_liveSource)
         return true;
+    m_livePresentationConnected = true;
     connect(m_liveSource.get(), &LiveWindowSource::frameChanged, this,
             &ScreenshotPinnedWindow::queueLiveFrame);
     connect(m_liveSource.get(), &LiveWindowSource::stateChanged, this,
-            [this] { updateLiveState(); });
+            [this](LiveWindowState state) {
+                if (!m_firstContentFramePublished && m_completePresentationAfterFirstFrame &&
+                    state != LiveWindowState::Live) {
+                    m_completePresentationAfterFirstFrame = false;
+                    finishPresentation(false);
+                    return;
+                }
+                updateLiveState();
+            });
     connect(m_liveSource.get(), &LiveWindowSource::stopped, this,
             &ScreenshotPinnedWindow::closeLiveWindow);
     connect(m_liveSource.get(), &LiveWindowSource::nativePresentationChanged, this,
@@ -232,7 +242,10 @@ bool ScreenshotPinnedWindow::initializeLivePresentation(QString* error) {
             });
     connect(qApp, &QCoreApplication::aboutToQuit, this, &ScreenshotPinnedWindow::closeLiveWindow);
     reloadPinnedWindowShortcuts();
+    const QPointer<ScreenshotPinnedWindow> window(this);
     const bool result = synchronizeLivePresentation(error);
+    if (!window || m_closing)
+        return false;
     updateLiveState();
     if (result && m_liveSource && !m_closing)
         m_liveSource->releaseInitialFrame();
@@ -251,9 +264,7 @@ void ScreenshotPinnedWindow::scheduleLivePresentation() {
 }
 
 bool ScreenshotPinnedWindow::synchronizeLivePresentation(QString* error) {
-    // The initial raster must publish before switching the shell to a native content hole.
-    // Geometry events delivered by show() can otherwise hide the canvas before that paint.
-    if (!m_liveSource || !m_presented || !m_firstContentFramePublished || m_closing)
+    if (!m_liveSource || !m_presented || !m_livePresentationConnected || m_closing)
         return true;
     snow_shot::presentation::LiveWindowPresentation presentation;
     presentation.owner = this;
@@ -280,8 +291,16 @@ bool ScreenshotPinnedWindow::synchronizeLivePresentation(QString* error) {
         m_liveNativePresentation = native;
         updateTransparentLayer();
     }
+    if (result && native && !m_firstContentFramePublished &&
+        m_completePresentationAfterFirstFrame) {
+        m_completePresentationAfterFirstFrame = false;
+        m_firstContentFramePublished = true;
+        finishPresentation(true);
+        return true;
+    }
     if (m_canvas)
-        m_canvas->setVisible(liveFrameAvailable() && !m_liveNativePresentation);
+        m_canvas->setVisible((liveFrameAvailable() || m_firstFramePaintPending) &&
+                             !m_liveNativePresentation);
     update();
     return result;
 }
@@ -290,7 +309,8 @@ void ScreenshotPinnedWindow::updateLiveState() {
     if (!m_liveSource || m_closing)
         return;
     const bool available = liveFrameAvailable();
-    if (!available && !m_liveStatusView)
+    const bool showStatus = m_liveSource->state() != LiveWindowState::Live;
+    if (showStatus && !m_liveStatusView)
         m_liveStatusView = new LiveWindowStatusView(this);
     if (m_liveStatusView) {
         QString text;
@@ -318,11 +338,11 @@ void ScreenshotPinnedWindow::updateLiveState() {
                        summary);
         m_liveStatusView->setToolTip(m_liveSource->stateMessage());
         m_liveStatusView->setGeometry(contentViewRect().toAlignedRect());
-        m_liveStatusView->setVisible(!available);
+        m_liveStatusView->setVisible(showStatus);
         m_liveStatusView->raise();
     }
     if (m_canvas)
-        m_canvas->setVisible(available && !m_liveNativePresentation);
+        m_canvas->setVisible((available || m_firstFramePaintPending) && !m_liveNativePresentation);
     reloadPinnedWindowShortcuts();
     refreshContextMenu();
     scheduleLivePresentation();
@@ -339,9 +359,49 @@ void ScreenshotPinnedWindow::queueLiveFrame(QImage frame) {
         frame = frame.copy(pixels.toAlignedRect().intersected(frame.rect()));
     }
     installLiveFrame(std::move(frame));
+    if (!m_firstContentFramePublished && m_completePresentationAfterFirstFrame) {
+        m_canvas->setCanvasContentVisible(true);
+        m_canvas->show();
+        requestFirstContentFramePaint();
+    }
+}
+
+void ScreenshotPinnedWindow::requestLiveTransformFrame() {
+    const QPointer<ScreenshotPinnedWindow> window(this);
+    m_liveSource->requestFrame([window, generation = m_liveFrameGeneration](
+                                   const QImage& image, const snow_shot::CaptureFailure& failure) {
+        if (!window || window->m_closing || !window->isLiveWindow() ||
+            generation != window->m_liveFrameGeneration)
+            return;
+        const auto transform = std::exchange(window->m_pendingLiveTransform, {});
+        if (!transform)
+            return;
+        if (!image.isNull() && !failure.failed()) {
+            window->queueLiveFrame(image);
+            if (window->commitLiveTransform(*transform, window->m_pendingLiveQuarterTurns))
+                return;
+        }
+        adqt::widgets::AdMessage::Request request;
+        request.content = tr("The current window content cannot be captured");
+        adqt::widgets::AdMessageService::error(std::move(request), window);
+    });
+}
+
+bool ScreenshotPinnedWindow::commitLiveTransform(const QTransform& transform, int quarterTurns) {
+    if (m_cropJob.isValid() || !commitImageTransformGeometry(transform, quarterTurns))
+        return false;
+    ++m_liveFrameGeneration;
+    m_automationRevision = snow_shot::presentation::nextAutomationRevision();
+    if (!m_originalImage.isNull())
+        installLiveFrame(m_originalImage);
+    static_cast<void>(synchronizeLivePresentation());
+    updateControlsGeometry();
+    return true;
 }
 
 void ScreenshotPinnedWindow::installLiveFrame(QImage original) {
+    if (original.isNull())
+        return;
     const QRectF previousBackground = m_backgroundCanvasRect;
     const QRectF previousSurface = m_resultSurfaceCanvasRect;
     const bool sourceResized =
@@ -409,35 +469,40 @@ ScreenshotExportSource ScreenshotPinnedWindow::liveExportSource(ExportOptions op
     appearance.showBorder = m_showBorder;
     appearance.showShadow = m_showShadow;
     struct CapturedFrame {
-        QImage image;
+        ScreenshotExportImageResult result;
         bool ready = false;
         struct Subscriber {
             QPointer<QObject> receiver;
-            std::function<void(QImage)> callback;
+            std::function<void(ScreenshotExportImageResult)> callback;
         };
         std::vector<Subscriber> subscribers;
-        void complete(QImage value) {
+        void complete(ScreenshotExportImageResult value) {
             if (ready)
                 return;
             ready = true;
-            image = std::move(value);
+            result = std::move(value);
             auto waiting = std::move(subscribers);
             for (auto& subscriber : waiting)
                 if (subscriber.receiver)
-                    subscriber.callback(image);
+                    subscriber.callback(result);
         }
     };
     auto captured = std::make_shared<CapturedFrame>();
     // Capture starts at the action, before a dialog or queued renderer can see another frame.
     // A pending native capture owns no export worker or preparation-memory admission.
-    m_liveSource->requestFrame([captured](const QImage& frame, const snow_shot::CaptureFailure&) {
-        QMetaObject::invokeMethod(
-            qApp, [captured, frame] { captured->complete(frame); }, Qt::AutoConnection);
-    });
-    return ScreenshotExportSource::fromDeferredImage(
-        [captured](QObject* receiver, std::function<void(QImage)> callback) {
+    m_liveSource->requestFrame(
+        [captured](const QImage& frame, const snow_shot::CaptureFailure& failure) {
+            const QString error = frame.isNull() || failure.failed()
+                                      ? tr("The current window content cannot be captured")
+                                      : QString();
+            QMetaObject::invokeMethod(
+                qApp, [captured, frame, error] { captured->complete({frame, error}); },
+                Qt::AutoConnection);
+        });
+    return ScreenshotExportSource::fromDeferredImageResult(
+        [captured](QObject* receiver, std::function<void(ScreenshotExportImageResult)> callback) {
             if (captured->ready)
-                callback(captured->image);
+                callback(captured->result);
             else
                 captured->subscribers.push_back({receiver, std::move(callback)});
             return true;
@@ -671,8 +736,14 @@ void ScreenshotPinnedWindow::editLiveImage() {
         return;
     requestLiveSnapshot(
         [this](QImage image, const QString& error) {
-            if (image.isNull() || !error.isEmpty() || m_closing)
+            if (m_closing)
                 return;
+            if (image.isNull() || !error.isEmpty()) {
+                adqt::widgets::AdMessage::Request request;
+                request.content = tr("The current window content cannot be captured");
+                adqt::widgets::AdMessageService::error(std::move(request), this);
+                return;
+            }
             snow_shot::presentation::ImageEditingSource source;
             source.image = std::move(image);
             source.pixelSize = source.image.size();
@@ -684,6 +755,8 @@ void ScreenshotPinnedWindow::editLiveImage() {
 }
 
 void ScreenshotPinnedWindow::stopLiveSource() {
+    m_pendingLiveTransform.reset();
+    m_livePresentationConnected = false;
     ++m_liveFrameGeneration;
     if (m_liveSource) {
         disconnect(m_liveSource.get(), nullptr, this, nullptr);

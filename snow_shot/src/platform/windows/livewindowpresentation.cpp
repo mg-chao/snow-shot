@@ -33,7 +33,8 @@ bool sameProperties(const DWM_THUMBNAIL_PROPERTIES& left, const DWM_THUMBNAIL_PR
 } // namespace
 
 struct LiveWindowPresentationSurface::Impl {
-    explicit Impl(HWND sourceWindow) : source(sourceWindow) {}
+    Impl(HWND sourceWindow, std::function<void()> lost)
+        : source(sourceWindow), presentationLost(std::move(lost)) {}
     ~Impl() {
         stop();
     }
@@ -242,7 +243,8 @@ struct LiveWindowPresentationSurface::Impl {
         } else if (message == WM_WINDOWPOSCHANGED) {
             // Read committed native client pixels before Qt delivers move/resize events.
             // This also runs inside the Windows modal move loop, without a Qt timer turn.
-            self->synchronize();
+            if (self->healthy && !self->synchronize() && self->presentationLost)
+                self->presentationLost();
         }
         return DefSubclassProc(window, message, wParam, lParam);
     }
@@ -256,8 +258,11 @@ struct LiveWindowPresentationSurface::Impl {
         if (self && message == WM_NCDESTROY) {
             self->hostOwner.reset();
             self->healthy = false;
-            if (self->host == window)
+            if (self->host == window) {
                 self->host = nullptr;
+                if (self->shell && self->presentationLost)
+                    self->presentationLost();
+            }
         }
         if (self && message == WM_PAINT) {
             PAINTSTRUCT paint{};
@@ -303,6 +308,7 @@ struct LiveWindowPresentationSurface::Impl {
     }
 
     HWND source = nullptr;
+    std::function<void()> presentationLost;
     LocalWindowSurfaceOwnerBinding hostOwner;
     HWND shell = nullptr;
     HWND host = nullptr;
@@ -319,8 +325,9 @@ struct LiveWindowPresentationSurface::Impl {
     bool healthy = true;
 };
 
-LiveWindowPresentationSurface::LiveWindowPresentationSurface(HWND source)
-    : m_impl(std::make_unique<Impl>(source)) {}
+LiveWindowPresentationSurface::LiveWindowPresentationSurface(HWND source,
+                                                             std::function<void()> lost)
+    : m_impl(std::make_unique<Impl>(source, std::move(lost))) {}
 LiveWindowPresentationSurface::~LiveWindowPresentationSurface() = default;
 bool LiveWindowPresentationSurface::present(const LiveWindowPresentation& presentation,
                                             const QRectF& crop, const QRect& sourceBounds) {

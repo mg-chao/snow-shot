@@ -55,6 +55,7 @@ class LiveWindowSource : public QObject {
     using QObject::QObject;
     ~LiveWindowSource() override = default;
     virtual void initialize(InitializationCompletion completion) = 0;
+    // A compositor thumbnail can initialize with geometry alone.
     virtual QImage initialFrame() const = 0;
     // The shell owns its first painted image after successful presentation.
     virtual void releaseInitialFrame() = 0;
@@ -66,6 +67,9 @@ class LiveWindowSource : public QObject {
     virtual bool setPresentation(const LiveWindowPresentation& presentation,
                                  QString* error = nullptr) = 0;
     virtual bool usesNativePresentation() const = 0;
+    virtual bool requiresFrameForTransform(const QTransform&) const {
+        return false;
+    }
     virtual void shutdown() = 0;
 
   signals:

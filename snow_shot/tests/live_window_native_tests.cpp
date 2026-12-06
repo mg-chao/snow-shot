@@ -151,10 +151,8 @@ int main(int argc, char** argv) {
     });
     require(waitFor([&] { return initializationDone; }), "Initialization must complete.");
     require(initialized && source->initialDesktopRegion() == selection &&
-                source->initialFrame().size() == selection.size(),
-            "Initial window capture must use the selected source intersection.");
-    require(source->initialFrame().pixelColor(20, 15) == window->color,
-            "The live pin receives unedited source-window pixels.");
+                source->initialFrame().isNull(),
+            "DWM initialization uses the selected source intersection without capturing pixels.");
 
     const auto sample = [&] {
         bool done = false;
