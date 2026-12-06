@@ -432,7 +432,8 @@ struct ScreenshotScrollingCaptureController::Impl {
             [this](ScrollingPipelineFrame frame) { handleFrame(std::move(frame)); },
             [this](quint64 value, snow_shot::CaptureFailure error) {
                 handleCaptureError(value, std::move(error));
-            });
+            },
+            nullptr, context.maxOutputPixels);
     }
 
     void startWorkerWhenReady() {
@@ -484,11 +485,11 @@ struct ScreenshotScrollingCaptureController::Impl {
         // sharing policies until the source has stopped, including failed starts.
         QMetaObject::invokeMethod(
             &owner,
-            [this, failedGeneration = generation, showError]() {
+            [this, failedGeneration = generation, showError, kind = error.kind]() {
                 if (active && generation == failedGeneration) {
                     stop(true);
                     if (showError && context.captureFailed)
-                        context.captureFailed();
+                        context.captureFailed(kind);
                 }
             },
             Qt::QueuedConnection);
@@ -498,7 +499,8 @@ struct ScreenshotScrollingCaptureController::Impl {
         if (!active || result.generation != generation)
             return;
         if (result.fatalError) {
-            handleCaptureError(result.generation, QStringLiteral("scrolling stitching failed"));
+            handleCaptureError(result.generation,
+                               {QStringLiteral("scrolling stitching failed"), result.failureKind});
             return;
         }
         if (!result.changed || result.sourceSize.isEmpty())

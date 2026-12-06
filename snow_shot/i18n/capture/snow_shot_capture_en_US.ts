@@ -74,6 +74,10 @@
             <translation>Hide interface</translation>
         </message>
         <message>
+            <source>Image too large. Processing stopped</source>
+            <translation>Image too large. Processing stopped</translation>
+        </message>
+        <message>
             <source>I’m using Remote Desktop</source>
             <translation>I’m using Remote Desktop</translation>
         </message>

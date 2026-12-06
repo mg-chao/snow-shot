@@ -23,6 +23,9 @@ pub enum StitchError {
     #[error("invalid frame buffer: {message}")]
     InvalidFrame { message: String },
 
+    #[error("stitched output {width}x{height} exceeds the output pixel limit")]
+    OutputTooLarge { width: u32, height: u32 },
+
     #[error(
         "crop ({x}, {y}, {width}, {height}) is outside image bounds {image_width}x{image_height}"
     )]

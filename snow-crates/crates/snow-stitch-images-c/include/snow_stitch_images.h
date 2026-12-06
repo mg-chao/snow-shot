@@ -66,14 +66,18 @@ typedef enum SnowStitchUnmatchedReason {
     SNOW_STITCH_UNMATCHED_REASON_VERIFICATION_FAILED = 5,
 } SnowStitchUnmatchedReason;
 
+typedef enum SnowStitchErrorKind {
+    SNOW_STITCH_ERROR_OTHER = 0,
+    SNOW_STITCH_ERROR_OUTPUT_TOO_LARGE = 1
+} SnowStitchErrorKind;
+
 typedef struct SnowStitchConfig {
     uint32_t struct_size;
-    uint32_t max_output_height;
+    /* Inclusive limit on the total stitched pixel count. */
     uint64_t max_output_pixels;
     uint32_t min_overlap_rows;
     float min_overlap_ratio;
     uint32_t accepted_history_capacity;
-    /* Consumes one formerly reserved slot; the structure size is unchanged. */
     uint32_t axis;
     uint32_t reserved[8];
 } SnowStitchConfig;
@@ -238,6 +242,8 @@ const char* snow_stitch_export_task_error_message(const SnowStitchExportTask* ta
 void snow_stitch_export_task_destroy(SnowStitchExportTask* task);
 
 const char* snow_stitch_last_error_message(void);
+/* Read on the same thread immediately after a failed call. */
+SnowStitchErrorKind snow_stitch_last_error_kind(void);
 
 #ifdef __cplusplus
 }

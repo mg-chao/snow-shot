@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTSCROLLINGCAPTURECONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSCROLLINGCAPTURECONTROLLER_H
 
+#include "snow_shot/capturefailure.h"
 #include "snow_shot/presentation/screenshotscrollingtypes.h"
 #include "snow_shot/presentation/screenshotscrollingsnapshot.h"
 
@@ -10,8 +11,10 @@
 #include <QRect>
 #include <QSize>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 
 class ScreenshotDisplaySession;
 class ScreenshotGeometryMapper;
@@ -25,8 +28,10 @@ struct ScreenshotScrollingCaptureControllerContext {
     // When enabled the overlay and the screenshot toolbar stay capturable, so
     // they appear in the stitched scrolling screenshot.
     std::function<bool()> captureUiInScrollingScreenshot = []() { return false; };
-    std::function<void()> captureFailed = {};
+    std::function<void(snow_shot::CaptureFailure::Kind)> captureFailed = {};
     std::function<bool()> presentationSuppressed = [] { return false; };
+    // Uses the stitcher's default limit when omitted.
+    std::optional<std::uint64_t> maxOutputPixels = std::nullopt;
 };
 
 class ScreenshotScrollingCaptureController final : public QObject {

@@ -16,6 +16,7 @@ pub struct StitchResult {
 
 pub struct Stitcher {
     options: StitchOptions,
+    max_output_pixels: u64,
     accumulator: Option<StitchAccumulator>,
     estimator: Option<VerticalMotionEstimator>,
     next_index: usize,
@@ -34,9 +35,18 @@ impl std::fmt::Debug for Stitcher {
 
 impl Stitcher {
     pub fn new(options: StitchOptions) -> Result<Self, StitchError> {
+        Self::new_with_pixel_limit(options, u64::MAX)
+    }
+
+    /// Sets an inclusive limit on total output pixels.
+    pub fn new_with_pixel_limit(
+        options: StitchOptions,
+        max_output_pixels: u64,
+    ) -> Result<Self, StitchError> {
         validate_options(options)?;
         Ok(Self {
             options,
+            max_output_pixels,
             accumulator: None,
             estimator: None,
             next_index: 0,
@@ -48,12 +58,17 @@ impl Stitcher {
         if self.accumulator.is_none() {
             let _perf = crate::perf::Scope::new(crate::perf::Stage::Initialization);
             validate_first(&frame, self.options)?;
-            self.estimator = Some(VerticalMotionEstimator::new_for_axis(
+            let estimator = VerticalMotionEstimator::new_for_axis(
                 frame.geometry(),
                 self.options.axis,
                 self.options.estimator,
+            )?;
+            self.accumulator = Some(StitchAccumulator::new(
+                frame,
+                self.options,
+                self.max_output_pixels,
             )?);
-            self.accumulator = Some(StitchAccumulator::new(frame, self.options)?);
+            self.estimator = Some(estimator);
             self.next_index = 1;
             return Ok(None);
         }
@@ -67,13 +82,22 @@ impl Stitcher {
             .as_mut()
             .expect("initialized stitcher has an estimator");
         let decisions_start = accumulator.decisions.len();
-        accumulator.process(
+        let scene_cut_streak = estimator.scene_cut_streak();
+        if let Err(error) = accumulator.process(
             self.next_index,
             frame,
             &mut |reference, previous_raw, incoming, cache| {
                 estimator.estimate_cached(reference, previous_raw, incoming, cache)
             },
-        )?;
+        ) {
+            if matches!(error, StitchError::OutputTooLarge { .. }) {
+                // Estimation cached the rejected input as the previous frame. Rebuild the
+                // cache from the retained frames and restore the estimator's scene history.
+                accumulator.estimation_cache = EstimationCache::default();
+                estimator.restore_scene_cut_streak(scene_cut_streak);
+            }
+            return Err(error);
+        }
         self.next_index = self
             .next_index
             .checked_add(1)
@@ -212,6 +236,13 @@ impl Stitcher {
     }
 }
 
+fn check_output_pixels(width: u32, height: u32, max_output_pixels: u64) -> Result<(), StitchError> {
+    if u64::from(width) * u64::from(height) > max_output_pixels {
+        return Err(StitchError::OutputTooLarge { width, height });
+    }
+    Ok(())
+}
+
 struct StitchAccumulator {
     estimation_cache: EstimationCache,
     viewport_extent: u32,
@@ -227,6 +258,7 @@ struct StitchAccumulator {
     accepted_count: usize,
     decisions: Vec<StitchDecision>,
     options: StitchOptions,
+    max_output_pixels: u64,
 }
 
 fn validate_options(options: StitchOptions) -> Result<(), StitchError> {
@@ -245,8 +277,13 @@ fn validate_first(frame: &Frame, options: StitchOptions) -> Result<(), StitchErr
 }
 
 impl StitchAccumulator {
-    fn new(first: Frame, options: StitchOptions) -> Result<Self, StitchError> {
+    fn new(
+        first: Frame,
+        options: StitchOptions,
+        max_output_pixels: u64,
+    ) -> Result<Self, StitchError> {
         validate_first(&first, options)?;
+        check_output_pixels(first.width(), first.height(), max_output_pixels)?;
         Ok(Self {
             estimation_cache: EstimationCache::default(),
             viewport_extent: options.axis.primary_extent(first.width(), first.height()),
@@ -262,6 +299,7 @@ impl StitchAccumulator {
             accepted_count: 0,
             decisions: Vec::new(),
             options,
+            max_output_pixels,
         })
     }
 
@@ -349,7 +387,7 @@ impl StitchAccumulator {
             return Ok(());
         }
 
-        self.processed_count =
+        let processed_count =
             self.processed_count
                 .checked_add(1)
                 .ok_or(StitchError::Arithmetic {
@@ -377,6 +415,7 @@ impl StitchAccumulator {
             | MotionOutcome::Indeterminate => None,
         };
         let Some(offset) = accepted_offset else {
+            self.processed_count = processed_count;
             self.previous_raw = incoming;
             self.previous_raw_index = index;
             let after = self.snapshot()?;
@@ -401,6 +440,14 @@ impl StitchAccumulator {
             return Ok(());
         };
 
+        let transition = self.state.transition(offset)?;
+        let extent = transition.next.canvas_height(self.viewport_extent)?;
+        let (width, height) = match self.options.axis {
+            StitchAxis::Vertical => (self.canvas.width(), extent),
+            StitchAxis::Horizontal => (extent, self.canvas.height()),
+        };
+        check_output_pixels(width, height, self.max_output_pixels)?;
+        self.processed_count = processed_count;
         self.accepted_count =
             self.accepted_count
                 .checked_add(1)
@@ -410,7 +457,6 @@ impl StitchAccumulator {
         self.estimation_cache.invalidate_reference();
         self.previous_raw = incoming;
         self.previous_raw_index = index;
-        let transition = self.state.transition(offset)?;
         // Every accepted movement changes the loaded position or composes a
         // boundary band. Stationary animation leaves this window reusable.
         self.loaded_canvas_window = None;
@@ -543,7 +589,7 @@ where
     F: FnMut(&Frame, &Frame, &Frame, &mut EstimationCache) -> Result<MotionEstimate, StitchError>,
 {
     let first = frames.next().ok_or(StitchError::EmptyInput)??;
-    let mut accumulator = StitchAccumulator::new(first, options)?;
+    let mut accumulator = StitchAccumulator::new(first, options, u64::MAX)?;
     for (index, incoming) in frames.enumerate() {
         accumulator.process(index + 1, incoming?, &mut estimator)?;
     }
@@ -630,6 +676,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pixel_limit_allows_exact_boundary_and_rejects_growth_on_both_axes() {
+        for axis in [StitchAxis::Vertical, StitchAxis::Horizontal] {
+            for offset in [-3, 3] {
+                let boundary = match axis {
+                    StitchAxis::Vertical => (12, 13),
+                    StitchAxis::Horizontal => (15, 10),
+                };
+                let options = StitchOptions {
+                    axis,
+                    record_decisions: true,
+                    ..StitchOptions::default()
+                };
+                let max_output_pixels = u64::from(boundary.0) * u64::from(boundary.1);
+                let mut accumulator =
+                    StitchAccumulator::new(solid(0, 12, 10), options, max_output_pixels).unwrap();
+                let mut motion = |_: &Frame, _: &Frame, _: &Frame, _: &mut EstimationCache| {
+                    Ok(estimate(MotionOutcome::Motion { offset }))
+                };
+                accumulator
+                    .process(1, solid(1, 12, 10), &mut motion)
+                    .unwrap();
+                assert_eq!(
+                    (accumulator.canvas.width(), accumulator.canvas.height()),
+                    boundary
+                );
+                let image = accumulator.canvas.materialize().unwrap();
+                let state = accumulator.snapshot().unwrap();
+                assert!(matches!(
+                    accumulator.process(2, solid(2, 12, 10), &mut motion),
+                    Err(StitchError::OutputTooLarge { .. })
+                ));
+                assert_eq!(accumulator.snapshot().unwrap(), state);
+                assert_eq!(accumulator.canvas.materialize().unwrap(), image);
+                assert_eq!(accumulator.previous_raw_index, 1);
+                assert_eq!(accumulator.decisions.len(), 1);
+            }
+        }
+    }
+
     fn run_outcomes(frames: &[Frame], outcomes: &[MotionOutcome]) -> StitchResult {
         run_outcomes_for_axis(frames, outcomes, StitchAxis::Vertical)
     }
@@ -673,6 +759,7 @@ mod tests {
                     axis,
                     ..StitchOptions::default()
                 },
+                u64::MAX,
             )
             .unwrap();
             accumulator.canvas.append_axis(&first, 0, 12).unwrap();
@@ -700,6 +787,7 @@ mod tests {
                     axis,
                     ..StitchOptions::default()
                 },
+                u64::MAX,
             )
             .unwrap();
             accumulator

@@ -1090,6 +1090,14 @@ impl VerticalMotionEstimator {
         })
     }
 
+    pub(crate) fn scene_cut_streak(&self) -> u8 {
+        self.scene_cut_streak
+    }
+
+    pub(crate) fn restore_scene_cut_streak(&mut self, streak: u8) {
+        self.scene_cut_streak = streak;
+    }
+
     fn rejected_estimate(
         &mut self,
         scene_cut: bool,

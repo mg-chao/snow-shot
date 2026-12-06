@@ -32,6 +32,7 @@
 #include <deque>
 #include <iostream>
 #include <mutex>
+#include <utility>
 
 namespace snow_shot::platform {
 bool snowTestSetWindowExcludedFromCapture(QWidget* window, bool excluded);
@@ -294,6 +295,24 @@ void firstOverlapUsesVisiblePanelsAndRenderedThumbnail() {
             "touching the toolbar edge must differ from capturing a row of toolbar pixels");
 }
 
+QImage scrollingTexture(const QSize& size) {
+    QImage image(size, QImage::Format_RGBA8888);
+    image.setColorSpace(QColorSpace::SRgb);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    quint32 random = 1234567;
+    for (int y = 0; y < image.height(); y += 7) {
+        for (int x = 0; x < image.width(); x += 7) {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            painter.fillRect(x, y, 5, 5, QColor::fromRgb(random | 0xff000000U));
+        }
+    }
+    painter.end();
+    return image;
+}
+
 void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool autoScroll) {
     using namespace snow_shot::storage;
     const snow_shot::storage::ScreenshotSettings settings;
@@ -322,14 +341,18 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     coordinator.setToolbarCommandSinks(commands, commands);
     coordinator.attachToolbarToOverlay(&overlay);
     auto* toolbar = coordinator.toolbar();
+    using FailureKind = snow_shot::CaptureFailure::Kind;
+    FailureKind failureKind = FailureKind::None;
+    constexpr int limitViewportExtent = 256;
     ScreenshotScrollingCaptureController capture({
         displays,
         geometry,
         coordinator,
         [] { return false; },
         [&] { return settings.captureUiInScrollingScreenshot(); },
-        [] { require(false, "recapture must not fail"); },
+        [&](FailureKind kind) { failureKind = kind; },
         [] { return true; },
+        std::uint64_t{limitViewportExtent} * limitViewportExtent,
     });
     int restarts = 0;
     auto& configuration = ApplicationStorage::instance().configuration();
@@ -448,6 +471,27 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     require(overlay.mask().isEmpty(), "stopping scrolling must leave the overlay unmasked");
     until([] { return liveSources == 0 && excludedWindows.isEmpty(); },
           "teardown must release capture sources and window exclusions");
+    require(failureKind == FailureKind::None, "recapture must not fail");
+
+    const QSize viewport(limitViewportExtent, limitViewportExtent);
+    constexpr int step = 48;
+    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
+    const QPoint shift = horizontal ? QPoint(step, 0) : QPoint(0, step);
+    const QImage original = scrollingTexture(viewport + QSize(shift.x(), shift.y()));
+    require(capture.start(QRect(moved.topLeft(), viewport), mode),
+            "start capture for the output-limit error");
+    until([] { return requests.size() == 5 && liveSources == 1; });
+    const QPoint first = horizontal ? shift : QPoint();
+    const QPoint second = horizontal ? QPoint() : shift;
+    requests.back().source->push(original.copy(QRect(first, viewport)));
+    until([&] { return capture.trimmedSize() == viewport; },
+          "the initial frame must stitch at the exact pixel limit");
+    requests.back().source->push(original.copy(QRect(second, viewport)));
+    until([&] { return failureKind != FailureKind::None; },
+          "stitching the next frame must exceed the pixel limit");
+    require(!capture.active() && failureKind == FailureKind::OutputTooLarge,
+            "the output limit must stop capture and keep its distinct failure kind");
+    until([] { return liveSources == 0 && excludedWindows.isEmpty(); });
 }
 
 void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitionMode mode) {
@@ -477,7 +521,7 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     coordinator.attachToolbarToOverlay(&overlay);
     ScreenshotScrollingCaptureController capture(
         {displays, geometry, coordinator, [] { return false; }, [] { return false; },
-         [] { require(false, "split capture must not fail"); }});
+         [](auto) { require(false, "split capture must not fail"); }});
     require(!capture.requestTrimmedSnapshot([](auto) {}),
             "inactive scrolling capture must not produce a split source");
     const QRect selection(40, 30, 400, 400);
@@ -488,21 +532,7 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     capture.setAutoScroll(true);
     until([] { return liveSources == 1; });
     const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
-    QImage original(horizontal ? QSize(450, 400) : QSize(400, 450), QImage::Format_RGBA8888);
-    original.setColorSpace(QColorSpace::SRgb);
-    original.fill(Qt::white);
-    {
-        QPainter painter(&original);
-        quint32 random = 1234567;
-        for (int y = 0; y < original.height(); y += 7) {
-            for (int x = 0; x < original.width(); x += 7) {
-                random ^= random << 13;
-                random ^= random >> 17;
-                random ^= random << 5;
-                painter.fillRect(x, y, 5, 5, QColor::fromRgb(random | 0xff000000U));
-            }
-        }
-    }
+    const QImage original = scrollingTexture(horizontal ? QSize(450, 400) : QSize(400, 450));
     const QPoint first = horizontal ? QPoint(50, 0) : QPoint();
     const QPoint second = horizontal ? QPoint() : QPoint(0, 50);
     requests.back().source->push(original.copy(QRect(first, selection.size())));
