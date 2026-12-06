@@ -1260,6 +1260,7 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdControlScaleScope* m_scaleScope = nullptr;
     bool m_scaleCommitActive = false;
     qreal m_physicalScale = 1.0;
+    qreal m_toolGroupPopoverScale = 1.0;
     qreal m_selectionOpacity = 1.0;
     bool m_selectionOpacityMixed = false;
     bool m_selectionOpacityInitialized = false;

@@ -1414,11 +1414,25 @@ void ScreenshotToolPalette::prepareControlScale(const adqt::widgets::AdControlSc
 
 void ScreenshotToolPalette::commitControlScale(
     const adqt::widgets::AdControlScaleContext& context) {
-    if (qFuzzyCompare(m_physicalScale, context.logicalScale))
+    if (!qFuzzyCompare(m_physicalScale, context.logicalScale)) {
+        m_physicalScale = context.logicalScale;
+        ++m_metricProfileRevision;
+        applyScaledToolbarMetrics();
+    }
+
+    // Popovers use their own screen's DPI and share the toolbar's size setting.
+    if (qFuzzyCompare(m_toolGroupPopoverScale, context.contentScale))
         return;
-    m_physicalScale = context.logicalScale;
-    ++m_metricProfileRevision;
-    applyScaledToolbarMetrics();
+    m_toolGroupPopoverScale = context.contentScale;
+    const auto metrics = actionButtonMetrics(m_toolGroupPopoverScale);
+    const auto configurePopovers = [&metrics](const auto& groups) {
+        for (const auto& group : groups) {
+            configureScreenshotToolPaletteOptionPopoverEditor(group.popover, group.optionButtons,
+                                                              TOOLBAR_ITEM_SPACING, metrics);
+        }
+    };
+    configurePopovers(m_drawingToolGroups);
+    configurePopovers(m_actionToolGroups);
 }
 
 void ScreenshotToolPalette::finishControlScale(const adqt::widgets::AdControlScaleContext&) {
@@ -4220,18 +4234,16 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
     m_shadowMargins = scaledMargins(m_baseShadowMargins.left(), m_baseShadowMargins.top(),
                                     m_baseShadowMargins.right(), m_baseShadowMargins.bottom());
 
-    const auto configureGroups = [this](const auto& groups) {
+    const auto configureGroupTriggers = [this](const auto& groups) {
         for (const auto& group : groups) {
             if (group.ownsTrigger) {
                 configureScreenshotToolPaletteBaseButton(group.trigger, nullptr,
                                                          actionButtonMetrics(m_physicalScale));
             }
-            configureScreenshotToolPaletteOptionPopoverEditor(
-                group.popover, group.optionButtons, TOOLBAR_ITEM_SPACING, actionButtonMetrics(1.0));
         }
     };
-    configureGroups(m_drawingToolGroups);
-    configureGroups(m_actionToolGroups);
+    configureGroupTriggers(m_drawingToolGroups);
+    configureGroupTriggers(m_actionToolGroups);
 
     applyStyleMetricsForScope(m_activeStyleControlsWidget);
 
@@ -5919,7 +5931,7 @@ void ScreenshotToolPalette::ensureDrawingToolGroupPopover(adqt::widgets::AdButto
                     activateDrawingItem(QString::fromLatin1(definitions.at(value).id), false);
                 }
             },
-            actionButtonMetrics(1.0));
+            actionButtonMetrics(m_toolGroupPopoverScale));
         group.optionButtons = editor.buttons;
         group.optionValues = editor.values;
         for (int index = 0;
@@ -6371,7 +6383,7 @@ void ScreenshotToolPalette::ensureActionToolGroupPopover(adqt::widgets::AdButton
                     activateActionTool(QString::fromLatin1(descriptors.at(value).id), false);
                 }
             },
-            actionButtonMetrics(1.0));
+            actionButtonMetrics(m_toolGroupPopoverScale));
         group.optionButtons = editor.buttons;
         group.optionValues = editor.values;
         for (int index = 0;

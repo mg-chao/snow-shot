@@ -5190,6 +5190,82 @@ void mainToolbarGroupPopoversRecreateTheirOptions() {
             "recreated action options must replay busy and enabled state changed while closed");
 }
 
+void mainToolbarGroupPopoversFollowToolbarSize() {
+    ScreenshotToolPalette::Options options;
+    options.showShapeTool = false;
+    options.showLineTool = true;
+    options.showTableTool = true;
+    options.showQrTool = true;
+    options.showOcrTool = options.showTextTranslationTool = true;
+    options.enableStyleToolbar = false;
+    options.toolbarLayout = snow_shot::storage::ScreenshotToolbarLayout{
+        {{QStringLiteral("arrow"), QStringLiteral("line")}}, {}};
+    options.actionToolsLayout = snow_shot::storage::ScreenshotToolbarLayout{
+        {{QStringLiteral("table-recognition"), QStringLiteral("barcode-recognition")},
+         {QStringLiteral("text-recognition"), QStringLiteral("text-translation")}},
+        {}};
+    hideDocumentForLegacyTableQrFixture(options);
+    ScreenshotToolPalette palette(options);
+    palette.resize(palette.contentSizeHint());
+    palette.show();
+    QCoreApplication::processEvents();
+
+    const auto requirePopupMetrics = [](adqt::widgets::AdPopover* popover, qreal scale) {
+        auto* content = popover->contentWidget();
+        require(popover->isVisible() && content && content->layout(),
+                "the group popover must have visible content");
+        const int padding = qRound(12 * scale);
+        require(popover->contentMargins() == QMargins(padding, padding, padding, padding) &&
+                    content->layout()->spacing() == qRound(8 * scale),
+                "group popover padding and spacing must follow the toolbar size");
+        const auto buttons = content->findChildren<adqt::widgets::AdButton*>();
+        require(buttons.size() == 2, "the group popover must contain both tool options");
+        const int buttonSize = qRound(32 * scale);
+        const int iconSize = qRound(24 * scale);
+        for (const auto* button : buttons) {
+            require(button->size() == QSize(buttonSize, buttonSize) &&
+                        button->iconSize() == QSize(iconSize, iconSize),
+                    "group popover buttons and icons must follow the toolbar size");
+        }
+    };
+    using adqt::widgets::AdControlScaleContext;
+    constexpr qreal smallScale = 0.8;
+    for (const auto& name :
+         {QStringLiteral("screenshotArrowLineButton"), QStringLiteral("screenshotTableQrButton"),
+          QStringLiteral("screenshotActionToolGroupButton1")}) {
+        auto* trigger = palette.findChild<adqt::widgets::AdButton*>(name);
+        auto* popover = showPopoverForTrigger(trigger);
+        requirePopupMetrics(popover, 1.0);
+        const QPointer<QWidget> normalContent = popover->contentWidget();
+        const QSize normalPopupSize = normalContent->window()->size();
+
+        require(palette.setScaleContext(
+                    AdControlScaleContext::fromDprsAndContentScale(1.0, 1.0, smallScale)),
+                "the toolbar must accept Small while a group popover is open");
+        requirePopupMetrics(popover, smallScale);
+        const QSize smallPopupSize = popover->contentWidget()->window()->size();
+        require(popover->contentWidget() == normalContent &&
+                    smallPopupSize.width() < normalPopupSize.width() &&
+                    smallPopupSize.height() < normalPopupSize.height(),
+                "the open popup surface must shrink in place");
+
+        popover->hide();
+        require(!popover->contentWidget(), "the group popover must release its content on hide");
+        showPopoverForTrigger(trigger);
+        requirePopupMetrics(popover, smallScale);
+
+        require(palette.setScaleContext(
+                    AdControlScaleContext::fromDprsAndContentScale(1.25, 1.0, smallScale)) &&
+                    qFuzzyCompare(palette.physicalScale(), 1.0),
+                "a DPI change must restore the toolbar's original logical scale");
+        requirePopupMetrics(popover, smallScale);
+        require(palette.setScaleContext(AdControlScaleContext::fromDprs(1.0, 1.0)),
+                "Normal must apply even when the toolbar's logical scale stays at 1.0");
+        requirePopupMetrics(popover, 1.0);
+        popover->hide();
+    }
+}
+
 void styleToolbarPopoversMaterializeWithTheirOwners() {
     const auto flushDeferredDeletes = []() {
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -11154,8 +11230,8 @@ void drawingToolbarGroupsUseToolbarPopoverMetrics() {
                 .isEmpty(),
             "live drawing groups should not create vertical toolbar positions");
 
-    require(palette.setPhysicalScale(1.5),
-            "drawing toolbar scale test should change the physical scale");
+    require(palette.setScaleContext(adqt::widgets::AdControlScaleContext::fromDprs(1.5, 1.0)),
+            "drawing toolbar scale test should apply a DPI change");
     QCoreApplication::processEvents();
     for (adqt::widgets::AdButton* button : drawingButtons) {
         require(button->size() == QSize(48, 48),
@@ -23151,6 +23227,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--popover-lifecycle-only"))) {
+        mainToolbarGroupPopoversFollowToolbarSize();
         toolbarGroupCommandsCanReplaceTheirOwningPopover();
         mainToolbarGroupPopoversRecreateTheirOptions();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
