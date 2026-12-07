@@ -10,8 +10,10 @@
 #include <QGuiApplication>
 #endif
 
+#include <QEvent>
 #include <QFontDatabase>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLabel>
 #include <QPainter>
 #include <QToolButton>
@@ -31,7 +33,11 @@ class CaptionLabel final : public QLabel {
 #ifdef Q_OS_MACOS
     setAlignment(Qt::AlignCenter);
 #else
+#ifdef Q_OS_WIN
+    captionFont.setPixelSize(13);
+#else
     captionFont.setPixelSize(12);
+#endif
     captionFont.setWeight(QFont::Normal);
     setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
 #endif
@@ -42,8 +48,13 @@ class CaptionLabel final : public QLabel {
   void paintEvent(QPaintEvent*) override {
     QPainter painter(this);
     painter.setPen(palette().color(foregroundRole()));
+#ifdef Q_OS_WIN
+    constexpr auto elideMode = Qt::ElideMiddle;
+#else
+    constexpr auto elideMode = Qt::ElideRight;
+#endif
     painter.drawText(rect(), static_cast<int>(alignment()) | Qt::TextSingleLine,
-                     fontMetrics().elidedText(text(), Qt::ElideRight, width()));
+                     fontMetrics().elidedText(text(), elideMode, width()));
   }
 };
 
@@ -120,15 +131,61 @@ class CaptionButton final : public QToolButton {
 };
 }  // namespace
 
+#ifdef Q_OS_WIN
+class WindowCaption::CaptionIcon final : public QWidget {
+ public:
+  explicit CaptionIcon(QWidget* parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("ad-modal-window-icon"));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setFixedSize(16, 16);
+    hide();
+  }
+
+  void setIcon(const QIcon& icon) {
+    if (icon_.cacheKey() == icon.cacheKey()) return;
+    icon_ = icon;
+    setVisible(!icon_.isNull());
+    update();
+  }
+
+ protected:
+  void paintEvent(QPaintEvent*) override {
+    QPixmap pixmap = icon_.pixmap(size(), devicePixelRatioF());
+    if (!isActiveWindow() && !pixmap.isNull()) {
+      QPainter painter(&pixmap);
+      painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
+      painter.fillRect(pixmap.rect(), QColor(0, 0, 0, 128));
+    }
+    QPainter painter(this);
+    const QPointF inset =
+        QRectF(rect()).center() - QRectF(QPointF(), pixmap.deviceIndependentSize()).center();
+    painter.drawPixmap(inset, pixmap);
+  }
+
+  void changeEvent(QEvent* event) override {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::ActivationChange) update();
+  }
+
+ private:
+  QIcon icon_;
+};
+#endif
+
 WindowCaption::WindowCaption(QWidget* parent)
     : QFrame(parent),
+#ifdef Q_OS_WIN
+      icon_(new CaptionIcon(this)),
+#endif
       title_(new CaptionLabel(this)),
       pin_(new CaptionButton(Action::Pin, this)),
       minimize_(new CaptionButton(Action::Minimize, this)),
       maximize_(new CaptionButton(Action::Maximize, this)),
       close_(new CaptionButton(Action::Close, this)) {
   setFixedHeight(kCaptionHeight);
+#ifndef Q_OS_WIN
   setAutoFillBackground(true);
+#endif
   pin_->setCheckable(true);
 #ifdef Q_OS_MACOS
   if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
@@ -143,9 +200,19 @@ WindowCaption::WindowCaption(QWidget* parent)
 #ifdef Q_OS_MACOS
   layout->addWidget(pin_);
   layout->addWidget(title_, 1);
+#elif defined(Q_OS_WIN)
+  layout->setContentsMargins(0, 0, 0, 0);
+  auto* titleLayout = new QHBoxLayout;
+  titleLayout->setContentsMargins(16, 0, 16, 0);
+  titleLayout->setSpacing(10);
+  titleLayout->addWidget(icon_, 0, Qt::AlignVCenter);
+  titleLayout->addWidget(title_, 1);
+  layout->addLayout(titleLayout, 1);
 #else
   layout->setContentsMargins(16, 0, 0, 0);
   layout->addWidget(title_, 1);
+#endif
+#ifndef Q_OS_MACOS
   layout->addWidget(pin_);
   layout->addWidget(minimize_);
   layout->addWidget(maximize_);
@@ -179,6 +246,10 @@ void WindowCaption::setControlsVisible(bool pin, bool minimize, bool maximize, b
 void WindowCaption::setMaximized(bool maximized) {
   static_cast<CaptionButton*>(maximize_)->setMaximized(maximized);
 }
+
+#ifdef Q_OS_WIN
+void WindowCaption::setIcon(const QIcon& icon) { icon_->setIcon(icon); }
+#endif
 
 void WindowCaption::setCaptionColors(const QColor& text, const QColor& inactiveText,
                                      const QColor& background) {

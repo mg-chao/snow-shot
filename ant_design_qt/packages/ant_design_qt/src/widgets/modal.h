@@ -237,6 +237,10 @@ class AdModal final : public QObject {
   void setWindowMaximizeButtonVisible(bool value);
   QIcon windowIcon() const;
   void setWindowIcon(const QIcon& value);
+#ifdef Q_OS_WIN
+  // Set at startup to use a shared logo in Windows platform captions.
+  static void setDefaultWindowCaptionIcon(const QIcon& icon);
+#endif
   bool windowAlwaysOnTopButtonVisible() const;
   void setWindowAlwaysOnTopButtonVisible(bool value);
   bool windowAlwaysOnTop() const;
@@ -467,6 +471,7 @@ class AdModal final : public QObject {
   void refreshLayout();
   void refreshTexts();
   void refreshVisibility();
+  void refreshWindowControls();
   void refreshTitleIcon();
   void refreshWindowIcon();
   void applyVisualStyle();

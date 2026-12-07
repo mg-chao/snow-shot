@@ -3,6 +3,7 @@
 
 #include <QFrame>
 
+class QIcon;
 class QLabel;
 class QToolButton;
 
@@ -21,11 +22,18 @@ class WindowCaption : public QFrame {
   void setControlsVisible(bool pin, bool minimize, bool maximize, bool close);
   void setMaximized(bool maximized);
   void setCaptionColors(const QColor& text, const QColor& inactiveText, const QColor& background);
+#ifdef Q_OS_WIN
+  void setIcon(const QIcon& icon);
+#endif
 #ifdef Q_OS_MACOS
   void syncNativeTitleBar();
 #endif
 
  private:
+#ifdef Q_OS_WIN
+  class CaptionIcon;
+  CaptionIcon* icon_;
+#endif
   QLabel* title_;
   QToolButton* pin_;
   QToolButton* minimize_;

@@ -20,6 +20,9 @@
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
+#ifdef Q_OS_WIN
+#include <QImage>
+#endif
 #include <QKeySequence>
 #include <QLabel>
 #include <QList>
@@ -74,6 +77,25 @@ namespace filled_icons = adqt::icons::antd::filled;
 namespace outlined_icons = adqt::icons::antd::outlined;
 
 constexpr int kWindowModeFallbackDragHeight = 48;
+
+#ifdef Q_OS_WIN
+QIcon& defaultWindowCaptionIcon() {
+  static QIcon icon;
+  return icon;
+}
+
+QColor captionSurfaceColor(const QColor& body, const QColor& container) {
+  if (body.alpha() == 0) return container;
+  if (body.alpha() == 255) return body;
+
+  QImage sample(1, 1, QImage::Format_ARGB32_Premultiplied);
+  sample.fill(container);
+  QPainter painter(&sample);
+  painter.fillRect(sample.rect(), body);
+  painter.end();
+  return sample.pixelColor(0, 0);
+}
+#endif
 
 void activateWidgetLayouts(QWidget* widget) {
   // A custom body/footer can contain several widget-owned layouts. Settle
@@ -638,6 +660,15 @@ class ModalOverlayWidget final : public QWidget {
     if (header && header->isVisible()) {
       const QRect headerRect(header->mapTo(panel, QPoint(0, 0)), header->size());
       dragHeight = std::clamp(headerRect.bottom() + 1, 0, panel->height());
+#ifdef Q_OS_WIN
+      if (platformCaption_) {
+        const auto* caption = static_cast<WindowCaption*>(header);
+        const auto* child = header->childAt(panelLocalPos - headerRect.topLeft());
+        if (child == caption->minimizeButton() || child == caption->maximizeButton()) {
+          return false;
+        }
+      }
+#endif
     }
 
     if (panelLocalPos.y() >= dragHeight) {
@@ -1423,8 +1454,15 @@ void AdModal::setWindowIcon(const QIcon& value) {
     overlay_->setWindowIcon(windowIcon_);
   }
   refreshWindowIcon();
+#ifdef Q_OS_WIN
+  if (usesPlatformCaption()) syncOverlayGeometry();
+#endif
   emit windowIconChanged(windowIcon_);
 }
+
+#ifdef Q_OS_WIN
+void AdModal::setDefaultWindowCaptionIcon(const QIcon& icon) { defaultWindowCaptionIcon() = icon; }
+#endif
 
 bool AdModal::windowAlwaysOnTopButtonVisible() const { return windowAlwaysOnTopButtonVisible_; }
 void AdModal::setWindowAlwaysOnTopButtonVisible(bool value) {
@@ -1652,6 +1690,7 @@ void AdModal::setAcceptButtonBusy(bool value) {
   emit acceptButtonBusyChanged(acceptButtonBusy_);
   syncPlatformCloseButtonHint();
   refreshTexts();
+  refreshWindowControls();
 }
 
 bool AdModal::contentLoading() const { return contentLoading_; }
@@ -2498,8 +2537,13 @@ void AdModal::ensureOverlay() {
   alwaysOnTopButton->setObjectName(QStringLiteral("ad-modal-always-on-top"));
   alwaysOnTopButton->setCheckable(true);
   alwaysOnTopButton->setChecked(windowAlwaysOnTop_);
+#ifdef Q_OS_WIN
+  const auto captionFocusPolicy = caption ? Qt::NoFocus : Qt::StrongFocus;
+#else
+  constexpr auto captionFocusPolicy = Qt::StrongFocus;
+#endif
   for (auto* button : {minimizeButton, maximizeButton, alwaysOnTopButton, closeButton}) {
-    button->setFocusPolicy(Qt::StrongFocus);
+    button->setFocusPolicy(captionFocusPolicy);
   }
 
   QLabel* windowIconLabel = nullptr;
@@ -2793,10 +2837,18 @@ void AdModal::syncWindowModeGeometry() {
   }
   QScopedValueRollback<bool> syncingGuard(syncingWindowModeGeometry_, true);
 
+  constexpr int defaultMinimumWidth = 160;
+  int minimumWidth = defaultMinimumWidth;
+#ifdef Q_OS_WIN
+  if (usesPlatformCaption() && header_) {
+    minimumWidth = std::max(minimumWidth, header_->minimumSizeHint().width());
+  }
+#endif
   if (windowResizable_) {
     const QRect available = windowModeAvailableGeometry().adjusted(16, 16, -16, -16);
     const QSize maximum(std::max(1, available.width()), std::max(1, available.height()));
-    const QSize minimum = windowMinimumSize_.expandedTo(QSize(160, 120)).boundedTo(maximum);
+    const QSize minimum =
+        windowMinimumSize_.expandedTo(QSize(minimumWidth, 120)).boundedTo(maximum);
     overlay_->setMinimumSize(minimum);
     overlay_->setMaximumSize(QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
     if (!windowGeometryInitialized_) {
@@ -2824,8 +2876,9 @@ void AdModal::syncWindowModeGeometry() {
   const QRect available = windowModeAvailableGeometry();
   const int horizontalPadding = 16;
   const int verticalPadding = 16;
-  const int maxWidth = std::max(160, available.width() - horizontalPadding * 2);
+  const int maxWidth = std::max(defaultMinimumWidth, available.width() - horizontalPadding * 2);
   const int maxHeight = std::max(120, available.height() - verticalPadding * 2);
+  minimumWidth = std::min(minimumWidth, maxWidth);
 
   const QSize preferredWindowSize = windowPreferredSize_.isValid()
                                         ? windowPreferredSize_.expandedTo(windowMinimumSize_)
@@ -2833,7 +2886,7 @@ void AdModal::syncWindowModeGeometry() {
   if (panel_ && usesPlatformCaption()) {
     const int width =
         preferredWindowSize.isValid() ? preferredWindowSize.width() : preferredPanelWidth();
-    panel_->setFixedWidth(std::clamp(width, 160, maxWidth));
+    panel_->setFixedWidth(std::clamp(width, minimumWidth, maxWidth));
   }
   activateWidgetLayouts(overlay_);
   // The overlay layout owns the panel geometry. adjustSize() would restore
@@ -2845,9 +2898,9 @@ void AdModal::syncWindowModeGeometry() {
     panelSize = QSize(preferredWidth_, 1);
   }
 
-  int panelWidth = std::clamp(std::max(1, panelSize.width()), 160, maxWidth);
+  int panelWidth = std::clamp(std::max(1, panelSize.width()), minimumWidth, maxWidth);
   if (panel_ && panel_->minimumWidth() > 0 && panel_->minimumWidth() == panel_->maximumWidth()) {
-    panelWidth = std::clamp(panel_->minimumWidth(), 160, maxWidth);
+    panelWidth = std::clamp(panel_->minimumWidth(), minimumWidth, maxWidth);
   }
 
   int panelHeight = panelSize.height();
@@ -2873,7 +2926,7 @@ void AdModal::syncWindowModeGeometry() {
   if (preferredWindowSize.isValid()) {
     targetSize = preferredWindowSize;
   }
-  targetSize.setWidth(std::clamp(targetSize.width(), 160, maxWidth));
+  targetSize.setWidth(std::clamp(targetSize.width(), minimumWidth, maxWidth));
   targetSize.setHeight(std::clamp(targetSize.height(), 1, maxHeight));
 
   if (overlay_->minimumSize() != targetSize || overlay_->maximumSize() != targetSize) {
@@ -2982,6 +3035,36 @@ bool AdModal::showsFooter() const {
   return footerVisible_ && (footerWidget_ || showButtonFooter);
 }
 
+void AdModal::refreshWindowControls() {
+  if (!header_) return;
+
+  auto* caption = qobject_cast<WindowCaption*>(header_.data());
+#ifdef Q_OS_WIN
+  const bool reserveManagementButtons = caption != nullptr;
+#else
+  constexpr bool reserveManagementButtons = false;
+#endif
+  if (caption) {
+    caption->setControlsVisible(
+        windowAlwaysOnTopButtonVisible_, reserveManagementButtons || windowMinimizeButtonVisible_,
+        reserveManagementButtons || windowMaximizeButtonVisible_, closeButtonVisible());
+  } else {
+    const bool windowChrome = usesWindowSurface();
+    closeButton_->setVisible(closeButtonVisible());
+    minimizeButton_->setVisible(windowChrome && windowMinimizeButtonVisible_);
+    maximizeButton_->setVisible(windowChrome && windowMaximizeButtonVisible_);
+    alwaysOnTopButton_->setVisible(windowChrome && windowAlwaysOnTopButtonVisible_);
+  }
+
+  const bool interactive = !acceptButtonBusy_;
+  closeButton_->setEnabled(interactive);
+  alwaysOnTopButton_->setEnabled(interactive);
+  minimizeButton_->setEnabled(interactive &&
+                              (!reserveManagementButtons || windowMinimizeButtonVisible_));
+  maximizeButton_->setEnabled(interactive && windowResizable_ &&
+                              (!reserveManagementButtons || windowMaximizeButtonVisible_));
+}
+
 void AdModal::refreshVisibility() {
   const bool hasTitle = !windowTitle_.trimmed().isEmpty();
   const bool confirmMode = preset_ != Preset::Plain;
@@ -2998,26 +3081,7 @@ void AdModal::refreshVisibility() {
     titleLabel_->setVisible(!confirmMode && hasTitle);
   }
 
-  if (auto* caption = qobject_cast<WindowCaption*>(header_.data())) {
-    caption->setControlsVisible(windowAlwaysOnTopButtonVisible_, windowMinimizeButtonVisible_,
-                                windowMaximizeButtonVisible_, closeButtonVisible());
-  } else {
-    if (closeButton_) {
-      closeButton_->setVisible(closeButtonVisible());
-    }
-
-    const bool windowChrome = usesWindowSurface();
-    if (minimizeButton_) {
-      minimizeButton_->setVisible(windowChrome && windowMinimizeButtonVisible_);
-    }
-    if (maximizeButton_) {
-      maximizeButton_->setVisible(windowChrome && windowMaximizeButtonVisible_);
-      maximizeButton_->setEnabled(windowResizable_ && !acceptButtonBusy_);
-    }
-    if (alwaysOnTopButton_) {
-      alwaysOnTopButton_->setVisible(windowChrome && windowAlwaysOnTopButtonVisible_);
-    }
-  }
+  refreshWindowControls();
 
   if (confirmBodyHost_) {
     confirmBodyHost_->setVisible(confirmMode && showTextContent);
@@ -3116,6 +3180,13 @@ void AdModal::refreshTitleIcon() {
 }
 
 void AdModal::refreshWindowIcon() {
+#ifdef Q_OS_WIN
+  if (auto* caption = qobject_cast<WindowCaption*>(header_.data())) {
+    const auto& logo = defaultWindowCaptionIcon();
+    caption->setIcon(logo.isNull() ? overlay_->windowIcon() : logo);
+    return;
+  }
+#endif
   if (!windowIconLabel_) {
     return;
   }
@@ -3242,7 +3313,7 @@ QWidget* AdModal::resolveInitialFocusTarget() const {
       rejectButtonControl_->isEnabled()) {
     return rejectButtonControl_;
   }
-  if (closeButton_ && closeButton_->isVisible() && closeButton_->isEnabled()) {
+  if (isFocusableWidget(closeButton_)) {
     return closeButton_;
   }
   if (QWidget* first = firstFocusableWidget(false)) {
@@ -3419,7 +3490,6 @@ void AdModal::applyVisualStyle() {
     const qreal ratio = panel_ ? std::max(1.0, panel_->devicePixelRatioF()) : 1.0;
     button->setIcon(QIcon(adqt::icons::renderIconPixmap(icon, {QSize(iconSize, iconSize), ratio})));
     button->setIconSize(QSize(iconSize, iconSize));
-    button->setEnabled(!acceptButtonBusy_);
     static_cast<ModalIconButton*>(button)->setVisualStyle(
         style.closeButtonBackground, style.closeButtonHoverBackground,
         style.closeButtonPressedBackground, style.closeButtonDisabledBackground,
@@ -3427,11 +3497,13 @@ void AdModal::applyVisualStyle() {
   };
 
   if (auto* caption = qobject_cast<WindowCaption*>(header_.data())) {
-    caption->setCaptionColors(style.titleColor, style.closeIconColor, style.headerBg);
+#ifdef Q_OS_WIN
+    const QColor captionBg = captionSurfaceColor(style.bodyBg, style.containerBg);
+#else
+    const QColor captionBg = style.headerBg;
+#endif
+    caption->setCaptionColors(style.titleColor, style.closeIconColor, captionBg);
     caption->setMaximized(overlay_->isMaximized());
-    for (auto* button : {closeButton_.data(), minimizeButton_.data(), alwaysOnTopButton_.data()}) {
-      button->setEnabled(!acceptButtonBusy_);
-    }
   } else {
     const auto chromeColors = adqt::icons::IconColors::primary(style.closeIconColor);
     applyChromeButton(closeButton_, outlined_icons::Close(chromeColors));
@@ -3443,8 +3515,6 @@ void AdModal::applyVisualStyle() {
                                               ? filled_icons::Pushpin(chromeColors)
                                               : outlined_icons::Pushpin(chromeColors));
   }
-  maximizeButton_->setEnabled(windowResizable_ && !acceptButtonBusy_);
-
   if (rejectButtonControl_) {
     rejectButtonControl_->setEnabled(!acceptButtonBusy_);
   }
@@ -3477,9 +3547,11 @@ AdModal::VisualStyle AdModal::resolveVisualStyle() const {
   style.containerBg = toColor(map.colorBgElevated, QColor("#ffffff"));
   const bool wireframe = seed.wireframe;
   style.headerBg = wireframe ? style.containerBg : QColor(0, 0, 0, 0);
+#ifndef Q_OS_WIN
   if (usesPlatformCaption()) {
     style.headerBg = AdNavigationMenu::resolveColorTokens(themeSourceWidget()).itemBackground;
   }
+#endif
   style.bodyBg = wireframe ? style.containerBg : QColor(0, 0, 0, 0);
   style.footerBg = wireframe ? style.containerBg : QColor(0, 0, 0, 0);
   style.borderColor = toColor(map.colorBorderSecondary, QColor("#f0f0f0"));
@@ -3623,6 +3695,12 @@ AdModal::VisualStyle AdModal::resolveVisualStyle() const {
   applySemanticSlot(effectiveStyles.header, nullptr, &style.headerBg, &style.borderColor);
   applySemanticSlot(effectiveStyles.title, &style.titleColor, nullptr, nullptr);
   applySemanticSlot(effectiveStyles.body, &style.bodyColor, &style.bodyBg, nullptr);
+#ifdef Q_OS_WIN
+  if (usesPlatformCaption()) {
+    // Paint both sections over the same container, including translucent body colors.
+    style.headerBg = style.bodyBg;
+  }
+#endif
   applySemanticSlot(effectiveStyles.footer, nullptr, &style.footerBg, &style.borderColor);
   applySemanticSlot(effectiveStyles.icon, &style.iconColor, nullptr, nullptr);
   if (effectiveStyles.close.textColor.has_value()) {

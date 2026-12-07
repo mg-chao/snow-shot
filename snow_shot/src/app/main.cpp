@@ -38,6 +38,7 @@
 
 #include "icon_renderer.h"
 #include "locale/locale.h"
+#include "widgets/modal.h"
 #include "widgets/tooltip.h"
 #include "theme/theme_manager.h"
 
@@ -668,6 +669,10 @@ int main(int argc, char* argv[]) {
 #ifndef Q_OS_MACOS
     QApplication::setWindowIcon(
         adqt::icons::makeIcon(snow_shot::presentation::icons::custom::app::ApplicationIcon()));
+#endif
+#ifdef Q_OS_WIN
+    adqt::widgets::AdModal::setDefaultWindowCaptionIcon(adqt::icons::makeIcon(
+        snow_shot::presentation::icons::custom::app::ApplicationTitleBarIcon()));
 #endif
     adqt::locale::LocaleManager::instance().applyTo(app);
     snow_shot::presentation::LanguageManager::instance().initialize();

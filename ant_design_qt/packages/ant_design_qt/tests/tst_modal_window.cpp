@@ -419,7 +419,9 @@ class TstModalWindow : public QObject {
     const int height = caption->height();
     QCOMPARE(caption->mapTo(surface, QPoint()), QPoint());
     QCOMPARE(caption->width(), surface->width());
+#ifndef Q_OS_WIN
     QVERIFY(!surface->findChild<QWidget*>(QStringLiteral("ad-modal-window-icon")));
+#endif
     modal.setWindowTitle(QString(150, u'W'));
     qApp->processEvents();
     QCOMPARE(caption->height(), height);
@@ -527,6 +529,179 @@ class TstModalWindow : public QObject {
   }
 
 #ifdef Q_OS_WIN
+  void windowsPlatformCaptionUsesProductLogoAndTitleSpacing() {
+    QPixmap logoPixmap(16, 16);
+    logoPixmap.fill(Qt::green);
+    adqt::widgets::AdModal::setDefaultWindowCaptionIcon(QIcon(logoPixmap));
+    const auto resetLogo =
+        qScopeGuard([] { adqt::widgets::AdModal::setDefaultWindowCaptionIcon(QIcon()); });
+    QPixmap windowPixmap(20, 20);
+    windowPixmap.fill(Qt::red);
+    const QIcon windowIcon(windowPixmap);
+
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setPreferredWidth(320);
+    modal.setWindowTitle(QString(100, u'W'));
+    modal.setWindowIcon(windowIcon);
+    modal.open();
+    auto* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    QCOMPARE(surface->windowIcon().cacheKey(), windowIcon.cacheKey());
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    auto* logo = caption->findChild<QWidget*>(QStringLiteral("ad-modal-window-icon"));
+    QVERIFY(logo && logo->isVisible());
+    QCOMPARE(logo->geometry(), QRect(16, 8, 16, 16));
+    QVERIFY(logo->testAttribute(Qt::WA_TransparentForMouseEvents));
+    const QImage paintedLogo = logo->grab().toImage();
+    const QColor center = paintedLogo.pixelColor(paintedLogo.rect().center());
+    QVERIFY(center.green() > center.red());
+
+    const auto* title = caption->titleLabel();
+    QCOMPARE(title->x(), logo->geometry().right() + 1 + 10);
+    QCOMPARE(title->geometry().right() + 1 + 16, caption->minimizeButton()->x());
+    QCOMPARE(title->font().pixelSize(), 13);
+    QCOMPARE(title->font().weight(), QFont::Normal);
+    QCOMPARE(title->text(), modal.windowTitle());
+    QCOMPARE(title->accessibleName(), modal.windowTitle());
+    QCOMPARE(surface->width(), 320);
+
+    modal.setWindowPreferredSize(QSize(160, 180));
+    QTRY_COMPARE(surface->width(), caption->minimumSizeHint().width());
+    QCOMPARE(logo->width(), 16);
+    QCOMPARE(caption->closeButton()->geometry().right(), caption->rect().right());
+    modal.setWindowResizable(true);
+    QCOMPARE(surface->minimumWidth(), caption->minimumSizeHint().width());
+  }
+
+  void windowsPlatformCaptionKeepsUnavailableControlsVisible() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowTaskbarVisible(true);
+    modal.setWindowTitle(QStringLiteral("Window controls"));
+    modal.open();
+    auto* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    auto* minimize = caption->minimizeButton();
+    auto* maximize = caption->maximizeButton();
+    QSignalSpy minimized(minimize, &QToolButton::clicked);
+    QSignalSpy maximized(maximize, &QToolButton::clicked);
+
+    const auto verifyButtons = [&](bool canMinimize, bool canMaximize) {
+      QVERIFY(minimize->isVisible() && maximize->isVisible());
+      QCOMPARE(minimize->isEnabled(), canMinimize);
+      QCOMPARE(maximize->isEnabled(), canMaximize);
+      QCOMPARE(minimize->geometry().right() + 1, maximize->x());
+      QCOMPARE(maximize->geometry().right() + 1, caption->closeButton()->x());
+    };
+    verifyButtons(false, false);
+    minimize->click();
+    maximize->click();
+    QCOMPARE(minimized.count(), 0);
+    QCOMPARE(maximized.count(), 0);
+    QVERIFY(!surface->isMinimized() && !surface->isMaximized());
+
+    modal.setWindowMinimizeButtonVisible(true);
+    modal.setWindowMaximizeButtonVisible(true);
+    verifyButtons(true, false);
+    modal.setWindowResizable(true);
+    verifyButtons(true, true);
+    modal.setAcceptButtonBusy(true);
+    verifyButtons(false, false);
+    modal.setAcceptButtonBusy(false);
+    verifyButtons(true, true);
+    modal.setWindowMinimizeButtonVisible(false);
+    modal.setWindowMaximizeButtonVisible(false);
+    verifyButtons(false, false);
+  }
+
+  void windowsPlatformCaptionSkipsWindowControlsInKeyboardFocusOrder() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowTitle(QStringLiteral("Caption keyboard focus"));
+    modal.setWindowResizable(true);
+    modal.setWindowMinimizeButtonVisible(true);
+    modal.setWindowMaximizeButtonVisible(true);
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    modal.setFooterVisible(false);
+
+    auto* content = new QWidget;
+    auto* layout = new QVBoxLayout(content);
+    auto* first = new QPushButton(QStringLiteral("First"), content);
+    auto* second = new QPushButton(QStringLiteral("Second"), content);
+    layout->addWidget(first);
+    layout->addWidget(second);
+    modal.setContentWidget(content);
+    modal.open();
+
+    auto* surface = content->window();
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    for (auto* button : {caption->pinButton(), caption->minimizeButton(), caption->maximizeButton(),
+                         caption->closeButton()}) {
+      QVERIFY(button->isVisible() && button->isEnabled());
+      QCOMPARE(button->focusPolicy(), Qt::NoFocus);
+    }
+    QTRY_COMPARE(QApplication::focusWidget(), first);
+    QTest::keyClick(first, Qt::Key_Tab);
+    QCOMPARE(surface->focusWidget(), second);
+    QTest::keyClick(second, Qt::Key_Tab);
+    QCOMPARE(surface->focusWidget(), first);
+    QTest::keyClick(first, Qt::Key_Tab, Qt::ShiftModifier);
+    QCOMPARE(surface->focusWidget(), second);
+  }
+
+  void windowsPlatformCaptionMatchesTheRenderedBodyBackground() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowTitle(QStringLiteral("Caption background"));
+    modal.setWindowPreferredSize(QSize(440, 200));
+    modal.setFooterVisible(false);
+    auto* content = new QWidget;
+    content->setMinimumHeight(100);
+    modal.setContentWidget(content);
+    modal.open();
+
+    auto* surface = content->window();
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    auto* body = modalSection(surface, "ad-modal-body");
+    QVERIFY(caption && body && body->isVisible());
+    const auto verifyBackground = [&](const QColor& expected) {
+      const QImage pixels = surface->grab().toImage();
+      const auto backgroundOf = [&](const QWidget* section) {
+        const QPointF center = section->mapTo(surface, section->rect().center());
+        return pixels.pixelColor((center * pixels.devicePixelRatio()).toPoint());
+      };
+      QCOMPARE(backgroundOf(body), expected);
+      QCOMPARE(backgroundOf(caption), expected);
+      QCOMPARE(caption->palette().color(QPalette::Window), expected);
+    };
+
+    AdModal::ComponentTokens tokens;
+    for (const QColor& container : {QColor(240, 200, 160), QColor(24, 28, 34)}) {
+      tokens.contentBg = container;
+      modal.setComponentTokens(tokens);
+      verifyBackground(container);
+    }
+    tokens.contentBg = QColor(240, 200, 160);
+    modal.setComponentTokens(tokens);
+    AdModal::SemanticStyles styles;
+    styles.body.backgroundColor = QColor(20, 40, 60);
+    modal.setSemanticStyles(styles);
+    verifyBackground(QColor(20, 40, 60));
+
+    styles.body.backgroundColor = QColor(0, 0, 0, 128);
+    modal.setSemanticStyles(styles);
+    verifyBackground(QColor(120, 100, 80));
+  }
+
   void platformCaptionRoutesNativeMaximizeAndPinSeparately() {
     if (QGuiApplication::platformName() != QStringLiteral("windows")) {
       QSKIP("Requires the Windows platform plugin");
@@ -566,8 +741,9 @@ class TstModalWindow : public QObject {
     };
     QCOMPARE(hitTest(maximize), LRESULT(HTMAXBUTTON));
     QCOMPARE(hitTest(pin), LRESULT(HTCLIENT));
+    QCOMPARE(hitTest(caption->minimizeButton()), LRESULT(HTCLIENT));
     maximize->setEnabled(false);
-    QVERIFY(hitTest(maximize) != HTMAXBUTTON);
+    QCOMPARE(hitTest(maximize), LRESULT(HTCLIENT));
     maximize->setEnabled(true);
 
     SendMessageW(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(nativeClientPoint(maximize)));
@@ -580,7 +756,7 @@ class TstModalWindow : public QObject {
       const POINT position = nativeClientPoint(maximize);
       QCOMPARE(hitTest(maximize), LRESULT(HTMAXBUTTON));
       SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screenLParam(position));
-      QVERIFY(maximize->isDown());
+      QTRY_VERIFY(maximize->isDown());
       QCOMPARE(GetCapture(), hwnd);
       SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(position.x, position.y));
       QTRY_COMPARE(surface->isMaximized(), maximized);
