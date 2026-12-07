@@ -3,6 +3,7 @@
 #include <QEventLoop>
 #include <QDialog>
 #include <QFileDialog>
+#include <QFontDatabase>
 #include <QLayout>
 #include <QPointer>
 #include <QPushButton>
@@ -10,6 +11,7 @@
 #include <QScopeGuard>
 #include <QLabel>
 #include <QToolButton>
+#include <QVariant>
 #include <QWidget>
 #include <QVBoxLayout>
 #include <QWindow>
@@ -31,6 +33,8 @@ extern "C" void NSBeep(void) { ++blockedClickBeeps; }
 #endif
 
 #include "widgets/modal.h"
+#include "widgets/window_caption.h"
+#include "theme/theme.h"
 #include "widgets/form.h"
 #include "icons/widget_icons.h"
 
@@ -213,6 +217,380 @@ class TstModalWindow : public QObject {
     qApp->processEvents();
     QVERIFY(QApplication::activeWindow() == nullptr);
   }
+
+#ifdef Q_OS_MACOS
+  void macPlatformCaptionMetrics_data() {
+    QTest::addColumn<int>("height");
+    QTest::addColumn<bool>("taskbarVisible");
+    QTest::newRow("standard") << 32 << true;
+    QTest::newRow("compact") << 28 << true;
+    QTest::newRow("tool") << 32 << false;
+  }
+
+  void macPlatformCaptionMetrics() {
+    QFETCH(int, height);
+    QFETCH(bool, taskbarVisible);
+    auto& themes = adqt::theme::ThemeManager::instance();
+    const auto original = themes.config();
+    const auto restoreTheme = qScopeGuard([&] { themes.setConfig(original); });
+    auto config = original;
+    config.controlHeight = height;
+    themes.setConfig(config);
+
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowTaskbarVisible(taskbarVisible);
+    modal.setWindowResizable(true);
+    modal.setWindowMinimizeButtonVisible(true);
+    modal.setWindowMaximizeButtonVisible(true);
+    modal.setWindowTitle(QStringLiteral("Caption metrics"));
+    modal.open();
+    QWidget* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    auto checkGeometry = [&] {
+      qApp->processEvents();
+      QCOMPARE(caption->height(), height);
+      if (QGuiApplication::platformName() != QStringLiteral("cocoa")) return;
+      NSView* view = reinterpret_cast<NSView*>(surface->winId());
+      [view.superview layoutSubtreeIfNeeded];
+      const NSRect content = [view convertRect:view.bounds toView:nil];
+      CGFloat x = NSMinX(content) + 14;
+      for (auto kind : {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
+        NSButton* button = [view.window standardWindowButton:kind];
+        QVERIFY(button);
+        const NSRect frame = [button convertRect:button.bounds toView:nil];
+        QCOMPARE(NSMinX(frame), x);
+        QCOMPARE(NSMaxY(content) - NSMidY(frame), height / 2.0);
+        NSView* root = view.superview;
+        const NSPoint center = [root convertPoint:NSMakePoint(NSMidX(frame), NSMidY(frame))
+                                         fromView:nil];
+        QVERIFY([[root hitTest:center] isDescendantOf:button]);
+        x = NSMaxX(frame) + 6;
+      }
+    };
+    checkGeometry();
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    surface->resize(surface->width() + 40, surface->height() + 20);
+    checkGeometry();
+    QCOMPARE(caption->pinButton()->height(), height);
+    modal.setWindowTitle(QStringLiteral("Updated caption"));
+    checkGeometry();
+  }
+
+  void macPlatformDialogTitleIsCentered() {
+    QWidget owner;
+    owner.show();
+    AdModal modal(&owner, AdModal::WindowTitleBar::Platform);
+    modal.setOwnerWindow(&owner);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModality(Qt::ApplicationModal);
+    modal.setPreferredWidth(500);
+    modal.setWindowTitle(QStringLiteral("Resize selection"));
+    modal.open();
+    QWidget* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    QVERIFY(!modal.windowAlwaysOnTopButtonVisible());
+    for (const bool showPin : {false, true, false}) {
+      modal.setWindowAlwaysOnTopButtonVisible(showPin);
+      qApp->processEvents();
+      if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+        NSWindow* window = reinterpret_cast<NSView*>(surface->winId()).window;
+        id title = window.accessibilityTitleUIElement;
+        QVERIFY([title respondsToSelector:@selector(accessibilityFrame)]);
+        const NSRect frame = [title accessibilityFrame];
+        QVERIFY(NSWidth(frame) > 0);
+        QVERIFY(qAbs(NSMidX(frame) - NSMidX(window.frame)) <= 1);
+      } else {
+        QLabel* title = caption->titleLabel();
+        QVERIFY(title->isVisible() && title->alignment().testFlag(Qt::AlignHCenter));
+        QCOMPARE(title->mapTo(surface, title->rect().center()).x(), surface->rect().center().x());
+      }
+    }
+    modal.reject();
+  }
+
+  void macPlatformCloseHintPreservesTransientParent() {
+    QWidget owner(nullptr, Qt::Tool | Qt::WindowStaysOnTopHint);
+    QWidget toolbar(&owner, Qt::Tool | Qt::WindowStaysOnTopHint);
+    owner.show();
+    toolbar.show();
+
+    AdModal modal(&owner, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModality(Qt::ApplicationModal);
+    modal.setWindowTitle(QStringLiteral("Save as file"));
+    modal.open();
+    QWidget* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    QVERIFY(QTest::qWaitForWindowExposed(surface));
+    surface->windowHandle()->setTransientParent(toolbar.windowHandle());
+
+    const WId id = surface->winId();
+    const auto otherFlags = surface->windowFlags() & ~Qt::WindowCloseButtonHint;
+    SurfaceLifecycleObserver observer;
+    surface->installEventFilter(&observer);
+    auto verifyClose = [&](bool enabled) {
+      QCoreApplication::processEvents();
+      QCOMPARE(observer.disruptions, 0);
+      QCOMPARE(surface->winId(), id);
+      QCOMPARE(surface->windowHandle()->transientParent(), toolbar.windowHandle());
+      QCOMPARE(surface->windowFlags() & ~Qt::WindowCloseButtonHint, otherFlags);
+      QCOMPARE(surface->windowFlags().testFlag(Qt::WindowCloseButtonHint), enabled);
+      if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+        NSWindow* window = reinterpret_cast<NSView*>(id).window;
+        QCOMPARE(bool([window standardWindowButton:NSWindowCloseButton].enabled), enabled);
+      }
+    };
+
+    verifyClose(true);
+    modal.setPreset(AdModal::Preset::Confirm);
+    verifyClose(false);
+    modal.setPreset(AdModal::Preset::Plain);
+    verifyClose(true);
+    modal.setAcceptButtonBusy(true);
+    modal.setCloseButtonVisible(false);
+    verifyClose(false);
+    modal.setAcceptButtonBusy(false);
+    verifyClose(false);
+    modal.setCloseButtonVisible(true);
+    verifyClose(true);
+    modal.setAcceptButtonBusy(true);
+    verifyClose(false);
+    modal.setAcceptButtonBusy(false);
+    verifyClose(true);
+
+    surface->removeEventFilter(&observer);
+    modal.close();
+  }
+#endif
+
+  void fixedPlatformCaptionFollowsSizeChanges() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowTitle(QStringLiteral("Fixed-size caption"));
+    modal.setPreferredWidth(320);
+    modal.open();
+    QWidget* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    const auto verifyWidth = [&](int width) {
+      QCoreApplication::processEvents();
+      QCOMPARE(surface->width(), width);
+      QCOMPARE(caption->width(), width);
+    };
+
+    verifyWidth(320);
+    modal.setWindowPreferredSize(QSize(480, 240));
+    verifyWidth(480);
+    modal.setWindowMinimumSize(QSize(520, 240));
+    verifyWidth(520);
+    modal.setWindowMinimumSize(QSize());
+    verifyWidth(480);
+    modal.setWindowPreferredSize(QSize());
+    verifyWidth(320);
+    modal.close();
+  }
+
+  void platformCaptionFollowsTheWindow() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowModality(Qt::NonModal);
+    modal.setWindowTaskbarVisible(true);
+    modal.setWindowResizable(true);
+    modal.setWindowMinimizeButtonVisible(true);
+    modal.setWindowMaximizeButtonVisible(true);
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    modal.setWindowTitle(QStringLiteral("Translation"));
+    modal.setClosePolicy(AdModal::ClosePolicy::Manual);
+    modal.open();
+    auto* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption && caption->isVisible());
+    QCOMPARE(caption->titleLabel()->text(), modal.windowTitle());
+    const int height = caption->height();
+    QCOMPARE(caption->mapTo(surface, QPoint()), QPoint());
+    QCOMPARE(caption->width(), surface->width());
+    QVERIFY(!surface->findChild<QWidget*>(QStringLiteral("ad-modal-window-icon")));
+    modal.setWindowTitle(QString(150, u'W'));
+    qApp->processEvents();
+    QCOMPARE(caption->height(), height);
+    QCOMPARE(caption->titleLabel()->text(), modal.windowTitle());
+    QVERIFY(caption->pinButton()->isVisible());
+    caption->pinButton()->click();
+    QVERIFY(modal.windowAlwaysOnTop());
+    QVERIFY(caption->pinButton()->isChecked());
+#ifdef Q_OS_MACOS
+    auto* pin = caption->pinButton();
+    const bool cocoa = QGuiApplication::platformName() == QStringLiteral("cocoa");
+    QCOMPARE(caption->titleLabel()->isHidden(), cocoa);
+    if (!cocoa) {
+      const QFont systemTitle = QFontDatabase::systemFont(QFontDatabase::TitleFont);
+      QCOMPARE(caption->titleLabel()->font().weight(), systemTitle.weight());
+      QCOMPARE(caption->titleLabel()->font().pointSizeF(), systemTitle.pointSizeF());
+      QVERIFY(pin->geometry().right() < caption->titleLabel()->x());
+    }
+    modal.setWindowAlwaysOnTopButtonVisible(false);
+    qApp->processEvents();
+    QVERIFY(pin->isHidden());
+    if (cocoa) {
+      NSWindow* window = reinterpret_cast<NSView*>(surface->winId()).window;
+      QCOMPARE(window.titlebarAccessoryViewControllers.count, NSUInteger(1));
+      QCOMPARE(NSWidth(window.titlebarAccessoryViewControllers.firstObject.view.frame), 0.0);
+      QCOMPARE(window.titleVisibility, NSWindowTitleVisible);
+      QCOMPARE(QString::fromNSString(window.title), modal.windowTitle());
+      for (const bool dark : {true, false}) {
+        caption->setCaptionColors(dark ? Qt::white : Qt::black, Qt::gray,
+                                  dark ? Qt::black : Qt::white);
+        NSAppearanceName match = [window.effectiveAppearance
+            bestMatchFromAppearancesWithNames:@[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ]];
+        QVERIFY([match isEqualToString:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua]);
+      }
+    }
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    qApp->processEvents();
+    QVERIFY(caption->closeButton()->isHidden() && caption->minimizeButton()->isHidden() &&
+            caption->maximizeButton()->isHidden());
+    if (cocoa) {
+      NSView* view = reinterpret_cast<NSView*>(surface->winId());
+      NSWindow* window = view.window;
+      QCOMPARE(window.titleVisibility, NSWindowTitleVisible);
+      QCOMPARE(window.titlebarAccessoryViewControllers.count, NSUInteger(1));
+      QCOMPARE(QString::fromNSString(window.title), modal.windowTitle());
+      QCOMPARE(window.titlebarSeparatorStyle, NSTitlebarSeparatorStyleNone);
+      for (auto kind : {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
+        NSButton* button = [window standardWindowButton:kind];
+        QVERIFY(button && !button.hidden && button.enabled);
+        NSRect frame = [button.superview convertRect:button.frame toView:window.contentView];
+        const CGFloat y = window.contentView.isFlipped
+                              ? NSMidY(frame)
+                              : NSMaxY(window.contentView.bounds) - NSMidY(frame);
+        QVERIFY(qAbs(y - height / 2.0) <= 1);
+      }
+      NSButton* zoom = [window standardWindowButton:NSWindowZoomButton];
+      const NSRect zoomFrame = [zoom.superview convertRect:zoom.frame toView:nil];
+      const QPoint center = pin->mapTo(surface, pin->rect().center());
+      const CGFloat pinY = view.isFlipped ? center.y() : NSHeight(view.bounds) - center.y();
+      const NSPoint point = [view convertPoint:NSMakePoint(center.x(), pinY) toView:nil];
+      NSView* pinSpace = window.titlebarAccessoryViewControllers.firstObject.view;
+      QVERIFY(NSPointInRect(point, [pinSpace convertRect:pinSpace.bounds toView:nil]));
+      QVERIFY(point.x - pin->width() / 2.0 >= NSMaxX(zoomFrame) - 1);
+      QVERIFY(point.x - NSMaxX(zoomFrame) <= pin->width());
+      QVERIFY(qAbs(point.y - NSMidY(zoomFrame)) <= 2);
+      QVERIFY(window.level > NSNormalWindowLevel);
+      for (bool pinned : {false, true}) {
+        for (auto type : {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseUp}) {
+          [NSApp sendEvent:[NSEvent mouseEventWithType:type
+                                              location:point
+                                         modifierFlags:0
+                                             timestamp:NSProcessInfo.processInfo.systemUptime
+                                          windowNumber:window.windowNumber
+                                               context:nil
+                                           eventNumber:1
+                                            clickCount:1
+                                              pressure:1]];
+        }
+        QTRY_COMPARE(modal.windowAlwaysOnTop(), pinned);
+        QCOMPARE(pin->isChecked(), pinned);
+        if (pinned) {
+          QVERIFY(window.level > NSNormalWindowLevel);
+        } else {
+          QCOMPARE(window.level, NSNormalWindowLevel);
+        }
+      }
+      modal.setWindowTitle(QStringLiteral("Translation"));
+      QCOMPARE(QString::fromNSString(window.title), modal.windowTitle());
+      modal.setCloseButtonVisible(false);
+      QVERIFY(![window standardWindowButton:NSWindowCloseButton].enabled);
+      modal.setCloseButtonVisible(true);
+      QSignalSpy requested(&modal, &AdModal::closeRequested);
+      [[window standardWindowButton:NSWindowCloseButton] performClick:nil];
+      QTRY_COMPARE(requested.count(), 1);
+      QCOMPARE(requested.first().first().value<AdModal::CloseReason>(),
+               AdModal::CloseReason::CloseButton);
+      QVERIFY(modal.isOpen());
+    }
+#else
+    QCOMPARE(caption->pinButton()->geometry().right() + 1, caption->minimizeButton()->x());
+    QCOMPARE(caption->minimizeButton()->geometry().right() + 1, caption->maximizeButton()->x());
+    QCOMPARE(caption->closeButton()->geometry().right(), caption->rect().right());
+#endif
+    modal.reject();
+  }
+
+#ifdef Q_OS_WIN
+  void platformCaptionRoutesNativeMaximizeAndPinSeparately() {
+    if (QGuiApplication::platformName() != QStringLiteral("windows")) {
+      QSKIP("Requires the Windows platform plugin");
+    }
+
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowTaskbarVisible(true);
+    modal.setWindowModality(Qt::NonModal);
+    modal.setWindowResizable(true);
+    modal.setWindowMaximizeButtonVisible(true);
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    modal.setWindowTitle(QStringLiteral("Snap Layouts"));
+    modal.open();
+    QWidget* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    auto* maximize = caption->maximizeButton();
+    auto* pin = caption->pinButton();
+    QVERIFY(maximize->isVisible() && maximize->isEnabled() && pin->isVisible());
+    const auto hwnd = reinterpret_cast<HWND>(surface->winId());
+
+    // Send coordinates directly so the test never has to move the desktop pointer.
+    const auto nativeClientPoint = [&](const QWidget* widget) {
+      const auto center = widget->mapTo(surface, widget->rect().center());
+      const qreal scale = surface->devicePixelRatioF();
+      return POINT{qRound(center.x() * scale), qRound(center.y() * scale)};
+    };
+    const auto screenLParam = [&](POINT position) {
+      ClientToScreen(hwnd, &position);
+      return MAKELPARAM(position.x, position.y);
+    };
+    const auto hitTest = [&](const QWidget* widget) {
+      return SendMessageW(hwnd, WM_NCHITTEST, 0, screenLParam(nativeClientPoint(widget)));
+    };
+    QCOMPARE(hitTest(maximize), LRESULT(HTMAXBUTTON));
+    QCOMPARE(hitTest(pin), LRESULT(HTCLIENT));
+    maximize->setEnabled(false);
+    QVERIFY(hitTest(maximize) != HTMAXBUTTON);
+    maximize->setEnabled(true);
+
+    SendMessageW(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screenLParam(nativeClientPoint(maximize)));
+    QVERIFY(maximize->property("snowNativeCaptionHover").toBool());
+    SendMessageW(hwnd, WM_NCMOUSELEAVE, 0, 0);
+    QVERIFY(!maximize->property("snowNativeCaptionHover").toBool());
+
+    QSignalSpy clicked(maximize, &QToolButton::clicked);
+    for (const bool maximized : {true, false}) {
+      const POINT position = nativeClientPoint(maximize);
+      QCOMPARE(hitTest(maximize), LRESULT(HTMAXBUTTON));
+      SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, screenLParam(position));
+      QVERIFY(maximize->isDown());
+      QCOMPARE(GetCapture(), hwnd);
+      SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(position.x, position.y));
+      QTRY_COMPARE(surface->isMaximized(), maximized);
+      QCOMPARE(clicked.count(), maximized ? 1 : 2);
+    }
+    QVERIFY(!modal.windowAlwaysOnTop());
+    QTest::mouseClick(pin, Qt::LeftButton);
+    QVERIFY(modal.windowAlwaysOnTop());
+  }
+#endif
 
   void windowModeWithoutOwnerShowsDialog() {
     AdModal modal;
@@ -1848,12 +2226,24 @@ class TstModalWindow : public QObject {
     modal.close();
   }
 
+  void alwaysOnTopPreservesSurfaceAndNativeChrome_data() {
+    QTest::addColumn<AdModal::WindowTitleBar>("titleBar");
+    QTest::newRow("default-caption") << AdModal::WindowTitleBar::Default;
+    QTest::newRow("platform-caption") << AdModal::WindowTitleBar::Platform;
+  }
+
   void alwaysOnTopPreservesSurfaceAndNativeChrome() {
-    AdModal modal;
+    QFETCH(AdModal::WindowTitleBar, titleBar);
+    AdModal modal(nullptr, titleBar);
     modal.setMode(AdModal::Mode::Window);
     modal.setWindowModeDetached(true);
     modal.setWindowModality(Qt::NonModal);
     modal.setWindowTaskbarVisible(true);
+    modal.setWindowResizable(true);
+    modal.setWindowMinimizeButtonVisible(true);
+    modal.setWindowMaximizeButtonVisible(true);
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    modal.setWindowAlwaysOnTop(true);
     modal.setWindowTitle(QStringLiteral("Stable stacking"));
     modal.open();
     QWidget* surface = visibleOverlaySurface(modal.windowTitle());
@@ -1861,16 +2251,31 @@ class TstModalWindow : public QObject {
     QVERIFY(QTest::qWaitForWindowExposed(surface));
     const WId id = surface->winId();
     const QRect geometry = surface->geometry();
+    const auto otherFlags = surface->windowFlags() & ~Qt::WindowStaysOnTopHint;
+    auto* pin = surface->findChild<QToolButton*>(QStringLiteral("ad-modal-always-on-top"));
+    QVERIFY(pin && pin->isVisible() && pin->isChecked());
     SurfaceLifecycleObserver observer;
     surface->installEventFilter(&observer);
-    for (bool pinned : {true, false, true, false}) {
-      modal.setWindowAlwaysOnTop(pinned);
+#ifdef Q_OS_MACOS
+    nativeOrders.clear();
+#endif
+    for (bool pinned : {false, true, false, true}) {
+      pin->click();
       QCoreApplication::processEvents();
       QCOMPARE(observer.disruptions, 0);
       QCOMPARE(surface->winId(), id);
       QCOMPARE(surface->geometry(), geometry);
       QVERIFY(surface->isVisible());
+      QCOMPARE(modal.windowAlwaysOnTop(), pinned);
+      QCOMPARE(pin->isChecked(), pinned);
+      QCOMPARE(surface->windowFlags() & ~Qt::WindowStaysOnTopHint, otherFlags);
       QCOMPARE(surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint), pinned);
+#ifdef Q_OS_MACOS
+      if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+        NSWindow* window = reinterpret_cast<NSView*>(id).window;
+        QCOMPARE(window.level, pinned ? NSModalPanelWindowLevel : NSNormalWindowLevel);
+      }
+#endif
 #ifdef Q_OS_WIN
       if (QGuiApplication::platformName() == QStringLiteral("windows")) {
         const auto hwnd = reinterpret_cast<HWND>(id);
@@ -1883,6 +2288,13 @@ class TstModalWindow : public QObject {
       }
 #endif
     }
+#ifdef Q_OS_MACOS
+    for (const auto& order : nativeOrders) {
+      if (order.title == modal.windowTitle()) {
+        QVERIFY(order.mode != NSWindowOut);
+      }
+    }
+#endif
     surface->removeEventFilter(&observer);
     modal.close();
   }

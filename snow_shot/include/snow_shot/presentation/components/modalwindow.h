@@ -13,6 +13,11 @@ inline void detach(adqt::widgets::AdModal& modal) {
 
 [[nodiscard]] inline adqt::widgets::AdModal*
 create(QObject* lifetime, QWidget* owner, adqt::widgets::AdModalService::Request options = {}) {
+    using AdModal = adqt::widgets::AdModal;
+    // Message and confirmation presets present their title beside the icon in the body.
+    if (!options.windowTitleBar &&
+        options.preset.value_or(AdModal::Preset::Plain) == AdModal::Preset::Plain)
+        options.windowTitleBar = AdModal::WindowTitleBar::Platform;
     options.mode = adqt::widgets::AdModal::Mode::Window;
     const auto scope = options.windowModality.value_or(Qt::WindowModal);
     options.windowModality = !owner && scope == Qt::WindowModal ? Qt::ApplicationModal : scope;

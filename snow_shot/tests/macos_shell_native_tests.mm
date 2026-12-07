@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
     NSDictionary* bundleInfo =
         [NSDictionary dictionaryWithContentsOfFile:@SNOW_SHOT_MACOS_INFO_PLIST];
     NSArray<NSString*>* localizations = bundleInfo[@"CFBundleLocalizations"];
-    require(localizations.count == 3, "the bundle must advertise all three catalog languages");
+    require(localizations.count == 4, "the bundle must advertise all four catalog languages");
     const auto requireNativeLanguage = [&](NSString* preference, NSString* expected) {
         NSArray<NSString*>* selected = [NSBundle preferredLocalizationsFromArray:localizations
                                                                   forPreferences:@[ preference ]];
@@ -44,6 +44,7 @@ int main(int argc, char** argv) {
     requireNativeLanguage(@"zh-CN", @"zh-Hans");
     requireNativeLanguage(@"zh-TW", @"zh-Hant");
     requireNativeLanguage(@"zh-HK", @"zh-Hant");
+    requireNativeLanguage(@"ru-RU", @"ru");
     requireNativeLanguage(@"de-DE", @"en");
 
     id<NSApplicationDelegate> originalDelegate = NSApp.delegate;

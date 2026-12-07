@@ -902,9 +902,14 @@ void windowPinStartsEnabledAndPreservesEdits() {
                 surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
             "stitching opens pinned with a checked title-bar pin button");
     const auto pinPosition = pin->mapTo(surface, QPoint());
-    require(pinPosition.x() > surface->width() / 2 &&
-                pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
-            "stitching pin is in the top-right window header");
+    require(pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
+            "stitching pin is in the window header");
+#ifdef Q_OS_MACOS
+    require(pinPosition.x() + pin->width() < surface->width() / 2,
+            "stitching pin is on the traffic-light side of the title");
+#else
+    require(pinPosition.x() > surface->width() / 2, "stitching pin is on the right of the title");
+#endif
     const auto geometry = surface->geometry();
     const auto revision = window.document()->contentRevision();
     for (const bool pinned : {false, true}) {
@@ -934,6 +939,8 @@ void windowOpensCenteredOnCurrentScreen() {
     flushEvents();
     const QRect available = screen->availableGeometry();
     const QRect geometry = window.editor()->window()->geometry();
+    require(geometry.size() == QSize(1100, 660).boundedTo(available.size() - QSize(40, 40)),
+            "image stitching opens at the default size within the available screen");
     require(window.modal()->windowScreen() == screen && available.contains(geometry) &&
                 (geometry.center() - available.center()).manhattanLength() <= 2,
             "collage opens centered within the current screen's available area");

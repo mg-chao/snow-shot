@@ -103,6 +103,8 @@ class AdModal final : public QObject {
   };
   Q_ENUM(Mode)
 
+  enum class WindowTitleBar { Default, Platform };
+
   enum class Preset {
     Plain,
     Info,
@@ -199,7 +201,7 @@ class AdModal final : public QObject {
 
   using SemanticStyleResolver = std::function<SemanticStyles(const StyleContext&)>;
 
-  explicit AdModal(QObject* parent = nullptr);
+  explicit AdModal(QObject* parent = nullptr, WindowTitleBar titleBar = WindowTitleBar::Default);
   ~AdModal() override;
 
   ClosePolicy closePolicy() const;
@@ -405,7 +407,6 @@ class AdModal final : public QObject {
     QColor closeButtonDisabledBackground = QColor(Qt::transparent);
     QColor closeButtonBorderColor = QColor(Qt::transparent);
     int zIndex = 1000;
-    int width = 520;
     int borderRadius = 8;
     int borderWidth = 0;
     int contentPaddingHorizontal = 24;
@@ -447,6 +448,7 @@ class AdModal final : public QObject {
   QRect windowModeAvailableGeometry() const;
   QRect windowModeAnchorGeometry() const;
   Qt::WindowFlags windowSurfaceFlags() const;
+  void syncPlatformCloseButtonHint();
   void reapplyWindowSurfaceFlags();
 
   QWidget* ensureParkingWidget();
@@ -455,9 +457,11 @@ class AdModal final : public QObject {
   void attachRenderContainerWatcher(QWidget* renderContainer);
   void detachRenderContainerWatcher();
   bool usesWindowSurface() const;
+  bool usesPlatformCaption() const;
 
   void ensureOverlay();
   void releaseOverlay();
+  int preferredPanelWidth() const;
   void syncOverlayGeometry();
   void syncWindowModeGeometry();
   void refreshLayout();
@@ -492,6 +496,7 @@ class AdModal final : public QObject {
 
   ClosePolicy closePolicy_ = ClosePolicy::Automatic;
   Mode mode_ = Mode::Overlay;
+  const WindowTitleBar windowTitleBar_;
   Qt::WindowModality windowModality_ = Qt::WindowModal;
   bool windowModeDetached_ = false;
   bool open_ = false;
@@ -607,6 +612,7 @@ class AdModalService final {
     ActionHandler onAccept;
     ActionHandler onReject;
     std::optional<Qt::WindowModality> windowModality;
+    std::optional<AdModal::WindowTitleBar> windowTitleBar;
   };
 
   // Prepare a caller-owned modal without presenting it. Lifetime and window ownership

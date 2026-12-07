@@ -323,27 +323,22 @@ void TitleBarWidget::paintEvent(QPaintEvent* event) {
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    const QPixmap wordmark =
+        renderBrandLogo(m_logoHeight, palette().color(QPalette::WindowText), devicePixelRatioF());
 #ifdef Q_OS_WIN
-    const QColor color = window()->isActiveWindow()
-                             ? m_logoColor
-                             : snow_shot::presentation::styles::ThemeManager::instance()
-                                   .themeColorScheme()
-                                   .map.colorTextTertiary;
-    const QPixmap wordmark = renderBrandLogo(m_logoHeight, color, devicePixelRatioF());
     const qreal scale = devicePixelRatioF();
     const qreal y = qRound((height() * scale - wordmark.height()) / 2.0) / scale;
     painter.setClipRect(QRect(48, 0, std::max(0, m_minimizeButton->x() - 64), height()));
     painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
     painter.drawPixmap(QPointF(48, y), wordmark);
 #else
-    const QPixmap logoPixmap = renderBrandLogo(m_logoHeight, m_logoColor, devicePixelRatioF());
-    if (!logoPixmap.isNull()) {
+    if (!wordmark.isNull()) {
         const qreal devicePixelRatio =
-            logoPixmap.devicePixelRatio() > 0.0 ? logoPixmap.devicePixelRatio() : 1.0;
-        const int logoWidth = static_cast<int>(
-            std::lround(static_cast<qreal>(logoPixmap.width()) / devicePixelRatio));
-        const int logoHeight = static_cast<int>(
-            std::lround(static_cast<qreal>(logoPixmap.height()) / devicePixelRatio));
+            wordmark.devicePixelRatio() > 0.0 ? wordmark.devicePixelRatio() : 1.0;
+        const int logoWidth =
+            static_cast<int>(std::lround(static_cast<qreal>(wordmark.width()) / devicePixelRatio));
+        const int logoHeight =
+            static_cast<int>(std::lround(static_cast<qreal>(wordmark.height()) / devicePixelRatio));
 
         QWidget* topLevelWindow = window();
         const qreal windowCenterX = topLevelWindow != nullptr
@@ -357,7 +352,7 @@ void TitleBarWidget::paintEvent(QPaintEvent* event) {
         painter.drawPixmap(
             QPointF(localCenterX - static_cast<qreal>(logoWidth) / 2.0,
                     (static_cast<qreal>(height()) - static_cast<qreal>(logoHeight)) / 2.0),
-            logoPixmap);
+            wordmark);
     }
 #endif
 }
@@ -373,8 +368,11 @@ bool TitleBarWidget::eventFilter(QObject* watched, QEvent* event) {
 
 void TitleBarWidget::applyTheme(const snow_shot::presentation::styles::ThemeColorScheme& scheme) {
     m_surfaceColor = adqt::widgets::AdNavigationMenu::resolveColorTokens(this).itemBackground;
-    updateSkinMask();
-    m_logoColor = scheme.map.colorText;
+    QPalette colors = palette();
+    colors.setColor(QPalette::Active, QPalette::WindowText, scheme.map.colorText);
+    colors.setColor(QPalette::Inactive, QPalette::WindowText, scheme.map.colorTextTertiary);
+    colors.setColor(QPalette::Disabled, QPalette::WindowText, scheme.map.colorTextTertiary);
+    updateSkinMask(colors);
 #ifdef Q_OS_WIN
     adqt::icons::IconRenderRequest request;
     request.logicalSize = QSize(16, 16);
@@ -404,11 +402,10 @@ void TitleBarWidget::setSkinMaskOpacity(qreal opacity) {
         return;
     }
     m_skinMaskOpacity = normalized;
-    updateSkinMask();
+    updateSkinMask(palette());
 }
 
-void TitleBarWidget::updateSkinMask() {
-    QPalette palette = this->palette();
+void TitleBarWidget::updateSkinMask(QPalette palette) {
     QColor background = m_surfaceColor;
     if (m_skinMaskOpacity != 1.0) {
         background.setAlphaF(background.alphaF() * static_cast<float>(m_skinMaskOpacity));

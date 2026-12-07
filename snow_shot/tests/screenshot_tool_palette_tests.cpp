@@ -1481,23 +1481,26 @@ void recordingEffectSettingsModal() {
     modal->setWindowPreferredSize(QSize(naturalSize.width(), 360));
     flushLayout();
     scroll->ensureWidgetVisible(duration);
-    auto* close = modal->closeButton();
-    require(close != nullptr && close->isVisible(), "the short dialog must expose Close");
+    QAbstractButton* action = modal->closeButton();
+    if (action->isHidden())
+        action = modal->acceptButton(); // Cocoa owns the close button.
+    require(action->isVisible(), "the short dialog must expose a keyboard action");
     form->window()->activateWindow();
-    close->setFocus(Qt::OtherFocusReason);
+    action->setFocus(Qt::OtherFocusReason);
     flushLayout();
     const auto progressPickerBounds = [&] {
         return QRect(opened.progressBar->mapTo(scroll->viewport(), QPoint()),
                      opened.progressBar->rect().size());
     };
-    require(close->hasFocus() && !scroll->viewport()->rect().intersects(progressPickerBounds()),
-            "the picker must be outside the viewport before navigating back from Close");
+    require(
+        action->hasFocus() && !scroll->viewport()->rect().intersects(progressPickerBounds()),
+        "the picker must be outside the viewport before navigating back from the dialog action");
     QKeyEvent backtab(QEvent::KeyPress, Qt::Key_Backtab, Qt::ShiftModifier);
-    QCoreApplication::sendEvent(close, &backtab);
+    QCoreApplication::sendEvent(action, &backtab);
     flushLayout();
     require(opened.progressBar->isAncestorOf(QApplication::focusWidget()) &&
                 scroll->viewport()->rect().contains(progressPickerBounds()),
-            "Shift+Tab from Close must reveal and focus the final color picker");
+            "Shift+Tab from the dialog action must reveal and focus the final color picker");
     auto* done = modal->acceptButton();
     require(done->text() == QStringLiteral("Done") && done->isVisible() &&
                 form->window()->rect().contains(

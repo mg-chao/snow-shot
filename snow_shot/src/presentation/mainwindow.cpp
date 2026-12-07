@@ -584,6 +584,13 @@ void MainWindow::applyTheme(const snow_shot::presentation::styles::ThemeColorSch
 
     if (m_titleBar != nullptr) {
         m_titleBar->applyTheme(scheme);
+#ifdef Q_OS_MACOS
+        if (m_titleBar->height() != scheme.metricAlias.controlHeight) {
+            m_titleBar->setFixedHeight(scheme.metricAlias.controlHeight);
+            setupNativeTitleBar();
+            syncTitleBarBottomShadowGeometry();
+        }
+#endif
     }
 
     if (m_contentCard != nullptr) {

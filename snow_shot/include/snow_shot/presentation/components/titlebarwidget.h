@@ -38,7 +38,7 @@ class TitleBarWidget : public QFrame {
 
   private:
     void retranslateUi();
-    void updateSkinMask();
+    void updateSkinMask(QPalette palette);
 
     QAbstractButton* m_minimizeButton = nullptr;
     QAbstractButton* m_maximizeButton = nullptr;
@@ -46,7 +46,6 @@ class TitleBarWidget : public QFrame {
     QLabel* m_applicationIcon = nullptr;
     bool m_maximized = false;
     int m_logoHeight = 17;
-    QColor m_logoColor = QColor(Qt::black);
     QColor m_surfaceColor;
     qreal m_skinMaskOpacity = 1.0;
 };

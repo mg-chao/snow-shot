@@ -268,7 +268,7 @@ struct ImageStitchingWindow::Impl {
         if (modal)
             return;
         editor = new components::ImageStitchingEditorWidget(document);
-        modal = new AdModal(&q);
+        modal = new AdModal(&q, AdModal::WindowTitleBar::Platform);
         modal->setObjectName(QStringLiteral("collageModal"));
         modal->setMode(AdModal::Mode::Window);
         modal->setCentered(true);
@@ -1392,7 +1392,7 @@ void ImageStitchingWindow::present(const QVector<storage::CaptureHistoryRecord>&
             screen = QGuiApplication::primaryScreen();
         m_impl->modal->setWindowScreen(screen);
         const QSize available = screen->availableGeometry().size() - QSize(40, 40);
-        m_impl->modal->setWindowPreferredSize(QSize(1200, 800).boundedTo(available));
+        m_impl->modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
         m_impl->modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
     }
     m_impl->modal->present();

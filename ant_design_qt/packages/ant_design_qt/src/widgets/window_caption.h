@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+#pragma once
+
+#include <QFrame>
+
+class QLabel;
+class QToolButton;
+
+namespace adqt::widgets {
+
+// On Cocoa, AppKit draws the window title and owns the standard buttons.
+class WindowCaption : public QFrame {
+  Q_OBJECT
+ public:
+  explicit WindowCaption(QWidget* parent);
+  QLabel* titleLabel() const { return title_; }
+  QToolButton* pinButton() const { return pin_; }
+  QToolButton* minimizeButton() const { return minimize_; }
+  QToolButton* maximizeButton() const { return maximize_; }
+  QToolButton* closeButton() const { return close_; }
+  void setControlsVisible(bool pin, bool minimize, bool maximize, bool close);
+  void setMaximized(bool maximized);
+  void setCaptionColors(const QColor& text, const QColor& inactiveText, const QColor& background);
+#ifdef Q_OS_MACOS
+  void syncNativeTitleBar();
+#endif
+
+ private:
+  QLabel* title_;
+  QToolButton* pin_;
+  QToolButton* minimize_;
+  QToolButton* maximize_;
+  QToolButton* close_;
+};
+
+}  // namespace adqt::widgets
