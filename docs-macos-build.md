@@ -310,6 +310,20 @@ and macOS authentication dialogs use the system's own language. Missing uploads,
 invalid packages, and release API limits produce a nonzero exit without replacing
 the installed application.
 
+If an existing application was installed by dragging its DMG and macOS still shows
+a Gatekeeper warning, repair that installation without replacing or re-signing it:
+
+```sh
+bash install-snow-shot-macos.sh --repair
+```
+
+The repair command verifies the installed bundle and project signature, removes the
+download quarantine attribute, and leaves every sealed application byte and privacy
+identity unchanged. Releases from Snow Shot 1.5.9 onward include Sparkle automatic
+updates. Use the installer or Homebrew for the first installation, then let the app
+update itself. Opening a newly downloaded DMG by drag-and-drop can still trigger a
+Gatekeeper warning because the project-signed distribution is not Apple-notarized.
+
 ### 中文安装说明
 
 无需安装 Homebrew、Python、Xcode 或购买 Apple 开发者会员。使用上面的 `curl`
@@ -322,6 +336,10 @@ bash install-snow-shot-macos.sh --lang zh-CN
 脚本会自动识别芯片架构，并行检查 GitHub 和 Gitee Releases，优先使用先完成验证的渠道，
 验证后安装到 `/Applications/Snow Shot.app`（已有旧路径安装会迁移到新名称）。仅在替换应用需要管理员权限时请求密码，
 无需在命令前添加 `sudo`。1.5.8 之后采用项目统一签名的发布版本不再创建本地证书或访问用户钥匙串。
+如果曾直接拖拽 DMG 安装并仍出现安全警告，可运行
+`bash install-snow-shot-macos.sh --repair`。该命令只验证现有项目签名并清除下载隔离标记，
+不会替换或重签应用，因此不会主动改变 macOS 已记录的隐私授权。1.5.9 及之后版本包含 Sparkle
+自动更新，后续升级由应用自行完成。
 DMG 拖拽、安装脚本和 Homebrew 均保留发布者签名。请使用新版安装脚本，旧脚本仍会重新签名。
 首次安装或从旧签名迁移后，仍需按系统提示授予屏幕录制和辅助功能权限。
 跨 macOS 版本的权限保留仍需实机验证。脚本不会重置隐私权限，也不会关闭系统安全机制。
