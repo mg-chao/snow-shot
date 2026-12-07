@@ -3,6 +3,7 @@
 
 #include <QFrame>
 
+class QHBoxLayout;
 class QIcon;
 class QLabel;
 class QToolButton;
@@ -33,6 +34,7 @@ class WindowCaption : public QFrame {
 #ifdef Q_OS_WIN
   class CaptionIcon;
   CaptionIcon* icon_;
+  QHBoxLayout* titleLayout_;
 #endif
   QLabel* title_;
   QToolButton* pin_;

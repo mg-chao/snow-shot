@@ -467,7 +467,7 @@ class AdModal final : public QObject {
   void releaseOverlay();
   int preferredPanelWidth() const;
   void syncOverlayGeometry();
-  void syncWindowModeGeometry();
+  void syncWindowModeGeometry(bool preservePosition = false);
   void refreshLayout();
   void refreshTexts();
   void refreshVisibility();

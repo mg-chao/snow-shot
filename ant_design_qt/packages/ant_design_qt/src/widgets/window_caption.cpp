@@ -150,15 +150,11 @@ class WindowCaption::CaptionIcon final : public QWidget {
 
  protected:
   void paintEvent(QPaintEvent*) override {
-    QPixmap pixmap = icon_.pixmap(size(), devicePixelRatioF());
-    if (!isActiveWindow() && !pixmap.isNull()) {
-      QPainter painter(&pixmap);
-      painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
-      painter.fillRect(pixmap.rect(), QColor(0, 0, 0, 128));
-    }
-    QPainter painter(this);
+    const QPixmap pixmap = icon_.pixmap(size(), devicePixelRatioF());
     const QPointF inset =
         QRectF(rect()).center() - QRectF(QPointF(), pixmap.deviceIndependentSize()).center();
+    QPainter painter(this);
+    if (!isActiveWindow()) painter.setOpacity(0.5);
     painter.drawPixmap(inset, pixmap);
   }
 
@@ -176,6 +172,7 @@ WindowCaption::WindowCaption(QWidget* parent)
     : QFrame(parent),
 #ifdef Q_OS_WIN
       icon_(new CaptionIcon(this)),
+      titleLayout_(new QHBoxLayout),
 #endif
       title_(new CaptionLabel(this)),
       pin_(new CaptionButton(Action::Pin, this)),
@@ -202,12 +199,11 @@ WindowCaption::WindowCaption(QWidget* parent)
   layout->addWidget(title_, 1);
 #elif defined(Q_OS_WIN)
   layout->setContentsMargins(0, 0, 0, 0);
-  auto* titleLayout = new QHBoxLayout;
-  titleLayout->setContentsMargins(16, 0, 16, 0);
-  titleLayout->setSpacing(10);
-  titleLayout->addWidget(icon_, 0, Qt::AlignVCenter);
-  titleLayout->addWidget(title_, 1);
-  layout->addLayout(titleLayout, 1);
+  titleLayout_->setContentsMargins(16, 0, 16, 0);
+  titleLayout_->setSpacing(10);
+  titleLayout_->addWidget(icon_, 0, Qt::AlignVCenter);
+  titleLayout_->addWidget(title_, 1);
+  layout->addLayout(titleLayout_, 1);
 #else
   layout->setContentsMargins(16, 0, 0, 0);
   layout->addWidget(title_, 1);
@@ -248,7 +244,15 @@ void WindowCaption::setMaximized(bool maximized) {
 }
 
 #ifdef Q_OS_WIN
-void WindowCaption::setIcon(const QIcon& icon) { icon_->setIcon(icon); }
+void WindowCaption::setIcon(const QIcon& icon) {
+  const bool wasHidden = icon_->isHidden();
+  icon_->setIcon(icon);
+  if (icon_->isHidden() != wasHidden) {
+    // Keep the caption's size hint current before the modal updates its window constraints.
+    titleLayout_->invalidate();
+    layout()->invalidate();
+  }
+}
 #endif
 
 void WindowCaption::setCaptionColors(const QColor& text, const QColor& inactiveText,

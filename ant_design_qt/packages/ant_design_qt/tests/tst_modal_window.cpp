@@ -576,6 +576,86 @@ class TstModalWindow : public QObject {
     QCOMPARE(surface->minimumWidth(), caption->minimumSizeHint().width());
   }
 
+  void windowsPlatformCaptionIconChangesPreserveWindowPosition() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowPreferredSize(QSize(160, 180));
+    modal.setWindowTitle(QStringLiteral("Caption icon changes"));
+    modal.open();
+
+    auto* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    QVERIFY(caption);
+    auto* logo = caption->findChild<QWidget*>(QStringLiteral("ad-modal-window-icon"));
+    QVERIFY(logo && logo->isHidden());
+    const int widthWithoutIcon = surface->width();
+    const QPoint initialPosition = surface->pos();
+    surface->move(initialPosition + QPoint(60, 40));
+    const QPoint movedPosition = surface->pos();
+    QVERIFY(movedPosition != initialPosition);
+
+    QPixmap firstIcon(16, 16);
+    firstIcon.fill(Qt::red);
+    modal.setWindowIcon(QIcon(firstIcon));
+    QVERIFY(logo->isVisible());
+    QCOMPARE(surface->width(), caption->minimumSizeHint().width());
+    const int widthWithIcon = surface->width();
+    QVERIFY(widthWithIcon > widthWithoutIcon);
+    QCOMPARE(surface->pos(), movedPosition);
+
+    QPixmap secondIcon(16, 16);
+    secondIcon.fill(Qt::blue);
+    modal.setWindowIcon(QIcon(secondIcon));
+    QCOMPARE(surface->width(), widthWithIcon);
+    QCOMPARE(surface->pos(), movedPosition);
+
+    modal.setWindowIcon({});
+    QVERIFY(logo->isHidden());
+    QCOMPARE(surface->width(), widthWithoutIcon);
+    QCOMPARE(surface->pos(), movedPosition);
+  }
+
+  void windowsPlatformCaptionFadesOpaqueIconsOverTheBackground() {
+    AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setWindowModeDetached(true);
+    modal.setWindowModality(Qt::NonModal);
+    modal.setWindowTitle(QStringLiteral("Caption icon opacity"));
+    AdModal::ComponentTokens tokens;
+    tokens.contentBg = Qt::white;
+    modal.setComponentTokens(tokens);
+    QPixmap icon(16, 16);
+    icon.fill(Qt::green);
+    QVERIFY(!icon.hasAlphaChannel());
+    modal.setWindowIcon(QIcon(icon));
+    modal.open();
+
+    auto* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+    auto* logo = surface->findChild<QWidget*>(QStringLiteral("ad-modal-window-icon"));
+    QVERIFY(logo && logo->isVisible());
+    const auto logoColor = [surface, logo] {
+      const QImage pixels = surface->grab().toImage();
+      const QPointF center = logo->mapTo(surface, logo->rect().center());
+      return pixels.pixelColor((center * pixels.devicePixelRatio()).toPoint());
+    };
+
+    surface->activateWindow();
+    QTRY_VERIFY(surface->isActiveWindow());
+    QCOMPARE(logoColor(), QColor(Qt::green));
+
+    QWidget otherWindow;
+    otherWindow.show();
+    otherWindow.activateWindow();
+    QTRY_VERIFY(!surface->isActiveWindow());
+    const QColor inactive = logoColor();
+    QVERIFY(qAbs(inactive.red() - 128) <= 1);
+    QCOMPARE(inactive.green(), 255);
+    QVERIFY(qAbs(inactive.blue() - 128) <= 1);
+  }
+
   void windowsPlatformCaptionKeepsUnavailableControlsVisible() {
     AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
     modal.setMode(AdModal::Mode::Window);
@@ -657,7 +737,7 @@ class TstModalWindow : public QObject {
     QCOMPARE(surface->focusWidget(), second);
   }
 
-  void windowsPlatformCaptionMatchesTheRenderedBodyBackground() {
+  void windowsPlatformCaptionResolvesBackgroundAndExplicitOverrides() {
     AdModal modal(nullptr, AdModal::WindowTitleBar::Platform);
     modal.setMode(AdModal::Mode::Window);
     modal.setWindowModeDetached(true);
@@ -673,33 +753,41 @@ class TstModalWindow : public QObject {
     auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
     auto* body = modalSection(surface, "ad-modal-body");
     QVERIFY(caption && body && body->isVisible());
-    const auto verifyBackground = [&](const QColor& expected) {
+    const auto verifyBackground = [&](const QColor& expectedBody, const QColor& expectedCaption) {
       const QImage pixels = surface->grab().toImage();
-      const auto backgroundOf = [&](const QWidget* section) {
-        const QPointF center = section->mapTo(surface, section->rect().center());
-        return pixels.pixelColor((center * pixels.devicePixelRatio()).toPoint());
+      const auto backgroundAt = [&](const QWidget* section, const QPoint& point) {
+        const QPointF position = section->mapTo(surface, point);
+        return pixels.pixelColor((position * pixels.devicePixelRatio()).toPoint());
       };
-      QCOMPARE(backgroundOf(body), expected);
-      QCOMPARE(backgroundOf(caption), expected);
-      QCOMPARE(caption->palette().color(QPalette::Window), expected);
+      QCOMPARE(backgroundAt(body, body->rect().center()), expectedBody);
+      QCOMPARE(backgroundAt(caption, QPoint(8, caption->height() / 2)), expectedCaption);
+      QCOMPARE(caption->palette().color(QPalette::Window), expectedCaption);
     };
 
     AdModal::ComponentTokens tokens;
     for (const QColor& container : {QColor(240, 200, 160), QColor(24, 28, 34)}) {
       tokens.contentBg = container;
       modal.setComponentTokens(tokens);
-      verifyBackground(container);
+      verifyBackground(container, container);
     }
     tokens.contentBg = QColor(240, 200, 160);
     modal.setComponentTokens(tokens);
     AdModal::SemanticStyles styles;
     styles.body.backgroundColor = QColor(20, 40, 60);
     modal.setSemanticStyles(styles);
-    verifyBackground(QColor(20, 40, 60));
+    verifyBackground(QColor(20, 40, 60), QColor(20, 40, 60));
 
     styles.body.backgroundColor = QColor(0, 0, 0, 128);
     modal.setSemanticStyles(styles);
-    verifyBackground(QColor(120, 100, 80));
+    verifyBackground(QColor(120, 100, 80), QColor(120, 100, 80));
+
+    styles.header.backgroundColor = QColor(20, 40, 60);
+    modal.setSemanticStyles(styles);
+    verifyBackground(QColor(120, 100, 80), QColor(20, 40, 60));
+
+    styles.header.backgroundColor = QColor(0, 0, 0, 64);
+    modal.setSemanticStyles(styles);
+    verifyBackground(QColor(120, 100, 80), QColor(180, 150, 120));
   }
 
   void platformCaptionRoutesNativeMaximizeAndPinSeparately() {

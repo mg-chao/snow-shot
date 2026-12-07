@@ -84,14 +84,14 @@ QIcon& defaultWindowCaptionIcon() {
   return icon;
 }
 
-QColor captionSurfaceColor(const QColor& body, const QColor& container) {
-  if (body.alpha() == 0) return container;
-  if (body.alpha() == 255) return body;
+QColor captionSurfaceColor(const QColor& header, const QColor& container) {
+  if (header.alpha() == 0) return container;
+  if (header.alpha() == 255) return header;
 
   QImage sample(1, 1, QImage::Format_ARGB32_Premultiplied);
   sample.fill(container);
   QPainter painter(&sample);
-  painter.fillRect(sample.rect(), body);
+  painter.fillRect(sample.rect(), header);
   painter.end();
   return sample.pixelColor(0, 0);
 }
@@ -1453,9 +1453,15 @@ void AdModal::setWindowIcon(const QIcon& value) {
   if (overlay_) {
     overlay_->setWindowIcon(windowIcon_);
   }
+#ifdef Q_OS_WIN
+  const auto* caption = qobject_cast<WindowCaption*>(header_.data());
+  const int previousCaptionWidth = caption ? caption->minimumSizeHint().width() : 0;
+#endif
   refreshWindowIcon();
 #ifdef Q_OS_WIN
-  if (usesPlatformCaption()) syncOverlayGeometry();
+  if (caption && caption->minimumSizeHint().width() != previousCaptionWidth) {
+    syncWindowModeGeometry(/*preservePosition=*/open_);
+  }
 #endif
   emit windowIconChanged(windowIcon_);
 }
@@ -2828,7 +2834,7 @@ void AdModal::syncOverlayGeometry() {
   activateWidgetLayouts(overlay_);
 }
 
-void AdModal::syncWindowModeGeometry() {
+void AdModal::syncWindowModeGeometry(bool preservePosition) {
   if (!overlay_) {
     return;
   }
@@ -2851,7 +2857,7 @@ void AdModal::syncWindowModeGeometry() {
         windowMinimumSize_.expandedTo(QSize(minimumWidth, 120)).boundedTo(maximum);
     overlay_->setMinimumSize(minimum);
     overlay_->setMaximumSize(QSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX));
-    if (!windowGeometryInitialized_) {
+    if (!windowGeometryInitialized_ && !preservePosition) {
       const QSize desired =
           windowPreferredSize_.isValid() ? windowPreferredSize_ : QSize(preferredWidth_, 480);
       const QSize size = desired.expandedTo(minimum).boundedTo(maximum);
@@ -2931,6 +2937,9 @@ void AdModal::syncWindowModeGeometry() {
 
   if (overlay_->minimumSize() != targetSize || overlay_->maximumSize() != targetSize) {
     overlay_->setFixedSize(targetSize);
+  }
+  if (preservePosition) {
+    return;
   }
 
   const QRect anchor = windowModeAnchorGeometry();
@@ -3498,7 +3507,7 @@ void AdModal::applyVisualStyle() {
 
   if (auto* caption = qobject_cast<WindowCaption*>(header_.data())) {
 #ifdef Q_OS_WIN
-    const QColor captionBg = captionSurfaceColor(style.bodyBg, style.containerBg);
+    const QColor captionBg = captionSurfaceColor(style.headerBg, style.containerBg);
 #else
     const QColor captionBg = style.headerBg;
 #endif
@@ -3692,15 +3701,14 @@ AdModal::VisualStyle AdModal::resolveVisualStyle() const {
   applySemanticSlot(effectiveStyles.root, nullptr, &style.rootBg, &style.borderColor);
   applySemanticSlot(effectiveStyles.mask, nullptr, &style.maskBg, nullptr);
   applySemanticSlot(effectiveStyles.container, nullptr, &style.containerBg, &style.borderColor);
-  applySemanticSlot(effectiveStyles.header, nullptr, &style.headerBg, &style.borderColor);
   applySemanticSlot(effectiveStyles.title, &style.titleColor, nullptr, nullptr);
   applySemanticSlot(effectiveStyles.body, &style.bodyColor, &style.bodyBg, nullptr);
 #ifdef Q_OS_WIN
   if (usesPlatformCaption()) {
-    // Paint both sections over the same container, including translucent body colors.
     style.headerBg = style.bodyBg;
   }
 #endif
+  applySemanticSlot(effectiveStyles.header, nullptr, &style.headerBg, &style.borderColor);
   applySemanticSlot(effectiveStyles.footer, nullptr, &style.footerBg, &style.borderColor);
   applySemanticSlot(effectiveStyles.icon, &style.iconColor, nullptr, nullptr);
   if (effectiveStyles.close.textColor.has_value()) {
