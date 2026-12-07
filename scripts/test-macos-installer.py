@@ -112,7 +112,12 @@ elif name == 'openssl':
     elif args[0] == 'x509': print('SHA1 Fingerprint=' + ':'.join(['AA']*20))
     elif args[0] == 'pkcs12': pathlib.Path(args[args.index('-out')+1]).write_text('fixture p12')
 elif name == 'uuidgen': print('TEST-UUID')
-elif name == 'xattr': fail()
+elif name == 'xattr':
+    if args[:1] == ['-p'] and os.environ.get('HAS_QUARANTINE') and not (root / 'quarantine-removed').exists(): print('01c1;fixture')
+    elif args[:1] == ['-dr']:
+        if os.environ.get('FAIL_XATTR'): fail()
+        (root / 'quarantine-removed').touch()
+    else: fail()
 elif name == 'pgrep':
     if os.environ.get('RUNNING'): print('54321')
     else: fail()
@@ -241,7 +246,7 @@ class InstallerTests(unittest.TestCase):
             self.assertNotIn('\x1b', result.stdout)
 
     def test_invalid_arguments(self):
-        for args in [['--lang'], ['--lang', 'fr'], ['--dmg'], ['--prepare-app'], ['--prepare-app', '/tmp/snow-shot-test.app'], ['--unexpected']]:
+        for args in [['--lang'], ['--lang', 'fr'], ['--dmg'], ['--prepare-app'], ['--prepare-app', '/tmp/snow-shot-test.app'], ['--repair', '--dmg', '/tmp/package.dmg'], ['--unexpected']]:
             self.assertNotEqual(subprocess.run(['/bin/bash', str(SCRIPT)] + args, capture_output=True).returncode, 0)
 
     def test_language_detection(self):
@@ -251,9 +256,9 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), expected)
 
     def test_all_message_keys_have_three_translations(self):
-        result = self.shell("for key in usage help arguments platform root primary fallback unavailable verify invalid signing continuity install sudo quit running done permissions failed rollback recovery eject_failed detach state launch; do for language in en zh-CN zh-TW; do message \"$key\"; done; done")
+        result = self.shell("for key in usage help arguments platform root primary fallback unavailable verify invalid signing continuity install sudo quit running done permissions failed rollback recovery eject_failed detach state launch repairing not_installed repaired signature_preserved; do for language in en zh-CN zh-TW; do message \"$key\"; done; done")
         lines = result.stdout.splitlines()
-        self.assertEqual(len(lines), 25 * 3)
+        self.assertEqual(len(lines), 29 * 3)
         for offset in range(0, len(lines), 3):
             self.assertTrue(all(lines[offset:offset+3]))
             self.assertNotEqual(lines[offset], lines[offset+1])
@@ -497,6 +502,24 @@ class InstallerTests(unittest.TestCase):
         self.shell('local_dmg="$FIXTURE/package.dmg"; obtain_package',
                    success=False, FAIL_REQUIREMENT='1')
         self.assertFalse(self.calls('ditto'))
+
+    def test_repair_preserves_installed_app_and_removes_quarantine(self):
+        self.previous()
+        self.shell('repair_application', HAS_QUARANTINE='1')
+        self.assertTrue((self.destination / 'old-marker').is_file())
+        self.assertTrue((self.root / 'quarantine-removed').exists())
+        self.assertFalse(self.calls('curl'))
+        self.assertFalse(self.calls('hdiutil'))
+        self.assertFalse(any('--force' in call or '--sign' in call for call in self.calls('codesign')))
+
+    def test_repair_rejects_wrong_signer_without_removing_quarantine(self):
+        self.previous()
+        (self.destination / 'reject-signature').touch()
+        self.shell('repair_application', success=False, HAS_QUARANTINE='1')
+        self.assertFalse((self.root / 'quarantine-removed').exists())
+
+    def test_repair_requires_an_installed_app(self):
+        self.shell('repair_application', success=False)
 
     def test_state_lock_rejects_concurrent_installer(self):
         (self.state / 'lock').mkdir()
