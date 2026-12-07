@@ -30,6 +30,7 @@
 #include <QLineEdit>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScreen>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QToolButton>
@@ -167,14 +168,22 @@ void windowPinStartsEnabledAndPreservesEdits() {
     require(window.document()->createLine(true, 200), "create a split before toggling the pin");
     flush();
     auto* surface = window.editor()->window();
+    const QSize available = surface->screen()->availableGeometry().size() - QSize(40, 40);
+    require(surface->size() == QSize(1100, 660).boundedTo(available),
+            "image splitting opens at the default size within the available screen");
     auto* pin = surface->findChild<QToolButton*>(QStringLiteral("ad-modal-always-on-top"));
     require(pin && pin->isVisible() && pin->isChecked() && window.modal()->windowAlwaysOnTop() &&
                 surface->windowFlags().testFlag(Qt::WindowStaysOnTopHint),
             "splitting opens pinned with a checked title-bar pin button");
     const auto pinPosition = pin->mapTo(surface, QPoint());
-    require(pinPosition.x() > surface->width() / 2 &&
-                pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
-            "splitting pin is in the top-right window header");
+    require(pinPosition.y() < window.editor()->mapTo(surface, QPoint()).y(),
+            "splitting pin is in the window header");
+#ifdef Q_OS_MACOS
+    require(pinPosition.x() + pin->width() < surface->width() / 2,
+            "splitting pin is on the traffic-light side of the title");
+#else
+    require(pinPosition.x() > surface->width() / 2, "splitting pin is on the right of the title");
+#endif
     const auto geometry = surface->geometry();
     const auto state = window.document()->state();
     for (const bool pinned : {false, true}) {

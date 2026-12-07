@@ -17,6 +17,7 @@
 #include "widgets/input_number.h"
 #include "widgets/message.h"
 #include "widgets/modal.h"
+#include "widgets/window_caption.h"
 #include "widgets/segmented.h"
 #include "widgets/select.h"
 #include "widgets/slider.h"
@@ -35,9 +36,11 @@
 #include <QMimeData>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QScreen>
 #include <QSemaphore>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QToolButton>
 #include <QTimer>
 #include <QTranslator>
 #include <QUuid>
@@ -351,6 +354,23 @@ void runImageCompressionTests() {
         windows.presentSelectedFiles(selection, {});
         auto* modal = child<AdModal>(&windows, "imageCompressionWindow");
         auto* editor = modal->contentWidget();
+        const QSize available = editor->screen()->availableGeometry().size() - QSize(40, 40);
+        require(editor->window()->size() == QSize(1100, 660).boundedTo(available),
+                "image compression opens at the default size within the available screen");
+#ifdef Q_OS_MACOS
+        auto* caption = editor->window()->findChild<WindowCaption*>();
+        require(caption && caption->pinButton()->isVisible() && caption->pinButton()->isChecked(),
+                "The compression window opens with its existing pin enabled");
+        require(caption->rect().contains(caption->pinButton()->geometry()),
+                "The compression pin fits in the window caption");
+        for (bool pinned : {false, true}) {
+            caption->pinButton()->click();
+            const bool staysOnTop =
+                editor->window()->windowFlags().testFlag(Qt::WindowStaysOnTopHint);
+            require(modal->windowAlwaysOnTop() == pinned && staysOnTop == pinned,
+                    "The compression pin toggles stacking on its own window");
+        }
+#endif
         auto* format = child<AdSelect>(editor, "saveFormatSelect");
         require(format->currentValue() == QStringLiteral("png") && format->options().size() == 7,
                 "PDF defaults to PNG and the compression window offers seven raster formats");
@@ -604,6 +624,10 @@ void runImageCompressionTests() {
                             QApplication::installTranslator(&translator),
                         "Load compression translation");
                 QApplication::processEvents();
+                auto* caption = editor->window()->findChild<adqt::widgets::WindowCaption*>();
+                require(caption && editor->window()->windowTitle() == modal->windowTitle() &&
+                            caption->titleLabel()->text() == modal->windowTitle(),
+                        "the visible compression caption follows the selected language");
                 require(modal->windowTitle() ==
                             translator.translate("ImageCompressionWindow", "Image compression"),
                         "Compression window retranslates in place");

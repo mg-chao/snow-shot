@@ -11,6 +11,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/modal.h"
+#include "widgets/window_caption.h"
 #include "widgets/input_text_edit.h"
 #include "widgets/select.h"
 #include "widgets/button.h"
@@ -472,6 +473,9 @@ void pageActionsAndLifecycle() {
                 modal->windowAlwaysOnTopButtonVisible() && modal->ownerWindow() == nullptr,
             "detached taskbar-enabled modal with footer has no main-window owner");
     QWidget* surface = page->window();
+    auto* caption = surface->findChild<adqt::widgets::WindowCaption*>();
+    require(caption && caption->titleLabel()->text() == modal->windowTitle(),
+            "standalone translation displays its name in the shared caption");
     require(surface != &existingMain && surface->parentWidget() == nullptr &&
                 modal->closeButtonVisible(),
             "standalone has its own title bar and native surface");

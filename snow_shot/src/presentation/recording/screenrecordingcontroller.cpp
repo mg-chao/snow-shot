@@ -3065,7 +3065,7 @@ struct ScreenRecordingController::Impl {
     void showRecordingModal(const QString& message, adqt::widgets::AdModal::Preset preset) {
         using adqt::widgets::AdModal;
         auto* modal = snow_shot::presentation::createScreenRecordingModal(
-            uiSession ? static_cast<QObject*>(uiSession) : &owner, areaWindow);
+            uiSession ? static_cast<QObject*>(uiSession) : &owner, areaWindow, preset);
         modal->setObjectName(preset == AdModal::Preset::Confirm
                                  ? QStringLiteral("screenRecordingAudioSourceModal")
                                  : QStringLiteral("screenRecordingErrorModal"));
@@ -3077,7 +3077,6 @@ struct ScreenRecordingController::Impl {
                                      toolbarWindow->setAutoHideBlocked(modal, false);
                              });
         }
-        modal->setPreset(preset);
         modal->setWindowTitle(tr("Screen recording"));
         modal->setText(message.isEmpty() ? tr("The recording operation failed") : message);
         modal->setStandardButtons(AdModal::StandardButton::Ok);

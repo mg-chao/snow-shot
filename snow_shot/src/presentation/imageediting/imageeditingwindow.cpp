@@ -258,7 +258,8 @@ struct ImageEditingWindow::Impl {
     const char* errorSource = nullptr;
 
     Impl(ImageEditingWindow& owner, ImageEditingServices service)
-        : q(owner), services(std::move(service)), document(&q), modal(new AdModal(&q)),
+        : q(owner), services(std::move(service)), document(&q),
+          modal(new AdModal(&q, AdModal::WindowTitleBar::Platform)),
           surface(new PreviewSurface(document)), canvas(new ImageEditingCanvas(document, surface)),
           zoomToolbar(new components::CanvasActionToolbar(canvas)),
           stack(new QStackedLayout(surface)),
@@ -842,7 +843,7 @@ struct ImageEditingWindow::Impl {
             if (screen) {
                 modal->setWindowScreen(screen);
                 const auto available = screen->availableGeometry().size() - QSize(40, 40);
-                modal->setWindowPreferredSize(QSize(1200, 800).boundedTo(available));
+                modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
                 modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
             }
         }

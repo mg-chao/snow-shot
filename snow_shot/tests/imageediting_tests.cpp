@@ -2298,17 +2298,29 @@ void runImageEditingTests() {
     require(window.modal()->windowModality() == Qt::NonModal, "main window remains interactive");
     require(window.modal()->windowAlwaysOnTop(), "always on top initially");
     require(!window.modal()->footerVisible(), "no footer");
-    auto* titleIcon =
-        window.canvas()->window()->findChild<QLabel*>(QStringLiteral("ad-modal-window-icon"));
-    require(window.modal()->centered() && !window.modal()->windowIcon().isNull() && titleIcon &&
-                titleIcon->isVisible() && !titleIcon->pixmap().isNull(),
-            "editor uses the same centered window chrome and application icon as splitting");
+    auto* surface = window.canvas()->window();
+    const QSize available = surface->screen()->availableGeometry().size() - QSize(40, 40);
+    require(surface->size() == QSize(1100, 660).boundedTo(available),
+            "image editing opens at the default size within the available screen");
+    auto* title = surface->findChild<QLabel*>(QStringLiteral("ad-modal-title"));
+    require(window.modal()->centered() && !window.modal()->windowIcon().isNull() && title &&
+                title->isVisible() ==
+                    (QGuiApplication::platformName() != QStringLiteral("cocoa")) &&
+                surface->windowTitle() == window.modal()->windowTitle() &&
+                title->text() == surface->windowTitle(),
+            "the editor caption names the window and retains its system icon");
     const auto requireWindowControls = [&] {
         for (const auto* name : {"ad-modal-minimize", "ad-modal-maximize", "ad-modal-always-on-top",
                                  "ad-modal-close"}) {
             auto* button =
                 window.canvas()->window()->findChild<QWidget*>(QString::fromLatin1(name));
-            require(button && button->isVisible(), "all editor title-bar controls remain visible");
+#ifdef Q_OS_MACOS
+            const bool customControl = QByteArrayView(name) == "ad-modal-always-on-top";
+#else
+            const bool customControl = true;
+#endif
+            require(button && button->isVisible() == customControl,
+                    "the editor exposes each caption action through its platform control");
         }
     };
     requireWindowControls();

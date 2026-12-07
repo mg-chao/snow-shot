@@ -23,6 +23,7 @@
 #include "widgets/input_line_edit.h"
 #include "widgets/input_number.h"
 #include "widgets/modal.h"
+#include "widgets/window_caption.h"
 #include "widgets/detail/window_modality.h"
 #include "widgets/select.h"
 #include "widgets/segmented.h"
@@ -205,6 +206,9 @@ AdModal* openDialog(QWidget& owner, const QImage& image,
                                              std::move(finished), stackingOwner),
             "image dialog should open");
     auto* modal = child<AdModal>(&owner, "screenshotSaveAsFileModal");
+    auto* caption = modal->contentWidget()->window()->findChild<adqt::widgets::WindowCaption*>();
+    require(caption && caption->titleLabel()->text() == modal->windowTitle(),
+            "Save as file displays its name in the shared caption");
     require(modal->mode() == AdModal::Mode::Window &&
                 modal->windowModality() == Qt::ApplicationModal && !modal->maskVisible() &&
                 modal->closePolicy() == AdModal::ClosePolicy::Manual,

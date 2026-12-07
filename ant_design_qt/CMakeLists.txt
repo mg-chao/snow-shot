@@ -109,6 +109,7 @@ target_link_libraries(ant_design_qt_native_window PUBLIC Qt6::Widgets)
 if(APPLE)
     enable_language(OBJCXX)
     target_sources(ant_design_qt_native_window PRIVATE
+        packages/ant_design_qt/src/widgets/detail/window_caption_mac.mm
         packages/ant_design_qt/src/widgets/detail/window_surface_observer_mac.mm
         packages/ant_design_qt/src/widgets/detail/native_window_policy_mac.mm)
     target_link_libraries(ant_design_qt_native_window PRIVATE "-framework AppKit")

@@ -58,53 +58,56 @@ template <typename T> T* child(QObject& owner, const char* name) {
     return result;
 }
 
+void requireEditionWordmark(TitleBarWidget& titleBar, const QColor& ink, int height) {
+    namespace icons = snow_shot::presentation::icons::custom;
+    const QImage actual = titleBar.grab().toImage();
+    const qreal scale = actual.devicePixelRatio();
+    const auto colors = adqt::icons::IconColors::primary(ink);
+    const auto logo = edition::isMini ? icons::brand::SnowShotMiniLogo(colors)
+                                      : icons::brand::SnowShotLogo(colors);
+    adqt::icons::IconRenderRequest request;
+    request.logicalSize = QSize(qRound(height * (edition::isMini ? 137.0 : 95.0) / 17.0), height);
+    request.devicePixelRatio = scale;
+    const QPixmap pixmap = adqt::icons::renderIconPixmap(logo, request);
+    QImage expected(actual.size(), QImage::Format_ARGB32_Premultiplied);
+    expected.setDevicePixelRatio(scale);
+    expected.fill(titleBar.palette().color(QPalette::Window));
+#ifdef Q_OS_WIN
+    const QPointF position(48, qRound((titleBar.height() * scale - pixmap.height()) / 2.0) / scale);
+#else
+    const QPointF position((titleBar.width() - qRound(pixmap.width() / scale)) / 2.0,
+                           (titleBar.height() - qRound(pixmap.height() / scale)) / 2.0);
+#endif
+    {
+        QPainter painter(&expected);
+#ifndef Q_OS_WIN
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+#endif
+        painter.drawPixmap(position, pixmap);
+    }
+    const QRect bounds = QRectF(position * scale, QSizeF(pixmap.size())).toAlignedRect();
+    require(actual.copy(bounds).convertToFormat(expected.format()) == expected.copy(bounds),
+            "the edition wordmark must use the caption color for the current activation state");
+}
+
 void titleBarRendersTheEditionSvg(TitleBarWidget& titleBar) {
     namespace styles = snow_shot::presentation::styles;
-    namespace icons = snow_shot::presentation::icons::custom;
     auto& manager = styles::ThemeManager::instance();
     const auto originalAppearance = manager.themeColorScheme().appearance;
+    QWidget otherWindow;
+    otherWindow.show();
     for (const auto appearance : {styles::ThemeAppearance::Light, styles::ThemeAppearance::Dark}) {
         manager.setThemeAppearance(appearance);
-        flushEvents();
-        const auto scheme = manager.themeColorScheme();
-        const QImage actual = titleBar.grab().toImage();
-        const qreal scale = actual.devicePixelRatio();
-        QColor ink = scheme.map.colorText;
-#ifdef Q_OS_WIN
-        if (!titleBar.window()->isActiveWindow()) {
-            ink = scheme.map.colorTextTertiary;
-        }
-#endif
-        const auto colors = adqt::icons::IconColors::primary(ink);
-        const auto logo = edition::isMini ? icons::brand::SnowShotMiniLogo(colors)
-                                          : icons::brand::SnowShotLogo(colors);
+        const auto& scheme = manager.themeColorScheme();
         const int height = std::clamp(scheme.metricAlias.fontSizeSM, 10, 14);
-        adqt::icons::IconRenderRequest request;
-        request.logicalSize =
-            QSize(qRound(height * (edition::isMini ? 137.0 : 95.0) / 17.0), height);
-        request.devicePixelRatio = scale;
-        const QPixmap pixmap = adqt::icons::renderIconPixmap(logo, request);
-        QImage expected(actual.size(), QImage::Format_ARGB32_Premultiplied);
-        expected.setDevicePixelRatio(scale);
-        expected.fill(titleBar.palette().color(QPalette::Window));
-#ifdef Q_OS_WIN
-        const QPointF position(48,
-                               qRound((titleBar.height() * scale - pixmap.height()) / 2.0) / scale);
-#else
-        const QPointF position((titleBar.width() - qRound(pixmap.width() / scale)) / 2.0,
-                               (titleBar.height() - qRound(pixmap.height() / scale)) / 2.0);
-#endif
-        {
-            QPainter painter(&expected);
-#ifndef Q_OS_WIN
-            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-#endif
-            painter.drawPixmap(position, pixmap);
+        for (QWidget* target : {titleBar.window(), &otherWindow, titleBar.window()}) {
+            target->activateWindow();
+            flushEvents();
+            require(target->isActiveWindow(), "focus must reach the requested window");
+            const auto ink =
+                target == titleBar.window() ? scheme.map.colorText : scheme.map.colorTextTertiary;
+            requireEditionWordmark(titleBar, ink, height);
         }
-        const QRect bounds = QRectF(position * scale, QSizeF(pixmap.size())).toAlignedRect();
-        require(
-            actual.copy(bounds).convertToFormat(expected.format()) == expected.copy(bounds),
-            "both title bars must render their vector wordmark exactly in light and dark themes");
     }
     manager.setThemeAppearance(originalAppearance);
     flushEvents();

@@ -248,11 +248,13 @@ void modalWindowSizeIconsMatchMainTitleBar() {
     auto* mainButton = titleBar.findChild<QAbstractButton*>(QStringLiteral("maximizeWindowButton"));
     require(mainButton != nullptr, "main caption exposes its size control");
 
-    adqt::widgets::AdModal modal;
+    adqt::widgets::AdModal modal(nullptr, adqt::widgets::AdModal::WindowTitleBar::Platform);
     modal.setMode(adqt::widgets::AdModal::Mode::Window);
     modal.setWindowModeDetached(true);
     modal.setWindowModality(Qt::NonModal);
     modal.setWindowResizable(true);
+    modal.setWindowAlwaysOnTopButtonVisible(true);
+    modal.setWindowMinimizeButtonVisible(true);
     modal.setWindowMaximizeButtonVisible(true);
     auto* content = new QWidget;
     modal.setContentWidget(content);
@@ -261,6 +263,13 @@ void modalWindowSizeIconsMatchMainTitleBar() {
     auto* surface = content->window();
     auto* modalButton = surface->findChild<QAbstractButton*>(QStringLiteral("ad-modal-maximize"));
     require(modalButton != nullptr, "collage-style window exposes its size control");
+    auto* pin = surface->findChild<QAbstractButton*>(QStringLiteral("ad-modal-always-on-top"));
+    auto* minimize = surface->findChild<QAbstractButton*>(QStringLiteral("ad-modal-minimize"));
+    require(pin && minimize && pin->isVisible() && minimize->isVisible() &&
+                pin->geometry().right() + 1 == minimize->x() &&
+                minimize->geometry().right() + 1 == modalButton->x() &&
+                modalButton->size() == mainButton->size(),
+            "the modal pin sits immediately before the full-size caption buttons");
 
     // Compare the visible silhouettes, independent of each header's background,
     // foreground color, button dimensions, and active-window state.
@@ -441,6 +450,8 @@ void mainWindowTitlesKeepSmoothRendering() {
     MainWindow window(registry, session);
     window.show();
     flushEvents();
+    require(window.findChild<QWidget*>(QStringLiteral("titleBarBottomShadow")) != nullptr,
+            "the main window retains its title-bar separator shadow");
 #ifdef Q_OS_MACOS
     auto* titleBar = window.findChild<TitleBarWidget*>();
     require(titleBar != nullptr,
@@ -449,11 +460,27 @@ void mainWindowTitlesKeepSmoothRendering() {
                 window.windowFlags().testFlag(Qt::NoTitleBarBackgroundHint) &&
                 window.testAttribute(Qt::WA_LayoutOnEntireRect),
             "macOS must expand SnowShot's layout into the transparent native title-bar area");
-    require(window.findChild<QWidget*>(QStringLiteral("titleBarBottomShadow")) != nullptr,
-            "macOS must retain SnowShot's custom title-bar separator shadow");
-    require(titleBar->closeButton() == nullptr && titleBar->minimizeButton() == nullptr &&
-                titleBar->maximizeButton() == nullptr,
-            "macOS must not render duplicate custom traffic-light controls");
+    require(titleBar->findChildren<QAbstractButton*>().isEmpty(),
+            "the macOS main title bar leaves the window controls to AppKit");
+    adqt::widgets::AdModal modal(&window, adqt::widgets::AdModal::WindowTitleBar::Platform);
+    modal.setMode(adqt::widgets::AdModal::Mode::Window);
+    modal.setContentWidget(new QWidget);
+    modal.open();
+    auto* caption = modal.contentWidget()->window()->findChild<QWidget*>(
+        QStringLiteral("ad-modal-header"));
+    require(caption != nullptr, "the dialog must expose a platform caption");
+    for (auto preset : {styles::ThemePreset::Compact, styles::ThemePreset::Default}) {
+        auto& themes = styles::ThemeManager::instance();
+        themes.setThemePreset(preset);
+        flushEvents();
+        require(caption->mapTo(caption->window(), QPoint()).y() ==
+                    titleBar->mapTo(&window, QPoint()).y(),
+                "main and dialog captions must start at the same offset from the window top");
+        require(titleBar->height() == themes.themeColorScheme().metricAlias.controlHeight &&
+                    caption->height() == titleBar->height(),
+                "main and dialog title bars must follow the same theme height");
+    }
+    modal.close();
 #else
     auto* titleBar = window.findChild<TitleBarWidget*>();
     require(titleBar != nullptr, "non-macOS windows must retain the existing custom title bar");
@@ -493,7 +520,10 @@ void mainWindowTitlesKeepSmoothRendering() {
     }
     require(QApplication::font() == applicationFont,
             "main window typography must not change the application font for other windows");
-    const QString family = QStringLiteral("SnowShot UI Font Test Family");
+    QStringList families = QFontDatabase::families();
+    families.removeAll(applicationFont.family());
+    require(!families.isEmpty(), "font change fixture needs an installed alternative family");
+    const QString family = families.first();
     require(styles::ThemeManager::instance().setAppFontFamily(family),
             "apply a new interface family");
     flushEvents();

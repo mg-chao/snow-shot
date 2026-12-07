@@ -41,7 +41,8 @@ QScreen* screenForRememberedGeometry(const QRect& geometry) {
 } // namespace
 
 StandaloneTranslationWindow::StandaloneTranslationWindow(SnowShotApiClient* client, QObject* parent)
-    : QObject(parent), m_client(client), m_modal(new adqt::widgets::AdModal(this)) {
+    : QObject(parent), m_client(client),
+      m_modal(new adqt::widgets::AdModal(this, adqt::widgets::AdModal::WindowTitleBar::Platform)) {
     using adqt::widgets::AdModal;
     m_modal->setObjectName(QStringLiteral("standalone-translation-modal"));
     m_modal->setMode(AdModal::Mode::Window);

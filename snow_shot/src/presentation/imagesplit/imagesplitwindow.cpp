@@ -278,9 +278,9 @@ struct ImageSplitWindow::Impl final {
 
     Impl(ImageSplitWindow& owner, ImageSplitWindowServices ports)
         : q(owner), services(std::move(ports)), document(new ImageSplitDocument(&q)),
-          editor(new components::ImageSplitEditorWidget(document)), modal(new AdModal(&q)),
-          save(new AdButton), stitch(new AdButton), cancel(new AdButton),
-          progressTimer(new QTimer(&q)) {
+          editor(new components::ImageSplitEditorWidget(document)),
+          modal(new AdModal(&q, AdModal::WindowTitleBar::Platform)), save(new AdButton),
+          stitch(new AdButton), cancel(new AdButton), progressTimer(new QTimer(&q)) {
         splitStatusTimer = new QTimer(&q);
         splitStatusTimer->setSingleShot(true);
         splitStatusTimer->setInterval(150);
@@ -474,7 +474,7 @@ struct ImageSplitWindow::Impl final {
             if (screen) {
                 modal->setWindowScreen(screen);
                 const auto available = screen->availableGeometry().size() - QSize(40, 40);
-                modal->setWindowPreferredSize(QSize(1200, 800).boundedTo(available));
+                modal->setWindowPreferredSize(QSize(1100, 660).boundedTo(available));
                 modal->setWindowMinimumSize(QSize(900, 600).boundedTo(available));
             }
         }

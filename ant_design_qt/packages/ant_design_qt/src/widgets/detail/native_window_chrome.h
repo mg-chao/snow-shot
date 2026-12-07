@@ -10,6 +10,10 @@ namespace adqt::widgets::detail {
 Qt::WindowFlags nativeWindowChromeFlags();
 void applyNativeWindowChrome(QWidget* surface, bool minimizeEnabled = false,
                              bool maximizeEnabled = false);
+#ifdef Q_OS_MACOS
+void layoutMacWindowCaption(QWidget* surface, int height);
+void syncMacModalCaption(QWidget* caption, QWidget* pin);
+#endif
 void showWindowWithoutActivating(QWidget* surface);
 
 }  // namespace adqt::widgets::detail

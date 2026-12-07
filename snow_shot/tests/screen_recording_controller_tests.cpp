@@ -2446,6 +2446,11 @@ void m4aRecordingLifecycle() {
                 modal->preset() == adqt::widgets::AdModal::Preset::Confirm && starts == before &&
                 permissionChecks == 0 && !controller.isRecording(),
             "empty M4A start prompts before checking permissions or starting a session");
+    auto* confirmTitle = modal->acceptButton()->window()->findChild<QLabel*>(
+        QStringLiteral("ad-modal-confirm-title"));
+    require(confirmTitle && confirmTitle->isVisible() &&
+                confirmTitle->text() == modal->windowTitle(),
+            "the audio-source confirmation keeps its title in the message body");
     modal->accept();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     controls->recordingMicrophoneToggled(true);
