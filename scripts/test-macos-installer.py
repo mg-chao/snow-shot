@@ -113,10 +113,17 @@ elif name == 'openssl':
     elif args[0] == 'pkcs12': pathlib.Path(args[args.index('-out')+1]).write_text('fixture p12')
 elif name == 'uuidgen': print('TEST-UUID')
 elif name == 'xattr':
-    if args[:1] == ['-p'] and os.environ.get('HAS_QUARANTINE') and not (root / 'quarantine-removed').exists(): print('01c1;fixture')
-    elif args[:1] == ['-dr']:
+    if os.environ.get('USE_NATIVE_XATTR'):
+        sys.exit(subprocess.run(['/usr/bin/xattr', *args]).returncode)
+    removed = root / 'quarantine-removed'
+    has_quarantine = os.environ.get('HAS_QUARANTINE') and not removed.exists()
+    if args[:1] == ['-rsv']:
+        if os.environ.get('FAIL_XATTR_LIST'): fail()
+        if has_quarantine: print(f'{args[-1]}: com.apple.quarantine')
+    elif args[:1] == ['-p'] and has_quarantine: print('01c1;fixture')
+    elif args[:1] in (['-dr'], ['-drs']):
         if os.environ.get('FAIL_XATTR'): fail()
-        (root / 'quarantine-removed').touch()
+        if not os.environ.get('KEEP_QUARANTINE'): removed.touch()
     else: fail()
 elif name == 'pgrep':
     if os.environ.get('RUNNING'): print('54321')
@@ -511,6 +518,37 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(self.calls('curl'))
         self.assertFalse(self.calls('hdiutil'))
         self.assertFalse(any('--force' in call or '--sign' in call for call in self.calls('codesign')))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Requires macOS extended attributes')
+    def test_repair_removes_nested_quarantine_without_following_symlinks(self):
+        self.previous()
+        nested = self.destination / 'old-marker'
+        outside = self.root / 'outside-marker'
+        outside.touch()
+        (self.destination / 'link').symlink_to(outside)
+        attr = 'com.apple.quarantine'
+        for path in (nested, outside):
+            subprocess.run(['/usr/bin/xattr', '-w', attr, '0081;fixture', path], check=True)
+
+        self.shell('repair_application', USE_NATIVE_XATTR='1')
+
+        self.assertNotIn(attr, subprocess.check_output(['/usr/bin/xattr', nested], text=True).splitlines())
+        self.assertEqual(subprocess.check_output(['/usr/bin/xattr', '-p', attr, outside], text=True).strip(),
+                         '0081;fixture')
+
+    def test_repair_skips_removal_when_quarantine_is_absent(self):
+        self.previous()
+        self.shell('repair_application')
+        self.assertFalse((self.root / 'quarantine-removed').exists())
+        self.assertFalse(self.calls('sudo'))
+
+    def test_repair_does_not_report_success_when_quarantine_cannot_be_cleared(self):
+        self.previous()
+        for fault in ('FAIL_XATTR_LIST', 'FAIL_XATTR', 'KEEP_QUARANTINE'):
+            with self.subTest(fault=fault):
+                result = self.shell('repair_application', success=False, HAS_QUARANTINE='1', **{fault: '1'})
+                self.assertNotIn('Download quarantine metadata has been removed.', result.stdout)
+        self.assertFalse(self.calls('open'))
 
     def test_repair_rejects_wrong_signer_without_removing_quarantine(self):
         self.previous()

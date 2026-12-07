@@ -478,23 +478,23 @@ prepare_project_application() {
 }
 
 repair_application() {
+    local attributes quarantine_line_end=$': com.apple.quarantine\n'
     [[ -d "$destination" && ! -L "$destination" ]] || die not_installed
     say repairing
     verify_project_application "$destination" || die continuity
     # Repair only transport metadata. The project signature and every sealed byte
     # stay intact so macOS can keep existing privacy grants on this identity.
-    if xattr -p com.apple.quarantine "$destination" >/dev/null 2>&1; then
-        if [[ -w "$destination" ]]; then
-            run xattr -dr com.apple.quarantine "$destination" || return 1
-        else
+    # Quarantine can be present on a descendant even when the bundle root is clear.
+    attributes=$(xattr -rsv "$destination" 2>> "$work/diagnostic.log") || return 1
+    if [[ "$attributes"$'\n' == *"$quarantine_line_end"* ]]; then
+        if [[ ! -w "$destination" ]]; then
             needs_sudo=1
             say sudo
-            sudo -v
-            run sudo -- xattr -dr com.apple.quarantine "$destination" || return 1
+            sudo -v || return 1
         fi
-    fi
-    if xattr -p com.apple.quarantine "$destination" >/dev/null 2>&1; then
-        return 1
+        run as_install xattr -drs com.apple.quarantine "$destination" || return 1
+        attributes=$(xattr -rsv "$destination" 2>> "$work/diagnostic.log") || return 1
+        [[ "$attributes"$'\n' != *"$quarantine_line_end"* ]] || return 1
     fi
     committed=1
     say repaired
