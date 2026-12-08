@@ -21,7 +21,7 @@ use std::{
     ptr::NonNull,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -34,6 +34,38 @@ pub struct AudioSamples {
     pub discontinuity: bool,
     pub(crate) recycle: Option<Sender<Vec<f32>>>,
 }
+
+/// Each capture source has one serial callback. Attach loss to the first buffer
+/// after the gap, even when older buffers are still waiting for the consumer.
+pub(crate) struct AudioCallbackSender<T> {
+    sender: Sender<(T, bool)>,
+    dropped: AtomicBool,
+}
+
+impl<T> AudioCallbackSender<T> {
+    pub(crate) fn bounded(capacity: usize) -> (Self, Receiver<(T, bool)>) {
+        let (sender, receiver) = crossbeam_channel::bounded(capacity);
+        (
+            Self {
+                sender,
+                dropped: AtomicBool::new(false),
+            },
+            receiver,
+        )
+    }
+
+    pub(crate) fn mark_dropped(&self) {
+        self.dropped.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn send(&self, buffer: T) {
+        let discontinuity = self.dropped.swap(false, Ordering::Relaxed);
+        if self.sender.try_send((buffer, discontinuity)).is_err() {
+            self.mark_dropped();
+        }
+    }
+}
+
 struct Sample(CFRetained<CMSampleBuffer>);
 // SAFETY: retained ready audio samples are immutable; conversion runs on one consumer.
 unsafe impl Send for Sample {}
@@ -157,10 +189,9 @@ impl Sample {
 }
 struct State {
     cancellation: crate::CancellationToken,
-    sender: Sender<Sample>,
+    sender: AudioCallbackSender<Sample>,
     errors: Sender<MacError>,
     closed: AtomicBool,
-    dropped: AtomicU64,
 }
 define_class!(
     #[unsafe(super(NSObject))]
@@ -173,9 +204,12 @@ define_class!(
         unsafe fn receive(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             let state = self.ivars();
             if kind != SCStreamOutputType::Audio || state.closed.load(Ordering::Acquire) || state.cancellation.is_canceled() { return; }
-            if !unsafe { sample.is_valid() && sample.data_is_ready() } { return; }
+            if !unsafe { sample.is_valid() && sample.data_is_ready() } {
+                state.sender.mark_dropped();
+                return;
+            }
             let retained = unsafe { CFRetained::retain(NonNull::from(sample)) };
-            if state.sender.try_send(Sample(retained)).is_err() { state.dropped.fetch_add(1, Ordering::Relaxed); }
+            state.sender.send(Sample(retained));
         }
     }
     unsafe impl SCStreamDelegate for Output {
@@ -189,7 +223,7 @@ pub struct SystemAudioStream {
     stream: Retained<SCStream>,
     output: Retained<Output>,
     _queue: DispatchRetained<DispatchQueue>,
-    samples: Receiver<Sample>,
+    samples: Receiver<(Sample, bool)>,
     errors: Receiver<MacError>,
 }
 // SAFETY: exclusive session ownership; callback state is synchronized and immutable.
@@ -235,14 +269,13 @@ impl SystemAudioStream {
         options.timeout = deadline.remaining()?;
         let prepared = crate::capture::prepare(&options)?;
         configure_system_audio(&prepared.config);
-        let (sender, samples) = crossbeam_channel::bounded(64);
+        let (sender, samples) = AudioCallbackSender::bounded(64);
         let (error_tx, errors) = crossbeam_channel::bounded(1);
         let state = Arc::new(State {
             cancellation: cancellation.clone(),
             sender,
             errors: error_tx,
             closed: AtomicBool::new(false),
-            dropped: AtomicU64::new(0),
         });
         let allocated = Output::alloc().set_ivars(state);
         let output: Retained<Output> = unsafe { msg_send![super(allocated), init] };
@@ -297,6 +330,11 @@ impl SystemAudioStream {
         cancellation.wait_for(&rx, deadline.remaining()?)??;
         Ok(result)
     }
+    /// Number of callback buffers already waiting for the capture worker.
+    pub fn pending_samples(&self) -> usize {
+        self.samples.len()
+    }
+
     pub fn next_samples(&self, timeout: Duration) -> MacResult<AudioSamples> {
         if self.output.ivars().cancellation.is_canceled() {
             return Err(MacError::Canceled);
@@ -308,8 +346,9 @@ impl SystemAudioStream {
             recv(self.output.ivars().cancellation.receiver()) -> _ => Err(MacError::Canceled),
             recv(self.errors) -> e => Err(e.unwrap_or(MacError::Canceled)),
             recv(self.samples) -> sample => {
-                let mut samples = sample.map_err(|_| MacError::Canceled)?.decode()?;
-                samples.discontinuity = self.output.ivars().dropped.swap(0, Ordering::AcqRel) != 0;
+                let (sample, discontinuity) = sample.map_err(|_| MacError::Canceled)?;
+                let mut samples = sample.decode()?;
+                samples.discontinuity = discontinuity;
                 if self.output.ivars().cancellation.is_canceled() { return Err(MacError::Canceled); }
                 Ok(samples)
             },
@@ -351,6 +390,27 @@ mod tests {
     use objc2_core_media::{
         CMAudioFormatDescriptionCreate, CMSampleTimingInfo, CMTime, CMTimeFlags,
     };
+
+    #[test]
+    fn callback_loss_marks_only_the_first_buffer_after_each_gap() {
+        let (sender, receiver) = AudioCallbackSender::bounded(2);
+        sender.send(1);
+        sender.send(2);
+        sender.send(3);
+        sender.send(4);
+        assert_eq!(receiver.try_recv().unwrap(), (1, false));
+        sender.send(5);
+        assert_eq!(receiver.try_recv().unwrap(), (2, false));
+        assert_eq!(receiver.try_recv().unwrap(), (5, true));
+        sender.send(6);
+        sender.mark_dropped();
+        sender.send(8);
+        assert_eq!(receiver.try_recv().unwrap(), (6, false));
+        assert_eq!(receiver.try_recv().unwrap(), (8, true));
+        sender.send(9);
+        assert_eq!(receiver.try_recv().unwrap(), (9, false));
+    }
+
     #[test]
     fn system_audio_does_not_capture_the_cursor() {
         // Exercise the native configuration without starting a capture or asking

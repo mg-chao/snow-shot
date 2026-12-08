@@ -1,5 +1,8 @@
 //! CoreAudio device selection and AVAudioEngine input taps with a fixed buffer pool.
-use crate::{MacError, MacResult, audio::AudioSamples};
+use crate::{
+    MacError, MacResult,
+    audio::{AudioCallbackSender, AudioSamples},
+};
 use block2::RcBlock;
 use crossbeam_channel::Receiver;
 use objc2::rc::Retained;
@@ -10,15 +13,7 @@ use objc2_core_foundation::{CFRetained, CFString};
 use objc2_core_media::CMClock;
 use objc2_foundation::NSError;
 use snow_media::time::{ClockDomain, MediaTime};
-use std::{
-    ffi::c_void,
-    ptr::NonNull,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::Duration,
-};
+use std::{ffi::c_void, ptr::NonNull, sync::Mutex, time::Duration};
 
 #[derive(Clone, Debug)]
 pub struct InputDevice {
@@ -226,11 +221,13 @@ impl Drop for NativeCapture {
     }
 }
 
+const TAP_BUFFER_COUNT: usize = 8;
+const MAX_TAP_DURATION: Duration = Duration::from_millis(400);
+
 pub struct MicrophoneStream {
     uid: String,
     capture: NativeCapture,
-    samples: Receiver<AudioSamples>,
-    dropped: Arc<AtomicU64>,
+    samples: Receiver<(AudioSamples, bool)>,
 }
 // SAFETY: engine control has one owner; the callback communicates through bounded channels.
 unsafe impl Send for MicrophoneStream {}
@@ -256,65 +253,12 @@ impl MicrophoneStream {
             return Err(MacError::Canceled);
         }
         let (capture, format) = NativeCapture::create(device.id)?;
-        let channels = format.channels as usize;
-        let rate = format.sample_rate;
-        let (sender, samples) = crossbeam_channel::bounded(8);
-        let (recycle, available) = crossbeam_channel::bounded(8);
-        for _ in 0..8 {
-            let _ = recycle.try_send(Vec::<f32>::with_capacity(8192 * channels));
-        }
-        let dropped = Arc::new(AtomicU64::new(0));
-        let loss = dropped.clone();
-        let tap = RcBlock::new(
-            move |buffer: NonNull<AVAudioPCMBuffer>, when: NonNull<AVAudioTime>| unsafe {
-                let buffer = buffer.as_ref();
-                let when = when.as_ref();
-                let frames = buffer.frameLength() as usize;
-                let ptr = buffer.floatChannelData();
-                if ptr.is_null()
-                    || frames > 8192
-                    || !when.isHostTimeValid()
-                    || buffer.format().channelCount() as usize != channels
-                    || buffer.format().sampleRate() != rate
-                {
-                    loss.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                let Ok(mut data) = available.try_recv() else {
-                    loss.fetch_add(1, Ordering::Relaxed);
-                    return;
-                };
-                let stride = buffer.stride();
-                data.clear();
-                for frame in 0..frames {
-                    for channel in 0..channels {
-                        data.push(*(*ptr.add(channel)).as_ptr().add(frame * stride));
-                    }
-                }
-                let time = CMClock::make_host_time_from_system_units(when.hostTime());
-                let sample = AudioSamples {
-                    data,
-                    channels: channels as u16,
-                    sample_rate: rate as u32,
-                    timestamp: MediaTime {
-                        value: time.value,
-                        timescale: time.timescale as u32,
-                        domain: ClockDomain::MacHostTime,
-                        epoch: time.epoch,
-                    },
-                    discontinuity: false,
-                    recycle: Some(recycle.clone()),
-                };
-                if sender.try_send(sample).is_err() {
-                    loss.fetch_add(1, Ordering::Relaxed);
-                }
-            },
-        );
+        let (sender, samples) = AudioCallbackSender::bounded(TAP_BUFFER_COUNT);
+        let tap = input_tap(format, sender)?;
         let result = Self {
             uid: device.uid,
             capture,
             samples,
-            dropped,
         };
         if cancellation.is_canceled() {
             return Err(MacError::Canceled);
@@ -331,17 +275,137 @@ impl MicrophoneStream {
     pub fn is_running(&self) -> bool {
         self.capture.is_running()
     }
+    /// Number of callback buffers already waiting for the capture worker.
+    pub fn pending_samples(&self) -> usize {
+        self.samples.len()
+    }
+
     pub fn next_samples(&self, timeout: Duration) -> MacResult<AudioSamples> {
-        let mut result = self
+        let (mut result, discontinuity) = self
             .samples
             .recv_timeout(timeout)
             .map_err(|_| MacError::Timeout)?;
-        result.discontinuity = self.dropped.swap(0, Ordering::AcqRel) != 0;
+        result.discontinuity = discontinuity;
         Ok(result)
     }
 }
+
+type InputTap = dyn Fn(NonNull<AVAudioPCMBuffer>, NonNull<AVAudioTime>);
+
+fn input_tap(
+    format: MicrophoneFormat,
+    sender: AudioCallbackSender<AudioSamples>,
+) -> MacResult<RcBlock<InputTap>> {
+    let channels = format.channels as usize;
+    let rate = format.sample_rate;
+    // AVAudioEngine may batch 100–400 ms even when the tap requested 1024 frames.
+    // Preallocate for the device rate so a 96 kHz or 192 kHz tap fits without
+    // allocating on the audio thread.
+    let max_frames = ((rate * MAX_TAP_DURATION.as_secs_f64()).ceil() as usize).max(8192);
+    let capacity = max_frames
+        .checked_mul(channels)
+        .ok_or_else(|| MacError::InvalidConfig("microphone tap buffer size overflow".into()))?;
+    let (recycle, available) = crossbeam_channel::bounded(TAP_BUFFER_COUNT);
+    for _ in 0..TAP_BUFFER_COUNT {
+        let mut data = Vec::<f32>::new();
+        data.try_reserve_exact(capacity)
+            .map_err(|e| MacError::InvalidConfig(format!("microphone tap buffer: {e}")))?;
+        let _ = recycle.try_send(data);
+    }
+    Ok(RcBlock::new(
+        move |buffer: NonNull<AVAudioPCMBuffer>, when: NonNull<AVAudioTime>| unsafe {
+            let buffer = buffer.as_ref();
+            let when = when.as_ref();
+            let frames = buffer.frameLength() as usize;
+            let ptr = buffer.floatChannelData();
+            if ptr.is_null()
+                || frames > max_frames
+                || !when.isHostTimeValid()
+                || buffer.format().channelCount() as usize != channels
+                || buffer.format().sampleRate() != rate
+            {
+                sender.mark_dropped();
+                return;
+            }
+            let Ok(mut data) = available.try_recv() else {
+                sender.mark_dropped();
+                return;
+            };
+            let stride = buffer.stride();
+            data.clear();
+            for frame in 0..frames {
+                for channel in 0..channels {
+                    data.push(*(*ptr.add(channel)).as_ptr().add(frame * stride));
+                }
+            }
+            let time = CMClock::make_host_time_from_system_units(when.hostTime());
+            let sample = AudioSamples {
+                data,
+                channels: channels as u16,
+                sample_rate: rate as u32,
+                timestamp: MediaTime {
+                    value: time.value,
+                    timescale: time.timescale as u32,
+                    domain: ClockDomain::MacHostTime,
+                    epoch: time.epoch,
+                },
+                discontinuity: false,
+                recycle: Some(recycle.clone()),
+            };
+            sender.send(sample);
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn high_rate_microphone_tap_accepts_native_blocks_and_preserves_both_channels() {
+        use super::*;
+        use objc2::AnyThread;
+        use objc2_avf_audio::AVAudioFormat;
+
+        for (rate, frames) in [(96_000, 9_600), (192_000, 76_800)] {
+            let (sender, receiver) = AudioCallbackSender::bounded(TAP_BUFFER_COUNT);
+            let tap = input_tap(
+                MicrophoneFormat {
+                    sample_rate: f64::from(rate),
+                    channels: 2,
+                },
+                sender,
+            )
+            .unwrap();
+            unsafe {
+                let format = AVAudioFormat::initStandardFormatWithSampleRate_channels(
+                    AVAudioFormat::alloc(),
+                    f64::from(rate),
+                    2,
+                )
+                .unwrap();
+                let buffer = AVAudioPCMBuffer::initWithPCMFormat_frameCapacity(
+                    AVAudioPCMBuffer::alloc(),
+                    &format,
+                    frames,
+                )
+                .unwrap();
+                buffer.setFrameLength(frames);
+                let planes = buffer.floatChannelData();
+                for i in 0..frames as usize {
+                    *(*planes).as_ptr().add(i) = i as f32;
+                    *(*planes.add(1)).as_ptr().add(i) = -(i as f32);
+                }
+                let when = AVAudioTime::timeWithHostTime(1);
+                tap.call((NonNull::from(&*buffer), NonNull::from(&*when)));
+            }
+            let (samples, discontinuity) = receiver.try_recv().unwrap();
+            assert!(!discontinuity);
+            assert_eq!(samples.data.len(), frames as usize * 2);
+            for (i, frame) in samples.data.chunks_exact(2).enumerate() {
+                assert_eq!(frame, [i as f32, -(i as f32)]);
+            }
+        }
+    }
+
     #[test]
     fn microphone_native_reason_reaches_diagnostics_and_error() {
         use objc2::rc::Retained;

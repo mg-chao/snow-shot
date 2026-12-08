@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
-use crate::backend::{AudioBackend, AudioBackendKind, AudioRecorderEngine, EngineEvent};
+use crate::backend::{
+    AudioBackend, AudioBackendKind, AudioRecorderEngine, EngineEvent, drain_capture_sources,
+    record_drain_error,
+};
 use crate::device::{AudioDeviceInfo, DeviceFlow};
 use crate::error::{AudioError, AudioResult};
 use crate::packet::{AudioEvent, AudioSourceKind};
@@ -505,6 +508,76 @@ impl WasapiEngine {
 impl AudioRecorderEngine for WasapiEngine {
     fn source_states(&self) -> Option<[AudioSourceStatus; 2]> {
         Some(self.source_states)
+    }
+
+    fn drain_pending(&mut self, stopped_at: Instant) -> Vec<AudioEvent> {
+        let Some(com) = &mut self.com else {
+            return Vec::new();
+        };
+        let endpoints = SOURCE_KINDS.map(|kind| {
+            com.source_ref(kind)
+                .as_ref()
+                .map(WasapiSource::event_handle)
+        });
+        let deadline = stopped_at.min(Instant::now()) + crate::MAX_AUDIO_DELIVERY_DELAY;
+        let mut packets = [Vec::new(), Vec::new()];
+        let mut errors = [None, None];
+        let wait = drain_capture_sources(
+            endpoints,
+            deadline,
+            &self.config.cancellation,
+            |kind| {
+                let Some(source) = com.source_mut(kind) else {
+                    return true;
+                };
+                let index = source_index(kind);
+                match source.read_pending(stopped_at, &mut packets[index]) {
+                    Ok(finished) => finished,
+                    Err(error) => {
+                        errors[index] = Some(error);
+                        true
+                    }
+                }
+            },
+            |handles, timeout| {
+                let timeout_ms = timeout.as_millis().max(1) as u32;
+                if unsafe { WaitForMultipleObjects(handles, false, timeout_ms) } == WAIT_FAILED {
+                    return Err(AudioError::platform(anyhow::anyhow!(
+                        "WaitForMultipleObjects failed during audio shutdown"
+                    )));
+                }
+                Ok(())
+            },
+        );
+        if self.config.cancellation.is_canceled() {
+            return Vec::new();
+        }
+
+        let mut events = Vec::new();
+        let mut terminal_errors = Vec::new();
+        for ((kind, packets), read_error) in SOURCE_KINDS.into_iter().zip(packets).zip(errors) {
+            let Some(source) = com.source_mut(kind) else {
+                continue;
+            };
+            let flush = source.finish(packets, &mut events);
+            if let Some(error) = read_error.or(flush.err()) {
+                record_drain_error(
+                    &mut self.source_states,
+                    kind,
+                    match kind {
+                        AudioSourceKind::System => self.config.system.required,
+                        AudioSourceKind::Microphone => self.config.microphone.required,
+                    },
+                    error,
+                    &mut terminal_errors,
+                );
+            }
+        }
+        events.extend(terminal_errors);
+        if let Err(error) = wait {
+            events.push(AudioEvent::Error(error));
+        }
+        events
     }
 
     fn poll(&mut self, timeout: Duration) -> AudioResult<EngineEvent> {

@@ -40,6 +40,7 @@ struct SourceRuntime {
     audio_client: IAudioClient,
     capture_client: IAudioCaptureClient,
     native_format: NativeAudioFormat,
+    buffer_frames: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -226,11 +227,13 @@ impl PacketAccumulator {
         }
 
         let mut output = Vec::new();
-        if meta.discontinuity && self.buffered_frames > 0 {
+        if meta.discontinuity
+            && let Some(packet) = self.flush(sequence)?
+        {
             // A discontinuity describes the first frame of this chunk. Flush
             // any older partial packet before enqueueing it so the writer can
             // align the post-gap packet as a whole.
-            output.push(self.build_packet(self.buffered_frames, sequence)?);
+            output.push(packet);
         }
 
         if self.buffered_frames == 0 && self.chunks.is_empty() && frames == self.target_frames {
@@ -254,6 +257,12 @@ impl PacketAccumulator {
         }
 
         Ok(output)
+    }
+
+    fn flush(&mut self, sequence: &mut u64) -> AudioResult<Option<AudioPacket>> {
+        (self.buffered_frames != 0)
+            .then(|| self.build_packet(self.buffered_frames, sequence))
+            .transpose()
     }
 
     fn build_packet_from_samples(
@@ -324,7 +333,6 @@ impl PacketAccumulator {
             .buffered_frames
             .checked_sub(packet_frames)
             .ok_or(AudioError::BufferOverflow)?;
-        *sequence = sequence.wrapping_add(1);
 
         let pending = packet_meta.unwrap_or_else(|| PendingMetadata {
             is_silent: true,
@@ -352,12 +360,12 @@ fn merge_pending_meta(slot: &mut Option<PendingMetadata>, incoming: PendingMetad
 }
 
 pub(crate) struct WasapiSource {
-    config: SourceConfig,
     event: EventHandle,
     runtime: SourceRuntime,
     converter: AudioConverter,
     accumulator: PacketAccumulator,
     clock: WasapiClock,
+    capture_end: Option<Instant>,
     sequence: u64,
     silence_scratch: Vec<u8>,
 }
@@ -506,12 +514,12 @@ impl WasapiSource {
             PacketAccumulator::new(kind, config.output_format, config.packet_duration)?;
 
         Ok(Self {
-            config,
             event,
             runtime,
             converter,
             accumulator,
             clock: WasapiClock::new(),
+            capture_end: None,
             sequence: 0,
             silence_scratch: Vec::new(),
         })
@@ -527,7 +535,47 @@ impl WasapiSource {
 
     pub fn drain_packets(&mut self) -> AudioResult<Vec<AudioPacket>> {
         let mut packets = Vec::new();
-        loop {
+        self.read_available(u32::MAX, None, &mut packets)?;
+        estimate_batch_times(&mut packets);
+        Ok(packets)
+    }
+
+    fn captured_through(&self, stopped_at: Instant) -> bool {
+        self.capture_end.is_some_and(|end| end >= stopped_at)
+    }
+
+    pub fn read_pending(
+        &mut self,
+        stopped_at: Instant,
+        packets: &mut Vec<AudioPacket>,
+    ) -> AudioResult<bool> {
+        // Bound each pass so the other endpoint and the stop deadline are serviced.
+        self.read_available(self.runtime.buffer_frames, Some(stopped_at), packets)?;
+        Ok(self.captured_through(stopped_at))
+    }
+
+    pub fn finish(
+        &mut self,
+        mut packets: Vec<AudioPacket>,
+        events: &mut Vec<crate::AudioEvent>,
+    ) -> AudioResult<()> {
+        // Preserve converted PCM even if the device disappears during the last read.
+        let flush = self
+            .accumulator
+            .flush(&mut self.sequence)
+            .map(|partial| packets.extend(partial));
+        estimate_batch_times(&mut packets);
+        events.extend(packets.into_iter().map(crate::AudioEvent::Packet));
+        flush
+    }
+
+    fn read_available(
+        &mut self,
+        mut remaining_frames: u32,
+        stopped_at: Option<Instant>,
+        packets: &mut Vec<AudioPacket>,
+    ) -> AudioResult<()> {
+        while remaining_frames != 0 && stopped_at.is_none_or(|at| !self.captured_through(at)) {
             let next = unsafe { self.runtime.capture_client.GetNextPacketSize() }
                 .map_err(|err| map_hresult(err.code(), "IAudioCaptureClient::GetNextPacketSize"))?;
 
@@ -552,6 +600,9 @@ impl WasapiSource {
             }
             .map_err(|err| map_hresult(err.code(), "IAudioCaptureClient::GetBuffer"))?;
 
+            if frames == 0 {
+                break;
+            }
             let read_at = Instant::now();
             let process_result = (|| {
                 let native_bytes_per_frame = self.runtime.native_format.bytes_per_frame()?;
@@ -561,57 +612,54 @@ impl WasapiSource {
 
                 let is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0;
 
-                let converted = if is_silent {
+                let input = if is_silent {
                     self.silence_scratch.resize(byte_count, 0);
-                    self.converter.convert_chunk(&self.silence_scratch, frames)
+                    &self.silence_scratch[..byte_count]
                 } else {
                     if data_ptr.is_null() {
                         return Err(AudioError::platform(anyhow::anyhow!(
                             "WASAPI returned null audio buffer pointer"
                         )));
                     }
-                    let input = unsafe { slice::from_raw_parts(data_ptr, byte_count) };
-                    self.converter.convert_chunk(input, frames)
-                }?;
-
-                if converted.is_empty() {
+                    unsafe { slice::from_raw_parts(data_ptr, byte_count) }
+                };
+                let mut meta = pending_metadata_for_wasapi_chunk(
+                    &mut self.clock,
+                    read_at,
+                    qpc_position,
+                    device_position,
+                    frames,
+                    self.runtime.native_format.sample_rate,
+                    flags,
+                );
+                // A fallback based on read time cannot establish how far capture has progressed.
+                if meta.qpc_position_100ns.is_some() {
+                    self.capture_end = meta.capture_time;
+                }
+                let Some(chunk) =
+                    self.converter
+                        .convert_capture_chunk(input, frames, meta.discontinuity)?
+                else {
                     return Ok(Vec::new());
-                }
-
-                let out_channels = usize::from(self.config.output_format.channels.max(1));
-                if converted.len() % out_channels != 0 {
-                    return Err(AudioError::BufferOverflow);
-                }
-                let out_frames = (converted.len() / out_channels) as u32;
-
-                self.accumulator.push_chunk(
-                    converted,
-                    out_frames,
-                    pending_metadata_for_wasapi_chunk(
-                        &mut self.clock,
-                        read_at,
-                        qpc_position,
-                        device_position,
-                        frames,
-                        self.runtime.native_format.sample_rate,
-                        flags,
-                    ),
-                    &mut self.sequence,
-                )
+                };
+                meta.discontinuity = chunk.discontinuity;
+                self.accumulator
+                    .push_chunk(chunk.samples, chunk.frames, meta, &mut self.sequence)
             })();
 
-            unsafe {
+            let release = unsafe {
                 self.runtime
                     .capture_client
                     .ReleaseBuffer(frames)
-                    .map_err(|err| map_hresult(err.code(), "IAudioCaptureClient::ReleaseBuffer"))?;
-            }
+                    .map_err(|err| map_hresult(err.code(), "IAudioCaptureClient::ReleaseBuffer"))
+            };
 
             packets.extend(process_result?);
+            release?;
+            remaining_frames = remaining_frames.saturating_sub(frames);
         }
 
-        estimate_batch_times(&mut packets);
-        Ok(packets)
+        Ok(())
     }
 }
 
@@ -666,6 +714,9 @@ fn init_runtime(
     }
     .map_err(|err| map_hresult(err.code(), "IAudioClient::Initialize"))?;
 
+    let buffer_frames = unsafe { audio_client.GetBufferSize() }
+        .map_err(|err| map_hresult(err.code(), "IAudioClient::GetBufferSize"))?;
+
     unsafe { audio_client.SetEventHandle(event_handle) }
         .map_err(|err| map_hresult(err.code(), "IAudioClient::SetEventHandle"))?;
 
@@ -683,6 +734,7 @@ fn init_runtime(
             audio_client,
             capture_client,
             native_format,
+            buffer_frames,
         },
         converter,
     ))
@@ -1142,6 +1194,42 @@ mod tests {
             Some(origin + Duration::from_millis(4))
         );
         assert_eq!(packets[0].metadata.device_position_frames, Some(14));
+    }
+
+    #[test]
+    fn flushing_emits_a_final_partial_packet_once_with_its_capture_time() {
+        let format = AudioFormat::new(48_000, 2);
+        let mut accumulator = PacketAccumulator::new(
+            AudioSourceKind::Microphone,
+            format,
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        let end = Instant::now();
+        let pcm: Vec<i16> = (0..1200).collect();
+        let mut sequence = 0;
+        let packets = accumulator
+            .push_chunk(
+                pcm.clone(),
+                600,
+                PendingMetadata {
+                    capture_time: Some(end),
+                    discontinuity: true,
+                    ..Default::default()
+                },
+                &mut sequence,
+            )
+            .unwrap();
+        assert_eq!(packets.len(), 1);
+        assert_eq!(packets[0].metadata.sequence, 1);
+        assert_eq!(packets[0].data, pcm[..960]);
+        let tail = accumulator.flush(&mut sequence).unwrap().unwrap();
+        assert_eq!(tail.frames, 120);
+        assert_eq!(tail.data, pcm[960..]);
+        assert_eq!(tail.metadata.sequence, 2);
+        assert!(!tail.metadata.discontinuity);
+        assert_eq!(tail.end_capture_time(), Some(end));
+        assert!(accumulator.flush(&mut sequence).unwrap().is_none());
     }
 
     #[test]

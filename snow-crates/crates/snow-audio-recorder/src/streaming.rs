@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -60,9 +60,15 @@ impl AudioStreamStats {
     }
 }
 
+#[derive(Clone, Copy)]
+enum StreamStop {
+    Drain(Instant),
+    Discard,
+}
+
 pub struct AudioStreamHandle {
     queue: Arc<StreamQueue<AudioEvent>>,
-    stop_flag: Arc<AtomicBool>,
+    stop_request: Arc<OnceLock<StreamStop>>,
     pause_flag: Arc<AtomicBool>,
     stats: Arc<AudioStreamStats>,
     join_handle: Option<JoinHandle<()>>,
@@ -94,12 +100,12 @@ impl AudioStreamHandle {
         }
         let buffer_depth = config.event_buffer_depth;
         let queue = Arc::new(StreamQueue::new(buffer_depth));
-        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_request = Arc::new(OnceLock::new());
         let pause_flag = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(AudioStreamStats::default());
 
         let worker_queue = Arc::clone(&queue);
-        let worker_stop = Arc::clone(&stop_flag);
+        let worker_stop = Arc::clone(&stop_request);
         let worker_pause = Arc::clone(&pause_flag);
         let worker_stats = Arc::clone(&stats);
         let worker_config = config.clone();
@@ -127,7 +133,7 @@ impl AudioStreamHandle {
 
         Ok(Self {
             queue,
-            stop_flag,
+            stop_request,
             pause_flag,
             stats,
             join_handle: Some(join_handle),
@@ -150,8 +156,7 @@ impl AudioStreamHandle {
         })
     }
 
-    fn stop_and_join_worker(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+    fn join_worker(&mut self) {
         if let Some(join_handle) = self.join_handle.take() {
             let _ = join_handle.join();
         }
@@ -174,7 +179,8 @@ impl AudioStreamHandle {
     }
 
     pub fn stop(&self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stop_request
+            .get_or_init(|| StreamStop::Drain(Instant::now()));
     }
 
     pub fn pause(&self) {
@@ -209,17 +215,28 @@ impl AudioStreamHandle {
         (fill as f64 / self.buffer_depth as f64).min(1.0)
     }
 
-    pub fn stop_and_drain(mut self) -> Vec<AudioEvent> {
-        self.stop_and_join_worker();
-        let drained = self.queue.drain();
-        self.queue.close();
-        drained
+    pub fn stop_and_drain(self) -> Vec<AudioEvent> {
+        self.stop_and_drain_at(Instant::now())
+    }
+
+    /// Preserve buffered input through the recorder's accepted stop boundary.
+    pub fn stop_and_drain_at(mut self, stopped_at: Instant) -> Vec<AudioEvent> {
+        let stop = *self
+            .stop_request
+            .get_or_init(|| StreamStop::Drain(stopped_at));
+        self.join_worker();
+        let mut events = self.queue.drain();
+        if let StreamStop::Drain(at) = stop {
+            events.retain_mut(|event| event.truncate_at(at));
+        }
+        events
     }
 }
 
 impl Drop for AudioStreamHandle {
     fn drop(&mut self) {
-        self.stop_and_join_worker();
+        let _ = self.stop_request.set(StreamStop::Discard);
+        self.join_worker();
         self.queue.close();
     }
 }
@@ -277,7 +294,7 @@ fn stream_loop(
     engine: &mut Box<dyn AudioRecorderEngine>,
     config: &AudioStreamConfig,
     queue: &StreamQueue<AudioEvent>,
-    stop: &AtomicBool,
+    stop: &OnceLock<StreamStop>,
     pause: &AtomicBool,
     stats: &AudioStreamStats,
 ) {
@@ -296,11 +313,12 @@ fn stream_loop_with_controls(
     engine: &mut Box<dyn AudioRecorderEngine>,
     config: &AudioStreamConfig,
     queue: &StreamQueue<AudioEvent>,
-    stop: &AtomicBool,
+    stop: &OnceLock<StreamStop>,
     pause: &AtomicBool,
     stats: &AudioStreamStats,
     control: &AudioControlHandle,
 ) {
+    let mut tail = Vec::new();
     let mut consecutive_errors = 0usize;
     let mut was_paused = false;
     let mut pause_started: Option<Instant> = None;
@@ -311,13 +329,13 @@ fn stream_loop_with_controls(
 
     loop {
         if config.cancellation.is_canceled() {
-            control.mark_stopped();
-            push_event_with_drop_notice(queue, stats, AudioEvent::Error(AudioError::Canceled));
             break;
         }
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
+        let drain_at = match stop.get() {
+            Some(StreamStop::Discard) => break,
+            Some(StreamStop::Drain(at)) => Some(*at),
+            None => None,
+        };
 
         let paused = pause.load(Ordering::Acquire);
         if paused {
@@ -327,7 +345,7 @@ fn stream_loop_with_controls(
                 push_event_with_drop_notice(queue, stats, AudioEvent::Paused { at: now });
                 was_paused = true;
             }
-            if !control.any_metering() {
+            if drain_at.is_none() && !control.any_metering() {
                 std::thread::sleep(Duration::from_millis(25));
                 continue;
             }
@@ -343,7 +361,10 @@ fn stream_loop_with_controls(
             pause_started = None;
         }
 
-        let polled = engine.poll(Duration::from_millis(100));
+        let polled = match drain_at {
+            Some(at) => Ok(EngineEvent::Events(engine.drain_pending(at))),
+            None => engine.poll(Duration::from_millis(100)),
+        };
         if config.cancellation.is_canceled() {
             continue;
         }
@@ -400,7 +421,13 @@ fn stream_loop_with_controls(
                             if !matches!(event, AudioEvent::Packet(_))
                                 || !pause.load(Ordering::Acquire)
                             {
-                                push_event_with_drop_notice(queue, stats, event);
+                                match stop.get() {
+                                    Some(StreamStop::Drain(at)) if event.truncate_at(*at) => {
+                                        tail.push(event)
+                                    }
+                                    Some(_) => {}
+                                    None => push_event_with_drop_notice(queue, stats, event),
+                                }
                             }
                         })
                         .is_err()
@@ -426,11 +453,18 @@ fn stream_loop_with_controls(
                 break;
             }
         }
+        if drain_at.is_some() && !config.cancellation.is_canceled() {
+            break;
+        }
     }
 
     control.mark_stopped();
-    push_event_with_drop_notice(queue, stats, AudioEvent::StreamEnded);
-    queue.close();
+    if config.cancellation.is_canceled() {
+        tail.clear();
+        emit_terminal_error(queue, stats, &AudioError::Canceled);
+    }
+    tail.push(AudioEvent::StreamEnded);
+    queue.close_with_tail(tail);
 }
 
 fn push_event_with_drop_notice(
@@ -524,33 +558,6 @@ mod tests {
     use crate::format::AudioFormat;
     use crate::packet::{AudioPacket, AudioPacketMetadata, AudioSourceKind};
 
-    struct ScriptedEngine {
-        cursor: usize,
-        events: Vec<EngineEvent>,
-    }
-
-    impl ScriptedEngine {
-        fn new(events: Vec<EngineEvent>) -> Self {
-            Self { cursor: 0, events }
-        }
-    }
-
-    impl AudioRecorderEngine for ScriptedEngine {
-        fn poll(&mut self, _timeout: Duration) -> AudioResult<EngineEvent> {
-            let idx = self.cursor;
-            self.cursor += 1;
-            if let Some(ev) = self.events.get(idx) {
-                match ev {
-                    EngineEvent::Idle => Ok(EngineEvent::Idle),
-                    EngineEvent::Events(events) => Ok(EngineEvent::Events(events.clone())),
-                }
-            } else {
-                std::thread::sleep(Duration::from_millis(5));
-                Ok(EngineEvent::Idle)
-            }
-        }
-    }
-
     fn packet(seq: u64) -> AudioPacket {
         AudioPacket {
             source: AudioSourceKind::System,
@@ -580,7 +587,7 @@ mod tests {
             &mut engine,
             &config,
             &queue,
-            &AtomicBool::new(false),
+            &OnceLock::new(),
             &AtomicBool::new(true),
             &AudioStreamStats::default(),
         );
@@ -592,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_during_poll_discards_late_packets() {
+    fn cancellation_during_poll_precedes_backlog_and_discards_late_packets() {
         struct CancelDuringPoll(snow_core::cancellation::CancellationToken);
         impl AudioRecorderEngine for CancelDuringPoll {
             fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
@@ -604,11 +611,12 @@ mod tests {
         let mut engine: Box<dyn AudioRecorderEngine> =
             Box::new(CancelDuringPoll(config.cancellation.clone()));
         let queue = StreamQueue::new(1);
+        queue.push(AudioEvent::Packet(packet(0)));
         stream_loop(
             &mut engine,
             &config,
             &queue,
-            &AtomicBool::new(false),
+            &OnceLock::new(),
             &AtomicBool::new(false),
             &AudioStreamStats::default(),
         );
@@ -616,30 +624,71 @@ mod tests {
             queue.try_recv(),
             Ok((AudioEvent::Error(AudioError::Canceled), _))
         ));
+        assert!(matches!(
+            queue.try_recv(),
+            Ok((AudioEvent::Packet(packet), _)) if packet.metadata.sequence == 0
+        ));
         assert!(matches!(queue.try_recv(), Ok((AudioEvent::StreamEnded, _))));
         assert!(queue.try_recv().is_err());
     }
 
     #[test]
     fn stop_and_drain_returns_tail_events() {
-        let engine = Box::new(ScriptedEngine::new(vec![EngineEvent::Events(vec![
-            AudioEvent::Packet(packet(1)),
-            AudioEvent::Packet(packet(2)),
-        ])]));
-
-        let config = AudioStreamConfig {
-            event_buffer_depth: 8,
-            ..AudioStreamConfig::default()
+        struct BackloggedEngine {
+            origin: Instant,
+            calls: u64,
+            entered: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl AudioRecorderEngine for BackloggedEngine {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                self.calls += 1;
+                if self.calls == 2 {
+                    self.entered.send(()).unwrap();
+                    self.release.recv().unwrap();
+                }
+                if self.calls <= 5 {
+                    let mut pcm = packet(self.calls);
+                    pcm.metadata.set_timing(
+                        Some(self.origin + Duration::from_millis(self.calls * 10)),
+                        None,
+                    );
+                    Ok(EngineEvent::Events(vec![AudioEvent::Packet(pcm)]))
+                } else {
+                    Ok(EngineEvent::Idle)
+                }
+            }
+        }
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let origin = Instant::now() - Duration::from_secs(1);
+        let engine = BackloggedEngine {
+            origin,
+            calls: 0,
+            entered,
+            release: resume,
         };
-
-        let handle = AudioStreamHandle::start(engine, config).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let tail = handle.stop_and_drain();
-
-        assert!(
-            tail.iter()
-                .any(|event| matches!(event, AudioEvent::Packet(_)))
-        );
+        let config = AudioStreamConfig {
+            event_buffer_depth: 1,
+            ..Default::default()
+        };
+        let handle = AudioStreamHandle::start(Box::new(engine), config).unwrap();
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Stop while the second poll is in flight. The first packet already fills the queue.
+        handle
+            .stop_request
+            .get_or_init(|| StreamStop::Drain(origin + Duration::from_millis(35)));
+        release.send(()).unwrap();
+        let events = handle.stop_and_drain();
+        assert!(matches!(events.last(), Some(AudioEvent::StreamEnded)));
+        let packets: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                AudioEvent::Packet(packet) => Some((packet.metadata.sequence, packet.frames)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(packets, [(1, 480), (2, 480), (3, 480), (4, 240)]);
     }
 
     #[test]
@@ -682,7 +731,7 @@ mod tests {
         struct MonitoringEngine {
             step: usize,
             pause: Arc<AtomicBool>,
-            stop: Arc<AtomicBool>,
+            stop: Arc<OnceLock<StreamStop>>,
             control: AudioControlHandle,
             queue: Arc<StreamQueue<AudioEvent>>,
         }
@@ -706,7 +755,7 @@ mod tests {
                         Ok(EngineEvent::Idle)
                     }
                     3 => {
-                        self.stop.store(true, Ordering::Release);
+                        let _ = self.stop.set(StreamStop::Discard);
                         Ok(EngineEvent::Idle)
                     }
                     _ => panic!("monitor worker did not stop"),
@@ -714,7 +763,7 @@ mod tests {
             }
         }
         let pause = Arc::new(AtomicBool::new(true));
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(OnceLock::new());
         let queue = Arc::new(StreamQueue::new(4));
         let control = AudioControlHandle::new();
         control.set_gain_db(AudioSourceKind::System, -6).unwrap();
@@ -755,7 +804,7 @@ mod tests {
     #[test]
     fn silent_ready_backend_is_distinct_from_unavailable_source() {
         struct SilentEngine {
-            stop: Arc<AtomicBool>,
+            stop: Arc<OnceLock<StreamStop>>,
             control: AudioControlHandle,
             calls: usize,
         }
@@ -775,14 +824,14 @@ mod tests {
                         levels.microphone.status,
                         crate::AudioSourceStatus::Unavailable
                     );
-                    self.stop.store(true, Ordering::Release);
+                    let _ = self.stop.set(StreamStop::Discard);
                 }
                 self.calls += 1;
                 Ok(EngineEvent::Idle)
             }
         }
         let control = AudioControlHandle::new();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(OnceLock::new());
         let mut engine: Box<dyn AudioRecorderEngine> = Box::new(SilentEngine {
             stop: stop.clone(),
             control: control.clone(),

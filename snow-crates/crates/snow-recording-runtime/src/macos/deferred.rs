@@ -246,6 +246,9 @@ pub(crate) fn run_capture(
         .div_ceil(1_000_000)
         .max(1) as u64;
     recording.freeze_source(stop);
+    if let Some(audio) = &audio {
+        audio.stop_at(stop);
+    }
     if let Some(webcam) = webcam {
         webcam.finish(duration_ms);
     }

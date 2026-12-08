@@ -33,20 +33,10 @@ impl NativeAudioFormat {
     }
 }
 
-pub(crate) trait Resampler {
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>);
-}
-
-pub(crate) enum ResamplerKind {
-    WindowedSinc(WindowedSincResampler),
-}
-
-impl Resampler for ResamplerKind {
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        match self {
-            Self::WindowedSinc(inner) => inner.process(input, out),
-        }
-    }
+pub(crate) struct ConvertedChunk {
+    pub samples: Vec<i16>,
+    pub frames: u32,
+    pub discontinuity: bool,
 }
 
 pub(crate) struct AudioConverter {
@@ -55,41 +45,51 @@ pub(crate) struct AudioConverter {
     f32_buffer: Vec<f32>,
     channel_buffer: Vec<f32>,
     resample_buffer: Vec<f32>,
-    i16_buffer: Vec<i16>,
-    output_buffer: Vec<i16>,
-    resampler: Option<ResamplerKind>,
+    resampler: Option<WindowedSincResampler>,
+    pending_discontinuity: bool,
 }
 
 impl AudioConverter {
     pub fn new(input: NativeAudioFormat, output: AudioFormat) -> AudioResult<Self> {
-        let resampler = if input.sample_rate == output.sample_rate {
-            None
-        } else {
-            Some(ResamplerKind::WindowedSinc(WindowedSincResampler::new(
-                input.sample_rate,
-                output.sample_rate,
-                output.channels,
-            )))
-        };
-        Self::with_resampler(input, output, resampler)
-    }
-
-    pub fn with_resampler(
-        input: NativeAudioFormat,
-        output: AudioFormat,
-        resampler: Option<ResamplerKind>,
-    ) -> AudioResult<Self> {
         output.validate()?;
+        let resampler = (input.sample_rate != output.sample_rate).then(|| {
+            WindowedSincResampler::new(input.sample_rate, output.sample_rate, output.channels)
+        });
         Ok(Self {
             input,
             output,
             f32_buffer: Vec::new(),
             channel_buffer: Vec::new(),
             resample_buffer: Vec::new(),
-            i16_buffer: Vec::new(),
-            output_buffer: Vec::new(),
             resampler,
+            pending_discontinuity: false,
         })
+    }
+
+    pub fn convert_capture_chunk(
+        &mut self,
+        input_bytes: &[u8],
+        input_frames: u32,
+        discontinuity: bool,
+    ) -> AudioResult<Option<ConvertedChunk>> {
+        if discontinuity {
+            if let Some(filter) = &mut self.resampler {
+                filter.reset();
+            }
+            self.pending_discontinuity = true;
+        }
+        let samples = self.convert_chunk(input_bytes, input_frames)?;
+        // A short first block may only seed the filter. Keep the gap for the first output.
+        if samples.is_empty() {
+            return Ok(None);
+        }
+        let frames = u32::try_from(samples.len() / usize::from(self.output.channels))
+            .map_err(|_| AudioError::BufferOverflow)?;
+        Ok(Some(ConvertedChunk {
+            samples,
+            frames,
+            discontinuity: std::mem::take(&mut self.pending_discontinuity),
+        }))
     }
 
     pub fn convert_chunk(
@@ -103,7 +103,7 @@ impl AudioConverter {
         if input_bytes.len() < required {
             return Err(AudioError::BufferOverflow);
         }
-        self.output_buffer.clear();
+        let mut output = Vec::new();
         if input_frames == 0 {
             return Ok(Vec::new());
         }
@@ -115,30 +115,28 @@ impl AudioConverter {
                         input_bytes,
                         input_frames,
                         self.input.channels,
-                        &mut self.i16_buffer,
+                        &mut output,
                     )?;
 
-                    self.output_buffer.extend_from_slice(&self.i16_buffer);
-
-                    return Ok(std::mem::take(&mut self.output_buffer));
+                    return Ok(output);
                 }
                 NativeSampleFormat::F32 if self.input.channels == self.output.channels => {
                     quantize_f32_bytes_to_i16(
                         input_bytes,
                         input_frames,
                         self.input.channels,
-                        &mut self.output_buffer,
+                        &mut output,
                     )?;
-                    return Ok(std::mem::take(&mut self.output_buffer));
+                    return Ok(output);
                 }
                 NativeSampleFormat::I32 if self.input.channels == self.output.channels => {
                     quantize_i32_bytes_to_i16(
                         input_bytes,
                         input_frames,
                         self.input.channels,
-                        &mut self.output_buffer,
+                        &mut output,
                     )?;
-                    return Ok(std::mem::take(&mut self.output_buffer));
+                    return Ok(output);
                 }
                 _ => {}
             }
@@ -167,8 +165,8 @@ impl AudioConverter {
             &self.channel_buffer
         };
 
-        quantize_f32_samples_to_i16(output_samples, &mut self.output_buffer);
-        Ok(std::mem::take(&mut self.output_buffer))
+        quantize_f32_samples_to_i16(output_samples, &mut output);
+        Ok(output)
     }
 }
 
@@ -535,6 +533,12 @@ impl WindowedSincResampler {
             .collect()
     }
 
+    fn reset(&mut self) {
+        self.input_buffer.clear();
+        self.start_sample = 0;
+        self.position_in_frames = Self::HALF_TAPS as f64;
+    }
+
     fn seed_history_if_needed(&mut self, input: &[f32], channels: usize) {
         if !self.input_buffer.is_empty() || input.len() < channels {
             return;
@@ -563,9 +567,7 @@ impl WindowedSincResampler {
             self.start_sample = 0;
         }
     }
-}
 
-impl Resampler for WindowedSincResampler {
     fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         let channels = usize::from(self.channels);
         if channels == 0 {
@@ -720,6 +722,55 @@ mod tests {
         resampler.process(&second, &mut out);
         assert!(!out.is_empty());
         assert!(resampler.start_sample >= prior_start);
+    }
+
+    #[test]
+    fn resampling_a_capture_gap_keeps_pre_gap_audio_out_of_silence() {
+        for input_rate in [44_100, 96_000] {
+            let mut converter = AudioConverter::new(
+                NativeAudioFormat {
+                    sample_rate: input_rate,
+                    channels: 1,
+                    sample_format: NativeSampleFormat::F32,
+                },
+                AudioFormat::new(48_000, 2),
+            )
+            .unwrap();
+            let before = converter
+                .convert_capture_chunk(&f32_bytes(&[0.75; 256]), 256, false)
+                .unwrap()
+                .unwrap();
+            assert!(!before.discontinuity && before.samples.iter().any(|&s| s > 20_000));
+
+            let after = converter
+                .convert_capture_chunk(&f32_bytes(&[0.0; 256]), 256, true)
+                .unwrap()
+                .unwrap();
+            assert!(after.discontinuity);
+            assert_eq!(
+                after.samples.iter().copied().map(i16::unsigned_abs).max(),
+                Some(0)
+            );
+
+            let partial = converter
+                .convert_capture_chunk(&f32_bytes(&[0.5]), 1, true)
+                .unwrap();
+            assert!(partial.is_none());
+            for expected_gap in [true, false] {
+                let chunk = converter
+                    .convert_capture_chunk(&f32_bytes(&[0.5; 256]), 256, false)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(chunk.discontinuity, expected_gap);
+                assert_eq!(chunk.frames as usize * 2, chunk.samples.len());
+                assert!(
+                    chunk
+                        .samples
+                        .iter()
+                        .all(|&s| (16_380..=16_386).contains(&s))
+                );
+            }
+        }
     }
 
     #[test]

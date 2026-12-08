@@ -13,6 +13,10 @@ pub mod session;
 pub mod streaming;
 pub mod timeline;
 
+/// Maximum delivery delay a live recording allows an active audio source, including
+/// a batched native callback and scheduling jitter. The same bound applies at Stop.
+pub const MAX_AUDIO_DELIVERY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
 pub use backend::AudioBackendKind;
 pub use control::{
     AudioControlHandle, AudioLevelSnapshot, AudioLevelsSnapshot, AudioSourceStatus, MAX_GAIN_DB,

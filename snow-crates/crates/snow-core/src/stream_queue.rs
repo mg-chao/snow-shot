@@ -9,17 +9,21 @@ struct QueueState<E> {
     closed: bool,
     data_events: VecDeque<E>,
     control_events: VecDeque<E>,
+    terminal_events: std::vec::IntoIter<E>,
 }
 
 impl<E> QueueState<E> {
     fn is_empty(&self) -> bool {
-        self.control_events.is_empty() && self.data_events.is_empty()
+        self.control_events.is_empty()
+            && self.data_events.is_empty()
+            && self.terminal_events.len() == 0
     }
 
     fn pop_next(&mut self) -> Option<E> {
         self.control_events
             .pop_front()
             .or_else(|| self.data_events.pop_front())
+            .or_else(|| self.terminal_events.next())
     }
 
     fn pop_next_with_data_len(&mut self) -> Option<(E, usize)> {
@@ -31,7 +35,7 @@ impl<E> QueueState<E> {
     }
 
     fn total_len(&self) -> usize {
-        self.control_events.len() + self.data_events.len()
+        self.control_events.len() + self.data_events.len() + self.terminal_events.len()
     }
 }
 
@@ -55,6 +59,7 @@ impl<E: StreamEvent> StreamQueue<E> {
                 closed: false,
                 data_events: VecDeque::with_capacity(depth),
                 control_events: VecDeque::new(),
+                terminal_events: Default::default(),
             }),
             cv: Condvar::new(),
         }
@@ -153,11 +158,23 @@ impl<E: StreamEvent> StreamQueue<E> {
         self.cv.notify_all();
     }
 
+    /// Append a finite terminal batch in order after previously queued events.
+    /// The producer has finished, so admitting this tail cannot grow a live backlog.
+    pub fn close_with_tail(&self, tail: Vec<E>) {
+        let mut guard = self.state.lock().unwrap();
+        if !guard.closed {
+            guard.terminal_events = tail.into_iter();
+            guard.closed = true;
+            self.cv.notify_all();
+        }
+    }
+
     pub fn drain(&self) -> Vec<E> {
         let mut guard = self.state.lock().unwrap();
         let mut drained = Vec::with_capacity(guard.total_len());
         drained.extend(guard.control_events.drain(..));
         drained.extend(guard.data_events.drain(..));
+        drained.extend(guard.terminal_events.by_ref());
         drained
     }
 }
@@ -188,6 +205,21 @@ mod tests {
         fn timestamp(&self) -> Option<&StreamTimestamp> {
             None
         }
+    }
+
+    #[test]
+    fn closing_tail_follows_queued_events_without_evicting_live_data() {
+        let queue = StreamQueue::new(1);
+        queue.push(TestEvent::Data(()));
+        queue.close_with_tail(vec![TestEvent::Data(()), TestEvent::Control("ended")]);
+        assert!(queue.push(TestEvent::Data(())).dropped.is_some());
+        assert!(matches!(queue.try_recv(), Ok((TestEvent::Data(()), 0))));
+        let tail = queue.drain();
+        assert!(matches!(
+            tail.as_slice(),
+            [TestEvent::Data(()), TestEvent::Control("ended")]
+        ));
+        assert!(queue.recv().is_err());
     }
 
     #[test]

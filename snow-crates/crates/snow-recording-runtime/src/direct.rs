@@ -82,7 +82,10 @@ pub(crate) mod audio_only;
 const AUDIO_SAMPLE_RATE: u32 = 48_000;
 const AUDIO_CHANNELS: u16 = 2;
 const AUDIO_SLOT_MS: u64 = 10;
-const AUDIO_JITTER_MS: u64 = 100;
+const AUDIO_SLOT_FRAMES: u64 = AUDIO_SAMPLE_RATE as u64 * AUDIO_SLOT_MS / 1_000;
+static SILENT_AUDIO_SLOT: [i16; AUDIO_SLOT_FRAMES as usize * AUDIO_CHANNELS as usize] =
+    [0; AUDIO_SLOT_FRAMES as usize * AUDIO_CHANNELS as usize];
+const AUDIO_FUTURE_TOLERANCE_MS: u64 = 100;
 // Absorb ordinary UI transitions during encoder stalls without an unbounded
 // backlog. Stop and teardown are admitted independently of this queue.
 const CONTROL_QUEUE_DEPTH: usize = 64;
@@ -2278,7 +2281,7 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
         .div_ceil(1_000_000)
         .max(1)
         .min(u128::from(u64::MAX)) as u64;
-    let report = encoder.finish_at_duration_ms(endpoint, duration_ms, cancellation)?;
+    let report = encoder.finish_at_duration_ms(endpoint, duration_ms, final_at, cancellation)?;
     #[cfg(windows)]
     let report = {
         let mut report = report;
@@ -2498,6 +2501,20 @@ struct AudioMixSlot {
     microphone: Option<Vec<i16>>,
 }
 
+impl AudioMixSlot {
+    fn into_mixed(self) -> Option<Vec<i16>> {
+        match (self.system, self.microphone) {
+            (Some(mut system), Some(microphone)) => {
+                for (sample, other) in system.iter_mut().zip(microphone) {
+                    *sample = sample.saturating_add(other);
+                }
+                Some(system)
+            }
+            (system, microphone) => system.or(microphone),
+        }
+    }
+}
+
 #[derive(Default)]
 struct LiveAudioTrack {
     timeline: PcmTimeline,
@@ -2507,8 +2524,6 @@ struct LiveAudioTrack {
 pub(crate) struct LiveAudioMixer {
     enabled_system: bool,
     enabled_microphone: bool,
-    slot_frames: u64,
-    jitter_frames: u64,
     next_slot: u64,
     slots: BTreeMap<u64, AudioMixSlot>,
     dropped_frames: u64,
@@ -2523,8 +2538,6 @@ impl LiveAudioMixer {
         Self {
             enabled_system,
             enabled_microphone,
-            slot_frames: u64::from(AUDIO_SAMPLE_RATE) * AUDIO_SLOT_MS / 1_000,
-            jitter_frames: u64::from(AUDIO_SAMPLE_RATE) * AUDIO_JITTER_MS / 1_000,
             next_slot: 0,
             slots: BTreeMap::new(),
             dropped_frames: 0,
@@ -2600,13 +2613,13 @@ impl LiveAudioMixer {
         // or video encoding can stall that worker, leaving next_slot behind valid queued
         // packets. Bound future timestamps against the recording clock, not encoder progress.
         let maximum_slot = (duration_to_frames_round(active_elapsed, AUDIO_SAMPLE_RATE)
-            / self.slot_frames)
-            .saturating_add(self.jitter_frames.div_ceil(self.slot_frames))
+            / AUDIO_SLOT_FRAMES)
+            .saturating_add(AUDIO_FUTURE_TOLERANCE_MS.div_ceil(AUDIO_SLOT_MS))
             .saturating_add(2);
-        self.next_slot.saturating_mul(self.slot_frames)
+        self.next_slot.saturating_mul(AUDIO_SLOT_FRAMES)
             ..maximum_slot
                 .saturating_add(1)
-                .saturating_mul(self.slot_frames)
+                .saturating_mul(AUDIO_SLOT_FRAMES)
     }
 
     fn insert_samples(
@@ -2634,10 +2647,10 @@ impl LiveAudioMixer {
         track.written_until = end;
 
         while frame < end {
-            let slot_index = frame / self.slot_frames;
-            let frame_in_slot = frame % self.slot_frames;
-            let take = (self.slot_frames - frame_in_slot).min(end - frame);
-            let slot_samples = self.slot_frames as usize * channels;
+            let slot_index = frame / AUDIO_SLOT_FRAMES;
+            let frame_in_slot = frame % AUDIO_SLOT_FRAMES;
+            let take = (AUDIO_SLOT_FRAMES - frame_in_slot).min(end - frame);
+            let slot_samples = AUDIO_SLOT_FRAMES as usize * channels;
             let source_offset = (frame - start_frame) as usize * channels;
             let destination_offset = frame_in_slot as usize * channels;
             let sample_count = take as usize * channels;
@@ -2652,6 +2665,23 @@ impl LiveAudioMixer {
                 .copy_from_slice(&data[source_offset..source_offset + sample_count]);
             frame += take;
         }
+    }
+
+    fn ready_through(&self, now_frame: u64) -> u64 {
+        // Each track accepts samples in order. A complete slot can be committed
+        // immediately. A missing source can hold it only until the delivery deadline.
+        let mut complete = now_frame;
+        if self.enabled_system {
+            complete = complete.min(self.system.written_until);
+        }
+        if self.enabled_microphone {
+            complete = complete.min(self.microphone.written_until);
+        }
+        let max_wait = duration_to_frames_round(
+            snow_audio_recorder::MAX_AUDIO_DELIVERY_DELAY,
+            AUDIO_SAMPLE_RATE,
+        );
+        complete.max(now_frame.saturating_sub(max_wait))
     }
 
     pub(crate) fn emit_ready(
@@ -2679,11 +2709,11 @@ impl LiveAudioMixer {
         let release_frame = if flush {
             active_frame
         } else {
-            active_frame.saturating_sub(self.jitter_frames)
+            self.ready_through(active_frame)
         };
         loop {
-            let slot_start = self.next_slot.saturating_mul(self.slot_frames);
-            let slot_end = slot_start.saturating_add(self.slot_frames);
+            let slot_start = self.next_slot.saturating_mul(AUDIO_SLOT_FRAMES);
+            let slot_end = slot_start.saturating_add(AUDIO_SLOT_FRAMES);
             let ready = if flush {
                 slot_start < release_frame
             } else {
@@ -2695,24 +2725,25 @@ impl LiveAudioMixer {
             let slot_index = self.next_slot;
             let slot = self.slots.remove(&slot_index).unwrap_or_default();
             let sample_count = (if flush {
-                self.slot_frames
-                    .min(release_frame.saturating_sub(slot_start))
+                AUDIO_SLOT_FRAMES.min(release_frame.saturating_sub(slot_start))
             } else {
-                self.slot_frames
+                AUDIO_SLOT_FRAMES
             }) as usize
                 * usize::from(AUDIO_CHANNELS);
             let timestamp_ms = slot_index.saturating_mul(AUDIO_SLOT_MS);
+            let mut emit_track = |id: &str, samples: Option<Vec<i16>>| {
+                let pcm = samples.as_deref().unwrap_or(&SILENT_AUDIO_SLOT);
+                emit(id, timestamp_ms, &pcm[..sample_count])
+            };
             if mixed {
-                emit("mixed", timestamp_ms, &mix_audio_slot(slot, sample_count))?;
+                emit_track("mixed", slot.into_mixed())?;
             } else {
                 for (id, enabled, samples) in [
                     ("system", self.enabled_system, slot.system),
                     ("microphone", self.enabled_microphone, slot.microphone),
                 ] {
                     if enabled {
-                        let mut samples = samples.unwrap_or_default();
-                        samples.resize(sample_count, 0);
-                        emit(id, timestamp_ms, &samples)?;
+                        emit_track(id, samples)?;
                     }
                 }
             }
@@ -2720,18 +2751,6 @@ impl LiveAudioMixer {
         }
         Ok(())
     }
-}
-
-fn mix_audio_slot(slot: AudioMixSlot, sample_count: usize) -> Vec<i16> {
-    let mut mixed = vec![0i16; sample_count];
-    for source in [slot.system, slot.microphone].into_iter().flatten() {
-        for (destination, sample) in mixed.iter_mut().zip(source) {
-            *destination = i32::from(*destination)
-                .saturating_add(i32::from(sample))
-                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-        }
-    }
-    mixed
 }
 
 fn drain_audio_events(
@@ -5526,6 +5545,36 @@ mod tests {
         assert_eq!(rgba, expected);
     }
 
+    fn mix_audio_slot(slot: AudioMixSlot, sample_count: usize) -> Vec<i16> {
+        slot.into_mixed().as_deref().unwrap_or(&SILENT_AUDIO_SLOT)[..sample_count].to_vec()
+    }
+
+    #[test]
+    fn mix_audio_slot_reuses_pcm_and_handles_partial_slots() {
+        for (system, microphone, expected) in [
+            (None, None, [0, 0]),
+            (Some(vec![20, -30, 77]), None, [20, -30]),
+            (None, Some(vec![40, 30, 88]), [40, 30]),
+            (
+                Some(vec![i16::MAX, i16::MIN, 0]),
+                Some(vec![1, -1, 10]),
+                [i16::MAX, i16::MIN],
+            ),
+        ] {
+            let slot = AudioMixSlot { system, microphone };
+            let buffer = slot
+                .system
+                .as_deref()
+                .or(slot.microphone.as_deref())
+                .unwrap_or(&SILENT_AUDIO_SLOT)
+                .as_ptr();
+            let mixed = slot.into_mixed();
+            let mixed = &mixed.as_deref().unwrap_or(&SILENT_AUDIO_SLOT)[..2];
+            assert_eq!(mixed, expected);
+            assert_eq!(mixed.as_ptr(), buffer);
+        }
+    }
+
     #[test]
     fn live_audio_mixer_preserves_backlog_after_recording_worker_stalls() {
         // Overlay composition/encoding can delay the consumer while capture continues.
@@ -5821,6 +5870,146 @@ mod tests {
         let tail = mixer.slots[&1].system.as_deref().unwrap();
         assert_eq!(&tail[..480], &samples[480..]);
         assert_eq!(&tail[480..], &[0; 480]);
+    }
+
+    #[test]
+    fn live_audio_mixer_preserves_late_microphone_blocks_alongside_system_audio() {
+        // A 48 kHz input tap delivers 100 ms of PCM plus device and scheduling latency.
+        // The mixer wakes every 10 ms and may already have system audio for those slots.
+        const BLOCKS: u64 = 8;
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        let microphone: Vec<i16> = (0..BLOCKS * 4800)
+            .flat_map(|i| {
+                let level = (i % 997) as i16 - 498;
+                [level, -level]
+            })
+            .collect();
+        let system = [11i16, 22].repeat(480);
+        for mixed in [false, true] {
+            let mut mixer = LiveAudioMixer::new(true, true);
+            let mut tracks = BTreeMap::<String, Vec<i16>>::new();
+            let mut emit = |id: &str, ms: u64, pcm: &[i16]| {
+                let track = tracks.entry(id.to_owned()).or_default();
+                assert_eq!(track.len() as u64, ms * 48 * 2);
+                track.extend_from_slice(pcm);
+                Ok(())
+            };
+            for tick in 1..=BLOCKS * 10 + 2 {
+                let elapsed = Duration::from_millis(tick * 10);
+                let now = origin + elapsed;
+                if tick <= BLOCKS * 10 {
+                    mixer.insert_packet_at(
+                        test_audio_packet(AudioSourceKind::System, now, tick, system.clone()),
+                        &clock,
+                        now,
+                    );
+                }
+                if tick >= 12 && tick % 10 == 2 {
+                    let end = (tick / 10) as usize * 9600;
+                    let packet = test_audio_packet(
+                        AudioSourceKind::Microphone,
+                        now - Duration::from_millis(20),
+                        tick / 10,
+                        microphone[end - 9600..end].to_vec(),
+                    );
+                    mixer.insert_packet_at(packet, &clock, now);
+                }
+                mixer
+                    .emit_ready_with(elapsed, false, mixed, &mut emit)
+                    .unwrap();
+            }
+            mixer
+                .emit_ready_with(Duration::from_millis(BLOCKS * 100), true, mixed, emit)
+                .unwrap();
+            assert_eq!(mixer.dropped_frames, 0);
+            let system_track = system.repeat(BLOCKS as usize * 10);
+            if mixed {
+                let expected = microphone
+                    .iter()
+                    .zip(system_track)
+                    .map(|(mic, sys)| mic + sys);
+                assert!(tracks["mixed"].iter().copied().eq(expected));
+            } else {
+                assert!(tracks["microphone"] == microphone);
+                assert!(tracks["system"] == system_track);
+            }
+        }
+    }
+
+    #[test]
+    fn live_audio_mixer_keeps_batched_ten_ms_packets_from_either_endpoint() {
+        // A delayed WASAPI wake can deliver many individually timestamped packets at once.
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
+            let mut mixer = LiveAudioMixer::new(
+                source == AudioSourceKind::System,
+                source == AudioSourceKind::Microphone,
+            );
+            let mut output = Vec::new();
+            for tick in 1..=48 {
+                let elapsed = Duration::from_millis(tick * 10);
+                if tick % 16 == 0 {
+                    for seq in tick - 15..=tick {
+                        let end = origin + Duration::from_millis(seq * 10);
+                        let data = [seq as i16, -(seq as i16)].repeat(480);
+                        mixer.insert_packet_at(
+                            test_audio_packet(source, end, seq, data),
+                            &clock,
+                            origin + elapsed,
+                        );
+                    }
+                }
+                mixer
+                    .emit_ready_with(elapsed, false, true, |_, _, pcm| {
+                        output.extend_from_slice(pcm);
+                        Ok(())
+                    })
+                    .unwrap();
+            }
+            assert_eq!(mixer.dropped_frames, 0, "{source:?}");
+            assert_eq!(output.len(), 48 * 960);
+            for (index, frame) in output.chunks_exact(2).enumerate() {
+                let seq = (index / 480 + 1) as i16;
+                assert_eq!(frame, [seq, -seq], "{source:?} frame {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn live_audio_mixer_releases_system_audio_when_the_microphone_stalls() {
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        let mut mixer = LiveAudioMixer::new(true, true);
+        let mut output = Vec::new();
+        for tick in 1..=60 {
+            let elapsed = Duration::from_millis(tick * 10);
+            let now = origin + elapsed;
+            mixer.insert_packet_at(
+                test_audio_packet(AudioSourceKind::System, now, tick, vec![100; 960]),
+                &clock,
+                now,
+            );
+            if tick == 1 {
+                mixer.insert_packet_at(
+                    test_audio_packet(AudioSourceKind::Microphone, now, tick, vec![200; 960]),
+                    &clock,
+                    now,
+                );
+            }
+            mixer
+                .emit_ready_with(elapsed, false, true, |_, _, pcm| {
+                    output.extend_from_slice(pcm);
+                    Ok(())
+                })
+                .unwrap();
+            if tick == 1 {
+                assert_eq!(output, [300; 960]);
+            }
+        }
+        assert_eq!(output.len(), 10 * 960);
+        assert!(output[960..].iter().all(|&sample| sample == 100));
     }
 
     #[test]

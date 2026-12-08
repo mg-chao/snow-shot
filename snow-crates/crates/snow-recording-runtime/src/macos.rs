@@ -396,20 +396,22 @@ impl NativeRecordingSession {
             }
         }
     }
+    fn accept_audio_event(&mut self, event: AudioEvent) -> Result<()> {
+        if let AudioEvent::Error(error) = event {
+            return Err(ScreenRecorderError::Audio(error));
+        }
+        if !self.paused
+            && let Some(gap) = audio_discontinuity(&event, &self.clock, &mut self.audio_ends)?
+        {
+            self.media.discontinuities.push(gap);
+        }
+        process_audio_event(event, &self.clock, self.paused, self.mixer.as_mut());
+        Ok(())
+    }
+
     fn drain_audio(&mut self, flush: bool) -> Result<()> {
-        if let Some(audio) = &self.audio {
-            while let Ok(event) = audio.try_recv() {
-                if let AudioEvent::Error(error) = event {
-                    return Err(ScreenRecorderError::Audio(error));
-                }
-                if !self.paused
-                    && let Some(discontinuity) =
-                        audio_discontinuity(&event, &self.clock, &mut self.audio_ends)?
-                {
-                    self.media.discontinuities.push(discontinuity);
-                }
-                process_audio_event(event, &self.clock, self.paused, self.mixer.as_mut());
-            }
+        while let Some(event) = self.audio.as_ref().and_then(|audio| audio.try_recv().ok()) {
+            self.accept_audio_event(event)?;
         }
         if let Some(mixer) = &mut self.mixer {
             mixer.emit_ready(
@@ -736,21 +738,17 @@ impl NativeRecordingSession {
         self.accepted_follow_sample = frame.follow_sample;
         Ok(NativeRecordingEvent::Frame { pts })
     }
-    fn prepare_finish(&mut self) -> Result<u64> {
+    fn prepare_finish(&mut self, stop: Instant) -> Result<u64> {
         self.effects.take();
         if self.config.capture.cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
-        let stop = Instant::now();
         self.clock.controller().mark_pause(stop);
         self.capture.release_capture_access();
         self.video_schedule.clear();
         if let Some(audio) = self.audio.take() {
-            for event in audio.stop_and_drain() {
-                if let AudioEvent::Error(error) = event {
-                    return Err(ScreenRecorderError::Audio(error));
-                }
-                process_audio_event(event, &self.clock, self.paused, self.mixer.as_mut());
+            for event in audio.stop_and_drain_at(stop) {
+                self.accept_audio_event(event)?;
             }
         }
         self.drain_audio(true)?;
@@ -767,10 +765,13 @@ impl NativeRecordingSession {
             .map_err(ScreenRecorderError::InvalidConfig)?;
         Ok(duration_ms)
     }
-    pub fn finish(mut self) -> Result<NativeRecordingReport> {
+    pub fn finish(self) -> Result<NativeRecordingReport> {
+        self.finish_at(Instant::now())
+    }
+    pub(super) fn finish_at(mut self, stop: Instant) -> Result<NativeRecordingReport> {
         self._webcam_capture.stop();
         let end = self
-            .prepare_finish()
+            .prepare_finish(stop)
             .map_err(|error| self.preserve_failure(error))?;
         let encoder = finish_recording_output(
             self.encoder,

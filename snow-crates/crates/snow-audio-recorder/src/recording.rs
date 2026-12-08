@@ -1,10 +1,10 @@
 use std::fs::{File, create_dir_all};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use snow_core::recording_clock::RecordingClock;
 use snow_media::time::{ClockDomain, MediaTime};
@@ -163,7 +163,7 @@ pub struct AudioRecordingArtifact {
 }
 
 pub struct AudioRecordingSession {
-    stop_flag: Arc<AtomicBool>,
+    stopped_at: Arc<OnceLock<Instant>>,
     pause_flag: Arc<AtomicBool>,
     join_handle: Option<JoinHandle<AudioResult<AudioRecordingArtifact>>>,
 }
@@ -184,9 +184,9 @@ impl AudioRecordingSession {
         let session = AudioSession::new()?;
         let stream_config = build_stream_config(&config);
         let stream = session.start_streaming_with_controls(stream_config, audio_control)?;
-        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stopped_at = Arc::new(OnceLock::new());
         let pause_flag = Arc::new(AtomicBool::new(false));
-        let worker_stop = Arc::clone(&stop_flag);
+        let worker_stop = Arc::clone(&stopped_at);
         let worker_pause = Arc::clone(&pause_flag);
 
         let join_handle = std::thread::Builder::new()
@@ -202,7 +202,7 @@ impl AudioRecordingSession {
             })?;
 
         Ok(Self {
-            stop_flag,
+            stopped_at,
             pause_flag,
             join_handle: Some(join_handle),
         })
@@ -219,8 +219,14 @@ impl AudioRecordingSession {
         self.pause_flag.store(false, Ordering::Release);
     }
 
+    /// Freeze audio admission when the controller accepts Stop. Finalization can
+    /// join this worker later while video and input finish on their own timelines.
+    pub fn stop_at(&self, at: Instant) {
+        let _ = self.stopped_at.set(at);
+    }
+
     pub fn finish(mut self) -> AudioResult<AudioRecordingArtifact> {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stopped_at.get_or_init(Instant::now);
         let handle = self.join_handle.take().ok_or(AudioError::WorkerDead)?;
         handle.join().map_err(|_| {
             AudioError::platform(anyhow::anyhow!("audio recording worker thread panicked"))
@@ -230,7 +236,7 @@ impl AudioRecordingSession {
 
 impl Drop for AudioRecordingSession {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stopped_at.get_or_init(Instant::now);
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
@@ -283,46 +289,32 @@ fn run_audio_recording_worker(
     stream: crate::streaming::AudioStreamHandle,
     config: AudioRecordingConfig,
     clock: RecordingClock,
-    stop_flag: Arc<AtomicBool>,
+    stopped_at: Arc<OnceLock<Instant>>,
     pause_flag: Arc<AtomicBool>,
 ) -> AudioResult<AudioRecordingArtifact> {
     let format = AudioFormat::new(config.sample_rate_hz, config.channels);
     let mut writers = RecordingTrackWriters::new(&config, format)?;
-    let mut stream = Some(stream);
-
-    loop {
-        if stop_flag.load(Ordering::Acquire) {
-            if let Some(stream) = stream.take() {
-                let drained = stream.stop_and_drain();
-                process_audio_events(&mut writers, &clock, drained)?;
-            }
-            break;
+    let stop = loop {
+        if let Some(at) = stopped_at.get() {
+            break *at;
         }
-
-        if let Some(handle) = stream.as_ref() {
-            if pause_flag.load(Ordering::Acquire) {
-                handle.pause();
-            } else {
-                handle.resume();
-            }
+        if pause_flag.load(Ordering::Acquire) {
+            stream.pause();
+        } else {
+            stream.resume();
         }
-
-        let Some(handle) = stream.as_ref() else {
-            break;
-        };
-
-        match handle.recv_timeout(Duration::from_millis(25)) {
-            Ok(event) => process_audio_event(&mut writers, &clock, event)?,
-            Err(crate::error::RecvTimeoutError::Timeout) => {}
-            Err(crate::error::RecvTimeoutError::Closed) => {
-                if let Some(stream) = stream.take() {
-                    let drained = stream.stop_and_drain();
-                    process_audio_events(&mut writers, &clock, drained)?;
+        match stream.recv_timeout(Duration::from_millis(25)) {
+            Ok(mut event) => {
+                // Stop can arrive while the writer is waiting for its next packet.
+                if stopped_at.get().is_none_or(|&at| event.truncate_at(at)) {
+                    process_audio_event(&mut writers, &clock, event)?;
                 }
-                break;
             }
+            Err(crate::error::RecvTimeoutError::Timeout) => {}
+            Err(crate::error::RecvTimeoutError::Closed) => break Instant::now(),
         }
-    }
+    };
+    process_audio_events(&mut writers, &clock, stream.stop_and_drain_at(stop))?;
 
     writers.finish()
 }
@@ -789,7 +781,7 @@ mod tests {
             stream,
             config,
             RecordingClock::new(origin),
-            Arc::new(AtomicBool::new(true)),
+            Arc::new(OnceLock::from(origin + Duration::from_millis(40))),
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();

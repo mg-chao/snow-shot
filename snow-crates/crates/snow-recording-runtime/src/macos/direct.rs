@@ -258,7 +258,7 @@ impl DirectSession {
                     loop {
                         if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
                             recording.freeze_source(at);
-                            return recording.finish();
+                            return recording.finish_at(at);
                         }
                         let command = if recording.paused {
                             match rx.recv_timeout(Duration::from_millis(20)) {
@@ -282,7 +282,7 @@ impl DirectSession {
                             }
                             Some(Command::Stop(at)) => {
                                 recording.freeze_source(at);
-                                return recording.finish();
+                                return recording.finish_at(at);
                             }
                             Some(_) => return Err(ScreenRecorderError::ExportCanceled),
                             None => {}

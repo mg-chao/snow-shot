@@ -116,7 +116,7 @@ impl AudioWorker {
         };
         // Stop freezes the clock before joining the device. Keep queued PCM with capture
         // timestamps before the boundary, including packets delivered during shutdown.
-        for event in stream.stop_and_drain() {
+        for event in stream.stop_and_drain_at(endpoint) {
             match event {
                 AudioEvent::Error(error) => device_error = Some(error),
                 event => process_audio_event(event, &clock, false, Some(&mut mixer)),

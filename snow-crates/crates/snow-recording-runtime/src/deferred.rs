@@ -1078,6 +1078,9 @@ fn run_capture(
         .min(u128::from(u64::MAX)) as u64;
     let timeline = FinalizedTimeline::new(duration_ms, config.output_fps).map_err(invalid)?;
     clock.controller().mark_pause(stop);
+    if let Some(audio) = &audio {
+        audio.stop_at(stop);
+    }
     if let Some(webcam) = webcam {
         webcam.finish(duration_ms);
     }
