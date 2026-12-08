@@ -3305,7 +3305,8 @@ void largeScrollingCaptureOnlyOffersSaveAsFile() {
     const auto previousScale = settings.hiDpiImageScaling();
     const bool previousResult = settings.showSaveResult();
     const auto restore = qScopeGuard([&] {
-        storage.requestCaptureHistoryPolicyAsync(previousPolicy).get();
+        require(storage.requestCaptureHistoryPolicyAsync(previousPolicy).get().success,
+                "restore the capture history policy");
         settings.setExportTasks(ExportTrigger::ScreenshotSave, previousTasks);
         settings.setSaveAsFileDialog(previousDialog);
         settings.setLastManualSaveFormat(previousFormat);
