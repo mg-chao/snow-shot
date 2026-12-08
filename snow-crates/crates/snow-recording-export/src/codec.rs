@@ -412,8 +412,11 @@ pub(crate) fn open_with_hardware_compatibility<T>(
 ) -> Result<T> {
     match open(purpose) {
         Err(primary) if hardware && purpose == VideoEncoderPurpose::OfflineOutput => {
-            open(VideoEncoderPurpose::LiveOutput).map_err(|compatible| {
-                ScreenRecorderError::Export(format!("{primary}; compatibility retry: {compatible}"))
+            open(VideoEncoderPurpose::LiveOutput).map_err(|compatible| match compatible {
+                ScreenRecorderError::Encode(reason) => {
+                    ScreenRecorderError::Encode(format!("{primary}; compatibility retry: {reason}"))
+                }
+                other => other,
             })
         }
         result => result,
@@ -528,7 +531,7 @@ pub(crate) fn open_video_encoder(
         }
     }
     video_encoder.open_as_with(*codec, options).map_err(|err| {
-        ScreenRecorderError::Export(format!(
+        ScreenRecorderError::Encode(format!(
             "failed to open video encoder {}: {err}",
             codec.name()
         ))
@@ -743,6 +746,42 @@ mod tests {
         })
         .unwrap();
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn rejected_video_encoder_settings_remain_retryable_after_compatibility_fallback() {
+        crate::ffmpeg_util::ensure_ffmpeg_initialized().unwrap();
+        let codec = ffmpeg::encoder::find_by_name("libx264").unwrap();
+        let mut attempts = 0;
+        let result =
+            open_with_hardware_compatibility(VideoEncoderPurpose::OfflineOutput, true, |purpose| {
+                attempts += 1;
+                let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
+                    .encoder()
+                    .video()
+                    .unwrap();
+                // An odd width is rejected by libx264 for 4:2:0, on every host.
+                encoder.set_width(31);
+                encoder.set_height(24);
+                encoder.set_format(ffmpeg::format::Pixel::YUV420P);
+                encoder.set_time_base((1, 30));
+                open_video_encoder(
+                    encoder,
+                    &codec,
+                    &VideoEncodeConfig::default(),
+                    purpose,
+                    VideoRateControl {
+                        fps: 30,
+                        compact: true,
+                        target_rate: Some(256_000),
+                    },
+                    None,
+                    None,
+                )
+            });
+        assert_eq!(attempts, 2);
+        assert!(matches!(result, Err(ScreenRecorderError::Encode(message))
+            if message.contains("failed to open video encoder") && message.contains("compatibility retry")));
     }
 
     #[test]

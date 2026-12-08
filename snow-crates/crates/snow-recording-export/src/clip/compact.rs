@@ -5,6 +5,7 @@ use crate::presets::{MIN_COMPACT_BIT_RATE, SourceVideoEncoding};
 use crate::{ExportFormat, StreamingEncoderConfig};
 use ffmpeg::Rescale;
 use ffmpeg_next as ffmpeg;
+use rayon::prelude::*;
 use snow_core::cancellation::CancellationToken;
 use snow_recording_model::{PlaybackSpeed, TrimRange};
 use std::path::Path;
@@ -105,9 +106,8 @@ pub(super) fn candidate_rates(normal: Option<usize>, search: bool) -> Vec<Option
     rates
 }
 
-/// Compare every presented picture at its source timestamp. Sampling the same spatial
-/// grid in both decoded RGB frames bounds the cost and includes chroma errors. Measure
-/// errors on high-contrast edges separately so flat desktop backgrounds cannot hide them.
+/// Compare every presented picture at its source timestamp, including the edges of
+/// thin text and lines on a single picture held for the duration of a recording.
 pub(super) fn meets_quality(
     source: &ClipSource,
     candidate: &Path,
@@ -118,7 +118,6 @@ pub(super) fn meets_quality(
     let mut reference = VideoReader::open(source.clone(), false)?;
     let mut encoded = VideoReader::open(output, false)?;
     let mut first = None;
-    let mut phase = 0usize;
     loop {
         match (reference.read_next(token)?, encoded.read_next(token)?) {
             (None, None) => return Ok(first.is_some()),
@@ -144,11 +143,9 @@ pub(super) fn meets_quality(
                     &reference.converted,
                     &encoded.converted,
                     source.config.video.quality,
-                    phase,
                 ) {
                     return Ok(false);
                 }
-                phase = phase.wrapping_add(1);
                 let us = source_start_us(elapsed, reference.time_base).max(0) as u64;
                 progress(us.min(source.duration_us) as f32 / source.duration_us as f32);
             }
@@ -157,12 +154,7 @@ pub(super) fn meets_quality(
     }
 }
 
-fn picture_meets_quality(
-    a: &ffmpeg::frame::Video,
-    b: &ffmpeg::frame::Video,
-    quality: u8,
-    phase: usize,
-) -> bool {
+fn picture_meets_quality(a: &ffmpeg::frame::Video, b: &ffmpeg::frame::Video, quality: u8) -> bool {
     let (width, height) = (a.width() as usize, a.height() as usize);
     if a.width() != b.width() || a.height() != b.height() || width == 0 || height == 0 {
         return false;
@@ -170,36 +162,37 @@ fn picture_meets_quality(
     // At quality 80 allow a worst-picture RMS error of four 8-bit RGB levels,
     // and sixteen on edge samples. Higher slider values tighten both limits.
     let rms = 2.0 + f64::from(100 - quality.min(100)) / 10.0;
-    let step = width.max(height).div_ceil(384);
-    let (mut error, mut count, mut edge_error, mut edges) = (0u64, 0u64, 0u64, 0u64);
     let (src, out) = (a.data(0), b.data(0));
-    // Stagger rows and advance the grid on successive pictures to cover thin lines
-    // that would otherwise fall permanently between samples.
-    let offset = phase % step;
-    for y in (offset.min(height - 1)..height).step_by(step) {
-        let ar = &src[y * a.stride(0)..];
-        let br = &out[y * b.stride(0)..];
-        let above = &src[y.saturating_sub(1) * a.stride(0)..];
-        let x_offset = ((y / step + offset) % step).min(width - 1);
-        for x in (x_offset..width).step_by(step) {
-            let mut squared = 0;
-            let mut edge = false;
-            for c in 0..3 {
-                let i = 4 * x + c;
-                let delta = u64::from(ar[i].abs_diff(br[i]));
-                squared += delta * delta;
-                edge |= ar[i].abs_diff(ar[4 * x.saturating_sub(1) + c]) >= 24
-                    || ar[i].abs_diff(above[i]) >= 24;
+    let (src_stride, out_stride) = (a.stride(0), b.stride(0));
+    let row_bytes = 4 * width;
+    let (error, edge_error, edges) = (0..height)
+        .into_par_iter()
+        .with_min_len(32)
+        .map(|y| {
+            let (row, _) = src[y * src_stride..][..row_bytes].as_chunks::<4>();
+            let (other, _) = out[y * out_stride..][..row_bytes].as_chunks::<4>();
+            let (above, _) = src[y.saturating_sub(1) * src_stride..][..row_bytes].as_chunks::<4>();
+            let mut left = &row[0];
+            let (mut error, mut edge_error, mut edges) = (0u64, 0u64, 0u64);
+            for ((pixel, encoded), upper) in row.iter().zip(other).zip(above) {
+                let mut squared = 0;
+                let mut edge = false;
+                for c in 0..3 {
+                    let delta = u64::from(pixel[c].abs_diff(encoded[c]));
+                    squared += delta * delta;
+                    edge |= pixel[c].abs_diff(left[c]) >= 24 || pixel[c].abs_diff(upper[c]) >= 24;
+                }
+                error += squared;
+                if edge {
+                    edge_error += squared;
+                    edges += 3;
+                }
+                left = pixel;
             }
-            error += squared;
-            count += 3;
-            if edge {
-                edge_error += squared;
-                edges += 3;
-            }
-        }
-    }
-    error as f64 <= count as f64 * rms * rms
+            (error, edge_error, edges)
+        })
+        .reduce(|| (0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+    error as f64 <= width as f64 * height as f64 * 3.0 * rms * rms
         && edge_error as f64 <= edges as f64 * (4.0 * rms).powi(2)
 }
 
@@ -235,9 +228,20 @@ mod tests {
             image
         };
         let reference = picture(240);
-        assert!(picture_meets_quality(&reference, &reference, 100, 0));
+        assert!(picture_meets_quality(&reference, &reference, 100));
         let damaged = picture(211);
-        assert!(!picture_meets_quality(&reference, &damaged, 80, 0));
-        assert!(picture_meets_quality(&reference, &damaged, 0, 0));
+        assert!(!picture_meets_quality(&reference, &damaged, 80));
+        assert!(picture_meets_quality(&reference, &damaged, 0));
+    }
+
+    #[test]
+    fn a_single_held_picture_preserves_one_pixel_lines_between_sample_rows() {
+        let mut reference = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, 1920, 1080);
+        reference.data_mut(0).fill(0);
+        let blank = reference.clone();
+        let stride = reference.stride(0);
+        // Whole-frame RMS stays below four levels. Only the edge check rejects this loss.
+        reference.data_mut(0)[2 * stride..2 * stride + 1920 * 4].fill(96);
+        assert!(!picture_meets_quality(&reference, &blank, 80));
     }
 }

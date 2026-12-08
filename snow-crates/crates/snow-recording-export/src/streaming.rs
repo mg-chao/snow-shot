@@ -718,7 +718,7 @@ impl StreamingEncoder {
         let cpu_hdr_input = cfg!(feature = "hdr-encoding") && cpu_hdr_input;
         let staging_path = staging.path();
         let mut output = ffmpeg::format::output(&staging_path).map_err(|error| {
-            RecordingExportError::Encode(format!(
+            RecordingExportError::Export(format!(
                 "failed to create streaming output context {}: {error}",
                 staging_path.display()
             ))
@@ -1135,6 +1135,27 @@ impl StreamingEncoder {
             stream.set_avg_frame_rate(video_frame_rate);
             if let Some(encoder) = &encoder {
                 stream.set_parameters(encoder);
+                if let Some(matrix) =
+                    source_encoding.and_then(|video| video.display_matrix.as_ref())
+                {
+                    // The muxer owns the stream's codec parameters and their side-data allocation.
+                    unsafe {
+                        let params = &mut *stream.parameters().as_mut_ptr();
+                        let side = ffmpeg::ffi::av_packet_side_data_new(
+                            &mut params.coded_side_data,
+                            &mut params.nb_coded_side_data,
+                            ffmpeg::codec::packet::side_data::Type::DisplayMatrix.into(),
+                            matrix.len(),
+                            0,
+                        );
+                        if side.is_null() {
+                            return Err(RecordingExportError::Export(
+                                "failed to allocate video display matrix".into(),
+                            ));
+                        }
+                        std::ptr::copy_nonoverlapping(matrix.as_ptr(), (*side).data, matrix.len());
+                    }
+                }
             } else {
                 stream.set_parameters(crate::gif_encoder::muxer_parameters(
                     config.width,
@@ -1210,7 +1231,7 @@ impl StreamingEncoder {
             );
         }
         output.write_header_with(options).map_err(|error| {
-            RecordingExportError::Encode(format!(
+            RecordingExportError::Export(format!(
                 "failed to write streaming output header: {error}"
             ))
         })?;
@@ -2203,9 +2224,16 @@ impl StreamingEncoder {
                         );
                     }
                 }
-                return Err(RecordingExportError::Encode(format!(
-                    "video packet mux: {cause}"
-                )));
+                let message = format!("video packet mux: {cause}");
+                // Invalid packet timing can change with the encoder's reorder decisions.
+                // Retrying a different bitrate cannot fix a failed output write.
+                return Err(match cause {
+                    ffmpeg::Error::Other {
+                        errno: ffmpeg::error::EINVAL,
+                    }
+                    | ffmpeg::Error::InvalidData => RecordingExportError::Encode(message),
+                    _ => RecordingExportError::Export(message),
+                });
             }
             self.last_video_mux_dts = mux_timing.dts;
             self.report.video_packets += 1;
@@ -2495,7 +2523,7 @@ impl StreamingEncoder {
                 RecordingExportError::Encode("streaming output is already closed".to_string())
             })?;
             output.write_trailer().map_err(|error| {
-                RecordingExportError::Encode(format!(
+                RecordingExportError::Export(format!(
                     "failed to write streaming output trailer: {error}"
                 ))
             })?;

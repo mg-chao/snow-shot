@@ -15,6 +15,9 @@ pub(crate) const METADATA_KEY: &str = "snow_video_encoding_preset";
 const VT_WITHOUT_LOOKAHEAD: u8 = 12;
 pub(crate) const MIN_COMPACT_BIT_RATE: usize = 256_000;
 
+// FFmpeg represents the complete display transform as nine native-endian 32-bit values.
+pub(crate) type DisplayMatrix = [u8; size_of::<[i32; 9]>()];
+
 /// Video-only rate and signaling of an unedited MP4. Audio is remuxed separately.
 #[derive(Clone)]
 pub(crate) struct OriginalVideo {
@@ -22,6 +25,7 @@ pub(crate) struct OriginalVideo {
     pub export_preset: Option<u8>,
     pub bit_rate: i64,
     pub srgb: bool,
+    pub display_matrix: Option<DisplayMatrix>,
 }
 
 /// Settings derived from an existing video for one encoder opening.
@@ -30,6 +34,7 @@ pub(crate) struct SourceVideoEncoding {
     pub preferred_encoder: Option<AppliedPreset>,
     pub target_rate: Option<usize>,
     pub srgb: bool,
+    pub display_matrix: Option<DisplayMatrix>,
 }
 
 pub(crate) fn compact_video_config(mut video: VideoEncodeConfig) -> VideoEncodeConfig {
@@ -48,6 +53,7 @@ impl OriginalVideo {
         // the original if anything else in the recording would be lost in that mux.
         let parameters = stream.parameters();
         if config.format != crate::ExportFormat::Mp4
+            || !input.format().name().split(',').any(|name| name == "mp4")
             || parameters.id() != crate::codec::choose_video_codec_id(config.format, config.codec)
             || (hdr && !crate::preserves_hdr_output(hdr, config.format, config.codec))
             || input.nb_chapters() != 0
@@ -58,9 +64,17 @@ impl OriginalVideo {
             return None;
         }
         let metadata = input.metadata();
+        let display_matrix = match stream
+            .side_data()
+            .find(|side| side.kind() == ffmpeg::codec::packet::side_data::Type::DisplayMatrix)
+        {
+            Some(side) => Some(side.data().try_into().ok()?),
+            None => None,
+        };
         // These codec parameters belong to the open demuxer.
         let video = unsafe { &*parameters.as_ptr() };
         Some(Self {
+            display_matrix,
             encoder: metadata.get(METADATA_KEY).and_then(AppliedPreset::parse),
             export_preset: metadata
                 .get(EXPORT_PRESET_KEY)
@@ -105,6 +119,7 @@ impl OriginalVideo {
             preferred_encoder: self.encoder.clone(),
             target_rate: Self::target_bit_rate(source_rate, ceiling),
             srgb: self.srgb,
+            display_matrix: self.display_matrix,
         }
     }
 
@@ -372,6 +387,7 @@ mod tests {
     #[test]
     fn reopening_a_compact_export_skips_equivalent_hardware_presets() {
         let mut video = OriginalVideo {
+            display_matrix: None,
             encoder: AppliedPreset::parse("hevc_videotoolbox:2"),
             export_preset: None,
             bit_rate: 0,

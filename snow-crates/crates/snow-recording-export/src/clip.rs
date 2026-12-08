@@ -942,7 +942,20 @@ mod tests {
                 ..Default::default()
             })
             .collect();
-        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let matrix: crate::presets::DisplayMatrix = [0i32, -65536, 0, 65536, 0, 0, 0, 0, 1 << 30]
+            .map(i32::to_ne_bytes)
+            .as_flattened()
+            .try_into()
+            .unwrap();
+        let mut encoder = StreamingEncoder::builder(config.clone())
+            .source_encoding(Some(crate::presets::SourceVideoEncoding {
+                preferred_encoder: None,
+                target_rate: None,
+                srgb: false,
+                display_matrix: Some(matrix),
+            }))
+            .create()
+            .unwrap();
         for i in 0..6 {
             push_intra_picture(&mut encoder, &config, i);
             for track in &config.audio {
@@ -1047,6 +1060,10 @@ mod tests {
             .export(&edited_path, &Default::default(), |_| {})
             .unwrap();
         let edited = ClipSource::open(&edited_path, Some(config.clone())).unwrap();
+        assert_eq!(
+            edited.original_video.as_ref().unwrap().display_matrix,
+            Some(matrix)
+        );
         assert!(encoder_preset(&edited).matches_tier(VideoEncodingSpeed::Medium));
         assert_eq!(edited.duration_us, 200_000);
         assert!(cut.same_output(&plan(
@@ -1059,6 +1076,10 @@ mod tests {
             .upgrade_original(&Default::default(), |_| {})
             .unwrap();
         let result = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        assert_eq!(
+            result.original_video.as_ref().unwrap().display_matrix,
+            Some(matrix)
+        );
         assert_eq!(
             result.original_video.as_ref().unwrap().export_preset,
             Some(VideoEncodingSpeed::Medium as u8)
@@ -1250,6 +1271,7 @@ mod tests {
                 preferred_encoder: None,
                 target_rate: None,
                 srgb: true,
+                display_matrix: None,
             }))
             .create()
             .unwrap();
@@ -2322,6 +2344,12 @@ mod tests {
         let source = ClipSource::open(&path, Some(config.clone())).unwrap();
         assert_eq!((source.config.width, source.config.height), (16, 16));
         assert_eq!(source.frame_count(), 3);
+        let full = source.range(0, source.frame_count()).unwrap();
+        let options = ClipExportOptions {
+            export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::Medium),
+            ..Default::default()
+        };
+        assert!(options.can_reuse_source(&source, full));
         let token = CancellationToken::default();
         let mut reader = VideoReader::open(source.clone(), false).unwrap();
         let mut pixels = Vec::new();

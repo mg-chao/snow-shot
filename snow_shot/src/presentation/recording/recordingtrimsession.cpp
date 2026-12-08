@@ -23,6 +23,7 @@
 #include <QTimeZone>
 #include <QUrl>
 #include <QUuid>
+#include <algorithm>
 #include <climits>
 #include <thread>
 #include <utility>
@@ -305,10 +306,12 @@ void RecordingTrimSession::poll() {
                     m_request->destination = m_sourcePath;
                 finishExport(true, {});
             } else if (snow_recording_clip_export_result_reuses_source(result.get())) {
-                if (m_request->upgradingOriginal)
+                if (m_request->upgradingOriginal) {
+                    m_plansKeepingOriginal.append(m_request->selection.plan);
                     deliverOriginal();
-                else
+                } else {
                     publishExisting(m_sourcePath, true);
+                }
             } else {
                 m_request->result = std::move(result);
                 finishExport(true, {});
@@ -492,7 +495,14 @@ void RecordingTrimSession::beginExport(ExportKind kind, const Selection& selecti
     const bool reuseSource = snow_recording_clip_export_plan_reuses_source(selection.plan.get()) &&
                              QFileInfo::exists(m_sourcePath);
     const auto* published = reuseSource ? nullptr : findPublication(request);
-    request.cacheHit = reuseSource || published;
+    request.upgradingOriginal =
+        snow_recording_clip_export_plan_is_preset_upgrade(selection.plan.get());
+    const bool keptOriginal =
+        request.upgradingOriginal &&
+        std::ranges::any_of(m_plansKeepingOriginal, [&](const auto& plan) {
+            return snow_recording_clip_export_plan_matches(plan.get(), selection.plan.get());
+        });
+    request.cacheHit = reuseSource || published || keptOriginal;
     report(QStringLiteral("recording.trim_export_started"));
     if (reuseSource) {
         publishExisting(m_sourcePath, true);
@@ -503,8 +513,10 @@ void RecordingTrimSession::beginExport(ExportKind kind, const Selection& selecti
         publishExisting(published->path, published->kind == ExportKind::Copy);
         return;
     }
-    request.upgradingOriginal =
-        snow_recording_clip_export_plan_is_preset_upgrade(selection.plan.get());
+    if (keptOriginal) {
+        deliverOriginal();
+        return;
+    }
     if (kind == ExportKind::Copy)
         request.destination = nextOutput(m_outputPath, selection.suffix, m_exportContext);
     m_export = snow_recording_clip_export_plan_deliver(

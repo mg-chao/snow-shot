@@ -7797,11 +7797,26 @@ void recordingChooseAtExportTests(const QString& directory) {
                     clipExports == beforeExports + 6,
                 "a skipped upgrade delivers the original path");
             clipExportReusesSource = false;
+            const QString keptFile = output.filePath(QStringLiteral("kept-original.mp4"));
+            save->click();
+            require(QTest::qWaitFor([&] { return saveDialog() != nullptr; }),
+                    "Save asks where to deliver the retained recording");
+            saveDialog()->selectFile(keptFile);
+            QMetaObject::invokeMethod(saveDialog(), "accept", Qt::DirectConnection);
+            require(
+                QTest::qWaitFor([&] { return save->isEnabled() && QFileInfo::exists(keptFile); }),
+                "Save delivers the verified original after Copy");
+            QFile kept(keptFile), capture(clipPath);
+            require(kept.open(QIODevice::ReadOnly) && capture.open(QIODevice::ReadOnly) &&
+                        kept.readAll() == capture.readAll() && clipExports == beforeExports + 6,
+                    "the same preset reuses the size and quality comparison for Save");
+            require(settings.setExportEncodingPreset(QStringLiteral("medium")),
+                    "select a preset with no completed comparison");
             copy->click();
             require(
                 QTest::qWaitFor([&] { return copy->isEnabled() && copiedPath() != clipPath; }) &&
                     clipExports == beforeExports + 7,
-                "a skipped upgrade does not cache the original as an encoded result");
+                "a different preset performs its own comparison");
             for (const auto* animation : {"gif", "apng", "webp"}) {
                 format->setCurrentValue(QString::fromLatin1(animation));
                 require(!volume->isEnabled() && !area->audioOnly(),
