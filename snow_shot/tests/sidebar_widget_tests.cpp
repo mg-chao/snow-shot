@@ -14,6 +14,8 @@
 #include <QEvent>
 #include <QFrame>
 #include <QImage>
+#include <QItemSelectionModel>
+#include <QMouseEvent>
 #include <QPalette>
 #include <QSize>
 #include <QSizePolicy>
@@ -75,6 +77,56 @@ int settingsNavigationPageCount() {
         }
     }
     return 0;
+}
+
+void rightClickPreservesNavigation() {
+    snow_shot::storage::InterfaceSettings().setSidebarCollapsed(false);
+    SidebarWidget sidebar(snow_shot::presentation::settings::builtInSettingsRegistry());
+    const QString initialRoute = QStringLiteral("/settings/screenshots");
+    const QString targetRoute = QStringLiteral("/history");
+    sidebar.setCurrentRoute(initialRoute);
+    sidebar.resize(SIDEBAR_EXPANDED_WIDTH, 640);
+    sidebar.show();
+    flushEvents();
+
+    auto* menu = sidebar.findChild<adqt::widgets::AdNavigationMenu*>();
+    require(menu != nullptr, "sidebar should expose its navigation menu");
+    auto* view = menu->findChild<QTreeView*>(QStringLiteral("AdNavigationMenu-inline-view"));
+    require(view != nullptr && view->isVisible(), "sidebar should show its inline navigation");
+    const QModelIndex initialIndex = findByStableId(menu->model(), initialRoute);
+    const QModelIndex targetIndex = findByStableId(menu->model(), targetRoute);
+    const QPoint target = view->visualRect(targetIndex).center();
+    require(initialIndex.isValid() && targetIndex.isValid() && view->indexAt(target) == targetIndex,
+            "sidebar should have a clickable target route");
+
+    QStringList requestedRoutes;
+    QObject::connect(&sidebar, &SidebarWidget::routeSelected, &sidebar,
+                     [&](const QString& route) { requestedRoutes.append(route); });
+    auto sendMouse = [&](QEvent::Type type, Qt::MouseButton button, Qt::MouseButtons buttons) {
+        auto* viewport = view->viewport();
+        QMouseEvent event(type, target, viewport->mapToGlobal(target), button, buttons,
+                          Qt::NoModifier);
+        QCoreApplication::sendEvent(viewport, &event);
+    };
+    auto requireInitialRoute = [&](const char* message) {
+        require(menu->selectionModel()->selectedRows() == QModelIndexList{initialIndex} &&
+                    menu->currentIndex() == initialIndex &&
+                    sidebar.currentRoute() == initialRoute && requestedRoutes.isEmpty(),
+                message);
+    };
+    requireInitialRoute("sidebar should start with the current page selected");
+    sendMouse(QEvent::MouseButtonPress, Qt::RightButton, Qt::RightButton);
+    requireInitialRoute("right press must preserve the selected item, current item and page route");
+    sendMouse(QEvent::MouseButtonRelease, Qt::RightButton, Qt::NoButton);
+    requireInitialRoute(
+        "right release must preserve the selected item, current item and page route");
+
+    sendMouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::NoButton);
+    require(menu->selectionModel()->selectedRows() == QModelIndexList{targetIndex} &&
+                menu->currentIndex() == targetIndex && sidebar.currentRoute() == targetRoute &&
+                requestedRoutes == QStringList{targetRoute},
+            "left-click must select the target item and request its page exactly once");
 }
 
 void navigationUsesAntDesignDefaultsAndCollapseTriggerStyle() {
@@ -402,6 +454,7 @@ int main(int argc, char** argv) {
     static_cast<void>(snow_shot::storage::ApplicationStorage::instance().initialize(
         {storageDirectory.path(), storageDirectory.path(), 8000}));
 
+    rightClickPreservesNavigation();
     navigationUsesAntDesignDefaultsAndCollapseTriggerStyle();
     overflowingNavigationRemainsScrollable();
     sidebarBaseLayersUseTopLevelMenuBackground();
