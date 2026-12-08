@@ -2,14 +2,17 @@
 #include "diagnosticsbridge.h"
 
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QDirIterator>
 #include <QJsonDocument>
 #include <QFile>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QUuid>
 #include <QtEndian>
 
 #include <array>
@@ -335,16 +338,22 @@ int updaterFixture(const QString& directory, const QString& executable, bool exp
                 child.readAllStandardOutput().isEmpty(),
             "the real updater exits on a panic without writing protocol data");
     const auto error = child.readAllStandardError();
-    require(error.contains("snow.diagnostics: crash capture registered") &&
-                error.contains("updater.runtime_panic") && !error.contains("OsString"),
-            "the real updater keeps only redacted panic context");
+    const bool redactedPanic = error.contains("snow.diagnostics: crash capture registered") &&
+                               !error.contains("OsString") &&
+                               (expectPanicDump || error.contains("updater.runtime_panic"));
     auto collector = makeCrashCollector();
     QString collectorError;
     require(collector->initialize(service.crashCaptureDirectory(), {}, {}, &collectorError),
             "open the database shared with the updater");
     const auto reports = collector->reports();
+    if (!redactedPanic || (expectPanicDump && reports.size() != 1)) {
+        std::fprintf(stderr, "Updater panic exit 0x%08x, %lld reports:\n%s\n",
+                     static_cast<unsigned>(child.exitCode()),
+                     static_cast<long long>(reports.size()), error.constData());
+    }
+    require(redactedPanic, "the real updater keeps only redacted panic context");
     if (expectPanicDump) {
-        require(error.contains("snow.diagnostics: fatal runtime.panic") && reports.size() == 1 &&
+        require(reports.size() == 1 &&
                     reports.front().context.value(QStringLiteral("process_id")).toInteger() == pid,
                 "the production updater produces one dump in the parent database");
         const auto context = reports.front().context;
@@ -353,8 +362,11 @@ int updaterFixture(const QString& directory, const QString& executable, bool exp
                     context.value(QStringLiteral("stage")) == QStringLiteral("transaction_state"),
                 "the updater summary identifies its role, phase and parent session");
         QFile dump(reports.front().path);
-        require(dump.open(QIODevice::ReadOnly) && dump.readAll().contains("transaction_state"),
-                "the updater dump identifies the active phase");
+        require(dump.open(QIODevice::ReadOnly), "read the updater panic dump");
+        const auto dumpBytes = dump.readAll();
+        // Native stderr writes are best effort in the abort path. The dump retains the location.
+        require(dumpBytes.contains("transaction_state") && dumpBytes.contains("rust.panic "),
+                "the updater dump identifies the active phase and panic location");
     } else {
         require(reports.isEmpty(), "an unwinding updater keeps its normal panic exit behavior");
     }
@@ -371,6 +383,64 @@ void verifyUpdaterAttachment() {
         std::fputs(process.readAllStandardError().constData(), stderr);
     require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
             "real updater diagnostics fixture passes");
+}
+
+void verifyUpdaterWithStalledCollector(const QString& executable) {
+    QTemporaryDir directory;
+    require(directory.isValid(), "create installation fixture");
+    {
+        QFile record(directory.filePath(QStringLiteral("snow-shot-installation.json")));
+#ifdef Q_PROCESSOR_ARM_64
+        constexpr auto platform = "windows-arm64";
+#else
+        constexpr auto platform = "windows-x64";
+#endif
+        const auto metadata =
+            QByteArrayLiteral(R"({"schema":1,"version":"1.0.0","variant":"online","platform":")") +
+            platform + R"(","files":[{"path":"bin/snow_shot.exe","size":1,"sha256":")" +
+            QByteArray(64, '0') + R"("}]})";
+        require(record.open(QIODevice::WriteOnly) && record.write(metadata) == metadata.size(),
+                "write installation fixture");
+    }
+
+    const QString session = QUuid::createUuid().toString(QUuid::Id128);
+    const QString pipeName = QStringLiteral("\\\\.\\pipe\\snow-shot-stalled-collector-") + session;
+    const HANDLE pipe =
+        CreateNamedPipeW(reinterpret_cast<LPCWSTR>(pipeName.utf16()), PIPE_ACCESS_DUPLEX,
+                         PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, 512, 512, 0, nullptr);
+    require(pipe != INVALID_HANDLE_VALUE, "create the stalled collector pipe");
+    const auto closePipe = qScopeGuard([pipe] { CloseHandle(pipe); });
+
+    QProcess child;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert(QStringLiteral("SNOW_SHOT_DIAGNOSTICS_SESSION"), session);
+    environment.insert(QStringLiteral("SNOW_SHOT_CRASHPAD_PIPE"), pipeName);
+    child.setProcessEnvironment(environment);
+    const auto loopback = QStringLiteral("http://127.0.0.1");
+    child.start(executable,
+                {QStringLiteral("--service"), QStringLiteral("--target"), directory.path(),
+                 QStringLiteral("--cache"), directory.filePath(QStringLiteral("cache")),
+                 QStringLiteral("--github-api-url"), loopback, QStringLiteral("--gitee-api-url"),
+                 loopback, QStringLiteral("--allow-local-http"), QStringLiteral("--parent"),
+                 QString::number(QCoreApplication::applicationPid())});
+    require(child.waitForStarted(5000), "start updater with stalled collector");
+    QDeadlineTimer deadline(5000);
+    while (!child.canReadLine() && !deadline.hasExpired()) {
+        if (!child.waitForReadyRead(static_cast<int>(deadline.remainingTime())))
+            break;
+    }
+    const auto hello = QJsonDocument::fromJson(child.readLine()).object();
+    require(hello.value(QStringLiteral("type")) == QStringLiteral("hello"),
+            "updater sends its handshake without a collector reply");
+    DWORD bytesWaiting = 0;
+    require(PeekNamedPipe(pipe, nullptr, 0, nullptr, &bytesWaiting, nullptr) && bytesWaiting > 0,
+            "a Crashpad registration request is still waiting for a reply");
+
+    child.closeWriteChannel();
+    require(child.waitForFinished(5000) && child.exitStatus() == QProcess::NormalExit &&
+                child.exitCode() == 0 &&
+                child.readAllStandardError().contains("crash capture registration timed out"),
+            "updater can exit while registration is still stalled");
 }
 #endif
 
@@ -658,10 +728,12 @@ int main(int argc, char** argv) {
 #else
             constexpr bool production = false;
 #endif
-            return updaterFixture(
-                app.arguments().at(2),
-                app.arguments().value(3, QStringLiteral(SNOW_TEST_UPDATER_EXECUTABLE)),
-                production || app.arguments().contains(QStringLiteral("--expect-dump")));
+            const auto executable =
+                app.arguments().value(3, QStringLiteral(SNOW_TEST_UPDATER_EXECUTABLE));
+            verifyUpdaterWithStalledCollector(executable);
+            const bool expectDump =
+                production || app.arguments().contains(QStringLiteral("--expect-dump"));
+            return updaterFixture(app.arguments().at(2), executable, expectDump);
         }
         verifyUpdaterAttachment();
 #endif

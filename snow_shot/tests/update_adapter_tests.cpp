@@ -1391,6 +1391,9 @@ int main(int argc, char** argv) {
     }
     for (const auto& scenario :
          {QStringLiteral("graceful-shutdown"), QStringLiteral("forced-shutdown")}) {
+        require(diagnostics.flush(), "persist events before starting the teardown fixture");
+        QFile log(diagnostics.status().currentFile);
+        const qint64 fixtureOffset = log.size();
         qint64 pid = 0;
         {
             UpdateService service(options(scenario));
@@ -1400,8 +1403,9 @@ int main(int argc, char** argv) {
             pid = service.findChild<QProcess*>()->processId();
         }
         require(diagnostics.flush(), "persist teardown diagnostics");
-        QFile log(diagnostics.status().currentFile);
-        require(pid > 0 && log.open(QIODevice::ReadOnly), "read teardown fixture events");
+        // A previous helper can have the same PID as this one.
+        require(pid > 0 && log.open(QIODevice::ReadOnly) && log.seek(fixtureOffset),
+                "read teardown fixture events");
         QList<QString> outcomes;
         bool recordedTail = false;
         for (const auto& line : log.readAll().split('\n')) {

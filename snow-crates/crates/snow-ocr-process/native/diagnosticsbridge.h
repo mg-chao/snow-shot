@@ -26,6 +26,10 @@ void snow_diag_emergency(const char* record, size_t length);
 void snow_diag_fatal(const char* event);
 void snow_diag_qt_fatal(const char* event, const char* location, size_t length);
 #ifdef _WIN32
+// Keep updater metadata and thread-local setup on its main thread. The connection may block.
+int snow_diag_prepare_updater(const char* session, const char* version, const char* product,
+                              const char* phase);
+int snow_diag_connect_updater(const char* pipe);
 // The updater panic hook may unwind in development builds. Only emit its safe location here.
 void snow_diag_report_updater_panic(const unsigned char* location, size_t length);
 #endif

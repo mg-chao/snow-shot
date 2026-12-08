@@ -5,28 +5,23 @@ use std::io::Write;
 #[cfg(all(windows, feature = "crash-diagnostics"))]
 mod native {
     use std::ffi::{CString, c_char};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::thread;
+    use std::time::Duration;
+
+    const REGISTRATION_GRACE_PERIOD: Duration = Duration::from_secs(1);
 
     unsafe extern "C" {
-        fn snow_diag_attach(
-            pipe: *const c_char,
+        fn snow_diag_prepare_updater(
             session: *const c_char,
             version: *const c_char,
-            role: *const c_char,
             product: *const c_char,
             phase: *const c_char,
         ) -> i32;
+        fn snow_diag_connect_updater(pipe: *const c_char) -> i32;
     }
 
-    pub fn attach(session: &str, phase: &str) -> bool {
-        let pipe = std::env::var("SNOW_SHOT_CRASHPAD_PIPE").unwrap_or_default();
-        let pipe = if pipe.starts_with(r"\\.\pipe\") {
-            &pipe
-        } else {
-            ""
-        };
-        let Ok(pipe) = CString::new(pipe) else {
-            return false;
-        };
+    pub fn initialize(session: &str, phase: &str) {
         let session = CString::new(session).expect("session is a hex identifier");
         let phase = CString::new(phase).expect("phase is a static identifier");
         let product = if cfg!(feature = "mini") {
@@ -35,16 +30,44 @@ mod native {
             c"Snow Shot"
         };
         let version = CString::new(env!("CARGO_PKG_VERSION")).expect("package version has no NUL");
-        unsafe {
-            snow_diag_attach(
-                pipe.as_ptr(),
+        let prepared = unsafe {
+            snow_diag_prepare_updater(
                 session.as_ptr(),
                 version.as_ptr(),
-                c"updater".as_ptr(),
                 product.as_ptr(),
                 phase.as_ptr(),
             ) != 0
+        };
+        let registration = if prepared { connect() } else { Ok(false) };
+        let status = match registration {
+            Ok(true) => "registered",
+            Err(RecvTimeoutError::Timeout) => "registration timed out",
+            _ => "registration failed",
+        };
+        eprintln!("snow.diagnostics: crash capture {status}");
+    }
+
+    fn connect() -> Result<bool, RecvTimeoutError> {
+        let Some(pipe) = std::env::var("SNOW_SHOT_CRASHPAD_PIPE")
+            .ok()
+            .filter(|pipe| pipe.starts_with(r"\\.\pipe\"))
+            .and_then(|pipe| CString::new(pipe).ok())
+        else {
+            return Ok(false);
+        };
+        let (send, receive) = mpsc::channel();
+        // Let a responsive collector attach before the earliest crashes. The updater can
+        // serve IPC or exit while a stalled connection is still waiting on the OS.
+        if thread::Builder::new()
+            .spawn(move || {
+                let registered = unsafe { snow_diag_connect_updater(pipe.as_ptr()) } != 0;
+                let _ = send.send(registered);
+            })
+            .is_err()
+        {
+            return Ok(false);
         }
+        receive.recv_timeout(REGISTRATION_GRACE_PERIOD)
     }
 
     #[cfg(panic = "abort")]
@@ -71,11 +94,7 @@ pub fn initialize(mode: Option<&OsStr>) -> bool {
     let managed = session.len() == 32 && session.bytes().all(|byte| byte.is_ascii_hexdigit());
     #[cfg(all(windows, feature = "crash-diagnostics"))]
     if managed {
-        if native::attach(&session, phase) {
-            eprintln!("snow.diagnostics: crash capture registered");
-        } else {
-            eprintln!("snow.diagnostics: crash capture registration failed");
-        }
+        native::initialize(&session, phase);
     }
     #[cfg(not(all(windows, feature = "crash-diagnostics")))]
     let _ = phase;

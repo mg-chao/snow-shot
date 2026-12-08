@@ -240,6 +240,23 @@ void configure(const char* role, const char* session, const char* version, const
     installCrtHandlers();
     installAbortHandler(false);
 }
+
+// The caller holds captureMutex and has already configured its process metadata.
+bool connectChildCollector(const char* pipe) {
+    if (captureAttempted)
+        return collectorReady.load() && databaseDirectory.empty() && pipeName == pipe;
+    const auto nativePipe = wide(pipe);
+    if (nativePipe.empty())
+        return false;
+    captureAttempted = true;
+    const bool attached = client.SetHandlerIPCPipe(nativePipe);
+    if (attached) {
+        pipeName = pipe;
+        installAbortHandler(true);
+    }
+    collectorReady.store(attached);
+    return attached;
+}
 } // namespace
 #endif
 
@@ -309,20 +326,9 @@ int snow_diag_attach(const char* pipe, const char* session, const char* version,
 #ifdef _WIN32
     try {
         std::lock_guard lock(captureMutex);
-        if (captureAttempted)
-            return collectorReady.load() && databaseDirectory.empty() && pipeName == pipe;
-        configure(role, session, version, product, phase);
-        const auto nativePipe = wide(pipe);
-        if (nativePipe.empty())
-            return 0;
-        captureAttempted = true;
-        const bool attached = client.SetHandlerIPCPipe(nativePipe);
-        if (attached) {
-            pipeName = pipe;
-            installAbortHandler(true);
-        }
-        collectorReady.store(attached);
-        return attached ? 1 : 0;
+        if (!captureAttempted)
+            configure(role, session, version, product, phase);
+        return connectChildCollector(pipe);
     } catch (...) {
         return 0;
     }
@@ -336,6 +342,30 @@ int snow_diag_attach(const char* pipe, const char* session, const char* version,
     return 0;
 #endif
 }
+
+#ifdef _WIN32
+int snow_diag_prepare_updater(const char* session, const char* version, const char* product,
+                              const char* phase) {
+    try {
+        std::lock_guard lock(captureMutex);
+        if (captureAttempted)
+            return 0;
+        configure("updater", session, version, product, phase);
+        return 1;
+    } catch (...) {
+        return 0;
+    }
+}
+
+int snow_diag_connect_updater(const char* pipe) {
+    try {
+        std::lock_guard lock(captureMutex);
+        return connectChildCollector(pipe);
+    } catch (...) {
+        return 0;
+    }
+}
+#endif
 
 const char* snow_diag_pipe(void) {
 #ifdef _WIN32
