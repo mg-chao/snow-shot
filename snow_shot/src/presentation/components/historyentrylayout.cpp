@@ -18,12 +18,16 @@ HistoryEntryLayout HistoryEntryLayout::list(int count, int width, int rowHeight,
 }
 
 HistoryEntryLayout HistoryEntryLayout::grid(const QVector<qreal>& ratios, int width, int spacing) {
+    constexpr int kMinimumGridTileExtent = 48;
     constexpr qreal kTargetGridRowHeight = 176;
     HistoryEntryLayout layout;
     const int count = static_cast<int>(ratios.size());
     if (count == 0)
         return layout;
     width = std::max(1, width);
+    const int minWidth = std::min(kMinimumGridTileExtent, width);
+    const int maxHeight = std::max(1, QWIDGETSIZE_MAX / count - spacing);
+    const int minHeight = std::min(kMinimumGridTileExtent, maxHeight);
     // Choose row breaks over the entire page so a short final row can share images
     // with its neighbors. The target guides grouping; every row is then justified.
     QVector<qreal> costs(count + 1, std::numeric_limits<qreal>::infinity());
@@ -31,12 +35,16 @@ HistoryEntryLayout HistoryEntryLayout::grid(const QVector<qreal>& ratios, int wi
     costs[count] = 0;
     for (int first = count - 1; first >= 0; --first) {
         qreal ratioSum = 0;
+        qreal minimumRowWidth = 0;
         for (int end = first + 1; end <= count; ++end) {
             const int items = end - first;
             const int available = width - (items - 1) * spacing;
-            if (available < items)
+            const qreal ratio = ratios[end - 1];
+            minimumRowWidth += std::max(qreal(minWidth), ratio * minHeight);
+            // A panorama can use a row on its own when it needs more space.
+            if (items > 1 && minimumRowWidth > available)
                 break;
-            ratioSum += ratios[end - 1];
+            ratioSum += ratio;
             const qreal deviation = std::log(available / ratioSum / kTargetGridRowHeight);
             const qreal cost = deviation * deviation + costs[end];
             if (cost < costs[first]) {
@@ -46,7 +54,6 @@ HistoryEntryLayout HistoryEntryLayout::grid(const QVector<qreal>& ratios, int wi
         }
     }
 
-    const int maxHeight = std::max(1, QWIDGETSIZE_MAX / count - spacing);
     int top = 0;
     for (int first = 0; first < count; first = rowEnds[first]) {
         const int end = rowEnds[first];
@@ -55,16 +62,17 @@ HistoryEntryLayout HistoryEntryLayout::grid(const QVector<qreal>& ratios, int wi
         for (int index = first; index < end; ++index)
             ratioSum += ratios[index];
         const qreal exactHeight = available / ratioSum;
-        const int height = qRound(std::clamp(exactHeight, 1.0, qreal(maxHeight)));
+        const int height = qRound(std::clamp(exactHeight, qreal(minHeight), qreal(maxHeight)));
         layout.rowStarts.push_back(first);
         int assigned = 0;
         qreal exactBoundary = 0;
         for (int index = first; index < end; ++index) {
             exactBoundary += exactHeight * ratios[index];
-            // Round cumulative boundaries so pixel rounding leaves no gap at the right edge.
-            const int boundary = index == end - 1 ? available
-                                                  : std::clamp(qRound(exactBoundary), assigned + 1,
-                                                               available - (end - index - 1));
+            // Keep each tile selectable and reserve room for the remaining tiles.
+            const int boundary = index == end - 1
+                                     ? available
+                                     : std::clamp(qRound(exactBoundary), assigned + minWidth,
+                                                  available - (end - index - 1) * minWidth);
             layout.entries.emplaceBack(assigned + (index - first) * spacing, top,
                                        boundary - assigned, height);
             assigned = boundary;
