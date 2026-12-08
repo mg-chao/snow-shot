@@ -616,6 +616,10 @@
             <translation>Please enter an absolute directory path</translation>
         </message>
         <message>
+            <source>Preview disabled for large images</source>
+            <translation>Preview disabled for large images</translation>
+        </message>
+        <message>
             <source>Quality</source>
             <translation>Quality</translation>
         </message>

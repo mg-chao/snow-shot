@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <new>
+#include <span>
 #include <utility>
 
 namespace snow::image {
@@ -61,17 +62,25 @@ Result<Image> encoder_frame_image(const RasterSource& source, std::uint32_t fram
     return std::move(image).freeze();
 }
 
-Result<void> validate_encoder_limits(const EncoderInfo& encoder,
-                                     const DocumentDescriptor& descriptor) {
-    if (descriptor.canvas_width > encoder.limits.maximum_width ||
-        descriptor.canvas_height > encoder.limits.maximum_height ||
-        descriptor.frames.size() > encoder.limits.maximum_frames) {
+template <typename FrameType, typename Dimensions>
+Result<void> validate_encoder_limits(const EncoderInfo& encoder, std::uint32_t canvas_width,
+                                     std::uint32_t canvas_height, std::span<const FrameType> frames,
+                                     Dimensions dimensions) {
+    if (internal::first_frame_only(encoder.format) && !frames.empty()) {
+        // The first frame supplies the entire output canvas for these encoders.
+        frames = frames.first(1);
+        auto [width, height] = dimensions(frames.front());
+        canvas_width = width;
+        canvas_height = height;
+    }
+    if (!encoder.limits.supports_dimensions(canvas_width, canvas_height) ||
+        frames.size() > encoder.limits.maximum_frames) {
         return Status::error(ErrorCode::limit_exceeded,
                              "Image dimensions or frame count exceed the selected encoder limits.");
     }
-    for (const RasterFrameDescriptor& frame : descriptor.frames) {
-        if (frame.width > encoder.limits.maximum_width ||
-            frame.height > encoder.limits.maximum_height) {
+    for (const auto& frame : frames) {
+        const auto [width, height] = dimensions(frame);
+        if (!encoder.limits.supports_dimensions(width, height)) {
             return Status::error(ErrorCode::limit_exceeded,
                                  "A frame exceeds the selected encoder dimension limits.");
         }
@@ -79,21 +88,17 @@ Result<void> validate_encoder_limits(const EncoderInfo& encoder,
     return {};
 }
 
+Result<void> validate_encoder_limits(const EncoderInfo& encoder,
+                                     const DocumentDescriptor& descriptor) {
+    return validate_encoder_limits(
+        encoder, descriptor.canvas_width, descriptor.canvas_height, std::span(descriptor.frames),
+        [](const auto& frame) { return std::pair(frame.width, frame.height); });
+}
+
 Result<void> validate_encoder_limits(const EncoderInfo& encoder, const Document& document) {
-    if (document.canvas_width > encoder.limits.maximum_width ||
-        document.canvas_height > encoder.limits.maximum_height ||
-        document.frames.size() > encoder.limits.maximum_frames) {
-        return Status::error(ErrorCode::limit_exceeded,
-                             "Image dimensions or frame count exceed the selected encoder limits.");
-    }
-    for (const Frame& frame : document.frames) {
-        if (frame.image.width() > encoder.limits.maximum_width ||
-            frame.image.height() > encoder.limits.maximum_height) {
-            return Status::error(ErrorCode::limit_exceeded,
-                                 "A frame exceeds the selected encoder dimension limits.");
-        }
-    }
-    return {};
+    return validate_encoder_limits(
+        encoder, document.canvas_width, document.canvas_height, std::span(document.frames),
+        [](const auto& frame) { return std::pair(frame.image.width(), frame.image.height()); });
 }
 
 } // namespace

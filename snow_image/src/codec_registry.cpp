@@ -48,18 +48,23 @@ namespace {
 EncoderInfo describe_encoder(Format format) {
     EncoderInfo info;
     info.format = format;
+    if (format == Format::bmp)
+        info.limits.maximum_pixels = kBmpMaximumPixels;
     switch (format) {
     case Format::png:
         info.features = EncoderFeature::alpha | EncoderFeature::indexed |
                         EncoderFeature::compression_level | EncoderFeature::interlaced |
                         EncoderFeature::pixel_exact | EncoderFeature::metadata;
         info.compression_level = {0, 9, 6};
+        info.limits.maximum_width = std::numeric_limits<std::int32_t>::max();
+        info.limits.maximum_height = info.limits.maximum_width;
         info.cancellation = CodecCancellation::cooperative;
         break;
     case Format::jpeg:
         info.features = EncoderFeature::quality | EncoderFeature::progressive |
                         EncoderFeature::chroma_subsampling;
         info.quality = {1, 100, 75};
+        info.limits = {65'500, 65'500, 1};
         info.cancellation = CodecCancellation::cooperative;
         break;
     case Format::tiff:
@@ -147,24 +152,6 @@ bool compatible_writer_descriptor(const DocumentDescriptor& expected,
             return false;
     }
     return true;
-}
-
-bool first_frame_only(Format format) noexcept {
-    switch (format) {
-    case Format::bmp:
-    case Format::jpeg:
-    case Format::pbm:
-    case Format::pgm:
-    case Format::png:
-    case Format::ppm:
-    case Format::xbm:
-    case Format::xpm:
-        return true;
-    case Format::tiff:
-        return true;
-    default:
-        return false;
-    }
 }
 
 EncodedArtifactReceipt receipt_for_descriptor_impl(const DocumentDescriptor& descriptor,
@@ -450,6 +437,23 @@ Result<Document> map_raster(const RasterSource& source, std::stop_token stop) {
 }
 
 } // namespace
+
+bool first_frame_only(Format format) noexcept {
+    switch (format) {
+    case Format::bmp:
+    case Format::jpeg:
+    case Format::pbm:
+    case Format::pgm:
+    case Format::png:
+    case Format::ppm:
+    case Format::tiff:
+    case Format::xbm:
+    case Format::xpm:
+        return true;
+    default:
+        return false;
+    }
+}
 
 EncodedArtifactReceipt receipt_for_descriptor(const DocumentDescriptor& descriptor, Format format) {
     return receipt_for_descriptor_impl(descriptor, format);

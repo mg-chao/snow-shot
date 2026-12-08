@@ -1,4 +1,5 @@
 #include "snowimagecodecbridge.h"
+#include "snowimageexportlimits.h"
 #include "snowimageimportoptions.h"
 #include <snow/memory/pixel_buffer.h>
 
@@ -1111,6 +1112,10 @@ int32_t snow_shot_image_codec_encoder_info(uint32_t bridgeFormat,
         output->effort = range(info->effort);
         output->lossless_effort = range(info->lossless_effort);
         output->compression_level = range(info->compression_level);
+        output->maximum_width = info->limits.maximum_width;
+        output->maximum_height = info->limits.maximum_height;
+        output->maximum_frames = info->limits.maximum_frames;
+        output->maximum_pixels = info->limits.maximum_pixels;
         return 1;
     } catch (...) {
         return 0;
@@ -1535,9 +1540,11 @@ void snow_shot_image_codec_release_buffer(SnowShotImageCodecBuffer* buffer) {
 }
 
 namespace {
-bool validExportDimensions(uint32_t width, uint32_t height) {
-    return width && height && uint64_t(width) * height <= uint64_t{2} * 1024 * 1024 * 1024 &&
-           uint64_t(width) * height <= std::numeric_limits<size_t>::max() / 4;
+using snow_shot::image_codec::supportsExportRows;
+
+bool supportsMaterializedExport(uint32_t width, uint32_t height) {
+    return supportsExportRows(width, height) &&
+           uint64_t{width} * height <= snow_shot::image_codec::kMaximumMaterializedExportPixels;
 }
 class ExportPixelSink final : public snow::image::PixelSink {
   public:
@@ -1629,7 +1636,7 @@ class ExportCallbackPixelSink final : public snow::image::PixelSink {
     }
     snow::image::Result<void> begin_frame(uint32_t index,
                                           const snow::image::FrameInfo& info) override {
-        if (index != 0 || !validExportDimensions(info.width, info.height) ||
+        if (index != 0 || !supportsMaterializedExport(info.width, info.height) ||
             info.native_format != snow::image::kRgba8 ||
             !m_sink.begin(m_sink.context, info.width, info.height))
             return failure();
@@ -1720,8 +1727,11 @@ int32_t snow_shot_image_codec_encode_resources(uint32_t width, uint32_t height,
     *working = 0;
     try {
         snow::image::EncodeOptions options;
-        if (!validExportDimensions(width, height) ||
+        if (!supportsExportRows(width, height) ||
             !optionsFromBridge(bridgeOptions, &options, nullptr, 0))
+            return 0;
+        const auto* encoder = service().encoder_info(options.format);
+        if (!encoder || !encoder->limits.supports_dimensions(width, height))
             return 0;
         SnowShotImageCodecRgba8Source source{};
         source.width = width;
@@ -1730,8 +1740,7 @@ int32_t snow_shot_image_codec_encode_resources(uint32_t width, uint32_t height,
         snow::image::ResourcePlanRequest request;
         request.source = request.output = raster.descriptor();
         request.encode_options = options;
-        // Unknown alpha is deliberately conservative. Planning never reads source pixels on the
-        // GUI thread, and includes fallback materialization when the route cannot be proven.
+        // Planning stays metadata-only on the GUI thread.
         request.gpu_transform = false;
         request.budgets.private_memory_bytes = std::numeric_limits<uint64_t>::max();
         auto plan = snow::image::plan_resources(request);
@@ -1741,10 +1750,13 @@ int32_t snow_shot_image_codec_encode_resources(uint32_t width, uint32_t height,
             if (phase.phase != snow::image::ResourcePhase::encode)
                 continue;
             const auto& footprint = phase.footprint;
-            if (footprint.private_memory_bytes >
-                std::numeric_limits<uint64_t>::max() - footprint.mapped_bytes)
+            // The PNG writer reads RGBA8 callbacks by row. The plan's mapped raster is
+            // staging for other callers and is absent from this encode.
+            const auto mappedBytes =
+                options.format == snow::image::Format::png ? uint64_t{0} : footprint.mapped_bytes;
+            if (footprint.private_memory_bytes > std::numeric_limits<uint64_t>::max() - mappedBytes)
                 return 0;
-            *working = footprint.private_memory_bytes + footprint.mapped_bytes;
+            *working = footprint.private_memory_bytes + mappedBytes;
             return 1;
         }
     } catch (...) {
@@ -1759,8 +1771,8 @@ int32_t snow_shot_image_codec_resize_resources(uint32_t sourceWidth, uint32_t so
         return 0;
     *retained = *working = 0;
     try {
-        if (!validExportDimensions(sourceWidth, sourceHeight) ||
-            !validExportDimensions(outputWidth, outputHeight))
+        if (!supportsExportRows(sourceWidth, sourceHeight) ||
+            !supportsExportRows(outputWidth, outputHeight))
             return 0;
         snow::image::ResizeOptions options{outputWidth, outputHeight};
         options.method = snow::image::ResamplingMethod::linear;
@@ -1786,8 +1798,8 @@ snow_shot_image_codec_prepare_resize(const SnowShotImageCodecRgba8Source* source
     try {
         if (source == nullptr || source->struct_size != sizeof(SnowShotImageCodecRgba8Source) ||
             source->abi_version != SNOW_SHOT_IMAGE_CODEC_ABI_VERSION ||
-            source->read_rows == nullptr || !validExportDimensions(source->width, source->height) ||
-            !validExportDimensions(outputWidth, outputHeight)) {
+            source->read_rows == nullptr || !supportsExportRows(source->width, source->height) ||
+            !supportsExportRows(outputWidth, outputHeight)) {
             setError(error, capacity, "Invalid resize source.");
             return nullptr;
         }
@@ -1857,8 +1869,8 @@ int32_t snow_shot_image_codec_resize_rgba8(const SnowShotImageCodecRgba8Source* 
         if (source == nullptr || destination == nullptr ||
             source->struct_size != sizeof(SnowShotImageCodecRgba8Source) ||
             source->abi_version != SNOW_SHOT_IMAGE_CODEC_ABI_VERSION ||
-            source->read_rows == nullptr || !validExportDimensions(source->width, source->height) ||
-            !validExportDimensions(outputWidth, outputHeight) ||
+            source->read_rows == nullptr || !supportsExportRows(source->width, source->height) ||
+            !supportsMaterializedExport(outputWidth, outputHeight) ||
             !checkedSize(destinationStride, &outputStride) ||
             !checkedSize(destinationSize, &outputSize)) {
             setError(error, capacity, "Invalid export raster.");
@@ -1897,7 +1909,7 @@ int32_t snow_shot_image_codec_decode_file_into(const char* path, uint8_t* destin
                                                char* error, uint64_t capacity) {
     clearError(error, capacity);
     try {
-        if (!path || !destination || !validExportDimensions(width, height)) {
+        if (!path || !destination || !supportsMaterializedExport(width, height)) {
             setError(error, capacity, "Invalid export raster.");
             return 0;
         }
@@ -1926,23 +1938,6 @@ int32_t snow_shot_image_codec_decode_file_into(const char* path, uint8_t* destin
         setError(error, capacity, "Export preview decoding failed.");
     }
     return 0;
-}
-
-int32_t snow_shot_image_codec_export_limits(uint32_t bridgeFormat, uint32_t* width,
-                                            uint32_t* height) {
-    try {
-        snow::image::Format format;
-        if (!width || !height || !formatFromBridge(bridgeFormat, &format))
-            return 0;
-        const auto* info = service().encoder_info(format);
-        if (!info)
-            return 0;
-        *width = info->limits.maximum_width;
-        *height = info->limits.maximum_height;
-        return 1;
-    } catch (...) {
-        return 0;
-    }
 }
 
 int32_t snow_shot_image_codec_decode_file_rgba8_stream(const char* path, uint32_t expectedFormat,

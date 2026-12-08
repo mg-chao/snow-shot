@@ -447,6 +447,8 @@ std::optional<snow::image::EncoderInfo> encoderInfo(snow::image::Format format) 
     result.effort = encoderOptionRange(bridge.effort);
     result.lossless_effort = encoderOptionRange(bridge.lossless_effort);
     result.compression_level = encoderOptionRange(bridge.compression_level);
+    result.limits = {bridge.maximum_width, bridge.maximum_height, bridge.maximum_frames,
+                     bridge.maximum_pixels};
     return result;
 }
 

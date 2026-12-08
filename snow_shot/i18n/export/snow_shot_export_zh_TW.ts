@@ -616,6 +616,10 @@
             <translation>請輸入絕對目錄路徑</translation>
         </message>
         <message>
+            <source>Preview disabled for large images</source>
+            <translation>大型影像已停用預覽</translation>
+        </message>
+        <message>
             <source>Quality</source>
             <translation>品質</translation>
         </message>

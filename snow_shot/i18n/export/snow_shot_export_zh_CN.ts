@@ -616,6 +616,10 @@
             <translation>请输入绝对目录路径</translation>
         </message>
         <message>
+            <source>Preview disabled for large images</source>
+            <translation>大尺寸图像已禁用预览</translation>
+        </message>
+        <message>
             <source>Quality</source>
             <translation>质量</translation>
         </message>

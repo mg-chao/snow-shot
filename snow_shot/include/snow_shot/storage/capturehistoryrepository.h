@@ -47,6 +47,8 @@ class CaptureHistoryRepository {
   public:
     virtual ~CaptureHistoryRepository() = default;
 
+    [[nodiscard]] static bool supportsImageSize(QSize size);
+
     [[nodiscard]] virtual QVector<CaptureHistoryRecord> records() const = 0;
     // Resolves the managed file or entry directory without reading payloads or repairing records.
     [[nodiscard]] virtual std::optional<QString> revealPath(const QString&) const {

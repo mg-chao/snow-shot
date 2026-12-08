@@ -116,6 +116,8 @@ class ScreenshotExportSource final {
     using ImageLoader = std::function<bool(QObject*, std::function<void(QImage)>)>;
     using ImageResultLoader =
         std::function<bool(QObject*, std::function<void(ScreenshotExportImageResult)>)>;
+    using RowSourceCallback = std::function<void(ScreenshotImageRowSource, QString)>;
+    using RowSourceLoader = std::function<bool(QObject*, RowSourceCallback)>;
     // These synchronous callbacks run on export workers. Captured sources/row readers must
     // own their immutable inputs and remain valid until execution actually retires, including
     // after cancellation. They must not access GUI objects or artifact/cache request APIs.
@@ -133,6 +135,9 @@ class ScreenshotExportSource final {
     // Cancelling the derived output does not cancel the original pin or its history subscribers.
     [[nodiscard]] static ScreenshotExportSource
     fromArtifact(std::shared_ptr<ScreenshotExportArtifact> artifact);
+    // The image limit applies only to requests that materialize the scaled rows.
+    [[nodiscard]] static ScreenshotExportSource fromRowSourceLoader(RowSourceLoader loader,
+                                                                    qint64 maximumImagePixels);
     [[nodiscard]] static ScreenshotExportSource
     fromRecognitionImage(ScreenshotRecognitionImageSnapshot snapshot);
     [[nodiscard]] static ScreenshotExportSource
@@ -182,8 +187,8 @@ class ScreenshotExportSource final {
     ImagePreparation m_loadedImagePreparation;
     std::function<qint64(QSize)> m_loadedImageWorkingBytes;
     RowSourceFactory m_rowSourceFactory;
-    std::function<bool(QObject*, std::function<void(ScreenshotImageRowSource, QString)>)>
-        m_rowSourceLoader;
+    RowSourceLoader m_rowSourceLoader;
+    std::optional<qint64> m_maximumImagePixels;
     std::optional<ScreenshotClipboardPlacement> m_clipboardPlacement;
     std::optional<ScreenshotClipboardAppearance> m_clipboardAppearance;
     qint64 m_renderingBytes = 0;
@@ -239,7 +244,7 @@ class ScreenshotExportArtifact final : public QObject {
     [[nodiscard]] snow_shot::storage::ScreenshotExportContext exportContext() const;
 
     [[nodiscard]] bool requestImage(QObject* receiver, ImageCallback callback);
-    using RowSourceCallback = std::function<void(ScreenshotImageRowSource, QString)>;
+    using RowSourceCallback = ScreenshotExportSource::RowSourceCallback;
     [[nodiscard]] bool requestRowSource(QObject* receiver, RowSourceCallback callback);
     [[nodiscard]] bool requestCanonicalPng(QObject* receiver, EncodingCallback callback);
     // Manual exports can stream large images instead of allocating a complete PNG.

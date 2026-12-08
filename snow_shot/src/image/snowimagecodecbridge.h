@@ -20,7 +20,7 @@
 #define SNOW_SHOT_IMAGE_CODEC_CALL
 #endif
 
-#define SNOW_SHOT_IMAGE_CODEC_ABI_VERSION 4U
+#define SNOW_SHOT_IMAGE_CODEC_ABI_VERSION 5U
 
 #ifdef __cplusplus
 extern "C" {
@@ -222,6 +222,10 @@ typedef struct SnowShotImageCodecEncoderInfo {
     SnowShotImageCodecEncoderOptionRange effort;
     SnowShotImageCodecEncoderOptionRange lossless_effort;
     SnowShotImageCodecEncoderOptionRange compression_level;
+    uint32_t maximum_width;
+    uint32_t maximum_height;
+    uint32_t maximum_frames;
+    uint64_t maximum_pixels;
 } SnowShotImageCodecEncoderInfo;
 
 SNOW_SHOT_IMAGE_CODEC_API uint32_t SNOW_SHOT_IMAGE_CODEC_CALL
@@ -292,7 +296,7 @@ SNOW_SHOT_IMAGE_CODEC_API int32_t SNOW_SHOT_IMAGE_CODEC_CALL snow_shot_image_cod
 SNOW_SHOT_IMAGE_CODEC_API void SNOW_SHOT_IMAGE_CODEC_CALL
 snow_shot_image_codec_release_buffer(SnowShotImageCodecBuffer* buffer);
 
-// Export-only operations use caller-owned, optionally file-mapped RGBA buffers.
+// Export-only operations accept row sources or caller-owned RGBA buffers.
 typedef struct SnowShotImageCodecResizePlan SnowShotImageCodecResizePlan;
 // Conservative encode-phase storage, excluding caller-owned encoded output and Qt row caches.
 SNOW_SHOT_IMAGE_CODEC_API int32_t SNOW_SHOT_IMAGE_CODEC_CALL snow_shot_image_codec_encode_resources(
@@ -325,9 +329,6 @@ snow_shot_image_codec_decode_file_rgba8_stream(const char* utf8_path, uint32_t e
                                                uint32_t maximum_extent,
                                                const SnowShotImageCodecRgba8Sink* sink, char* error,
                                                uint64_t error_capacity);
-SNOW_SHOT_IMAGE_CODEC_API int32_t SNOW_SHOT_IMAGE_CODEC_CALL
-snow_shot_image_codec_export_limits(uint32_t format, uint32_t* width, uint32_t* height);
-
 #ifdef __cplusplus
 }
 #endif

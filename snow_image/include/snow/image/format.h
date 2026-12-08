@@ -73,6 +73,14 @@ struct EncoderLimits final {
     std::uint32_t maximum_width = std::numeric_limits<std::uint32_t>::max();
     std::uint32_t maximum_height = std::numeric_limits<std::uint32_t>::max();
     std::uint32_t maximum_frames = std::numeric_limits<std::uint32_t>::max();
+    std::uint64_t maximum_pixels = std::numeric_limits<std::uint64_t>::max();
+
+    // This checks the upper bounds only. Some encoders derive the canvas from source data.
+    [[nodiscard]] constexpr bool supports_dimensions(std::uint32_t width,
+                                                     std::uint32_t height) const noexcept {
+        return width <= maximum_width && height <= maximum_height &&
+               static_cast<std::uint64_t>(width) * height <= maximum_pixels;
+    }
 };
 
 enum class CodecCancellation : std::uint8_t {

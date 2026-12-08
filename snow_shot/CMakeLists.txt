@@ -12541,7 +12541,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow_shot --clipboard-pin-tests -platform offscreen)
     add_test(NAME snow-shot-screenshot-image-editing-handoff-tests
         COMMAND snow_shot --clipboard-pin-tests --image-editing-handoff-only -platform offscreen)
-    set_tests_properties(snow-shot-screenshot-image-editing-handoff-tests PROPERTIES
+    add_test(NAME snow-shot-large-scrolling-export-tests
+        COMMAND snow_shot --clipboard-pin-tests --large-scrolling-export-only -platform offscreen)
+    set_tests_properties(snow-shot-screenshot-image-editing-handoff-tests
+        snow-shot-large-scrolling-export-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 60 RUN_SERIAL TRUE
         ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-selection-background-preferences-tests

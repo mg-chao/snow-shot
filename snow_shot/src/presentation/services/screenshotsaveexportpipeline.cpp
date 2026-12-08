@@ -1,6 +1,8 @@
 #include "snow_draw_engine_qt/snow_canvas_image.h"
 #include "screenshotsaveexportpipeline.h"
+#include "screenshotexportmemory_p.h"
 #include "snowimagecodecbridge.h"
+#include "snowimageexportlimits.h"
 #include "snowimageqtcodec.h"
 #include <QColorSpace>
 #include <QCoreApplication>
@@ -14,7 +16,8 @@
 
 namespace screenshot_save_export {
 namespace {
-constexpr qint64 kMaximumRasterBytes = qint64{8} * 1024 * 1024 * 1024;
+constexpr qint64 kMaximumRasterBytes =
+    4 * static_cast<qint64>(snow_shot::image_codec::kMaximumMaterializedExportPixels);
 constexpr int kPreviewExtent = 2048;
 constexpr qint64 kMaximumPreviewBytes = qint64{kPreviewExtent} * kPreviewExtent * 4;
 constexpr qint64 kReaderCacheBytes = qint64{2} * 1024 * 1024;
@@ -634,16 +637,6 @@ Source prepare(const ScreenshotImageRowSource& rows,
     retainedRows.reserveResources = rows.reserveResources;
     return {std::move(retainedRows), preview, alpha};
 }
-QSize encoderLimits(ScreenshotImageFileFormat format) {
-    if (format == ScreenshotImageFileFormat::Pdf)
-        return {1000000, 1000000};
-    uint32_t width = 0;
-    uint32_t height = 0;
-    if (!snow_shot_image_codec_export_limits(bridgeFormat(format), &width, &height))
-        return {};
-    return {int(qMin(width, uint32_t(std::numeric_limits<int>::max() / 4))),
-            int(qMin(height, uint32_t(std::numeric_limits<int>::max() / 4)))};
-}
 ScreenshotSaveExportOptions normalizedOptions(ScreenshotSaveExportOptions options) {
     options.quality = ScreenshotImageFileService::supportsQuality(options.format)
                           ? qBound(0, options.quality, 100)
@@ -657,11 +650,30 @@ ScreenshotSaveExportOptions normalizedOptions(ScreenshotSaveExportOptions option
     return options;
 }
 
+std::optional<Plan> preflight(QSize source, ScreenshotSaveExportOptions options,
+                              bool pixelsPrepared) {
+    if (source.isEmpty() || !ScreenshotImageFileService::supportsSize(options.size, options.format))
+        return std::nullopt;
+    options = normalizedOptions(std::move(options));
+    const auto workingBytes = screenshot_export_memory::resizedEncodingWorkingBytes(
+        source, options.size, options.format, {options.quality, options.compressionLevel},
+        pixelsPrepared);
+    if (workingBytes == std::numeric_limits<qint64>::max())
+        return std::nullopt;
+    return Plan{std::move(options), workingBytes};
+}
+
 std::shared_ptr<PreparedPixels> preparePixels(const Source& source, QSize size,
                                               const ScreenshotExportCancellation& cancellation,
                                               QString* error) {
     if (!source.rows.isValid() || size.isEmpty() || cancellation.isCancellationRequested())
         return {};
+    if (!snow_shot::image_codec::supportsExportRows(static_cast<std::uint32_t>(size.width()),
+                                                    static_cast<std::uint32_t>(size.height()))) {
+        *error = QCoreApplication::translate("ScreenshotSaveAsFileDialog",
+                                             "The image dimensions exceed the export limit");
+        return {};
+    }
     auto result = std::make_shared<PreparedPixels>();
     result->size = size;
     if (size == source.rows.size) {
@@ -669,12 +681,6 @@ std::shared_ptr<PreparedPixels> preparePixels(const Source& source, QSize size,
         result->exactImage = source.rows.backingImage;
         result->alphaContent = source.alphaContent;
         return result;
-    }
-    if (size.width() > std::numeric_limits<int>::max() / 4 ||
-        qint64(size.width()) * size.height() > kMaximumRasterBytes / 4) {
-        *error = QCoreApplication::translate("ScreenshotSaveAsFileDialog",
-                                             "The image dimensions exceed the export limit");
-        return {};
     }
     const qint64 bytes = qint64(size.width()) * size.height() * 4;
     const ScreenshotImageRowSource input = withCancellation(source.rows, cancellation);
@@ -746,11 +752,8 @@ std::shared_ptr<Encoded> render(std::shared_ptr<PreparedPixels> pixels,
         cancellation.isCancellationRequested()) {
         return {};
     }
-    const QSize limits = encoderLimits(options.format);
-    if (options.size.isEmpty() || options.size.width() > limits.width() ||
-        options.size.height() > limits.height()) {
-        *error = QCoreApplication::translate(
-            "ScreenshotSaveAsFileDialog", "The dimensions are not supported by this image format");
+    if (!ScreenshotImageFileService::supportsSize(options.size, options.format)) {
+        *error = ScreenshotImageFileService::unsupportedSizeError();
         return {};
     }
     auto result = std::make_shared<Encoded>();
@@ -827,6 +830,25 @@ std::shared_ptr<Encoded> render(const Source& source, const ScreenshotSaveExport
                                 const ScreenshotExportCancellation& cancellation, QString* error) {
     auto pixels = preparePixels(source, options.size, cancellation, error);
     return pixels ? render(std::move(pixels), options, cancellation, error) : nullptr;
+}
+
+ScreenshotImageFileSaveResult write(const PreparedPixels& pixels,
+                                    const ScreenshotSaveExportOptions& options,
+                                    const Encoded* previewEncoding, const QString& path,
+                                    const ScreenshotExportCancellation& cancellation,
+                                    bool retainFile) {
+    const auto cancelled = [&cancellation] { return cancellation.isCancellationRequested(); };
+    const ScreenshotPdfOptions pdf{options.pdfPageSize, options.quality};
+    if (previewEncoding && previewEncoding->options == options) {
+        if (previewEncoding->pdf)
+            return ScreenshotImageFileService::writePdf(*previewEncoding->pdf, path, pdf, cancelled,
+                                                        retainFile);
+        return ScreenshotImageFileService::writeEncodedFile(previewEncoding->path, path,
+                                                            options.format, cancelled, retainFile);
+    }
+    return ScreenshotImageFileService::write(
+        withCancellation(pixels.rows, cancellation), path, options.format, pdf,
+        {options.quality, options.compressionLevel}, retainFile);
 }
 
 QImage decode(const Encoded& encoded, const ScreenshotExportCancellation& cancellation,

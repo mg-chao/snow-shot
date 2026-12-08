@@ -97,6 +97,8 @@ class ScreenshotImageFileService final {
     encodeOptions(ScreenshotImageFileFormat format, ScreenshotImageEncodingOptions options = {});
     [[nodiscard]] static snow::image::EncodeOptions encodeOptions(ScreenshotImageFileFormat format,
                                                                   int quality);
+    [[nodiscard]] static bool supportsSize(QSize size, ScreenshotImageFileFormat format);
+    [[nodiscard]] static QString unsupportedSizeError();
     [[nodiscard]] static ScreenshotImageFileSaveResult
     writeEncodedFile(const QString& encodedFile, const QString& path,
                      ScreenshotImageFileFormat format, std::function<bool()> cancelled = {},

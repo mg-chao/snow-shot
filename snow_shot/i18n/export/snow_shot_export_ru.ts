@@ -616,6 +616,10 @@
             <translation>Введите абсолютный путь к каталогу</translation>
         </message>
         <message>
+            <source>Preview disabled for large images</source>
+            <translation>Предпросмотр больших изображений отключён</translation>
+        </message>
+        <message>
             <source>Quality</source>
             <translation>Качество</translation>
         </message>

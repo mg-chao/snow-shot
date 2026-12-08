@@ -42,6 +42,12 @@ struct Encoded {
     snow_shot::image_codec::EncodeResult codecResult;
     std::shared_ptr<screenshot_pdf::Payload> pdf;
 };
+struct Plan {
+    ScreenshotSaveExportOptions options;
+    qint64 workingBytes;
+};
+[[nodiscard]] std::optional<Plan> preflight(QSize source, ScreenshotSaveExportOptions options,
+                                            bool pixelsPrepared = false);
 [[nodiscard]] Source prepare(const ScreenshotImageRowSource& rows,
                              const ScreenshotExportCancellation& cancellation, QString* error);
 [[nodiscard]] std::shared_ptr<PreparedPixels>
@@ -58,6 +64,10 @@ render(std::shared_ptr<PreparedPixels> pixels, const ScreenshotSaveExportOptions
                                               const ScreenshotSaveExportOptions& options,
                                               const ScreenshotExportCancellation& cancellation,
                                               QString* error);
+[[nodiscard]] ScreenshotImageFileSaveResult
+write(const PreparedPixels& pixels, const ScreenshotSaveExportOptions& options,
+      const Encoded* previewEncoding, const QString& path,
+      const ScreenshotExportCancellation& cancellation, bool retainFile);
 [[nodiscard]] QImage decode(const Encoded& encoded,
                             const ScreenshotExportCancellation& cancellation, QString* error);
 // Fit previews are bounded to 2048 per axis; viewport regions retain native pixels up to 16MiB.
@@ -67,5 +77,4 @@ render(std::shared_ptr<PreparedPixels> pixels, const ScreenshotSaveExportOptions
                                 const ScreenshotExportCancellation& cancellation, QString* error);
 [[nodiscard]] QImage decodeRegion(const Encoded& encoded, QRect region,
                                   const ScreenshotExportCancellation& cancellation, QString* error);
-[[nodiscard]] QSize encoderLimits(ScreenshotImageFileFormat format);
 } // namespace screenshot_save_export

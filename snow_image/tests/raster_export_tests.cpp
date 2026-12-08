@@ -668,6 +668,57 @@ void mappedOnlyCodecParity() {
         require(*mapped_bytes == *row_bytes, "mapped-only packed encoding changed encoded bytes");
     }
 }
+void pngSupportsVeryLongRasters() {
+    Service service;
+    constexpr std::uint32_t extent = 1'000'001;
+    RowSource source(extent, 1);
+    EncodeOptions encode;
+    encode.format = Format::png;
+    auto bytes = std::make_shared<std::vector<std::byte>>();
+    take(service.encode(source, memory_output(bytes), encode), "encode a long PNG scanline");
+    DecodeOptions decode;
+    decode.limits.maximum_width = extent;
+    const auto image = take(service.decode(memory_input(bytes), decode), "decode the long PNG");
+    require(image.canvas_width == extent && image.canvas_height == 1 &&
+                std::ranges::equal(image.frames.front().image.pixels(),
+                                   source.document().frames.front().image.pixels()),
+            "a PNG beyond the default libpng axis limit must preserve its dimensions and pixels");
+}
+
+void firstFrameEncodersValidateOutputGeometry() {
+    Service service;
+    RowSource source(8, 4);
+    source.makeOpaque();
+    auto document = source.document();
+    document.frames.push_back(document.frames.front());
+    auto descriptor = source.descriptor();
+    descriptor.frames.push_back(descriptor.frames.front());
+    for (const auto format : {Format::bmp, Format::jpeg}) {
+        EncodeOptions options;
+        options.format = format;
+        auto encoded = std::make_shared<std::vector<std::byte>>();
+        for (const auto canvas : {0U, 65'501U}) {
+            document.canvas_width = document.canvas_height = canvas;
+            encoded->clear();
+            const auto result = take(service.encode(document, memory_output(encoded), options),
+                                     "encode a single frame from a multi-frame document");
+            require(result.receipt.emitted_frame_count == 1 && result.receipt.canvas_width == 8 &&
+                        result.receipt.canvas_height == 4,
+                    "the encoder must use the emitted frame for output dimensions and limits");
+        }
+        descriptor.canvas_width = descriptor.canvas_height = 65'501;
+        take(service.raster_encode_route(descriptor, options), "query a first-frame encode route");
+        take(service.create_encoder(descriptor, memory_output(encoded), options),
+             "create a first-frame encoder session");
+
+        auto oversized = descriptorFor(65'501, 1);
+        if (format == Format::bmp)
+            oversized = descriptorFor(32'768, 32'768);
+        const auto rejected = service.raster_encode_route(oversized, options);
+        require(!rejected && rejected.error().code == ErrorCode::limit_exceeded,
+                "the emitted frame must still fit the encoder limits");
+    }
+}
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -685,6 +736,8 @@ int main(int argc, char* argv[]) {
         if (argc == 2 && std::string_view(argv[1]) == "--resize-only")
             return EXIT_SUCCESS;
         packedCodecStreamingAndOpacity();
+        pngSupportsVeryLongRasters();
+        firstFrameEncodersValidateOutputGeometry();
 #if defined(SNOW_IMAGE_TEST_PNG_STRIPES)
         testPngStripes();
 #endif

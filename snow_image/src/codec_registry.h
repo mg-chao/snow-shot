@@ -70,6 +70,7 @@ Status cancelled_status();
 Result<void> validate_dimensions(std::uint32_t width, std::uint32_t height,
                                  const DecodeLimits& limits);
 
+bool first_frame_only(Format format) noexcept;
 EncodedArtifactReceipt receipt_for_descriptor(const DocumentDescriptor& descriptor, Format format);
 EncodedArtifactReceipt receipt_for_document(const Document& document, Format format);
 

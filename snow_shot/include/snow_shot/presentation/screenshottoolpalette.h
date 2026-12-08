@@ -414,6 +414,7 @@ class ScreenshotToolPalette final : public QWidget,
     void setImageEditingMode(snow_shot::presentation::ImageEditingMode mode);
     void setScrollingScreenshotMode(bool enabled);
     [[nodiscard]] bool scrollingScreenshotMode() const;
+    void setScrollingFileOnly(bool fileOnly);
     void setScrollingRecognitionMode(ScreenshotScrollingRecognitionMode mode);
     [[nodiscard]] ScreenshotScrollingRecognitionMode scrollingRecognitionMode() const;
     SnowCanvasShapeStyle rectangleStyle() const;
@@ -1126,6 +1127,8 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdCheckbox* m_scrollingCaptureInterfaceCheckbox = nullptr;
     adqt::widgets::AdButton* m_scrollingVerticalButton = nullptr;
     adqt::widgets::AdButton* m_scrollingHorizontalButton = nullptr;
+    adqt::widgets::AdButton* m_scrollingSplitButton = nullptr;
+    adqt::widgets::AdButton* m_scrollingEditButton = nullptr;
     adqt::widgets::AdButton* m_screenRecordButton = nullptr;
     adqt::widgets::AdButton* m_recordStartButton = nullptr;
     adqt::widgets::AdButton* m_recordExportSettingsButton = nullptr;
@@ -1272,6 +1275,7 @@ class ScreenshotToolPalette final : public QWidget,
     bool m_selectionOpacityAvailable = false;
     bool m_selectionActionAvailabilityInitialized = false;
     bool m_scrollingScreenshotMode = false;
+    bool m_scrollingFileOnly = false;
     bool m_scrollingCaptureInterface = true;
     int m_scrollingAutoScrollIntervalMs = kScreenshotScrollingAutoScrollIntervalDefault;
     IconNumericValuePreviewButton* m_scrollingAutoScrollIntervalEditor = nullptr;

@@ -120,7 +120,7 @@ QWidget* ScreenshotSaveResult::actions() const {
 }
 void ScreenshotSaveResult::present(Output output) {
     Q_ASSERT(m_state == State::Inactive);
-    Q_ASSERT(output.pixels && !output.path.isEmpty());
+    Q_ASSERT(!output.path.isEmpty());
     m_output = std::move(output);
     m_state = State::Ready;
     m_error = Error::None;
@@ -181,7 +181,7 @@ void ScreenshotSaveResult::updateError() {
 void ScreenshotSaveResult::updateActions() {
     for (auto* button : {m_continue, m_copyFile, m_copyPath, m_openFolder}) {
         button->setBusy(m_state == State::Busy && button == m_busyButton);
-        button->setEnabled(m_state == State::Ready);
+        button->setEnabled(m_state == State::Ready && (button != m_copyFile || m_output.pixels));
     }
     m_openFolder->setDefault(m_state == State::Ready || m_state == State::Busy);
 }
@@ -216,7 +216,7 @@ void ScreenshotSaveResult::clipboardFinished(ScreenshotClipboardCommitResult res
     callback();
 }
 void ScreenshotSaveResult::copyFile() {
-    if (!beginAction(m_copyFile))
+    if (!m_output.pixels || !beginAction(m_copyFile))
         return;
     const auto publication = ScreenshotClipboardService::reservePublication();
     auto payload = std::make_shared<ScreenshotClipboardPayload>();
