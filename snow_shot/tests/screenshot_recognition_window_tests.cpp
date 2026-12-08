@@ -228,10 +228,13 @@ void requireContextMenuShortcutsHidden(const adqt::widgets::AdContextMenu& menu)
 void inspectContextMenu(QWidget& receiver, const QPoint& localPosition,
                         const std::function<void(adqt::widgets::AdContextMenu&)>& inspect) {
     bool inspected = false;
+    bool contextEventReturned = false;
+    QPointer<adqt::widgets::AdContextMenu> menu;
     receiver.setFocus(Qt::OtherFocusReason);
     QApplication::processEvents();
     QTimer::singleShot(0, &receiver, [&]() {
-        auto* menu = qobject_cast<adqt::widgets::AdContextMenu*>(QApplication::activePopupWidget());
+        require(contextEventReturned, "opening a recognition menu must return to the event loop");
+        menu = qobject_cast<adqt::widgets::AdContextMenu*>(QApplication::activePopupWidget());
         if (menu == nullptr) {
             for (QWidget* widget : QApplication::topLevelWidgets()) {
                 auto* candidate = qobject_cast<adqt::widgets::AdContextMenu*>(widget);
@@ -248,17 +251,20 @@ void inspectContextMenu(QWidget& receiver, const QPoint& localPosition,
         require(menu != nullptr, "context menu must use AdContextMenu");
         inspect(*menu);
         inspected = true;
-        menu->close();
+        if (menu)
+            menu->close();
     });
     const QPoint globalPosition = receiver.mapToGlobal(localPosition);
     QContextMenuEvent event(QContextMenuEvent::Mouse, localPosition, globalPosition);
     QApplication::sendEvent(&receiver, &event);
+    contextEventReturned = true;
     QApplication::processEvents();
     require(inspected && event.isAccepted(), "context menu event must be handled locally");
     QEventLoop settle;
     QTimer::singleShot(10, &settle, &QEventLoop::quit);
     settle.exec();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    require(menu.isNull(), "a dismissed recognition menu must release its actions and surface");
 }
 
 QImage renderTableEditor(ScreenshotTableEditor& editor, qreal devicePixelRatio) {
@@ -3422,6 +3428,25 @@ void translationCopyProviderHandlesKeyboardAndContextMenu() {
             "failed image Copy preserves the clipboard without completing or closing the host");
 }
 
+void cancelCaptureWithOcrContextMenuOpen() {
+    std::unique_ptr<ScreenshotRecognitionWindow> window;
+    ScreenshotRecognitionWindowActions actions;
+    actions.handleCancel = [&window] { window.reset(); };
+    window = std::make_unique<ScreenshotRecognitionWindow>(std::move(actions));
+    require(window->present({QGuiApplication::primaryScreen(), nullptr, QRect(20, 20, 360, 150),
+                             QRectF(0, 0, 360, 150)}),
+            "present recognition window for context menu cancellation");
+    window->setOcrPresentation(std::make_shared<ScreenshotOcrPresentation>());
+    inspectContextMenu(*window, window->rect().center(), [&](adqt::widgets::AdContextMenu& menu) {
+        PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&menu, &press);
+        require(window && menu.isVisible(), "Escape press must leave the menu open until release");
+        PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&menu, &release);
+        require(!window, "Escape release must safely tear down capture with its OCR menu open");
+    });
+}
+
 void recognitionContextMenusUseAntDesignAndCopyLocally() {
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "context menu tests require a primary screen");
@@ -4814,6 +4839,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--context-menu-only"))) {
+        cancelCaptureWithOcrContextMenuOpen();
         translationCopyProviderHandlesKeyboardAndContextMenu();
         recognitionContextMenusUseAntDesignAndCopyLocally();
         return 0;

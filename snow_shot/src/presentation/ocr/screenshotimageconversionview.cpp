@@ -176,15 +176,16 @@ void ScreenshotImageConversionView::selectAll() {
 }
 
 void ScreenshotImageConversionView::showContextMenu(const QPoint& globalPosition) {
-    adqt::widgets::AdContextMenu menu(this);
-    menu.setObjectName(QStringLiteral("screenshotImageConversionContextMenu"));
-    QAction* copy = menu.addItem(tr("Copy"), adqt::icons::antd::outlined::Copy());
-    QAction* selectAll = menu.addItem(tr("Select all"), adqt::icons::antd::outlined::Select());
+    auto* menu = new adqt::widgets::AdContextMenu(this);
+    menu->setDeleteOnHide();
+    menu->setObjectName(QStringLiteral("screenshotImageConversionContextMenu"));
+    QAction* copy = menu->addItem(tr("Copy"), adqt::icons::antd::outlined::Copy());
+    QAction* selectAll = menu->addItem(tr("Select all"), adqt::icons::antd::outlined::Select());
     copy->setEnabled(!m_source.isEmpty());
     selectAll->setEnabled(!m_browser->document()->isEmpty());
     connect(copy, &QAction::triggered, this, [this]() { static_cast<void>(copyToClipboard()); });
     connect(selectAll, &QAction::triggered, this, &ScreenshotImageConversionView::selectAll);
-    menu.execAt(globalPosition);
+    menu->popupAt(globalPosition);
 }
 
 void ScreenshotImageConversionView::changeEvent(QEvent* event) {
