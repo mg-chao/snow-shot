@@ -30,6 +30,7 @@
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QListView>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
@@ -512,6 +513,23 @@ QItemSelectionModel::SelectionFlags menuSelectionCommandForIndex(
   return fallback;
 }
 
+bool consumeNonPrimaryMenuClick(QEvent* event) {
+  switch (event->type()) {
+    case QEvent::MouseButtonPress:
+    case QEvent::MouseButtonRelease:
+    case QEvent::MouseButtonDblClick:
+      if (static_cast<QMouseEvent*>(event)->button() != Qt::LeftButton) {
+        // Qt item views can change selection on a non-primary press without emitting clicked().
+        event->accept();
+        return true;
+      }
+      break;
+    default:
+      break;
+  }
+  return false;
+}
+
 }  // namespace
 
 namespace detail {
@@ -722,6 +740,10 @@ class AdMenuTreeView final : public QTreeView {
     }
   }
 
+  bool viewportEvent(QEvent* event) override {
+    return consumeNonPrimaryMenuClick(event) || QTreeView::viewportEvent(event);
+  }
+
   void mousePressEvent(QMouseEvent* event) override {
     if (mousePressHandler) {
       mousePressHandler();
@@ -901,6 +923,10 @@ class AdMenuBarView final : public QListView {
     if (focusOutHandler) {
       focusOutHandler();
     }
+  }
+
+  bool viewportEvent(QEvent* event) override {
+    return consumeNonPrimaryMenuClick(event) || QListView::viewportEvent(event);
   }
 
   void mousePressEvent(QMouseEvent* event) override {
