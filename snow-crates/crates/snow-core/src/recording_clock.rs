@@ -102,6 +102,10 @@ impl RecordingClock {
         self.inner.lock().unwrap().started_at
     }
 
+    pub fn paused_at(&self) -> Option<Instant> {
+        self.inner.lock().unwrap().pause_started_at
+    }
+
     pub fn active_elapsed_duration(&self, at: Instant) -> Duration {
         self.inner.lock().unwrap().active_elapsed_duration(at)
     }

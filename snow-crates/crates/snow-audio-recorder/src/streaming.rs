@@ -1,5 +1,5 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,7 @@ use crate::error::{AudioError, AudioResult, RecvError, RecvTimeoutError, TryRecv
 use crate::packet::{AudioEvent, AudioPacket};
 use crate::session::AudioStreamConfig;
 use crate::{AudioControlHandle, AudioSourceKind, control::GainProcessor};
+use snow_core::recording_clock::RecordingClock;
 use snow_core::stream_queue::StreamQueue;
 
 #[derive(Debug)]
@@ -60,10 +61,48 @@ impl AudioStreamStats {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum StreamStop {
+    Drain(Instant),
+    Discard,
+}
+
+impl StreamStop {
+    fn requested(local: &OnceLock<Self>, recording: Option<&OnceLock<Instant>>) -> Option<Self> {
+        let accepted = recording.and_then(OnceLock::get).copied();
+        match (local.get().copied(), accepted) {
+            (Some(Self::Drain(a)), Some(b)) => Some(Self::Drain(a.min(b))),
+            (Some(request), _) => Some(request),
+            (None, boundary) => boundary.map(Self::Drain),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StreamPause {
+    Delivery,
+    Recording(Instant),
+}
+
+enum PauseSource {
+    Manual(Option<StreamPause>),
+    Clock(RecordingClock),
+}
+
+impl PauseSource {
+    fn observed(&self) -> Option<StreamPause> {
+        match self {
+            Self::Clock(clock) => clock.paused_at().map(StreamPause::Recording),
+            Self::Manual(paused) => *paused,
+        }
+    }
+}
+
 pub struct AudioStreamHandle {
     queue: Arc<StreamQueue<AudioEvent>>,
-    stop_flag: Arc<AtomicBool>,
-    pause_flag: Arc<AtomicBool>,
+    stop_request: Arc<OnceLock<StreamStop>>,
+    recording_stop: Option<Arc<OnceLock<Instant>>>,
+    pause: Arc<Mutex<PauseSource>>,
     stats: Arc<AudioStreamStats>,
     join_handle: Option<JoinHandle<()>>,
     buffer_depth: usize,
@@ -94,13 +133,13 @@ impl AudioStreamHandle {
         }
         let buffer_depth = config.event_buffer_depth;
         let queue = Arc::new(StreamQueue::new(buffer_depth));
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let pause_flag = Arc::new(AtomicBool::new(false));
+        let stop_request = Arc::new(OnceLock::new());
+        let pause = Arc::new(Mutex::new(PauseSource::Manual(None)));
         let stats = Arc::new(AudioStreamStats::default());
 
         let worker_queue = Arc::clone(&queue);
-        let worker_stop = Arc::clone(&stop_flag);
-        let worker_pause = Arc::clone(&pause_flag);
+        let worker_stop = Arc::clone(&stop_request);
+        let worker_pause = Arc::clone(&pause);
         let worker_stats = Arc::clone(&stats);
         let worker_config = config.clone();
         let worker_control = control.clone();
@@ -127,8 +166,9 @@ impl AudioStreamHandle {
 
         Ok(Self {
             queue,
-            stop_flag,
-            pause_flag,
+            stop_request,
+            recording_stop: config.recording_stop,
+            pause,
             stats,
             join_handle: Some(join_handle),
             buffer_depth,
@@ -150,8 +190,7 @@ impl AudioStreamHandle {
         })
     }
 
-    fn stop_and_join_worker(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+    fn join_worker(&mut self) {
         if let Some(join_handle) = self.join_handle.take() {
             let _ = join_handle.join();
         }
@@ -174,19 +213,31 @@ impl AudioStreamHandle {
     }
 
     pub fn stop(&self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stop_request
+            .get_or_init(|| StreamStop::Drain(Instant::now()));
     }
 
     pub fn pause(&self) {
-        self.pause_flag.store(true, Ordering::Release);
+        *self.pause.lock().unwrap() = PauseSource::Manual(Some(StreamPause::Delivery));
+    }
+
+    /// Deliver delayed packets that can contain audio captured before Pause.
+    /// The recording sink clips them against its recording clock.
+    pub fn pause_recording_at(&self, at: Instant) {
+        *self.pause.lock().unwrap() = PauseSource::Manual(Some(StreamPause::Recording(at)));
+    }
+
+    /// Follow the controller clock for delayed packets across Pause and Resume.
+    pub fn follow_recording_clock(&self, clock: &RecordingClock) {
+        *self.pause.lock().unwrap() = PauseSource::Clock(clock.clone());
     }
 
     pub fn resume(&self) {
-        self.pause_flag.store(false, Ordering::Release);
+        *self.pause.lock().unwrap() = PauseSource::Manual(None);
     }
 
     pub fn is_paused(&self) -> bool {
-        self.pause_flag.load(Ordering::Acquire)
+        self.pause.lock().unwrap().observed().is_some()
     }
 
     pub fn is_running(&self) -> bool {
@@ -209,17 +260,29 @@ impl AudioStreamHandle {
         (fill as f64 / self.buffer_depth as f64).min(1.0)
     }
 
-    pub fn stop_and_drain(mut self) -> Vec<AudioEvent> {
-        self.stop_and_join_worker();
-        let drained = self.queue.drain();
-        self.queue.close();
-        drained
+    pub fn stop_and_drain(self) -> Vec<AudioEvent> {
+        self.stop_and_drain_at(Instant::now())
+    }
+
+    /// Preserve buffered input through the recorder's accepted stop boundary.
+    pub fn stop_and_drain_at(mut self, stopped_at: Instant) -> Vec<AudioEvent> {
+        self.stop_request
+            .get_or_init(|| StreamStop::Drain(stopped_at));
+        self.join_worker();
+        let mut events = self.queue.drain();
+        if let Some(StreamStop::Drain(at)) =
+            StreamStop::requested(&self.stop_request, self.recording_stop.as_deref())
+        {
+            events.retain_mut(|event| event.truncate_at(at));
+        }
+        events
     }
 }
 
 impl Drop for AudioStreamHandle {
     fn drop(&mut self) {
-        self.stop_and_join_worker();
+        let _ = self.stop_request.set(StreamStop::Discard);
+        self.join_worker();
         self.queue.close();
     }
 }
@@ -277,8 +340,8 @@ fn stream_loop(
     engine: &mut Box<dyn AudioRecorderEngine>,
     config: &AudioStreamConfig,
     queue: &StreamQueue<AudioEvent>,
-    stop: &AtomicBool,
-    pause: &AtomicBool,
+    stop: &OnceLock<StreamStop>,
+    pause: &Mutex<PauseSource>,
     stats: &AudioStreamStats,
 ) {
     stream_loop_with_controls(
@@ -296,11 +359,13 @@ fn stream_loop_with_controls(
     engine: &mut Box<dyn AudioRecorderEngine>,
     config: &AudioStreamConfig,
     queue: &StreamQueue<AudioEvent>,
-    stop: &AtomicBool,
-    pause: &AtomicBool,
+    stop: &OnceLock<StreamStop>,
+    pause: &Mutex<PauseSource>,
     stats: &AudioStreamStats,
     control: &AudioControlHandle,
 ) {
+    let requested_stop = || StreamStop::requested(stop, config.recording_stop.as_deref());
+    let mut tail = Vec::new();
     let mut consecutive_errors = 0usize;
     let mut was_paused = false;
     let mut pause_started: Option<Instant> = None;
@@ -311,29 +376,35 @@ fn stream_loop_with_controls(
 
     loop {
         if config.cancellation.is_canceled() {
-            control.mark_stopped();
-            push_event_with_drop_notice(queue, stats, AudioEvent::Error(AudioError::Canceled));
             break;
         }
-        if stop.load(Ordering::Acquire) {
-            break;
-        }
+        let drain_at = match requested_stop() {
+            Some(StreamStop::Discard) => break,
+            Some(StreamStop::Drain(at)) => Some(at),
+            None => None,
+        };
 
-        let paused = pause.load(Ordering::Acquire);
-        if paused {
+        let paused = pause.lock().unwrap().observed();
+        if let Some(state) = paused {
             if !was_paused {
-                let now = Instant::now();
-                pause_started = Some(now);
-                push_event_with_drop_notice(queue, stats, AudioEvent::Paused { at: now });
+                let at = match state {
+                    StreamPause::Delivery => Instant::now(),
+                    StreamPause::Recording(at) => at,
+                };
+                pause_started = Some(at);
+                push_event_with_drop_notice(queue, stats, AudioEvent::Paused { at });
                 was_paused = true;
             }
-            if !control.any_metering() {
+            if drain_at.is_none()
+                && matches!(state, StreamPause::Delivery)
+                && !control.any_metering()
+            {
                 std::thread::sleep(Duration::from_millis(25));
                 continue;
             }
         }
 
-        if was_paused && !paused {
+        if was_paused && paused.is_none() {
             let now = Instant::now();
             let gap = pause_started
                 .map(|started| now.saturating_duration_since(started))
@@ -343,7 +414,10 @@ fn stream_loop_with_controls(
             pause_started = None;
         }
 
-        let polled = engine.poll(Duration::from_millis(100));
+        let polled = match drain_at {
+            Some(at) => Ok(EngineEvent::Events(engine.drain_pending(at))),
+            None => engine.poll(Duration::from_millis(100)),
+        };
         if config.cancellation.is_canceled() {
             continue;
         }
@@ -389,7 +463,11 @@ fn stream_loop_with_controls(
                     if config
                         .cancellation
                         .commit(|| {
-                            if let Some((source, measurement)) = measurement {
+                            // Buffered PCM can outlive a failed endpoint. Publishing
+                            // its meter during Stop would mark that endpoint Ready again.
+                            if let Some((source, measurement)) = measurement
+                                && requested_stop().is_none()
+                            {
                                 control.publish(
                                     source,
                                     measurement.peak,
@@ -397,10 +475,22 @@ fn stream_loop_with_controls(
                                     measurement.at,
                                 );
                             }
-                            if !matches!(event, AudioEvent::Packet(_))
-                                || !pause.load(Ordering::Acquire)
-                            {
-                                push_event_with_drop_notice(queue, stats, event);
+                            let paused = pause.lock().unwrap().observed();
+                            let deliver = match (&event, paused) {
+                                (AudioEvent::Packet(packet), Some(StreamPause::Recording(at))) => {
+                                    packet.start_capture_time().is_some_and(|start| start < at)
+                                }
+                                (AudioEvent::Packet(_), Some(StreamPause::Delivery)) => false,
+                                _ => true,
+                            };
+                            if deliver {
+                                match requested_stop() {
+                                    Some(StreamStop::Drain(at)) if event.truncate_at(at) => {
+                                        tail.push(event)
+                                    }
+                                    Some(_) => {}
+                                    None => push_event_with_drop_notice(queue, stats, event),
+                                }
                             }
                         })
                         .is_err()
@@ -426,11 +516,18 @@ fn stream_loop_with_controls(
                 break;
             }
         }
+        if drain_at.is_some() && !config.cancellation.is_canceled() {
+            break;
+        }
     }
 
     control.mark_stopped();
-    push_event_with_drop_notice(queue, stats, AudioEvent::StreamEnded);
-    queue.close();
+    if config.cancellation.is_canceled() {
+        tail.clear();
+        emit_terminal_error(queue, stats, &AudioError::Canceled);
+    }
+    tail.push(AudioEvent::StreamEnded);
+    queue.close_with_tail(tail);
 }
 
 fn push_event_with_drop_notice(
@@ -524,33 +621,6 @@ mod tests {
     use crate::format::AudioFormat;
     use crate::packet::{AudioPacket, AudioPacketMetadata, AudioSourceKind};
 
-    struct ScriptedEngine {
-        cursor: usize,
-        events: Vec<EngineEvent>,
-    }
-
-    impl ScriptedEngine {
-        fn new(events: Vec<EngineEvent>) -> Self {
-            Self { cursor: 0, events }
-        }
-    }
-
-    impl AudioRecorderEngine for ScriptedEngine {
-        fn poll(&mut self, _timeout: Duration) -> AudioResult<EngineEvent> {
-            let idx = self.cursor;
-            self.cursor += 1;
-            if let Some(ev) = self.events.get(idx) {
-                match ev {
-                    EngineEvent::Idle => Ok(EngineEvent::Idle),
-                    EngineEvent::Events(events) => Ok(EngineEvent::Events(events.clone())),
-                }
-            } else {
-                std::thread::sleep(Duration::from_millis(5));
-                Ok(EngineEvent::Idle)
-            }
-        }
-    }
-
     fn packet(seq: u64) -> AudioPacket {
         AudioPacket {
             source: AudioSourceKind::System,
@@ -580,8 +650,8 @@ mod tests {
             &mut engine,
             &config,
             &queue,
-            &AtomicBool::new(false),
-            &AtomicBool::new(true),
+            &OnceLock::new(),
+            &Mutex::new(PauseSource::Manual(Some(StreamPause::Delivery))),
             &AudioStreamStats::default(),
         );
         assert!(matches!(
@@ -592,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_during_poll_discards_late_packets() {
+    fn cancellation_during_poll_precedes_backlog_and_discards_late_packets() {
         struct CancelDuringPoll(snow_core::cancellation::CancellationToken);
         impl AudioRecorderEngine for CancelDuringPoll {
             fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
@@ -604,17 +674,22 @@ mod tests {
         let mut engine: Box<dyn AudioRecorderEngine> =
             Box::new(CancelDuringPoll(config.cancellation.clone()));
         let queue = StreamQueue::new(1);
+        queue.push(AudioEvent::Packet(packet(0)));
         stream_loop(
             &mut engine,
             &config,
             &queue,
-            &AtomicBool::new(false),
-            &AtomicBool::new(false),
+            &OnceLock::new(),
+            &Mutex::new(PauseSource::Manual(None)),
             &AudioStreamStats::default(),
         );
         assert!(matches!(
             queue.try_recv(),
             Ok((AudioEvent::Error(AudioError::Canceled), _))
+        ));
+        assert!(matches!(
+            queue.try_recv(),
+            Ok((AudioEvent::Packet(packet), _)) if packet.metadata.sequence == 0
         ));
         assert!(matches!(queue.try_recv(), Ok((AudioEvent::StreamEnded, _))));
         assert!(queue.try_recv().is_err());
@@ -622,24 +697,63 @@ mod tests {
 
     #[test]
     fn stop_and_drain_returns_tail_events() {
-        let engine = Box::new(ScriptedEngine::new(vec![EngineEvent::Events(vec![
-            AudioEvent::Packet(packet(1)),
-            AudioEvent::Packet(packet(2)),
-        ])]));
-
-        let config = AudioStreamConfig {
-            event_buffer_depth: 8,
-            ..AudioStreamConfig::default()
+        struct BackloggedEngine {
+            origin: Instant,
+            calls: u64,
+            entered: std::sync::mpsc::Sender<()>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl AudioRecorderEngine for BackloggedEngine {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                self.calls += 1;
+                if self.calls == 2 {
+                    self.entered.send(()).unwrap();
+                    self.release.recv().unwrap();
+                }
+                if self.calls <= 5 {
+                    let mut pcm = packet(self.calls);
+                    pcm.metadata.set_timing(
+                        Some(self.origin + Duration::from_millis(self.calls * 10)),
+                        None,
+                    );
+                    Ok(EngineEvent::Events(vec![AudioEvent::Packet(pcm)]))
+                } else {
+                    Ok(EngineEvent::Idle)
+                }
+            }
+        }
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let origin = Instant::now() - Duration::from_secs(1);
+        let engine = BackloggedEngine {
+            origin,
+            calls: 0,
+            entered,
+            release: resume,
         };
-
-        let handle = AudioStreamHandle::start(engine, config).unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        let tail = handle.stop_and_drain();
-
-        assert!(
-            tail.iter()
-                .any(|event| matches!(event, AudioEvent::Packet(_)))
-        );
+        let recording_stop = Arc::new(OnceLock::new());
+        let config = AudioStreamConfig {
+            recording_stop: Some(recording_stop.clone()),
+            event_buffer_depth: 1,
+            ..Default::default()
+        };
+        let handle = AudioStreamHandle::start(Box::new(engine), config).unwrap();
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Stop while the second poll is in flight. The first packet already fills the queue.
+        recording_stop
+            .set(origin + Duration::from_millis(35))
+            .unwrap();
+        release.send(()).unwrap();
+        let events = handle.stop_and_drain();
+        assert!(matches!(events.last(), Some(AudioEvent::StreamEnded)));
+        let packets: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                AudioEvent::Packet(packet) => Some((packet.metadata.sequence, packet.frames)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(packets, [(1, 480), (2, 480), (3, 480), (4, 240)]);
     }
 
     #[test]
@@ -678,11 +792,139 @@ mod tests {
     }
 
     #[test]
+    fn recording_pause_delivers_in_flight_pcm_with_a_pre_pause_prefix() {
+        struct PausingEngine {
+            pause: Arc<Mutex<PauseSource>>,
+            stop: Arc<OnceLock<StreamStop>>,
+            at: Instant,
+            step: usize,
+        }
+
+        impl AudioRecorderEngine for PausingEngine {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                self.step += 1;
+                match self.step {
+                    1 => {
+                        *self.pause.lock().unwrap() =
+                            PauseSource::Manual(Some(StreamPause::Recording(self.at)));
+                        let events = [1, 2]
+                            .into_iter()
+                            .map(|sequence| {
+                                let mut pcm = packet(sequence);
+                                pcm.metadata.set_timing(
+                                    Some(self.at + Duration::from_millis(5 + 5 * (sequence - 1))),
+                                    None,
+                                );
+                                AudioEvent::Packet(pcm)
+                            })
+                            .collect();
+                        Ok(EngineEvent::Events(events))
+                    }
+                    2 => {
+                        let _ = self.stop.set(StreamStop::Discard);
+                        Ok(EngineEvent::Idle)
+                    }
+                    _ => panic!("paused recording did not stop"),
+                }
+            }
+        }
+
+        let at = Instant::now();
+        let pause = Arc::new(Mutex::new(PauseSource::Manual(None)));
+        let stop = Arc::new(OnceLock::new());
+        let queue = StreamQueue::new(4);
+        let mut engine: Box<dyn AudioRecorderEngine> = Box::new(PausingEngine {
+            pause: pause.clone(),
+            stop: stop.clone(),
+            at,
+            step: 0,
+        });
+        stream_loop(
+            &mut engine,
+            &AudioStreamConfig::default(),
+            &queue,
+            &stop,
+            &pause,
+            &AudioStreamStats::default(),
+        );
+        assert!(matches!(queue.try_recv(), Ok((AudioEvent::Paused { at: got }, _)) if got == at));
+        assert!(
+            matches!(queue.try_recv(), Ok((AudioEvent::Packet(pcm), _)) if pcm.metadata.sequence == 1 && pcm.frames == 480)
+        );
+        assert!(matches!(queue.try_recv(), Ok((AudioEvent::StreamEnded, _))));
+    }
+
+    #[test]
+    fn controller_resume_during_poll_preserves_the_active_suffix() {
+        use snow_core::recording_clock::RecordingClock;
+        struct ResumeDuringPoll {
+            clock: RecordingClock,
+            resumed_at: Instant,
+            stop: Arc<OnceLock<StreamStop>>,
+        }
+        impl AudioRecorderEngine for ResumeDuringPoll {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                self.clock.controller().mark_resume(self.resumed_at);
+                let mut pcm = packet(1);
+                pcm.metadata
+                    .set_timing(Some(self.resumed_at + Duration::from_millis(5)), None);
+                self.stop
+                    .set(StreamStop::Drain(
+                        self.resumed_at + Duration::from_millis(10),
+                    ))
+                    .unwrap();
+                Ok(EngineEvent::Events(vec![AudioEvent::Packet(pcm)]))
+            }
+            fn drain_pending(&mut self, _: Instant) -> Vec<AudioEvent> {
+                Vec::new()
+            }
+        }
+        let origin = Instant::now();
+        let clock = RecordingClock::new(origin);
+        clock
+            .controller()
+            .mark_pause(origin + Duration::from_millis(10));
+        let stop = Arc::new(OnceLock::new());
+        let mut engine: Box<dyn AudioRecorderEngine> = Box::new(ResumeDuringPoll {
+            clock: clock.clone(),
+            resumed_at: origin + Duration::from_millis(30),
+            stop: stop.clone(),
+        });
+        let queue = StreamQueue::new(2);
+        stream_loop(
+            &mut engine,
+            &AudioStreamConfig::default(),
+            &queue,
+            &stop,
+            &Mutex::new(PauseSource::Clock(clock.clone())),
+            &AudioStreamStats::default(),
+        );
+        let pcm = queue
+            .drain()
+            .into_iter()
+            .find_map(|e| match e {
+                AudioEvent::Packet(p) => Some(p),
+                _ => None,
+            })
+            .expect("packet crossing Resume");
+        let mut spans = Vec::new();
+        crate::timeline::admit_active_pcm(
+            &clock,
+            pcm.start_capture_time().unwrap(),
+            u64::from(pcm.frames),
+            pcm.format.sample_rate,
+            &mut spans,
+        );
+        assert_eq!(spans.len(), 1);
+        assert_eq!((spans[0].source_start_frame, spans[0].frames), (240, 240));
+    }
+
+    #[test]
     fn paused_monitoring_processes_gain_but_never_delivers_paused_pcm() {
         struct MonitoringEngine {
             step: usize,
-            pause: Arc<AtomicBool>,
-            stop: Arc<AtomicBool>,
+            pause: Arc<Mutex<PauseSource>>,
+            stop: Arc<OnceLock<StreamStop>>,
             control: AudioControlHandle,
             queue: Arc<StreamQueue<AudioEvent>>,
         }
@@ -702,19 +944,19 @@ mod tests {
                         let events = self.queue.drain();
                         assert_eq!(events.len(), 1);
                         assert!(matches!(events[0], AudioEvent::Paused { .. }));
-                        self.pause.store(false, Ordering::Release);
+                        *self.pause.lock().unwrap() = PauseSource::Manual(None);
                         Ok(EngineEvent::Idle)
                     }
                     3 => {
-                        self.stop.store(true, Ordering::Release);
+                        let _ = self.stop.set(StreamStop::Discard);
                         Ok(EngineEvent::Idle)
                     }
                     _ => panic!("monitor worker did not stop"),
                 }
             }
         }
-        let pause = Arc::new(AtomicBool::new(true));
-        let stop = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(Mutex::new(PauseSource::Manual(Some(StreamPause::Delivery))));
+        let stop = Arc::new(OnceLock::new());
         let queue = Arc::new(StreamQueue::new(4));
         let control = AudioControlHandle::new();
         control.set_gain_db(AudioSourceKind::System, -6).unwrap();
@@ -755,7 +997,7 @@ mod tests {
     #[test]
     fn silent_ready_backend_is_distinct_from_unavailable_source() {
         struct SilentEngine {
-            stop: Arc<AtomicBool>,
+            stop: Arc<OnceLock<StreamStop>>,
             control: AudioControlHandle,
             calls: usize,
         }
@@ -775,14 +1017,14 @@ mod tests {
                         levels.microphone.status,
                         crate::AudioSourceStatus::Unavailable
                     );
-                    self.stop.store(true, Ordering::Release);
+                    let _ = self.stop.set(StreamStop::Discard);
                 }
                 self.calls += 1;
                 Ok(EngineEvent::Idle)
             }
         }
         let control = AudioControlHandle::new();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(OnceLock::new());
         let mut engine: Box<dyn AudioRecorderEngine> = Box::new(SilentEngine {
             stop: stop.clone(),
             control: control.clone(),
@@ -793,7 +1035,7 @@ mod tests {
             &AudioStreamConfig::default(),
             &StreamQueue::new(1),
             &stop,
-            &AtomicBool::new(false),
+            &Mutex::new(PauseSource::Manual(None)),
             &AudioStreamStats::default(),
             &control,
         );

@@ -1,10 +1,10 @@
 use std::fs::{File, create_dir_all};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use snow_core::recording_clock::RecordingClock;
 use snow_media::time::{ClockDomain, MediaTime};
@@ -163,8 +163,9 @@ pub struct AudioRecordingArtifact {
 }
 
 pub struct AudioRecordingSession {
-    stop_flag: Arc<AtomicBool>,
+    stopped_at: Arc<OnceLock<Instant>>,
     pause_flag: Arc<AtomicBool>,
+    clock: RecordingClock,
     join_handle: Option<JoinHandle<AudioResult<AudioRecordingArtifact>>>,
 }
 
@@ -182,18 +183,20 @@ impl AudioRecordingSession {
         create_dir_all(&config.output_dir).map_err(AudioError::platform)?;
 
         let session = AudioSession::new()?;
-        let stream_config = build_stream_config(&config);
+        let stopped_at = Arc::new(OnceLock::new());
+        let mut stream_config = build_stream_config(&config);
+        stream_config.recording_stop = Some(Arc::clone(&stopped_at));
         let stream = session.start_streaming_with_controls(stream_config, audio_control)?;
-        let stop_flag = Arc::new(AtomicBool::new(false));
         let pause_flag = Arc::new(AtomicBool::new(false));
-        let worker_stop = Arc::clone(&stop_flag);
+        let worker_stop = Arc::clone(&stopped_at);
         let worker_pause = Arc::clone(&pause_flag);
+        let worker_clock = clock.clone();
 
         let join_handle = std::thread::Builder::new()
             .name("snow-audio-recording".to_string())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
-                run_audio_recording_worker(stream, config, clock, worker_stop, worker_pause)
+                run_audio_recording_worker(stream, config, worker_clock, worker_stop, worker_pause)
             })
             .map_err(|err| {
                 AudioError::platform(anyhow::anyhow!(
@@ -202,25 +205,32 @@ impl AudioRecordingSession {
             })?;
 
         Ok(Self {
-            stop_flag,
+            stopped_at,
             pause_flag,
+            clock,
             join_handle: Some(join_handle),
         })
     }
 
-    /// Pause delivery from the audio stream while keeping the recording
-    /// worker alive. The worker emits a control event that causes the writer
-    /// to re-anchor the next packet on resume.
+    /// Pause delivery while keeping delayed audio from before the recording
+    /// clock's pause boundary. The writer re-anchors on resume.
     pub fn pause(&self) {
-        self.pause_flag.store(true, Ordering::Release);
+        self.pause_flag
+            .store(self.clock.paused_at().is_none(), Ordering::Release);
     }
 
     pub fn resume(&self) {
         self.pause_flag.store(false, Ordering::Release);
     }
 
+    /// Freeze audio admission when the controller accepts Stop. Finalization can
+    /// join this worker later while video and input finish on their own timelines.
+    pub fn stop_at(&self, at: Instant) {
+        let _ = self.stopped_at.set(at);
+    }
+
     pub fn finish(mut self) -> AudioResult<AudioRecordingArtifact> {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stopped_at.get_or_init(Instant::now);
         let handle = self.join_handle.take().ok_or(AudioError::WorkerDead)?;
         handle.join().map_err(|_| {
             AudioError::platform(anyhow::anyhow!("audio recording worker thread panicked"))
@@ -230,7 +240,7 @@ impl AudioRecordingSession {
 
 impl Drop for AudioRecordingSession {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.stopped_at.get_or_init(Instant::now);
         if let Some(handle) = self.join_handle.take() {
             let _ = handle.join();
         }
@@ -283,46 +293,38 @@ fn run_audio_recording_worker(
     stream: crate::streaming::AudioStreamHandle,
     config: AudioRecordingConfig,
     clock: RecordingClock,
-    stop_flag: Arc<AtomicBool>,
+    stopped_at: Arc<OnceLock<Instant>>,
     pause_flag: Arc<AtomicBool>,
 ) -> AudioResult<AudioRecordingArtifact> {
     let format = AudioFormat::new(config.sample_rate_hz, config.channels);
     let mut writers = RecordingTrackWriters::new(&config, format)?;
-    let mut stream = Some(stream);
-
-    loop {
-        if stop_flag.load(Ordering::Acquire) {
-            if let Some(stream) = stream.take() {
-                let drained = stream.stop_and_drain();
-                process_audio_events(&mut writers, &clock, drained)?;
-            }
-            break;
+    stream.follow_recording_clock(&clock);
+    let mut delivery_paused = false;
+    let stop = loop {
+        if let Some(at) = stopped_at.get() {
+            break *at;
         }
-
-        if let Some(handle) = stream.as_ref() {
-            if pause_flag.load(Ordering::Acquire) {
-                handle.pause();
+        let pause_delivery = pause_flag.load(Ordering::Acquire);
+        if pause_delivery != delivery_paused {
+            if pause_delivery {
+                stream.pause();
             } else {
-                handle.resume();
+                stream.follow_recording_clock(&clock);
             }
+            delivery_paused = pause_delivery;
         }
-
-        let Some(handle) = stream.as_ref() else {
-            break;
-        };
-
-        match handle.recv_timeout(Duration::from_millis(25)) {
-            Ok(event) => process_audio_event(&mut writers, &clock, event)?,
-            Err(crate::error::RecvTimeoutError::Timeout) => {}
-            Err(crate::error::RecvTimeoutError::Closed) => {
-                if let Some(stream) = stream.take() {
-                    let drained = stream.stop_and_drain();
-                    process_audio_events(&mut writers, &clock, drained)?;
+        match stream.recv_timeout(Duration::from_millis(25)) {
+            Ok(mut event) => {
+                // Stop can arrive while the writer is waiting for its next packet.
+                if stopped_at.get().is_none_or(|&at| event.truncate_at(at)) {
+                    process_audio_event(&mut writers, &clock, event)?;
                 }
-                break;
             }
+            Err(crate::error::RecvTimeoutError::Timeout) => {}
+            Err(crate::error::RecvTimeoutError::Closed) => break Instant::now(),
         }
-    }
+    };
+    process_audio_events(&mut writers, &clock, stream.stop_and_drain_at(stop))?;
 
     writers.finish()
 }
@@ -789,7 +791,7 @@ mod tests {
             stream,
             config,
             RecordingClock::new(origin),
-            Arc::new(AtomicBool::new(true)),
+            Arc::new(OnceLock::from(origin + Duration::from_millis(40))),
             Arc::new(AtomicBool::new(false)),
         )
         .unwrap();
@@ -801,6 +803,150 @@ mod tests {
             1995
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn stop_while_paused_keeps_only_the_active_prefix_of_mic_audio() {
+        use crate::backend::{AudioRecorderEngine, EngineEvent};
+
+        struct FinalMicrophonePacket(Option<AudioPacket>);
+        impl AudioRecorderEngine for FinalMicrophonePacket {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                Ok(EngineEvent::Idle)
+            }
+
+            fn drain_pending(&mut self, _: Instant) -> Vec<AudioEvent> {
+                vec![AudioEvent::Packet(self.0.take().unwrap())]
+            }
+        }
+
+        let origin = Instant::now();
+        let pause = origin + Duration::from_millis(15);
+        let stop = origin + Duration::from_millis(30);
+        let clock = RecordingClock::new(origin);
+        clock.controller().mark_pause(pause);
+        let directory = std::env::temp_dir().join(format!(
+            "snow-audio-stop-while-paused-{}",
+            std::process::id()
+        ));
+        let config = AudioRecordingConfig {
+            output_dir: directory.clone(),
+            tracks: vec![AudioTrackConfig::microphone_default("microphone")],
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let mut packet = timed_packet(origin + Duration::from_millis(20), 200_000, 1);
+        packet.data[..720 * 2].fill(321);
+        packet.data[720 * 2..].fill(654);
+        let stream = crate::AudioStreamHandle::start(
+            Box::new(FinalMicrophonePacket(Some(packet))),
+            build_stream_config(&config),
+        )
+        .unwrap();
+        stream.pause_recording_at(pause);
+        let artifact = run_audio_recording_worker(
+            stream,
+            config,
+            clock,
+            Arc::new(OnceLock::from(stop)),
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        let track = &artifact.tracks[0];
+        assert_eq!(track.manifest.duration_frames, 720);
+        assert_eq!(
+            std::fs::read(&track.path).unwrap(),
+            321i16.to_le_bytes().repeat(720 * 2)
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn optional_microphone_loss_during_stop_preserves_buffered_pcm() {
+        use crate::AudioSourceStatus;
+        use crate::backend::{AudioRecorderEngine, EngineEvent, record_drain_error};
+
+        struct DrainFailure {
+            packet: Option<AudioPacket>,
+            states: [AudioSourceStatus; 2],
+            required: bool,
+        }
+        impl AudioRecorderEngine for DrainFailure {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                std::thread::yield_now();
+                Ok(EngineEvent::Idle)
+            }
+
+            fn source_states(&self) -> Option<[AudioSourceStatus; 2]> {
+                Some(self.states)
+            }
+
+            fn drain_pending(&mut self, _: Instant) -> Vec<AudioEvent> {
+                let mut events = vec![AudioEvent::Packet(self.packet.take().unwrap())];
+                record_drain_error(
+                    &mut self.states,
+                    AudioSourceKind::Microphone,
+                    self.required,
+                    AudioError::DeviceLost,
+                    &mut events,
+                );
+                events
+            }
+        }
+
+        let origin = Instant::now();
+        let stop = origin + Duration::from_millis(15);
+        for required in [false, true] {
+            let output_dir = std::env::temp_dir().join(format!(
+                "snow-audio-drain-failure-{}-{required}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&output_dir).unwrap();
+            let config = AudioRecordingConfig {
+                output_dir: output_dir.clone(),
+                tracks: vec![AudioTrackConfig {
+                    required,
+                    ..AudioTrackConfig::microphone_default("microphone")
+                }],
+                ..Default::default()
+            };
+            let control = AudioControlHandle::new();
+            control.set_metering(AudioSourceKind::Microphone, true);
+            let mut packet = timed_packet(origin + Duration::from_millis(20), 1_000_000, 1);
+            packet.data.fill(321);
+            let stream = crate::AudioStreamHandle::start_with_controls(
+                Box::new(DrainFailure {
+                    packet: Some(packet),
+                    states: [AudioSourceStatus::Disabled, AudioSourceStatus::Ready],
+                    required,
+                }),
+                build_stream_config(&config),
+                control.clone(),
+            )
+            .unwrap();
+            let result = run_audio_recording_worker(
+                stream,
+                config,
+                RecordingClock::new(origin),
+                Arc::new(OnceLock::from(stop)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            assert_eq!(
+                control.source_status(AudioSourceKind::Microphone),
+                AudioSourceStatus::Unavailable
+            );
+            if required {
+                assert!(matches!(result, Err(AudioError::DeviceLost)));
+            } else {
+                let artifact = result.unwrap();
+                let track = &artifact.tracks[0];
+                assert_eq!(track.manifest.duration_frames, 720);
+                let bytes = std::fs::read(&track.path).unwrap();
+                assert_eq!(bytes, 321i16.to_le_bytes().repeat(720 * 2));
+            }
+            std::fs::remove_dir_all(output_dir).unwrap();
+        }
     }
 
     #[test]

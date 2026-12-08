@@ -1,14 +1,18 @@
 use crate::{
-    AudioControlHandle, AudioSourceStatus,
-    backend::{AudioBackend, AudioRecorderEngine, EngineEvent},
+    AudioControlHandle, AudioFormat, AudioSourceStatus,
+    backend::{
+        AudioBackend, AudioRecorderEngine, DrainProgress, EngineEvent, drain_capture_sources,
+        record_drain_error,
+    },
     control::source_index,
-    convert::{AudioConverter, NativeAudioFormat, NativeSampleFormat},
+    convert::{AudioConverter, ConvertedChunk, NativeAudioFormat, NativeSampleFormat},
     device::{AudioDeviceInfo, DeviceFlow, DeviceSelector},
     error::{AudioError, AudioResult},
     packet::{AudioEvent, AudioPacket, AudioPacketMetadata, AudioSourceKind},
     session::{AudioStreamConfig, SourceConfig},
 };
 use snow_core::cancellation::CancellationToken;
+use snow_core::timestamp::{MediaTime, StreamTimestamp, TickFormat};
 use snow_macos::{
     MacError,
     audio::{AudioSamples, SystemAudioStream},
@@ -192,18 +196,12 @@ impl MacAudioBackend {
         if config.cancellation.is_canceled() {
             return Err(AudioError::Canceled);
         }
-        Ok(Box::new(Engine {
+        Ok(Box::new(Engine::new(
             config,
             system,
             microphone,
             source_states,
-            converters: [None, None],
-            formats: [None, None],
-            sequence: [0, 0],
-            device_check_at: Instant::now(),
-            microphone_restarted: false,
-            microphone_retry: None,
-        }))
+        )))
     }
 }
 
@@ -217,14 +215,153 @@ struct Engine {
     system: Option<SystemAudioStream>,
     microphone: Option<MicrophoneStream>,
     source_states: [AudioSourceStatus; 2],
-    converters: [Option<AudioConverter>; 2],
-    formats: [Option<(u32, u16)>; 2],
-    sequence: [u64; 2],
+    packets: [SourcePackets; 2],
     device_check_at: Instant,
-    microphone_restarted: bool,
     microphone_retry: Option<MicrophoneRetry>,
 }
+
+struct SourcePackets {
+    source: AudioSourceKind,
+    output: AudioFormat,
+    converter: Option<(AudioFormat, AudioConverter)>,
+    sequence: u64,
+    capture_end: Option<Instant>,
+    last_end: Option<(MediaTime, Instant)>,
+    restarted: bool,
+}
+
+impl SourcePackets {
+    fn new(source: AudioSourceKind, output: AudioFormat) -> Self {
+        Self {
+            source,
+            output,
+            converter: None,
+            sequence: 0,
+            capture_end: None,
+            last_end: None,
+            restarted: false,
+        }
+    }
+
+    fn push_chunk(
+        &mut self,
+        chunk: ConvertedChunk,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
+        let (native_end, instant) = self.last_end.expect("converted input has a timestamp");
+        let ticks = chunk.end_delay.as_nanos() * u128::from(native_end.timescale) / 1_000_000_000;
+        let raw_end = i64::try_from(i128::from(native_end.value) - ticks as i128)
+            .map_err(|_| AudioError::BufferOverflow)?;
+        self.sequence = self.sequence.wrapping_add(1);
+        events.push(AudioEvent::Packet(AudioPacket {
+            source: self.source,
+            format: self.output,
+            frames: chunk.frames,
+            data: chunk.samples,
+            metadata: AudioPacketMetadata {
+                sequence: self.sequence,
+                capture_time_estimated: self.capture_end.is_none(),
+                discontinuity: chunk.discontinuity,
+                stream_timestamp: Some(StreamTimestamp {
+                    instant: instant
+                        .checked_sub(chunk.end_delay)
+                        .ok_or(AudioError::BufferOverflow)?,
+                    raw_os_ticks: Some(raw_end),
+                    tick_format: TickFormat::Rational {
+                        timescale: native_end.timescale,
+                        domain: native_end.domain,
+                        epoch: native_end.epoch,
+                    },
+                }),
+                ..Default::default()
+            },
+        }));
+        Ok(())
+    }
+
+    fn finish_segment(&mut self, events: &mut Vec<AudioEvent>) -> AudioResult<()> {
+        if let Some((_, converter)) = &mut self.converter
+            && let Some(tail) = converter.finish_capture_segment()?
+        {
+            self.push_chunk(tail, events)?;
+        }
+        Ok(())
+    }
+
+    fn packet(
+        &mut self,
+        samples: &[f32],
+        input: AudioFormat,
+        timestamp: MediaTime,
+        gap: bool,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
+        let changed = self
+            .converter
+            .as_ref()
+            .is_some_and(|(format, _)| *format != input);
+        let gap = gap || self.restarted || changed;
+        self.restarted = false;
+        if gap {
+            self.finish_segment(events)?;
+        }
+        if self.converter.is_none() || changed {
+            input.validate()?;
+            let converter = AudioConverter::new(
+                NativeAudioFormat {
+                    sample_rate: input.sample_rate,
+                    channels: input.channels,
+                    sample_format: NativeSampleFormat::F32,
+                },
+                self.output,
+            )?;
+            self.converter = Some((input, converter));
+        }
+        let frames = u32::try_from(samples.len() / usize::from(input.channels))
+            .map_err(|_| AudioError::BufferOverflow)?;
+        let duration = Duration::from_secs_f64(f64::from(frames) / f64::from(input.sample_rate));
+        let end = timestamp
+            .checked_add_duration(duration)
+            .ok_or_else(|| AudioError::InvalidConfig("audio host timestamp overflow".into()))?;
+        self.capture_end = snow_macos::time::host_time_to_instant(timestamp)
+            .and_then(|time| time.checked_add(duration));
+        self.last_end = Some((end, self.capture_end.unwrap_or_else(Instant::now)));
+        // The converter borrows native macOS Float32 PCM synchronously.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                samples.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(samples),
+            )
+        };
+        let (_, converter) = self.converter.as_mut().unwrap();
+        if let Some(chunk) = converter.convert_capture_chunk(bytes, frames, gap)? {
+            self.push_chunk(chunk, events)?;
+        }
+        Ok(())
+    }
+}
+
 impl Engine {
+    fn new(
+        config: AudioStreamConfig,
+        system: Option<SystemAudioStream>,
+        microphone: Option<MicrophoneStream>,
+        source_states: [AudioSourceStatus; 2],
+    ) -> Self {
+        let packets = [
+            SourcePackets::new(AudioSourceKind::System, config.system.output_format),
+            SourcePackets::new(AudioSourceKind::Microphone, config.microphone.output_format),
+        ];
+        Self {
+            config,
+            system,
+            microphone,
+            source_states,
+            packets,
+            device_check_at: Instant::now(),
+            microphone_retry: None,
+        }
+    }
     fn refresh_microphone(&mut self) -> AudioResult<Option<AudioEvent>> {
         if self.device_check_at.elapsed() < Duration::from_millis(250) {
             return Ok(None);
@@ -258,9 +395,7 @@ impl Engine {
             MicrophoneStream::start_cancelable(Some(&selected.uid), &self.config.cancellation)
                 .map_err(map_error)?,
         );
-        self.formats[1] = None;
-        self.converters[1] = None;
-        self.microphone_restarted = true;
+        self.packets[source_index(AudioSourceKind::Microphone)].restarted = true;
         self.microphone_retry = None;
         self.source_states[1] = AudioSourceStatus::Ready;
         Ok(Some(AudioEvent::SourceRestarted {
@@ -340,74 +475,138 @@ impl Engine {
         })
     }
 
-    fn packet(&mut self, input: AudioSamples, index: usize) -> AudioResult<AudioEvent> {
-        let output = if index == 0 {
-            self.config.system.output_format
-        } else {
-            self.config.microphone.output_format
+    fn try_sample(
+        &self,
+        source: AudioSourceKind,
+        final_pass: bool,
+    ) -> AudioResult<Option<AudioSamples>> {
+        let sample = match source {
+            AudioSourceKind::System => self.system.as_ref().map(|s| s.next_samples(Duration::ZERO)),
+            AudioSourceKind::Microphone => self.microphone.as_ref().map(|s| {
+                if final_pass {
+                    s.final_samples()
+                } else {
+                    s.next_samples(Duration::ZERO)
+                }
+            }),
         };
-        if self.formats[index] != Some((input.sample_rate, input.channels)) {
-            self.converters[index] = Some(AudioConverter::new(
-                NativeAudioFormat {
-                    sample_rate: input.sample_rate,
-                    channels: input.channels,
-                    sample_format: NativeSampleFormat::F32,
-                },
-                output,
-            )?);
-            self.formats[index] = Some((input.sample_rate, input.channels));
+        match sample {
+            Some(Ok(sample)) => Ok(Some(sample)),
+            None | Some(Err(MacError::Timeout)) => Ok(None),
+            Some(Err(error)) => Err(map_error(error)),
         }
-        let source_frames = input.data.len() / usize::from(input.channels);
-        let bytes = unsafe {
-            std::slice::from_raw_parts(input.data.as_ptr().cast::<u8>(), input.data.len() * 4)
+    }
+
+    fn convert_sample(
+        &mut self,
+        source: AudioSourceKind,
+        sample: AudioSamples,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
+        self.packets[source_index(source)].packet(
+            &sample.data,
+            AudioFormat::new(sample.sample_rate, sample.channels),
+            sample.timestamp,
+            sample.discontinuity,
+            events,
+        )
+    }
+
+    fn read_pending(
+        &mut self,
+        source: AudioSourceKind,
+        stopped_at: Instant,
+        final_pass: bool,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<DrainProgress> {
+        // Alternate callback queues while waiting. At the deadline, consume only
+        // the buffers already queued (and make one attempt to observe source errors).
+        let limit = if final_pass {
+            match source {
+                AudioSourceKind::System => self.system.as_ref().map_or(0, |s| s.pending_samples()),
+                AudioSourceKind::Microphone => {
+                    self.microphone.as_ref().map_or(0, |s| s.pending_samples())
+                }
+            }
+            .saturating_add(1)
+        } else {
+            1
         };
-        let data = self.converters[index]
-            .as_mut()
-            .unwrap()
-            .convert_chunk(bytes, source_frames as u32)?;
-        let frames = data.len() / usize::from(output.channels);
-        let source_duration =
-            Duration::from_secs_f64(source_frames as f64 / f64::from(input.sample_rate));
-        let capture_time = snow_macos::time::host_time_to_instant(input.timestamp)
-            .and_then(|time| time.checked_add(source_duration));
-        let end = input
-            .timestamp
-            .checked_add_duration(source_duration)
-            .ok_or_else(|| AudioError::InvalidConfig("audio host timestamp overflow".into()))?;
-        self.sequence[index] = self.sequence[index].wrapping_add(1);
-        let mut metadata = AudioPacketMetadata {
-            sequence: self.sequence[index],
-            capture_time_estimated: capture_time.is_none(),
-            discontinuity: input.discontinuity
-                || (index == 1 && std::mem::take(&mut self.microphone_restarted)),
-            ..Default::default()
-        };
-        metadata.stream_timestamp = Some(snow_core::timestamp::StreamTimestamp {
-            instant: capture_time.unwrap_or_else(Instant::now),
-            raw_os_ticks: Some(end.value),
-            tick_format: snow_core::timestamp::TickFormat::Rational {
-                timescale: end.timescale,
-                domain: end.domain,
-                epoch: end.epoch,
-            },
-        });
-        Ok(AudioEvent::Packet(AudioPacket {
-            source: if index == 0 {
-                AudioSourceKind::System
-            } else {
-                AudioSourceKind::Microphone
-            },
-            format: output,
-            frames: frames as u32,
-            data,
-            metadata,
-        }))
+        for _ in 0..limit {
+            if self.config.cancellation.is_canceled()
+                || self.packets[source_index(source)]
+                    .capture_end
+                    .is_some_and(|end| end >= stopped_at)
+            {
+                return Ok(DrainProgress::Finished);
+            }
+            let Some(sample) = self.try_sample(source, final_pass)? else {
+                return Ok(DrainProgress::Pending);
+            };
+            self.convert_sample(source, sample, events)?;
+        }
+        Ok(DrainProgress::Read)
     }
 }
 impl AudioRecorderEngine for Engine {
     fn source_states(&self) -> Option<[AudioSourceStatus; 2]> {
         Some(self.source_states)
     }
+    fn drain_pending(&mut self, stopped_at: Instant) -> Vec<AudioEvent> {
+        let mut events = Vec::new();
+        // A tap may still be collecting the block that straddles Stop. Both sources
+        // share one deadline; silent or disconnected devices cannot extend it.
+        let deadline = stopped_at.min(Instant::now()) + crate::MAX_AUDIO_DELIVERY_DELAY;
+        let cancellation = self.config.cancellation.clone();
+        let mut terminal_errors = Vec::new();
+        let wait = drain_capture_sources(
+            [
+                self.system.as_ref().map(|_| ()),
+                self.microphone.as_ref().map(|_| ()),
+            ],
+            deadline,
+            &cancellation,
+            |source, final_pass| match self.read_pending(
+                source,
+                stopped_at,
+                final_pass,
+                &mut events,
+            ) {
+                Ok(progress) => progress,
+                Err(error) => {
+                    let required = match source {
+                        AudioSourceKind::System => self.config.system.required,
+                        AudioSourceKind::Microphone => self.config.microphone.required,
+                    };
+                    record_drain_error(
+                        &mut self.source_states,
+                        source,
+                        required,
+                        error,
+                        &mut terminal_errors,
+                    );
+                    DrainProgress::Finished
+                }
+            },
+            |_, timeout| {
+                let _ = cancellation
+                    .receiver()
+                    .recv_timeout(timeout.min(Duration::from_millis(2)));
+                Ok(())
+            },
+        );
+        for packets in &mut self.packets {
+            if let Err(error) = packets.finish_segment(&mut events) {
+                terminal_errors.push(AudioEvent::Error(error));
+            }
+        }
+        events.extend(terminal_errors);
+        if let Err(error) = wait {
+            events.push(AudioEvent::Error(error));
+        }
+        events
+    }
+
     fn poll(&mut self, timeout: Duration) -> AudioResult<EngineEvent> {
         let deadline = Instant::now() + timeout;
         loop {
@@ -416,23 +615,22 @@ impl AudioRecorderEngine for Engine {
             }
             let mut events = Vec::with_capacity(3);
             let refresh = self.refresh_microphone();
+            if !matches!(refresh, Ok(None)) {
+                self.packets[source_index(AudioSourceKind::Microphone)]
+                    .finish_segment(&mut events)?;
+            }
             self.collect_source_event(AudioSourceKind::Microphone, refresh, &mut events)?;
             for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-                let samples = match source {
-                    AudioSourceKind::System => {
-                        self.system.as_ref().map(|s| s.next_samples(Duration::ZERO))
-                    }
-                    AudioSourceKind::Microphone => self
-                        .microphone
-                        .as_ref()
-                        .map(|s| s.next_samples(Duration::ZERO)),
-                };
-                let result = match samples {
-                    Some(Ok(sample)) => self.packet(sample, source_index(source)).map(Some),
-                    Some(Err(MacError::Timeout)) | None => Ok(None),
-                    Some(Err(error)) => Err(map_error(error)),
-                };
-                self.collect_source_event(source, result, &mut events)?;
+                let result = self
+                    .try_sample(source, false)
+                    .and_then(|sample| match sample {
+                        Some(sample) => self.convert_sample(source, sample, &mut events),
+                        None => Ok(()),
+                    });
+                if let Err(error) = result {
+                    self.packets[source_index(source)].finish_segment(&mut events)?;
+                    self.collect_source_event(source, Err(error), &mut events)?;
+                }
             }
             if !events.is_empty() {
                 return Ok(EngineEvent::Events(events));
@@ -455,18 +653,93 @@ mod tests {
         let mut config = AudioStreamConfig::default();
         config.system.required = false;
         config.microphone.required = false;
-        Engine {
-            config,
-            system: None,
-            microphone: None,
-            source_states: [AudioSourceStatus::Ready; 2],
-            converters: [None, None],
-            formats: [None, None],
-            sequence: [0, 0],
-            device_check_at: Instant::now(),
-            microphone_restarted: false,
-            microphone_retry: None,
+        Engine::new(config, None, None, [AudioSourceStatus::Ready; 2])
+    }
+
+    #[test]
+    fn microphone_warmup_keeps_sequence_and_gap_on_the_first_real_packet() {
+        let mut source =
+            SourcePackets::new(AudioSourceKind::Microphone, AudioFormat::new(48_000, 2));
+        let input = AudioFormat::new(96_000, 1);
+        let stamp = MediaTime {
+            value: 0,
+            timescale: 96_000,
+            domain: snow_core::timestamp::ClockDomain::MacHostTime,
+            epoch: 0,
+        };
+        let mut events = Vec::new();
+        source
+            .packet(&[0.5; 256], input, stamp, false, &mut events)
+            .unwrap();
+        source.restarted = true;
+        let resumed = MediaTime {
+            value: 9_600,
+            ..stamp
+        };
+        source
+            .packet(&[0.0], input, resumed, false, &mut events)
+            .unwrap();
+        source
+            .packet(
+                &[0.0; 255],
+                input,
+                MediaTime {
+                    value: 9_601,
+                    ..stamp
+                },
+                false,
+                &mut events,
+            )
+            .unwrap();
+        source
+            .packet(
+                &[0.25; 256],
+                AudioFormat::new(48_000, 1),
+                MediaTime {
+                    value: 10_000,
+                    ..stamp
+                },
+                false,
+                &mut events,
+            )
+            .unwrap();
+        source.finish_segment(&mut events).unwrap();
+        let packets: Vec<_> = events
+            .iter()
+            .map(|event| match event {
+                AudioEvent::Packet(packet) => packet,
+                _ => panic!("expected PCM"),
+            })
+            .collect();
+        assert_eq!(
+            packets
+                .iter()
+                .map(|p| (p.frames, p.metadata.discontinuity))
+                .collect::<Vec<_>>(),
+            [
+                (116, false),
+                (12, false),
+                (116, true),
+                (12, false),
+                (256, true)
+            ]
+        );
+        for (index, packet) in packets.iter().enumerate() {
+            assert_eq!(packet.metadata.sequence, index as u64 + 1);
         }
+        assert!(packets[1].data.iter().all(|&s| s > 0));
+        assert!(packets[2..4].iter().all(|p| p.data.iter().all(|&s| s == 0)));
+        let ticks = |index: usize| {
+            packets[index]
+                .metadata
+                .stream_timestamp
+                .as_ref()
+                .unwrap()
+                .raw_os_ticks
+                .unwrap()
+        };
+        assert!(ticks(1).abs_diff(256) <= 1);
+        assert!(ticks(3).abs_diff(9_856) <= 1);
     }
 
     #[test]

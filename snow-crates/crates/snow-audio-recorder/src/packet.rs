@@ -17,6 +17,8 @@ pub struct AudioPacketMetadata {
     pub discontinuity: bool,
     pub is_silent: bool,
     pub sequence: u64,
+    /// The recording stop boundary clipped this packet's capture interval.
+    pub clipped_at_stop: bool,
     /// The packet time was estimated without a valid source clock observation.
     pub capture_time_estimated: bool,
     /// Packet-end timestamp in the source clock domain.
@@ -63,6 +65,48 @@ impl AudioPacket {
     pub fn start_capture_time(&self) -> Option<Instant> {
         self.end_capture_time()
             .and_then(|end| end.checked_sub(self.duration()))
+    }
+
+    /// Keep samples placed before Stop by the backend's clock or bounded estimate.
+    /// A read-time upper bound preserves only the prefix known to precede Stop.
+    /// Untimed packets retain the stream's existing fallback.
+    pub(crate) fn truncate_at(&mut self, stop: Instant) -> bool {
+        let Some(start) = self.start_capture_time() else {
+            return true;
+        };
+        let duration = stop.saturating_duration_since(start);
+        if duration >= self.duration() {
+            return self.frames != 0;
+        }
+        let frames = (duration.as_nanos() * u128::from(self.format.sample_rate))
+            .div_ceil(1_000_000_000) as u32;
+        if frames == 0 {
+            return false;
+        }
+        self.metadata.clipped_at_stop = true;
+        if frames == self.frames {
+            return true;
+        }
+        let new_duration = frames_to_duration(frames, self.format.sample_rate);
+        let removed = self.duration() - new_duration;
+        self.frames = frames;
+        self.data
+            .truncate(frames as usize * usize::from(self.format.channels));
+        let stamp = self.metadata.stream_timestamp.as_mut().unwrap();
+        stamp.instant = start + new_duration;
+        stamp.raw_os_ticks = stamp.raw_os_ticks.and_then(|end| {
+            let scale = match stamp.tick_format {
+                TickFormat::Hns100 => 10_000_000,
+                TickFormat::Rational { timescale, .. } => timescale,
+                TickFormat::RawQpc => return None,
+            };
+            let ticks =
+                i64::try_from(removed.as_nanos() * u128::from(scale) / 1_000_000_000).ok()?;
+            end.checked_sub(ticks)
+        });
+        // The native device frame rate may differ from the converted PCM rate.
+        self.metadata.device_position_frames = None;
+        true
     }
 
     pub fn end_qpc_position_100ns(&self) -> Option<i64> {
@@ -133,6 +177,15 @@ pub enum AudioEvent {
     Error(crate::error::AudioError),
 }
 
+impl AudioEvent {
+    pub(crate) fn truncate_at(&mut self, stop: Instant) -> bool {
+        match self {
+            Self::Packet(packet) => packet.truncate_at(stop),
+            _ => true,
+        }
+    }
+}
+
 impl StreamEvent for AudioEvent {
     fn is_paused(&self) -> bool {
         matches!(self, AudioEvent::Paused { .. })
@@ -187,6 +240,26 @@ mod tests {
             data: vec![0; samples],
             metadata: AudioPacketMetadata::default(),
         }
+    }
+
+    #[test]
+    fn stop_inside_a_packet_preserves_its_prefix_and_source_time() {
+        let origin = Instant::now();
+        let mut packet = make_packet(480);
+        packet.data = (0..960).collect();
+        packet
+            .metadata
+            .set_timing(Some(origin + Duration::from_millis(10)), Some(100_000));
+        packet.metadata.device_position_frames = Some(960);
+        assert!(!packet.clone().truncate_at(origin));
+        assert!(packet.truncate_at(origin + Duration::from_micros(5_001)));
+        assert_eq!(packet.frames, 241);
+        assert!(packet.metadata.clipped_at_stop);
+        assert!(packet.data.into_iter().eq(0..482));
+        assert_eq!(packet.metadata.device_position_frames, None);
+        let stamp = packet.metadata.stream_timestamp.unwrap();
+        assert_eq!(stamp.instant, origin + frames_to_duration(241, 48_000));
+        assert!(stamp.raw_os_ticks.unwrap().abs_diff(50_208) <= 1);
     }
 
     #[test]

@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
-use crate::backend::{AudioBackend, AudioBackendKind, AudioRecorderEngine, EngineEvent};
+use crate::backend::{
+    AudioBackend, AudioBackendKind, AudioRecorderEngine, DrainProgress, EngineEvent,
+    drain_capture_sources, record_drain_error,
+};
 use crate::device::{AudioDeviceInfo, DeviceFlow};
 use crate::error::{AudioError, AudioResult};
 use crate::packet::{AudioEvent, AudioSourceKind};
@@ -340,7 +343,7 @@ impl WasapiEngine {
                 changes.capture_default_changed,
             );
             if self.source_should_rebind_on_default_change(kind, changed) {
-                self.begin_retry(kind, None);
+                self.begin_retry(kind, None, out)?;
             }
         }
 
@@ -355,7 +358,7 @@ impl WasapiEngine {
 
             for (idx, kind) in SOURCE_KINDS.iter().copied().enumerate() {
                 if should_retry[idx] {
-                    self.begin_retry(kind, None);
+                    self.begin_retry(kind, None, out)?;
                 }
             }
         }
@@ -367,13 +370,23 @@ impl WasapiEngine {
 
     /// Start a deferred retry sequence for the given source. If a retry is
     /// already in progress it is reset (e.g. a new device-change notification).
-    fn begin_retry(&mut self, kind: AudioSourceKind, last_error: Option<AudioError>) {
+    fn begin_retry(
+        &mut self,
+        kind: AudioSourceKind,
+        last_error: Option<AudioError>,
+        out: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
         self.source_states[source_index(kind)] = AudioSourceStatus::Reconnecting;
-        if let Some(com) = self.com.as_mut() {
-            *com.source_mut(kind) = None;
+        if let Some(mut source) = self
+            .com
+            .as_mut()
+            .and_then(|com| com.source_mut(kind).take())
+        {
+            source.finish(Vec::new(), out)?;
         }
         let state = SourceRetryState::new(self.config.restart_policy.initial_backoff, last_error);
         *self.retry_mut(kind) = Some(state);
+        Ok(())
     }
 
     /// Non-blocking: attempt one retry tick for each source that has a pending
@@ -472,16 +485,12 @@ impl WasapiEngine {
             None => return Ok(()),
         };
 
-        let result = source.drain_packets();
+        let result = source.drain_packets(out);
 
         match result {
-            Ok(packets) => {
-                out.extend(packets.into_iter().map(AudioEvent::Packet));
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(err) if err.is_retryable() || err.requires_worker_reset() => {
-                self.begin_retry(kind, None);
-                self.begin_retry(kind, Some(err.clone()));
+                self.begin_retry(kind, Some(err.clone()), out)?;
                 self.tick_source_retry(kind, out)?;
                 if self.retry_ref(kind).is_some() {
                     Ok(())
@@ -505,6 +514,76 @@ impl WasapiEngine {
 impl AudioRecorderEngine for WasapiEngine {
     fn source_states(&self) -> Option<[AudioSourceStatus; 2]> {
         Some(self.source_states)
+    }
+
+    fn drain_pending(&mut self, stopped_at: Instant) -> Vec<AudioEvent> {
+        let Some(com) = &mut self.com else {
+            return Vec::new();
+        };
+        let endpoints = SOURCE_KINDS.map(|kind| {
+            com.source_ref(kind)
+                .as_ref()
+                .map(WasapiSource::event_handle)
+        });
+        let deadline = stopped_at.min(Instant::now()) + crate::MAX_AUDIO_DELIVERY_DELAY;
+        let mut packets = [Vec::new(), Vec::new()];
+        let mut errors = [None, None];
+        let wait = drain_capture_sources(
+            endpoints,
+            deadline,
+            &self.config.cancellation,
+            |kind, _| {
+                let Some(source) = com.source_mut(kind) else {
+                    return DrainProgress::Finished;
+                };
+                let index = source_index(kind);
+                match source.read_pending(stopped_at, &mut packets[index]) {
+                    Ok(progress) => progress,
+                    Err(error) => {
+                        errors[index] = Some(error);
+                        DrainProgress::Finished
+                    }
+                }
+            },
+            |handles, timeout| {
+                let timeout_ms = timeout.as_millis().max(1) as u32;
+                if unsafe { WaitForMultipleObjects(handles, false, timeout_ms) } == WAIT_FAILED {
+                    return Err(AudioError::platform(anyhow::anyhow!(
+                        "WaitForMultipleObjects failed during audio shutdown"
+                    )));
+                }
+                Ok(())
+            },
+        );
+        if self.config.cancellation.is_canceled() {
+            return Vec::new();
+        }
+
+        let mut events = Vec::new();
+        let mut terminal_errors = Vec::new();
+        for ((kind, packets), read_error) in SOURCE_KINDS.into_iter().zip(packets).zip(errors) {
+            let Some(source) = com.source_mut(kind) else {
+                continue;
+            };
+            let flush = source.finish(packets, &mut events);
+            if let Some(error) = read_error.or(flush.err()) {
+                record_drain_error(
+                    &mut self.source_states,
+                    kind,
+                    match kind {
+                        AudioSourceKind::System => self.config.system.required,
+                        AudioSourceKind::Microphone => self.config.microphone.required,
+                    },
+                    error,
+                    &mut terminal_errors,
+                );
+            }
+        }
+        events.extend(terminal_errors);
+        if let Err(error) = wait {
+            events.push(AudioEvent::Error(error));
+        }
+        events
     }
 
     fn poll(&mut self, timeout: Duration) -> AudioResult<EngineEvent> {

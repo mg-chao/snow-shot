@@ -187,7 +187,7 @@ fn bench_converter(c: &mut Criterion) {
                 },
                 |mut harness| {
                     let out = harness
-                        .convert(black_box(input.as_slice()), 882)
+                        .convert(black_box(input.as_slice()), stereo_48k_20ms_frames)
                         .expect("conversion should succeed");
                     black_box(out);
                 },
@@ -211,7 +211,7 @@ fn bench_converter(c: &mut Criterion) {
                 },
                 |mut harness| {
                     let out = harness
-                        .convert(black_box(input.as_slice()), stereo_48k_20ms_frames)
+                        .convert(black_box(input.as_slice()), stereo_44k_frames)
                         .expect("conversion should succeed");
                     black_box(out);
                 },

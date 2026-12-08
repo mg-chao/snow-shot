@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 use std::thread::JoinHandle;
@@ -138,7 +138,7 @@ pub struct DeferredRecordingSession {
     state: Arc<AtomicU8>,
     commands: Option<Sender<Command>>,
     stop_requested: AtomicBool,
-    stop_boundary: Arc<Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     worker: Option<JoinHandle<Result<DeferredRecordingSource>>>,
     capture_controls: DeferredCaptureControls,
@@ -182,7 +182,7 @@ impl DeferredRecordingSession {
             commands: None,
             worker: None,
             stop_requested: AtomicBool::new(false),
-            stop_boundary: Arc::new(Mutex::new(None)),
+            stop_boundary: Default::default(),
             control_clock: Arc::new(Mutex::new(None)),
             capture_controls: DeferredCaptureControls {
                 viewport: Default::default(),
@@ -365,7 +365,7 @@ impl DeferredRecordingSession {
             if let Some(clock) = control.as_ref() {
                 clock.controller().mark_pause(at);
             }
-            *self.stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+            let _ = self.stop_boundary.set(at);
             let _ = self.send(Command::Stop(at));
         }
         Ok(())
@@ -421,7 +421,7 @@ fn run_recording(
     commands: Receiver<Command>,
     state: Arc<AtomicU8>,
     ready: Sender<()>,
-    stop_boundary: Arc<Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     capture_controls: DeferredCaptureControls,
 ) -> Result<DeferredRecordingSource> {
@@ -462,10 +462,7 @@ fn run_recording(
         control_clock,
         capture_controls,
     );
-    let stopping = accepted_stop
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .is_some();
+    let stopping = accepted_stop.get().is_some();
     let (directory, product) = finish_capture(
         directory,
         product,
@@ -706,7 +703,7 @@ fn run_capture(
     commands: Receiver<Command>,
     state: Arc<AtomicU8>,
     ready: Sender<()>,
-    stop_boundary: Arc<Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     capture_controls: DeferredCaptureControls,
 ) -> Result<CaptureProduct> {
@@ -807,9 +804,6 @@ fn run_capture(
                 match command {
                     Command::Pause(at) if !paused => {
                         capture.pause();
-                        if let Some(audio) = &audio {
-                            audio.pause();
-                        }
                         input.reset(&clock, at)?;
                         queue.clear();
                         latest = None;
@@ -818,9 +812,6 @@ fn run_capture(
                     Command::Resume(at) if paused => {
                         fresh_since = at;
                         capture.resume();
-                        if let Some(audio) = &audio {
-                            audio.resume();
-                        }
                         input.reset(&clock, at)?;
                         paused = false;
                         previous_generation = None;
@@ -841,7 +832,7 @@ fn run_capture(
             }
             // Stop is independent of the bounded control queue and must also wake
             // a source left paused by its last admitted command.
-            if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(at) = stop_boundary.get().copied() {
                 stop = Some(at);
                 break;
             }
@@ -953,7 +944,7 @@ fn run_capture(
             if paused {
                 continue;
             }
-            if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(at) = stop_boundary.get().copied() {
                 stop = Some(at);
                 break;
             }
@@ -1096,6 +1087,9 @@ fn run_capture(
         .min(u128::from(u64::MAX)) as u64;
     let timeline = FinalizedTimeline::new(duration_ms, config.output_fps).map_err(invalid)?;
     clock.controller().mark_pause(stop);
+    if let Some(audio) = &audio {
+        audio.stop_at(stop);
+    }
     if let Some(webcam) = webcam {
         webcam.finish(duration_ms);
     }
@@ -1198,15 +1192,11 @@ fn source_pixel_probe(pixels: &[u8], size: (u32, u32), bgra: bool) -> (Option<u3
 pub(crate) fn admit_source_slot(
     schedule: &mut crate::output_schedule::OutputSchedule,
     clock: &RecordingClock,
-    stop_boundary: &Mutex<Option<Instant>>,
+    stop_boundary: &OnceLock<Instant>,
     control_clock: &Mutex<Option<RecordingClock>>,
 ) -> Option<crate::output_schedule::OutputSlot> {
     let _admission = control_clock.lock().unwrap_or_else(|e| e.into_inner());
-    if stop_boundary
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some()
-    {
+    if stop_boundary.get().is_some() {
         return None;
     }
     schedule.poll(clock.active_elapsed_duration(Instant::now()))
@@ -2614,7 +2604,7 @@ mod tests {
         assert_eq!(session.state(), RecordingState::Running);
         assert!(clock.is_active_at(Instant::now()));
         session.request_stop().unwrap();
-        let stop = session.stop_boundary.lock().unwrap().unwrap();
+        let stop = *session.stop_boundary.get().unwrap();
         assert!(!clock.is_active_at(stop));
         assert_eq!(receiver.len(), 64);
         assert!(session.resume().is_err());
@@ -2654,7 +2644,7 @@ mod tests {
             previous = Some(at);
         }
         assert!(previous.is_some());
-        assert!(session.stop_boundary.lock().unwrap().unwrap() >= previous.unwrap());
+        assert!(*session.stop_boundary.get().unwrap() >= previous.unwrap());
     }
 
     #[test]
@@ -2665,7 +2655,7 @@ mod tests {
             let origin = Instant::now() - std::time::Duration::from_secs(2);
             let clock = RecordingClock::new(origin);
             let control = Mutex::new(Some(clock.clone()));
-            let stop = Mutex::new(None);
+            let stop = OnceLock::new();
             let mut schedule = crate::output_schedule::OutputSchedule::new(30);
             let mut index = FrameIndexWriter::new(&path, 30).unwrap();
             for at in [0, duration_ms - 1] {
@@ -2678,7 +2668,7 @@ mod tests {
                     scope.spawn(|| admit_source_slot(&mut schedule, &clock, &stop, &control));
                 let at = origin + std::time::Duration::from_millis(duration_ms);
                 clock.controller().mark_pause(at);
-                *stop.lock().unwrap() = Some(at);
+                stop.set(at).unwrap();
                 drop(admission);
                 assert!(waiting.join().unwrap().is_none());
             });

@@ -8,7 +8,7 @@ pub(crate) struct AudioWorker {
     pub controls: AudioControlHandle,
     pub state: Arc<AtomicU8>,
     pub control_clock: Arc<Mutex<Option<RecordingClock>>>,
-    pub stop_boundary: Arc<Mutex<Option<Instant>>>,
+    pub stop_boundary: Arc<OnceLock<Instant>>,
     pub cancellation: CancellationToken,
 }
 
@@ -57,6 +57,7 @@ impl AudioWorker {
         let mut encoder = AudioOnlyEncoder::create(&config.streaming_config())?;
         encoder.retain_failed_output();
         let clock = RecordingClock::new(Instant::now());
+        stream.follow_recording_clock(&clock);
         *self.control_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock.clone());
         let mut mixer = LiveAudioMixer::new(config.enable_system_audio, config.enable_microphone);
         let mixed = config.audio_mode == RecordingAudioMode::Mixed;
@@ -71,7 +72,7 @@ impl AudioWorker {
             if self.cancellation.is_canceled() {
                 return Err(ScreenRecorderError::ExportCanceled);
             }
-            if let Some(at) = *self.stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(at) = self.stop_boundary.get().copied() {
                 break (
                     at,
                     !stream.is_running() || selected_statuses(config, &controls).all(terminal),
@@ -82,7 +83,7 @@ impl AudioWorker {
                 match event {
                     AudioEvent::StreamEnded => ended = true,
                     AudioEvent::Error(error) => device_error = Some(error),
-                    event => process_audio_event(event, &clock, false, Some(&mut mixer)),
+                    event => process_audio_event(event, &clock, Some(&mut mixer)),
                 }
             }
             if ended || !stream.is_running() || selected_statuses(config, &controls).all(terminal) {
@@ -105,8 +106,8 @@ impl AudioWorker {
             crossbeam_channel::select_biased! {
                 recv(self.cancellation.receiver()) -> _ => return Err(ScreenRecorderError::ExportCanceled),
                 recv(commands) -> command => match command {
-                    Ok(ControlCommand::Pause(_)) => { stream.pause(); paused = true; }
-                    Ok(ControlCommand::Resume(_)) => { stream.resume(); paused = false; }
+                    Ok(ControlCommand::Pause(_)) => paused = true,
+                    Ok(ControlCommand::Resume(_)) => paused = false,
                     Ok(ControlCommand::Cancel) | Err(_) => return Err(ScreenRecorderError::ExportCanceled),
                     _ => {}
                 },
@@ -116,10 +117,10 @@ impl AudioWorker {
         };
         // Stop freezes the clock before joining the device. Keep queued PCM with capture
         // timestamps before the boundary, including packets delivered during shutdown.
-        for event in stream.stop_and_drain() {
+        for event in stream.stop_and_drain_at(endpoint) {
             match event {
                 AudioEvent::Error(error) => device_error = Some(error),
-                event => process_audio_event(event, &clock, false, Some(&mut mixer)),
+                event => process_audio_event(event, &clock, Some(&mut mixer)),
             }
         }
         if self.cancellation.is_canceled() {
@@ -520,7 +521,7 @@ mod tests {
                 }
             }
             let at = Instant::now();
-            *worker.stop_boundary.lock().unwrap() = Some(at);
+            worker.stop_boundary.set(at).unwrap();
             tx.send(ControlCommand::Stop(at)).unwrap();
         })
         .unwrap();
@@ -549,7 +550,7 @@ mod tests {
             },
             |worker, tx| {
                 let at = Instant::now();
-                *worker.stop_boundary.lock().unwrap() = Some(at);
+                worker.stop_boundary.set(at).unwrap();
                 tx.send(ControlCommand::Stop(at)).unwrap();
                 draining.recv_timeout(Duration::from_secs(5)).unwrap();
                 worker.cancellation.cancel();

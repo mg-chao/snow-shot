@@ -20,8 +20,8 @@ use snow_media::time::{ClockDomain, MediaTime};
 use std::{
     ptr::NonNull,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -34,6 +34,54 @@ pub struct AudioSamples {
     pub discontinuity: bool,
     pub(crate) recycle: Option<Sender<Vec<f32>>>,
 }
+
+/// Each capture source has one serial callback. Attach loss to the first buffer
+/// after the gap, even when older buffers are still waiting for the consumer.
+pub(crate) struct AudioCallbackSender<T> {
+    sender: Sender<(T, bool)>,
+    dropped: AtomicBool,
+}
+
+impl<T> AudioCallbackSender<T> {
+    pub(crate) fn bounded(capacity: usize) -> (Self, Receiver<(T, bool)>) {
+        let (sender, receiver) = crossbeam_channel::bounded(capacity);
+        (
+            Self {
+                sender,
+                dropped: AtomicBool::new(false),
+            },
+            receiver,
+        )
+    }
+
+    pub(crate) fn mark_dropped(&self) {
+        self.dropped.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn send(&self, buffer: T) {
+        let discontinuity = self.dropped.swap(false, Ordering::Relaxed);
+        if self.sender.try_send((buffer, discontinuity)).is_err() {
+            self.mark_dropped();
+        }
+    }
+}
+
+fn recv_buffered_audio<T>(
+    samples: &Receiver<T>,
+    errors: &Receiver<MacError>,
+    cancellation: &crate::CancellationToken,
+    timeout: Duration,
+) -> MacResult<T> {
+    // The last live poll may overlap Stop. Give buffered samples precedence
+    // over a terminal error for every read, including that poll.
+    crossbeam_channel::select_biased! {
+        recv(cancellation.receiver()) -> _ => Err(MacError::Canceled),
+        recv(samples) -> sample => sample.map_err(|_| MacError::Canceled),
+        recv(errors) -> error => Err(error.unwrap_or(MacError::Canceled)),
+        default(timeout) => Err(MacError::Timeout),
+    }
+}
+
 struct Sample(CFRetained<CMSampleBuffer>);
 // SAFETY: retained ready audio samples are immutable; conversion runs on one consumer.
 unsafe impl Send for Sample {}
@@ -157,10 +205,9 @@ impl Sample {
 }
 struct State {
     cancellation: crate::CancellationToken,
-    sender: Sender<Sample>,
-    errors: Sender<MacError>,
+    sender: AudioCallbackSender<Sample>,
+    errors: Mutex<Option<Sender<MacError>>>,
     closed: AtomicBool,
-    dropped: AtomicU64,
 }
 define_class!(
     #[unsafe(super(NSObject))]
@@ -173,15 +220,24 @@ define_class!(
         unsafe fn receive(&self, _stream: &SCStream, sample: &CMSampleBuffer, kind: SCStreamOutputType) {
             let state = self.ivars();
             if kind != SCStreamOutputType::Audio || state.closed.load(Ordering::Acquire) || state.cancellation.is_canceled() { return; }
-            if !unsafe { sample.is_valid() && sample.data_is_ready() } { return; }
+            if !unsafe { sample.is_valid() && sample.data_is_ready() } {
+                state.sender.mark_dropped();
+                return;
+            }
             let retained = unsafe { CFRetained::retain(NonNull::from(sample)) };
-            if state.sender.try_send(Sample(retained)).is_err() { state.dropped.fetch_add(1, Ordering::Relaxed); }
+            state.sender.send(Sample(retained));
         }
     }
     unsafe impl SCStreamDelegate for Output {
         #[unsafe(method(stream:didStopWithError:))]
         unsafe fn stopped(&self, _stream: &SCStream, error: &NSError) {
-            if !self.ivars().closed.swap(true, Ordering::AcqRel) { let _ = self.ivars().errors.try_send(MacError::from_native(error)); }
+            let state = self.ivars();
+            if !state.closed.swap(true, Ordering::AcqRel)
+                && let Some(errors) = state.errors.lock().unwrap().take()
+            {
+                // Dropping the sender keeps later reads terminal once this error is consumed.
+                let _ = errors.try_send(MacError::from_native(error));
+            }
         }
     }
 );
@@ -189,7 +245,7 @@ pub struct SystemAudioStream {
     stream: Retained<SCStream>,
     output: Retained<Output>,
     _queue: DispatchRetained<DispatchQueue>,
-    samples: Receiver<Sample>,
+    samples: Receiver<(Sample, bool)>,
     errors: Receiver<MacError>,
 }
 // SAFETY: exclusive session ownership; callback state is synchronized and immutable.
@@ -235,14 +291,13 @@ impl SystemAudioStream {
         options.timeout = deadline.remaining()?;
         let prepared = crate::capture::prepare(&options)?;
         configure_system_audio(&prepared.config);
-        let (sender, samples) = crossbeam_channel::bounded(64);
+        let (sender, samples) = AudioCallbackSender::bounded(64);
         let (error_tx, errors) = crossbeam_channel::bounded(1);
         let state = Arc::new(State {
             cancellation: cancellation.clone(),
             sender,
-            errors: error_tx,
+            errors: Mutex::new(Some(error_tx)),
             closed: AtomicBool::new(false),
-            dropped: AtomicU64::new(0),
         });
         let allocated = Output::alloc().set_ivars(state);
         let output: Retained<Output> = unsafe { msg_send![super(allocated), init] };
@@ -297,24 +352,21 @@ impl SystemAudioStream {
         cancellation.wait_for(&rx, deadline.remaining()?)??;
         Ok(result)
     }
+    /// Number of callback buffers already waiting for the capture worker.
+    pub fn pending_samples(&self) -> usize {
+        self.samples.len()
+    }
+
     pub fn next_samples(&self, timeout: Duration) -> MacResult<AudioSamples> {
-        if self.output.ivars().cancellation.is_canceled() {
+        let cancellation = &self.output.ivars().cancellation;
+        let (sample, discontinuity) =
+            recv_buffered_audio(&self.samples, &self.errors, cancellation, timeout)?;
+        let mut samples = sample.decode()?;
+        samples.discontinuity = discontinuity;
+        if cancellation.is_canceled() {
             return Err(MacError::Canceled);
         }
-        if self.output.ivars().closed.load(Ordering::Acquire) {
-            return Err(self.errors.try_recv().unwrap_or(MacError::Canceled));
-        }
-        crossbeam_channel::select_biased! {
-            recv(self.output.ivars().cancellation.receiver()) -> _ => Err(MacError::Canceled),
-            recv(self.errors) -> e => Err(e.unwrap_or(MacError::Canceled)),
-            recv(self.samples) -> sample => {
-                let mut samples = sample.map_err(|_| MacError::Canceled)?.decode()?;
-                samples.discontinuity = self.output.ivars().dropped.swap(0, Ordering::AcqRel) != 0;
-                if self.output.ivars().cancellation.is_canceled() { return Err(MacError::Canceled); }
-                Ok(samples)
-            },
-            default(timeout) => Err(MacError::Timeout),
-        }
+        Ok(samples)
     }
 }
 impl Drop for SystemAudioStream {
@@ -351,6 +403,48 @@ mod tests {
     use objc2_core_media::{
         CMAudioFormatDescriptionCreate, CMSampleTimingInfo, CMTime, CMTimeFlags,
     };
+
+    #[test]
+    fn shutdown_reads_queued_audio_before_the_terminal_error() {
+        let cancellation = crate::CancellationToken::default();
+        let (sender, samples) = AudioCallbackSender::bounded(2);
+        let (error_tx, errors) = crossbeam_channel::bounded(1);
+        let read = || recv_buffered_audio(&samples, &errors, &cancellation, Duration::ZERO);
+        assert!(matches!(read(), Err(MacError::Timeout)));
+        sender.send(1);
+        sender.mark_dropped();
+        sender.send(2);
+        error_tx.send(MacError::Inactive).unwrap();
+        drop(error_tx);
+        assert_eq!(read().unwrap(), (1, false));
+        assert_eq!(read().unwrap(), (2, true));
+        assert!(matches!(read(), Err(MacError::Inactive)));
+        assert!(matches!(read(), Err(MacError::Canceled)));
+        sender.send(3);
+        cancellation.cancel();
+        assert!(matches!(read(), Err(MacError::Canceled)));
+    }
+
+    #[test]
+    fn callback_loss_marks_only_the_first_buffer_after_each_gap() {
+        let (sender, receiver) = AudioCallbackSender::bounded(2);
+        sender.send(1);
+        sender.send(2);
+        sender.send(3);
+        sender.send(4);
+        assert_eq!(receiver.try_recv().unwrap(), (1, false));
+        sender.send(5);
+        assert_eq!(receiver.try_recv().unwrap(), (2, false));
+        assert_eq!(receiver.try_recv().unwrap(), (5, true));
+        sender.send(6);
+        sender.mark_dropped();
+        sender.send(8);
+        assert_eq!(receiver.try_recv().unwrap(), (6, false));
+        assert_eq!(receiver.try_recv().unwrap(), (8, true));
+        sender.send(9);
+        assert_eq!(receiver.try_recv().unwrap(), (9, false));
+    }
+
     #[test]
     fn system_audio_does_not_capture_the_cursor() {
         // Exercise the native configuration without starting a capture or asking
