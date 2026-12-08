@@ -120,13 +120,8 @@ impl ClipExportOptions {
 #[derive(Clone)]
 pub(super) enum ClipExportAction {
     ReuseSource,
-    Render {
-        preset: Option<VideoEncodingSpeed>,
-    },
-    UpgradeVideo {
-        capture: AppliedPreset,
-        preset: VideoEncodingSpeed,
-    },
+    Render { preset: Option<VideoEncodingSpeed> },
+    UpgradeVideo { preset: VideoEncodingSpeed },
 }
 
 /// A destination-independent snapshot. The editor can compare or execute it
@@ -157,7 +152,7 @@ impl ClipExportArtifact {
         }
         match (&self.plan.action, &request.action, &self.applied_preset) {
             (
-                ClipExportAction::Render { .. },
+                ClipExportAction::Render { preset: Some(_) },
                 ClipExportAction::Render {
                     preset: Some(preset),
                 },
@@ -172,7 +167,7 @@ impl ClipExportArtifact {
             }
             (
                 ClipExportAction::UpgradeVideo { .. },
-                ClipExportAction::UpgradeVideo { preset, .. },
+                ClipExportAction::UpgradeVideo { preset },
                 Some(applied),
             ) => self.plan.same_edits(request) && applied.matches_tier(*preset),
             _ => false,
@@ -235,20 +230,19 @@ impl ClipExportPlan {
             && (config.format != ExportFormat::Mp4
                 || config.video.speed == source.config.video.speed);
         let action = if whole_file {
-            match (requested, &source.captured_preset) {
-                (Some(preset), Some(capture)) if capture.could_upgrade(preset) => {
-                    ClipExportAction::UpgradeVideo {
-                        capture: capture.clone(),
-                        preset,
-                    }
+            match requested {
+                Some(preset)
+                    if source
+                        .original_video
+                        .as_ref()
+                        .is_some_and(|video| video.needs_export(preset)) =>
+                {
+                    ClipExportAction::UpgradeVideo { preset }
                 }
                 _ => ClipExportAction::ReuseSource,
             }
         } else {
-            ClipExportAction::Render {
-                preset: requested
-                    .filter(|preset| config.prefer_hardware_h264 || *preset > config.video.speed),
-            }
+            ClipExportAction::Render { preset: requested }
         };
         Ok(Self {
             action,
@@ -285,9 +279,9 @@ impl ClipExportPlan {
             && match (&self.action, &other.action) {
                 (ClipExportAction::ReuseSource, ClipExportAction::ReuseSource) => true,
                 (
-                    ClipExportAction::UpgradeVideo { capture, preset: a },
-                    ClipExportAction::UpgradeVideo { preset: b, .. },
-                ) => capture.mapped(*a) == capture.mapped(*b),
+                    ClipExportAction::UpgradeVideo { preset: a },
+                    ClipExportAction::UpgradeVideo { preset: b },
+                ) => a == b,
                 (
                     ClipExportAction::Render { preset: a },
                     ClipExportAction::Render { preset: b },
@@ -296,8 +290,11 @@ impl ClipExportPlan {
                         || if self.config.prefer_hardware_h264 {
                             a == b && self.config.video.speed == other.config.video.speed
                         } else {
-                            a.unwrap_or(self.config.video.speed)
-                                == b.unwrap_or(other.config.video.speed)
+                            a.is_some() == b.is_some()
+                                && a.unwrap_or(self.config.video.speed)
+                                    .max(self.config.video.speed)
+                                    == b.unwrap_or(other.config.video.speed)
+                                        .max(other.config.video.speed)
                         }
                 }
                 _ => false,

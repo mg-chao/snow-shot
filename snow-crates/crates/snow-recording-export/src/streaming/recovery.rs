@@ -633,8 +633,13 @@ pub(crate) fn remux(
     }
     let mut options = ffmpeg::Dictionary::new();
     let mut metadata = ffmpeg::Dictionary::new();
-    if let Some(preset) = inputs[0].metadata().get(crate::presets::METADATA_KEY) {
-        metadata.set(crate::presets::METADATA_KEY, preset);
+    for key in [
+        crate::presets::METADATA_KEY,
+        crate::presets::EXPORT_PRESET_KEY,
+    ] {
+        if let Some(value) = inputs[0].metadata().get(key) {
+            metadata.set(key, value);
+        }
     }
     if let Some(audio) = inputs.get(1)
         && let Some(rates) = audio.metadata().get(crate::codec::AUDIO_BITRATES_METADATA)

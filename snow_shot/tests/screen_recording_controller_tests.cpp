@@ -4085,7 +4085,7 @@ SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
                                                        uint32_t preset,
                                                        SnowRecordingSource** source) {
     *source = nullptr;
-    if (preset > capture->preset + 1u) {
+    if (capture->format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 && preset != 0) {
         *source =
             new SnowRecordingSource{QByteArray(path), QFileInfo(QString::fromUtf8(path)).size()};
     }
@@ -4330,7 +4330,8 @@ snow_recording_clip_prepare_export(const SnowRecordingClip* clip, uint64_t first
     const bool reuse =
         !clipDeferred && first == 0 && end == 30 && options->speed_percent == 100 && gain == 100 &&
         (!options->target.version || options->target.format == SNOW_RECORDING_OUTPUT_FORMAT_MP4);
-    const bool upgrade = reuse && options->export_preset > lastDirectConfig.preset + 1u;
+    const bool upgrade = reuse && options->export_preset != 0 &&
+                         options->export_preset != SNOW_RECORDING_CLIP_EXPORT_PRESET_INHERIT;
     return new SnowRecordingClipExportPlan{
         clip, first, end, *options, width, height, gain, reuse && !upgrade, upgrade};
 }
@@ -5956,8 +5957,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
     for (const auto* requested : {"disabled", "veryfast", "medium", "veryslow", "placebo"}) {
         require(settings.setExportEncodingPreset(QString::fromLatin1(requested)),
                 "set export preset");
-        const bool upgrade =
-            QByteArrayView(requested) == "veryslow" || QByteArrayView(requested) == "placebo";
+        const bool upgrade = QByteArrayView(requested) != "disabled";
         const bool dismiss = QByteArrayView(requested) == "placebo";
         const int before = renderStarts.load();
         QApplication::clipboard()->setText(QStringLiteral("pending"));
@@ -5976,7 +5976,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
         recordingToolbarButton("Copy recording")->click();
         if (upgrade) {
             require(QTest::qWaitFor([&] { return renderStarts > before; }),
-                    "higher preset starts one render");
+                    "an enabled export preset starts one render");
             auto* modal =
                 controller.findChild<AdModal*>(QStringLiteral("screenRecordingRenderModal"));
             require(modal && modal->isOpen(), "full MP4 upgrade uses the rendering dialog");

@@ -4,7 +4,7 @@ use super::{
     ClipExportArtifact, ClipExportOutcome, ClipExportPlan, VideoReader, check_cancel, media_error,
 };
 use crate::error::{RecordingExportError as Error, Result};
-use crate::presets::AppliedPreset;
+use crate::presets::{AppliedPreset, OriginalVideo};
 use crate::{
     ExportResult, ExportRuntimeReport, ExportStage, StreamingEncoder, StreamingEncoderConfig,
     StreamingEncoderReport,
@@ -61,12 +61,22 @@ impl ClipExportPlan {
     ) -> Result<ClipExportOutcome> {
         let outcome = self.deliver(destination, false, token, &mut progress)?;
         if matches!(outcome, ClipExportOutcome::ReusedSource) {
+            let original = if self.is_preset_upgrade() {
+                self.source.open_verified_capture()?
+            } else {
+                std::fs::File::open(&self.source.path)?
+            };
             copy_source(
-                std::fs::File::open(&self.source.path)?,
+                original,
                 destination,
                 token,
                 |_| {},
-                |ready| publish_clip(ready, destination, false),
+                |ready| {
+                    if self.is_preset_upgrade() {
+                        self.source.open_verified_capture()?;
+                    }
+                    publish_clip(ready, destination, false)
+                },
             )?;
             progress(100.0);
         }
@@ -99,19 +109,14 @@ impl ClipExportPlan {
         };
         config.validate().map_err(Error::InvalidConfig)?;
 
-        let applied_preset = match &self.action {
+        let outcome = match &self.action {
             ClipExportAction::ReuseSource => {
                 std::fs::File::open(&self.source.path)?;
                 return Ok(ClipExportOutcome::ReusedSource);
             }
-            ClipExportAction::UpgradeVideo { capture, preset } => {
+            ClipExportAction::UpgradeVideo { preset } => {
                 config.output_path = destination.into();
-                let Some(applied) =
-                    self.write_upgrade(config, capture, *preset, replace, token, &mut progress)?
-                else {
-                    return Ok(ClipExportOutcome::ReusedSource);
-                };
-                Some(applied)
+                self.write_upgrade(config, *preset, replace, token, &mut progress)?
             }
             ClipExportAction::Render { .. } => {
                 // Keep in-progress media private. The final rename publishes it
@@ -135,17 +140,21 @@ impl ClipExportPlan {
                 token
                     .commit(|| publish_clip(ready, destination, replace))
                     .map_err(|_| Error::ExportCanceled)??;
-                applied
+                self.written(applied)
             }
         };
         progress(100.0);
-        Ok(ClipExportOutcome::Written(Arc::new(ClipExportArtifact {
-            plan: self.clone(),
-            applied_preset,
-        })))
+        Ok(outcome)
     }
 
-    /// Replace the capture only after a confirmed upgrade and a successful mux.
+    fn written(&self, applied_preset: Option<AppliedPreset>) -> ClipExportOutcome {
+        ClipExportOutcome::Written(Arc::new(ClipExportArtifact {
+            plan: self.clone(),
+            applied_preset,
+        }))
+    }
+
+    /// Replace the capture only when the finalized, timeline-checked file is smaller.
     /// The published recording remains playable through cancellation and retry.
     pub fn upgrade_original(
         &self,
@@ -158,10 +167,10 @@ impl ClipExportPlan {
                 self.source.open_verified_capture()?;
                 Ok(())
             }
-            ClipExportAction::UpgradeVideo { capture, preset } => {
+            ClipExportAction::UpgradeVideo { preset } => {
                 let mut config = self.config.clone();
                 config.output_path = self.source.path.clone();
-                self.write_upgrade(config, capture, *preset, true, token, &mut progress)?;
+                self.write_upgrade(config, *preset, true, token, &mut progress)?;
                 progress(100.0);
                 Ok(())
             }
@@ -209,32 +218,33 @@ impl ClipExportPlan {
     fn write_upgrade(
         &self,
         mut video: StreamingEncoderConfig,
-        capture: &AppliedPreset,
         preset: VideoEncodingSpeed,
         replace: bool,
         token: &CancellationToken,
         mut progress: impl FnMut(f32),
-    ) -> Result<Option<AppliedPreset>> {
+    ) -> Result<ClipExportOutcome> {
         check_cancel(token)?;
         let destination = std::mem::take(&mut video.output_path);
         let staging = crate::streaming::ClipStaging::create(destination_parent(&destination))?;
         let video_path = staging.path().join("video.mp4");
         video.output_path = video_path.clone();
         video.audio.clear();
-        if capture.is_software() {
+        if self
+            .source
+            .original_video
+            .as_ref()
+            .and_then(|video| video.encoder.as_ref())
+            .is_some_and(AppliedPreset::is_software)
+        {
             video.prefer_hardware_h264 = false;
             video.execution_mode = crate::ExportExecutionMode::SoftwareOnly;
         }
         self.source.open_verified_capture()?;
-        let upgraded =
-            self.export_original_video(video, capture, preset, token, |done, total| {
+        let (timing, applied) =
+            self.export_original_video(video, preset, token, |done, total| {
                 progress(95.0 * done as f32 / total.max(1) as f32)
             })?;
         self.source.open_verified_capture()?;
-        let Some((timing, applied)) = upgraded else {
-            check_cancel(token)?;
-            return Ok(None);
-        };
         let audio = (!self.config.audio.is_empty()).then_some(self.source.path.as_path());
         let ready = if audio.is_none() && timing.start == 0 && timing.matches(&video_path)? {
             video_path
@@ -254,6 +264,13 @@ impl ClipExportPlan {
             }
             muxed
         };
+        // Compare complete, playable files, including copied audio and container overhead.
+        let original = self.source.open_verified_capture()?;
+        if ready.metadata()?.len() >= original.metadata()?.len() {
+            check_cancel(token)?;
+            return Ok(ClipExportOutcome::ReusedSource);
+        }
+        drop(original);
         let ready = tempfile::TempPath::try_from_path(ready)?;
         token
             .commit(|| -> Result<()> {
@@ -261,37 +278,22 @@ impl ClipExportPlan {
                 publish_clip(ready, &destination, replace)
             })
             .map_err(|_| Error::ExportCanceled)??;
-        Ok(Some(applied))
+        Ok(self.written(applied))
     }
 
     fn export_original_video(
         &self,
         config: StreamingEncoderConfig,
-        capture: &AppliedPreset,
         preset: VideoEncodingSpeed,
         token: &CancellationToken,
         mut progress: impl FnMut(u64, u64),
-    ) -> Result<Option<(OriginalVideoTiming, AppliedPreset)>> {
+    ) -> Result<(OriginalVideoTiming, Option<AppliedPreset>)> {
         let source = self.source.as_ref();
         let hdr_output = crate::preserves_hdr_output(source.hdr, config.format, config.codec);
-        let mut encoder = open_clip_encoder(&config, Some(preset), Some(capture), hdr_output)?;
-        let Some(applied) = encoder
-            .applied_preset
-            .clone()
-            .filter(|preset| preset.higher_than(capture))
-        else {
-            return Ok(None);
-        };
         let cores = crate::codec::auto_thread_count_from_physical_cores();
         let mut reader = VideoReader::open_with_decoder(source.clone(), |source, codec| {
             offline_decoder_settings(codec, source.canvas(), source.hdr, cores)
         })?;
-        let workers =
-            crate::frame_converter::offline_conversion_threads(&config, hdr_output, cores);
-        if workers > 1 {
-            encoder.configure_conversion_threads(workers)?;
-        }
-
         // Upgrading a capture preserves the video track's position on the movie clock.
         // Encode each decoded picture once, with its original spacing. Shift the staged
         // video back to its original start during remux, alongside the untouched audio.
@@ -299,6 +301,19 @@ impl ClipExportPlan {
             .input
             .stream(reader.stream)
             .ok_or_else(|| media_error("missing original video track"))?;
+        let mut encoder = open_clip_encoder(
+            &config,
+            Some(preset),
+            source.original_video.clone(),
+            hdr_output,
+        )?;
+        let applied = encoder.applied_preset.clone();
+        let workers =
+            crate::frame_converter::offline_conversion_threads(&config, hdr_output, cores);
+        if workers > 1 {
+            encoder.configure_conversion_threads(workers)?;
+        }
+
         let time_base = stream.time_base();
         let start = stream.start_time();
         let duration = stream.duration();
@@ -368,7 +383,7 @@ impl ClipExportPlan {
             total.max(last_slot as u64 + 1),
             token,
         )?;
-        Ok(Some((
+        Ok((
             OriginalVideoTiming {
                 start,
                 end,
@@ -376,7 +391,7 @@ impl ClipExportPlan {
                 time_base,
             },
             applied,
-        )))
+        ))
     }
 
     pub(crate) fn render(
@@ -682,12 +697,12 @@ impl ClipExportPlan {
 fn open_clip_encoder(
     config: &StreamingEncoderConfig,
     preset: Option<VideoEncodingSpeed>,
-    capture: Option<&AppliedPreset>,
+    original: Option<OriginalVideo>,
     hdr_output: bool,
 ) -> Result<StreamingEncoder> {
     let mut builder = StreamingEncoder::builder(config.clone())
         .offline_output_with_preset(preset)
-        .capture_preset(capture)
+        .original_video(original)
         .audio_input_channels(2);
     if hdr_output {
         builder = builder.hdr10_cpu_input();
@@ -696,9 +711,9 @@ fn open_clip_encoder(
 }
 
 fn can_submit_sdr_yuv(decoded: &ffmpeg::frame::Video, target: ffmpeg::format::Pixel) -> bool {
-    use ffmpeg::format::Pixel::{NV12, YUV420P};
-    matches!(decoded.format(), YUV420P | NV12)
-        && matches!(target, YUV420P | NV12)
+    use ffmpeg::format::Pixel::{NV12, P010LE, YUV420P, YUV420P10LE};
+    matches!(decoded.format(), YUV420P | NV12 | YUV420P10LE | P010LE)
+        && matches!(target, YUV420P | NV12 | YUV420P10LE | P010LE)
         && decoded.color_space() == ffmpeg::color::Space::BT709
         && decoded.color_range() != ffmpeg::color::Range::JPEG
 }
@@ -714,7 +729,7 @@ fn encode_sdr_yuv_frame(
     if decoded.format() == target {
         return encoder.push_prepared_video_frame_ref_at_pts(pts, decoded);
     }
-    // A layout conversion between limited-range 4:2:0 formats keeps the YUV samples intact.
+    // Convert layout or bit depth directly in limited-range YUV.
     if conversion
         .as_ref()
         .is_none_or(|context| context.input().format != decoded.format())
