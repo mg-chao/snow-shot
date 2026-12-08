@@ -61,12 +61,22 @@ impl ClipExportPlan {
     ) -> Result<ClipExportOutcome> {
         let outcome = self.deliver(destination, false, token, &mut progress)?;
         if matches!(outcome, ClipExportOutcome::ReusedSource) {
+            let source = if self.is_preset_upgrade() {
+                self.source.open_verified_capture()?
+            } else {
+                std::fs::File::open(&self.source.path)?
+            };
             copy_source(
-                std::fs::File::open(&self.source.path)?,
+                source,
                 destination,
                 token,
                 |_| {},
-                |ready| publish_clip(ready, destination, false),
+                |ready| {
+                    if self.is_preset_upgrade() {
+                        self.source.open_verified_capture()?;
+                    }
+                    publish_clip(ready, destination, false)
+                },
             )?;
             progress(100.0);
         }
@@ -145,7 +155,7 @@ impl ClipExportPlan {
         })))
     }
 
-    /// Replace the capture only after a confirmed upgrade and a successful mux.
+    /// Replace the capture only after a successful mux saves meaningful space.
     /// The published recording remains playable through cancellation and retry.
     pub fn upgrade_original(
         &self,
@@ -256,12 +266,20 @@ impl ClipExportPlan {
         };
         let ready = tempfile::TempPath::try_from_path(ready)?;
         token
-            .commit(|| -> Result<()> {
-                self.source.open_verified_capture()?;
-                publish_clip(ready, &destination, replace)
+            .commit(|| {
+                // Compare complete MP4s, including the copied audio and container
+                // overhead. Don't replace the original with another lossy
+                // generation unless it saves at least 5%.
+                let original_bytes = self.source.open_verified_capture()?.metadata()?.len();
+                let compact_bytes = std::fs::metadata(&ready)?.len();
+                if original_bytes.saturating_sub(compact_bytes) < original_bytes.div_ceil(20).max(1)
+                {
+                    return Ok(None);
+                }
+                publish_clip(ready, &destination, replace)?;
+                Ok(Some(applied))
             })
-            .map_err(|_| Error::ExportCanceled)??;
-        Ok(Some(applied))
+            .map_err(|_| Error::ExportCanceled)?
     }
 
     fn export_original_video(

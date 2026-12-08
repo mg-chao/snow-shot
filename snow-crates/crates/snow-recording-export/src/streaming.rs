@@ -14,7 +14,7 @@ use crate::codec::{
     VideoEncoderPurpose, choose_audio_channel_layout, choose_audio_codec,
     choose_audio_sample_format, choose_audio_sample_rate, choose_video_pixel_format,
     configure_codec_threads, drain_audio_packets_with_callback, effective_audio_bitrate_kbps,
-    effective_video_config, ensure_video_frame_writable, hardware_codec_candidates,
+    ensure_video_frame_writable, export_video_quality, hardware_codec_candidates,
     is_hardware_video_encoder, open_audio_encoder, open_video_encoder,
     opened_video_encoder_uses_hardware, select_video_codec,
 };
@@ -197,8 +197,8 @@ impl StreamingEncoderBuilder {
     pub fn offline_output(self) -> Self {
         self.offline_output_with_preset(None)
     }
-    /// Use the offline encoding profile and optionally increase compression
-    /// effort for MP4 output.
+    /// Use the offline encoding profile. A higher MP4 export preset also opts
+    /// into the compact rate-control target.
     pub fn offline_output_with_preset(mut self, preset: Option<VideoEncodingSpeed>) -> Self {
         self.purpose = VideoEncoderPurpose::OfflineOutput;
         self.export_preset = preset;
@@ -716,6 +716,13 @@ impl StreamingEncoder {
         // Make HDR-only encoder selection, conversion and fallback branches
         // unreachable in SDR builds, including callers inside recovery.
         let cpu_hdr_input = cfg!(feature = "hdr-encoding") && cpu_hdr_input;
+        let export_preset = export_preset.filter(|_| {
+            config.format == ExportFormat::Mp4 && purpose == VideoEncoderPurpose::OfflineOutput
+        });
+        let effective_video = VideoEncodeConfig {
+            quality: export_video_quality(config.video, export_preset, capture_preset.is_some()),
+            ..config.video
+        };
         let staging_path = staging.path();
         let mut output = ffmpeg::format::output(&staging_path).map_err(|error| {
             RecordingExportError::Encode(format!(
@@ -865,7 +872,6 @@ impl StreamingEncoder {
                                 purpose: VideoEncoderPurpose,
                                 preset: Option<VideoEncodingSpeed>|
              -> Result<ffmpeg::encoder::video::Encoder> {
-                let effective_video = effective_video_config(&config.video);
                 let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
                     .encoder()
                     .video()
@@ -986,8 +992,7 @@ impl StreamingEncoder {
                             .flatten();
                         Ok((encoder, applied))
                     };
-                    let Some(preset) = export_preset.filter(|_| config.format == ExportFormat::Mp4)
-                    else {
+                    let Some(preset) = export_preset else {
                         return open(None);
                     };
                     if let Some(capture) = capture_preset {

@@ -5770,8 +5770,8 @@
             <translation>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</translation>
         </message>
         <message>
-            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
-            <translation>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</translation>
+            <source>Use a slower preset for smaller MP4 files, with a small quality trade-off. Disabled uses the recording preset</source>
+            <translation>Use a slower preset for smaller MP4 files, with a small quality trade-off. Disabled uses the recording preset</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>

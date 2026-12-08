@@ -2536,8 +2536,9 @@ QVector<SettingsItemDefinition> screenRecordingEncodingItems() {
         fixedSelectItem(QStringLiteral("screen-recording.export-encoding-preset"),
                         QT_TRANSLATE_NOOP("SettingsCatalog", "Export encoding preset"),
                         QT_TRANSLATE_NOOP("SettingsCatalog",
-                                          "Use a higher compression preset for MP4 exports. "
-                                          "Disabled uses the recording preset"),
+                                          "Use a slower preset for smaller MP4 files, with a "
+                                          "small quality trade-off. Disabled uses the recording "
+                                          "preset"),
                         QStringLiteral("screen_recording/export_encoding_preset"),
                         SettingsSelectBinding::ScreenRecordingExportEncodingPreset, exportPresets)};
 }

@@ -298,8 +298,21 @@ pub(crate) fn exact_mp4_encoder(codec: VideoCodec) -> (&'static str, &'static st
     }
 }
 
-pub(crate) fn effective_video_config(video_config: &VideoEncodeConfig) -> VideoEncodeConfig {
-    *video_config
+pub(crate) fn export_video_quality(
+    video: VideoEncodeConfig,
+    preset: Option<VideoEncodingSpeed>,
+    upgrading_capture: bool,
+) -> u8 {
+    if preset.is_some_and(|preset| upgrading_capture || preset > video.speed) {
+        // Encoder effort alone does not constrain the bitrate: at the same CRF,
+        // a slower preset may spend its gains on retained detail instead of bytes.
+        // Use a modestly lower target for compact exports (e.g. CRF 18 -> 21 at
+        // the default quality of 80). Keep the full quality slider monotonic and
+        // leave quality, bitrate and latency of the live capture unchanged.
+        (u16::from(video.quality) * 85 / 100) as u8
+    } else {
+        video.quality
+    }
 }
 
 pub(crate) fn configure_codec_threads(

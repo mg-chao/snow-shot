@@ -168,7 +168,9 @@ impl ClipExportArtifact {
                 } else {
                     *preset
                 };
-                self.plan.same_edits(request) && applied.matches_tier(effective)
+                self.plan.same_edits(request)
+                    && self.plan.render_quality() == request.render_quality()
+                    && applied.matches_tier(effective)
             }
             (
                 ClipExportAction::UpgradeVideo { .. },
@@ -280,6 +282,10 @@ impl ClipExportPlan {
         }
     }
 
+    fn render_quality(&self) -> u8 {
+        crate::codec::export_video_quality(self.config.video, self.render_preset(), false)
+    }
+
     pub fn same_output(&self, other: &Self) -> bool {
         self.same_edits(other)
             && match (&self.action, &other.action) {
@@ -298,6 +304,7 @@ impl ClipExportPlan {
                         } else {
                             a.unwrap_or(self.config.video.speed)
                                 == b.unwrap_or(other.config.video.speed)
+                                && self.render_quality() == other.render_quality()
                         }
                 }
                 _ => false,

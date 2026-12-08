@@ -895,10 +895,219 @@ mod tests {
         }
     }
 
+    // Small desktop fixture with thin, text-like strokes, shaded panels, a
+    // scrolling editor, and holds at either end of the recording.
+    fn desktop_picture(width: usize, height: usize, scroll: usize) -> Vec<u8> {
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let color = if y < 22 {
+                    [40, 47, 57]
+                } else if x < 80 {
+                    let shade = if (x + y) % 14 < 7 { 42 } else { 45 };
+                    [shade, shade + 4, shade + 10]
+                } else if x < width * 3 / 4 {
+                    let row = y + scroll;
+                    let glyph = (x / 7 * 17 + row / 12 * 31) % 49;
+                    let bit = (x % 7 + row % 12) % 6;
+                    let stroke = glyph & (1 << bit) != 0;
+                    if x % 7 < 5 && (2..9).contains(&(row % 12)) && stroke {
+                        [155 + glyph as u8, 165 + glyph as u8, 170]
+                    } else {
+                        [29, 32, 37]
+                    }
+                } else {
+                    let shade = ((x * 2 + y + scroll) % 157) as u8;
+                    [shade / 2, shade, shade + 44]
+                };
+                pixels.extend([color[0], color[1], color[2], 255]);
+            }
+        }
+        pixels
+    }
+
+    fn desktop_capture(directory: &Path, codec: VideoCodec) -> ClipSource {
+        let mut config = fixture(directory, ExportFormat::Mp4);
+        (config.width, config.height, config.fps) = (384, 216, 24);
+        config.codec = codec;
+        config.video = VideoEncodeConfig {
+            quality: 80,
+            speed: VideoEncodingSpeed::VeryFast,
+        };
+        let mut encoder = StreamingEncoder::builder(config.clone())
+            .recoverable()
+            .create()
+            .unwrap();
+        for (index, pts) in std::iter::once(0).chain(12..60).enumerate() {
+            encoder
+                .push_rgba_frame_at_pts(pts, &desktop_picture(384, 216, index * 2))
+                .unwrap();
+        }
+        encoder.finish_at_pts(72).unwrap();
+        ClipSource::open(&config.output_path, Some(config.clone())).unwrap()
+    }
+
+    fn export_desktop_comparison(source: &ClipSource, range: TrimRange) -> (PathBuf, PathBuf) {
+        let disabled = source.path.with_file_name("disabled.mp4");
+        let compact = source.path.with_file_name("veryslow.mp4");
+        let token = CancellationToken::default();
+        for (preset, path) in [
+            (ClipExportPreset::Disabled, &disabled),
+            (
+                ClipExportPreset::HigherEffort(VideoEncodingSpeed::VerySlow),
+                &compact,
+            ),
+        ] {
+            source
+                .export_with_options(
+                    range,
+                    &ClipExportOptions {
+                        export_preset: preset,
+                        ..Default::default()
+                    },
+                    path,
+                    &token,
+                    |_| {},
+                )
+                .unwrap();
+        }
+        (disabled, compact)
+    }
+
+    fn luma_psnr(original: ClipSource, compact: ClipSource) -> f64 {
+        let mut original = VideoReader::open(original, false).unwrap();
+        let mut compact = VideoReader::open(compact, false).unwrap();
+        let token = CancellationToken::default();
+        let mut squared_error = 0;
+        let mut samples = 0;
+        while let Some(pts) = original.read_next(&token).unwrap() {
+            assert_eq!(
+                compact
+                    .read_next(&token)
+                    .unwrap()
+                    .map(|pts| pts.rescale(compact.time_base, (1, 1_000_000))),
+                Some(pts.rescale(original.time_base, (1, 1_000_000)))
+            );
+            let a = original.current_frame().unwrap();
+            let b = compact.current_frame().unwrap();
+            assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+            let width = a.width() as usize;
+            let a_rows = a.data(0).chunks_exact(a.stride(0));
+            let b_rows = b.data(0).chunks_exact(b.stride(0));
+            for (a_row, b_row) in a_rows.zip(b_rows).take(a.height() as usize) {
+                for (&a, &b) in a_row[..width].iter().zip(&b_row[..width]) {
+                    squared_error += u64::from(a.abs_diff(b)).pow(2);
+                }
+                samples += width;
+            }
+        }
+        assert_eq!(compact.read_next(&token).unwrap(), None);
+        assert!(samples > 0);
+        10.0 * (255.0 * 255.0 * samples as f64 / squared_error as f64).log10()
+    }
+
+    fn check_mp4_export_compression(codec: VideoCodec, minimum_savings_percent: u64) {
+        let directory = tempfile::tempdir().unwrap();
+        let source = desktop_capture(directory.path(), codec);
+        let full = source.range(0, source.frame_count()).unwrap();
+        let (disabled, compact) = export_desktop_comparison(&source, full);
+        let original = std::fs::read(&source.path).unwrap();
+        assert_eq!(std::fs::read(&disabled).unwrap(), original);
+        let compact_bytes = std::fs::metadata(&compact).unwrap().len();
+        let output = ClipSource::open(&compact, Some(source.config.clone())).unwrap();
+        assert!(
+            output
+                .captured_preset
+                .as_ref()
+                .unwrap()
+                .matches_tier(VideoEncodingSpeed::VerySlow)
+        );
+        assert_eq!(output.duration_us, source.duration_us);
+        let psnr = luma_psnr(source, output);
+        eprintln!(
+            "{codec:?} full export: {} -> {compact_bytes} bytes, luma PSNR {psnr:.1} dB",
+            original.len()
+        );
+        assert!(compact_bytes <= original.len() as u64 * (100 - minimum_savings_percent) / 100);
+        assert!(psnr >= 38.0, "excessive export quality loss: {psnr:.1} dB");
+    }
+
+    #[test]
+    fn mp4_export_compression_reduces_very_fast_h264_capture() {
+        check_mp4_export_compression(VideoCodec::H264, 25);
+    }
+
+    #[test]
+    fn mp4_export_compression_reduces_very_fast_hevc_capture() {
+        check_mp4_export_compression(VideoCodec::H265, 30);
+    }
+
+    #[test]
+    fn mp4_export_compression_applies_to_trimmed_video() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = desktop_capture(directory.path(), VideoCodec::H264);
+        let range = source.range(15, 55).unwrap();
+        let (base, compact) = export_desktop_comparison(&source, range);
+        let bytes = |path: &Path| std::fs::metadata(path).unwrap().len();
+        assert!(bytes(&compact) <= bytes(&base) * 80 / 100);
+        let base = ClipSource::open(&base, Some(source.config.clone())).unwrap();
+        let compact = ClipSource::open(&compact, Some(source.config.clone())).unwrap();
+        assert_eq!(base.duration_us, compact.duration_us);
+    }
+
+    #[test]
+    fn mp4_export_compression_retains_an_already_small_recording() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Mp4);
+        config.video.speed = VideoEncodingSpeed::VeryFast;
+        config.audio.push(crate::StreamingAudioConfig::default());
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[64; 32 * 24 * 4])
+            .unwrap();
+        encoder.push_audio_pcm_i16(0, &[0; 48_000 * 2 * 3]).unwrap();
+        encoder.finish_at_pts(30).unwrap();
+        let original = std::fs::read(&config.output_path).unwrap();
+        let source = Arc::new(ClipSource::open(&config.output_path, Some(config.clone())).unwrap());
+        let range = source.range(0, source.frame_count()).unwrap();
+        let plan = ClipExportPlan::new(
+            source,
+            range,
+            &ClipExportOptions {
+                export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::VerySlow),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(plan.is_preset_upgrade());
+        let mut progress = Vec::new();
+        let token = CancellationToken::default();
+        plan.upgrade_original(&token, |percent| progress.push(percent))
+            .unwrap();
+        assert!(
+            progress.len() > 1,
+            "a smaller export was actually attempted"
+        );
+        assert_eq!(std::fs::read(&config.output_path).unwrap(), original);
+        let copy = directory.path().join("copy.mp4");
+        assert!(matches!(
+            plan.deliver(&copy, false, &token, |_| {}).unwrap(),
+            ClipExportOutcome::ReusedSource
+        ));
+        assert!(
+            !copy.exists(),
+            "reuse must not publish the larger candidate"
+        );
+        plan.export(&copy, &token, |_| {}).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), original);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 2);
+    }
+
     #[test]
     fn full_mp4_preset_upgrade_preserves_audio_and_original_until_commit() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        (config.width, config.height) = (256, 144);
         config.video.speed = VideoEncodingSpeed::VeryFast;
         config.audio = ["System", "Microphone"]
             .into_iter()
@@ -913,7 +1122,7 @@ mod tests {
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
         for i in 0..6 {
             encoder
-                .push_rgba_frame_at_pts(i, &[i as u8 * 32; 32 * 24 * 4])
+                .push_rgba_frame_at_pts(i, &desktop_picture(256, 144, i as usize * 4))
                 .unwrap();
             for track in &config.audio {
                 encoder
@@ -1184,7 +1393,7 @@ mod tests {
         use VideoEncodingSpeed::{Medium, UltraFast, VeryFast, VerySlow};
 
         let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture(directory.path(), ExportFormat::Mp4);
+        let config = fixture(directory.path(), ExportFormat::Mp4);
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
         encoder
             .push_rgba_frame_at_pts(0, &[32; 32 * 24 * 4])
@@ -1192,11 +1401,15 @@ mod tests {
         encoder.finish_at_pts(3).unwrap();
         let source = Arc::new(ClipSource::open(&config.output_path, Some(config.clone())).unwrap());
         let range = source.range(0, 2).unwrap();
-        config.prefer_hardware_h264 = true;
-        config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        let plan = |base| {
+        let plan = |base, hardware| {
             let mut config = config.clone();
             config.video.speed = base;
+            config.prefer_hardware_h264 = hardware;
+            config.execution_mode = if hardware {
+                ExportExecutionMode::HardwarePreferred
+            } else {
+                ExportExecutionMode::SoftwareOnly
+            };
             ClipExportPlan::from_config(
                 source.clone(),
                 range,
@@ -1208,12 +1421,22 @@ mod tests {
             )
             .unwrap()
         };
-        let artifact = ClipExportArtifact {
-            plan: plan(VeryFast),
-            applied_preset: crate::presets::AppliedPreset::parse("libx264:5"),
-        };
-        assert!(artifact.matches(&plan(UltraFast)));
-        assert!(!artifact.matches(&plan(VerySlow)));
+        for hardware in [false, true] {
+            let plan = |base| plan(base, hardware);
+            let native_preset = crate::presets::AppliedPreset::parse("libx264:5");
+            let artifact = ClipExportArtifact {
+                plan: plan(VeryFast),
+                applied_preset: native_preset.clone(),
+            };
+            assert!(artifact.matches(&plan(UltraFast)));
+            assert!(!artifact.matches(&plan(VerySlow)));
+            assert!(!artifact.matches(&plan(Medium)));
+            let not_compacted = ClipExportArtifact {
+                plan: plan(Medium),
+                applied_preset: native_preset,
+            };
+            assert!(!not_compacted.matches(&plan(VeryFast)));
+        }
     }
 
     #[test]
@@ -1226,6 +1449,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let mut config = fixture(dir.path(), ExportFormat::Mp4);
+            (config.width, config.height) = (256, 144);
             config.fps = fps;
             config.video.speed = VideoEncodingSpeed::VeryFast;
             if with_audio {
@@ -1237,7 +1461,7 @@ mod tests {
                 .unwrap();
             for (index, &pts) in frames.iter().enumerate() {
                 encoder
-                    .push_rgba_frame_at_pts(pts, &[20 + index as u8 * 13; 32 * 24 * 4])
+                    .push_rgba_frame_at_pts(pts, &desktop_picture(256, 144, index * 4))
                     .unwrap();
             }
             if let Some(audio) = config.audio.first() {
@@ -1436,18 +1660,26 @@ mod tests {
         let full = source.range(0, source.frame_count()).unwrap();
         assert!(plan(VeryFast, full).reuses_source());
         let upgraded_path = dir.path().join("upgraded.mp4");
-        plan(VerySlow, full)
-            .export(&upgraded_path, &Default::default(), |_| {})
-            .unwrap();
-        let upgraded = ClipSource::open(&upgraded_path, Some(config)).unwrap();
-        assert!(
-            upgraded
-                .captured_preset
-                .as_ref()
-                .unwrap()
-                .higher_than(captured)
-        );
-        assert_eq!(upgraded.duration_us, source.duration_us);
+        let full_upgrade = plan(VerySlow, full);
+        assert!(full_upgrade.is_preset_upgrade());
+        match full_upgrade
+            .deliver(&upgraded_path, false, &Default::default(), |_| {})
+            .unwrap()
+        {
+            ClipExportOutcome::Written(artifact) => {
+                assert!(
+                    artifact
+                        .applied_preset
+                        .as_ref()
+                        .unwrap()
+                        .higher_than(captured)
+                );
+                let upgraded = ClipSource::open(&upgraded_path, Some(config)).unwrap();
+                assert_eq!(upgraded.duration_us, source.duration_us);
+            }
+            // A confirmed device tier need not save space on a few flat pictures.
+            ClipExportOutcome::ReusedSource => assert!(!upgraded_path.exists()),
+        }
         let range = source.range(1, 3).unwrap();
         let edited = plan(VerySlow, range);
         let ClipExportOutcome::Written(published) = edited

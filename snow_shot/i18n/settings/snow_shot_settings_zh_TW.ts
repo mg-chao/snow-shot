@@ -5770,8 +5770,8 @@
             <translation>在可用時使用 GPU 加速。加速不可用時，辨識將使用 CPU</translation>
         </message>
         <message>
-            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
-            <translation>匯出 MP4 時使用壓縮程度較高的預設。停用時使用錄製預設</translation>
+            <source>Use a slower preset for smaller MP4 files, with a small quality trade-off. Disabled uses the recording preset</source>
+            <translation>使用較慢的預設可縮小 MP4 檔案，但畫質可能略為降低。停用時使用錄製預設</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>
