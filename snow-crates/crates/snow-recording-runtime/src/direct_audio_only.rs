@@ -82,7 +82,7 @@ impl AudioWorker {
                 match event {
                     AudioEvent::StreamEnded => ended = true,
                     AudioEvent::Error(error) => device_error = Some(error),
-                    event => process_audio_event(event, &clock, false, Some(&mut mixer)),
+                    event => process_audio_event(event, &clock, Some(&mut mixer)),
                 }
             }
             if ended || !stream.is_running() || selected_statuses(config, &controls).all(terminal) {
@@ -105,7 +105,7 @@ impl AudioWorker {
             crossbeam_channel::select_biased! {
                 recv(self.cancellation.receiver()) -> _ => return Err(ScreenRecorderError::ExportCanceled),
                 recv(commands) -> command => match command {
-                    Ok(ControlCommand::Pause(_)) => { stream.pause(); paused = true; }
+                    Ok(ControlCommand::Pause(at)) => { stream.pause_recording_at(at); paused = true; }
                     Ok(ControlCommand::Resume(_)) => { stream.resume(); paused = false; }
                     Ok(ControlCommand::Cancel) | Err(_) => return Err(ScreenRecorderError::ExportCanceled),
                     _ => {}
@@ -119,7 +119,7 @@ impl AudioWorker {
         for event in stream.stop_and_drain_at(endpoint) {
             match event {
                 AudioEvent::Error(error) => device_error = Some(error),
-                event => process_audio_event(event, &clock, false, Some(&mut mixer)),
+                event => process_audio_event(event, &clock, Some(&mut mixer)),
             }
         }
         if self.cancellation.is_canceled() {

@@ -95,12 +95,7 @@ impl OwnedEncoder {
     }
 
     fn tick(&mut self) -> Result<()> {
-        drain_audio_events(
-            self.audio.as_ref(),
-            &self.clock,
-            self.paused,
-            self.mixer.as_mut(),
-        );
+        drain_audio_events(self.audio.as_ref(), &self.clock, self.mixer.as_mut());
         if !self.paused
             && let Some(mixer) = self.mixer.as_mut()
         {
@@ -115,7 +110,11 @@ impl OwnedEncoder {
 
     fn pause(&mut self) {
         if let Some(audio) = &self.audio {
-            audio.pause();
+            if let Some(at) = self.clock.paused_at() {
+                audio.pause_recording_at(at);
+            } else {
+                audio.pause();
+            }
         }
         if let Some(mixer) = &mut self.mixer {
             mixer.reset_alignment(None);
@@ -166,7 +165,7 @@ impl OwnedEncoder {
         if let Some(audio) = self.audio.take() {
             let stats = Arc::clone(audio.stats());
             for event in audio.stop_and_drain_at(stopped_at) {
-                process_audio_event(event, &self.clock, false, self.mixer.as_mut());
+                process_audio_event(event, &self.clock, self.mixer.as_mut());
             }
             dropped_audio = stats.snapshot().frames_dropped;
         }

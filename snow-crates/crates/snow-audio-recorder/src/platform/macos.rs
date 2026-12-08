@@ -498,7 +498,7 @@ impl Engine {
                     self.microphone.as_ref().map_or(0, |s| s.pending_samples())
                 }
             }
-            .max(1)
+            .saturating_add(1)
         } else {
             1
         };

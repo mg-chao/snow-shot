@@ -208,9 +208,8 @@ impl AudioRecordingSession {
         })
     }
 
-    /// Pause delivery from the audio stream while keeping the recording
-    /// worker alive. The worker emits a control event that causes the writer
-    /// to re-anchor the next packet on resume.
+    /// Pause delivery while keeping delayed audio from before the recording
+    /// clock's pause boundary. The writer re-anchors on resume.
     pub fn pause(&self) {
         self.pause_flag.store(true, Ordering::Release);
     }
@@ -299,7 +298,11 @@ fn run_audio_recording_worker(
             break *at;
         }
         if pause_flag.load(Ordering::Acquire) {
-            stream.pause();
+            if let Some(at) = clock.paused_at() {
+                stream.pause_recording_at(at);
+            } else {
+                stream.pause();
+            }
         } else {
             stream.resume();
         }
@@ -791,6 +794,63 @@ mod tests {
         assert_eq!(
             i16::from_le_bytes(pcm[pcm.len() - 2..].try_into().unwrap()),
             1995
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn stop_while_paused_keeps_only_the_active_prefix_of_mic_audio() {
+        use crate::backend::{AudioRecorderEngine, EngineEvent};
+
+        struct FinalMicrophonePacket(Option<AudioPacket>);
+        impl AudioRecorderEngine for FinalMicrophonePacket {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                Ok(EngineEvent::Idle)
+            }
+
+            fn drain_pending(&mut self, _: Instant) -> Vec<AudioEvent> {
+                vec![AudioEvent::Packet(self.0.take().unwrap())]
+            }
+        }
+
+        let origin = Instant::now();
+        let pause = origin + Duration::from_millis(15);
+        let stop = origin + Duration::from_millis(30);
+        let clock = RecordingClock::new(origin);
+        clock.controller().mark_pause(pause);
+        let directory = std::env::temp_dir().join(format!(
+            "snow-audio-stop-while-paused-{}",
+            std::process::id()
+        ));
+        let config = AudioRecordingConfig {
+            output_dir: directory.clone(),
+            tracks: vec![AudioTrackConfig::microphone_default("microphone")],
+            ..Default::default()
+        };
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let mut packet = timed_packet(origin + Duration::from_millis(20), 200_000, 1);
+        packet.data[..720 * 2].fill(321);
+        packet.data[720 * 2..].fill(654);
+        let stream = crate::AudioStreamHandle::start(
+            Box::new(FinalMicrophonePacket(Some(packet))),
+            build_stream_config(&config),
+        )
+        .unwrap();
+        stream.pause_recording_at(pause);
+        let artifact = run_audio_recording_worker(
+            stream,
+            config,
+            clock,
+            Arc::new(OnceLock::from(stop)),
+            Arc::new(AtomicBool::new(true)),
+        )
+        .unwrap();
+        let track = &artifact.tracks[0];
+        assert_eq!(track.manifest.duration_frames, 720);
+        assert_eq!(
+            std::fs::read(&track.path).unwrap(),
+            321i16.to_le_bytes().repeat(720 * 2)
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

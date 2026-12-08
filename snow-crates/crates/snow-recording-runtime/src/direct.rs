@@ -2756,28 +2756,26 @@ impl LiveAudioMixer {
 fn drain_audio_events(
     audio: Option<&AudioStreamHandle>,
     clock: &RecordingClock,
-    paused: bool,
     mixer: Option<&mut LiveAudioMixer>,
 ) {
     let (Some(audio), Some(mixer)) = (audio, mixer) else {
         return;
     };
     while let Ok(event) = audio.try_recv() {
-        process_audio_event(event, clock, paused, Some(&mut *mixer));
+        process_audio_event(event, clock, Some(&mut *mixer));
     }
 }
 
 pub(crate) fn process_audio_event(
     event: AudioEvent,
     clock: &RecordingClock,
-    paused: bool,
     mixer: Option<&mut LiveAudioMixer>,
 ) {
     let Some(mixer) = mixer else {
         return;
     };
     match event {
-        AudioEvent::Packet(packet) if !paused => mixer.insert_packet(packet, clock),
+        AudioEvent::Packet(packet) => mixer.insert_packet(packet, clock),
         AudioEvent::Paused { .. } | AudioEvent::Resumed { .. } => mixer.reset_alignment(None),
         AudioEvent::SourceRestarted { source, .. } | AudioEvent::PacketDropped { source, .. } => {
             mixer.reset_alignment(Some(source))
@@ -6213,6 +6211,42 @@ mod tests {
     }
 
     #[test]
+    fn live_audio_mixer_keeps_delayed_pre_pause_pcm() {
+        let origin = Instant::now() - Duration::from_secs(1);
+        let clock = RecordingClock::new(origin);
+        clock
+            .controller()
+            .mark_pause(origin + Duration::from_millis(10));
+        let mut mixer = LiveAudioMixer::new(false, true);
+        let mut pcm = vec![123; 960];
+        pcm.extend([456; 960]);
+        process_audio_event(
+            AudioEvent::Packet(test_audio_packet(
+                AudioSourceKind::Microphone,
+                origin + Duration::from_millis(20),
+                1,
+                pcm,
+            )),
+            &clock,
+            Some(&mut mixer),
+        );
+
+        let mut output = Vec::new();
+        mixer
+            .emit_ready_with(
+                clock.active_elapsed_duration(Instant::now()),
+                true,
+                true,
+                |_, _, pcm| {
+                    output.extend_from_slice(pcm);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(output, [123; 960]);
+    }
+
+    #[test]
     fn live_audio_mixer_realigns_at_stream_boundaries() {
         let started_at = Instant::now();
         let clock = RecordingClock::new(started_at);
@@ -6243,7 +6277,7 @@ mod tests {
                 ),
                 &clock,
             );
-            process_audio_event(event, &clock, true, Some(&mut mixer));
+            process_audio_event(event, &clock, Some(&mut mixer));
             mixer.insert_packet(
                 test_audio_packet(
                     AudioSourceKind::System,

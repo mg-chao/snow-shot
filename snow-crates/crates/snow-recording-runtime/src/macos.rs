@@ -362,7 +362,7 @@ impl NativeRecordingSession {
                 webcam.source.set_recording_active(false);
             }
             if let Some(audio) = &self.audio {
-                audio.pause();
+                audio.pause_recording_at(at);
             }
             if let Some(mixer) = &mut self.mixer {
                 mixer.reset_alignment(None);
@@ -400,12 +400,12 @@ impl NativeRecordingSession {
         if let AudioEvent::Error(error) = event {
             return Err(ScreenRecorderError::Audio(error));
         }
-        if !self.paused
+        if (!self.paused || matches!(event, AudioEvent::Packet(_)))
             && let Some(gap) = audio_discontinuity(&event, &self.clock, &mut self.audio_ends)?
         {
             self.media.discontinuities.push(gap);
         }
-        process_audio_event(event, &self.clock, self.paused, self.mixer.as_mut());
+        process_audio_event(event, &self.clock, self.mixer.as_mut());
         Ok(())
     }
 
@@ -746,12 +746,23 @@ impl NativeRecordingSession {
         self.clock.controller().mark_pause(stop);
         self.capture.release_capture_access();
         self.video_schedule.clear();
+        let mut audio_error = None;
         if let Some(audio) = self.audio.take() {
             for event in audio.stop_and_drain_at(stop) {
-                self.accept_audio_event(event)?;
+                if let AudioEvent::Error(error) = event {
+                    audio_error.get_or_insert(error);
+                } else {
+                    self.accept_audio_event(event)?;
+                }
             }
         }
+        if self.config.capture.cancellation.is_canceled() {
+            return Err(native_error(MacError::Canceled));
+        }
         self.drain_audio(true)?;
+        if let Some(error) = audio_error {
+            return Err(ScreenRecorderError::Audio(error));
+        }
         let duration_ms = u64::try_from(
             self.clock
                 .active_elapsed_duration(stop)
