@@ -56,16 +56,16 @@ std::optional<bool> probeTransaction(const QString& helperPath, const QString& r
         if (oversized)
             return;
         const QString message = QString::fromUtf8(line);
-        const auto notice = diagnostics::childCrashMessage(message, &fatalReason);
-        if (notice == diagnostics::ChildCrashMessage::Registered ||
-            notice == diagnostics::ChildCrashMessage::RegistrationFailed) {
-            const bool registered = notice == diagnostics::ChildCrashMessage::Registered;
+        if (const auto status = diagnostics::childCrashRegistrationStatus(message);
+            !status.isEmpty()) {
             auto registration = fields;
-            const auto status =
-                registered ? QStringLiteral("registered") : QStringLiteral("failed");
-            registration.insert(QStringLiteral("status"), status);
+            registration.insert(QStringLiteral("status"), status.toString());
             diagnostics::logEvent(category, QStringLiteral("updater.crash_capture"), registration,
-                                  registered ? QtInfoMsg : QtWarningMsg);
+                                  status == u"registered" ? QtInfoMsg : QtWarningMsg);
+            return;
+        }
+        if (const auto reason = diagnostics::childFatalReason(message); !reason.isEmpty()) {
+            fatalReason = reason.toString();
             return;
         }
         static const QRegularExpression errorCode(

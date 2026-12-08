@@ -300,17 +300,15 @@ class ScreenshotOcrTransport final : public QObject {
         QJsonObject fields{{QStringLiteral("child_pid"), m_childPid}};
         const auto category = QStringLiteral("snow_shot.ocr");
         auto& logger = diagnostics::DiagnosticsService::instance();
-        const auto crashMessage = diagnostics::childCrashMessage(message, &m_fatalReason);
-        if (crashMessage == diagnostics::ChildCrashMessage::Registered ||
-            crashMessage == diagnostics::ChildCrashMessage::RegistrationFailed) {
-            const bool registered = crashMessage == diagnostics::ChildCrashMessage::Registered;
-            fields.insert(QStringLiteral("status"),
-                          registered ? QStringLiteral("registered") : QStringLiteral("failed"));
-            logger.record(registered ? QtInfoMsg : QtWarningMsg, category,
+        if (const auto status = diagnostics::childCrashRegistrationStatus(message);
+            !status.isEmpty()) {
+            fields.insert(QStringLiteral("status"), status.toString());
+            logger.record(status == u"registered" ? QtInfoMsg : QtWarningMsg, category,
                           QStringLiteral("ocr.crash_capture"), {}, fields);
             return;
         }
-        if (crashMessage == diagnostics::ChildCrashMessage::Fatal) {
+        if (const auto reason = diagnostics::childFatalReason(message); !reason.isEmpty()) {
+            m_fatalReason = reason.toString();
             fields.insert(QStringLiteral("reason"), m_fatalReason);
             logger.record(QtCriticalMsg, category, QStringLiteral("ocr.process_fatal"), {}, fields);
             return;

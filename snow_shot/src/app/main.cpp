@@ -794,6 +794,7 @@ int main(int argc, char* argv[]) {
                 applicationController.handleLaunchRequest(
                     snow_shot::update::normalStartupArguments(arguments));
             });
+        singleInstance.finishPrimaryStartup();
     });
     if (administratorRestart)
         applicationController.showMainWindow();

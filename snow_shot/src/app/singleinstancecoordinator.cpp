@@ -26,6 +26,7 @@ constexpr int kMaximumRequestBytes = 1024 * 1024;
 constexpr qsizetype kMaximumRememberedRequests = 4096;
 constexpr int kLegacyProtocolVersion = 1;
 constexpr int kReceiptProtocolVersion = 2;
+constexpr int kStartupForwardingTimeout = 30000;
 
 QString instanceIdentity() {
     QString identityText = QDir::homePath() + u'|' + QCoreApplication::organizationName() + u'|' +
@@ -56,6 +57,21 @@ std::unique_ptr<QLockFile> makePrimaryLock(const QString& path) {
     auto lock = std::make_unique<QLockFile>(path);
     lock->setStaleLockTime(0);
     return lock;
+}
+
+QString startupLockPath(const QString& ownershipPath) {
+    return ownershipPath + QStringLiteral(".startup");
+}
+
+bool primaryIsStarting(const QLockFile& ownership, const QLockFile& startup) {
+    qint64 starterPid = 0;
+    QString starterHost;
+    if (!startup.getLockInfo(&starterPid, &starterHost, nullptr))
+        return false;
+    qint64 ownerPid = 0;
+    QString ownerHost;
+    return ownership.getLockInfo(&ownerPid, &ownerHost, nullptr) && ownerPid == starterPid &&
+           ownerHost == starterHost;
 }
 
 QByteArray requestPayload(const QStringList& arguments, const QString& requestId,
@@ -98,9 +114,10 @@ bool writeFrame(QLocalSocket& socket, const QByteArray& frame,
 SingleInstanceCoordinator::SingleInstanceCoordinator(QObject* parent)
     : SingleInstanceCoordinator({}, parent) {}
 
-SingleInstanceCoordinator::SingleInstanceCoordinator(std::unique_ptr<QLockFile> reservation,
+SingleInstanceCoordinator::SingleInstanceCoordinator(PrimaryReservation reservation,
                                                      QObject* parent)
-    : QObject(parent), m_lock(std::move(reservation)) {
+    : QObject(parent), m_lock(std::move(reservation.ownership)),
+      m_startupLock(std::move(reservation.startup)) {
     const QString identity = instanceIdentity();
     m_legacyServerName = QStringLiteral("snow-shot-") + identity;
     m_receiptServerName = m_legacyServerName + QStringLiteral("-v2");
@@ -111,11 +128,20 @@ SingleInstanceCoordinator::~SingleInstanceCoordinator() {
     stopAcceptingLaunchRequests();
 }
 
-std::unique_ptr<QLockFile> SingleInstanceCoordinator::reservePrimaryLock() {
-    auto lock = makePrimaryLock(primaryLockPath(instanceIdentity()));
+SingleInstanceCoordinator::PrimaryReservation SingleInstanceCoordinator::reservePrimaryLock() {
+    const auto path = primaryLockPath(instanceIdentity());
+    auto lock = makePrimaryLock(path);
     if (!lock || !lock->tryLock(0))
         return {};
-    return lock;
+    auto startup = std::make_unique<QLockFile>(startupLockPath(path));
+    startup->setStaleLockTime(0);
+    if (!startup->tryLock(0))
+        startup.reset();
+    return {std::move(lock), std::move(startup)};
+}
+
+void SingleInstanceCoordinator::finishPrimaryStartup() {
+    m_startupLock.reset();
 }
 
 SingleInstanceResult
@@ -131,7 +157,8 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
                 QStringLiteral("The single-instance runtime directory is unavailable")};
     }
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
-    const int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
+    int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
+    const QLockFile startup(startupLockPath(m_lockFilePath));
     QElapsedTimer timer;
     timer.start();
     QString forwardError;
@@ -156,6 +183,12 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
             if (forwarded == ForwardResult::Failed)
                 break;
         }
+        // A reserved primary may still be initializing before it can acknowledge IPC.
+        // Match both locks so a marker from a previous owner cannot extend the wait.
+        if (forwardTimeoutMilliseconds < kStartupForwardingTimeout &&
+            primaryIsStarting(*m_lock, startup)) {
+            forwardTimeoutMilliseconds = kStartupForwardingTimeout;
+        }
         QThread::msleep(25);
     } while (timer.elapsed() < forwardTimeoutMilliseconds);
 
@@ -174,6 +207,7 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
 
 void SingleInstanceCoordinator::stopAcceptingLaunchRequests() {
     m_acceptingRequests = false;
+    finishPrimaryStartup();
     // Close the legacy endpoint first: a stopping modern primary must never look legacy-only.
     for (auto* server : {m_legacyServer.get(), m_receiptServer.get()}) {
         if (!server)

@@ -214,6 +214,8 @@ void checkTransactionProbeDiagnostics() {
     require(updateTransactionPending(executable, QStringLiteral("pending")) == true &&
                 updateTransactionPending(executable, QStringLiteral("clean")) == false,
             "transaction probe reads both successful replies");
+    require(updateTransactionPending(executable, QStringLiteral("registration-timeout")) == false,
+            "a Crashpad registration timeout preserves a successful transaction reply");
     require(!updateTransactionPending(directory.filePath(QStringLiteral("missing-helper.exe")),
                                       QStringLiteral("clean")) &&
                 !updateTransactionPending(executable, QStringLiteral("nonzero")) &&
@@ -247,13 +249,21 @@ void checkTransactionProbeDiagnostics() {
     QFile file(service.status().currentFile);
     require(file.open(QIODevice::ReadOnly), "read transaction diagnostics");
     QStringList outcomes;
+    int registrationTimeouts = 0;
     for (const auto& line : file.readAll().split('\n')) {
         require(!line.contains("private probe"), "keep raw probe output out of diagnostics");
         const auto row = QJsonDocument::fromJson(line).object();
-        if (row.value(QStringLiteral("event")) !=
-            QStringLiteral("updater.transaction_probe_failed"))
-            continue;
+        const auto event = row.value(QStringLiteral("event")).toString();
         const auto fields = row.value(QStringLiteral("fields")).toObject();
+        if (event == u"updater.crash_capture" &&
+            fields.value(QStringLiteral("status")).toString() == u"timed_out") {
+            require(fields.value(QStringLiteral("stage")).toString() == u"transaction_state" &&
+                        fields.value(QStringLiteral("child_pid")).toInteger() > 0,
+                    "correlate the registration timeout with the successful probe");
+            ++registrationTimeouts;
+        }
+        if (event != u"updater.transaction_probe_failed")
+            continue;
         const auto outcome = fields.value(QStringLiteral("outcome")).toString();
         outcomes.append(outcome);
         if (outcome == u"nonzero_exit") {
@@ -273,6 +283,7 @@ void checkTransactionProbeDiagnostics() {
                                     QStringLiteral("invalid_response"),
                                     QStringLiteral("wait_failed")},
             "transaction failures have distinct diagnostic outcomes");
+    require(registrationTimeouts == 1, "record the successful probe's registration timeout once");
     file.close();
     service.shutdown();
 }
@@ -300,6 +311,11 @@ int main(int argc, char** argv) {
     }
     if (argc == 4 && QByteArray(argv[1]) == "--transaction-state") {
         const QByteArray response(argv[3]);
+        if (response == "registration-timeout") {
+            std::cerr << "snow.diagnostics: crash capture registration timed out";
+            std::cout << "clean\n";
+            return 0;
+        }
         if (response == "busy-collector") {
             require(qgetenv("SNOW_SHOT_DIAGNOSTICS_SESSION").size() == 32,
                     "keep the session on retry");

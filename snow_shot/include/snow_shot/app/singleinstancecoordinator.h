@@ -31,13 +31,22 @@ class SingleInstanceCoordinator final : public QObject {
     Q_OBJECT
 
   public:
+    struct PrimaryReservation {
+        std::unique_ptr<QLockFile> ownership;
+        std::unique_ptr<QLockFile> startup;
+
+        explicit operator bool() const {
+            return ownership != nullptr;
+        }
+    };
+
     explicit SingleInstanceCoordinator(QObject* parent = nullptr);
-    explicit SingleInstanceCoordinator(std::unique_ptr<QLockFile> reservation,
-                                       QObject* parent = nullptr);
+    explicit SingleInstanceCoordinator(PrimaryReservation reservation, QObject* parent = nullptr);
     ~SingleInstanceCoordinator() override;
 
     // Reserve primary startup before QApplication. The IPC servers start in acquireOrForward.
-    [[nodiscard]] static std::unique_ptr<QLockFile> reservePrimaryLock();
+    [[nodiscard]] static PrimaryReservation reservePrimaryLock();
+    void finishPrimaryStartup();
     // Modern primaries acknowledge receipt IDs on a versioned endpoint. Legacy primaries
     // retain one-way forwarding, with no retry once a write has started.
     [[nodiscard]] SingleInstanceResult acquireOrForward(const QStringList& arguments,
@@ -71,6 +80,7 @@ class SingleInstanceCoordinator final : public QObject {
     QString m_legacyServerName;
     QString m_receiptServerName;
     std::unique_ptr<QLockFile> m_lock;
+    std::unique_ptr<QLockFile> m_startupLock;
     std::unique_ptr<QLocalServer> m_receiptServer;
     std::unique_ptr<QLocalServer> m_legacyServer;
     std::function<void(const QStringList&)> m_handler;

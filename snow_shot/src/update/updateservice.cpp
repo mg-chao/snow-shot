@@ -613,24 +613,18 @@ struct UpdateService::Impl {
                     return;
                 }
                 const QString message = QString::fromUtf8(line);
-                switch (diagnostics::childCrashMessage(message, &fatalReason)) {
-                case diagnostics::ChildCrashMessage::Registered:
-                    logProcessEvent(QtInfoMsg, QStringLiteral("updater.crash_capture"),
-                                    {{QStringLiteral("status"), QStringLiteral("registered")}});
-                    break;
-                case diagnostics::ChildCrashMessage::RegistrationFailed:
-                    logProcessEvent(QtWarningMsg, QStringLiteral("updater.crash_capture"),
-                                    {{QStringLiteral("status"), QStringLiteral("failed")}});
-                    break;
-                case diagnostics::ChildCrashMessage::Fatal:
+                if (const auto registration = diagnostics::childCrashRegistrationStatus(message);
+                    !registration.isEmpty()) {
+                    logProcessEvent(registration == u"registered" ? QtInfoMsg : QtWarningMsg,
+                                    QStringLiteral("updater.crash_capture"),
+                                    {{QStringLiteral("status"), registration.toString()}});
+                } else if (const auto reason = diagnostics::childFatalReason(message);
+                           !reason.isEmpty()) {
+                    fatalReason = reason.toString();
                     logProcessEvent(QtCriticalMsg, QStringLiteral("updater.process_fatal"),
                                     {{QStringLiteral("reason"), fatalReason}});
-                    break;
-                case diagnostics::ChildCrashMessage::Other:
-                    if (!message.isEmpty())
-                        logProcessEvent(QtWarningMsg, QStringLiteral("updater.stderr"), {},
-                                        message);
-                    break;
+                } else if (!message.isEmpty()) {
+                    logProcessEvent(QtWarningMsg, QStringLiteral("updater.stderr"), {}, message);
                 }
             });
     }

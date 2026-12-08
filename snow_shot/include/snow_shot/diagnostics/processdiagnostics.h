@@ -50,24 +50,25 @@ class ChildDiagnosticLines {
     bool m_oversized = false;
 };
 
-enum class ChildCrashMessage { Other, Registered, RegistrationFailed, Fatal };
-
-inline ChildCrashMessage childCrashMessage(QStringView message, QString* reason) {
+inline QStringView childCrashRegistrationStatus(QStringView message) {
     if (message == u"snow.diagnostics: crash capture registered")
-        return ChildCrashMessage::Registered;
+        return u"registered";
     if (message == u"snow.diagnostics: crash capture registration failed")
-        return ChildCrashMessage::RegistrationFailed;
+        return u"failed";
+    if (message == u"snow.diagnostics: crash capture registration timed out")
+        return u"timed_out";
+    return {};
+}
 
+inline QStringView childFatalReason(QStringView message) {
     constexpr auto prefix = QStringView(u"snow.diagnostics: fatal ");
-    if (message.startsWith(prefix)) {
-        const auto event = message.sliced(prefix.size());
-        if (event == u"runtime.panic" || event == u"runtime.abort" || event == u"cpp.terminate" ||
-            event == u"crt.invalid_parameter" || event == u"crt.pure_virtual_call") {
-            *reason = event.toString();
-            return ChildCrashMessage::Fatal;
-        }
-    }
-    return ChildCrashMessage::Other;
+    if (!message.startsWith(prefix))
+        return {};
+    const auto event = message.sliced(prefix.size());
+    if (event == u"runtime.panic" || event == u"runtime.abort" || event == u"cpp.terminate" ||
+        event == u"crt.invalid_parameter" || event == u"crt.pure_virtual_call")
+        return event;
+    return {};
 }
 
 #ifdef Q_OS_WIN

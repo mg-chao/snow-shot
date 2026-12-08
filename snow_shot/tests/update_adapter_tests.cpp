@@ -308,6 +308,7 @@ int fakeSidecar(int argc, char** argv) {
                 return 3;
             } else if (scenario == u"zero-exit") {
                 status("Checking");
+                std::cerr << "snow.diagnostics: crash capture registration timed out\n";
                 return 0;
             } else if (scenario == u"manual-respawn") {
                 const QString marker = QDir(cache).filePath(QStringLiteral("first-exit"));
@@ -451,6 +452,12 @@ void verifyProcessDiagnostics(DiagnosticsService& diagnostics) {
                                  QStringLiteral("runtime.panic");
                       }) == 1,
             "terminal stderr preserves crash registration and the redacted fatal reason");
+    require(count(QStringLiteral("updater.crash_capture"),
+                  [](const auto& fields, const auto&) {
+                      return fields.value(QStringLiteral("status")).toString() == u"timed_out" &&
+                             fields.value(QStringLiteral("operation")).toString() == u"check";
+                  }) == 1,
+            "record a timed-out registration as a structured event for the active operation");
     require(count(QStringLiteral("updater.process_start_failed"),
                   [](const auto& fields, const auto&) {
                       return fields.value(QStringLiteral("program_exists")).isBool() &&
