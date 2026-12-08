@@ -92,19 +92,31 @@ inline QStringView childCrashpadExitReason(quint32 code) {
 
 enum class ChildExit { Clean, Nonzero, Crash, Terminated, StoppedByParent };
 
+struct ChildStopRequests {
+    bool terminate = false;
+    bool kill = false;
+};
+
 inline ChildExit classifyChildExit(int code, QProcess::ExitStatus status,
-                                   const QString& fatalReason, bool stoppedByParent = false) {
+                                   const QString& fatalReason, ChildStopRequests stop = {}) {
     if (!fatalReason.isEmpty())
         return ChildExit::Crash;
-    if (stoppedByParent)
-        return ChildExit::StoppedByParent;
 #ifdef Q_OS_WIN
     if (!childCrashpadExitReason(static_cast<quint32>(code)).isEmpty())
         return ChildExit::Crash;
+    // QProcess::kill() supplies this exit code. terminate() posts WM_CLOSE.
+    constexpr int qtKillExitCode = 0xf291;
+    if (stop.kill && status == QProcess::CrashExit && code == qtKillExitCode)
+        return ChildExit::StoppedByParent;
 #elif defined(Q_OS_UNIX)
-    if (status == QProcess::CrashExit &&
-        (code == SIGKILL || code == SIGTERM || code == SIGINT || code == SIGHUP))
-        return ChildExit::Terminated;
+    if (status == QProcess::CrashExit) {
+        if ((stop.kill && code == SIGKILL) || (stop.terminate && code == SIGTERM))
+            return ChildExit::StoppedByParent;
+        if (code == SIGKILL || code == SIGTERM || code == SIGINT || code == SIGHUP)
+            return ChildExit::Terminated;
+    }
+#else
+    Q_UNUSED(stop);
 #endif
     if (status == QProcess::CrashExit)
         return ChildExit::Crash;

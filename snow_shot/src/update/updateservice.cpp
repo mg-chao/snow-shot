@@ -226,7 +226,7 @@ struct UpdateService::Impl {
         QObject::connect(
             process, &QProcess::errorOccurred, &q, [this](QProcess::ProcessError error) {
                 if (error != QProcess::FailedToStart) {
-                    if (error != QProcess::Crashed && !parentStoppedProcess && !stopping) {
+                    if (error != QProcess::Crashed && !stopRequests.kill && !stopping) {
                         logProcessEvent(QtWarningMsg, QStringLiteral("updater.process_error"),
                                         {{QStringLiteral("code"), static_cast<int>(error)}});
                     }
@@ -268,9 +268,10 @@ struct UpdateService::Impl {
             process->waitForFinished(250);
         }
         if (process->state() != QProcess::NotRunning) {
-            parentStoppedProcess = true;
+            stopRequests.terminate = true;
             process->terminate();
             if (!process->waitForFinished(250) && process->state() != QProcess::NotRunning) {
+                stopRequests.kill = true;
                 process->kill();
                 process->waitForFinished(1000);
             }
@@ -293,8 +294,7 @@ struct UpdateService::Impl {
             fields.insert(QStringLiteral("reason"), fatalReason);
         QString outcome;
         QtMsgType level = QtWarningMsg;
-        switch (
-            diagnostics::classifyChildExit(code, exitStatus, fatalReason, parentStoppedProcess)) {
+        switch (diagnostics::classifyChildExit(code, exitStatus, fatalReason, stopRequests)) {
         case diagnostics::ChildExit::Crash:
         case diagnostics::ChildExit::Terminated:
             outcome = QStringLiteral("crash");
@@ -489,7 +489,7 @@ struct UpdateService::Impl {
         fatalReason.clear();
         reportedFailureCode.reset();
         exitRecorded = false;
-        parentStoppedProcess = false;
+        stopRequests = {};
         childPid = 0;
         QStringList arguments{
             QStringLiteral("--service"),
@@ -519,7 +519,7 @@ struct UpdateService::Impl {
 
     void stopProcess() {
         if (process->state() != QProcess::NotRunning) {
-            parentStoppedProcess = true;
+            stopRequests.kill = true;
             process->kill();
             process->waitForFinished(500);
         }
@@ -892,7 +892,7 @@ struct UpdateService::Impl {
     QString fatalReason;
     std::optional<QString> reportedFailureCode;
     bool exitRecorded = false;
-    bool parentStoppedProcess = false;
+    diagnostics::ChildStopRequests stopRequests;
     QByteArray errorSource;
     QString mode = QStringLiteral("next_launch");
     QJsonObject progressAppearance;

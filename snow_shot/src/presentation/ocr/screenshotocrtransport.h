@@ -238,7 +238,7 @@ class ScreenshotOcrTransport final : public QObject {
 
     void recordExit(int code, QProcess::ExitStatus status) {
         const auto exit =
-            diagnostics::classifyChildExit(code, status, m_fatalReason, m_killRequested);
+            diagnostics::classifyChildExit(code, status, m_fatalReason, {.kill = m_killRequested});
         const auto reason = m_stopReason.load();
         QString reasonName;
         switch (reason) {

@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <deque>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -90,6 +91,11 @@ QDateTime recordTime(const QJsonObject& record) {
     return QDateTime::fromString(record.value(QStringLiteral("time")).toString(), Qt::ISODate);
 }
 
+bool validRecoveryEvent(const QString& event) {
+    static const QRegularExpression eventId(QStringLiteral("\\A[a-zA-Z0-9_.-]{1,128}\\z"));
+    return eventId.match(event).hasMatch();
+}
+
 QJsonObject lastCompleteEvent(const QString& path, const QString& session, bool fatalOnly = false) {
     if (linked(path))
         return {};
@@ -112,8 +118,7 @@ QJsonObject lastCompleteEvent(const QString& path, const QString& session, bool 
             continue;
         const auto time = recordTime(record);
         const auto pid = record.value(QStringLiteral("pid")).toInteger();
-        static const QRegularExpression eventId(QStringLiteral("^[a-zA-Z0-9_.-]{1,128}$"));
-        if (time.isValid() && pid > 0 && eventId.match(event).hasMatch()) {
+        if (time.isValid() && pid > 0 && validRecoveryEvent(event)) {
             return {{QStringLiteral("previous_pid"), pid},
                     {QStringLiteral("last_event"), event},
                     {QStringLiteral("last_event_time"), time.toString(Qt::ISODateWithMs)}};
@@ -122,18 +127,64 @@ QJsonObject lastCompleteEvent(const QString& path, const QString& session, bool 
     return {};
 }
 
+QJsonObject readRecoveryMarker(const QString& path) {
+    QFile marker(path);
+    if (!marker.open(QIODevice::ReadOnly))
+        return {};
+    QJsonObject fields;
+    const auto started =
+        QDateTime::fromString(QString::fromUtf8(marker.readLine(64).trimmed()), Qt::ISODate);
+    if (started.isValid())
+        fields.insert(QStringLiteral("previous_started"), started.toString(Qt::ISODateWithMs));
+    bool ok = false;
+    const qint64 pid = marker.readLine(24).trimmed().toLongLong(&ok);
+    if (ok && pid > 0)
+        fields.insert(QStringLiteral("previous_pid"), pid);
+
+    // Older markers contain just the start time and, optionally, the PID.
+    const auto saved = QJsonDocument::fromJson(marker.readLine(1024)).object();
+    const auto addEvent = [&](const QString& eventKey, const QString& timeKey) {
+        const auto event = saved.value(eventKey).toString();
+        const auto time = QDateTime::fromString(saved.value(timeKey).toString(), Qt::ISODate);
+        if (validRecoveryEvent(event) && time.isValid()) {
+            fields.insert(eventKey, event);
+            fields.insert(timeKey, time.toString(Qt::ISODateWithMs));
+        }
+    };
+    addEvent(QStringLiteral("last_event"), QStringLiteral("last_event_time"));
+    addEvent(QStringLiteral("last_fatal_event"), QStringLiteral("last_fatal_time"));
+    return fields;
+}
+
+bool saveRecoveryMarker(const QString& path, const QJsonObject& fields, QJsonObject events) {
+    if (!safePath(path))
+        return false;
+    events.remove(QStringLiteral("previous_pid"));
+    const QByteArray contents =
+        fields.value(QStringLiteral("previous_started")).toString().toUtf8() + '\n' +
+        QByteArray::number(fields.value(QStringLiteral("previous_pid")).toInteger()) + '\n' +
+        QJsonDocument(events).toJson(QJsonDocument::Compact) + '\n';
+    QSaveFile marker(path);
+    return marker.open(QIODevice::WriteOnly) && marker.write(contents) == contents.size() &&
+           marker.commit();
+}
+
 struct RecoveryEvidence {
     QMap<quint64, QString> segments;
     QJsonObject fatal;
     QDateTime fatalTime;
+    QString fatalPath;
 
-    QJsonObject context(const QString& session) const {
+    QJsonObject context(const QString& session, QStringList& sources) const {
         QJsonObject fields;
         // Parts increase throughout a session, including across midnight and clock changes.
         for (auto it = segments.cend(); it != segments.cbegin();) {
-            fields = lastCompleteEvent((--it).value(), session);
-            if (!fields.isEmpty())
+            const QString& path = (--it).value();
+            fields = lastCompleteEvent(path, session);
+            if (!fields.isEmpty()) {
+                sources.append(path);
                 break;
+            }
         }
         if (!fatal.isEmpty()) {
             fields.insert(QStringLiteral("previous_pid"),
@@ -142,6 +193,7 @@ struct RecoveryEvidence {
                           fatal.value(QStringLiteral("last_event")));
             fields.insert(QStringLiteral("last_fatal_time"),
                           fatal.value(QStringLiteral("last_event_time")));
+            sources.append(fatalPath);
         }
         return fields;
     }
@@ -181,6 +233,7 @@ void findRecoveryEvidence(const QDir& root, QHash<QString, RecoveryEvidence>& se
             if (time.isValid() && (!entry->fatalTime.isValid() || time > entry->fatalTime)) {
                 entry->fatal = fatal;
                 entry->fatalTime = time;
+                entry->fatalPath = file.absoluteFilePath();
             }
         }
     }
@@ -369,6 +422,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
     std::unique_ptr<QLockFile> snapshotLock;
     QHash<QString, std::shared_ptr<CrashCollector>> archiveCollectors;
     QSet<QString> reportedCrashes;
+    std::map<QString, std::unique_ptr<QLockFile>> recoverySourceLocks;
     QFile output;
     QDate outputDate;
     quint64 part = 0;
@@ -423,6 +477,8 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
         return !lock.tryLock(0);
     }
     bool fileActive(const QString& path) const {
+        if (recoverySourceLocks.contains(path))
+            return true;
         QLockFile lock(path + QStringLiteral(".lock"));
         lock.setStaleLockTime(0);
         return !lock.tryLock(0);
@@ -434,6 +490,7 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
             QString marker;
             std::unique_ptr<QLockFile> lock;
             QJsonObject fields;
+            QStringList protectedSources;
         };
         std::vector<Recovery> pending;
         for (const QString& root : roots) {
@@ -455,33 +512,44 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                 lock->setStaleLockTime(0);
                 if (!lock->tryLock(0) || !QFileInfo::exists(file.absoluteFilePath()))
                     continue;
-                evidence.insert(previous, {});
-                pending.push_back({previous, file.absoluteFilePath(), std::move(lock), {}});
+                auto fields = readRecoveryMarker(file.absoluteFilePath());
+                fields.insert(QStringLiteral("previous_session"), previous);
+                if (!fields.contains(QStringLiteral("last_event")) &&
+                    !fields.contains(QStringLiteral("last_fatal_event"))) {
+                    evidence.insert(previous, {});
+                }
+                pending.push_back(
+                    {previous, file.absoluteFilePath(), std::move(lock), std::move(fields), {}});
             }
             if (evidence.isEmpty())
                 continue;
             findRecoveryEvidence(QDir(root), evidence);
             for (auto i = first; i < pending.size(); ++i) {
                 auto& recovery = pending[i];
-                auto& fields = recovery.fields;
-                fields = evidence.value(recovery.session).context(recovery.session);
-                fields.insert(QStringLiteral("previous_session"), recovery.session);
-                QFile marker(recovery.marker);
-                if (marker.open(QIODevice::ReadOnly)) {
-                    const auto started = QDateTime::fromString(
-                        QString::fromUtf8(marker.readLine(64).trimmed()), Qt::ISODate);
-                    if (started.isValid())
-                        fields.insert(QStringLiteral("previous_started"),
-                                      started.toString(Qt::ISODateWithMs));
-                    bool ok = false;
-                    const qint64 pid = marker.readLine(24).trimmed().toLongLong(&ok);
-                    if (ok && pid > 0)
-                        fields.insert(QStringLiteral("previous_pid"), pid);
+                const auto found = evidence.constFind(recovery.session);
+                if (found == evidence.cend())
+                    continue;
+                QStringList sources;
+                const auto events = found->context(recovery.session, sources);
+                for (auto field = events.constBegin(); field != events.constEnd(); ++field) {
+                    if (!recovery.fields.contains(field.key()))
+                        recovery.fields.insert(field.key(), field.value());
+                }
+                if (!sources.isEmpty() &&
+                    !saveRecoveryMarker(recovery.marker, recovery.fields, events)) {
+                    // Keep the original evidence if the marker cannot be updated.
+                    for (const auto& path : sources) {
+                        auto lock = std::make_unique<QLockFile>(path + QStringLiteral(".lock"));
+                        lock->setStaleLockTime(0);
+                        static_cast<void>(lock->tryLock(0));
+                        recoverySourceLocks.emplace(path, std::move(lock));
+                    }
+                    recovery.protectedSources = std::move(sources);
                 }
             }
         }
         // Opening or rotating an output segment may prune evidence for any stale session.
-        // Snapshot all tails before the first write and retire each marker only after a flush.
+        // Checkpoint all tails before the first write and retire each marker only after a flush.
         for (const auto& recovery : pending) {
             const auto now = options.clock();
             const auto record = [&] {
@@ -490,8 +558,11 @@ struct DiagnosticsService::Impl : DiagnosticsStartup::Data {
                               QStringLiteral("session.unexpected_termination"), {}, recovery.fields,
                               {}, now);
             }();
-            if (write({record, now.date(), QtWarningMsg, {}}) && output.flush())
-                remove(recovery.marker);
+            if (write({record, now.date(), QtWarningMsg, {}}) && output.flush() &&
+                remove(recovery.marker)) {
+                for (const auto& path : recovery.protectedSources)
+                    recoverySourceLocks.erase(path);
+            }
         }
     }
     QByteArray encode(QtMsgType level, const QString& category, const QString& event,
@@ -1586,6 +1657,7 @@ void DiagnosticsService::shutdown() {
     impl.wake.notify_all();
     if (impl.worker.joinable())
         impl.worker.join();
+    impl.recoverySourceLocks.clear();
     impl.remove(impl.markerPath);
     {
         std::lock_guard<std::mutex> lock(impl.mutex);

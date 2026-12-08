@@ -1,4 +1,21 @@
 # Import an already published OCR runtime; application releases must not rebuild immutable assets.
+function Assert-SnowPackagedOcrRuntimeVersion {
+    param([AllowEmptyString()][string]$Version)
+    $protocolPath = Join-Path $PSScriptRoot '../snow_shot/src/presentation/ocr/screenshotocrprotocol.h'
+    $protocol = Get-Content -LiteralPath $protocolPath -Raw
+    $current = [regex]::Match($protocol, '(?m)^constexpr auto kRuntimeVersion\s*=\s*"([0-9.]+)";')
+    $legacy = [regex]::Match($protocol,
+        '(?m)^constexpr const char\*\s*kWindowsLegacyFullModelRuntimeVersions\[\]\s*=\s*\{([^}]+)\};')
+    if (-not $current.Success -or -not $legacy.Success) {
+        throw 'Could not read the application OCR runtime compatibility declarations.'
+    }
+    $supported = @($current.Groups[1].Value) + @(
+        [regex]::Matches($legacy.Groups[1].Value, '"([0-9.]+)"') | ForEach-Object { $_.Groups[1].Value })
+    if ($Version -cnotin $supported) {
+        throw "Pinned OCR runtime '$Version' must support all five recognition models. Supported versions: $($supported -join ', ')."
+    }
+}
+
 function Read-SnowOcrRuntimeManifest {
     param([Parameter(Mandatory)][IO.Compression.ZipArchive]$Archive,
         [Parameter(Mandatory)][string]$Platform)

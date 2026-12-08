@@ -5,6 +5,7 @@
 
 #ifdef Q_OS_WIN
 #include "snow_shot/diagnostics/capturediagnostics.h"
+#include <qt_windows.h>
 #endif
 
 #include <QCoreApplication>
@@ -17,6 +18,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTimeZone>
+#include <QUuid>
 
 #include <atomic>
 #include <cstdlib>
@@ -76,32 +78,117 @@ void childDiagnosticLines() {
     require(classifyChildExit(0x40000015, QProcess::NormalExit, {}) == ChildExit::Crash &&
                 childCrashpadExitReason(0x40000015) == u"fatal_app_exit",
             "legacy worker abort is a crash even without a stderr marker");
+    require(classifyChildExit(static_cast<int>(0xc0000005u), QProcess::CrashExit, {},
+                              {.kill = true}) == ChildExit::Crash,
+            "a parent kill request does not mask an access violation");
+#elif defined(Q_OS_UNIX)
+    require(classifyChildExit(SIGKILL, QProcess::CrashExit, {}, {.kill = true}) ==
+                    ChildExit::StoppedByParent &&
+                classifyChildExit(SIGTERM, QProcess::CrashExit, {}, {.terminate = true}) ==
+                    ChildExit::StoppedByParent &&
+                classifyChildExit(SIGTERM, QProcess::CrashExit, {}, {.kill = true}) ==
+                    ChildExit::Terminated &&
+                classifyChildExit(SIGSEGV, QProcess::CrashExit, {}, {.kill = true}) ==
+                    ChildExit::Crash,
+            "only the requested termination signal identifies a parent stop");
 #endif
 }
 
-void recoverBeforeRetention() {
+#ifdef Q_OS_WIN
+constexpr auto kNoDumpExitCode = 0xffff7001u;
+using WinHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+
+void crashBeforeParentStop() {
+    const QString gateName =
+        QStringLiteral("Local\\snow-shot-test-") + QUuid::createUuid().toString(QUuid::Id128);
+    WinHandle gate(CreateEventW(nullptr, TRUE, FALSE, reinterpret_cast<LPCWSTR>(gateName.utf16())),
+                   CloseHandle);
+    require(gate != nullptr, "create exit fixture event");
+
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--exit-on-event"), gateName});
+    require(child.waitForStarted(5000), "start exit fixture");
+    WinHandle process(OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(child.processId())),
+                      CloseHandle);
+    require(process && SetEvent(gate.get()) &&
+                WaitForSingleObject(process.get(), 5000) == WAIT_OBJECT_0 &&
+                child.state() == QProcess::Running,
+            "the child has exited before Qt processes the notification");
+
+    child.kill();
+    require(child.waitForFinished(5000) &&
+                static_cast<quint32>(child.exitCode()) == kNoDumpExitCode &&
+                child.exitStatus() == QProcess::NormalExit &&
+                classifyChildExit(child.exitCode(), child.exitStatus(), {}, {.kill = true}) ==
+                    ChildExit::Crash,
+            "preserve the actual crash status when a parent stop arrives after exit");
+}
+#endif
+
+enum class RecoveryWriteFailure { None, Append, CheckpointAndAppend };
+
+void recoverBeforeRetention(RecoveryWriteFailure failure) {
     QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
                             QStringLiteral("/snow-diag-XXXXXX"));
     const QDir root(directory.path());
+    const QDir day(root.filePath(QStringLiteral("2026-02-01")));
     const QDateTime now(QDate(2026, 2, 15), QTime(12, 0), QTimeZone::UTC);
     const QStringList sessions{QString(32, u'a'), QString(32, u'b')};
+    const auto markerPath = [&](const QString& session) {
+        return root.filePath(QStringLiteral("session-%1.open").arg(session));
+    };
+    const auto logPath = [&](const QString& session) {
+        return day.filePath(QStringLiteral("snow-shot-%1-000001.log").arg(session));
+    };
+    const auto emergencyPath = [&](const QString& session) {
+        return day.filePath(QStringLiteral("emergency-%1.log").arg(session));
+    };
     for (const auto& session : sessions) {
-        put(root.filePath(QStringLiteral("session-%1.open").arg(session)),
-            "2026-02-01T12:00:00Z\n123\n");
-        const QDir day(root.filePath(QStringLiteral("2026-02-01")));
+        put(markerPath(session), "2026-02-01T12:00:00Z\n123\n");
         QJsonObject record{{QStringLiteral("session"), session},
                            {QStringLiteral("pid"), 123},
                            {QStringLiteral("event"), QStringLiteral("test.last_event")},
                            {QStringLiteral("time"), QStringLiteral("2026-02-01T13:00:00Z")}};
-        put(day.filePath(QStringLiteral("snow-shot-%1-000001.log").arg(session)),
-            QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');
+        put(logPath(session), QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');
         record.insert(QStringLiteral("level"), QStringLiteral("FATAL"));
         record.insert(QStringLiteral("event"), QStringLiteral("cpp.terminate"));
-        put(day.filePath(QStringLiteral("emergency-%1.log").arg(session)),
-            QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');
+        put(emergencyPath(session), QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');
     }
     auto options = optionsFor(directory.path());
     options.clock = [now] { return now; };
+    if (failure != RecoveryWriteFailure::None) {
+#ifdef Q_OS_WIN
+        WinHandle lockedMarker(nullptr, CloseHandle);
+        if (failure == RecoveryWriteFailure::CheckpointAndAppend) {
+            const auto path = QDir::toNativeSeparators(markerPath(sessions.front()));
+            // Deny replacement of this marker while leaving both the marker and the logs readable.
+            const HANDLE handle = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
+                                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            require(handle != INVALID_HANDLE_VALUE, "lock the fixture marker against replacement");
+            lockedMarker.reset(handle);
+        }
+#endif
+        auto failingOptions = options;
+        failingOptions.appendFile = [](const QString& path, const QByteArray& bytes) {
+            if (bytes.contains("session.unexpected_termination"))
+                return false;
+            QFile file(path);
+            return file.open(QIODevice::Append) && file.write(bytes) == bytes.size();
+        };
+        DiagnosticsService failingService;
+        require(failingService.initialize(std::move(failingOptions)) && !failingService.flush(),
+                "interrupt the recovery summary append");
+        for (const auto& session : sessions) {
+            const bool stillNeeded =
+                failure == RecoveryWriteFailure::CheckpointAndAppend && session == sessions.front();
+            require(QFileInfo::exists(markerPath(session)) &&
+                        QFileInfo::exists(logPath(session)) == stillNeeded &&
+                        QFileInfo::exists(emergencyPath(session)) == stillNeeded,
+                    "retain the marker and prune the original evidence only after checkpointing");
+        }
+    }
     DiagnosticsService service;
     require(service.initialize(options) && service.flush(), "recover expired sessions");
     QStringList recovered;
@@ -113,10 +200,13 @@ void recoverBeforeRetention() {
             recovered.append(fields.value(QStringLiteral("previous_session")).toString());
     }
     recovered.sort();
-    require(
-        recovered == sessions &&
-            !root.exists(QStringLiteral("2026-02-01/snow-shot-%1-000001.log").arg(sessions.last())),
-        "both summaries keep evidence even when the first write prunes both sessions");
+    require(recovered == sessions, "recover both summaries after retention and a possible retry");
+    for (const auto& session : sessions) {
+        require(
+            !QFileInfo::exists(markerPath(session)) && !QFileInfo::exists(logPath(session)) &&
+                !QFileInfo::exists(emergencyPath(session)),
+            "successful recovery retires the marker and allows retention to prune its evidence");
+    }
 }
 
 void recoverAbruptExit(bool externallyKilled) {
@@ -849,9 +939,44 @@ void handlerLifecycleAndMissingCollector() {
     require(read(path).contains("session.clean_shutdown"),
             "orderly shutdown persists final record");
 }
+
+void verifyQtTeardown(int argc, char** argv) {
+    QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
+                            QStringLiteral("/snow-diag-XXXXXX"));
+    std::unique_ptr<DiagnosticsService> service;
+    QString logPath, markerPath;
+    bool markerDuringTeardown = false;
+    {
+        QCoreApplication app(argc, argv);
+        auto options = optionsFor(directory.path());
+        options.installMessageHandler = true;
+        service = std::make_unique<DiagnosticsService>();
+        require(service->initialize(options) && service->flush(),
+                "start the teardown fixture logger");
+        const auto status = service->status();
+        logPath = status.currentFile;
+        markerPath = QDir(directory.path())
+                         .filePath(QStringLiteral("session-%1.open").arg(status.sessionId));
+        auto* child = new QObject(&app);
+        QObject::connect(child, &QObject::destroyed, [&] {
+            markerDuringTeardown = QFileInfo::exists(markerPath);
+            qWarning("Qt teardown fixture warning");
+        });
+    }
+    service->shutdown();
+    const auto records = read(logPath);
+    const auto warning = records.indexOf("Qt teardown fixture warning");
+    require(markerDuringTeardown && !QFileInfo::exists(markerPath) && warning >= 0 &&
+                records.indexOf("session.clean_shutdown") > warning,
+            "Qt-owned objects can log before the diagnostics session closes");
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
+        if (argc == 2 && QByteArrayView(argv[1]) == "--qt-teardown") {
+            verifyQtTeardown(argc, argv);
+            return 0;
+        }
         std::optional<DiagnosticsStartup> startup;
         QString startupMarker;
         if (argc == 4 && QByteArrayView(argv[1]) == "--abrupt-exit") {
@@ -864,6 +989,16 @@ int main(int argc, char** argv) {
             startupMarker = markers.front();
         }
         QCoreApplication app(argc, argv);
+#ifdef Q_OS_WIN
+        if (app.arguments().size() == 3 && app.arguments().at(1) == u"--exit-on-event") {
+            const auto name = app.arguments().at(2);
+            WinHandle gate(OpenEventW(SYNCHRONIZE, FALSE, reinterpret_cast<LPCWSTR>(name.utf16())),
+                           CloseHandle);
+            require(gate && WaitForSingleObject(gate.get(), 5000) == WAIT_OBJECT_0,
+                    "wait for the fixture to observe the process handle");
+            ExitProcess(kNoDumpExitCode);
+        }
+#endif
         if (startup) {
             DiagnosticsService service;
             require(service.startPrepared(std::move(*startup)), "adopt the early crash session");
@@ -886,7 +1021,12 @@ int main(int argc, char** argv) {
             std::_Exit(42);
         }
         childDiagnosticLines();
-        recoverBeforeRetention();
+        recoverBeforeRetention(RecoveryWriteFailure::None);
+        recoverBeforeRetention(RecoveryWriteFailure::Append);
+#ifdef Q_OS_WIN
+        crashBeforeParentStop();
+        recoverBeforeRetention(RecoveryWriteFailure::CheckpointAndAppend);
+#endif
         recoverAbruptExit(false);
         recoverAbruptExit(true);
         diagnosticTasksDistinguishBackgroundAndRequestedWork();
@@ -908,6 +1048,13 @@ int main(int argc, char** argv) {
         collectorLossIsRecorded();
         oversizedDumpAndJunctionExclusion();
         handlerLifecycleAndMissingCollector();
+        QProcess teardown;
+        teardown.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--qt-teardown")});
+        require(teardown.waitForFinished(10000), "teardown fixture completes");
+        if (teardown.exitCode() != 0)
+            std::fputs(teardown.readAllStandardError().constData(), stderr);
+        require(teardown.exitStatus() == QProcess::NormalExit && teardown.exitCode() == 0,
+                "the teardown fixture records the final Qt warning");
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

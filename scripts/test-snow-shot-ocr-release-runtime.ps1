@@ -2,6 +2,27 @@
 param([ValidateSet('x64', 'arm64')][string]$Architecture = 'x64')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'snow-shot-ocr-release-runtime.ps1')
+$assetManifest = if ($Architecture -ceq 'x64') {
+    'snow-shot-ocr-asset-manifest.json'
+} else { 'snow-shot-ocr-asset-manifest-arm64.json' }
+$pinned = Get-Content -LiteralPath (Join-Path $PSScriptRoot "../snow_shot/packaging/$assetManifest") -Raw |
+    ConvertFrom-Json
+foreach ($version in @('1.5.5', $pinned.runtime.version, '1.5.7')) {
+    Assert-SnowPackagedOcrRuntimeVersion -Version $version
+}
+foreach ($version in @('1.5.4', '1.5.06', '99.0.0')) {
+    $rejected = $false
+    try { Assert-SnowPackagedOcrRuntimeVersion -Version $version }
+    catch {
+        if ($_.Exception.Message -notlike "Pinned OCR runtime '$version' must support all five recognition models.*") {
+            throw
+        }
+        $rejected = $true
+    }
+    if (-not $rejected) { throw "Packaging accepted an unsupported OCR runtime: $version" }
+}
+Write-Output "PASS: $Architecture package runtime compatibility"
+
 $testRoot = Join-Path (Split-Path -Parent $PSScriptRoot) "build/ocr-runtime-import-tests-$([guid]::NewGuid().ToString('N'))"
 $null = New-Item -ItemType Directory -Path $testRoot
 $names = @("snow-ocr-process-1.2.0-windows-$Architecture.exe", 'runtime-manifest.json')

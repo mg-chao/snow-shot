@@ -415,12 +415,6 @@ if ($OcrRuntimeArchive) {
     $null = New-Item -ItemType Directory -Path $buildDirectory -Force
     $ocrAssetManifestPath = Resolve-SnowOcrAssetManifest -ArchivePath $OcrRuntimeArchive `
         -Architecture $Architecture -PinnedManifestPath $ocrAssetManifestPath -OutputPath $generatedManifest
-    $descriptor = Get-Content -LiteralPath $ocrAssetManifestPath -Raw | ConvertFrom-Json
-    $null = New-Item -ItemType Directory -Path $artifactRoot -Force
-    $runtimeCache = Join-Path $artifactRoot $descriptor.runtime.archive.name
-    if ([IO.Path]::GetFullPath($OcrRuntimeArchive) -cne [IO.Path]::GetFullPath($runtimeCache)) {
-        Copy-Item -LiteralPath $OcrRuntimeArchive -Destination $runtimeCache -Force
-    }
 }
 if (-not (Test-Path -LiteralPath $ocrAssetManifestPath -PathType Leaf)) {
     throw "A trusted $($windowsTarget.Platform) OCR manifest is required. Prepare the native runtime, then pass -OcrRuntimeArchive or commit its generated manifest."
@@ -431,8 +425,13 @@ if ($trustedOcrAssets.schema -ne 2 -or $trustedOcrAssets.default_model -cne 'sma
     ($trustedOcrAssets.models.type -join ',') -cne 'extra_small,small,medium,russian_v5,korean_v5') {
     throw 'The trusted OCR assets must describe all five recognition models.'
 }
-if ($trustedOcrAssets.runtime.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-    throw 'The pinned OCR runtime version is invalid.'
+Assert-SnowPackagedOcrRuntimeVersion -Version $trustedOcrAssets.runtime.version
+if ($OcrRuntimeArchive) {
+    $null = New-Item -ItemType Directory -Path $artifactRoot -Force
+    $runtimeCache = Join-Path $artifactRoot $trustedOcrAssets.runtime.archive.name
+    if ([IO.Path]::GetFullPath($OcrRuntimeArchive) -cne [IO.Path]::GetFullPath($runtimeCache)) {
+        Copy-Item -LiteralPath $OcrRuntimeArchive -Destination $runtimeCache -Force
+    }
 }
 if (-not $SkipBuild) {
     $configureArguments = @(Get-SnowConfigureArguments -Preset $releasePreset `

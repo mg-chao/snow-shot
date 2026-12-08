@@ -495,8 +495,9 @@ int main(int argc, char* argv[]) {
     // The internal application name also owns settings and single-instance keys.
     // Keep it stable while giving Qt windows and the macOS menu the product name.
     QGuiApplication::setApplicationDisplayName(snow_shot::app::edition::productName());
-    QApplication app(argc, argv);
+    // Qt platform teardown still needs the emergency writer and session marker.
     DiagnosticsLifetime diagnosticsLifetime;
+    QApplication app(argc, argv);
     snow_shot::app::SingleInstanceCoordinator singleInstance(std::move(reservation));
     if (earlyDiagnostics) {
         diagnosticsLifetime.started = true;
