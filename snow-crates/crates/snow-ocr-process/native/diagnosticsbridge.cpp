@@ -8,9 +8,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cstdio>
 #include <exception>
 #include <mutex>
 #include <string>
@@ -26,6 +27,8 @@
 #include "util/win/context_wrappers.h"
 
 namespace {
+constexpr DWORD kRuntimeFailureException = 0xE0534E4F;
+
 crashpad::CrashpadClient client;
 crashpad::SimpleStringDictionary annotations;
 std::string pipeName;
@@ -46,6 +49,7 @@ crashpad::Annotation fatalAnnotation(crashpad::Annotation::Type::kString, "snow.
 std::terminate_handler previousTerminate = nullptr;
 std::atomic<bool> fatalEntered{false};
 std::atomic<bool> collectorReady{false};
+std::atomic<bool> ocrWorker{false};
 std::array<char, 64> sessionIdentity{};
 
 void emergencyWrite(const char* record, DWORD length) noexcept {
@@ -82,14 +86,69 @@ std::wstring wide(const char* value) {
     return result;
 }
 
+void captureFatal(const char* event, const unsigned char* location, size_t length,
+                  DWORD exceptionCode = kRuntimeFailureException) noexcept {
+    if (fatalEntered.exchange(true)) {
+        TerminateProcess(GetCurrentProcess(), 3);
+        return;
+    }
+    const size_t count = std::min(length, fatalLocation.size() - 1);
+    std::memcpy(fatalLocation.data(), location, count);
+    fatalAnnotation.SetSize(static_cast<crashpad::Annotation::ValueSizeType>(count));
+    snow_diag_fatal(event);
+    if (!collectorReady.load()) {
+        TerminateProcess(GetCurrentProcess(), 3);
+        return;
+    }
+    CONTEXT context{};
+    crashpad::CaptureContext(&context);
+    EXCEPTION_RECORD exception{};
+    exception.ExceptionCode = exceptionCode;
+    exception.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
+    exception.ExceptionAddress = crashpad::ProgramCounterFromCONTEXT(&context);
+    EXCEPTION_POINTERS pointers{&exception, &context};
+    crashpad::CrashpadClient::DumpAndCrash(&pointers);
+    TerminateProcess(GetCurrentProcess(), 3);
+}
+
+template <size_t Size>
+void captureFatal(const char (&event)[Size],
+                  DWORD exceptionCode = kRuntimeFailureException) noexcept {
+    captureFatal(event, reinterpret_cast<const unsigned char*>(event), Size - 1, exceptionCode);
+}
+
+void abortNow(int) {
+    captureFatal("runtime.abort", STATUS_FATAL_APP_EXIT);
+}
+
+void installAbortHandler(bool crashpadInstalled) {
+    const auto previous = std::signal(SIGABRT, abortNow);
+    if (!crashpadInstalled && previous != SIG_DFL && previous != SIG_ERR && previous != abortNow)
+        std::signal(SIGABRT, previous);
+}
+
+void installCrtHandlers() {
+    // Keep any application-provided recovery policy. Thread-local CRT handlers also take priority.
+    if (!_get_invalid_parameter_handler()) {
+        _set_invalid_parameter_handler([](const wchar_t*, const wchar_t*, const wchar_t*, unsigned,
+                                          uintptr_t) { captureFatal("crt.invalid_parameter"); });
+    }
+    if (!_get_purecall_handler()) {
+        _set_purecall_handler([] { captureFatal("crt.pure_virtual_call"); });
+    }
+}
+
 void terminateNow() noexcept {
-    snow_diag_fatal("cpp.terminate");
-    snow_diag_panic(reinterpret_cast<const unsigned char*>("cpp.terminate"), 13);
+    captureFatal("cpp.terminate");
     std::abort();
 }
 
 void configure(const char* role, const char* session) {
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    // Crashpad handles a stack overflow on the exception thread itself.
+    ULONG guaranteedStack = 64 * 1024;
+    SetThreadStackGuarantee(&guaranteedStack);
+    ocrWorker.store(std::strcmp(role, "ocr") == 0);
     strncpy_s(sessionIdentity.data(), sessionIdentity.size(), session, _TRUNCATE);
     annotations.SetKeyValue("product", SNOW_DIAGNOSTICS_PRODUCT);
     annotations.SetKeyValue("role", role);
@@ -107,6 +166,8 @@ void configure(const char* role, const char* session) {
         static_cast<crashpad::Annotation::ValueSizeType>(sizeof(breadcrumbs)));
     if (previousTerminate == nullptr)
         previousTerminate = std::set_terminate(terminateNow);
+    installCrtHandlers();
+    installAbortHandler(false);
 }
 } // namespace
 #endif
@@ -142,8 +203,14 @@ int snow_diag_start(const char* handler, const char* database, const char* sessi
         // StartHandler mutates process-wide exception state even if handler startup fails.
         // It must never be called again, including after an unsuccessful first attempt.
         captureAttempted = true;
-        if (!client.StartHandler(base::FilePath(wide(handler)), base::FilePath(wide(database)),
-                                 base::FilePath(), "", {}, {"--no-periodic-tasks"}, true, false)) {
+        const bool started =
+            client.StartHandler(base::FilePath(wide(handler)), base::FilePath(wide(database)),
+                                base::FilePath(), "", {}, {"--no-periodic-tasks"}, true, false);
+        // StartHandler installs its own SIGABRT handler even if the handler fails to launch.
+        // Keep the same crash exception code and leave an emergency record before requesting a
+        // dump.
+        installAbortHandler(true);
+        if (!started) {
             return 0;
         }
         const std::wstring pipe = client.GetHandlerIPCPipe();
@@ -179,10 +246,15 @@ int snow_diag_attach(const char* pipe, const char* session, const char* version)
         annotations.SetKeyValue("version", version);
         if (captureAttempted)
             return 1;
+        const auto nativePipe = wide(pipe);
+        if (nativePipe.empty())
+            return 0;
         captureAttempted = true;
-        const bool attached = client.SetHandlerIPCPipe(wide(pipe));
-        if (attached)
+        const bool attached = client.SetHandlerIPCPipe(nativePipe);
+        if (attached) {
             pipeName = pipe;
+            installAbortHandler(true);
+        }
         collectorReady.store(attached);
         return attached ? 1 : 0;
     } catch (...) {
@@ -233,6 +305,16 @@ void snow_diag_open_emergency(const char* path) {
 
 void snow_diag_fatal(const char* event) {
 #ifdef _WIN32
+    if (ocrWorker.load()) {
+        std::array<char, 128> marker{};
+        const int size =
+            std::snprintf(marker.data(), marker.size(), "snow.diagnostics: fatal %s\n", event);
+        if (size > 0 && static_cast<size_t>(size) < marker.size()) {
+            DWORD written = 0;
+            WriteFile(GetStdHandle(STD_ERROR_HANDLE), marker.data(), static_cast<DWORD>(size),
+                      &written, nullptr);
+        }
+    }
     SYSTEMTIME time{};
     GetSystemTime(&time);
     std::array<char, 1024> record{};
@@ -273,6 +355,7 @@ void snow_diag_breadcrumb(const char* record, size_t length) {
         return;
     auto& slot = breadcrumbs[index];
     const size_t count = std::min(length, slot.size() - 1);
+    slot.fill('\0');
     std::memcpy(slot.data(), record, count);
     slot[count] = '\n';
     breadcrumbBusy[index].store(false);
@@ -284,26 +367,7 @@ void snow_diag_breadcrumb(const char* record, size_t length) {
 
 void snow_diag_panic(const unsigned char* location, size_t length) {
 #ifdef _WIN32
-    if (fatalEntered.exchange(true)) {
-        TerminateProcess(GetCurrentProcess(), 3);
-        return;
-    }
-    const size_t count = std::min(length, fatalLocation.size() - 1);
-    std::memcpy(fatalLocation.data(), location, count);
-    fatalAnnotation.SetSize(static_cast<crashpad::Annotation::ValueSizeType>(count));
-    snow_diag_fatal("runtime.panic");
-    if (!collectorReady.load()) {
-        TerminateProcess(GetCurrentProcess(), 3);
-        return;
-    }
-    CONTEXT context{};
-    crashpad::CaptureContext(&context);
-    EXCEPTION_RECORD exception{};
-    exception.ExceptionCode = 0xE0534E4F;
-    exception.ExceptionFlags = EXCEPTION_NONCONTINUABLE;
-    exception.ExceptionAddress = crashpad::ProgramCounterFromCONTEXT(&context);
-    EXCEPTION_POINTERS pointers{&exception, &context};
-    crashpad::CrashpadClient::DumpAndCrash(&pointers);
+    captureFatal("runtime.panic", location, length);
 #else
     static_cast<void>(location);
     static_cast<void>(length);

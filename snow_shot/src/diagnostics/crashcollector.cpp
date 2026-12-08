@@ -36,7 +36,7 @@ QString qtPath(const base::FilePath& path) {
 
 // Minidumps use the same little-endian wire format on Windows and macOS.
 // Read bounded fields rather than host SDK structs (whose layout is platform-specific).
-QJsonObject exceptionContext(const QString& path) {
+QJsonObject dumpContext(const QString& path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
@@ -49,32 +49,45 @@ QJsonObject exceptionContext(const QString& path) {
     if (count > 1024 ||
         static_cast<quint64>(offset) + count * 12ULL > static_cast<quint64>(file.size()))
         return {};
+    QJsonObject context;
     for (quint32 index = 0; index < count; ++index) {
         if (!file.seek(static_cast<qint64>(offset) + index * 12LL))
-            return {};
+            break;
         const QByteArray directory = file.read(12);
         if (directory.size() != 12)
-            return {};
+            break;
         bytes = reinterpret_cast<const uchar*>(directory.constData());
-        if (qFromLittleEndian<quint32>(bytes) != 6) // ExceptionStream
-            continue;
+        const quint32 type = qFromLittleEndian<quint32>(bytes);
         const quint32 size = qFromLittleEndian<quint32>(bytes + 4);
         const quint32 rva = qFromLittleEndian<quint32>(bytes + 8);
-        if (size < 168 || static_cast<quint64>(rva) + size > static_cast<quint64>(file.size()) ||
-            !file.seek(rva))
-            return {};
-        const QByteArray exception = file.read(32);
-        if (exception.size() != 32)
-            return {};
-        bytes = reinterpret_cast<const uchar*>(exception.constData());
-        return {
-            {QStringLiteral("exception_code"),
-             QStringLiteral("0x%1").arg(qFromLittleEndian<quint32>(bytes + 8), 8, 16, u'0')},
-            {QStringLiteral("exception_address"),
-             QStringLiteral("0x%1").arg(qFromLittleEndian<quint64>(bytes + 24), 0, 16)},
-            {QStringLiteral("thread_id"), static_cast<qint64>(qFromLittleEndian<quint32>(bytes))}};
+        if (static_cast<quint64>(rva) + size > static_cast<quint64>(file.size()) || !file.seek(rva))
+            continue;
+        if (type == 6 && size >= 168) { // ExceptionStream
+            const QByteArray exception = file.read(32);
+            if (exception.size() != 32)
+                continue;
+            bytes = reinterpret_cast<const uchar*>(exception.constData());
+            context.insert(
+                QStringLiteral("exception_code"),
+                QStringLiteral("0x%1").arg(qFromLittleEndian<quint32>(bytes + 8), 8, 16, u'0'));
+            context.insert(
+                QStringLiteral("exception_address"),
+                QStringLiteral("0x%1").arg(qFromLittleEndian<quint64>(bytes + 24), 0, 16));
+            context.insert(QStringLiteral("thread_id"),
+                           static_cast<qint64>(qFromLittleEndian<quint32>(bytes)));
+        } else if (type == 15 && size >= 12) { // MiscInfoStream, MINIDUMP_MISC_INFO
+            const QByteArray misc = file.read(12);
+            if (misc.size() != 12)
+                continue;
+            bytes = reinterpret_cast<const uchar*>(misc.constData());
+            if (qFromLittleEndian<quint32>(bytes) >= 12 &&
+                (qFromLittleEndian<quint32>(bytes + 4) & 1) != 0) { // MINIDUMP_MISC1_PROCESS_ID
+                context.insert(QStringLiteral("process_id"),
+                               static_cast<qint64>(qFromLittleEndian<quint32>(bytes + 8)));
+            }
+        }
     }
-    return {};
+    return context;
 }
 #endif
 class LocalCrashCollector final : public CrashCollector {
@@ -126,11 +139,10 @@ class LocalCrashCollector final : public CrashCollector {
         m_database->GetCompletedReports(&completed);
         reports.insert(reports.end(), completed.begin(), completed.end());
         for (const auto& report : reports) {
-            result.push_back({QString::fromStdString(report.uuid.ToString()),
-                              qtPath(report.file_path),
-                              QDateTime::fromSecsSinceEpoch(report.creation_time, QTimeZone::UTC),
-                              static_cast<qint64>(report.total_size),
-                              exceptionContext(qtPath(report.file_path))});
+            result.push_back(
+                {QString::fromStdString(report.uuid.ToString()), qtPath(report.file_path),
+                 QDateTime::fromSecsSinceEpoch(report.creation_time, QTimeZone::UTC),
+                 static_cast<qint64>(report.total_size), dumpContext(qtPath(report.file_path))});
         }
 #endif
         return result;

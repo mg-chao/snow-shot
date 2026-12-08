@@ -8,14 +8,17 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QProcess>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QTimeZone>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstdio>
 #include <mutex>
 #include <stdexcept>
@@ -46,6 +49,109 @@ DiagnosticsOptions optionsFor(const QString& directory) {
     options.installMessageHandler = false;
     options.mirrorToConsole = false;
     return options;
+}
+
+void recoverAbruptExit(bool externallyKilled) {
+    QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
+                            QStringLiteral("/snow-diag-XXXXXX"));
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(),
+                {QStringLiteral("--abrupt-exit"), directory.path(),
+                 externallyKilled ? QStringLiteral("kill") : QStringLiteral("exit")});
+    require(child.waitForStarted(5000), "start abrupt exit fixture");
+    const qint64 childPid = child.processId();
+    if (externallyKilled) {
+        require(child.waitForReadyRead(5000) && child.readAllStandardOutput().trimmed() == "ready",
+                "fixture flushed its last event before an external kill");
+        child.kill();
+        require(child.waitForFinished(10000), "external kill ends the session");
+    } else {
+        require(child.waitForFinished(10000) && child.exitCode() == 42,
+                "fixture exits without running diagnostic shutdown");
+    }
+
+    QDirIterator files(directory.path(), {QStringLiteral("snow-shot-*.log")}, QDir::Files,
+                       QDirIterator::Subdirectories);
+    require(files.hasNext(), "abrupt exit left a log segment");
+    QFile log(files.next());
+    require(log.open(QIODevice::Append), "append an interrupted write");
+    log.write("{\"event\":\"incomplete");
+    log.close();
+    const QString session = QFileInfo(log).fileName().mid(10, 32);
+    // A new segment may have been opened without getting its first complete record.
+    put(QFileInfo(log).dir().filePath(QStringLiteral("snow-shot-%1-000002.log").arg(session)), {});
+
+    const QDir root(directory.path());
+    const QString marker = root.filePath(QStringLiteral("session-%1.open").arg(session));
+    const QString earlySession = QStringLiteral("0123456789abcdef0123456789abcdef");
+    put(root.filePath(QStringLiteral("session-%1.open").arg(earlySession)),
+        "2026-01-01T01:02:03Z\n123\n");
+    {
+        auto options = optionsFor(directory.path());
+        options.appendFile = [](const QString& path, const QByteArray& bytes) {
+            if (bytes.contains("session.unexpected_termination"))
+                return false;
+            QFile file(path);
+            return file.open(QIODevice::Append) && file.write(bytes) == bytes.size();
+        };
+        DiagnosticsService failingService;
+        require(failingService.initialize(std::move(options)), "start recovery with failed writes");
+        require(!failingService.flush() && QFileInfo::exists(marker),
+                "retain the marker when evidence cannot be written");
+    }
+
+    DiagnosticsService service;
+    auto options = optionsFor(directory.path());
+    options.appendFile = [&service](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        if (!file.open(QIODevice::Append) || file.write(bytes) != bytes.size())
+            return false;
+        if (bytes.contains("session.unexpected_termination")) {
+            service.record(QtInfoMsg, QStringLiteral("test"),
+                           QStringLiteral("test.recovery_write"));
+        }
+        return true;
+    };
+    require(service.initialize(std::move(options)) && service.flush(),
+            "recover previously interrupted session");
+    int recovered = 0;
+    int recoveredEarly = 0;
+    int recordsDuringRecovery = 0;
+    QSet<qint64> sequences;
+    for (const auto& line : read(service.status().currentFile).split('\n')) {
+        const auto row = QJsonDocument::fromJson(line).object();
+        if (row.isEmpty())
+            continue;
+        const auto sequence = row.value(QStringLiteral("sequence")).toInteger();
+        require(sequence > 0 && !sequences.contains(sequence),
+                "normal and recovery records have distinct sequence numbers");
+        sequences.insert(sequence);
+        const auto event = row.value(QStringLiteral("event")).toString();
+        if (event == QStringLiteral("test.recovery_write"))
+            ++recordsDuringRecovery;
+        if (event != QStringLiteral("session.unexpected_termination"))
+            continue;
+        const auto fields = row.value(QStringLiteral("fields")).toObject();
+        if (fields.value(QStringLiteral("previous_session")) == earlySession) {
+            require(fields.value(QStringLiteral("previous_pid")).toInteger() == 123 &&
+                        !fields.contains(QStringLiteral("last_event")),
+                    "metadata from startup survives a missing log segment");
+            ++recoveredEarly;
+            continue;
+        }
+        require(fields.value(QStringLiteral("previous_session")) == session &&
+                    fields.value(QStringLiteral("previous_pid")).toInteger() == childPid &&
+                    fields.value(QStringLiteral("last_event")) ==
+                        QStringLiteral("ocr.process_exit") &&
+                    !fields.value(QStringLiteral("previous_started")).toString().isEmpty() &&
+                    !fields.value(QStringLiteral("last_event_time")).toString().isEmpty() &&
+                    !line.contains("private fixture message"),
+                "recovery identifies the last complete event without copying its message");
+        ++recovered;
+    }
+    require(recovered == 1 && recoveredEarly == 1 && !QFileInfo::exists(marker),
+            "recover each interrupted session once and clear its marker");
+    require(recordsDuringRecovery == 2, "recovery writes allow logging through the normal queue");
 }
 void diagnosticTasksDistinguishBackgroundAndRequestedWork() {
     QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
@@ -645,6 +751,22 @@ void handlerLifecycleAndMissingCollector() {
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
+        if (app.arguments().value(1) == QStringLiteral("--abrupt-exit")) {
+            DiagnosticsService service;
+            require(service.initialize(optionsFor(app.arguments().at(2))), "start abrupt fixture");
+            service.record(QtWarningMsg, QStringLiteral("snow_shot.ocr"),
+                           QStringLiteral("ocr.process_exit"),
+                           QStringLiteral("private fixture message"));
+            require(service.flush(), "persist fixture event");
+            if (app.arguments().value(3) == u"kill") {
+                std::fputs("ready\n", stdout);
+                std::fflush(stdout);
+                return app.exec();
+            }
+            std::_Exit(42);
+        }
+        recoverAbruptExit(false);
+        recoverAbruptExit(true);
         diagnosticTasksDistinguishBackgroundAndRequestedWork();
         scrollingMetadataAndReportCadence();
         displayMetadata();

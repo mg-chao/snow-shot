@@ -12,6 +12,8 @@
 #include <memory>
 #include <mutex>
 
+class QProcessEnvironment;
+
 namespace snow_shot::diagnostics {
 
 struct CrashReport {
@@ -50,6 +52,7 @@ struct DiagnosticsOptions {
     bool installMessageHandler = true;
     bool enableCrashCapture = true;
     bool mirrorToConsole = true;
+    bool waitForInitialFlush = true;
     qsizetype queueBytes = 4 * 1024 * 1024;
     qsizetype queueRecords = 4096;
     qint64 segmentBytes = 10 * 1024 * 1024;
@@ -100,6 +103,7 @@ class DiagnosticsService final : public QObject {
     DiagnosticsStatus status() const;
     QStringList directories() const;
     QString crashPipeName() const;
+    QProcessEnvironment childProcessEnvironment() const;
     QString crashCaptureDirectory() const;
     void record(QtMsgType level, const QString& category, const QString& event,
                 const QString& message = {}, const QJsonObject& fields = {},

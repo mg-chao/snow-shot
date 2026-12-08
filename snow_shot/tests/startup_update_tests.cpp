@@ -1,6 +1,7 @@
 #include "snow_shot/app/singleinstancecoordinator.h"
 #include "snow_shot/app/applicationinputguard.h"
 #include "snow_shot/app/shellimagelaunch.h"
+#include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/update/startupupdate.h"
 #include "snow_shot/update/relaunchintent.h"
 
@@ -164,9 +165,78 @@ int fakeSidecar(int argc, char** argv) {
     }
     return 0;
 }
+
+void checkTransactionProbeDiagnostics() {
+    using snow_shot::diagnostics::DiagnosticsOptions;
+    using snow_shot::diagnostics::DiagnosticsService;
+    using snow_shot::update::updateTransactionPending;
+    QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
+                            QStringLiteral("/snow-update-probe-XXXXXX"));
+    require(directory.isValid(), "create transaction diagnostics directory");
+    DiagnosticsOptions options;
+    options.directories = {directory.path()};
+    options.enableCrashCapture = false;
+    options.installMessageHandler = false;
+    auto& service = DiagnosticsService::instance();
+    require(service.initialize(std::move(options)), "initialize transaction diagnostics");
+
+    const QString executable = QCoreApplication::applicationFilePath();
+    require(updateTransactionPending(executable, QStringLiteral("pending")) == true &&
+                updateTransactionPending(executable, QStringLiteral("clean")) == false,
+            "transaction probe reads both successful replies");
+    require(!updateTransactionPending(directory.filePath(QStringLiteral("missing-helper.exe")),
+                                      QStringLiteral("clean")) &&
+                !updateTransactionPending(executable, QStringLiteral("nonzero")) &&
+                !updateTransactionPending(executable, QStringLiteral("fatal")) &&
+                !updateTransactionPending(executable, QStringLiteral("invalid")),
+            "transaction probe rejects failures");
+    require(service.flush(), "persist transaction probe diagnostics");
+    QFile file(service.status().currentFile);
+    require(file.open(QIODevice::ReadOnly), "read transaction diagnostics");
+    QStringList outcomes;
+    for (const auto& line : file.readAll().split('\n')) {
+        require(!line.contains("private probe"), "keep raw probe output out of diagnostics");
+        const auto row = QJsonDocument::fromJson(line).object();
+        if (row.value(QStringLiteral("event")) !=
+            QStringLiteral("updater.transaction_probe_failed"))
+            continue;
+        const auto fields = row.value(QStringLiteral("fields")).toObject();
+        const auto outcome = fields.value(QStringLiteral("outcome")).toString();
+        outcomes.append(outcome);
+        if (outcome == u"nonzero_exit") {
+            require(fields.value(QStringLiteral("code")) == QStringLiteral("fixture_failure"),
+                    "keep the bounded updater error code");
+        } else if (outcome == u"crashed") {
+            require(fields.value(QStringLiteral("reason")) == QStringLiteral("runtime.panic") &&
+                        fields.value(QStringLiteral("child_pid")).toInteger() > 0,
+                    "the probe correlates a fatal marker with the child process");
+        }
+    }
+    require(outcomes == QStringList{QStringLiteral("start_failed"), QStringLiteral("nonzero_exit"),
+                                    QStringLiteral("crashed"), QStringLiteral("invalid_response")},
+            "transaction failures have distinct diagnostic outcomes");
+    file.close();
+    service.shutdown();
+}
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 4 && QByteArray(argv[1]) == "--transaction-state") {
+        const QByteArray response(argv[3]);
+        if (response == "nonzero") {
+            require(qgetenv("SNOW_SHOT_DIAGNOSTICS_SESSION").size() == 32,
+                    "transaction probe receives the current diagnostic session");
+            std::cerr << "private probe stderr\nupdater.error fixture_failure\n";
+            return 23;
+        }
+        if (response == "fatal") {
+            std::cerr << "snow.diagnostics: fatal runtime.panic";
+            return 3;
+        }
+        std::cout << (response == "invalid" ? "private probe output" : response.constData())
+                  << '\n';
+        return 0;
+    }
     for (int index = 1; index < argc; ++index) {
         if (QByteArray(argv[index]) == "--service")
             return fakeSidecar(argc, argv);
@@ -188,6 +258,8 @@ int main(int argc, char** argv) {
                    ? EXIT_SUCCESS
                    : EXIT_FAILURE;
     }
+
+    checkTransactionProbeDiagnostics();
 
     {
         snow_shot::app::ApplicationInputGuard guard(nullptr);

@@ -21,6 +21,22 @@ fn main() {
 
     #[cfg(windows)]
     compile_windows_resources(&output);
+    if env::var_os("CARGO_CFG_WINDOWS").is_some()
+        && env::var_os("CARGO_FEATURE_CRASH_DIAGNOSTICS").is_some()
+    {
+        println!("cargo:rerun-if-env-changed=SNOW_CRASHPAD_LINK_FILE");
+        let path = PathBuf::from(
+            env::var_os("SNOW_CRASHPAD_LINK_FILE").expect("Missing Crashpad link manifest"),
+        );
+        println!("cargo:rerun-if-changed={}", path.display());
+        let manifest = fs::read_to_string(&path).expect("Could not read Crashpad link manifest");
+        for argument in manifest.lines().filter(|line| !line.trim().is_empty()) {
+            if std::path::Path::new(argument).is_absolute() {
+                println!("cargo:rerun-if-changed={argument}");
+            }
+            println!("cargo:rustc-link-arg-bins={argument}");
+        }
+    }
 }
 
 #[cfg(windows)]

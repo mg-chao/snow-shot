@@ -130,10 +130,10 @@ Apache-2.0 models exported to ONNX by Ultralytics. Snow Shot downloads the
 verified weights and matching PaddleOCR dictionaries from the same model repository.
 
 Local crash diagnostics on Windows and macOS use Crashpad (Apache-2.0), pinned by the vcpkg baseline
-and the repository's Crashpad overlay. The client, helper, Chromium base code,
-and their bundled notices are included in the vcpkg license collection. The
-Qt-independent OCR bridge and shared Rust panic hook are GPL-3.0-or-later code under
-`snow-crates/`.
+and the repository's Crashpad overlay. The application, OCR runtime, and Windows updater
+share the local crash collector. The client, handler, Chromium base code, and their bundled
+notices are included in the vcpkg license collection. The Qt-independent crash bridge and shared
+Rust panic hook under `snow-crates/` and the updater's adapter are GPL-3.0-or-later.
 
 In-process barcode recognition and Smart Erase reconstruction use OpenCV
 (Apache-2.0), pinned by the vcpkg

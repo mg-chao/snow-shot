@@ -148,11 +148,15 @@ function(_snow_add_mini_helpers)
         snow_add_rust_executable(snow-shot-mini-updater-binary
             PACKAGE snow-shot-updater MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rust/snow-shot-updater"
             OUTPUT_NAME snow-shot-updater PRODUCTION_PROFILE release-size
-            FEATURES mini REPRODUCIBLE SIZE_OPTIMIZED
+            FEATURES mini ${SNOW_UPDATER_CRASH_FEATURE} REPRODUCIBLE SIZE_OPTIMIZED
             ENVIRONMENT
+                ${SNOW_UPDATER_CRASH_ENVIRONMENT}
                 "SNOW_SHOT_UPDATE_KEYS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/update-trusted-keys.json"
                 "SNOW_SHOT_VERSION=${SNOW_SHOT_VERSION}"
                 "SNOW_SHOT_ICON_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico")
+        if(TARGET snow_updater_diagnostics_bridge)
+            add_dependencies(snow-shot-mini-updater-binary_build snow_updater_diagnostics_bridge)
+        endif()
     endif()
     if(SNOW_SHOT_ENABLE_MCP)
         snow_add_rust_executable(snow_shot_mini_mcp

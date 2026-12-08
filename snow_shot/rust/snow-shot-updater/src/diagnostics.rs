@@ -1,0 +1,102 @@
+use std::ffi::OsStr;
+use std::io::Write;
+
+#[cfg(all(windows, feature = "crash-diagnostics"))]
+mod native {
+    use std::ffi::{CString, c_char};
+
+    unsafe extern "C" {
+        fn snow_updater_attach_crashpad(
+            pipe: *const c_char,
+            session: *const c_char,
+            version: *const c_char,
+            product: *const c_char,
+            phase: *const c_char,
+        ) -> i32;
+    }
+
+    pub fn attach(session: &str, phase: &str) -> bool {
+        let pipe = std::env::var("SNOW_SHOT_CRASHPAD_PIPE").unwrap_or_default();
+        let pipe = if pipe.starts_with(r"\\.\pipe\") {
+            &pipe
+        } else {
+            ""
+        };
+        let Ok(pipe) = CString::new(pipe) else {
+            return false;
+        };
+        let session = CString::new(session).expect("session is a hex identifier");
+        let phase = CString::new(phase).expect("phase is a static identifier");
+        let product = if cfg!(feature = "mini") {
+            c"Snow Shot Mini"
+        } else {
+            c"Snow Shot"
+        };
+        let version = CString::new(env!("CARGO_PKG_VERSION")).expect("package version has no NUL");
+        unsafe {
+            snow_updater_attach_crashpad(
+                pipe.as_ptr(),
+                session.as_ptr(),
+                version.as_ptr(),
+                product.as_ptr(),
+                phase.as_ptr(),
+            ) != 0
+        }
+    }
+
+    #[cfg(panic = "abort")]
+    pub extern "C" fn abort_with_dump(location: *const u8, length: usize) {
+        unsafe extern "C" {
+            fn snow_diag_panic(location: *const u8, length: usize);
+        }
+        super::report_panic(location, length);
+        // The Rust hook lends this buffer for the synchronous native callback.
+        unsafe { snow_diag_panic(location, length) };
+    }
+}
+
+pub fn initialize(mode: Option<&OsStr>) -> bool {
+    // The app supervises these invocations. The elevated installer and its worker have
+    // separate ownership and must not register with a collector from the caller's environment.
+    let phase = match mode.and_then(OsStr::to_str) {
+        Some("--service") => "service",
+        Some("--transaction-state") => "transaction_state",
+        Some("--launch") => "launch",
+        Some("--broker") => "broker",
+        _ => return false,
+    };
+    let session = std::env::var("SNOW_SHOT_DIAGNOSTICS_SESSION").unwrap_or_default();
+    let managed = session.len() == 32 && session.bytes().all(|byte| byte.is_ascii_hexdigit());
+    #[cfg(all(windows, feature = "crash-diagnostics"))]
+    if managed {
+        if native::attach(&session, phase) {
+            eprintln!("snow.diagnostics: crash capture registered");
+        } else {
+            eprintln!("snow.diagnostics: crash capture registration failed");
+        }
+    }
+    #[cfg(not(all(windows, feature = "crash-diagnostics")))]
+    let _ = phase;
+
+    // A development build can unwind through a task boundary and report a recoverable error.
+    #[cfg(all(windows, feature = "crash-diagnostics", panic = "abort"))]
+    let callback: snow_diagnostics::PanicCallback = if managed {
+        native::abort_with_dump
+    } else {
+        report_panic
+    };
+    #[cfg(not(all(windows, feature = "crash-diagnostics", panic = "abort")))]
+    let callback = report_panic;
+    snow_diagnostics::install_panic_hook(callback);
+    managed
+}
+
+extern "C" fn report_panic(location: *const u8, length: usize) {
+    // snow-diagnostics supplies a live buffer of exactly this length. The hook excludes
+    // the panic payload and keeps only the source basename and line/column.
+    let location = unsafe { std::slice::from_raw_parts(location, length) };
+    let mut stderr = std::io::stderr().lock();
+    let _ = stderr.write_all(b"updater.runtime_panic ");
+    let _ = stderr.write_all(location.strip_prefix(b"rust.panic ").unwrap_or(location));
+    let _ = stderr.write_all(b"\n");
+}

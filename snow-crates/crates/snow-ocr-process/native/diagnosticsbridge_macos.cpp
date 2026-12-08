@@ -49,6 +49,7 @@ std::array<char, 64> sessionIdentity{};
 std::terminate_handler previousTerminate = nullptr;
 std::atomic<bool> fatalEntered{false};
 std::atomic<bool> collectorReady{false};
+std::atomic<bool> ocrWorker{false};
 
 void emergencyWrite(const char* record, size_t length) noexcept {
     emergencyUsers.fetch_add(1);
@@ -76,12 +77,25 @@ void closeEmergency(int fd) {
     close(fd);
 }
 
+void captureFatal(const char* event, const unsigned char* location, size_t length) noexcept {
+    if (fatalEntered.exchange(true))
+        _exit(3);
+    const size_t count = std::min(length, fatalLocation.size() - 1);
+    std::memcpy(fatalLocation.data(), location, count);
+    fatalAnnotation.SetSize(static_cast<crashpad::Annotation::ValueSizeType>(count));
+    snow_diag_fatal(event);
+    // EXC_CRASH is delivered to the out-of-process collector on abort. No Qt logging,
+    // allocation, or custom signal handler runs during crash capture.
+    std::abort();
+}
+
 void terminateNow() noexcept {
-    snow_diag_fatal("cpp.terminate");
-    snow_diag_panic(reinterpret_cast<const unsigned char*>("cpp.terminate"), 13);
+    constexpr char event[] = "cpp.terminate";
+    captureFatal(event, reinterpret_cast<const unsigned char*>(event), sizeof(event) - 1);
 }
 
 void configure(const char* role, const char* session, const char* version) {
+    ocrWorker.store(std::strcmp(role, "ocr") == 0);
     std::snprintf(sessionIdentity.data(), sessionIdentity.size(), "%s", session);
     annotations.SetKeyValue("product", SNOW_DIAGNOSTICS_PRODUCT);
     annotations.SetKeyValue("role", role);
@@ -161,11 +175,11 @@ int snow_diag_start(const char* handler, const char* database, const char* sessi
 int snow_diag_attach(const char* endpoint, const char* session, const char* version) {
     try {
         std::lock_guard lock(captureMutex);
-        if (std::strcmp(endpoint, "mach-inherited") != 0 || !hasCrashPort())
-            return 0;
         if (captureAttempted && (!collectorReady.load() || !databaseDirectory.empty()))
             return 0;
         configure("ocr", session, version);
+        if (std::strcmp(endpoint, "mach-inherited") != 0 || !hasCrashPort())
+            return 0;
         captureAttempted = true;
         collectorReady.store(true);
         return 1;
@@ -201,6 +215,13 @@ void snow_diag_open_emergency(const char* path) {
 
 void snow_diag_fatal(const char* event) {
     // Called from explicit fatal/terminate/panic paths, never a POSIX signal handler.
+    if (ocrWorker.load()) {
+        std::array<char, 128> marker{};
+        const int size =
+            std::snprintf(marker.data(), marker.size(), "snow.diagnostics: fatal %s\n", event);
+        if (size > 0 && static_cast<size_t>(size) < marker.size())
+            static_cast<void>(write(STDERR_FILENO, marker.data(), static_cast<size_t>(size)));
+    }
     timespec now{};
     clock_gettime(CLOCK_REALTIME, &now);
     tm utc{};
@@ -239,15 +260,7 @@ void snow_diag_breadcrumb(const char* record, size_t length) {
 }
 
 void snow_diag_panic(const unsigned char* location, size_t length) {
-    if (fatalEntered.exchange(true))
-        _exit(3);
-    const size_t count = std::min(length, fatalLocation.size() - 1);
-    std::memcpy(fatalLocation.data(), location, count);
-    fatalAnnotation.SetSize(static_cast<crashpad::Annotation::ValueSizeType>(count));
-    snow_diag_fatal("runtime.panic");
-    // EXC_CRASH is delivered to the out-of-process collector on abort. No unsafe
-    // Qt logging, allocation, or custom signal handler runs during crash capture.
-    std::abort();
+    captureFatal("runtime.panic", location, length);
 }
 
 void snow_diag_shutdown(void) {

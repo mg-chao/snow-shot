@@ -76,6 +76,28 @@ if(WIN32)
     list(JOIN _snow_crash_links "\n" _snow_crash_link_manifest)
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/snow-ocr-crash-$<CONFIG>.rsp"
         CONTENT "${_snow_crash_link_manifest}\n")
+
+    if(NOT SNOW_SHOT_DISTRIBUTION_CHANNEL STREQUAL "store")
+        add_library(snow_updater_diagnostics_bridge STATIC
+            "${CMAKE_CURRENT_SOURCE_DIR}/rust/snow-shot-updater/native/diagnosticsbridge.cpp")
+        set_target_properties(snow_updater_diagnostics_bridge PROPERTIES AUTOMOC OFF)
+        target_link_libraries(snow_updater_diagnostics_bridge PRIVATE snow_ocr_diagnostics_bridge)
+        target_include_directories(snow_updater_diagnostics_bridge PRIVATE "${SNOW_DIAGNOSTICS_NATIVE_DIR}")
+        target_include_directories(snow_updater_diagnostics_bridge SYSTEM PRIVATE
+            "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/include/crashpad")
+        get_property(_snow_crash_crt TARGET snow_ocr_diagnostics_bridge PROPERTY MSVC_RUNTIME_LIBRARY)
+        set_property(TARGET snow_updater_diagnostics_bridge PROPERTY MSVC_RUNTIME_LIBRARY "${_snow_crash_crt}")
+        target_compile_options(snow_updater_diagnostics_bridge PRIVATE /Brepro /Z7 /U_DEBUG)
+        set_property(TARGET snow_updater_diagnostics_bridge PROPERTY STATIC_LIBRARY_OPTIONS /Brepro)
+        target_compile_definitions(snow_updater_diagnostics_bridge PRIVATE
+            NDEBUG _ITERATOR_DEBUG_LEVEL=0 NOMINMAX WIN32_LEAN_AND_MEAN)
+        set(_snow_updater_crash_manifest "${CMAKE_CURRENT_BINARY_DIR}/generated/snow-updater-crash-$<CONFIG>.rsp")
+        # MSVC's release bridge uses whole-program optimization. Set the link mode up front.
+        file(GENERATE OUTPUT "${_snow_updater_crash_manifest}"
+            CONTENT "$<TARGET_FILE:snow_updater_diagnostics_bridge>\n${_snow_crash_link_manifest}\n$<$<CONFIG:Release>:/LTCG\n>")
+        set(SNOW_UPDATER_CRASH_FEATURE crash-diagnostics)
+        set(SNOW_UPDATER_CRASH_ENVIRONMENT "SNOW_CRASHPAD_LINK_FILE=${_snow_updater_crash_manifest}")
+    endif()
 endif()
 
 if(APPLE)

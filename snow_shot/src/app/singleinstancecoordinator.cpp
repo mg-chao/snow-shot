@@ -93,9 +93,16 @@ SingleInstanceCoordinator::SingleInstanceCoordinator(QObject* parent) : QObject(
 
 SingleInstanceCoordinator::~SingleInstanceCoordinator() {
     stopAcceptingLaunchRequests();
-    if (m_primary && m_lock != nullptr) {
-        m_lock->unlock();
+}
+
+bool SingleInstanceCoordinator::tryAcquirePrimaryLock() {
+    if (!m_lock) {
+        if (!QDir().mkpath(QFileInfo(m_lockFilePath).absolutePath()))
+            return false;
+        m_lock = std::make_unique<QLockFile>(m_lockFilePath);
+        m_lock->setStaleLockTime(0);
     }
+    return m_lock->isLocked() || m_lock->tryLock(0);
 }
 
 SingleInstanceResult
@@ -104,12 +111,11 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
     if (m_primary) {
         return {SingleInstanceOutcome::Primary, {}};
     }
-    if (!QDir().mkpath(QFileInfo(m_lockFilePath).absolutePath())) {
+    const bool reserved = tryAcquirePrimaryLock();
+    if (!m_lock) {
         return {SingleInstanceOutcome::Failed,
                 QStringLiteral("The single-instance runtime directory is unavailable")};
     }
-    m_lock = std::make_unique<QLockFile>(m_lockFilePath);
-    m_lock->setStaleLockTime(0);
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     const int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
     QElapsedTimer timer;
@@ -117,7 +123,8 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
     QString forwardError;
     bool receiptRequired = false;
     do {
-        if (m_lock->tryLock(0) || (m_lock->removeStaleLockFile() && m_lock->tryLock(0))) {
+        if (reserved || m_lock->tryLock(0) ||
+            (m_lock->removeStaleLockFile() && m_lock->tryLock(0))) {
             QString error;
             if (!startServer(&error)) {
                 m_lock->unlock();

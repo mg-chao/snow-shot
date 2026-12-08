@@ -34,6 +34,8 @@ class SingleInstanceCoordinator final : public QObject {
     explicit SingleInstanceCoordinator(QObject* parent = nullptr);
     ~SingleInstanceCoordinator() override;
 
+    // Reserve primary startup before QApplication. The IPC servers start in acquireOrForward.
+    [[nodiscard]] bool tryAcquirePrimaryLock();
     // Modern primaries acknowledge receipt IDs on a versioned endpoint. Legacy primaries
     // retain one-way forwarding, with no retry once a write has started.
     [[nodiscard]] SingleInstanceResult acquireOrForward(const QStringList& arguments,

@@ -10,6 +10,7 @@ extern "C" {
 // Repeated calls may refresh session metadata, but cannot rebind the client.
 int snow_diag_start(const char* handler, const char* database, const char* session,
                     const char* version, const char* revision);
+// Prepares local worker diagnostics even when the collector endpoint is unavailable.
 int snow_diag_attach(const char* pipe, const char* session, const char* version);
 void snow_diag_prepare(const char* session, const char* version, const char* revision);
 const char* snow_diag_pipe(void);

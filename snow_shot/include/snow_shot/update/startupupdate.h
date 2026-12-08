@@ -4,10 +4,16 @@
 
 #include <chrono>
 #include <functional>
+#include <optional>
 
 namespace snow_shot::update {
 
 [[nodiscard]] UpdateService::Options defaultUpdateServiceOptions();
+
+#ifndef Q_OS_MACOS
+[[nodiscard]] std::optional<bool> updateTransactionPending(const QString& helperPath,
+                                                           const QString& root);
+#endif
 
 // Internal updater relaunches skip the startup gate once, including after rollback.
 [[nodiscard]] bool isStartupUpdateRelaunch(const QStringList& arguments);

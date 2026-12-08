@@ -695,6 +695,12 @@ void pipeRejectsAnonymousClients() {
 int main(int argc, char** argv) {
     QCoreApplication::setOrganizationName(QStringLiteral("SnowShotTests"));
     QCoreApplication::setApplicationName(QStringLiteral("single-instance-coordinator"));
+    std::unique_ptr<single_instance::SingleInstanceCoordinator> startupOwner;
+    if (argc == 3 && QByteArray(argv[1]) == "--single-instance-stale-owner") {
+        startupOwner = std::make_unique<single_instance::SingleInstanceCoordinator>();
+        require(startupOwner->tryAcquirePrimaryLock() && !startupOwner->isPrimary(),
+                "reserve primary startup before creating the application and its IPC servers");
+    }
     QCoreApplication application(argc, argv);
     if (application.arguments().value(1) == QStringLiteral("--single-instance-refused-forward")) {
         single_instance::SingleInstanceCoordinator secondary;
@@ -780,8 +786,8 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().size() == 3 &&
         application.arguments().at(1) == QStringLiteral("--single-instance-stale-owner")) {
-        single_instance::SingleInstanceCoordinator owner;
-        const auto result = owner.acquireOrForward(application.arguments());
+        const auto owner = std::move(startupOwner);
+        const auto result = owner->acquireOrForward(application.arguments());
         require(result.outcome == single_instance::SingleInstanceOutcome::Primary,
                 "child could not acquire stale-owner fixture");
         writeReadyFile(application.arguments().at(2));

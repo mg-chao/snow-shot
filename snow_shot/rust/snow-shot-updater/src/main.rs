@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod diagnostics;
+
 use snow_shot_updater::contract::verify_release_file_for_platform;
 use snow_shot_updater::error::{Result, UpdateError};
 use snow_shot_updater::transaction;
@@ -159,6 +161,7 @@ fn run() -> Result<i32> {
 }
 
 fn main() {
+    let managed = diagnostics::initialize(std::env::args_os().nth(1).as_deref());
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
@@ -168,6 +171,9 @@ fn main() {
     match run() {
         Ok(code) => std::process::exit(code),
         Err(error) => {
+            if managed {
+                eprintln!("updater.error {}", error.code);
+            }
             if let Some(detail) = &error.detail {
                 eprintln!("{} [{}]: {}", error.message, error.code, detail);
             } else {
@@ -175,5 +181,31 @@ fn main() {
             }
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn service_panic_omits_payload() {
+        const FIXTURE: &str = "SNOW_SHOT_TEST_UPDATER_PANIC";
+        if std::env::var_os(FIXTURE).is_some() {
+            super::diagnostics::initialize(Some(std::ffi::OsStr::new("--service")));
+            panic!("private fixture payload");
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::service_panic_omits_payload",
+                "--nocapture",
+            ])
+            .env(FIXTURE, "1")
+            .output()
+            .unwrap();
+
+        assert!(!child.status.success());
+        let stderr = String::from_utf8(child.stderr).unwrap();
+        assert!(stderr.contains("updater.runtime_panic main.rs:"));
+        assert!(!stderr.contains("private fixture payload"));
     }
 }

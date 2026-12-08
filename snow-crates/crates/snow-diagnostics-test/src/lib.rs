@@ -21,3 +21,8 @@ pub extern "C" fn snow_test_ocr_initialize() {
     ocr_diagnostics::initialize();
     ocr_diagnostics::operation_started(1);
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn snow_test_ocr_panic() {
+    panic!("private panic payload must not be logged");
+}

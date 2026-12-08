@@ -10,11 +10,16 @@ if(NOT APPLE AND NOT SNOW_SHOT_DISTRIBUTION_CHANNEL STREQUAL "store")
         PRODUCTION_PROFILE release-size
         REPRODUCIBLE
         SIZE_OPTIMIZED
+        FEATURES ${SNOW_UPDATER_CRASH_FEATURE}
         ENVIRONMENT
+            ${SNOW_UPDATER_CRASH_ENVIRONMENT}
             "SNOW_SHOT_UPDATE_KEYS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/update-trusted-keys.json"
             "SNOW_SHOT_VERSION=${SNOW_SHOT_VERSION}"
             "SNOW_SHOT_ICON_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico"
     )
+    if(TARGET snow_updater_diagnostics_bridge)
+        add_dependencies(snow-shot-updater-binary_build snow_updater_diagnostics_bridge)
+    endif()
     # Imported executable targets do not create build-system targets. Keep the
     # public snow-shot-updater target used by scripts and release automation as a
     # real proxy for the Cargo build while the imported target supplies its path.
@@ -52,6 +57,8 @@ if(APPLE)
     set_source_files_properties(src/update/sparkleupdatedriver.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(snow_shot_updates PRIVATE SnowSparkle "-framework Foundation")
     target_compile_definitions(snow_shot_updates PRIVATE SNOW_SHOT_VERSION="${SNOW_SHOT_VERSION}")
+else()
+    target_link_libraries(snow_shot_updates PRIVATE snow_shot_diagnostics)
 endif()
 target_link_libraries(snow_shot_settings PUBLIC snow_shot_updates)
 
