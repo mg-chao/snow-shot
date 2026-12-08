@@ -4362,8 +4362,8 @@
             <translation>Rapidly drag a pinned window back and forth to show hidden pinned windows in the current group, or hide the other pinned windows when none are hidden</translation>
         </message>
         <message>
-            <source>Re-encode MP4 video for a smaller file. For a full recording, keep the smaller file</source>
-            <translation>Re-encode MP4 video for a smaller file. For a full recording, keep the smaller file</translation>
+            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
+            <translation>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</translation>
         </message>
         <message>
             <source>Real-time</source>

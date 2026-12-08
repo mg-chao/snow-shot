@@ -4362,8 +4362,8 @@
             <translation>快速来回拖动固定到屏幕的窗口，以显示当前分组中已隐藏的固定到屏幕窗口；如果没有隐藏的窗口，则隐藏其他固定到屏幕窗口</translation>
         </message>
         <message>
-            <source>Re-encode MP4 video for a smaller file. For a full recording, keep the smaller file</source>
-            <translation>重新编码 MP4 视频以减小文件大小。导出完整录屏时，保留较小的文件</translation>
+            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
+            <translation>重新编码 MP4 视频以节省空间。导出完整的 SDR 录屏时，“极致压缩”可以尝试多种码率，在保留画面细节的同时缩小文件</translation>
         </message>
         <message>
             <source>Real-time</source>

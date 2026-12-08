@@ -2533,13 +2533,15 @@ QVector<SettingsItemDefinition> screenRecordingEncodingItems() {
                                           "Balance encoding speed against compression efficiency"),
                         QStringLiteral("screen_recording/encoding_preset"),
                         SettingsSelectBinding::ScreenRecordingEncodingPreset, presets),
-        fixedSelectItem(QStringLiteral("screen-recording.export-encoding-preset"),
-                        QT_TRANSLATE_NOOP("SettingsCatalog", "Export encoding preset"),
-                        QT_TRANSLATE_NOOP("SettingsCatalog",
-                                          "Re-encode MP4 video for a smaller file. For a full "
-                                          "recording, keep the smaller file"),
-                        QStringLiteral("screen_recording/export_encoding_preset"),
-                        SettingsSelectBinding::ScreenRecordingExportEncodingPreset, exportPresets)};
+        fixedSelectItem(
+            QStringLiteral("screen-recording.export-encoding-preset"),
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Export encoding preset"),
+            QT_TRANSLATE_NOOP("SettingsCatalog",
+                              "Re-encode MP4 video to save space. For full SDR recordings, "
+                              "Maximum compression can try several bitrates to find a "
+                              "smaller file that preserves detail"),
+            QStringLiteral("screen_recording/export_encoding_preset"),
+            SettingsSelectBinding::ScreenRecordingExportEncodingPreset, exportPresets)};
 }
 
 SettingsItemDefinition screenRecordingCaptureToolbarItem() {

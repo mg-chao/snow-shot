@@ -1,7 +1,7 @@
 //! Compression effort is ordered within one encoder. Live latency, quality and
 //! rate control are independent of that ordering.
 use ffmpeg_next as ffmpeg;
-use snow_recording_model::VideoEncodingSpeed;
+use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
 
 use crate::codec::VideoEncoderPurpose;
 use crate::error::Result;
@@ -13,6 +13,7 @@ pub(crate) const METADATA_KEY: &str = "snow_video_encoding_preset";
 // The native encoder reported zero lookahead with its default controls. This is
 // comparable to a lookahead preset without claiming the entire profile matched.
 const VT_WITHOUT_LOOKAHEAD: u8 = 12;
+pub(crate) const MIN_COMPACT_BIT_RATE: usize = 256_000;
 
 /// Video-only rate and signaling of an unedited MP4. Audio is remuxed separately.
 #[derive(Clone)]
@@ -21,6 +22,19 @@ pub(crate) struct OriginalVideo {
     pub export_preset: Option<u8>,
     pub bit_rate: i64,
     pub srgb: bool,
+}
+
+/// Settings derived from an existing video for one encoder opening.
+#[derive(Clone)]
+pub(crate) struct SourceVideoEncoding {
+    pub preferred_encoder: Option<AppliedPreset>,
+    pub target_rate: Option<usize>,
+    pub srgb: bool,
+}
+
+pub(crate) fn compact_video_config(mut video: VideoEncodeConfig) -> VideoEncodeConfig {
+    video.quality -= video.quality / 10;
+    video
 }
 
 impl OriginalVideo {
@@ -58,23 +72,51 @@ impl OriginalVideo {
         })
     }
 
-    pub fn needs_export(&self, requested: VideoEncodingSpeed) -> bool {
+    pub fn searches_rates(&self, preset: VideoEncodingSpeed, hdr: bool) -> bool {
+        preset == VideoEncodingSpeed::Placebo && !hdr && self.bit_rate > 0
+    }
+
+    pub fn needs_export(&self, requested: VideoEncodingSpeed, hdr: bool) -> bool {
+        // Some hardware maps Very slow and Maximum to the same tier. A completed
+        // Maximum stays reusable; a lower tier has never tried the smaller budgets.
         self.export_preset.is_none_or(|done| {
             done < requested as u8
-                && self
-                    .encoder
-                    .as_ref()
-                    .is_none_or(|encoder| encoder.could_upgrade(requested))
+                && (self.searches_rates(requested, hdr)
+                    || self
+                        .encoder
+                        .as_ref()
+                        .is_none_or(|encoder| encoder.could_upgrade(requested)))
         })
     }
 
-    pub fn target_bit_rate(&self, quality_rate: usize) -> Option<usize> {
+    pub fn encoding(
+        &self,
+        config: &crate::StreamingEncoderConfig,
+        source_rate: i64,
+    ) -> SourceVideoEncoding {
+        let ceiling = crate::video_quality::smart_quality_bitrate_bps(
+            config.width,
+            config.height,
+            config.fps,
+            &compact_video_config(config.video),
+            false,
+        );
+        SourceVideoEncoding {
+            preferred_encoder: self.encoder.clone(),
+            target_rate: Self::target_bit_rate(source_rate, ceiling),
+            srgb: self.srgb,
+        }
+    }
+
+    fn target_bit_rate(source_rate: i64, quality_rate: usize) -> Option<usize> {
         // Aim to save one third of the recorded video bytes. A sparse desktop
         // can average almost nothing between scene changes; give those bursts room.
-        let rate = usize::try_from(self.bit_rate)
-            .ok()
-            .filter(|rate| *rate > 0)?;
-        Some((rate - rate / 3).max(256_000).min(quality_rate))
+        let rate = usize::try_from(source_rate).ok().filter(|rate| *rate > 0)?;
+        Some(
+            (rate - rate / 3)
+                .max(MIN_COMPACT_BIT_RATE)
+                .min(quality_rate),
+        )
     }
 }
 
@@ -335,25 +377,23 @@ mod tests {
             bit_rate: 0,
             srgb: false,
         };
-        assert!(video.needs_export(VerySlow));
+        assert!(video.needs_export(VerySlow, false));
         video.export_preset = Some(VerySlow as u8);
-        assert!(!video.needs_export(Placebo));
+        assert!(!video.needs_export(Placebo, false));
+        video.bit_rate = 2_000_000;
+        assert!(video.needs_export(Placebo, false));
+        assert!(!video.needs_export(Placebo, true));
+        video.export_preset = Some(Placebo as u8);
+        assert!(!video.needs_export(Placebo, false));
+        video.export_preset = Some(VerySlow as u8);
         video.encoder = None;
-        assert!(!video.needs_export(VerySlow));
-        assert!(video.needs_export(Placebo));
+        assert!(!video.needs_export(VerySlow, false));
+        assert!(video.needs_export(Placebo, false));
     }
 
     #[test]
     fn recording_video_budget_respects_missing_rates_and_quality_limits() {
-        let budget = |bit_rate, quality_rate| {
-            OriginalVideo {
-                encoder: None,
-                export_preset: None,
-                bit_rate,
-                srgb: false,
-            }
-            .target_bit_rate(quality_rate)
-        };
+        let budget = OriginalVideo::target_bit_rate;
         assert_eq!(budget(-1, 8_000_000), None);
         assert_eq!(budget(0, 8_000_000), None);
         assert_eq!(budget(50_000, 8_000_000), Some(256_000));

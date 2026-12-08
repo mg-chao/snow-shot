@@ -166,10 +166,19 @@ impl ClipExportArtifact {
                 self.plan.same_edits(request) && applied.matches_tier(effective)
             }
             (
-                ClipExportAction::UpgradeVideo { .. },
+                ClipExportAction::UpgradeVideo { preset: previous },
                 ClipExportAction::UpgradeVideo { preset },
                 Some(applied),
-            ) => self.plan.same_edits(request) && applied.matches_tier(*preset),
+            ) => {
+                // Maximum may search lower rates even on the same native encoder tier.
+                let source = &self.plan.source;
+                self.plan.same_edits(request)
+                    && applied.matches_tier(*preset)
+                    && source.original_video.as_ref().is_some_and(|video| {
+                        video.searches_rates(*previous, source.hdr)
+                            == video.searches_rates(*preset, source.hdr)
+                    })
+            }
             _ => false,
         }
     }
@@ -235,7 +244,7 @@ impl ClipExportPlan {
                     if source
                         .original_video
                         .as_ref()
-                        .is_some_and(|video| video.needs_export(preset)) =>
+                        .is_some_and(|video| video.needs_export(preset, source.hdr)) =>
                 {
                     ClipExportAction::UpgradeVideo { preset }
                 }

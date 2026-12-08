@@ -4362,8 +4362,8 @@
             <translation>Быстро двигать закреплённое окно туда-сюда, чтобы показать скрытые закреплённые окна текущей группы или скрыть остальные, если скрытых нет</translation>
         </message>
         <message>
-            <source>Re-encode MP4 video for a smaller file. For a full recording, keep the smaller file</source>
-            <translation>Повторно кодировать видео MP4, чтобы уменьшить размер файла. При экспорте всей записи сохраняется меньший файл</translation>
+            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
+            <translation>Перекодировать видео MP4 для экономии места. При экспорте полной записи в SDR режим «Максимальное сжатие» может попробовать несколько значений битрейта, чтобы уменьшить размер файла и сохранить детали изображения</translation>
         </message>
         <message>
             <source>Real-time</source>

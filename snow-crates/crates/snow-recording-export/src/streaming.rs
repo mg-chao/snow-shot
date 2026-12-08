@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::presets::{AppliedPreset, OriginalVideo};
+use crate::presets::{AppliedPreset, SourceVideoEncoding};
 use ffmpeg_next as ffmpeg;
 use serde::{Deserialize, Serialize};
 use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
@@ -131,7 +131,7 @@ pub struct StreamingEncoderBuilder {
     recoverable: bool,
     purpose: VideoEncoderPurpose,
     export_preset: Option<VideoEncodingSpeed>,
-    original_video: Option<OriginalVideo>,
+    source_encoding: Option<SourceVideoEncoding>,
     audio_input_channels: Option<u16>,
     cpu_input_format_hint: Option<ffmpeg::format::Pixel>,
     #[cfg(windows)]
@@ -150,7 +150,7 @@ impl From<StreamingEncoderConfig> for StreamingEncoderBuilder {
             recoverable: false,
             purpose: VideoEncoderPurpose::LiveOutput,
             export_preset: None,
-            original_video: None,
+            source_encoding: None,
             audio_input_channels: None,
             cpu_input_format_hint: None,
             #[cfg(windows)]
@@ -203,8 +203,8 @@ impl StreamingEncoderBuilder {
         self.export_preset = preset;
         self
     }
-    pub(crate) fn original_video(mut self, original: Option<OriginalVideo>) -> Self {
-        self.original_video = original;
+    pub(crate) fn source_encoding(mut self, encoding: Option<SourceVideoEncoding>) -> Self {
+        self.source_encoding = encoding;
         self
     }
     /// Describe supplied PCM channels independently of each encoded track layout.
@@ -318,7 +318,7 @@ impl StreamingEncoderBuilder {
             self.software_fallback_threads,
             self.purpose,
             self.export_preset,
-            self.original_video.as_ref(),
+            self.source_encoding.as_ref(),
             self.audio_input_channels,
             self.cpu_input_format_hint,
             #[cfg(windows)]
@@ -666,7 +666,7 @@ impl StreamingEncoder {
         software_fallback_threads: Option<u8>,
         purpose: VideoEncoderPurpose,
         export_preset: Option<VideoEncodingSpeed>,
-        original_video: Option<&OriginalVideo>,
+        source_encoding: Option<&SourceVideoEncoding>,
         audio_input_channels: Option<u16>,
         cpu_input_format_hint: Option<ffmpeg::format::Pixel>,
         #[cfg(windows)] gpu_input: Option<crate::gpu::GpuInputConfig>,
@@ -686,7 +686,7 @@ impl StreamingEncoder {
             software_fallback_threads,
             purpose,
             export_preset,
-            original_video,
+            source_encoding,
             audio_input_channels,
             cpu_input_format_hint,
             #[cfg(windows)]
@@ -705,7 +705,7 @@ impl StreamingEncoder {
         software_fallback_threads: Option<u8>,
         purpose: VideoEncoderPurpose,
         export_preset: Option<VideoEncodingSpeed>,
-        original_video: Option<&OriginalVideo>,
+        source_encoding: Option<&SourceVideoEncoding>,
         audio_input_channels: Option<u16>,
         cpu_input_format_hint: Option<ffmpeg::format::Pixel>,
         #[cfg(windows)] gpu_input: Option<crate::gpu::GpuInputConfig>,
@@ -776,8 +776,8 @@ impl StreamingEncoder {
             )?;
             // A capture may have initialized the second hardware candidate or fallen
             // back to software. Prefer that same encoder when it is available.
-            if let Some(captured_codec) = original_video
-                .and_then(|video| video.encoder.as_ref())
+            if let Some(captured_codec) = source_encoding
+                .and_then(|video| video.preferred_encoder.as_ref())
                 .and_then(|capture| ffmpeg::encoder::find_by_name(capture.encoder_name()))
                 && captured_codec.id() == video_codec.id()
             {
@@ -873,7 +873,7 @@ impl StreamingEncoder {
                 if export_preset.is_some() {
                     // At the default slider setting this is two CRF steps. Keep the
                     // slider monotonic and use the same quality policy on fallback.
-                    effective_video.quality -= effective_video.quality / 10;
+                    effective_video = crate::presets::compact_video_config(effective_video);
                 }
                 let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
                     .encoder()
@@ -923,7 +923,7 @@ impl StreamingEncoder {
                             ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1;
                     }
                 }
-                if original_video.is_some_and(|video| video.srgb) {
+                if source_encoding.is_some_and(|video| video.srgb) {
                     encoder.set_color_transfer_characteristic(
                         ffmpeg::color::TransferCharacteristic::IEC61966_2_1,
                     );
@@ -958,7 +958,7 @@ impl StreamingEncoder {
                         &effective_video,
                         false,
                     );
-                    target_rate = original_video.and_then(|video| video.target_bit_rate(bitrate));
+                    target_rate = source_encoding.and_then(|video| video.target_rate);
                     encoder.set_bit_rate(if let Some(target) = target_rate {
                         target
                     } else if purpose == VideoEncoderPurpose::RecordingSource {

@@ -1,4 +1,5 @@
 //! Immutable recording sources shared by preview and non-destructive trim exports.
+mod compact;
 mod options;
 mod render;
 use crate::decoder::{
@@ -1240,6 +1241,152 @@ mod tests {
     }
 
     #[test]
+    fn compact_trim_budgets_busy_excerpt_and_preserves_srgb() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        (config.width, config.height) = (192, 128);
+        let mut encoder = StreamingEncoder::builder(config.clone())
+            .source_encoding(Some(crate::presets::SourceVideoEncoding {
+                preferred_encoder: None,
+                target_rate: None,
+                srgb: true,
+            }))
+            .create()
+            .unwrap();
+        let mut rgba = vec![255; 192 * 128 * 4];
+        encoder.push_rgba_frame_at_pts(0, &rgba).unwrap();
+        let mut random = 1u32;
+        for pts in 400..410 {
+            for pixel in rgba.chunks_exact_mut(4) {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                pixel[..3].copy_from_slice(&random.to_be_bytes()[..3]);
+            }
+            encoder.push_rgba_frame_at_pts(pts, &rgba).unwrap();
+        }
+        encoder.finish_at_pts(410).unwrap();
+        let source = Arc::new(ClipSource::open(&config.output_path, Some(config.clone())).unwrap());
+        let options = ClipExportOptions {
+            export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::Medium),
+            ..Default::default()
+        };
+        let plan = |range, options: &ClipExportOptions| {
+            ClipExportPlan::new(Arc::clone(&source), range, options).unwrap()
+        };
+        let busy = plan(source.range(400, 410).unwrap(), &options);
+        let quiet = plan(source.range(5, 25).unwrap(), &options);
+        let token = CancellationToken::default();
+        let rate = |plan: &ClipExportPlan| {
+            let hint = plan.trim_encoding(&config, &token).unwrap().unwrap();
+            assert!(hint.srgb && hint.preferred_encoder.is_none());
+            hint.target_rate.unwrap()
+        };
+        assert!(rate(&busy) > rate(&quiet));
+        let disabled = plan(busy.range, &ClipExportOptions::default());
+        assert!(disabled.trim_encoding(&config, &token).unwrap().is_none());
+        let mut resized = config.clone();
+        resized.width /= 2;
+        assert!(busy.trim_encoding(&resized, &token).unwrap().is_none());
+        let output = dir.path().join("trim.mp4");
+        quiet.clone().export(&output, &token, |_| {}).unwrap();
+        let trimmed = ClipSource::open(&output, Some(config.clone())).unwrap();
+        assert!(trimmed.original_video.unwrap().srgb);
+        assert_eq!(trimmed.duration_us, quiet.range.duration_us());
+
+        let full = source.range(0, source.frame_count()).unwrap();
+        let high = |speed| {
+            plan(
+                full,
+                &ClipExportOptions {
+                    export_preset: ClipExportPreset::HigherEffort(speed),
+                    ..Default::default()
+                },
+            )
+        };
+        let previous = ClipExportArtifact {
+            plan: high(VideoEncodingSpeed::VerySlow),
+            applied_preset: crate::presets::AppliedPreset::parse("hevc_videotoolbox:2"),
+        };
+        assert!(previous.matches(&high(VideoEncodingSpeed::VerySlow)));
+        assert!(!previous.matches(&high(VideoEncodingSpeed::Placebo)));
+    }
+
+    #[test]
+    fn compact_quality_checks_late_pictures_and_cancellation() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Mp4);
+        let mut write = |name: &str, last: u8| {
+            config.output_path = directory.path().join(name);
+            let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+            for (pts, value) in [(0, 32), (4, 32), (8, last)] {
+                encoder
+                    .push_rgba_frame_at_pts(pts, &[value; 32 * 24 * 4])
+                    .unwrap();
+            }
+            encoder.finish_at_pts(10).unwrap();
+            ClipSource::open(&config.output_path, Some(config.clone())).unwrap()
+        };
+        let source = write("reference.mp4", 224);
+        let other = write("other.mp4", 32);
+        let token = CancellationToken::default();
+        assert!(compact::meets_quality(&source, &source.path, &token, |_| {}).unwrap());
+        assert!(!compact::meets_quality(&source, &other.path, &token, |_| {}).unwrap());
+        assert!(matches!(
+            compact::meets_quality(&source, &source.path, &token, |_| token.cancel()),
+            Err(Error::ExportCanceled)
+        ));
+    }
+
+    #[test]
+    fn maximum_keeps_original_when_smaller_encodes_damage_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        (config.width, config.height, config.fps) = (256, 144, 30);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        let mut pixels = vec![255; (256 * 144) * 4];
+        let mut random = 1u32;
+        for pts in 0..20 {
+            for pixel in pixels.chunks_exact_mut(4) {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                pixel[..3].fill((random >> 24) as u8);
+            }
+            encoder.push_rgba_frame_at_pts(pts, &pixels).unwrap();
+        }
+        encoder.finish_at_pts(20).unwrap();
+        let original = std::fs::read(&config.output_path).unwrap();
+        let source = Arc::new(ClipSource::open(&config.output_path, Some(config.clone())).unwrap());
+        let full = source.range(0, source.frame_count()).unwrap();
+        let plan = |speed| {
+            ClipExportPlan::new(
+                Arc::clone(&source),
+                full,
+                &ClipExportOptions {
+                    export_preset: ClipExportPreset::HigherEffort(speed),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let token = CancellationToken::default();
+        let ordinary = dir.path().join("ordinary.mp4");
+        plan(VideoEncodingSpeed::VerySlow)
+            .export(&ordinary, &token, |_| {})
+            .unwrap();
+        assert!(ordinary.metadata().unwrap().len() < original.len() as u64);
+        assert!(!compact::meets_quality(&source, &ordinary, &token, |_| {}).unwrap());
+        let output = dir.path().join("maximum.mp4");
+        let mut previous = 0.0;
+        let outcome = plan(VideoEncodingSpeed::Placebo)
+            .deliver(&output, false, &token, |progress| {
+                assert!(progress >= previous);
+                previous = progress;
+            })
+            .unwrap();
+        assert!(matches!(outcome, ClipExportOutcome::ReusedSource));
+        assert!(!output.exists());
+        assert_eq!(std::fs::read(&config.output_path).unwrap(), original);
+    }
+
+    #[test]
     fn software_fallback_cache_respects_the_new_base_preset() {
         use VideoEncodingSpeed::{Medium, UltraFast, VeryFast, VerySlow};
 
@@ -1367,11 +1514,31 @@ mod tests {
             )
             .unwrap();
             assert!(plan.is_preset_upgrade());
-            let copy = dir.path().join("upgraded.mp4");
-            plan.clone()
-                .export(&copy, &Default::default(), |_| {})
-                .unwrap();
-            assert_eq!(read_timing(&copy), original);
+            let maximum = ClipExportPlan::new(
+                plan.source.clone(),
+                plan.range,
+                &ClipExportOptions {
+                    export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::Placebo),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for (preset, request) in [
+                (VideoEncodingSpeed::Medium, &plan),
+                (VideoEncodingSpeed::Placebo, &maximum),
+            ] {
+                let copy = dir.path().join(format!("upgraded-{preset:?}.mp4"));
+                request
+                    .clone()
+                    .export(&copy, &Default::default(), |_| {})
+                    .unwrap();
+                assert_eq!(read_timing(&copy), original);
+                let reopened = ClipSource::open(&copy, Some(config.clone())).unwrap();
+                assert_eq!(
+                    reopened.original_video.unwrap().export_preset,
+                    Some(preset as u8)
+                );
+            }
             let task = crate::DeferredRenderTask::start_upgrade(plan).unwrap();
             assert_eq!(task.snapshot().duration_ms, duration_ms);
             assert_eq!(task.wait().unwrap().duration_ms, duration_ms);
