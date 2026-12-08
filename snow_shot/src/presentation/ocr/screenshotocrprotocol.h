@@ -8,7 +8,7 @@ namespace snow_shot::ocr::protocol {
 constexpr quint32 kProtocolMagic = 0x52434f53; // "SOCR" in little endian.
 constexpr quint16 kProtocolVersion = 8;
 // Windows application packaging reads these full-model compatibility declarations.
-constexpr auto kRuntimeVersion = "1.5.7";
+constexpr auto kRuntimeVersion = "1.5.8";
 constexpr const char* kWindowsLegacyFullModelRuntimeVersions[] = {"1.5.5", "1.5.6"};
 constexpr auto kWindowsV6OnlyRuntimeVersion = "1.5.4";
 constexpr quint16 kHello = 1;

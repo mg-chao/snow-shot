@@ -1,7 +1,7 @@
 # OCR runtime and recognition models
 
 Snow Shot uses CPU inference and optional GPU acceleration through the `simd-paddle-ocr-rs` Git submodule.
-Runtime **1.5.7** uses protocol **8**. Initialize submodules before building.
+Runtime **1.5.8** uses protocol **8**. Initialize submodules before building.
 The worker alone uses the library's pinned `nightly-2026-09-08` compiler.
 Other Rust packages keep their existing toolchain. The runtime takes verified
 local model paths, borrows child-owned BGR pixels, and returns owned text,
@@ -83,10 +83,9 @@ errors. Warm-up failures are logged and retried on the next recognition.
 Windows x64 and ARM64 ZIPs contain exactly the versioned worker executable and
 `runtime-manifest.json`. There are no inference DLLs. The trusted descriptors in
 this directory are generated from the actual built bytes, including archive and
-entry hashes. Windows application packages use the published 1.5.6 archives
-while the 1.5.7 worker is prepared for its separate release. To ship the 1.5.7
-worker, prepare and validate the new archives on native Windows x64 and ARM64,
-publish those exact archives, and update the checked-in descriptors with their hashes.
+entry hashes. Windows application packages pin the published 1.5.8 archives.
+For a new runtime release, prepare and validate the new archives, publish those
+exact archives, and update the checked-in descriptors with their hashes.
 
 ```powershell
 scripts/prepare-snow-shot-ocr-runtime.ps1 -Architecture x64
