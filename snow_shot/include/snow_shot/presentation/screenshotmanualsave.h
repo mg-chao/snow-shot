@@ -8,6 +8,7 @@
 #include "snow_shot/storage/exportfilename.h"
 #include <QDir>
 #include <QPointer>
+#include <optional>
 
 class ScreenshotExportArtifact;
 class ScreenshotManualSaveService;
@@ -46,12 +47,14 @@ struct ScreenshotManualSaveDefaults final {
 
 [[nodiscard]] inline ScreenshotManualSaveDefaults
 screenshotManualSaveDefaults(const QDateTime& timestamp = QDateTime::currentDateTime(),
-                             const snow_shot::storage::ScreenshotExportContext& names = {}) {
+                             const snow_shot::storage::ScreenshotExportContext& names = {},
+                             std::optional<ScreenshotImageFileFormat> formatOverride = {}) {
     const snow_shot::storage::ScreenshotSettings settings;
     const QString directory = ScreenshotImageFileService::saveDialogDirectory(
         settings.lastManualSaveDirectory(), settings.imageSaveDirectory(), timestamp, names);
     static_cast<void>(QDir().mkpath(directory));
-    const auto format = ScreenshotImageFileService::formatForKey(settings.lastManualSaveFormat());
+    const auto format = formatOverride.value_or(
+        ScreenshotImageFileService::formatForKey(settings.lastManualSaveFormat()));
     return {QDir(directory).filePath(snow_shot::storage::composeExportFileName(
                 ScreenshotImageFileService::suggestedBaseName(settings.manualSaveFilenameFormat(),
                                                               timestamp, names),

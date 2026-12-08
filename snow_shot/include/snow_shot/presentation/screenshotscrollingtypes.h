@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSCROLLINGTYPES_H
 
 #include <QRect>
+#include <QSize>
 
 #include <algorithm>
 #include <array>
@@ -10,6 +11,12 @@
 inline constexpr int kScreenshotScrollingAutoScrollIntervalDefault = 200;
 inline constexpr int kScreenshotScrollingAutoScrollIntervalMinimum = 128;
 inline constexpr int kScreenshotScrollingAutoScrollIntervalMaximum = 1000;
+inline constexpr qint64 kScreenshotScrollingMaximumInteractivePixels = 8LL * 3840 * 2160;
+
+[[nodiscard]] constexpr bool isScrollingScreenshotFileOnly(QSize size) {
+    return !size.isEmpty() &&
+           qint64(size.width()) * size.height() > kScreenshotScrollingMaximumInteractivePixels;
+}
 
 enum class ScreenshotScrollingRecognitionMode {
     Vertical,

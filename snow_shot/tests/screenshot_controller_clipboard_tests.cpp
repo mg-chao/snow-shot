@@ -48,6 +48,7 @@
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
 #include "widgets/modal.h"
 #include "widgets/message.h"
+#include "widgets/select.h"
 #include "snow_shot/presentation/screenshotsilentexecution.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
 #include "snow_shot/presentation/screenshotscrollingsnapshot.h"
@@ -74,6 +75,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFileDialog>
+#include <QImageReader>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -3257,9 +3259,14 @@ void historyPinAccountsForDecodeBeforeDelivery() {
     }
 }
 
-ScreenshotScrollingSnapshot scrollingSnapshot(QImage image) {
+ScreenshotScrollingSnapshot scrollingSnapshot(
+    QImage image,
+    ScreenshotScrollingRecognitionMode mode = ScreenshotScrollingRecognitionMode::Vertical) {
     SnowStitchConfig config{};
     require(snow_stitch_config_default(&config) != 0, "initialize scrolling fixture config");
+    const bool horizontal = mode == ScreenshotScrollingRecognitionMode::Horizontal;
+    if (horizontal)
+        config.axis = SNOW_STITCH_AXIS_HORIZONTAL;
     auto* session = snow_stitch_session_create(&config);
     require(session != nullptr, "create scrolling fixture session");
     auto* owner = new QImage(std::move(image));
@@ -3270,10 +3277,223 @@ ScreenshotScrollingSnapshot scrollingSnapshot(QImage image) {
                 size_t(owner->sizeInBytes()),
                 [](void* context) { delete static_cast<QImage*>(context); }, owner, &outcome) != 0,
             "seed scrolling fixture pixels");
-    auto* snapshot = snow_stitch_session_snapshot(session, 0, uint32_t(size.height()));
+    auto* snapshot = snow_stitch_session_snapshot_axis(
+        session, 0, uint32_t(horizontal ? size.width() : size.height()));
     snow_stitch_session_destroy(session);
     require(snapshot != nullptr, "create immutable scrolling fixture snapshot");
     return ScreenshotScrollingSnapshot::adoptNative(snapshot, size);
+}
+
+void largeScrollingCaptureOnlyOffersSaveAsFile() {
+    using Access = ScreenshotControllerTestAccess;
+    using Mode = ScreenshotScrollingRecognitionMode;
+    using adqt::widgets::AdButton;
+    using adqt::widgets::AdModal;
+    static_assert(!isScrollingScreenshotFileOnly(QSize(20480, 5)));
+    static_assert(!isScrollingScreenshotFileOnly(QSize(7680, 8640)));
+    static_assert(isScrollingScreenshotFileOnly(QSize(7680, 8641)));
+    static_assert(isScrollingScreenshotFileOnly(QSize(1, 66'355'201)));
+    static_assert(isScrollingScreenshotFileOnly(QSize(65536, 65536)));
+    const snow_shot::storage::ScreenshotSettings settings;
+    auto& storage = snow_shot::storage::ApplicationStorage::instance();
+    const auto previousPolicy = storage.captureHistoryPolicy();
+    auto policy = previousPolicy;
+    policy.mode = snow_shot::storage::CaptureHistoryMode::Full;
+    const auto previousTasks = settings.exportTasks(ExportTrigger::ScreenshotSave);
+    const auto previousDialog = settings.saveAsFileDialog();
+    const auto previousFormat = settings.lastManualSaveFormat();
+    const auto previousScale = settings.hiDpiImageScaling();
+    const bool previousResult = settings.showSaveResult();
+    const auto restore = qScopeGuard([&] {
+        storage.requestCaptureHistoryPolicyAsync(previousPolicy).get();
+        settings.setExportTasks(ExportTrigger::ScreenshotSave, previousTasks);
+        settings.setSaveAsFileDialog(previousDialog);
+        settings.setLastManualSaveFormat(previousFormat);
+        settings.setHiDpiImageScaling(previousScale);
+        settings.setShowSaveResult(previousResult);
+    });
+    require(storage.requestCaptureHistoryPolicyAsync(policy).get().success &&
+                settings.setExportTasks(ExportTrigger::ScreenshotSave,
+                                        ExportTask::CopyFile | ExportTask::Pin) &&
+                settings.setSaveAsFileDialog(QStringLiteral("snow_shot")) &&
+                settings.setHiDpiImageScaling(QStringLiteral("auto")) &&
+                settings.setShowSaveResult(true),
+            "configure scrolling export actions and history");
+    QTemporaryDir output;
+    require(output.isValid(), "large scrolling export needs an output directory");
+    auto* clipboard = QApplication::clipboard();
+    const QString sentinel = QStringLiteral("large scrolling clipboard sentinel");
+    const auto historyRevision = storage.captureHistory().recordsSnapshot().revision;
+    const auto pinCount = visiblePins().size();
+    constexpr int crossExtent = 3840;
+    constexpr int fileOnlyExtent = 8 * 2160 + 1;
+    for (const Mode mode : {Mode::Vertical, Mode::Horizontal}) {
+        const bool horizontal = mode == Mode::Horizontal;
+        const QSize size =
+            horizontal ? QSize(fileOnlyExtent, crossExtent) : QSize(crossExtent, fileOnlyExtent);
+        const QString name =
+            horizontal ? QStringLiteral("large-wide") : QStringLiteral("large-tall");
+        require(settings.setLastManualSaveFormat(QStringLiteral("webp")),
+                "use an incompatible remembered format");
+        clipboard->setText(sentinel);
+        ScreenshotController controller;
+        ScreenshotSelectionParams selection;
+        selection.selection = QRect(10, 12, 80, 50);
+        Access::prepareSelection(controller, fixture(), selection, true);
+        auto* toolbar = Access::toolbar(controller);
+        toolbar->setScrollingScreenshotMode(true);
+        auto* palette = toolbar->palette();
+        QImage image(size, QImage::Format_RGBA8888);
+        require(!image.isNull(), "allocate a scrolling image above the pixel limit");
+        image.fill(Qt::red);
+        image.setPixelColor(size.width() - 1, size.height() - 1, Qt::blue);
+        Access::prepareScrollingSnapshot(controller, scrollingSnapshot(std::move(image), mode),
+                                         mode);
+
+        auto* split = palette->findChild<AdButton*>(
+            QStringLiteral("screenshotScrollingImageSplittingButton"));
+        auto* edit =
+            palette->findChild<AdButton*>(QStringLiteral("screenshotScrollingImageEditingButton"));
+        require(split && edit && !split->isEnabled() && !edit->isEnabled(),
+                "both scrolling image tools must be disabled above the pixel limit");
+        const auto requireFileOnly = [&] {
+            require(!palette->canActivateScreenshotShortcut(QStringLiteral("copy_to_clipboard")) &&
+                        !palette->canActivateScreenshotShortcut(QStringLiteral("pin_to_screen")) &&
+                        !palette->canActivateScreenshotShortcut(QStringLiteral("image_editing")) &&
+                        !palette->canActivateScreenshotShortcut(QStringLiteral("quick_save")) &&
+                        palette->canActivateScreenshotShortcut(QStringLiteral("save_as_file")),
+                    "only Save as file must be available on the scrolling toolbar");
+        };
+        requireFileOnly();
+        auto& commands = Access::commands(controller);
+        require(!commands.invoke(&ScreenshotToolbarCommandSink::copySelectionToClipboard) &&
+                    !commands.invoke(&ScreenshotToolbarCommandSink::pinSelectionToScreen) &&
+                    !commands.invoke(&ScreenshotToolbarCommandSink::openSelectionInImageEditor) &&
+                    !commands.invoke(&ScreenshotToolbarCommandSink::quickSaveSelection),
+                "capture command dispatch must enforce the same boundary");
+        controller.mcpCopySelectionToClipboard();
+        controller.mcpPinSelectionToScreen();
+        require(!Access::exportActive(controller), "direct copy and pin must not start exports");
+
+        const auto trim = [&](int start) {
+            bool success = false;
+            controller.mcpCommand(QStringLiteral("snow_shot_screenshot_scrolling"),
+                                  {{QStringLiteral("action"), QStringLiteral("trim")},
+                                   {QStringLiteral("start"), start},
+                                   {QStringLiteral("end"), fileOnlyExtent}},
+                                  [&](QJsonObject, QString error) { success = error.isEmpty(); });
+            require(success, "set the trim boundary in native pixels");
+        };
+        trim(1);
+        require(split->isEnabled() && edit->isEnabled() &&
+                    palette->canActivateScreenshotShortcut(QStringLiteral("copy_to_clipboard")) &&
+                    palette->canActivateScreenshotShortcut(QStringLiteral("pin_to_screen")),
+                "trimming to the pixel limit must restore the scrolling export actions");
+        trim(0);
+        require(settings.setSaveAsFileDialog(QStringLiteral("system")) &&
+                    settings.setLastManualSaveFormat(QStringLiteral("jpeg")),
+                "select the system save dialog");
+        const QString incompatible = output.filePath(name + QStringLiteral(".webp"));
+        bool nativeDialogCalled = false;
+        Access::setManualSaveDialog(controller, [&](const QString& initialPath, QString*) {
+            nativeDialogCalled = true;
+            require(QFileInfo(initialPath).suffix() == QStringLiteral("jpg"),
+                    "the system dialog must keep the compatible remembered format");
+            return incompatible;
+        });
+        require(commands.invoke(&ScreenshotToolbarCommandSink::saveSelectionToFile),
+                "open the system save dialog for the same capture");
+        waitUntil([&] { return nativeDialogCalled; }, "run the native save selection");
+        require(!Access::exportActive(controller) && !QFileInfo::exists(incompatible) &&
+                    settings.lastManualSaveFormat() == QStringLiteral("jpeg"),
+                "the chosen suffix must be validated before saving or updating preferences");
+        // A successful trim still requires the original capture to be attached.
+        trim(0);
+        require(settings.setSaveAsFileDialog(QStringLiteral("snow_shot")) &&
+                    settings.setLastManualSaveFormat(QStringLiteral("webp")),
+                "restore the Snow Shot save dialog");
+        auto layout = snow_shot::storage::ScreenshotToolbarSettings().layout(
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools);
+        const QString saveId = QStringLiteral("save-as-file");
+        for (auto& position : layout.positions)
+            position.removeAll(saveId);
+        layout.hidden.append(saveId);
+        palette->setActionToolsLayout(layout);
+        requireFileOnly();
+        auto* save = palette->findChild<AdButton*>(QStringLiteral("screenshotSaveAsFileButton"));
+        require(save && !save->isHidden() && save->isEnabled(),
+                "Save as file must be visible even with a custom toolbar that hides it");
+        require(commands.invoke(&ScreenshotToolbarCommandSink::saveSelectionToFile),
+                "large scrolling capture must open Save as file");
+        AdModal* modal = nullptr;
+        waitUntil(
+            [&] {
+                modal = controller.findChild<AdModal*>(QStringLiteral("screenshotSaveAsFileModal"));
+                return modal && modal->acceptButton()->isEnabled();
+            },
+            "a compatible save format must be selectable after loading the scrolling result");
+        auto* content = modal->contentWidget();
+        require(content->findChild<adqt::widgets::AdSelect*>(QStringLiteral("saveFormatSelect"))
+                        ->currentValue()
+                        .toString() == QStringLiteral("png"),
+                "a long screenshot must default to PNG when WebP cannot represent it");
+        content->findChild<QLineEdit*>(QStringLiteral("saveDirectoryInput"))
+            ->setText(output.path());
+        content->findChild<QLineEdit*>(QStringLiteral("saveFilenameInput"))->setText(name);
+        modal->acceptButton()->click();
+        auto* footer = modal->footerWidget();
+        auto* copyFile = footer->findChild<AdButton*>(QStringLiteral("saveCopyImageFileButton"));
+        auto* copyPath = footer->findChild<AdButton*>(QStringLiteral("saveCopyImagePathButton"));
+        auto* openFolder = footer->findChild<AdButton*>(QStringLiteral("saveOpenFolderButton"));
+        require(copyFile && copyPath && openFolder, "the save footer must provide result actions");
+        waitUntil([&] { return copyPath->isVisible() && copyPath->isEnabled(); },
+                  "the file-only save result must show path actions");
+        require(!copyFile->isEnabled() && openFolder->isEnabled(),
+                "the save result must disallow image copying and allow opening the folder");
+        modal->accept();
+        waitUntil(
+            [&] {
+                return !Access::exportActive(controller) &&
+                       ScreenshotExportCoordinator::shared().activeWorkingBytes() == 0;
+            },
+            "complete the scrolling file export");
+        const QImage saved(output.filePath(name + QStringLiteral(".png")));
+        require(saved.size() == size && saved.pixelColor(0, 0) == QColor(Qt::red) &&
+                    saved.pixelColor(size.width() - 1, size.height() - 1) == QColor(Qt::blue),
+                "Save as file must preserve the full scrolling dimensions and corner pixels");
+        storage.captureHistory().drain();
+        require(clipboard->text() == sentinel && visiblePins().size() == pinCount &&
+                    storage.captureHistory().recordsSnapshot().revision == historyRevision,
+                "saving a large scrolling result must skip clipboard, pin and history tasks");
+    }
+}
+
+void historyRejectsOversizedResultBeforeEncoding() {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotController controller;
+    constexpr QSize size(3840, 17'000);
+    static_assert(!isScrollingScreenshotFileOnly(size));
+    std::atomic_int reads = 0;
+    auto artifact = std::make_shared<ScreenshotExportArtifact>(
+        ScreenshotExportSource::fromProducer({}, [&](std::function<bool()> cancelled) {
+            ScreenshotImageRowSource rows;
+            rows.size = size;
+            rows.cancellationRequested = std::move(cancelled);
+            rows.readRows = [&](int, int, qsizetype, uchar*, qsizetype) {
+                ++reads;
+                return false;
+            };
+            return rows;
+        }));
+    Access::publishSaveHistory(controller, artifact);
+    bool ready = false;
+    require(artifact->requestRowSource(&controller, [&](ScreenshotImageRowSource rows,
+                                                        QString) { ready = rows.isValid(); }),
+            "observe the row source used to preflight history");
+    waitUntil([&] { return ready && ScreenshotExportCoordinator::shared().pendingJobCount() == 0; },
+              "finish history size admission");
+    require(reads.load() == 0,
+            "history admission must reject the result before reading any pixels");
 }
 
 void screenshotShutterSoundTiming() {
@@ -3822,6 +4042,107 @@ void scrollingMcpExportCompletesWhenSnapshotIsCancelled() {
                      .value(QStringLiteral("active"))
                      .toBool(),
             "late cached snapshot cannot revive cancelled acquisition or finish it twice");
+}
+
+void scrollingMcpSavesLargeSnapshotsFromRows() {
+    using namespace snow_shot::app::mcp;
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
+    constexpr QSize size(3840, 8 * 2160 + 1);
+    static_assert(isScrollingScreenshotFileOnly(size));
+    QImage image(size, QImage::Format_RGBA8888);
+    require(!image.isNull(), "allocate the large scrolling MCP fixture");
+    image.fill(Qt::red);
+    ScreenshotControllerTestAccess::prepareScrollingSnapshot(controller,
+                                                             scrollingSnapshot(std::move(image)));
+    bool started = false;
+    std::shared_ptr<ScreenshotExportArtifact> artifact;
+    ScreenshotMcpSession::Ports ports;
+    ports.state = [&] {
+        return started ? controller.mcpState()
+                       : QJsonObject{{QStringLiteral("capture_phase"), QStringLiteral("idle")}};
+    };
+    ports.begin = [&](const QJsonObject&, QString*) {
+        started = true;
+        return true;
+    };
+    ports.cancel = [] {};
+    ports.artifact = [&](qreal scale) {
+        artifact = controller.mcpExportArtifact(scale);
+        return artifact;
+    };
+    ScreenshotMcpSession session(std::move(ports));
+    quint64 sequence = 0;
+    const auto call = [&](const QString& method, QJsonObject params = {}) {
+        const auto state = session.state();
+        ScreenshotMcpRequest request;
+        request.connectionId = 1;
+        request.requestId = request.idempotencyKey = QString::number(++sequence);
+        request.sessionId = state.value(QStringLiteral("session_id")).toString();
+        request.expectedRevision =
+            static_cast<quint64>(state.value(QStringLiteral("revision")).toInteger());
+        request.method = method;
+        request.params = std::move(params);
+        std::optional<ScreenshotMcpResponse> response;
+        session.request(request, [&](auto value) { response = std::move(value); });
+        if (method == QStringLiteral("snow_shot_screenshot_begin") && !response)
+            session.capturePresented();
+        waitUntil([&] { return response.has_value(); }, "finish the scrolling MCP request");
+        return *response;
+    };
+    require(call(QStringLiteral("snow_shot_screenshot_begin")).ok, "start the MCP session");
+    const auto rendered = call(QStringLiteral("snow_shot_screenshot_render"));
+    require(!rendered.ok && rendered.errorCode == QStringLiteral("output_failed") && artifact,
+            "MCP render rejects a file-only scrolling image");
+
+    QTemporaryDir output(QDir(QDir::tempPath()).canonicalPath() +
+                         QStringLiteral("/mcp-scrolling-XXXXXX"));
+    require(output.isValid(), "create a scrolling MCP save directory");
+    const QString path = output.filePath(QStringLiteral("scrolling.png"));
+    const auto saved = call(QStringLiteral("snow_shot_screenshot_save"),
+                            {{QStringLiteral("path"), path},
+                             {QStringLiteral("compression_level"), QStringLiteral("low")}});
+    require(saved.ok && saved.result.value(QStringLiteral("width")).toInt() == size.width() &&
+                saved.result.value(QStringLiteral("height")).toInt() == size.height() &&
+                QImageReader(path).size() == size,
+            "MCP save writes the complete scrolling PNG after render is rejected");
+
+    std::optional<ScreenshotImageRowSource> rows;
+    require(artifact->requestRowSource(&session, [&](ScreenshotImageRowSource source,
+                                                     QString) { rows = std::move(source); }),
+            "inspect the MCP save source");
+    waitUntil([&] { return rows.has_value(); }, "receive the same source used for MCP save");
+    require(rows->isValid() && rows->size == size && rows->backingImage.isNull(),
+            "a full-size MCP save must reuse snapshot rows without a backing image");
+}
+
+void scrollingMcpPreservesExplicitOutputScale() {
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
+    const auto input = fixture();
+    ScreenshotControllerTestAccess::prepareScrollingSnapshot(controller, scrollingSnapshot(input));
+    for (const qreal scale : {0.5, 1.5}) {
+        const auto artifact = controller.mcpExportArtifact(scale);
+        const auto expected = input.size() * scale;
+        std::optional<ScreenshotImageRowSource> rows;
+        std::optional<ScreenshotExportImageResult> image;
+        require(artifact &&
+                    artifact->requestRowSource(&controller,
+                                               [&](ScreenshotImageRowSource source, QString) {
+                                                   rows = std::move(source);
+                                               }) &&
+                    artifact->requestImage(&controller,
+                                           [&](auto result) { image = std::move(result); }),
+                "request scaled rows and image from the same MCP artifact");
+        waitUntil([&] { return rows && image; }, "complete the scaled MCP requests");
+        require(rows->isValid() && rows->size == expected && image->succeeded() &&
+                    image->image.size() == expected,
+                "MCP output honors explicit downscaling and upscaling");
+    }
 }
 
 void scrollingCopyUsesHiDpiScalingWithEveryFileOption() {
@@ -5146,6 +5467,12 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         screenshotImageEditingHandoff();
         return EXIT_SUCCESS;
     }
+    if (application.arguments().contains(QStringLiteral("--large-scrolling-export-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        historyRejectsOversizedResultBeforeEncoding();
+        largeScrollingCaptureOnlyOffersSaveAsFile();
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(
             QStringLiteral("--selection-background-preferences-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
@@ -5339,6 +5666,8 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         scrollingMcpExportCompletesWhenMaterializationIsRejected();
         scrollingMcpExportCompletesWhenSnapshotIsCancelled();
+        scrollingMcpSavesLargeSnapshotsFromRows();
+        scrollingMcpPreservesExplicitOutputScale();
         return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--mcp-selection-admission-tests"))) {

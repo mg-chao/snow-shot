@@ -6,6 +6,7 @@
 #include "latestframemailbox.h"
 #include "../pinned/screenshotpintoperfinstrumentation.h"
 #include "snow_stitch_images.h"
+#include "../../image/snowimageexportlimits.h"
 #include "../../image/snowimageopacity.h"
 
 #include <QLoggingCategory>
@@ -281,6 +282,12 @@ class ScreenshotScrollingCaptureWorker final : public QObject {
             return result;
         }
 
+        if (outcome.output_width != 0 && outcome.output_height != 0 &&
+            !image_codec::supportsExportRows(outcome.output_width, outcome.output_height)) {
+            result.fatalError = true;
+            result.failureKind = CaptureFailure::Kind::OutputTooLarge;
+            return result;
+        }
         result.event = outcome.event;
         result.sourceSize =
             QSize(static_cast<int>(outcome.output_width), static_cast<int>(outcome.output_height));

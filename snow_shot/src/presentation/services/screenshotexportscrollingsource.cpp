@@ -9,7 +9,7 @@ ScreenshotExportSource::fromScrollingSnapshot(ScreenshotScrollingSnapshot snapsh
     ScreenshotExportSource source;
     if (snapshot.isValid()) {
         ScreenshotClipboardAppearance appearance;
-        appearance.rasterSize = snapshot.rowSource().size;
+        appearance.rasterSize = snapshot.pixelSize();
         // A scrolling result is an opaque, unstyled raster, just like its direct pin.
         source.m_clipboardAppearance = std::move(appearance);
     }

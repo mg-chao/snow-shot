@@ -67,12 +67,15 @@ class SaveContent final : public ImageExportEditor {
     SaveContent(AdModal* modal, std::shared_ptr<ScreenshotExportArtifact> artifact,
                 ScreenshotSaveAsFileDialog::Saved saved,
                 ScreenshotSaveAsFileDialog::BeforeWrite beforeWrite, bool retainFile,
+                ScreenshotSaveAsFileDialog::ResultActions resultActions,
                 const QDateTime& timestamp = QDateTime::currentDateTime())
         : ImageExportEditor(
-              ScreenshotSaveDialogState::initial({}, timestamp, artifact->exportContext()), true),
+              ScreenshotSaveDialogState::initial({}, timestamp, artifact->exportContext()), true,
+              true),
           m_modal(modal), m_saved(std::move(saved)), m_beforeWrite(std::move(beforeWrite)),
-          m_retainFile(retainFile), m_exportContext(artifact->exportContext()),
-          m_timestamp(timestamp) {
+          m_retainFile(retainFile),
+          m_fileOnly(resultActions == ScreenshotSaveAsFileDialog::ResultActions::FileOnly),
+          m_exportContext(artifact->exportContext()), m_timestamp(timestamp) {
         m_artifact = std::move(artifact);
         setObjectName(QStringLiteral("saveDialogContent"));
         setMinimumHeight(240);
@@ -257,6 +260,10 @@ class SaveContent final : public ImageExportEditor {
     }
 
   private:
+    void sourceSizeReady() override {
+        if (m_fileOnly && !m_state.imageValidationError().isEmpty())
+            setOutputFormat(Format::Png);
+    }
     void setPhase(Phase phase) {
         m_phase = phase;
         updatePresentation();
@@ -540,7 +547,10 @@ class SaveContent final : public ImageExportEditor {
         if (m_beforeWrite)
             m_written = m_beforeWrite();
         cancelDecode();
-        startRender();
+        if (m_deferredSave)
+            exportReady();
+        else
+            startRender();
     }
     void exportFailed(const QString& error) override {
         m_written = {};
@@ -553,35 +563,42 @@ class SaveContent final : public ImageExportEditor {
     void exportReady() override {
         if (m_saveJob.isValid())
             return;
+        const auto plan = pipeline::preflight(m_source.rows.size, m_state.output);
+        if (!plan) {
+            exportFailed(ScreenshotImageFileService::unsupportedSizeError());
+            return;
+        }
+        const auto options = plan->options;
+        const auto encoded = m_encoded && m_encoded->options == options ? m_encoded : nullptr;
+        auto output = std::make_shared<ScreenshotSaveResult::Output>(ScreenshotSaveResult::Output{
+            m_savePath, {}, {options.quality, options.compressionLevel}});
         m_saveJob = ScreenshotExportCoordinator::shared().submit(
             this, ScreenshotExportCoordinator::Priority::Foreground,
-            [encoded = m_encoded, path = m_savePath,
-             retainFile = m_retainFile](const ScreenshotExportCancellation& cancellation) {
+            [encoded, source = encoded ? pipeline::Source{} : m_source, options, output,
+             retainFile = m_retainFile, keepPixels = m_showSaveResult && !m_fileOnly](
+                const ScreenshotExportCancellation& cancellation) {
                 ScreenshotExportTaskResult result;
-                const auto cancelled = [&cancellation] {
-                    return cancellation.isCancellationRequested();
-                };
-                const auto saved =
-                    encoded->pdf
-                        ? ScreenshotImageFileService::writePdf(
-                              *encoded->pdf, path,
-                              ScreenshotPdfOptions{encoded->options.pdfPageSize,
-                                                   encoded->options.quality,
-                                                   {},
-                                                   QDateTime::currentDateTimeUtc()},
-                              cancelled, retainFile)
-                        : ScreenshotImageFileService::writeEncodedFile(
-                              encoded->path, path, encoded->options.format, cancelled, retainFile);
-                result.savedPath = saved.path;
-                result.error = saved.error;
-                result.encodedSha256 = saved.encodedSha256;
-                result.encodedByteCount = saved.encodedByteCount;
-                result.reader = saved.reader;
+                auto pixels = encoded ? encoded->pixels
+                                      : pipeline::preparePixels(source, options.size, cancellation,
+                                                                &result.error);
+                if (!pixels) {
+                    result.failureStage = ScreenshotExportFailureStage::Render;
+                    return result;
+                }
+                auto saved = pipeline::write(*pixels, options, encoded.get(), output->path,
+                                             cancellation, retainFile);
                 if (!saved.succeeded())
                     result.failureStage = ScreenshotExportFailureStage::File;
+                else if (keepPixels)
+                    output->pixels = std::move(pixels);
+                result.savedPath = std::move(saved.path);
+                result.error = std::move(saved.error);
+                result.encodedSha256 = std::move(saved.encodedSha256);
+                result.encodedByteCount = saved.encodedByteCount;
+                result.reader = std::move(saved.reader);
                 return result;
             },
-            [this](ScreenshotExportTaskResult result) {
+            [this, format = options.format, output](ScreenshotExportTaskResult result) {
                 m_saveJob = {};
                 if (closed())
                     return;
@@ -600,7 +617,7 @@ class SaveContent final : public ImageExportEditor {
                              result.encodedSha256,
                              result.encodedByteCount,
                              result.reader},
-                            m_encoded->options.format);
+                            format);
                     if (!guard || closed())
                         return;
                 }
@@ -609,14 +626,13 @@ class SaveContent final : public ImageExportEditor {
                     return;
                 }
                 showError({});
-                m_result->present(
-                    {m_lastSavedPath,
-                     m_encoded->pixels,
-                     {m_encoded->options.quality, m_encoded->options.compressionLevel}});
+                output->path = m_lastSavedPath;
+                m_result->present(std::move(*output));
                 setPhase(Phase::Result);
                 startDecode();
                 m_result->focusDefaultAction();
-            });
+            },
+            encoded ? 0 : plan->workingBytes);
         if (!m_saveJob.isValid())
             exportFailed(tr("The screenshot export queue is full"));
     }
@@ -626,6 +642,7 @@ class SaveContent final : public ImageExportEditor {
     ScreenshotSaveAsFileDialog::BeforeWrite m_beforeWrite;
     ScreenshotSaveAsFileDialog::Written m_written;
     bool m_retainFile;
+    const bool m_fileOnly;
     const bool m_showSaveResult = snow_shot::storage::ScreenshotSettings().showSaveResult();
     QString m_lastSavedPath;
     ScreenshotSaveFooter* m_footer = nullptr;
@@ -709,11 +726,14 @@ void ScreenshotSaveDialogState::setDimension(bool width, int value) {
         return;
     const double other = width ? double(value) * sourceSize.height() / sourceSize.width()
                                : double(value) * sourceSize.width() / sourceSize.height();
-    const int dimension = qRound(std::clamp(other, 1.0, 1000000.0));
+    const int dimension = qRound(std::clamp(other, 1.0, double(maximumDimension())));
     if (width)
         output.size.setHeight(dimension);
     else
         output.size.setWidth(dimension);
+}
+int ScreenshotSaveDialogState::maximumDimension() const {
+    return std::max({1000000, sourceSize.width(), sourceSize.height()});
 }
 QString ScreenshotSaveDialogState::validationError() const {
     if (directory.trimmed().isEmpty() || !QDir::isAbsolutePath(directory.trimmed()))
@@ -732,13 +752,9 @@ QString ScreenshotSaveDialogState::validationError() const {
     return imageValidationError();
 }
 QString ScreenshotSaveDialogState::imageValidationError() const {
-    const QSize limits = pipeline::encoderLimits(output.format);
-    if (output.size.isEmpty() || output.size.width() > limits.width() ||
-        output.size.height() > limits.height() ||
-        qint64(output.size.width()) * output.size.height() > qint64{2} * 1024 * 1024 * 1024)
-        return QCoreApplication::translate("ScreenshotSaveAsFileDialog",
-                                           "The dimensions are not supported by this image format");
-    return {};
+    return pipeline::preflight(sourceSize, output)
+               ? QString{}
+               : ScreenshotImageFileService::unsupportedSizeError();
 }
 QString ScreenshotSaveDialogState::outputPath() const {
     return QDir(directory.trimmed())
@@ -750,7 +766,7 @@ bool ScreenshotSaveAsFileDialog::open(QObject* lifetime, QWidget* owner,
                                       std::shared_ptr<ScreenshotExportArtifact> source, Saved saved,
                                       Finished finished, QWidget* stackingOwner,
                                       Qt::WindowModality modality, BeforeWrite beforeWrite,
-                                      bool retainFile) {
+                                      bool retainFile, ResultActions resultActions) {
     if (!lifetime || !owner || !source || !source->isValid())
         return false;
     const QPointer<QWidget> stackingWindow(
@@ -765,7 +781,7 @@ bool ScreenshotSaveAsFileDialog::open(QObject* lifetime, QWidget* owner,
     const QRect available = owner->screen()->availableGeometry();
     modal->setPreferredWidth(std::min(1080, available.width() - 40));
     auto* content = new SaveContent(modal, std::move(source), std::move(saved),
-                                    std::move(beforeWrite), retainFile);
+                                    std::move(beforeWrite), retainFile, resultActions);
     modal->setContentWidget(content);
     QObject::connect(modal, &AdModal::closeRequested, content,
                      [modal, content](AdModal::CloseReason reason) {

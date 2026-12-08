@@ -1,8 +1,13 @@
 #pragma once
 
 #include "codec_registry.h"
+#include <limits>
 
 namespace snow::image::internal {
+
+inline constexpr std::uint32_t kBmpHeaderBytes = 14U + 124U;
+inline constexpr std::uint64_t kBmpMaximumPixels =
+    (std::numeric_limits<std::uint32_t>::max() - kBmpHeaderBytes) / 4U;
 
 class BmpCodec final : public Codec {
   public:

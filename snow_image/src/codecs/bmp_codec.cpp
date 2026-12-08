@@ -215,28 +215,28 @@ Result<ImageView> first_frame_view(const Document& document) {
 template <typename ReadRow>
 Result<void> write_bmp_rows(const ImageView& view, const Output& output, ReadRow read_row,
                             std::stop_token stop) {
-    const std::uint64_t row_bytes64 = static_cast<std::uint64_t>(view.width) * 4U;
-    const std::uint64_t image_bytes64 = row_bytes64 * view.height;
-    constexpr std::uint32_t kHeaderBytes = 14U + 124U;
-    if (image_bytes64 > std::numeric_limits<std::uint32_t>::max() - kHeaderBytes) {
+    const std::uint64_t pixels = static_cast<std::uint64_t>(view.width) * view.height;
+    if (pixels > kBmpMaximumPixels) {
         return Status::error(ErrorCode::limit_exceeded, "BMP output exceeds the format size limit.",
                              "snow BMP");
     }
+    const std::uint64_t row_bytes64 = static_cast<std::uint64_t>(view.width) * 4U;
+    const auto image_bytes = static_cast<std::uint32_t>(pixels * 4U);
     std::vector<std::byte> header;
-    header.reserve(kHeaderBytes);
+    header.reserve(kBmpHeaderBytes);
     header.push_back(std::byte{'B'});
     header.push_back(std::byte{'M'});
-    append_u32(header, kHeaderBytes + static_cast<std::uint32_t>(image_bytes64));
+    append_u32(header, kBmpHeaderBytes + image_bytes);
     append_u16(header, 0);
     append_u16(header, 0);
-    append_u32(header, kHeaderBytes);
+    append_u32(header, kBmpHeaderBytes);
     append_u32(header, 124);
     append_i32(header, static_cast<std::int32_t>(view.width));
     append_i32(header, -static_cast<std::int32_t>(view.height));
     append_u16(header, 1);
     append_u16(header, 32);
     append_u32(header, kBiBitfields);
-    append_u32(header, static_cast<std::uint32_t>(image_bytes64));
+    append_u32(header, image_bytes);
     append_i32(header, 2835);
     append_i32(header, 2835);
     append_u32(header, 0);
@@ -246,7 +246,7 @@ Result<void> write_bmp_rows(const ImageView& view, const Output& output, ReadRow
     append_u32(header, 0x000000FFU);
     append_u32(header, 0xFF000000U);
     append_u32(header, 0x73524742U);
-    header.resize(kHeaderBytes, std::byte{0});
+    header.resize(kBmpHeaderBytes, std::byte{0});
     Result<void> status = output.sink->write(header);
     if (!status)
         return status.error();

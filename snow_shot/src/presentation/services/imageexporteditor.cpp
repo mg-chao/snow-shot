@@ -39,7 +39,12 @@ using Format = ScreenshotImageFileFormat;
 
 constexpr int kSaveFormContentWidth = 328;
 constexpr int kAspectRatioLockButtonSize = 32;
-constexpr int kMaximumDimension = 1000000;
+constexpr qint64 kLivePreviewMaximumPixels = qint64{7680} * 4320;
+constexpr qint64 kLivePreviewMaximumWorkingBytes = qint64{1} << 30;
+
+bool exceedsLivePreviewPixelLimit(QSize size) {
+    return qint64(size.width()) * size.height() > kLivePreviewMaximumPixels;
+}
 
 constexpr std::array<Format, 8> kFormats{
     Format::Png, Format::Jpeg, Format::Bmp,  Format::Webp,
@@ -75,8 +80,10 @@ void configureExportOptionsForm(AdForm* form) {
 
 } // namespace
 
-ImageExportEditor::ImageExportEditor(ScreenshotSaveDialogState state, bool includePdf)
-    : m_state(std::move(state)), m_includePdf(includePdf) {
+ImageExportEditor::ImageExportEditor(ScreenshotSaveDialogState state, bool includePdf,
+                                     bool deferLargePreviews)
+    : m_state(std::move(state)), m_includePdf(includePdf),
+      m_deferLargePreviews(deferLargePreviews) {
     m_renderTimer.setSingleShot(true);
     m_renderTimer.setInterval(100);
     connect(&m_renderTimer, &QTimer::timeout, this, [this] { startRender(); });
@@ -89,6 +96,14 @@ ImageExportEditor::ImageExportEditor(ScreenshotSaveDialogState state, bool inclu
     layout->setSpacing(20);
     m_preview = new ScreenshotSavePreviewCanvas(this);
     layout->addWidget(m_preview, 1);
+    if (m_deferLargePreviews) {
+        m_previewDisabled = new QLabel(this);
+        m_previewDisabled->setObjectName(QStringLiteral("savePreviewDisabled"));
+        m_previewDisabled->setAlignment(Qt::AlignCenter);
+        m_previewDisabled->setWordWrap(true);
+        layout->addWidget(m_previewDisabled, 1);
+        m_previewDisabled->hide();
+    }
     m_outputDescription = new QLabel(this);
     m_outputDescription->setObjectName(QStringLiteral("saveOutputDescription"));
     m_outputDescription->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -219,6 +234,8 @@ void ImageExportEditor::initializeControls() {
 }
 
 void ImageExportEditor::retranslateControls() {
+    if (m_previewDisabled)
+        m_previewDisabled->setText(tr("Preview disabled for large images"));
     m_lock->setToolTip(tr("Lock aspect ratio"));
     m_lock->setAccessibleName(m_lock->toolTip());
     m_format->setAccessibleName(tr("Image format"));
@@ -277,7 +294,7 @@ AdInputNumber* ImageExportEditor::number(const char* name) {
     input->setObjectName(QString::fromLatin1(name));
     input->setDecimals(0);
     input->setKeyboardTracking(false);
-    input->setRange(0, kMaximumDimension);
+    input->setRange(0, m_state.maximumDimension());
     input->setSingleStep(1);
     input->setStepButtonLayout(AdInputNumber::StepButtonLayout::Compact);
     input->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -425,11 +442,13 @@ void ImageExportEditor::commitDimensionEdit() {
 }
 
 void ImageExportEditor::syncDimensionInputs(bool preserveEmpty) {
-    const auto sync = [this, preserveEmpty](AdInputNumber* input, int pixels, int source) {
+    const int maximumDimension = m_state.maximumDimension();
+    const auto sync = [this, preserveEmpty, maximumDimension](AdInputNumber* input, int pixels,
+                                                              int source) {
         const QSignalBlocker blocker(input);
         const bool empty = preserveEmpty && !input->hasValue();
-        input->setRange(0, m_percentage && source > 0 ? 100.0 * kMaximumDimension / source
-                                                      : kMaximumDimension);
+        input->setRange(0, m_percentage && source > 0 ? 100.0 * maximumDimension / source
+                                                      : maximumDimension);
         input->setSuffixText(m_percentage ? QStringLiteral("%") : QString());
         if (empty)
             input->clear();
@@ -445,10 +464,8 @@ void ImageExportEditor::dimensionChanged(bool width, double value) {
     const QSignalBlocker widthBlock(m_width);
     const QSignalBlocker heightBlock(m_height);
     if (m_percentage) {
-        const auto pixels = [value](int source) {
-            return value > 0
-                       ? qRound(std::clamp(value * source / 100.0, 1.0, double(kMaximumDimension)))
-                       : 0;
+        const auto pixels = [value, limit = double(m_state.maximumDimension())](int source) {
+            return value > 0 ? qRound(std::clamp(value * source / 100.0, 1.0, limit)) : 0;
         };
         if (width)
             m_state.output.size.setWidth(pixels(m_state.sourceSize.width()));
@@ -483,18 +500,26 @@ void ImageExportEditor::updateControls() {
 
 void ImageExportEditor::changed() {
     m_state.output.pdfTitle = QFileInfo(m_state.outputPath()).completeBaseName();
-    m_preview->setPdfLayout(
-        m_state.output.format == Format::Pdf
-            ? screenshot_pdf::layout(m_state.output.size, m_state.output.pdfPageSize)
-            : screenshot_pdf::Layout{});
     updateControls();
     if (m_phase != Phase::Editing || !m_source.rows.isValid())
         return;
+    const auto plan = pipeline::preflight(m_state.sourceSize, m_state.output);
+    m_deferredSave =
+        m_deferLargePreviews && (exceedsLivePreviewPixelLimit(m_state.sourceSize) ||
+                                 exceedsLivePreviewPixelLimit(m_state.output.size) ||
+                                 (plan && plan->workingBytes > kLivePreviewMaximumWorkingBytes));
+    if (m_previewDisabled) {
+        m_previewDisabled->setVisible(m_deferredSave);
+        m_preview->setVisible(!m_deferredSave);
+    }
+    if (!m_deferredSave) {
+        m_preview->setPdfLayout(
+            m_state.output.format == Format::Pdf
+                ? screenshot_pdf::layout(m_state.output.size, m_state.output.pdfPageSize)
+                : screenshot_pdf::Layout{});
+    }
     validateFields();
-    const QString error = m_state.imageValidationError();
-    const auto options = error.isEmpty()
-                             ? std::make_optional(pipeline::normalizedOptions(m_state.output))
-                             : std::nullopt;
+    const auto options = plan && !m_deferredSave ? std::make_optional(plan->options) : std::nullopt;
     if (options && options == m_requestedOptions)
         return;
     m_requestedOptions = options;
@@ -504,7 +529,7 @@ void ImageExportEditor::changed() {
     m_job.cancel();
     m_renderGeneration.reset();
     cancelDecode();
-    showError(error);
+    showError(plan ? QString{} : ScreenshotImageFileService::unsupportedSizeError());
     if (!options) {
         m_preview->setBusy(false);
         return;
@@ -567,6 +592,12 @@ void ImageExportEditor::renderPrepared(quint64 generation,
                                        snow_shot::storage::PreparedPngImage png) {
     const auto prepared =
         m_preparedPixels && m_preparedPixels->size == options.size ? m_preparedPixels : nullptr;
+    const auto plan = pipeline::preflight(m_source.rows.size, options, bool(prepared));
+    if (!plan) {
+        m_renderGeneration.reset();
+        exportFailed(ScreenshotImageFileService::unsupportedSizeError());
+        return;
+    }
     auto encoded = std::make_shared<std::shared_ptr<pipeline::Encoded>>();
     m_job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Foreground,
@@ -604,9 +635,7 @@ void ImageExportEditor::renderPrepared(quint64 generation,
             if (generation == m_generation)
                 startRender();
         },
-        screenshot_export_memory::resizedEncodingWorkingBytes(
-            m_source.rows.size, options.size, options.format,
-            {options.quality, options.compressionLevel}, bool(prepared)));
+        plan->workingBytes);
     if (!m_job.isValid()) {
         m_renderGeneration.reset();
         exportFailed(tr("The screenshot export queue is full"));
@@ -632,7 +661,7 @@ void ImageExportEditor::publishPreview(QImage image, const ScreenshotSaveExportO
 }
 
 void ImageExportEditor::startDecode() {
-    if (closed() || saving() || !m_encoded || !m_requestedOptions ||
+    if (closed() || saving() || m_deferredSave || !m_encoded || !m_requestedOptions ||
         m_encoded->options != *m_requestedOptions)
         return;
     if (m_renderedPreviewOptions &&
@@ -708,6 +737,12 @@ void ImageExportEditor::loadSource(std::shared_ptr<ScreenshotExportArtifact> art
                 sourceFailed(error);
                 return;
             }
+            if (m_deferLargePreviews && exceedsLivePreviewPixelLimit(rows.size)) {
+                const auto alpha = rows.isKnownOpaque ? snow::image::AlphaContent::opaque
+                                                      : snow::image::AlphaContent::non_opaque;
+                setPreparedSource(artifact, {std::move(rows), {}, alpha});
+                return;
+            }
             auto result = std::make_shared<pipeline::Source>();
             m_sourceJob = ScreenshotExportCoordinator::shared().submit(
                 this, ScreenshotExportCoordinator::Priority::Foreground,
@@ -753,16 +788,26 @@ void ImageExportEditor::setPreparedSource(std::shared_ptr<ScreenshotExportArtifa
     m_source = std::move(source);
     m_state.sourceSize = m_source.rows.size;
     m_state.output.size = m_state.sourceSize;
+    sourceSizeReady();
     syncDimensionInputs();
     updatePresentation();
-    m_preview->setSource(m_source.preview, m_state.sourceSize,
-                         [rows = m_source.rows](QRect region,
-                                                const ScreenshotExportCancellation& cancellation,
-                                                QString* error) {
-                             return pipeline::readRegion(rows, region, cancellation, error);
-                         });
-    m_preview->setOutput(m_source.preview, m_state.sourceSize);
+    if (!m_source.preview.isNull()) {
+        m_preview->setSource(
+            m_source.preview, m_state.sourceSize,
+            [rows = m_source.rows](QRect region, const ScreenshotExportCancellation& cancellation,
+                                   QString* error) {
+                return pipeline::readRegion(rows, region, cancellation, error);
+            });
+        m_preview->setOutput(m_source.preview, m_state.sourceSize);
+    }
     changed();
+}
+
+void ImageExportEditor::setOutputFormat(ScreenshotImageFileFormat format) {
+    const QSignalBlocker blocker(m_format);
+    m_state.output.format = format;
+    m_format->setCurrentValue(ScreenshotImageFileService::formatKey(format));
+    applyRememberedFormatOptions();
 }
 
 void ImageExportEditor::sourceFailed(const QString& error) {

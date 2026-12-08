@@ -204,7 +204,8 @@ bool parseImage(const QJsonObject& object, const QString& file, QSize* size, qin
         !integer(object.value(QStringLiteral("width")), 1, kMaximumPixelsPerImage, &width) ||
         !integer(object.value(QStringLiteral("height")), 1, kMaximumPixelsPerImage, &height) ||
         !integer(object.value(QStringLiteral("encoded_bytes")), 1, kMaximumStoredBytes, bytes) ||
-        width * height > kMaximumPixelsPerImage ||
+        !CaptureHistoryRepository::supportsImageSize(
+            QSize(static_cast<int>(width), static_cast<int>(height))) ||
         *pixels > kMaximumPixelsPerRecord - width * height) {
         return false;
     }
@@ -501,7 +502,7 @@ bool encodeDraft(const CaptureHistoryDraft& draft, qint64 quota, EncodedDraft* r
     const auto addImage = [&](const QSize& size, const QString& name,
                               const std::function<QByteArray()>& encode) -> qint64 {
         const qint64 count = static_cast<qint64>(size.width()) * size.height();
-        if (size.isEmpty() || count > kMaximumPixelsPerImage ||
+        if (!CaptureHistoryRepository::supportsImageSize(size) ||
             pixels > kMaximumPixelsPerRecord - count) {
             return 0;
         }
@@ -601,6 +602,10 @@ void sortRecords(QVector<StoredRecord>& records) {
     });
 }
 } // namespace
+
+bool CaptureHistoryRepository::supportsImageSize(QSize size) {
+    return !size.isEmpty() && qint64(size.width()) * size.height() <= kMaximumPixelsPerImage;
+}
 
 class CaptureHistoryRepositoryImpl final : public CaptureHistoryRepository {
   public:

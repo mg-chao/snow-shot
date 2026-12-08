@@ -813,8 +813,13 @@ void stateRules(const QTemporaryDir& temp) {
     state.output.size = QSize(0, 100);
     require(!state.validationError().isEmpty(), "zero dimensions must fail");
     state.output.format = Format::Webp;
-    state.output.size = QSize(pipeline::encoderLimits(Format::Webp).width() + 1, 100);
+    state.output.size = QSize(16'384, 100);
     require(!state.imageValidationError().isEmpty(), "encoder-limit dimensions must fail");
+    require(ScreenshotImageFileService::supportsSize(QSize(32'768, 32'767), Format::Bmp) &&
+                !ScreenshotImageFileService::supportsSize(QSize(32'768, 32'768), Format::Bmp) &&
+                ScreenshotImageFileService::supportsSize(QSize(65'500, 128), Format::Jpeg) &&
+                !ScreenshotImageFileService::supportsSize(QSize(65'501, 128), Format::Jpeg),
+            "save validation uses the codec's BMP file-size and JPEG axis limits");
     state.output.size = QSize(160, 100);
     state.filename = QStringLiteral("CON.png");
     require(!state.validationError().isEmpty() && state.imageValidationError().isEmpty(),
@@ -3267,6 +3272,123 @@ void oversizedManualPngStreamsWithoutPopulatingCache(QWidget& owner, const QTemp
     flush();
 }
 
+void largeInputsDeferPreviewAndEncoding(QWidget& owner, const QTemporaryDir& temp) {
+    const storage::ScreenshotSettings settings;
+    require(settings.setLastManualSaveState(QStringLiteral("png"), {}) &&
+                settings.setShowSaveResult(false),
+            "large save dialog settings could not be set");
+    auto reads = std::make_shared<std::atomic_int>();
+    const auto rejectReads = std::make_shared<std::atomic_bool>();
+    const auto open = [&](QSize size, ScreenshotSaveAsFileDialog::Saved saved = {}) {
+        ScreenshotImageRowSource rows;
+        rows.size = size;
+        rows.isKnownOpaque = true;
+        rows.previewImage = fixture();
+        rows.readRows = [size, reads, rejectReads](int, int count, qsizetype stride,
+                                                   uchar* destination, qsizetype) {
+            ++*reads;
+            if (rejectReads->load())
+                return false;
+            for (int y = 0; y < count; ++y)
+                std::memset(destination + y * stride, 0xff, size_t(size.width()) * 4);
+            return true;
+        };
+        auto artifact = std::make_shared<ScreenshotExportArtifact>(
+            ScreenshotExportSource::fromProducer({}, [rows](std::function<bool()> cancelled) {
+                auto result = rows;
+                result.cancellationRequested = std::move(cancelled);
+                return result;
+            }));
+        require(ScreenshotSaveAsFileDialog::open(&owner, &owner, artifact, std::move(saved)),
+                "large row-backed dialog could not open");
+        return child<AdModal>(&owner, "screenshotSaveAsFileModal");
+    };
+
+    auto* modal = open({7680, 4320});
+    processUntil([&] { return modal->contentWidget()->property("previewGeneration").isValid(); });
+    require(reads->load() > 0 &&
+                child<QLabel>(modal->contentWidget(), "savePreviewDisabled")->isHidden(),
+            "exactly 8K must still render and encode the preview");
+    modal->reject();
+    flush();
+    reads = std::make_shared<std::atomic_int>();
+
+    constexpr QSize captureCap(3840, 2160 * 512);
+    modal = open(captureCap);
+    auto* content = modal->contentWidget();
+    processUntil([&] { return !child<QLabel>(content, "savePreviewDisabled")->isHidden(); });
+    require(child<AdInputNumber>(content, "saveHeightInput")->value() == captureCap.height() &&
+                modal->acceptButton()->isEnabled() && reads->load() == 0,
+            "the stitcher cap must be a valid full-size PNG without reading source rows");
+    modal->reject();
+    flush();
+    require(reads->load() == 0, "cancelling a large export must not read any rows");
+
+    modal = open({320, 180});
+    content = modal->contentWidget();
+    processUntil([&] { return content->property("previewGeneration").isValid(); });
+    const auto generation = content->property("previewGeneration").toULongLong();
+    const int initialReads = reads->load();
+    auto* width = child<AdInputNumber>(content, "saveWidthInput");
+    auto* previewDisabled = child<QLabel>(content, "savePreviewDisabled");
+    width->setValue(30'000);
+    flush();
+    require(!previewDisabled->isHidden() && modal->acceptButton()->isEnabled() &&
+                reads->load() == initialReads,
+            "an oversized output defers encoding even for a small source");
+    width->setValue(640);
+    processUntil([&] { return content->property("previewGeneration").toULongLong() > generation; });
+    require(previewDisabled->isHidden(), "reducing the output restores live preview");
+    modal->reject();
+    flush();
+    reads = std::make_shared<std::atomic_int>();
+
+    QString savedPath;
+    modal = open({7680, 4321}, [&](const QString& path) { savedPath = path; });
+    content = modal->contentWidget();
+    processUntil([&] { return !child<QLabel>(content, "savePreviewDisabled")->isHidden(); });
+    child<AdLineEdit>(content, "saveDirectoryInput")->setText(temp.path());
+    child<AdLineEdit>(content, "saveFilenameInput")->setText(QStringLiteral("deferred-save"));
+    child<AdInputNumber>(content, "saveWidthInput")->setValue(64);
+    child<AdSelect>(content, "saveFormatSelect")->setCurrentValue(QStringLiteral("bmp"));
+    const QString destination = temp.filePath(QStringLiteral("deferred-save.bmp"));
+    QFile existing(destination);
+    require(existing.open(QIODevice::WriteOnly) && existing.write("original") == 8,
+            "overwrite fixture must be writable");
+    existing.close();
+
+    const auto confirmOverwrite = [&](bool replace) {
+        modal->acceptButton()->click();
+        auto* confirmation = child<AdModal>(content, "saveOverwriteModal");
+        if (replace)
+            confirmation->acceptButton()->click();
+        else
+            confirmation->rejectButton()->click();
+        flush();
+    };
+    confirmOverwrite(false);
+    require(reads->load() == 0 && !content->property("encodedGeneration").isValid() &&
+                !content->property("previewGeneration").isValid() &&
+                QFileInfo(destination).size() == 8,
+            "editing a large export and declining overwrite must leave the source and file alone");
+
+    rejectReads->store(true);
+    confirmOverwrite(true);
+    processUntil([&] { return reads->load() > 0 && modal->acceptButton()->isEnabled(); });
+    require(!child<QLabel>(content, "saveErrorLabel")->text().isEmpty() &&
+                QFileInfo(destination).size() == 8 && savedPath.isEmpty(),
+            "a failed deferred save must report the failure and preserve the existing file");
+
+    rejectReads->store(false);
+    confirmOverwrite(true);
+    processUntil([&] { return !savedPath.isEmpty(); });
+    const QImage saved(savedPath);
+    require(savedPath == destination && saved.size() == QSize(64, 36) &&
+                saved.pixelColor(0, 0) == QColor(Qt::white),
+            "a retry must save the latest dimensions and format using the source pixels");
+    flush();
+}
+
 void obsoleteSharedPngDoesNotBlockCurrentPreview(QWidget& owner) {
     const storage::ScreenshotSettings settings;
     require(
@@ -3816,6 +3938,7 @@ int main(int argc, char* argv[]) {
             debouncedPreviewEdits(owner);
             boundedCanvasNativeDetail(owner);
             oversizedManualPngStreamsWithoutPopulatingCache(owner, temp);
+            largeInputsDeferPreviewAndEncoding(owner, temp);
             obsoleteSharedPngDoesNotBlockCurrentPreview(owner);
             optimizedPipelineBehavior(owner);
             unbackedExactPreviewRetainsPixels(owner);
@@ -3898,6 +4021,7 @@ int main(int argc, char* argv[]) {
         shortcutWrappingAndLanguageChange(owner, temp);
         rowBackedDialogAndStalePreview(owner, temp);
         oversizedManualPngStreamsWithoutPopulatingCache(owner, temp);
+        largeInputsDeferPreviewAndEncoding(owner, temp);
         obsoleteSharedPngDoesNotBlockCurrentPreview(owner);
         optimizedPipelineBehavior(owner);
         unbackedExactPreviewRetainsPixels(owner);

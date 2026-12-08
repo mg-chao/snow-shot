@@ -26,6 +26,7 @@ class ScreenshotSaveResult final : public QObject {
   public:
     struct Output {
         QString path;
+        // File-only captures omit pixels so the result offers path and folder actions.
         std::shared_ptr<const screenshot_save_export::PreparedPixels> pixels;
         ScreenshotImageEncodingOptions encoding;
     };

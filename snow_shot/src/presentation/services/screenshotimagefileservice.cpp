@@ -1,6 +1,7 @@
 #include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "screenshotexportfiletransfer_p.h"
 
+#include "snowimageexportlimits.h"
 #include "snowimageqtcodec.h"
 #include "snow_shot/storage/exportfilename.h"
 #include "snow_shot/storage/timevariables.h"
@@ -536,6 +537,29 @@ ScreenshotImageFileService::formatForDialogSelection(const QString& path,
     return ScreenshotImageFileFormat::Png;
 }
 
+bool ScreenshotImageFileService::supportsSize(QSize size, ScreenshotImageFileFormat format) {
+    using namespace snow_shot::image_codec;
+    if (size.isEmpty())
+        return false;
+    const auto width = static_cast<std::uint32_t>(size.width());
+    const auto height = static_cast<std::uint32_t>(size.height());
+    if (!supportsExportRows(width, height) ||
+        (format != ScreenshotImageFileFormat::Png &&
+         std::uint64_t{width} * height > kMaximumMaterializedExportPixels))
+        return false;
+    if (format == ScreenshotImageFileFormat::Pdf) {
+        constexpr snow::image::EncoderLimits pdfLimits{1'000'000, 1'000'000, 1};
+        return pdfLimits.supports_dimensions(width, height);
+    }
+    const auto info = encoderInfo(snowImageFormat(format));
+    return info && info->limits.supports_dimensions(width, height);
+}
+
+QString ScreenshotImageFileService::unsupportedSizeError() {
+    return QCoreApplication::translate("ScreenshotSaveAsFileDialog",
+                                       "The dimensions are not supported by this image format");
+}
+
 ScreenshotImageFileSaveResult
 ScreenshotImageFileService::writeEncodedFile(const QString& encodedFile, const QString& path,
                                              ScreenshotImageFileFormat format,
@@ -625,6 +649,8 @@ ScreenshotImageFileService::write(const QImage& image, const QString& path,
                 QCoreApplication::translate("ScreenshotImageFileService",
                                             "The screenshot image is empty")};
     }
+    if (!supportsSize(image.size(), format))
+        return {{}, unsupportedSizeError()};
     const QString outputPath = normalizedPath(path, format);
     if (outputPath.isEmpty()) {
         return {{},
@@ -689,6 +715,8 @@ ScreenshotImageFileService::write(const ScreenshotImageRowSource& source, const 
                 QCoreApplication::translate("ScreenshotImageFileService",
                                             "The screenshot image source is empty")};
     }
+    if (!supportsSize(source.size, format))
+        return {{}, unsupportedSizeError()};
     const QString outputPath = normalizedPath(path, format);
     if (outputPath.isEmpty()) {
         return {{},

@@ -178,8 +178,7 @@ std::optional<ScreenshotImageRowSource> cachedScaledOutputRows(const ScreenshotI
     return result;
 }
 
-ScreenshotImageRowSource scaledOutputRows(ScreenshotImageRowSource rows, qreal scale) {
-    const QSize size = screenshotHiDpiImageSize(rows.size, scale);
+ScreenshotImageRowSource scaledOutputRows(ScreenshotImageRowSource rows, QSize size) {
     if (!rows.isValid() || size.isEmpty())
         return {};
     if (size == rows.size)
@@ -240,7 +239,8 @@ QImage scaledOutputImage(QImage image, qreal scale,
 void ScreenshotExportSource::prepareOutputScale() {
     if (m_outputScale == 1.0)
         return;
-    if (!std::isfinite(m_outputScale) || m_outputScale <= 0.0 || m_outputScale > 1.0) {
+    if (!std::isfinite(m_outputScale) || m_outputScale <= 0.0 ||
+        (m_outputScale > 1.0 && !m_rowSourceLoader)) {
         m_imageLoader = {};
         m_imageProducer = {};
         m_rowSourceFactory = {};
@@ -250,6 +250,8 @@ void ScreenshotExportSource::prepareOutputScale() {
     const qreal scale = m_outputScale;
     if (!m_encodingCacheKey.isEmpty())
         m_encodingCacheKey += QByteArrayLiteral("/scale/") + QByteArray::number(scale, 'g', 17);
+    if (m_rowSourceLoader)
+        return;
     auto prepare = std::move(m_loadedImagePreparation);
     m_loadedImagePreparation = [prepare, scale](QImage image,
                                                 const ScreenshotExportCancellation& cancellation) {
@@ -299,6 +301,14 @@ ScreenshotExportSource::fromArtifact(std::shared_ptr<ScreenshotExportArtifact> a
     source.m_rowSourceLoader = [artifact = std::move(artifact)](QObject* receiver, auto complete) {
         return artifact->requestRowSource(receiver, std::move(complete));
     };
+    return source;
+}
+
+ScreenshotExportSource ScreenshotExportSource::fromRowSourceLoader(RowSourceLoader loader,
+                                                                   qint64 maximumImagePixels) {
+    ScreenshotExportSource source;
+    source.m_rowSourceLoader = std::move(loader);
+    source.m_maximumImagePixels = maximumImagePixels;
     return source;
 }
 
@@ -817,7 +827,10 @@ void ScreenshotExportArtifact::startRowSource() {
 
 void ScreenshotExportArtifact::prepareScaledRowSource(ScreenshotImageRowSource source) {
     const qreal scale = m_impl->source.m_outputScale;
-    const QSize size = screenshotHiDpiImageSize(source.size, scale);
+    QSize size = screenshotHiDpiImageSize(source.size, scale);
+    if (scale > 1.0 && source.size.width() * scale <= std::numeric_limits<int>::max() &&
+        source.size.height() * scale <= std::numeric_limits<int>::max())
+        size = source.size * scale;
     if (source.size == size) {
         completeRowSource(std::move(source), {});
         return;
@@ -829,20 +842,22 @@ void ScreenshotExportArtifact::prepareScaledRowSource(ScreenshotImageRowSource s
         !screenshot_pinned_render::addBytes(workingBytes, resize->retainedBytes) ||
         !screenshot_pinned_render::addBytes(workingBytes, resize->scratchBytes) ||
         (*raster <= kMaximumScaledOutputCacheBytes &&
-         !screenshot_pinned_render::addBytes(workingBytes, *raster)))
-        workingBytes = std::numeric_limits<qint64>::max();
+         !screenshot_pinned_render::addBytes(workingBytes, *raster))) {
+        completeRowSource({}, QCoreApplication::translate("ScreenshotExportArtifact",
+                                                          "Image source unavailable"));
+        return;
+    }
     // Factory dimensions are only known after acquisition. Admit the complete bounded resize
     // working set before allocating pixels, including sources without a private reservation hook.
     auto rows = std::make_shared<ScreenshotImageRowSource>();
     const QPointer<ScreenshotExportArtifact> guarded(this);
     auto job = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Foreground,
-        [source = std::move(source), rows,
-         scale](const ScreenshotExportCancellation& cancellation) {
+        [source = std::move(source), rows, size](const ScreenshotExportCancellation& cancellation) {
             *rows = scaledOutputRows(
                 withCancellation(source,
                                  [cancellation] { return cancellation.isCancellationRequested(); }),
-                scale);
+                size);
             return rows->isValid() ? ScreenshotExportTaskResult{}
                                    : ScreenshotExportTaskResult::failure(
                                          cancellation.isCancellationRequested()
@@ -949,6 +964,14 @@ void ScreenshotExportArtifact::startImage() {
                     return;
                 if (!rows.isValid()) {
                     guarded->completeImage({{}, std::move(error)});
+                    return;
+                }
+                const auto limit = guarded->m_impl->source.m_maximumImagePixels;
+                if (limit && qint64(rows.size.width()) * rows.size.height() > *limit) {
+                    guarded->completeImage({{},
+                                            QCoreApplication::translate(
+                                                "ScreenshotSaveAsFileDialog",
+                                                "The image dimensions exceed the export limit")});
                     return;
                 }
                 if (!rows.backingImage.isNull()) {
@@ -1829,6 +1852,10 @@ bool ScreenshotExportArtifact::requestFileSource(ScreenshotImageFileFormat forma
             return;
         if (!error.isEmpty()) {
             callback({}, std::move(error));
+            return;
+        }
+        if (!ScreenshotImageFileService::supportsSize(rows.size, format)) {
+            callback({}, ScreenshotImageFileService::unsupportedSizeError());
             return;
         }
         // BMP performs only row packing. Spooling an uncompressed raster larger

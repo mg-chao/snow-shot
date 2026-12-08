@@ -15,6 +15,9 @@ class ScreenshotScrollingSnapshot final {
 
     [[nodiscard]] static ScreenshotScrollingSnapshot adoptNative(void* snapshot, QSize size);
     [[nodiscard]] bool isValid() const;
+    [[nodiscard]] QSize pixelSize() const {
+        return m_size;
+    }
     [[nodiscard]] ScreenshotImageRowSource
     rowSource(std::function<bool()> cancellationRequested = {}) const;
     [[nodiscard]] QImage materialize(std::function<bool()> cancellationRequested = {}) const;

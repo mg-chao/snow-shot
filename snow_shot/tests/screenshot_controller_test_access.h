@@ -3,6 +3,7 @@
 
 #include "snow_shot/app/edition.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/screenshotscrollingtypes.h"
 #include <QImage>
 #include <functional>
 #include <memory>
@@ -17,6 +18,7 @@ class ScreenshotInteractionState;
 class ScreenshotIntelligentSelectionModel;
 class SnowCanvasRuntime;
 class ScreenshotToolbarCommandSink;
+class ScreenshotToolbarWindow;
 class ScreenshotScrollingCaptureController;
 class ScreenshotScrollingSnapshot;
 class ScreenshotHistoryService;
@@ -42,8 +44,14 @@ class DirectCaptureControllerTestAccess {
 } // namespace snow_shot::presentation
 
 // Implemented only in test builds, where the controller's private implementation is complete.
+class ScreenshotExportArtifact;
+
 class ScreenshotControllerTestAccess {
   public:
+    static void setManualSaveDialog(ScreenshotController& controller,
+                                    std::function<QString(const QString&, QString*)> choose);
+    static void publishSaveHistory(ScreenshotController& controller,
+                                   std::shared_ptr<ScreenshotExportArtifact> artifact);
     static void setShutterSoundPlayer(ScreenshotController& controller, std::function<void()> play);
     static void prepareSelection(ScreenshotController& controller, QImage image,
                                  const ScreenshotSelectionParams& selection,
@@ -72,11 +80,14 @@ class ScreenshotControllerTestAccess {
     static void setCursorPatch(ScreenshotController& controller, QImage patch, QPoint position);
     static void prepareRecaptureInput(ScreenshotController& controller, QWidget& hiddenWindow,
                                       bool& inputTransparent);
-    static void prepareScrollingSnapshot(ScreenshotController& controller,
-                                         ScreenshotScrollingSnapshot snapshot);
+    static void prepareScrollingSnapshot(
+        ScreenshotController& controller, ScreenshotScrollingSnapshot snapshot,
+        ScreenshotScrollingRecognitionMode mode = ScreenshotScrollingRecognitionMode::Vertical);
     static void prepareScrollingSnapshot(ScreenshotScrollingCaptureController& controller,
                                          ScreenshotScrollingSnapshot snapshot, QRect selection,
-                                         ScreenshotOverlayWindow* overlay);
+                                         ScreenshotOverlayWindow* overlay,
+                                         ScreenshotScrollingRecognitionMode mode);
+    static ScreenshotToolbarWindow* toolbar(ScreenshotController& controller);
     using ScrollingSource =
         std::function<std::unique_ptr<snow_shot::capture_detail::ScrollingFrameSource>(QRect)>;
     static void setScrollingSource(ScreenshotController& controller, ScrollingSource source);

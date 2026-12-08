@@ -2487,8 +2487,10 @@ std::optional<ScreenshotToolPalette::Tool> ScreenshotToolPalette::activeTool() c
 }
 
 void ScreenshotToolPalette::setScrollingScreenshotMode(bool enabled) {
-    if (!enabled)
+    if (!enabled) {
         finishScrollingSelectionMove();
+        setScrollingFileOnly(false);
+    }
     if (m_scrollingScreenshotMode == enabled) {
         return;
     }
@@ -2510,6 +2512,29 @@ void ScreenshotToolPalette::setScrollingScreenshotMode(bool enabled) {
     } else {
         setStyleToolbarVisible(activeToolUsesStyleToolbar());
     }
+}
+
+void ScreenshotToolPalette::setScrollingFileOnly(bool fileOnly) {
+    if (m_scrollingFileOnly == fileOnly)
+        return;
+    m_scrollingFileOnly = fileOnly;
+    for (const auto& command : snow_shot::presentation::screenshotCaptureCommands) {
+        if (!command.requiresInteractiveImage)
+            continue;
+        if (auto* button = actionToolSourceButton(QString(command.item));
+            button && button != m_cloudUploadButton)
+            button->setEnabled(!fileOnly);
+    }
+    setCloudUploadBusy(m_cloudUploadBusy);
+    updateScrollingRecognitionButtons();
+    const bool saveInLayout =
+        std::ranges::any_of(m_actionToolsLayout.positions, [](const auto& items) {
+            return items.contains(QStringLiteral("save-as-file"));
+        });
+    if (m_saveButton && !saveInLayout)
+        applyMainToolbarLayout(true);
+    else
+        refreshActionToolGroups();
 }
 
 void ScreenshotToolPalette::setRecordingState(RecordingState state) {
@@ -3349,6 +3374,10 @@ ScreenshotScrollingRecognitionMode ScreenshotToolPalette::scrollingRecognitionMo
 }
 
 void ScreenshotToolPalette::updateScrollingRecognitionButtons() {
+    if (m_scrollingSplitButton)
+        m_scrollingSplitButton->setEnabled(!m_scrollingFileOnly);
+    if (m_scrollingEditButton)
+        m_scrollingEditButton->setEnabled(!m_scrollingFileOnly);
     if (m_scrollingMoveHorizontalButton)
         m_scrollingMoveHorizontalButton->setEnabled(
             m_scrollingScreenshotMode &&
@@ -6052,6 +6081,9 @@ bool ScreenshotToolPalette::actionToolAvailable(const QString& itemId) const {
 
 ScreenshotToolPalette::ActionToolState
 ScreenshotToolPalette::actionToolState(const QString& itemId) const {
+    if (m_scrollingFileOnly &&
+        snow_shot::presentation::captureActionRequiresInteractiveImage(itemId))
+        return {};
     if (itemId == QStringLiteral("document-recognition"))
         return {m_tableEnabled, m_documentRecognitionModelState.loading};
     if (itemId == QStringLiteral("table-recognition")) {
@@ -6259,7 +6291,18 @@ void ScreenshotToolPalette::refreshActionToolGroup(int groupIndex) {
     }
     ActionToolGroup& group = m_actionToolGroups[groupIndex];
     const QString activeItemId = m_activeTool ? actionToolItemId(*m_activeTool) : QString();
-    const QString entryItemId = toolbarGroupEntryItemId(group, activeItemId);
+    QString entryItemId = toolbarGroupEntryItemId(group, activeItemId);
+    if (m_scrollingFileOnly) {
+        const QString save = QStringLiteral("save-as-file");
+        if (group.itemIds.contains(save)) {
+            entryItemId = save;
+        } else if (snow_shot::presentation::captureActionRequiresInteractiveImage(entryItemId)) {
+            const auto enabled = std::ranges::find_if(
+                group.itemIds, [this](const QString& id) { return actionToolState(id).enabled; });
+            if (enabled != group.itemIds.end())
+                entryItemId = *enabled;
+        }
+    }
     if (m_options.showRecordingControls && !group.ownsTrigger) {
         group.trigger = recordingActionSourceButton(entryItemId);
     }
@@ -6685,6 +6728,11 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
     bool hasActionPositions = false;
     bool actionSeparatorPending = false;
     auto actionPositions = m_actionToolsLayout.positions;
+    const QString save = QStringLiteral("save-as-file");
+    if (m_scrollingFileOnly && m_saveButton &&
+        std::ranges::none_of(actionPositions,
+                             [&save](const auto& items) { return items.contains(save); }))
+        actionPositions.push_back({save});
     if (m_pinButton && m_options.actionToolsLayoutKind ==
                            snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
         // Image Editing shares the pinned layout, but adds its own fixed pin action.
@@ -8764,6 +8812,8 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_scrollingCaptureInterfaceCheckbox = nullptr;
     m_scrollingVerticalButton = nullptr;
     m_scrollingHorizontalButton = nullptr;
+    m_scrollingSplitButton = nullptr;
+    m_scrollingEditButton = nullptr;
 
     m_rectangleStyleControlsWidget = nullptr;
     m_speechBubbleStyleControlsWidget = nullptr;
@@ -10502,20 +10552,21 @@ void ScreenshotToolPalette::createScrollingRecognitionActionFamily() {
         QStringLiteral("screenshotScrollingImageActionsSeparator"));
     layout->addWidget(imageActionsSeparator);
     addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING * 2);
-    auto* splitButton = createScreenshotToolPaletteStyleActionButton(
+    m_scrollingSplitButton = createScreenshotToolPaletteStyleActionButton(
         m_scrollingRecognitionControls, QT_TR_NOOP("Image splitting"),
         custom_outlined_icons::ImageSplitting(), actionButtonMetrics(m_physicalScale));
-    splitButton->setObjectName(QStringLiteral("screenshotScrollingImageSplittingButton"));
-    layout->addWidget(splitButton);
+    m_scrollingSplitButton->setObjectName(
+        QStringLiteral("screenshotScrollingImageSplittingButton"));
+    layout->addWidget(m_scrollingSplitButton);
     addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
-    connect(splitButton, &adqt::widgets::AdButton::clicked, this,
+    connect(m_scrollingSplitButton, &adqt::widgets::AdButton::clicked, this,
             &ScreenshotToolPalette::scrollingImageSplittingRequested);
-    auto* editingButton = createScreenshotToolPaletteStyleActionButton(
+    m_scrollingEditButton = createScreenshotToolPaletteStyleActionButton(
         m_scrollingRecognitionControls, QT_TR_NOOP("Image editing"),
         custom_outlined_icons::ImageEditing(), actionButtonMetrics(m_physicalScale));
-    editingButton->setObjectName(QStringLiteral("screenshotScrollingImageEditingButton"));
-    layout->addWidget(editingButton);
-    connect(editingButton, &adqt::widgets::AdButton::clicked, this,
+    m_scrollingEditButton->setObjectName(QStringLiteral("screenshotScrollingImageEditingButton"));
+    layout->addWidget(m_scrollingEditButton);
+    connect(m_scrollingEditButton, &adqt::widgets::AdButton::clicked, this,
             &ScreenshotToolPalette::scrollingImageEditingRequested);
     m_selectActionLayout->addWidget(m_scrollingRecognitionControls);
     updateScrollingCaptureInterfaceMetrics();
@@ -11888,7 +11939,7 @@ void ScreenshotToolPalette::setCloudUploadBusy(bool busy) {
     const auto settings = snow_shot::storage::CloudUploadConfigurationSettings().settings();
     const auto* config = settings.selected();
     if (m_cloudUploadButton) {
-        m_cloudUploadButton->setEnabled(!busy && config &&
+        m_cloudUploadButton->setEnabled(!m_scrollingFileOnly && !busy && config &&
                                         snow_shot::cloudUploadConfigurationUsable(*config));
         m_cloudUploadButton->setBusy(busy);
     }

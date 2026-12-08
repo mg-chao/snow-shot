@@ -893,18 +893,20 @@ ScreenshotScrollingCaptureController::~ScreenshotScrollingCaptureController() {
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
 void ScreenshotControllerTestAccess::prepareScrollingSnapshot(
     ScreenshotScrollingCaptureController& controller, ScreenshotScrollingSnapshot snapshot,
-    QRect selection, ScreenshotOverlayWindow* overlay) {
+    QRect selection, ScreenshotOverlayWindow* overlay, ScreenshotScrollingRecognitionMode mode) {
     auto& state = *controller.m_impl;
     state.ensureWorker();
     state.active = true;
+    state.mode = mode;
     state.canvasSelection = selection;
     state.thumbnailHost = overlay;
-    state.latestOutputSize = snapshot.rowSource().size;
-    state.trimRange = {0, state.latestOutputSize.height()};
+    state.latestOutputSize = snapshot.pixelSize();
+    state.trimRange = {0, state.sourceExtent()};
     state.cachedSnapshot = std::move(snapshot);
     state.cachedSnapshotTop = state.trimRange.top;
     state.cachedSnapshotBottom = state.trimRange.bottom;
     state.cachedSnapshotGeneration = state.generation;
+    emit controller.stateChanged();
 }
 
 void ScreenshotControllerTestAccess::setScrollingSource(

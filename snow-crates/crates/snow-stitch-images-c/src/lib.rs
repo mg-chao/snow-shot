@@ -67,7 +67,7 @@ mod perf_ffi_tests {
         assert_eq!(output, snow_stitch_images::perf::snapshot());
     }
 }
-const DEFAULT_MAX_OUTPUT_PIXELS: u64 = 3_840 * 2_160 * 64;
+const DEFAULT_MAX_OUTPUT_PIXELS: u64 = 3_840 * 2_160 * 512;
 const DEFAULT_MIN_OVERLAP_ROWS: u32 = 48;
 const DEFAULT_MIN_OVERLAP_RATIO: f32 = 0.15;
 const DEFAULT_ACCEPTED_HISTORY_CAPACITY: usize = 4;
@@ -1600,7 +1600,7 @@ mod tests {
                 axis,
                 ..StitchConfig::default()
             };
-            assert_eq!(config.max_output_pixels, 530_841_600);
+            assert_eq!(config.max_output_pixels, 4_246_732_800);
             let mut session = StitchSession::new(config).unwrap();
             let frame = Frame::new(
                 width,

@@ -997,6 +997,9 @@ Result<EncodedArtifactReceipt> PngCodec::encode_to_sink(const Document& document
                                   : state.failure;
     };
     if (!run_png(png, [&] {
+#ifdef PNG_SET_USER_LIMITS_SUPPORTED
+            png_set_user_limits(png, PNG_UINT_31_MAX, PNG_UINT_31_MAX);
+#endif
             png_set_write_fn(png, &state, &write_png_bytes, &flush_png_bytes);
             png_set_compression_level(png, std::clamp(options.compression_level, 0, 9));
             png_set_compression_buffer_size(png, 256U * 1024U);
@@ -1146,6 +1149,9 @@ Result<EncodedArtifactReceipt> PngCodec::encode_raster_to_sink(const RasterSourc
                        : state.failure;
         };
         if (!run_png(png, [&] {
+#ifdef PNG_SET_USER_LIMITS_SUPPORTED
+                png_set_user_limits(png, PNG_UINT_31_MAX, PNG_UINT_31_MAX);
+#endif
                 png_set_write_fn(png, &state, &write_png_bytes, &flush_png_bytes);
                 png_set_compression_level(png, std::clamp(options.compression_level, 0, 9));
                 png_set_compression_buffer_size(png, 256U * 1024U);

@@ -33,6 +33,7 @@ struct ScreenshotSaveDialogState {
     initial(QSize sourceSize, const QDateTime& timestamp = QDateTime::currentDateTime(),
             const snow_shot::storage::ScreenshotExportContext& names = {});
     void setDimension(bool width, int value);
+    [[nodiscard]] int maximumDimension() const;
     [[nodiscard]] QString imageValidationError() const;
     [[nodiscard]] QString validationError() const;
     [[nodiscard]] QString outputPath() const;
@@ -41,6 +42,7 @@ struct ScreenshotSaveDialogState {
 
 class ScreenshotSaveAsFileDialog final {
   public:
+    enum class ResultActions { Standard, FileOnly };
     // Saved and Finished run only when the dialog is dismissed, Finished before Saved. The result
     // view can save repeatedly; Saved receives the latest successful path. Finished reports
     // whether any save succeeded, even when the user subsequently cancels further editing.
@@ -53,12 +55,11 @@ class ScreenshotSaveAsFileDialog final {
     using Finished = std::function<void(bool saved)>;
     // owner selects the display/centering; stackingOwner optionally keeps a floating toolbar
     // below the dialog without changing the toolbar's visibility.
-    [[nodiscard]] static bool open(QObject* lifetime, QWidget* owner,
-                                   std::shared_ptr<ScreenshotExportArtifact> source,
-                                   Saved saved = {}, Finished finished = {},
-                                   QWidget* stackingOwner = nullptr,
-                                   Qt::WindowModality modality = Qt::ApplicationModal,
-                                   BeforeWrite beforeWrite = {}, bool retainFile = false);
+    [[nodiscard]] static bool
+    open(QObject* lifetime, QWidget* owner, std::shared_ptr<ScreenshotExportArtifact> source,
+         Saved saved = {}, Finished finished = {}, QWidget* stackingOwner = nullptr,
+         Qt::WindowModality modality = Qt::ApplicationModal, BeforeWrite beforeWrite = {},
+         bool retainFile = false, ResultActions resultActions = ResultActions::Standard);
     [[nodiscard]] static bool open(QObject* lifetime, QWidget* owner, const QImage& image,
                                    Saved saved = {}, Finished finished = {},
                                    QWidget* stackingOwner = nullptr,
