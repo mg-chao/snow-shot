@@ -62,6 +62,36 @@ inline QStringList actionOrder(const QMenu* menu) {
     return result;
 }
 
+inline void clickAt(QWidget* target, const QPoint& position) {
+    const QPoint global = target->mapToGlobal(position);
+    auto* window = target->window()->windowHandle();
+    const QPoint windowPosition = window->mapFromGlobal(global);
+    QMouseEvent press(QEvent::MouseButtonPress, windowPosition, global, Qt::LeftButton,
+                      Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, windowPosition, global, Qt::LeftButton,
+                        Qt::NoButton, Qt::NoModifier);
+    // Exercise the window-to-widget delivery path used for real clicks.
+    QApplication::sendEvent(window, &press);
+    QApplication::sendEvent(window, &release);
+}
+
+template <typename Require> void verifyMinimumTile(QWidget* tile, Require require) {
+    require(tile && tile->width() >= 48 && tile->height() >= 48,
+            "extreme image ratios leave at least a 48 by 48 pixel tile");
+    auto* cover = tile->findChild<adqt::widgets::AdImage*>();
+    auto* checkbox = tile->findChild<adqt::widgets::AdCheckbox*>();
+    require(cover && cover->geometry() == tile->rect() &&
+                cover->fitMode() == adqt::widgets::AdImage::FitMode::Contain,
+            "the cover fills the tile and keeps the image proportions within it");
+    require(checkbox && !checkbox->isChecked() && checkbox->size() == checkbox->sizeHint(),
+            "the full selection checkbox fits on the extreme-aspect-ratio tile");
+    const QPoint padding(tile->width() - 8, 8);
+    clickAt(tile, padding);
+    require(checkbox->isChecked(), "clicking the cover padding selects the entry");
+    clickAt(tile, padding);
+    require(!checkbox->isChecked(), "clicking the cover padding again clears the selection");
+}
+
 template <typename Require>
 void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
     auto* checkbox = tile->findChild<adqt::widgets::AdCheckbox*>();
@@ -90,18 +120,6 @@ void verifyTileInput(QWidget* tile, const QString& prefix, Require require) {
     require(cover->semanticStyles().root.borderColor == colors.colorPrimaryBorderHover,
             "hovering a cover shows the primary hover border");
     require(!tile->childAt(local), "the upper-right corner belongs to the cover's click area");
-    const auto clickAt = [](QWidget* target, const QPoint& position) {
-        const QPoint global = target->mapToGlobal(position);
-        auto* window = target->window()->windowHandle();
-        const QPoint windowPosition = window->mapFromGlobal(global);
-        QMouseEvent press(QEvent::MouseButtonPress, windowPosition, global, Qt::LeftButton,
-                          Qt::LeftButton, Qt::NoModifier);
-        QMouseEvent release(QEvent::MouseButtonRelease, windowPosition, global, Qt::LeftButton,
-                            Qt::NoButton, Qt::NoModifier);
-        // Exercise the window-to-widget delivery path used for real clicks.
-        QApplication::sendEvent(window, &press);
-        QApplication::sendEvent(window, &release);
-    };
     clickAt(tile, local);
     require(checkbox->isChecked() && activationCount == 1,
             "clicking the cover selects the record through one checkbox activation");
@@ -214,9 +232,12 @@ template <typename Require> void verifyRows(QWidget& page, const QString& prefix
                 "the checkbox sits in the upper-left corner as the only overlay control");
         const QSize natural = image->naturalImageSize();
         if (!natural.isEmpty()) {
+            using adqt::widgets::AdImage;
             const qreal ratio = qreal(natural.width()) / natural.height();
-            require(std::abs(tile->width() - tile->height() * ratio) <= 1 + ratio / 2,
-                    "loaded thumbnails retain their natural proportions to pixel rounding");
+            const bool matches = std::abs(tile->width() - tile->height() * ratio) <= 1 + ratio / 2;
+            const auto expected = matches ? AdImage::FitMode::Fill : AdImage::FitMode::Contain;
+            require(image->fitMode() == expected,
+                    "covers fill matching tiles and keep their proportions within padded tiles");
         }
     }
     require(end == host->width(), "the final materialized row spans the full width too");

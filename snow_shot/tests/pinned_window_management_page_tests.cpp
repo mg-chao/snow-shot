@@ -888,6 +888,44 @@ void activatePinnedMenuAction(QMenu* menu, QAction* action) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void pinnedGridKeepsExtremeImagesSelectable() {
+    const storage::InterfaceSettings settings;
+    const auto original = settings.pinnedWindowManagementViewMode();
+    const auto restore = qScopeGuard([&] { settings.setPinnedWindowManagementViewMode(original); });
+    settings.setPinnedWindowManagementViewMode(storage::HistoryViewMode::Grid);
+
+    const QVector<QSize> sizes{{8, 960}, {120, 120}, {120, 120}, {960, 8}};
+    Fixture source;
+    for (int index = 0; index < sizes.size(); ++index) {
+        storage::PinnedWindowSummary record;
+        record.id = QStringLiteral("extreme-cover-%1").arg(index);
+        record.createdUtc = QDateTime::fromSecsSinceEpoch(1000 - index, QTimeZone::UTC);
+        source.items.push_back(record);
+        source.previewNaturalSizes.insert(record.id, sizes[index]);
+    }
+    const QString prefix = QStringLiteral("pinnedManagement");
+    PinnedWindowManagementPageWidget page(&source, nullptr);
+    page.resize(800, 640);
+    page.show();
+    require(history_drag_test::waitFor([&] {
+                for (int index = 0; index < sizes.size(); ++index) {
+                    auto* tile = history_grid_test::tile(page, prefix, source.items[index].id);
+                    if (!tile || tile->findChild<adqt::widgets::AdImage*>()->naturalImageSize() !=
+                                     sizes[index]) {
+                        return false;
+                    }
+                }
+                return true;
+            }),
+            "pinned covers supply their natural sizes after loading");
+    history_sticky_test::settleLayout();
+    for (int index : {0, 3}) {
+        history_grid_test::verifyMinimumTile(
+            history_grid_test::tile(page, prefix, source.items[index].id), require);
+    }
+    history_grid_test::verifyRows(page, prefix, require);
+}
+
 void pinnedGridKeepsScrollAnchorWhenThumbnailsReflow() {
     const storage::InterfaceSettings settings;
     const auto originalMode = settings.pinnedWindowManagementViewMode();
@@ -1595,6 +1633,7 @@ int main(int argc, char** argv) {
                 .success,
             "isolated storage");
     if (application.arguments().contains(QStringLiteral("--grid-only"))) {
+        pinnedGridKeepsExtremeImagesSelectable();
         pinnedGridKeepsScrollAnchorWhenThumbnailsReflow();
         pinnedGridRetainsThumbnailAndEntryActions();
         pinnedEntryDragsUseSelection(storage::HistoryViewMode::Grid);
