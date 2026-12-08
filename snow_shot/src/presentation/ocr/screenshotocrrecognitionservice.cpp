@@ -14,7 +14,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
-#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -349,12 +349,10 @@ class ScreenshotOcrRecognitionService::Impl final {
             sendFrame(makeFrame(kCancel, token));
             if (!m_configuration.residentProcess && !job->residentSubmission && m_pending.empty()) {
                 m_processState = ProcessState::Stopping;
-
-                m_processStopReason = ProcessStopReason::Cancelled;
                 m_active.reset();
                 m_runningCount = 0;
                 job->running = job->processSubmitted = false;
-                stopTransport(true);
+                stopTransport(ScreenshotOcrTransport::StopReason::Cancelled);
             }
         }
         QObject::disconnect(job->receiverDestroyed);
@@ -536,7 +534,6 @@ class ScreenshotOcrRecognitionService::Impl final {
         }
     }
 
-    enum class ProcessStopReason { None, Cancelled, Shutdown };
     enum class ProcessState { Absent, Starting, Ready, Stopping };
     enum class SessionState { Empty, Preparing, Ready, Releasing, Failed };
     enum class BufferState { Empty, Attaching, Ready, Detaching };
@@ -609,10 +606,8 @@ class ScreenshotOcrRecognitionService::Impl final {
         m_staged.reset();
         m_transferring.reset();
         m_readBuffer.clear();
-        m_stderrBuffer.clear();
         m_childPid = 0;
 
-        m_processStopReason = ProcessStopReason::None;
         const quint64 generation = ++m_processGeneration;
         const auto alive = m_alive;
         const auto valid = [this, alive, generation]() {
@@ -621,49 +616,24 @@ class ScreenshotOcrRecognitionService::Impl final {
         m_transport = new ScreenshotOcrTransport(
             m_owner,
             {[this, valid](qint64 pid) {
-                 if (!valid())
-                     return;
-                 m_childPid = pid;
-                 snow_shot::diagnostics::logEvent(
-                     QStringLiteral("snow_shot.ocr"), QStringLiteral("ocr.process_started"),
-                     {{QStringLiteral("child_pid"), pid},
-                      {QStringLiteral("slot_count"), 0},
-                      {QStringLiteral("shared_memory_bytes"), qint64(0)}});
+                 if (valid())
+                     m_childPid = pid;
              },
              [this, valid](QByteArray bytes) {
                  if (valid())
                      readProcessOutput(bytes);
              },
-             [this, valid](QByteArray bytes) {
-                 if (valid())
-                     relayStderr(bytes, m_childPid);
-             },
-             [this, valid](int code, QProcess::ExitStatus status) {
+             [this, valid](int code, QProcess::ExitStatus) {
                  if (!valid())
                      return;
-                 relayStderr({}, m_childPid, true);
-                 const bool expected = m_processStopReason != ProcessStopReason::None;
-                 const bool crashed = status == QProcess::CrashExit;
-                 const QString outcome = m_processStopReason == ProcessStopReason::Cancelled
-                                             ? QStringLiteral("cancelled")
-                                         : expected ? QStringLiteral("shutdown")
-                                         : crashed  ? QStringLiteral("crashed")
-                                                    : QStringLiteral("exited");
-                 snow_shot::diagnostics::logEvent(QStringLiteral("snow_shot.ocr"),
-                                                  QStringLiteral("ocr.process_exit"),
-                                                  {{QStringLiteral("exit_code"), code},
-                                                   {QStringLiteral("outcome"), outcome},
-                                                   {QStringLiteral("child_pid"), m_childPid}},
-                                                  crashed && !expected ? QtCriticalMsg : QtInfoMsg);
-                 snow_shot::diagnostics::DiagnosticsService::instance().requestMaintenance();
                  if (processStopping())
                      finishShutdown();
                  else
-                     processFailed();
+                     processFailed("process_exit", {}, {{QStringLiteral("exit_code"), code}});
              },
-             [this, valid](const QString& stage, const QString& error) {
+             [this, valid](const QString& stage, const QString& error, QJsonObject fields) {
                  if (valid())
-                     processFailed(stage.toLatin1().constData(), error);
+                     processFailed(stage.toLatin1().constData(), error, std::move(fields));
              }});
         // Each transport owns one child-process lifetime. Retiring its thread
         // also releases the I/O stack when nonresident OCR returns to idle.
@@ -681,10 +651,7 @@ class ScreenshotOcrRecognitionService::Impl final {
         snow_shot::platform::configureApplicationQoSThread(m_transportThread);
         m_transportThread->start();
         const auto& diagnostics = snow_shot::diagnostics::DiagnosticsService::instance();
-        auto environment = QProcessEnvironment::systemEnvironment();
-        environment.insert(QStringLiteral("SNOW_SHOT_CRASHPAD_PIPE"), diagnostics.crashPipeName());
-        environment.insert(QStringLiteral("SNOW_SHOT_DIAGNOSTICS_SESSION"),
-                           diagnostics.status().sessionId);
+        const auto environment = diagnostics.childProcessEnvironment();
         const auto& assets = assetsReady() ? m_assets : m_paragraphAssets;
         m_childRuntimeVersion = assets.runtimeVersion;
         QMetaObject::invokeMethod(
@@ -709,17 +676,22 @@ class ScreenshotOcrRecognitionService::Impl final {
                 Qt::QueuedConnection);
     }
 
-    void stopTransport(bool force) {
-        if (m_transport != nullptr)
+    void stopTransport(ScreenshotOcrTransport::StopReason reason) {
+        if (m_transport != nullptr) {
+            m_transport->requestStop(reason);
+            const bool force = reason == ScreenshotOcrTransport::StopReason::Cancelled;
             QMetaObject::invokeMethod(
                 m_transport,
                 snow_shot::runtime::trackRuntimeWork(
                     [transport = m_transport, force]() { transport->stop(force); }),
                 Qt::QueuedConnection);
+        }
     }
 
-    void releaseTransport() {
+    void releaseTransport(
+        ScreenshotOcrTransport::StopReason reason = ScreenshotOcrTransport::StopReason::None) {
         if (m_transport != nullptr) {
+            m_transport->requestStop(reason);
             m_transport->deleteLater();
             m_transport = nullptr;
         }
@@ -728,39 +700,6 @@ class ScreenshotOcrRecognitionService::Impl final {
             m_transportThread = nullptr;
         }
         ++m_processGeneration;
-    }
-
-    void relayStderr(const QByteArray& bytes, qint64 pid, bool flush = false) {
-        // QProcess chunks can split a UTF-8 character or one ONNX error across callbacks.
-        m_stderrBuffer.append(bytes);
-        while (!m_stderrBuffer.isEmpty()) {
-            const qsizetype newline = m_stderrBuffer.indexOf('\n');
-            if (newline < 0 && m_stderrBuffer.size() < 8192 && !flush)
-                break;
-            const qsizetype length = newline >= 0 ? qMin(newline, qsizetype(8192))
-                                                  : qMin(m_stderrBuffer.size(), qsizetype(8192));
-            const QByteArray line = m_stderrBuffer.left(length);
-            m_stderrBuffer.remove(0, length + (newline == length ? 1 : 0));
-            const QString output = QString::fromUtf8(line).trimmed();
-            if (output.isEmpty())
-                continue;
-            const QJsonObject structured = QJsonDocument::fromJson(line).object();
-            const QString event = structured.value(QStringLiteral("event")).toString();
-            const bool workerEvent = event == QStringLiteral("ocr.worker_finished") ||
-                                     event == QStringLiteral("ocr.engine_ready");
-            QJsonObject fields =
-                workerEvent ? structured.value(QStringLiteral("fields")).toObject() : QJsonObject{};
-            fields.insert(QStringLiteral("child_pid"), pid);
-            const bool info =
-                workerEvent && fields.value(QStringLiteral("outcome")) != QStringLiteral("failed");
-            snow_shot::diagnostics::DiagnosticsService::instance().record(
-                info || output == QStringLiteral("snow.diagnostics: crash capture registered")
-                    ? QtInfoMsg
-                    : QtWarningMsg,
-                QStringLiteral("snow_shot.ocr"), workerEvent ? event : QStringLiteral("ocr.stderr"),
-                workerEvent ? structured.value(QStringLiteral("message")).toString() : output,
-                fields);
-        }
     }
 
     QJsonObject jobFields(const std::shared_ptr<Job>& job) const {
@@ -901,9 +840,7 @@ class ScreenshotOcrRecognitionService::Impl final {
             // The OCR completion callback may synchronously enqueue paragraph recognition.
             if (m_processContinuations == 0 && m_transport != nullptr) {
                 m_processState = ProcessState::Stopping;
-
-                m_processStopReason = ProcessStopReason::Shutdown;
-                stopTransport(false);
+                stopTransport(ScreenshotOcrTransport::StopReason::Shutdown);
             }
             return;
         }
@@ -1471,21 +1408,15 @@ class ScreenshotOcrRecognitionService::Impl final {
         scheduleReconcile();
     }
 
-    void processFailed(const char* stage = "process_exit", const QString& error = {}) {
+    void processFailed(const char* stage, const QString& error = {}, QJsonObject fields = {}) {
         if (m_transport == nullptr || m_stopping || processStopping())
             return;
-        QJsonObject fields{{QStringLiteral("stage"), QString::fromLatin1(stage)},
-                           {QStringLiteral("child_pid"), m_childPid},
-                           {QStringLiteral("outcome"), QStringLiteral("failed")}};
-        if (qstrcmp(stage, "start_failed") == 0) {
-            fields.insert(QStringLiteral("program"), m_assets.processPath);
-            fields.insert(QStringLiteral("working_directory"), m_assets.runtimeDirectory);
-            fields.insert(QStringLiteral("program_exists"),
-                          QFileInfo(m_assets.processPath).isFile());
-            fields.insert(QStringLiteral("working_directory_exists"),
-                          QFileInfo(m_assets.runtimeDirectory).isDir());
-            fields.insert(QStringLiteral("version"), m_assets.runtimeVersion);
-        }
+        fields.insert(QStringLiteral("stage"), QString::fromLatin1(stage));
+        fields.insert(QStringLiteral("status"),
+                      processReady() ? QStringLiteral("ready") : QStringLiteral("starting"));
+        fields.insert(QStringLiteral("child_pid"), m_childPid);
+        fields.insert(QStringLiteral("version"), m_childRuntimeVersion);
+        fields.insert(QStringLiteral("outcome"), QStringLiteral("failed"));
         snow_shot::diagnostics::DiagnosticsService::instance().record(
             QtWarningMsg, QStringLiteral("snow_shot.ocr"), QStringLiteral("ocr.process_failed"),
             error, fields);
@@ -1506,7 +1437,7 @@ class ScreenshotOcrRecognitionService::Impl final {
         m_active.reset();
         m_runningCount = 0;
 
-        releaseTransport();
+        releaseTransport(ScreenshotOcrTransport::StopReason::Failure);
         m_processState = ProcessState::Absent;
         m_sessionState = SessionState::Empty;
         m_bufferState = BufferState::Empty;
@@ -1522,7 +1453,7 @@ class ScreenshotOcrRecognitionService::Impl final {
                 scheduleRetry(static_cast<int>(m_crashes.size()));
         }
         const QString message =
-            error.isEmpty()
+            error.isEmpty() || qstrcmp(stage, "start_failed") != 0
                 ? QCoreApplication::translate("ScreenshotOcrController",
                                               "Text recognition components could not be prepared")
                 : QCoreApplication::translate(
@@ -1590,7 +1521,7 @@ class ScreenshotOcrRecognitionService::Impl final {
             m_pending.clear();
             m_localRenderingCount = 0;
             m_processContinuations = 0;
-            releaseTransport();
+            releaseTransport(ScreenshotOcrTransport::StopReason::Shutdown);
         }
     }
 
@@ -1651,11 +1582,9 @@ class ScreenshotOcrRecognitionService::Impl final {
     QThread* m_transportThread = nullptr;
     std::vector<QPointer<QThread>> m_transportThreads;
     ScreenshotOcrTransport* m_transport = nullptr;
-    ProcessStopReason m_processStopReason = ProcessStopReason::None;
     qsizetype m_slotBytes = 0;
     int m_runningCount = 0, m_localRenderingCount = 0, m_processContinuations = 0;
     QByteArray m_readBuffer;
-    QByteArray m_stderrBuffer;
     QString m_childRuntimeVersion;
     qint64 m_childPid = 0;
     bool m_stopping = false;

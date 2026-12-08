@@ -12,6 +12,8 @@
 #include <memory>
 #include <mutex>
 
+class QProcessEnvironment;
+
 namespace snow_shot::diagnostics {
 
 struct CrashReport {
@@ -50,6 +52,7 @@ struct DiagnosticsOptions {
     bool installMessageHandler = true;
     bool enableCrashCapture = true;
     bool mirrorToConsole = true;
+    bool waitForInitialFlush = true;
     qsizetype queueBytes = 4 * 1024 * 1024;
     qsizetype queueRecords = 4096;
     qint64 segmentBytes = 10 * 1024 * 1024;
@@ -88,6 +91,19 @@ struct LogExportResult {
     QString error;
 };
 
+// Owns the native crash registration, emergency file and session marker during Qt startup.
+class DiagnosticsStartup final {
+  public:
+    explicit DiagnosticsStartup(DiagnosticsOptions options);
+    ~DiagnosticsStartup();
+    DiagnosticsStartup(DiagnosticsStartup&&) noexcept;
+
+  private:
+    friend class DiagnosticsService;
+    struct Data;
+    std::unique_ptr<Data> m_data;
+};
+
 class DiagnosticsService final : public QObject {
     Q_OBJECT
   public:
@@ -95,11 +111,13 @@ class DiagnosticsService final : public QObject {
     ~DiagnosticsService() override;
     static DiagnosticsService& instance();
     bool initialize(DiagnosticsOptions options);
+    bool startPrepared(DiagnosticsStartup&& startup);
     void shutdown();
     DiagnosticsOptions options() const;
     DiagnosticsStatus status() const;
     QStringList directories() const;
     QString crashPipeName() const;
+    QProcessEnvironment childProcessEnvironment() const;
     QString crashCaptureDirectory() const;
     void record(QtMsgType level, const QString& category, const QString& event,
                 const QString& message = {}, const QJsonObject& fields = {},

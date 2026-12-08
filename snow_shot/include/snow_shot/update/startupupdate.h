@@ -4,10 +4,23 @@
 
 #include <chrono>
 #include <functional>
+#include <optional>
+
+class QIODevice;
 
 namespace snow_shot::update {
 
 [[nodiscard]] UpdateService::Options defaultUpdateServiceOptions();
+
+#ifndef Q_OS_MACOS
+[[nodiscard]] std::optional<bool> updateTransactionPending(const QString& helperPath,
+                                                           const QString& root,
+                                                           int timeoutMilliseconds = 10000);
+[[nodiscard]] bool startUpdateRecovery(const QString& helperPath, const QStringList& arguments,
+                                       qint64* pid);
+// Empty on success. Failure stages are stable diagnostic identifiers.
+[[nodiscard]] QString exchangeRecoveryHandoff(QIODevice* channel);
+#endif
 
 // Internal updater relaunches skip the startup gate once, including after rollback.
 [[nodiscard]] bool isStartupUpdateRelaunch(const QStringList& arguments);

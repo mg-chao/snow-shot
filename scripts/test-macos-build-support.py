@@ -755,6 +755,7 @@ class MacOSRuntimeTestContracts(unittest.TestCase):
         expected_tests = {'snow-shot-ocr-assets-tests', 'snow-shot-ocr-managed-runtime-tests',
                           'snow-shot-ocr-cpu-recognition-service-tests',
                           'snow-shot-ocr-storage-relocation-tests',
+                          'snow-shot-ocr-proxy-configuration-tests',
                           'snow-shot-ocr-process-lifecycle-tests',
                           'snow-shot-diagnostics-crash-tests'}
         for platform, general, focused in (('macos', False, False), ('macos', False, True),

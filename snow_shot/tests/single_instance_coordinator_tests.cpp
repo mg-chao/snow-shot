@@ -572,6 +572,43 @@ void customTimeoutWaitsForColdPrimaryReadiness() {
             "configured shell forwarding window survives delayed cold-primary readiness");
 }
 
+void forwardingWaitsForReservedPrimary() {
+    auto reservation = single_instance::SingleInstanceCoordinator::reservePrimaryLock();
+    require(reservation && reservation.startup && reservation.startup->isLocked(),
+            "reserve primary ownership and mark startup before listening");
+    single_instance::SingleInstanceCoordinator primary(std::move(reservation));
+    require(primary.findChildren<QLocalServer*>().isEmpty(), "reserved primary has no endpoints");
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "create reserved-primary fixture directory");
+    const QString ready = directory.filePath(QStringLiteral("ready"));
+    const QString begin = directory.filePath(QStringLiteral("begin"));
+    QProcess secondary;
+    secondary.start(
+        QCoreApplication::applicationFilePath(),
+        {QStringLiteral("--single-instance-custom-timeout"), QStringLiteral("1500"), ready, begin});
+    require(secondary.waitForStarted(3000) &&
+                waitUntil([&] { return QFileInfo::exists(ready); }, 3000),
+            "secondary is ready to forward with the ordinary timeout");
+    writeReadyFile(begin);
+    require(!secondary.waitForFinished(1800),
+            "the secondary keeps waiting past the ordinary timeout while startup is marked");
+
+    int requests = 0;
+    primary.setLaunchRequestHandler([&](const QStringList& arguments) {
+        require(arguments == QStringList{QStringLiteral("snow-shot-test")},
+                "the primary receives the original launch arguments");
+        ++requests;
+    });
+    require(primary.acquireOrForward({}).outcome == single_instance::SingleInstanceOutcome::Primary,
+            "the reserved primary can publish its endpoints");
+    primary.finishPrimaryStartup();
+    require(waitUntil([&] { return secondary.state() == QProcess::NotRunning; }, 3000) &&
+                secondary.exitStatus() == QProcess::NormalExit &&
+                secondary.exitCode() == EXIT_SUCCESS && requests == 1,
+            "the secondary's launch is acknowledged and dispatched once after startup");
+}
+
 #ifdef Q_OS_WIN
 class DelayedAcceptServer final : public QLocalServer {
   protected:
@@ -695,6 +732,12 @@ void pipeRejectsAnonymousClients() {
 int main(int argc, char** argv) {
     QCoreApplication::setOrganizationName(QStringLiteral("SnowShotTests"));
     QCoreApplication::setApplicationName(QStringLiteral("single-instance-coordinator"));
+    single_instance::SingleInstanceCoordinator::PrimaryReservation reservation;
+    if (argc == 3 && QByteArray(argv[1]) == "--single-instance-stale-owner") {
+        reservation = single_instance::SingleInstanceCoordinator::reservePrimaryLock();
+        require(reservation && reservation.ownership->isLocked(),
+                "reserve primary startup before creating the application and its IPC servers");
+    }
     QCoreApplication application(argc, argv);
     if (application.arguments().value(1) == QStringLiteral("--single-instance-refused-forward")) {
         single_instance::SingleInstanceCoordinator secondary;
@@ -780,7 +823,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().size() == 3 &&
         application.arguments().at(1) == QStringLiteral("--single-instance-stale-owner")) {
-        single_instance::SingleInstanceCoordinator owner;
+        single_instance::SingleInstanceCoordinator owner(std::move(reservation));
         const auto result = owner.acquireOrForward(application.arguments());
         require(result.outcome == single_instance::SingleInstanceOutcome::Primary,
                 "child could not acquire stale-owner fixture");
@@ -818,5 +861,6 @@ int main(int argc, char** argv) {
     disappearingReceiptEndpointDoesNotDowngrade();
     invalidReceiptsDoNotDowngrade();
     customTimeoutWaitsForColdPrimaryReadiness();
+    forwardingWaitsForReservedPrimary();
     return 0;
 }

@@ -43,6 +43,7 @@
 #include <mutex>
 
 namespace {
+namespace protocol = snow_shot::ocr::protocol;
 constexpr auto kManifestName = "asset-manifest.json";
 #if defined(Q_OS_MACOS) && defined(Q_PROCESSOR_ARM_64)
 constexpr auto kPlatform = "macos-arm64";
@@ -255,9 +256,15 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
                             : QStringLiteral("snow-ocr-process-%1-%2.exe")
                                   .arg(result.runtimeVersion, QString::fromLatin1(kPlatform));
     const bool currentRuntime =
-        result.runtimeVersion == QLatin1StringView(snow_shot::ocr::protocol::kRuntimeVersion);
-    // The published Windows archive still supports the general-purpose V6 models.
-    const bool legacyRuntime = !result.bundled && result.runtimeVersion == QStringLiteral("1.5.4");
+        result.runtimeVersion == QLatin1StringView(protocol::kRuntimeVersion);
+    // The previous Windows workers speak protocol 8. Only 1.5.4 lacks language-specific models.
+    const bool legacyRuntime =
+        !result.bundled &&
+        (result.runtimeVersion == QLatin1StringView(protocol::kWindowsV6OnlyRuntimeVersion) ||
+         std::ranges::any_of(protocol::kWindowsLegacyFullModelRuntimeVersions,
+                             [&result](const char* version) {
+                                 return result.runtimeVersion == QLatin1StringView(version);
+                             }));
     if (rootObject.value(QStringLiteral("schema")).toInt() != (result.bundled ? 3 : 2) ||
         (!currentRuntime && !legacyRuntime) || result.platform != QString::fromLatin1(kPlatform) ||
         rootObject.value(QStringLiteral("default_model")).toString() != QStringLiteral("small")) {
@@ -962,8 +969,8 @@ class ScreenshotOcrAssets::Impl final {
             return false;
         }
         if (!model->paragraph && screenshotOcrModelIsLanguageSpecific(model->type) &&
-            descriptor->runtimeVersion !=
-                QLatin1StringView(snow_shot::ocr::protocol::kRuntimeVersion)) {
+            descriptor->runtimeVersion ==
+                QLatin1StringView(protocol::kWindowsV6OnlyRuntimeVersion)) {
             *error = QStringLiteral("ocr_model_requires_new_runtime");
             return false;
         }

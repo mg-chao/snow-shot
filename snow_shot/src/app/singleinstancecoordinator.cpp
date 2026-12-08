@@ -26,6 +26,7 @@ constexpr int kMaximumRequestBytes = 1024 * 1024;
 constexpr qsizetype kMaximumRememberedRequests = 4096;
 constexpr int kLegacyProtocolVersion = 1;
 constexpr int kReceiptProtocolVersion = 2;
+constexpr int kStartupForwardingTimeout = 30000;
 
 QString instanceIdentity() {
     QString identityText = QDir::homePath() + u'|' + QCoreApplication::organizationName() + u'|' +
@@ -43,6 +44,34 @@ QString runtimeDirectory() {
         path = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
     }
     return QDir::cleanPath(path);
+}
+
+QString primaryLockPath(const QString& identity) {
+    return QDir(runtimeDirectory())
+        .filePath(QStringLiteral("snow-shot-") + identity + QStringLiteral(".lock"));
+}
+
+std::unique_ptr<QLockFile> makePrimaryLock(const QString& path) {
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return {};
+    auto lock = std::make_unique<QLockFile>(path);
+    lock->setStaleLockTime(0);
+    return lock;
+}
+
+QString startupLockPath(const QString& ownershipPath) {
+    return ownershipPath + QStringLiteral(".startup");
+}
+
+bool primaryIsStarting(const QLockFile& ownership, const QLockFile& startup) {
+    qint64 starterPid = 0;
+    QString starterHost;
+    if (!startup.getLockInfo(&starterPid, &starterHost, nullptr))
+        return false;
+    qint64 ownerPid = 0;
+    QString ownerHost;
+    return ownership.getLockInfo(&ownerPid, &ownerHost, nullptr) && ownerPid == starterPid &&
+           ownerHost == starterHost;
 }
 
 QByteArray requestPayload(const QStringList& arguments, const QString& requestId,
@@ -82,20 +111,37 @@ bool writeFrame(QLocalSocket& socket, const QByteArray& frame,
 }
 } // namespace
 
-SingleInstanceCoordinator::SingleInstanceCoordinator(QObject* parent) : QObject(parent) {
+SingleInstanceCoordinator::SingleInstanceCoordinator(QObject* parent)
+    : SingleInstanceCoordinator({}, parent) {}
+
+SingleInstanceCoordinator::SingleInstanceCoordinator(PrimaryReservation reservation,
+                                                     QObject* parent)
+    : QObject(parent), m_lock(std::move(reservation.ownership)),
+      m_startupLock(std::move(reservation.startup)) {
     const QString identity = instanceIdentity();
     m_legacyServerName = QStringLiteral("snow-shot-") + identity;
     m_receiptServerName = m_legacyServerName + QStringLiteral("-v2");
-    m_lockFilePath =
-        QDir(runtimeDirectory())
-            .filePath(QStringLiteral("snow-shot-") + identity + QStringLiteral(".lock"));
+    m_lockFilePath = primaryLockPath(identity);
 }
 
 SingleInstanceCoordinator::~SingleInstanceCoordinator() {
     stopAcceptingLaunchRequests();
-    if (m_primary && m_lock != nullptr) {
-        m_lock->unlock();
-    }
+}
+
+SingleInstanceCoordinator::PrimaryReservation SingleInstanceCoordinator::reservePrimaryLock() {
+    const auto path = primaryLockPath(instanceIdentity());
+    auto lock = makePrimaryLock(path);
+    if (!lock || !lock->tryLock(0))
+        return {};
+    auto startup = std::make_unique<QLockFile>(startupLockPath(path));
+    startup->setStaleLockTime(0);
+    if (!startup->tryLock(0))
+        startup.reset();
+    return {std::move(lock), std::move(startup)};
+}
+
+void SingleInstanceCoordinator::finishPrimaryStartup() {
+    m_startupLock.reset();
 }
 
 SingleInstanceResult
@@ -104,20 +150,22 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
     if (m_primary) {
         return {SingleInstanceOutcome::Primary, {}};
     }
-    if (!QDir().mkpath(QFileInfo(m_lockFilePath).absolutePath())) {
+    if (!m_lock)
+        m_lock = makePrimaryLock(m_lockFilePath);
+    if (!m_lock) {
         return {SingleInstanceOutcome::Failed,
                 QStringLiteral("The single-instance runtime directory is unavailable")};
     }
-    m_lock = std::make_unique<QLockFile>(m_lockFilePath);
-    m_lock->setStaleLockTime(0);
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
-    const int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
+    int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
+    const QLockFile startup(startupLockPath(m_lockFilePath));
     QElapsedTimer timer;
     timer.start();
     QString forwardError;
     bool receiptRequired = false;
     do {
-        if (m_lock->tryLock(0) || (m_lock->removeStaleLockFile() && m_lock->tryLock(0))) {
+        if (m_lock->isLocked() || m_lock->tryLock(0) ||
+            (m_lock->removeStaleLockFile() && m_lock->tryLock(0))) {
             QString error;
             if (!startServer(&error)) {
                 m_lock->unlock();
@@ -134,6 +182,12 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
                 return {SingleInstanceOutcome::Forwarded, {}};
             if (forwarded == ForwardResult::Failed)
                 break;
+        }
+        // A reserved primary may still be initializing before it can acknowledge IPC.
+        // Match both locks so a marker from a previous owner cannot extend the wait.
+        if (forwardTimeoutMilliseconds < kStartupForwardingTimeout &&
+            primaryIsStarting(*m_lock, startup)) {
+            forwardTimeoutMilliseconds = kStartupForwardingTimeout;
         }
         QThread::msleep(25);
     } while (timer.elapsed() < forwardTimeoutMilliseconds);
@@ -153,6 +207,7 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
 
 void SingleInstanceCoordinator::stopAcceptingLaunchRequests() {
     m_acceptingRequests = false;
+    finishPrimaryStartup();
     // Close the legacy endpoint first: a stopping modern primary must never look legacy-only.
     for (auto* server : {m_legacyServer.get(), m_receiptServer.get()}) {
         if (!server)
