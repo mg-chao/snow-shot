@@ -1,6 +1,73 @@
 use super::*;
 use snow_core::cancellation::CancellationToken;
 
+const UPGRADE_STAGING_PREFIX: &str = ".snow-recording-upgrade-";
+const UPGRADE_STAGING_ID_LENGTH: usize = 12;
+const UPGRADE_LEASE: &str = ".lease";
+
+pub(crate) struct ClipStaging {
+    // Release the lease before TempDir removes the staging files, including on Windows.
+    _lease: fs::File,
+    directory: tempfile::TempDir,
+}
+
+impl ClipStaging {
+    pub(crate) fn create(parent: &Path) -> std::io::Result<Self> {
+        fs::create_dir_all(parent)?;
+        let _ = cleanup_stale_staging_files(parent);
+        let mut builder = tempfile::Builder::new();
+        builder
+            .prefix(UPGRADE_STAGING_PREFIX)
+            .rand_bytes(UPGRADE_STAGING_ID_LENGTH);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let directory = builder.tempdir_in(parent)?;
+        let lease = tempfile::NamedTempFile::new_in(directory.path())?;
+        lease.as_file().lock()?;
+        // Publish the cleanup marker with the lock already held.
+        let lease = lease
+            .persist_noclobber(directory.path().join(UPGRADE_LEASE))
+            .map_err(|failure| failure.error)?;
+        Ok(Self {
+            _lease: lease,
+            directory,
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.directory.path()
+    }
+}
+
+pub(super) fn remove_abandoned_clip(entry: &fs::DirEntry, name: &str) -> bool {
+    let is_upgrade_stage = name.strip_prefix(UPGRADE_STAGING_PREFIX).is_some_and(|id| {
+        id.len() == UPGRADE_STAGING_ID_LENGTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    });
+    if !is_upgrade_stage || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        return false;
+    }
+    let path = entry.path();
+    let marker = path.join(UPGRADE_LEASE);
+    let Ok(metadata) = fs::symlink_metadata(&marker) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    let Ok(lease) = OpenOptions::new().read(true).write(true).open(marker) else {
+        return false;
+    };
+    if lease.try_lock().is_err() {
+        return false;
+    }
+    // Writers only use newly created directories. Close the handle for deletion.
+    drop(lease);
+    fs::remove_dir_all(path).is_ok()
+}
+
 /// Owns a single output file from allocation through publication or recovery.
 /// Dropping an unpublished output discards it, including on cancellation.
 pub(super) struct StagedOutput {
@@ -99,6 +166,40 @@ impl StagedOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_cleanup_reclaims_only_abandoned_clips() {
+        let parent = tempfile::tempdir().unwrap();
+        let active = ClipStaging::create(parent.path()).unwrap();
+        let abandoned = ClipStaging::create(parent.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(active.path()).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let ordinary = parent.path().join(".snow-recording-upgrade-ordinarydata");
+        fs::create_dir(&ordinary).unwrap();
+        for stage in [&active, &abandoned] {
+            fs::write(stage.path().join("video.mp4"), b"partial encode").unwrap();
+        }
+        let retain = |stage: ClipStaging| {
+            let ClipStaging {
+                _lease: lease,
+                directory,
+            } = stage;
+            drop(lease);
+            directory.keep()
+        };
+        let abandoned = retain(abandoned);
+        let _next = ClipStaging::create(parent.path()).unwrap();
+
+        assert!(!abandoned.exists());
+        assert!(active.path().join("video.mp4").is_file());
+        assert!(ordinary.is_dir());
+    }
 
     #[test]
     fn cleanup_preserves_fallback_recovery_when_the_recovery_directory_is_blocked() {

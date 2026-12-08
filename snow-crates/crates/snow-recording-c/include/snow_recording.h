@@ -12,11 +12,14 @@ typedef struct SnowRecordingClipImpl SnowRecordingClip;
 typedef struct SnowRecordingClipFrameImpl SnowRecordingClipFrame;
 typedef struct SnowRecordingClipExportImpl SnowRecordingClipExport;
 typedef struct SnowRecordingClipExportPlanImpl SnowRecordingClipExportPlan;
+typedef struct SnowRecordingClipExportResultImpl SnowRecordingClipExportResult;
 /* Null options open a deferred source bundle using its immutable settings. */
 typedef struct SnowRecordingClipOptions {
     uint32_t version, struct_size;
     uint32_t format, codec, preset, quality, fps, hardware, loop;
 } SnowRecordingClipOptions;
+#define SNOW_RECORDING_CLIP_EXPORT_OPTIONS_VERSION 2u
+#define SNOW_RECORDING_CLIP_EXPORT_PRESET_INHERIT 6u
 /* A zero-initialized target retains the recorded encoder settings. Otherwise target
  * uses version 1 and maximum dimensions are oriented to the source canvas. */
 typedef struct SnowRecordingClipExportOptions {
@@ -24,6 +27,9 @@ typedef struct SnowRecordingClipExportOptions {
     SnowRecordingClipOptions target;
     uint32_t maximum_width, maximum_height, audio_bitrate_kbps;
     uint32_t speed_percent, volume_percent;
+    /* Version 2: 0 disables the override, 1..5 are SnowCaptureVideoEncodingPreset + 1,
+     * and SNOW_RECORDING_CLIP_EXPORT_PRESET_INHERIT uses a saved bundle preference. */
+    uint32_t export_preset;
 } SnowRecordingClipExportOptions;
 /* For M4A, width and height are zero and timeline boundaries are millisecond ticks.
  * Use snow_recording_clip_boundary for the exact presentation time of each boundary. */
@@ -79,15 +85,31 @@ SnowRecordingClipExportPlan*
 snow_recording_clip_prepare_export(const SnowRecordingClip* clip, uint64_t first, uint64_t end,
                                    const SnowRecordingClipExportOptions* options);
 uint8_t snow_recording_clip_export_plan_reuses_source(const SnowRecordingClipExportPlan* plan);
+uint8_t snow_recording_clip_export_plan_is_preset_upgrade(const SnowRecordingClipExportPlan* plan);
 uint8_t snow_recording_clip_export_plan_matches(const SnowRecordingClipExportPlan* a,
                                                 const SnowRecordingClipExportPlan* b);
 SnowRecordingClipExport*
 snow_recording_clip_export_plan_start(const SnowRecordingClipExportPlan* plan,
                                       const char* destination);
+/* Deliver a rendered file atomically, or report that the original can be reused.
+ * When replace is 0, a concurrent writer at the destination wins. */
+SnowRecordingClipExport*
+snow_recording_clip_export_plan_deliver(const SnowRecordingClipExportPlan* plan,
+                                        const char* destination, uint8_t replace);
 void snow_recording_clip_export_plan_destroy(SnowRecordingClipExportPlan* plan);
 uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport* task, float* percent);
+/* A successful task returns an owned result that may outlive the task. */
+SnowRecordingClipExportResult*
+snow_recording_clip_export_result(const SnowRecordingClipExport* task);
+uint8_t
+snow_recording_clip_export_result_reuses_source(const SnowRecordingClipExportResult* result);
+uint8_t snow_recording_clip_export_result_matches(const SnowRecordingClipExportResult* result,
+                                                  const SnowRecordingClipExportPlan* plan);
+void snow_recording_clip_export_result_destroy(SnowRecordingClipExportResult* result);
 size_t snow_recording_clip_export_error(const SnowRecordingClipExport* task, char* buffer,
                                         size_t capacity);
+/* Nonzero when an upgrade failed because the original changed or disappeared. */
+uint8_t snow_recording_clip_export_source_changed(const SnowRecordingClipExport* task);
 void snow_recording_clip_export_cancel(SnowRecordingClipExport* task);
 void snow_recording_clip_export_destroy(SnowRecordingClipExport* task);
 typedef struct SnowRecordingConfig {
@@ -296,7 +318,7 @@ typedef struct SnowCaptureDirectRecordingConfig {
     uint32_t mouse_effects_fps;
 } SnowCaptureDirectRecordingConfig;
 
-#define SNOW_RECORDING_DEFERRED_OPTIONS_VERSION 2u
+#define SNOW_RECORDING_DEFERRED_OPTIONS_VERSION 3u
 #define SNOW_RECORDING_RENDER_PROGRESS_VERSION 1u
 
 typedef enum SnowRecordingPlaybackOverlay {
@@ -314,6 +336,8 @@ typedef struct SnowRecordingDeferredOptions {
     uint32_t progress_bar_rgba;
     const char* working_directory_utf8;
     uint32_t progress_bar_size; /* Final output pixels, 3..32. Zero selects the default (12). */
+    /* Version 3: same optional encoding as SnowRecordingClipExportOptions::export_preset. */
+    uint32_t export_preset;
 } SnowRecordingDeferredOptions;
 
 typedef enum SnowRecordingRenderState {
@@ -348,6 +372,12 @@ snow_recording_session_create_deferred(const SnowCaptureDirectRecordingConfig* c
  * from the session and from each render attempt. Failed rendering never deletes it. */
 SnowRecordingResult snow_recording_session_finalize_deferred(SnowRecordingSession* session,
                                                              SnowRecordingSource** out_source);
+/* Worker-only, no preview. Returns a null source when the finalized MP4 can be delivered
+ * immediately. A retained source supports serial render attempts and stays playable on failure. */
+SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
+                                                       const SnowRecordingClipOptions* capture,
+                                                       uint32_t export_preset,
+                                                       SnowRecordingSource** out_source);
 SnowRecordingResult snow_recording_source_render_start(SnowRecordingSource* source,
                                                        SnowRecordingRenderTask** out_task);
 /* String getters return required bytes INCLUDING the terminator. A null buffer
@@ -366,6 +396,8 @@ SnowRecordingResult snow_recording_render_task_poll(const SnowRecordingRenderTas
 SnowRecordingResult snow_recording_render_task_cancel(SnowRecordingRenderTask* task);
 size_t snow_recording_render_task_error(const SnowRecordingRenderTask* task, char* buffer,
                                         size_t capacity);
+/* Nonzero when an upgrade failed because the original changed or disappeared. */
+uint8_t snow_recording_render_task_source_changed(const SnowRecordingRenderTask* task);
 /* Empty before success. The completed output path belongs to the task snapshot. */
 size_t snow_recording_render_task_output_path(const SnowRecordingRenderTask* task, char* buffer,
                                               size_t capacity);

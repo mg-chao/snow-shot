@@ -1191,6 +1191,8 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
             defaultValue("screen_recording/video_quality").toInt() == 80 &&
             defaultValue("screen_recording/encoding_preset").toString() ==
                 QStringLiteral("veryfast") &&
+            defaultValue("screen_recording/export_encoding_preset").toString() ==
+                QStringLiteral("disabled") &&
             defaultValue("screen_recording/capture_toolbar_in_recording").toBool() &&
             storage::ConfigurationSchema::entry(
                 QStringLiteral("screen_recording/hide_toolbar_in_recording")) == nullptr &&
@@ -1468,6 +1470,9 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
         {QStringLiteral("screen_recording/encoder"),
          {QStringLiteral("h264_hw"), QStringLiteral("h265_hw"), QStringLiteral("h264"),
           QStringLiteral("h265")}},
+        {QStringLiteral("screen_recording/export_encoding_preset"),
+         {QStringLiteral("disabled"), QStringLiteral("ultrafast"), QStringLiteral("veryfast"),
+          QStringLiteral("medium"), QStringLiteral("veryslow"), QStringLiteral("placebo")}},
         {QStringLiteral("screen_recording/encoding_preset"),
          {QStringLiteral("ultrafast"), QStringLiteral("veryfast"), QStringLiteral("medium"),
           QStringLiteral("veryslow"), QStringLiteral("placebo")}},
@@ -2817,6 +2822,10 @@ void recordingPostProcessingPreferencesPersistAndValidate() {
     require(QDir().mkpath(executable), "create post-processing settings executable directory");
     auto& applicationStorage = initialize(executable, temporary.path());
     const storage::RecordingSettings recording;
+    require(recording.exportEncodingPreset() == QStringLiteral("disabled") &&
+                recording.setExportEncodingPreset(QStringLiteral("medium")) &&
+                !recording.setExportEncodingPreset(QStringLiteral("unknown")),
+            "the optional export preset defaults to disabled and rejects unknown values");
     require(
         recording.lastTrimExportFormat() == QStringLiteral("mp4") &&
             recording.setOutputFormat(QStringLiteral("choose_at_export")) &&
@@ -2853,6 +2862,9 @@ void recordingPostProcessingPreferencesPersistAndValidate() {
     require(recording.outputFormat() == QStringLiteral("choose_at_export") &&
                 recording.lastTrimExportFormat() == QStringLiteral("m4a"),
             "capture and trim format choices survive a storage restart");
+    require(recording.exportEncodingPreset() == QStringLiteral("medium") &&
+                recording.encodingPreset() == QStringLiteral("veryfast"),
+            "base and export presets persist independently across restart");
     require(recording.progressBarSize() == 32, "bar height survives storage restart");
     applicationStorage.shutdown();
 }
@@ -3232,6 +3244,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
                 !recording.showKeyboard() && recording.encoder() == QStringLiteral("h264") &&
                 recording.videoQuality() == 80 &&
                 recording.encodingPreset() == QStringLiteral("veryfast") &&
+                recording.exportEncodingPreset() == QStringLiteral("disabled") &&
                 recording.captureToolbarInRecording() &&
                 recording.videoSaveDirectory() ==
                     systemSaveDirectory(QStandardPaths::MoviesLocation) &&
@@ -3249,6 +3262,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
             recording.setShowKeyboard(true) && storage::RecordingSettings().showKeyboard() &&
             recording.setEncoder(QStringLiteral("h265")) && recording.setVideoQuality(37) &&
             recording.setEncodingPreset(QStringLiteral("placebo")) &&
+            recording.setExportEncodingPreset(QStringLiteral("medium")) &&
             recording.setCaptureToolbarInRecording(false) &&
             recording.setVideoSaveDirectory(QStringLiteral("D:/Recordings")) &&
             recording.setVideoFilenameFormat(QStringLiteral("Recording_{yyyyMMdd}")) &&
@@ -3261,6 +3275,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
             recording.mouseClickColor() == QColor(5, 6, 7, 128) && !recording.showCursor() &&
             recording.encoder() == QStringLiteral("h265") && recording.videoQuality() == 37 &&
             recording.encodingPreset() == QStringLiteral("placebo") &&
+            recording.exportEncodingPreset() == QStringLiteral("medium") &&
             !recording.captureToolbarInRecording() &&
             recording.videoSaveDirectory() == QStringLiteral("D:/Recordings") &&
             recording.videoFilenameFormat() == QStringLiteral("Recording_{yyyyMMdd}"),

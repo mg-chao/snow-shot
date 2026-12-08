@@ -226,7 +226,9 @@ impl EditingSession {
         progress_tx: &Option<Arc<ProgressReporter>>,
         cancellation: &CancellationToken,
     ) -> Result<ExportResult> {
-        use crate::clip::{ClipExportOptions, ClipExportPlan, ClipExportTarget, ClipSource};
+        use crate::clip::{
+            ClipExportOptions, ClipExportPlan, ClipExportPreset, ClipExportTarget, ClipSource,
+        };
         let path = &self.artifact.bundle_path;
         let stored = crate::deferred::read_deferred_output_settings(path)?;
         let default_fps = if stored.fps == 0 {
@@ -239,7 +241,7 @@ impl EditingSession {
         } else {
             (stored.width, stored.height)
         };
-        let source = Arc::new(ClipSource::from_bundle(path, metadata, stored)?);
+        let source = Arc::new(ClipSource::from_bundle_with_config(path, metadata, stored)?);
         // The finalized bundle owns its effects, fonts, looping and audio routing.
         let target = ClipExportTarget {
             format: request.format,
@@ -280,6 +282,7 @@ impl EditingSession {
             config,
             &ClipExportOptions {
                 speed,
+                export_preset: ClipExportPreset::Disabled,
                 ..Default::default()
             },
         )?;

@@ -16,9 +16,12 @@ class RecordingRenderDialog final : public QObject {
   public:
     RecordingRenderDialog(QObject* parent, QScreen* screen, const QRect& anchorGeometry,
                           QWidget* windowOwner);
+    static const char* presetExportFailedMessage();
+    static const char* sourceChangedMessage();
     void refresh();
     adqt::widgets::AdModal* modal = nullptr;
     bool retained = false;
+    bool originalAvailable = false;
     bool terminalSucceeded = false;
     bool cancelRequested = false;
     bool busy = false;
@@ -26,9 +29,11 @@ class RecordingRenderDialog final : public QObject {
     uint32_t stage = SNOW_RECORDING_RENDER_STAGE_PREPARE;
     QString path;
     QString lastError;
+    const char* errorTranslation = nullptr;
     std::function<void()> cancel;
     std::function<void()> retry;
     std::function<void()> keep;
+    std::function<void()> useOriginal;
     std::function<void()> discard;
 
   protected:

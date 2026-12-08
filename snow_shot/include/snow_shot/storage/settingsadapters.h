@@ -677,6 +677,8 @@ class RecordingSettings final {
     bool setVideoQuality(int quality) const;
     [[nodiscard]] QString encodingPreset() const;
     bool setEncodingPreset(const QString& preset) const;
+    [[nodiscard]] QString exportEncodingPreset() const;
+    bool setExportEncodingPreset(const QString& preset) const;
     [[nodiscard]] bool captureToolbarInRecording() const;
     bool setCaptureToolbarInRecording(bool capture) const;
     [[nodiscard]] bool autoHideToolbar() const;

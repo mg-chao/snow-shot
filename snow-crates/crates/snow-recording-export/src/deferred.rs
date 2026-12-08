@@ -20,33 +20,58 @@ use snow_core::cancellation::CancellationToken;
 use snow_recording_effects::RecordedEffects;
 use snow_recording_model::{
     BundleAssetKind, BundleAudioReader, FinalizedTimeline, InputStoreReader, PlaybackSpeed,
-    RecordingBundleFooter, RenderMetadata, VideoIndexReader, read_bundle_render_metadata,
-    read_recording_bundle_footer,
+    RecordingBundleFooter, RenderMetadata, VideoEncodingSpeed, VideoIndexReader,
+    read_bundle_render_metadata, read_recording_bundle_footer,
 };
 
-use crate::clip::{ClipExportOptions, ClipExportPlan, ClipSource, ClipVolume};
+use crate::clip::{ClipExportOptions, ClipExportPlan, ClipExportPreset, ClipSource, ClipVolume};
 use crate::error::Result;
+use crate::presets::AppliedPreset;
 use crate::{
     ExportResult, ExportRuntimeReport, ExportStage, RecordingExportError, StreamingEncoder,
     StreamingEncoderConfig,
 };
 
 const SETTINGS_MAGIC: &[u8] = b"SNOWOUTPUT\0\x01";
+const SETTINGS_WITH_PRESET_MAGIC: &[u8] = b"SNOWOUTPUT\0\x02";
 const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
 
 pub fn write_deferred_output_settings(path: &Path, config: &StreamingEncoderConfig) -> Result<()> {
+    write_deferred_output_profile(path, config, None)
+}
+
+pub fn write_deferred_output_profile(
+    path: &Path,
+    config: &StreamingEncoderConfig,
+    export_preset: Option<VideoEncodingSpeed>,
+) -> Result<()> {
     config
         .validate()
         .map_err(RecordingExportError::InvalidConfig)?;
     let mut output = std::io::BufWriter::new(File::create(path)?);
-    output.write_all(SETTINGS_MAGIC)?;
+    let magic = if export_preset.is_some() {
+        SETTINGS_WITH_PRESET_MAGIC
+    } else {
+        SETTINGS_MAGIC
+    };
+    output.write_all(magic)?;
     bincode::serialize_into(&mut output, config).map_err(|e| decode(e.to_string()))?;
+    if let Some(preset) = export_preset {
+        bincode::serialize_into(&mut output, &preset).map_err(|e| decode(e.to_string()))?;
+    }
     output.flush()?;
     Ok(())
 }
 
 pub fn read_deferred_output_settings(path: &Path) -> Result<StreamingEncoderConfig> {
     let footer = read_recording_bundle_footer(path)?;
+    Ok(read_bundle_profile(path, &footer)?.0)
+}
+
+pub(crate) fn read_bundle_profile(
+    path: &Path,
+    footer: &RecordingBundleFooter,
+) -> Result<(StreamingEncoderConfig, Option<VideoEncodingSpeed>)> {
     let asset = footer
         .asset(BundleAssetKind::OutputSettings, None)
         .ok_or_else(|| decode("recording output settings are missing"))?;
@@ -58,18 +83,24 @@ pub fn read_deferred_output_settings(path: &Path) -> Result<StreamingEncoderConf
     let mut input = input.take(asset.len);
     let mut magic = [0; 12];
     input.read_exact(&mut magic)?;
-    if magic != SETTINGS_MAGIC {
+    let with_preset = magic == SETTINGS_WITH_PRESET_MAGIC;
+    if !with_preset && magic != SETTINGS_MAGIC {
         return Err(decode("unsupported recording output settings"));
     }
     let config: StreamingEncoderConfig = bincode::DefaultOptions::new()
         .with_fixint_encoding()
         .with_limit(SETTINGS_LIMIT)
-        .deserialize_from(input)
+        .deserialize_from(&mut input)
         .map_err(|e| decode(e.to_string()))?;
     config
         .validate()
         .map_err(RecordingExportError::InvalidConfig)?;
-    Ok(config)
+    let export_preset = if with_preset {
+        Some(bincode::deserialize_from(&mut input).map_err(|e| decode(e.to_string()))?)
+    } else {
+        None
+    };
+    Ok((config, export_preset))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +121,7 @@ pub struct DeferredRenderProgress {
     pub duration_ms: u64,
     pub eta_ms: Option<u64>,
     pub error: Option<String>,
+    pub source_changed: bool,
     pub output_path: Option<PathBuf>,
 }
 
@@ -125,6 +157,68 @@ impl DeferredRenderTask {
             .map_err(RecordingExportError::InvalidConfig)?;
         let metadata = read_bundle_render_metadata(&path)?
             .ok_or_else(|| decode("render metadata is missing"))?;
+        Self::spawn(
+            metadata.timeline.frame_count(),
+            metadata.timeline.duration_ms(),
+            active,
+            move |token, progress| {
+                #[cfg(test)]
+                wait_for_render_gate(token, gate)?;
+                let result = render_bundle(
+                    &path,
+                    config,
+                    metadata,
+                    token,
+                    |stage, done, total, started| {
+                        update_render_progress(progress, stage, done, total, started)
+                    },
+                )?;
+                let _ = std::fs::remove_file(&path);
+                Ok(result)
+            },
+        )
+    }
+
+    pub fn start_upgrade(plan: ClipExportPlan) -> Result<Self> {
+        let path = plan.source.path.clone();
+        let duration_ms = plan.source.playback_duration_us / 1000;
+        Self::spawn(
+            100,
+            duration_ms,
+            Arc::new(AtomicBool::new(false)),
+            move |token, progress| {
+                let started = Instant::now();
+                plan.upgrade_original(token, |percent| {
+                    update_render_progress(
+                        progress,
+                        if percent >= 95.0 {
+                            ExportStage::Finalize
+                        } else {
+                            ExportStage::VideoEncode
+                        },
+                        percent as u64,
+                        100,
+                        started,
+                    )
+                })?;
+                Ok(ExportResult {
+                    output_path: path,
+                    format: crate::ExportFormat::Mp4,
+                    duration_ms,
+                    runtime_report: Default::default(),
+                })
+            },
+        )
+    }
+
+    fn spawn(
+        total_frames: u64,
+        duration_ms: u64,
+        active: Arc<AtomicBool>,
+        work: impl FnOnce(&CancellationToken, &Mutex<DeferredRenderProgress>) -> Result<ExportResult>
+        + Send
+        + 'static,
+    ) -> Result<Self> {
         if active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -139,10 +233,11 @@ impl DeferredRenderTask {
             stage: ExportStage::Plan,
             percent: 0.0,
             completed_frames: 0,
-            total_frames: metadata.timeline.frame_count(),
-            duration_ms: metadata.timeline.duration_ms(),
+            total_frames,
+            duration_ms,
             eta_ms: None,
             error: None,
+            source_changed: false,
             output_path: None,
         }));
         let worker_progress = Arc::clone(&progress);
@@ -154,32 +249,13 @@ impl DeferredRenderTask {
                 snow_core::qos::apply_current_thread();
                 let _lease = RenderLease(worker_active);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    #[cfg(test)]
-                    wait_for_render_gate(&worker_cancel, gate)?;
-                    render_bundle(
-                        &path,
-                        config,
-                        metadata,
-                        &worker_cancel,
-                        |stage, completed, total, started| {
-                            update_render_progress(
-                                &worker_progress,
-                                stage,
-                                completed,
-                                total,
-                                started,
-                            );
-                        },
-                    )
+                    work(&worker_cancel, &worker_progress)
                 }))
                 .unwrap_or_else(|_| {
                     Err(RecordingExportError::Export(
                         "render worker panicked".into(),
                     ))
                 });
-                if result.is_ok() {
-                    let _ = std::fs::remove_file(&path);
-                }
                 finish_render_progress(&worker_progress, &result);
                 result
             });
@@ -264,6 +340,7 @@ fn finish_render_progress(progress: &Mutex<DeferredRenderProgress>, result: &Res
         }
         Err(error) => {
             state.state = DeferredRenderState::Failed;
+            state.source_changed = matches!(error, RecordingExportError::SourceChanged);
             state.error = Some(error.to_string());
         }
     }
@@ -311,16 +388,14 @@ pub(crate) fn render_bundle(
     cancellation: &CancellationToken,
     progress: impl FnMut(ExportStage, u64, u64, Instant),
 ) -> Result<ExportResult> {
-    let end_us = metadata
-        .timeline
-        .duration_ms()
-        .checked_mul(1000)
-        .ok_or_else(|| decode("recording duration exceeds the clip clock"))?;
-    let range = snow_recording_model::TrimRange {
-        start_us: 0,
-        end_us,
-    };
-    render_bundle_range(path, config, metadata, range, cancellation, progress)
+    let source = Arc::new(ClipSource::from_bundle(
+        path,
+        metadata,
+        Some(config.clone()),
+    )?);
+    let range = source.range(0, source.frame_count())?;
+    ClipExportPlan::from_config(source, range, config, &ClipExportOptions::default())?
+        .render(cancellation, progress)
 }
 
 /// A non-destructive render attempt. Source ownership belongs to the clip/caller.
@@ -353,13 +428,18 @@ pub fn render_bundle_range_with_speed(
     cancellation: &CancellationToken,
     progress: impl FnMut(ExportStage, u64, u64, Instant),
 ) -> Result<ExportResult> {
-    let source = Arc::new(ClipSource::from_bundle(path, metadata, config.clone())?);
+    let source = Arc::new(ClipSource::from_bundle_with_config(
+        path,
+        metadata,
+        config.clone(),
+    )?);
     let plan = ClipExportPlan::from_config(
         source,
         range,
         config,
         &ClipExportOptions {
             speed,
+            export_preset: ClipExportPreset::Disabled,
             ..Default::default()
         },
     )?;
@@ -371,7 +451,7 @@ pub(crate) fn render_planned_video(
     metadata: &RenderMetadata,
     cancellation: &CancellationToken,
     mut progress: impl FnMut(ExportStage, u64, u64, Instant),
-) -> Result<ExportResult> {
+) -> Result<(ExportResult, Option<AppliedPreset>)> {
     let config = &plan.config;
     let path = &plan.source.path;
     let speed = plan.speed;
@@ -436,7 +516,8 @@ pub(crate) fn render_planned_video(
     {
         encoder_config.encode_threads = threads;
     }
-    let mut builder = StreamingEncoder::builder(encoder_config).offline_output();
+    let mut builder =
+        StreamingEncoder::builder(encoder_config).offline_output_with_preset(plan.render_preset());
     if let Some(threads) = software_threads {
         builder = builder.software_fallback_threads(threads);
     }
@@ -707,6 +788,7 @@ pub(crate) fn render_planned_video(
     #[cfg(feature = "bench-timing")]
     let stage_started = Instant::now();
     audio.emit_until(audio_samples, &mut encoder, plan.volume, cancellation)?;
+    let applied = encoder.applied_preset.clone();
     let report = encoder.finish_at_duration_us_with_end_pts_cancelable(
         output_duration_us,
         total,
@@ -747,19 +829,22 @@ pub(crate) fn render_planned_video(
     };
     #[cfg(not(feature = "bench-timing"))]
     let durations = crate::ExportStageDurationsMs::default();
-    Ok(ExportResult {
-        output_path: config.output_path.clone(),
-        duration_ms: timeline.duration_ms(),
-        format: config.format,
-        runtime_report: ExportRuntimeReport {
-            video_decoder: Some(video.decoder_name),
-            video_encoder: Some(report.video_encoder),
-            audio_encoder: report.audio_encoder,
-            used_hardware_encode: report.used_hardware_video_encoder,
-            stage_durations_ms: durations,
-            ..Default::default()
+    Ok((
+        ExportResult {
+            output_path: config.output_path.clone(),
+            duration_ms: timeline.duration_ms(),
+            format: config.format,
+            runtime_report: ExportRuntimeReport {
+                video_decoder: Some(video.decoder_name),
+                video_encoder: Some(report.video_encoder),
+                audio_encoder: report.audio_encoder,
+                used_hardware_encode: report.used_hardware_video_encoder,
+                stage_durations_ms: durations,
+                ..Default::default()
+            },
         },
-    })
+        applied,
+    ))
 }
 
 fn deferred_software_threads(config: &StreamingEncoderConfig, physical: usize) -> Option<u8> {

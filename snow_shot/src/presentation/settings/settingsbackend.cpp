@@ -693,6 +693,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::RecordingSettings().encoder();
     case SettingsSelectBinding::ScreenRecordingEncodingPreset:
         return storage::RecordingSettings().encodingPreset();
+    case SettingsSelectBinding::ScreenRecordingExportEncodingPreset:
+        return storage::RecordingSettings().exportEncodingPreset();
     case SettingsSelectBinding::ScreenshotPdfPageSize:
         return storage::ScreenshotSettings().pdfPageSize();
     case SettingsSelectBinding::ScreenshotImageFormat:
@@ -972,6 +974,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::RecordingSettings().setEncoder(value.toString());
     case SettingsSelectBinding::ScreenRecordingEncodingPreset:
         return storage::RecordingSettings().setEncodingPreset(value.toString());
+    case SettingsSelectBinding::ScreenRecordingExportEncodingPreset:
+        return storage::RecordingSettings().setExportEncodingPreset(value.toString());
     case SettingsSelectBinding::ScreenshotPdfPageSize:
         return storage::ScreenshotSettings().setPdfPageSize(value.toString());
     case SettingsSelectBinding::ScreenshotImageFormat:
@@ -3300,6 +3304,9 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
             {QStringLiteral("screen_recording/encoding_preset"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/encoding_preset"))},
+            {QStringLiteral("screen_recording/export_encoding_preset"),
+             storage::ConfigurationSchema::defaultValue(
+                 QStringLiteral("screen_recording/export_encoding_preset"))},
             {QStringLiteral("screen_recording/audio_quality"),
              storage::ConfigurationSchema::defaultValue(
                  QStringLiteral("screen_recording/audio_quality"))},

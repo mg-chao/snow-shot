@@ -81,6 +81,12 @@
             <translation>保留來源檔案</translation>
         </message>
         <message>
+            <source>Original recording:
+%1</source>
+            <translation>原始錄製檔案：
+%1</translation>
+        </message>
+        <message>
             <source>Preparing recording for export...</source>
             <translation>正在準備錄製匯出...</translation>
         </message>
@@ -115,12 +121,24 @@
 %1</translation>
         </message>
         <message>
+            <source>The original recording changed or is no longer available</source>
+            <translation>原始錄製檔案已變更或無法存取</translation>
+        </message>
+        <message>
+            <source>Unable to export the recording with the selected preset</source>
+            <translation>無法使用所選預設匯出錄影</translation>
+        </message>
+        <message>
             <source>Unable to read rendering progress</source>
             <translation>無法讀取算繪進度</translation>
         </message>
         <message>
             <source>Unable to start rendering</source>
             <translation>無法開始算繪</translation>
+        </message>
+        <message>
+            <source>Use original recording</source>
+            <translation>使用原始錄製檔案</translation>
         </message>
     </context>
     <context>

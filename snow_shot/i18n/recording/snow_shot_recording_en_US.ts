@@ -81,6 +81,12 @@
             <translation>Keep source files</translation>
         </message>
         <message>
+            <source>Original recording:
+%1</source>
+            <translation>Original recording:
+%1</translation>
+        </message>
+        <message>
             <source>Preparing recording for export...</source>
             <translation>Preparing recording for export...</translation>
         </message>
@@ -115,12 +121,24 @@
 %1</translation>
         </message>
         <message>
+            <source>The original recording changed or is no longer available</source>
+            <translation>The original recording changed or is no longer available</translation>
+        </message>
+        <message>
+            <source>Unable to export the recording with the selected preset</source>
+            <translation>Unable to export the recording with the selected preset</translation>
+        </message>
+        <message>
             <source>Unable to read rendering progress</source>
             <translation>Unable to read rendering progress</translation>
         </message>
         <message>
             <source>Unable to start rendering</source>
             <translation>Unable to start rendering</translation>
+        </message>
+        <message>
+            <source>Use original recording</source>
+            <translation>Use original recording</translation>
         </message>
     </context>
     <context>

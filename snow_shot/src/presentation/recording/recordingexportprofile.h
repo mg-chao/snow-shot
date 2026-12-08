@@ -23,6 +23,7 @@ struct RecordingExportProfile {
     SnowRecordingOutputFormat format = SNOW_RECORDING_OUTPUT_FORMAT_MP4;
     QString extension = QStringLiteral("mp4");
     std::optional<RecordingVideoSettings> video;
+    uint32_t exportPreset = 0;
     uint32_t audioBitrateKbps = 160;
     bool loopAnimatedImages = false;
 

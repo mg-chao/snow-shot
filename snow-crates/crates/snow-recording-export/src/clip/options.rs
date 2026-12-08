@@ -1,8 +1,10 @@
 use super::ClipSource;
 use crate::error::{RecordingExportError, Result};
+use crate::presets::AppliedPreset;
 use crate::{ExportExecutionMode, ExportFormat, StreamingAudioConfig, StreamingEncoderConfig};
 use snow_recording_model::{
     AudioSampleTiming, PlaybackSpeed, RetimedFrameTiming, TrimRange, VideoCodec, VideoEncodeConfig,
+    VideoEncodingSpeed,
 };
 use std::sync::Arc;
 
@@ -41,10 +43,19 @@ pub struct ClipExportTarget {
     pub audio_bitrate_kbps: u16,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClipExportPreset {
+    #[default]
+    Inherit,
+    Disabled,
+    HigherEffort(VideoEncodingSpeed),
+}
+
 /// A missing target retains the recorded settings, including variable animation delays.
 #[derive(Clone, Debug, Default)]
 pub struct ClipExportOptions {
     pub target: Option<ClipExportTarget>,
+    pub export_preset: ClipExportPreset,
     pub speed: PlaybackSpeed,
     pub volume: ClipVolume,
 }
@@ -106,7 +117,19 @@ impl ClipExportOptions {
     }
 }
 
-/// A destination-independent snapshot. The editor can compare, publish or execute it
+#[derive(Clone)]
+pub(super) enum ClipExportAction {
+    ReuseSource,
+    Render {
+        preset: Option<VideoEncodingSpeed>,
+    },
+    UpgradeVideo {
+        capture: AppliedPreset,
+        preset: VideoEncodingSpeed,
+    },
+}
+
+/// A destination-independent snapshot. The editor can compare or execute it
 /// after capture settings change or the preview closes.
 #[derive(Clone)]
 pub struct ClipExportPlan {
@@ -117,7 +140,43 @@ pub struct ClipExportPlan {
     pub(crate) timing: RetimedFrameTiming,
     pub(crate) audio: AudioSampleTiming,
     pub(crate) volume: ClipVolume,
+    pub(super) action: ClipExportAction,
     pub(super) variable_delays: bool,
+}
+
+/// Encoding information for a published clip. It travels with the file if the editor copies it.
+pub struct ClipExportArtifact {
+    pub(super) plan: ClipExportPlan,
+    pub(super) applied_preset: Option<AppliedPreset>,
+}
+
+impl ClipExportArtifact {
+    pub fn matches(&self, request: &ClipExportPlan) -> bool {
+        if self.plan.same_output(request) {
+            return true;
+        }
+        match (&self.plan.action, &request.action, &self.applied_preset) {
+            (
+                ClipExportAction::Render { .. },
+                ClipExportAction::Render {
+                    preset: Some(preset),
+                },
+                Some(applied),
+            )
+            | (
+                ClipExportAction::UpgradeVideo { .. },
+                ClipExportAction::UpgradeVideo { preset, .. },
+                Some(applied),
+            ) => self.plan.same_edits(request) && applied.matches_tier(*preset),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum ClipExportOutcome {
+    ReusedSource,
+    Written(Arc<ClipExportArtifact>),
 }
 
 impl ClipExportPlan {
@@ -150,7 +209,42 @@ impl ClipExportPlan {
         } else {
             options.volume
         };
+        let requested = if config.format == ExportFormat::Mp4 {
+            match options.export_preset {
+                ClipExportPreset::Inherit => source.export_preset,
+                ClipExportPreset::Disabled => None,
+                ClipExportPreset::HigherEffort(preset) => Some(preset),
+            }
+        } else {
+            None
+        };
+        let whole_file = source.metadata.is_none()
+            && range.start_us == 0
+            && range.end_us == source.duration_us
+            && speed == PlaybackSpeed::default()
+            && volume == ClipVolume::default()
+            && (source.fixed_timeline.is_some() || variable_delays)
+            && same_encoding(&config, &source.config)
+            && (config.format != ExportFormat::Mp4
+                || config.video.speed == source.config.video.speed);
+        let action = if whole_file {
+            match (requested, &source.captured_preset) {
+                (Some(preset), Some(capture)) if capture.could_upgrade(preset) => {
+                    ClipExportAction::UpgradeVideo {
+                        capture: capture.clone(),
+                        preset,
+                    }
+                }
+                _ => ClipExportAction::ReuseSource,
+            }
+        } else {
+            ClipExportAction::Render {
+                preset: requested
+                    .filter(|preset| config.prefer_hardware_h264 || *preset > config.video.speed),
+            }
+        };
         Ok(Self {
+            action,
             source,
             config,
             range,
@@ -165,16 +259,45 @@ impl ClipExportPlan {
     }
 
     pub fn reuses_source(&self) -> bool {
-        self.source.metadata.is_none()
-            && self.range.start_us == 0
-            && self.range.end_us == self.source.duration_us
-            && self.speed == PlaybackSpeed::default()
-            && self.volume == ClipVolume::default()
-            && (self.source.fixed_timeline.is_some() || self.variable_delays)
-            && same_encoding(&self.config, &self.source.config)
+        matches!(self.action, ClipExportAction::ReuseSource)
+    }
+
+    pub fn is_preset_upgrade(&self) -> bool {
+        matches!(self.action, ClipExportAction::UpgradeVideo { .. })
+    }
+
+    pub(crate) fn render_preset(&self) -> Option<VideoEncodingSpeed> {
+        match self.action {
+            ClipExportAction::Render { preset } => preset,
+            _ => None,
+        }
     }
 
     pub fn same_output(&self, other: &Self) -> bool {
+        self.same_edits(other)
+            && match (&self.action, &other.action) {
+                (ClipExportAction::ReuseSource, ClipExportAction::ReuseSource) => true,
+                (
+                    ClipExportAction::UpgradeVideo { capture, preset: a },
+                    ClipExportAction::UpgradeVideo { preset: b, .. },
+                ) => capture.mapped(*a) == capture.mapped(*b),
+                (
+                    ClipExportAction::Render { preset: a },
+                    ClipExportAction::Render { preset: b },
+                ) => {
+                    self.config.format != ExportFormat::Mp4
+                        || if self.config.prefer_hardware_h264 {
+                            a == b && self.config.video.speed == other.config.video.speed
+                        } else {
+                            a.unwrap_or(self.config.video.speed)
+                                == b.unwrap_or(other.config.video.speed)
+                        }
+                }
+                _ => false,
+            }
+    }
+
+    fn same_edits(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.source, &other.source)
             && self.range == other.range
             && self.speed == other.speed
@@ -202,7 +325,8 @@ fn same_encoding(a: &StreamingEncoderConfig, b: &StreamingEncoderConfig) -> bool
             && (a.format != ExportFormat::Gif || a.video.quality == b.video.quality);
     }
     a.codec == b.codec
-        && a.video == b.video
+        && a.video.quality == b.video.quality
+        && (a.format == ExportFormat::Mp4 || a.video.speed == b.video.speed)
         && a.prefer_hardware_h264 == b.prefer_hardware_h264
         && a.execution_mode == b.execution_mode
         && a.software_h264_priority == b.software_h264_priority

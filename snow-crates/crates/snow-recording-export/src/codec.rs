@@ -431,6 +431,7 @@ pub(crate) fn open_video_encoder(
     purpose: VideoEncoderPurpose,
     fps: u32,
     hardware_surface_capacity: Option<usize>,
+    export_preset: Option<VideoEncodingSpeed>,
 ) -> Result<ffmpeg::encoder::video::Encoder> {
     // Recording exports while capture runs, but is not a network livestream.
     // Let the selected preset use B-frames, lookahead and frame workers; stop
@@ -449,7 +450,10 @@ pub(crate) fn open_video_encoder(
         }
     }
     if should_use_x264_options(codec) || should_use_x265_options(codec) {
-        options.set("preset", x264_preset_for(video_config.speed));
+        options.set(
+            "preset",
+            x264_preset_for(export_preset.unwrap_or(video_config.speed)),
+        );
         options.set(
             "crf",
             &quality_to_h264_crf(video_config.quality).to_string(),
@@ -468,6 +472,9 @@ pub(crate) fn open_video_encoder(
         video_config.quality,
         purpose,
     ) {
+        if let Some(preset) = export_preset {
+            crate::presets::set_hardware_effort(&mut options, codec.name(), preset);
+        }
         if offline && codec.name().contains("nvenc") {
             // CQ VBR must not inherit the resolution-based average bitrate target.
             video_encoder.set_bit_rate(0);
@@ -502,7 +509,6 @@ pub(crate) fn apply_hardware_encoder_options(
     quality: u8,
     purpose: VideoEncoderPurpose,
 ) -> bool {
-    let source = purpose == VideoEncoderPurpose::RecordingSource;
     let offline = purpose == VideoEncoderPurpose::OfflineOutput;
     let qp = quality_to_h264_crf(quality).to_string();
     // Offline CPU uploads can buffer and reorder. Live surfaces and recovery
@@ -515,8 +521,8 @@ pub(crate) fn apply_hardware_encoder_options(
         return true;
     }
     if name.contains("nvenc") {
+        options.set("preset", crate::presets::nvenc_default(purpose).0);
         if offline {
-            options.set("preset", "p5");
             options.set("tune", "hq");
             options.set("rc", "vbr");
             options.set("cq", &qp);
@@ -524,7 +530,6 @@ pub(crate) fn apply_hardware_encoder_options(
             options.set("bf", "3");
             return true;
         }
-        options.set("preset", if source { "p1" } else { "p4" });
         options.set("tune", "ull");
         options.set("rc", "constqp");
         options.set("qp", &qp);
@@ -536,12 +541,10 @@ pub(crate) fn apply_hardware_encoder_options(
     if name.contains("qsv") {
         options.set(
             "preset",
-            if source {
-                "veryfast"
-            } else if offline {
-                "slow"
-            } else {
-                "medium"
+            match purpose {
+                VideoEncoderPurpose::RecordingSource => "veryfast",
+                VideoEncoderPurpose::LiveOutput => "medium",
+                VideoEncoderPurpose::OfflineOutput => "slow",
             },
         );
         options.set("global_quality", &qp);
@@ -569,12 +572,10 @@ pub(crate) fn apply_hardware_encoder_options(
         );
         options.set(
             "quality",
-            if source {
-                "speed"
-            } else if offline {
-                "quality"
-            } else {
-                "balanced"
+            match purpose {
+                VideoEncoderPurpose::RecordingSource => "speed",
+                VideoEncoderPurpose::LiveOutput => "balanced",
+                VideoEncoderPurpose::OfflineOutput => "quality",
             },
         );
         options.set("rc", "cqp");
@@ -882,6 +883,7 @@ mod tests {
             &VideoEncodeConfig::default(),
             VideoEncoderPurpose::OfflineOutput,
             30,
+            None,
             None,
         )
         .unwrap();

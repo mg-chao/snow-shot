@@ -1710,7 +1710,11 @@ struct ScreenRecordingController::Impl {
                     [config, excludedWindowIds, directoryTemplate, filenameTemplate,
                      outputTimestamp, context = sessionExportContext, extension, keyboard,
                      keyboardFont, requestedPath, previewRetirement, deferred = sessionDeferred,
-                     overlay, barColor, barSize, recovery = startupRecovery,
+                     overlay, barColor, barSize,
+                     exportPreset = sessionOutputSettings.chooseAtExport
+                                        ? 0u
+                                        : sessionOutputSettings.profile.exportPreset,
+                     recovery = startupRecovery,
                      webcamLease = config.webcam_source ? webcam : nullptr,
                      areaHistory = pendingAreaHistory]() mutable -> StartAttemptResult {
                         Q_UNUSED(webcamLease);
@@ -1762,7 +1766,8 @@ struct ScreenRecordingController::Impl {
                             overlay,
                             barColor,
                             nullptr,
-                            barSize};
+                            barSize,
+                            exportPreset};
                         const SnowRecordingResult createResult =
                             deferred ? snow_recording_session_create_deferred(
                                            &config, &deferredOptions, &created)
@@ -1967,14 +1972,25 @@ struct ScreenRecordingController::Impl {
         // The member keeps ownership; pollFinalization destroys the session
         // only after the asynchronous stop has joined the worker.
         SnowRecordingSession* session = recordingSession.get();
+        const auto& profile = sessionOutputSettings.profile;
+        const auto exportPreset =
+            !sessionDeferred && !trimRequested && !sessionOutputSettings.chooseAtExport
+                ? profile.exportPreset
+                : 0u;
         finalizationFuture = std::async(
             std::launch::async,
-            snow_shot::runtime::trackRuntimeWork([session, deferred = sessionDeferred] {
+            snow_shot::runtime::trackRuntimeWork([session, deferred = sessionDeferred, exportPreset,
+                                                  capture = profile.clipOptions(),
+                                                  path = pendingOutputPath] {
                 snow_shot::platform::applyApplicationQoSToCurrentThread();
                 FinalizationResult result;
                 result.ok =
                     (deferred ? snow_recording_session_finalize_deferred(session, &result.source)
                               : snow_recording_session_stop(session)) == SNOW_RECORDING_RESULT_OK;
+                if (result.ok && exportPreset != 0)
+                    result.ok = snow_recording_prepare_mp4_upgrade(
+                                    path.toUtf8().constData(), &capture, exportPreset,
+                                    &result.source) == SNOW_RECORDING_RESULT_OK;
                 if (!result.ok) {
                     result.failure = recordingFailure();
                 }
@@ -2017,7 +2033,8 @@ struct ScreenRecordingController::Impl {
             if (trimSession) {
                 const auto options = sessionOutputSettings.profile.clipOptions();
                 trimSession->open(sourcePath, pendingOutputPath, options, sessionDeferred,
-                                  trimSaveWhenReady, sessionExportContext);
+                                  trimSaveWhenReady, sessionExportContext,
+                                  sessionOutputSettings.profile.exportPreset);
             }
             return;
         }
@@ -2036,7 +2053,7 @@ struct ScreenRecordingController::Impl {
 #endif
             }
             renderJob = new RecordingRenderJob(result.source, !automationOwned, screen, &owner,
-                                               anchorGeometry, areaWindow);
+                                               anchorGeometry, areaWindow, !sessionDeferred);
             if (toolbarWindow)
                 toolbarWindow->setAutoHideBlocked(renderJob, true);
             renderJob->changed = [this, job = renderJob] {
@@ -2058,8 +2075,9 @@ struct ScreenRecordingController::Impl {
                     state.value(QStringLiteral("render_duration_ms")).toInteger();
                 renderJob = nullptr;
                 completed->deleteLater();
-                finishExport(outcome == RecordingRenderJob::Outcome::Succeeded, error,
-                             renderedDuration, false);
+                finishExport(outcome == RecordingRenderJob::Outcome::Succeeded ||
+                                 outcome == RecordingRenderJob::Outcome::UsedOriginal,
+                             error, renderedDuration, false);
             };
             renderJob->setFailurePolicy(renderFailurePolicy);
             renderJob->start();
@@ -2093,15 +2111,17 @@ struct ScreenRecordingController::Impl {
         }
         finalizedOutputPath = completedPath;
         automationRevision = snow_shot::presentation::nextAutomationRevision();
-        autoExitAfterRecordingEnds(autoExit);
-        // Finalized observers can destroy the controller or start a new session.
-        // Keep the original Copy intent and its path independent of that callback.
         const QPointer<ScreenRecordingController> guard(&owner);
+        if (shouldCopy)
+            copyFileToClipboard(completedPath);
+        if (!guard)
+            return;
+        autoExitAfterRecordingEnds(autoExit);
+        if (!guard)
+            return;
         notifyExportCompleted(completedPath, notify);
         if (guard)
             emit guard->finalized();
-        if (shouldCopy)
-            copyFileToClipboard(completedPath);
     }
 
     void notifyExportCompleted(const QString& path, bool enabled) {
@@ -3687,6 +3707,8 @@ bool ScreenRecordingController::controlAutomation(const QString& action, const Q
             ok = s.renderJob->cancel();
         else if (action == QStringLiteral("retry"))
             ok = s.renderJob->retry();
+        else if (action == QStringLiteral("use_original_recording"))
+            ok = s.renderJob->useOriginalRecording();
         else if (action == QStringLiteral("keep_source"))
             ok = s.renderJob->release(false);
         else if (action == QStringLiteral("discard"))

@@ -1,5 +1,6 @@
 //! Deterministic encoder capacity and decoded-quality experiment.
-//! Arguments: output.mp4 clip-seconds threads hardware(0/1) codec(h264/h265) quality(0..100) scene(ui/gradient) profile(live/offline).
+//! Arguments: output.mp4 clip-seconds threads hardware(0/1) codec(h264/h265) quality(0..100) scene(ui/gradient) profile(live/offline) [preset].
+//! The preset selects software effort or raises hardware effort in the offline profile.
 //! Release only.
 //! Encodes a fixed frame count so file size and quality are comparable across runs.
 use ffmpeg_next as ffmpeg;
@@ -137,6 +138,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "offline" => true,
         _ => return Err("profile must be live or offline".into()),
     };
+    let requested_preset = args
+        .get(9)
+        .map(|requested| {
+            [
+                VideoEncodingSpeed::UltraFast,
+                VideoEncodingSpeed::VeryFast,
+                VideoEncodingSpeed::Medium,
+                VideoEncodingSpeed::VerySlow,
+                VideoEncodingSpeed::Placebo,
+            ]
+            .into_iter()
+            .find(|speed| speed.as_x264_preset() == requested)
+            .ok_or("unknown recording preset")
+        })
+        .transpose()?;
     let builder = StreamingEncoder::builder(StreamingEncoderConfig {
         loop_animated_images: true,
         output_path: path.clone(),
@@ -154,13 +170,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig {
             quality: requested_quality,
-            speed: VideoEncodingSpeed::VeryFast,
+            speed: requested_preset.unwrap_or(VideoEncodingSpeed::VeryFast),
         },
         encode_threads: threads,
         audio: Vec::new(),
     });
     let mut encoder = if offline {
-        builder.offline_output()
+        builder.offline_output_with_preset(requested_preset)
     } else {
         builder
     }

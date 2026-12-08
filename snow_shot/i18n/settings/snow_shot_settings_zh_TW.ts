@@ -3174,6 +3174,10 @@
             <translation>匯出設定</translation>
         </message>
         <message>
+            <source>Export encoding preset</source>
+            <translation>匯出編碼預設</translation>
+        </message>
+        <message>
             <source>Export logs</source>
             <translation>匯出記錄</translation>
         </message>
@@ -5764,6 +5768,10 @@
         <message>
             <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
             <translation>在可用時使用 GPU 加速。加速不可用時，辨識將使用 CPU</translation>
+        </message>
+        <message>
+            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
+            <translation>匯出 MP4 時使用壓縮程度較高的預設。停用時使用錄製預設</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>

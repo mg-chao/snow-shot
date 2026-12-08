@@ -1,6 +1,8 @@
 //! Bounded, cancellable preview. A single worker owns every decoder and audio device.
 use crate::ExportFormat;
-use crate::clip::{ClipExportOptions, ClipSource, ClipVolume, VideoReader};
+use crate::clip::{
+    ClipExportOptions, ClipExportOutcome, ClipExportPlan, ClipSource, ClipVolume, VideoReader,
+};
 use crate::error::{RecordingExportError, Result};
 use crate::tempo::RetimedAudioReader;
 use snow_core::cancellation::CancellationToken;
@@ -435,6 +437,8 @@ pub struct ClipExportProgress {
     pub state: u32,
     pub percent: f32,
     pub error: String,
+    pub source_changed: bool,
+    pub outcome: Option<ClipExportOutcome>,
 }
 pub struct ClipExportTask {
     token: CancellationToken,
@@ -473,13 +477,26 @@ impl ClipExportTask {
         path: std::path::PathBuf,
         options: ClipExportOptions,
     ) -> Result<Self> {
-        let plan = crate::clip::ClipExportPlan::new(Arc::new(source), range, &options)?;
+        let plan = ClipExportPlan::new(Arc::new(source), range, &options)?;
         Self::start_prepared(plan, path)
     }
 
-    pub fn start_prepared(
-        plan: crate::clip::ClipExportPlan,
+    pub fn start_prepared(plan: ClipExportPlan, path: std::path::PathBuf) -> Result<Self> {
+        Self::spawn(move |token, progress| plan.materialize(&path, token, progress))
+    }
+
+    pub fn start_delivery(
+        plan: ClipExportPlan,
         path: std::path::PathBuf,
+        replace: bool,
+    ) -> Result<Self> {
+        Self::spawn(move |token, progress| plan.deliver(&path, replace, token, progress))
+    }
+
+    fn spawn(
+        export: impl FnOnce(&CancellationToken, &mut dyn FnMut(f32)) -> Result<ClipExportOutcome>
+        + Send
+        + 'static,
     ) -> Result<Self> {
         let token = CancellationToken::default();
         let worker_token = token.clone();
@@ -490,7 +507,7 @@ impl ClipExportTask {
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    plan.export(&path, &worker_token, |percent| {
+                    export(&worker_token, &mut |percent| {
                         shared.lock().unwrap_or_else(|e| e.into_inner()).percent = percent;
                     })
                 }))
@@ -499,13 +516,16 @@ impl ClipExportTask {
                 });
                 let mut progress = shared.lock().unwrap_or_else(|e| e.into_inner());
                 match result {
-                    Ok(()) => {
+                    Ok(outcome) => {
                         progress.state = 1;
                         progress.percent = 100.0;
+                        progress.outcome = Some(outcome);
                     }
                     Err(RecordingExportError::ExportCanceled) => progress.state = 2,
                     Err(error) => {
                         progress.state = 3;
+                        progress.source_changed =
+                            matches!(error, RecordingExportError::SourceChanged);
                         progress.error = error.to_string();
                     }
                 }

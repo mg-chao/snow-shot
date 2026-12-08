@@ -51,6 +51,7 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
+    let _ = cleanup_stale_staging_files(parent);
     let directory = parent.join(format!(
         "{DIRECT_STAGING_PREFIX}{}.recovery",
         Uuid::new_v4().simple()
@@ -125,6 +126,8 @@ fn segment(
         false,
         fallback_threads,
         purpose,
+        None,
+        None,
         None,
         None,
         #[cfg(windows)]
@@ -375,14 +378,23 @@ impl StreamingEncoder {
         } else {
             state.segments[0].start
         };
+        let frame_clock = ffmpeg::Rational(1, state.config.fps as i32);
+        let video_end = self
+            .final_duration_us
+            .map_or((endpoint, frame_clock), |us| {
+                (
+                    us.min(i64::MAX as u64) as i64,
+                    ffmpeg::Rational(1, 1_000_000),
+                )
+            });
         remux(
             video,
             state.audio_path.as_deref(),
             &assembled,
-            video_start,
-            endpoint,
-            state.config.fps,
-            self.final_duration_us.map(|us| us / 1000),
+            (video_start, frame_clock),
+            video_end,
+            None,
+            cancellation,
         )?;
         publish_unless_canceled(&assembled, &state.config.output_path, cancellation)?;
         Ok(())
@@ -464,14 +476,114 @@ impl RemuxVideoPackets {
     }
 }
 
-fn remux(
+/// Pull one packet per input so muxing long recordings stays interleaved and bounded.
+/// Propagate demux errors: an incomplete audio track must never replace a playable capture.
+struct RemuxInput {
+    input: ffmpeg::format::context::Input,
+    streams: BTreeMap<usize, (ffmpeg::Rational, usize)>,
+    video_offset: Option<i64>,
+    video_clock: Option<RemuxVideoClock>,
+    next: Option<(i64, ffmpeg::Packet)>,
+}
+
+struct RemuxVideoClock {
+    last_pts: i64,
+    end: i64,
+    remaining: i64,
+    initial_composition_offset: Option<i64>,
+    saw_last_picture: bool,
+}
+
+impl RemuxVideoClock {
+    fn retime(&mut self, packet: &mut ffmpeg::Packet) -> Result<()> {
+        let pts = packet.pts().ok_or_else(|| error("missing video PTS"))?;
+        let dts = packet.dts().ok_or_else(|| error("missing video DTS"))?;
+        if self.remaining <= 0 || pts < dts || pts > self.last_pts || self.last_pts >= self.end {
+            return Err(error("unexpected upgraded video packet timing"));
+        }
+        let lead = *self.initial_composition_offset.get_or_insert(pts - dts);
+        self.remaining -= 1;
+        self.saw_last_picture |= pts == self.last_pts;
+
+        // The MP4 media duration counts decode ticks from the first DTS. Reserve
+        // one tick per remaining sample so the final DTS can fit the original span
+        // even when a long hold moves the B-frame reorder delay past the endpoint.
+        let latest_dts = self.last_pts - lead - self.remaining;
+        if self.remaining == 0 {
+            let dts = pts.min(latest_dts);
+            packet.set_dts(Some(dts));
+            packet.set_duration(self.end - lead - dts);
+        } else {
+            packet.set_dts(Some(dts.min(latest_dts)));
+            // The muxer derives nonfinal sample durations from adjacent DTS.
+            // Only the last picture needs to establish the presentation endpoint.
+            packet.set_duration(if pts == self.last_pts {
+                self.end - pts
+            } else {
+                1
+            });
+        }
+        Ok(())
+    }
+}
+
+impl RemuxInput {
+    fn advance(
+        &mut self,
+        output: &ffmpeg::format::context::Output,
+        video_start: (i64, ffmpeg::Rational),
+        cancellation: Option<&snow_core::cancellation::CancellationToken>,
+    ) -> Result<()> {
+        loop {
+            if cancellation.is_some_and(|token| token.is_canceled()) {
+                return Err(RecordingExportError::ExportCanceled);
+            }
+            let mut packet = ffmpeg::Packet::empty();
+            match packet.read(&mut self.input) {
+                Ok(()) => {}
+                Err(ffmpeg::Error::Eof) => {
+                    self.next = None;
+                    return Ok(());
+                }
+                Err(cause) => return Err(error(cause)),
+            }
+            let Some(&(time_base, index)) = self.streams.get(&packet.stream()) else {
+                continue;
+            };
+            let target_base = output
+                .stream(index)
+                .ok_or_else(|| error("missing mux track"))?
+                .time_base();
+            packet.rescale_ts(time_base, target_base);
+            if index == 0 {
+                let offset = *self.video_offset.get_or_insert_with(|| {
+                    video_start.0.rescale(video_start.1, target_base) - packet.pts().unwrap_or(0)
+                });
+                packet.set_pts(packet.pts().map(|pts| pts + offset));
+                packet.set_dts(packet.dts().map(|dts| dts + offset));
+                if let Some(clock) = &mut self.video_clock {
+                    clock.retime(&mut packet)?;
+                }
+            }
+            packet.set_stream(index);
+            packet.set_position(-1);
+            let dts = packet
+                .dts()
+                .ok_or_else(|| error("missing mux packet DTS"))?;
+            self.next = Some((dts.rescale(target_base, (1, 1_000_000)), packet));
+            return Ok(());
+        }
+    }
+}
+
+pub(crate) fn remux(
     video: &Path,
     audio: Option<&Path>,
     destination: &Path,
-    video_start: i64,
-    video_end: i64,
-    fps: u32,
-    duration_ms: Option<u64>,
+    video_start: (i64, ffmpeg::Rational),
+    video_end: (i64, ffmpeg::Rational),
+    last_picture: Option<(i64, ffmpeg::Rational)>,
+    cancellation: Option<&snow_core::cancellation::CancellationToken>,
 ) -> Result<()> {
     let mut inputs = vec![ffmpeg::format::input(video).map_err(error)?];
     if let Some(audio) = audio {
@@ -479,22 +591,30 @@ fn remux(
     }
     let mut output = ffmpeg::format::output(destination).map_err(error)?;
     let mut streams = Vec::new();
-    for (index, input) in inputs.iter().enumerate() {
+    let mut video_frame_count = 0;
+    for (index, input) in inputs.iter_mut().enumerate() {
         let medium = if index == 0 {
             ffmpeg::media::Type::Video
         } else {
             ffmpeg::media::Type::Audio
         };
         let mut mapping = BTreeMap::new();
-        for source in input
-            .streams()
-            .filter(|stream| stream.parameters().medium() == medium)
-        {
+        for mut source in input.streams_mut() {
+            if source.parameters().medium() != medium {
+                // The MP4 demuxer can skip the original video payload while copying its audio.
+                unsafe { (*source.as_mut_ptr()).discard = ffmpeg::ffi::AVDiscard::AVDISCARD_ALL };
+                continue;
+            }
             let mut target = output
                 .add_stream(ffmpeg::encoder::find(ffmpeg::codec::Id::None))
                 .map_err(error)?;
             target.set_parameters(source.parameters());
-            target.set_time_base(source.time_base());
+            if index == 0 && last_picture.is_some() {
+                video_frame_count = source.frames();
+                target.set_time_base(video_start.1);
+            } else {
+                target.set_time_base(source.time_base());
+            }
             target.set_metadata(source.metadata().to_owned());
             unsafe {
                 // These segments were encoded with a global HEVC header. Keep
@@ -512,53 +632,73 @@ fn remux(
         streams.push(mapping);
     }
     let mut options = ffmpeg::Dictionary::new();
+    let mut metadata = ffmpeg::Dictionary::new();
+    if let Some(preset) = inputs[0].metadata().get(crate::presets::METADATA_KEY) {
+        metadata.set(crate::presets::METADATA_KEY, preset);
+    }
     if let Some(audio) = inputs.get(1)
         && let Some(rates) = audio.metadata().get(crate::codec::AUDIO_BITRATES_METADATA)
     {
-        let mut metadata = ffmpeg::Dictionary::new();
         metadata.set(crate::codec::AUDIO_BITRATES_METADATA, rates);
+    }
+    if metadata.iter().next().is_some() {
         output.set_metadata(metadata);
         options.set("movflags", "use_metadata_tags");
     }
     output.write_header_with(options).map_err(error)?;
-    for (input, mapping) in inputs.iter_mut().zip(streams) {
-        let mut video_offset = None;
-        let mut video_packets = RemuxVideoPackets::default();
-        for (stream, mut packet) in input.packets() {
-            let Some(&(time_base, target_index)) = mapping.get(&stream.index()) else {
-                continue;
-            };
-            let target_time_base = output
-                .stream(target_index)
-                .ok_or_else(|| error("missing mux track"))?
-                .time_base();
-            if target_index == 0 {
-                let offset = *video_offset.get_or_insert_with(|| {
-                    video_start.rescale((1, fps as i32), time_base) - packet.pts().unwrap_or(0)
-                });
-                packet.set_pts(packet.pts().map(|pts| pts + offset));
-                packet.set_dts(packet.dts().map(|dts| dts + offset));
-            }
-            packet.rescale_ts(time_base, target_time_base);
-            packet.set_stream(target_index);
-            packet.set_position(-1);
-            if target_index == 0 {
-                video_packets.push(packet, &mut output)?;
-            } else {
-                packet.write_interleaved(&mut output).map_err(error)?;
-            }
+    let mut readers = inputs
+        .into_iter()
+        .zip(streams)
+        .map(|(input, streams)| RemuxInput {
+            input,
+            streams,
+            video_offset: None,
+            video_clock: None,
+            next: None,
+        })
+        .collect::<Vec<_>>();
+    let video_time_base = output
+        .stream(0)
+        .ok_or_else(|| error("missing video track"))?
+        .time_base();
+    let end = video_end.0.rescale(video_end.1, video_time_base);
+    readers[0].video_clock = last_picture.map(|(pts, base)| RemuxVideoClock {
+        last_pts: pts.rescale(base, video_time_base),
+        end,
+        remaining: video_frame_count,
+        initial_composition_offset: None,
+        saw_last_picture: false,
+    });
+    for reader in &mut readers {
+        reader.advance(&output, video_start, cancellation)?;
+    }
+    let mut video_packets = last_picture.is_none().then(RemuxVideoPackets::default);
+    while let Some(reader) = readers
+        .iter_mut()
+        .filter(|r| r.next.is_some())
+        .min_by_key(|r| r.next.as_ref().map(|p| p.0))
+    {
+        let (_, packet) = reader.next.take().expect("selected a pending packet");
+        let video = packet.stream() == 0;
+        if video && let Some(packets) = &mut video_packets {
+            packets.push(packet, &mut output)?;
+        } else {
+            packet.write_interleaved(&mut output).map_err(error)?;
         }
-        if let Some(&(_, target_index)) = mapping.values().find(|(_, target)| *target == 0) {
-            let time_base = output
-                .stream(target_index)
-                .ok_or_else(|| error("missing video track"))?
-                .time_base();
-            let end = duration_ms.map_or_else(
-                || video_end.rescale((1, fps as i32), time_base),
-                |ms| (ms.min(i64::MAX as u64) as i64).rescale((1, 1000), time_base),
-            );
-            video_packets.write_ready(&mut output, i64::MAX, Some(end))?;
+        reader.advance(&output, video_start, cancellation)?;
+        if video
+            && reader.next.is_none()
+            && let Some(packets) = &mut video_packets
+        {
+            packets.write_ready(&mut output, i64::MAX, Some(end))?;
         }
+    }
+    if readers[0]
+        .video_clock
+        .as_ref()
+        .is_some_and(|clock| clock.remaining != 0 || !clock.saw_last_picture)
+    {
+        return Err(error("upgraded video is missing frames"));
     }
     output.write_trailer().map_err(error)
 }

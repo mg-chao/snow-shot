@@ -25,7 +25,10 @@ SnowCaptureVideoCodec videoCodec(const QString& encoder) {
                : SNOW_CAPTURE_VIDEO_CODEC_H264;
 }
 
-SnowCaptureVideoEncodingPreset videoEncodingPreset(const QString& preset) {
+std::optional<SnowCaptureVideoEncodingPreset> videoEncodingPreset(const QString& preset) {
+    if (preset == QStringLiteral("veryfast")) {
+        return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_VERYFAST;
+    }
     if (preset == QStringLiteral("ultrafast")) {
         return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_ULTRAFAST;
     }
@@ -38,7 +41,7 @@ SnowCaptureVideoEncodingPreset videoEncodingPreset(const QString& preset) {
     if (preset == QStringLiteral("placebo")) {
         return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_PLACEBO;
     }
-    return SNOW_CAPTURE_VIDEO_ENCODING_PRESET_VERYFAST;
+    return std::nullopt;
 }
 
 } // namespace
@@ -64,8 +67,10 @@ RecordingExportProfile RecordingExportProfile::resolve(const QString& outputForm
     auto& video = result.video.emplace();
     const QString encoder = overrides.value(QStringLiteral("encoder")).toString(settings.encoder());
     video.codec = videoCodec(encoder);
-    video.preset = videoEncodingPreset(
-        overrides.value(QStringLiteral("encoding_preset")).toString(settings.encodingPreset()));
+    video.preset =
+        videoEncodingPreset(
+            overrides.value(QStringLiteral("encoding_preset")).toString(settings.encodingPreset()))
+            .value_or(SNOW_CAPTURE_VIDEO_ENCODING_PRESET_VERYFAST);
     video.quality = static_cast<uint32_t>(
         qBound(0, overrides.value(QStringLiteral("quality")).toInt(settings.videoQuality()), 100));
     video.useHardwareEncoder =
@@ -83,8 +88,14 @@ RecordingExportProfile RecordingExportProfile::resolve(const QString& outputForm
                           : static_cast<uint32_t>(validAnimatedImageFrameRate(
                                 overrides.value(QStringLiteral("animated_frame_rate"))
                                     .toInt(settings.animatedImageFrameRate())));
-    if (mp4)
+    if (mp4) {
+        const auto preset =
+            videoEncodingPreset(overrides.value(QStringLiteral("export_encoding_preset"))
+                                    .toString(settings.exportEncodingPreset()));
+        if (preset)
+            result.exportPreset = 1u + static_cast<uint32_t>(*preset);
         return result;
+    }
     if (outputFormat == QStringLiteral("apng")) {
         result.format = SNOW_RECORDING_OUTPUT_FORMAT_APNG;
         result.extension = QStringLiteral("apng");
@@ -122,6 +133,7 @@ SnowRecordingClipExportOptions RecordingExportProfile::exportOptions() const {
         options.maximum_height = static_cast<uint32_t>(video->maximumSize.height());
     }
     options.audio_bitrate_kbps = audioBitrateKbps;
+    options.export_preset = exportPreset;
     return options;
 }
 

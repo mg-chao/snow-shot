@@ -25,6 +25,7 @@ vcpkg_from_github(
         0056-release-gif-packet-on-abort.patch
         0057-fix-videotoolbox-packet-timing.patch
         0058-fix-videotoolbox-sparse-timing.patch
+        0059-recording-encoder-effort.patch
 )
 
 if(SOURCE_PATH MATCHES " ")
