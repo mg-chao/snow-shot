@@ -2,8 +2,8 @@
 use super::clip::SnowRecordingClipOptions;
 use super::*;
 use snow_recording_export::{
-    StreamingEncoderConfig,
-    clip::{ClipExportOptions, ClipExportPlan, ClipExportPreset, ClipSource},
+    RecordingExportError, StreamingEncoderConfig,
+    clip::{CaptureFile, ClipExportOptions, ClipExportPlan, ClipExportPreset, ClipSource},
 };
 use snow_screen_recorder::{
     DeferredRecordingOptions, DeferredRecordingSession, DeferredRecordingSource,
@@ -45,16 +45,27 @@ enum RenderSource {
 }
 struct FullRecordingUpgrade {
     capture: StreamingEncoderConfig,
+    original: Option<CaptureFile>,
     preset: VideoEncodingSpeed,
     prepared: Option<ClipExportPlan>,
 }
 
 impl FullRecordingUpgrade {
+    fn verify_original(&self) -> Result<(), ScreenRecorderError> {
+        self.original
+            .as_ref()
+            .ok_or(RecordingExportError::SourceChanged)?
+            .open_verified(&self.capture.output_path)?;
+        Ok(())
+    }
+
     fn plan(&self) -> Result<ClipExportPlan, ScreenRecorderError> {
+        self.verify_original()?;
         let source = Arc::new(ClipSource::open(
             &self.capture.output_path,
             Some(self.capture.clone()),
         )?);
+        self.verify_original()?;
         let range = source.range(0, source.frame_count())?;
         Ok(ClipExportPlan::new(
             source,
@@ -299,6 +310,7 @@ pub unsafe extern "C" fn snow_recording_prepare_mp4_upgrade(
     }
     if let Some(preset) = preset {
         let mut upgrade = FullRecordingUpgrade {
+            original: CaptureFile::read(&capture.output_path).ok(),
             capture,
             preset,
             prepared: None,
@@ -408,6 +420,29 @@ pub unsafe extern "C" fn snow_recording_source_discard(
         }
         Err(error) => {
             source.active_tasks.store(0, Ordering::Release);
+            let result = direct_result_for_error(&error);
+            set_last_error(error);
+            result
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_source_verify_original(
+    source: *const SnowRecordingSourceImpl,
+) -> SnowRecordingResult {
+    let Some(RenderSource::Upgrade(upgrade)) =
+        (unsafe { source.as_ref() }).map(|source| &source.source)
+    else {
+        set_last_error("source is not a full recording upgrade");
+        return SnowRecordingResult::InvalidArgument;
+    };
+    match upgrade.verify_original() {
+        Ok(()) => {
+            clear_last_error();
+            SnowRecordingResult::Ok
+        }
+        Err(error) => {
             let result = direct_result_for_error(&error);
             set_last_error(error);
             result

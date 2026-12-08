@@ -1,8 +1,7 @@
 //! Execute a prepared clip export. Media-specific encoders own the frame and audio buffers.
 use super::options::ClipExportAction;
 use super::{
-    CaptureFile, ClipExportArtifact, ClipExportOutcome, ClipExportPlan, VideoReader, check_cancel,
-    media_error,
+    ClipExportArtifact, ClipExportOutcome, ClipExportPlan, VideoReader, check_cancel, media_error,
 };
 use crate::error::{RecordingExportError as Error, Result};
 use crate::presets::AppliedPreset;
@@ -62,7 +61,13 @@ impl ClipExportPlan {
     ) -> Result<ClipExportOutcome> {
         let outcome = self.deliver(destination, false, token, &mut progress)?;
         if matches!(outcome, ClipExportOutcome::ReusedSource) {
-            copy_source(&self.source.path, destination, token)?;
+            copy_source(
+                std::fs::File::open(&self.source.path)?,
+                destination,
+                token,
+                |_| {},
+                |ready| publish_clip(ready, destination, false),
+            )?;
             progress(100.0);
         }
         Ok(outcome)
@@ -148,7 +153,11 @@ impl ClipExportPlan {
         mut progress: impl FnMut(f32),
     ) -> Result<()> {
         match &self.action {
-            ClipExportAction::ReuseSource => check_cancel(token),
+            ClipExportAction::ReuseSource => {
+                check_cancel(token)?;
+                self.source.open_verified_capture()?;
+                Ok(())
+            }
             ClipExportAction::UpgradeVideo { capture, preset } => {
                 let mut config = self.config.clone();
                 config.output_path = self.source.path.clone();
@@ -160,6 +169,41 @@ impl ClipExportPlan {
                 "only a full preset upgrade may replace the capture".into(),
             )),
         }
+    }
+
+    pub(crate) fn deliver_original(
+        &self,
+        destination: Option<&Path>,
+        token: &CancellationToken,
+        progress: impl FnMut(f32),
+    ) -> Result<ClipExportOutcome> {
+        if !self.is_preset_upgrade() {
+            return Err(Error::InvalidConfig(
+                "only a full preset upgrade may deliver the original as a fallback".into(),
+            ));
+        }
+        check_cancel(token)?;
+        let original = self.source.open_verified_capture()?;
+        if let Some(destination) = destination {
+            let check_destination = || -> Result<()> {
+                if destination == self.source.path
+                    || (destination.exists()
+                        && destination.canonicalize()? == self.source.path.canonicalize()?)
+                {
+                    return Err(Error::InvalidConfig(
+                        "clip destination is the source".into(),
+                    ));
+                }
+                Ok(())
+            };
+            check_destination()?;
+            copy_source(original, destination, token, progress, |ready| {
+                self.source.open_verified_capture()?;
+                check_destination()?;
+                publish_clip(ready, destination, true)
+            })?;
+        }
+        Ok(ClipExportOutcome::ReusedSource)
     }
 
     fn write_upgrade(
@@ -181,24 +225,12 @@ impl ClipExportPlan {
             video.prefer_hardware_h264 = false;
             video.execution_mode = crate::ExportExecutionMode::SoftwareOnly;
         }
-        let check_original = || -> Result<()> {
-            let current = match CaptureFile::read(&self.source.path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    return Err(Error::SourceChanged);
-                }
-                result => result?,
-            };
-            if self.source.capture_file.as_ref() == Some(&current) {
-                return Ok(());
-            }
-            Err(Error::SourceChanged)
-        };
-        check_original()?;
+        self.source.open_verified_capture()?;
         let upgraded =
             self.export_original_video(video, capture, preset, token, |done, total| {
                 progress(95.0 * done as f32 / total.max(1) as f32)
             })?;
-        check_original()?;
+        self.source.open_verified_capture()?;
         let Some((timing, applied)) = upgraded else {
             check_cancel(token)?;
             return Ok(None);
@@ -225,7 +257,7 @@ impl ClipExportPlan {
         let ready = tempfile::TempPath::try_from_path(ready)?;
         token
             .commit(|| -> Result<()> {
-                check_original()?;
+                self.source.open_verified_capture()?;
                 publish_clip(ready, &destination, replace)
             })
             .map_err(|_| Error::ExportCanceled)??;
@@ -859,11 +891,18 @@ fn publishing_a_replacement_rejects_a_read_only_destination() {
     assert_eq!(original, b"previous recording");
 }
 
-fn copy_source(path: &Path, destination: &Path, token: &CancellationToken) -> Result<()> {
+fn copy_source(
+    mut source: std::fs::File,
+    destination: &Path,
+    token: &CancellationToken,
+    mut progress: impl FnMut(f32),
+    publish: impl FnOnce(tempfile::TempPath) -> Result<()>,
+) -> Result<()> {
     use std::io::{Read, Write};
-    let mut source = std::fs::File::open(path)?;
     let mut temporary = tempfile::NamedTempFile::new_in(destination_parent(destination))?;
     let mut buffer = vec![0; 256 * 1024];
+    let total = source.metadata()?.len().max(1);
+    let mut copied = 0;
     loop {
         check_cancel(token)?;
         let count = source.read(&mut buffer)?;
@@ -871,16 +910,14 @@ fn copy_source(path: &Path, destination: &Path, token: &CancellationToken) -> Re
             break;
         }
         temporary.write_all(&buffer[..count])?;
+        copied += count as u64;
+        progress(98.0 * copied.min(total) as f32 / total as f32);
     }
     temporary.flush()?;
+    let ready = temporary.into_temp_path();
     token
-        .commit(|| {
-            temporary
-                .persist_noclobber(destination)
-                .map_err(|e| e.error)
-        })
-        .map_err(|_| Error::ExportCanceled)??;
-    Ok(())
+        .commit(|| publish(ready))
+        .map_err(|_| Error::ExportCanceled)?
 }
 
 fn animation_pts(elapsed_us: u64, speed: PlaybackSpeed, fps: u32) -> u64 {

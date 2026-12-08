@@ -21,7 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct CaptureFile {
+/// Identity of a finalized capture, including its length and last modification time.
+pub struct CaptureFile {
     volume: u64,
     file_id: u128,
     length: u64,
@@ -29,8 +30,11 @@ struct CaptureFile {
 }
 
 impl CaptureFile {
-    fn read(path: &Path) -> std::io::Result<Self> {
-        let file = std::fs::File::open(path)?;
+    pub fn read(path: &Path) -> std::io::Result<Self> {
+        Self::from_file(&std::fs::File::open(path)?)
+    }
+
+    fn from_file(file: &std::fs::File) -> std::io::Result<Self> {
         let metadata = file.metadata()?;
         #[cfg(unix)]
         let (volume, file_id) = {
@@ -67,6 +71,19 @@ impl CaptureFile {
             length: metadata.len(),
             modified: metadata.modified()?,
         })
+    }
+
+    pub fn open_verified(&self, path: &Path) -> Result<std::fs::File> {
+        let file = match std::fs::File::open(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::SourceChanged);
+            }
+            result => result?,
+        };
+        if Self::from_file(&file)? != *self {
+            return Err(Error::SourceChanged);
+        }
+        Ok(file)
     }
 }
 
@@ -171,6 +188,13 @@ pub struct ClipSource {
 }
 
 impl ClipSource {
+    fn open_verified_capture(&self) -> Result<std::fs::File> {
+        self.capture_file
+            .as_ref()
+            .ok_or(Error::SourceChanged)?
+            .open_verified(&self.path)
+    }
+
     /// None selects a self-contained deferred bundle. No source file is modified.
     pub fn open(path: &Path, config: Option<StreamingEncoderConfig>) -> Result<Self> {
         crate::ffmpeg_util::ensure_ffmpeg_initialized()?;
@@ -1075,7 +1099,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_rejects_a_replacement_with_the_same_size_and_mtime() {
+    fn upgrade_and_fallback_reject_a_replacement_with_the_same_size_and_mtime() {
         let directory = tempfile::tempdir().unwrap();
         let config = fixture(directory.path(), ExportFormat::Mp4);
         let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
@@ -1097,6 +1121,9 @@ mod tests {
         assert!(plan.is_preset_upgrade());
 
         let replacement = directory.path().join("replacement.mp4");
+        let saved = directory.path().join("saved.mp4");
+        let moved = directory.path().join("original.mp4");
+        std::fs::write(&saved, b"existing export").unwrap();
         let original = CaptureFile::read(&config.output_path).unwrap();
         std::fs::copy(&config.output_path, &replacement).unwrap();
         std::fs::OpenOptions::new()
@@ -1105,7 +1132,7 @@ mod tests {
             .unwrap()
             .set_times(std::fs::FileTimes::new().set_modified(original.modified))
             .unwrap();
-        std::fs::remove_file(&config.output_path).unwrap();
+        std::fs::rename(&config.output_path, &moved).unwrap();
         std::fs::rename(replacement, &config.output_path).unwrap();
         let current = CaptureFile::read(&config.output_path).unwrap();
         assert_eq!(current.length, original.length);
@@ -1117,7 +1144,76 @@ mod tests {
             plan.upgrade_original(&CancellationToken::default(), |_| {}),
             Err(Error::SourceChanged)
         ));
+        for destination in [None, Some(saved.as_path())] {
+            assert!(matches!(
+                plan.deliver_original(destination, &CancellationToken::default(), |_| {}),
+                Err(Error::SourceChanged)
+            ));
+        }
         assert_eq!(std::fs::read(&config.output_path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&saved).unwrap(), b"existing export");
+
+        std::fs::remove_file(&config.output_path).unwrap();
+        std::fs::rename(&moved, &config.output_path).unwrap();
+        let mut replaced_during_copy = false;
+        assert!(matches!(
+            plan.deliver_original(Some(&saved), &CancellationToken::default(), |_| {
+                if !replaced_during_copy {
+                    std::fs::rename(&config.output_path, &moved).unwrap();
+                    std::fs::write(&config.output_path, b"replacement during the copy").unwrap();
+                    replaced_during_copy = true;
+                }
+            }),
+            Err(Error::SourceChanged)
+        ));
+        assert!(replaced_during_copy);
+        assert_eq!(std::fs::read(&saved).unwrap(), b"existing export");
+        std::fs::remove_file(&config.output_path).unwrap();
+        std::fs::rename(&moved, &config.output_path).unwrap();
+        for destination in [None, Some(saved.as_path())] {
+            assert!(matches!(
+                plan.deliver_original(destination, &CancellationToken::default(), |_| {}),
+                Ok(ClipExportOutcome::ReusedSource)
+            ));
+        }
+        assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    }
+
+    #[test]
+    fn software_fallback_cache_respects_the_new_base_preset() {
+        use VideoEncodingSpeed::{Medium, UltraFast, VeryFast, VerySlow};
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = fixture(directory.path(), ExportFormat::Mp4);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[32; 32 * 24 * 4])
+            .unwrap();
+        encoder.finish_at_pts(3).unwrap();
+        let source = Arc::new(ClipSource::open(&config.output_path, Some(config.clone())).unwrap());
+        let range = source.range(0, 2).unwrap();
+        config.prefer_hardware_h264 = true;
+        config.execution_mode = ExportExecutionMode::HardwarePreferred;
+        let plan = |base| {
+            let mut config = config.clone();
+            config.video.speed = base;
+            ClipExportPlan::from_config(
+                source.clone(),
+                range,
+                config,
+                &ClipExportOptions {
+                    export_preset: ClipExportPreset::HigherEffort(Medium),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let artifact = ClipExportArtifact {
+            plan: plan(VeryFast),
+            applied_preset: crate::presets::AppliedPreset::parse("libx264:5"),
+        };
+        assert!(artifact.matches(&plan(UltraFast)));
+        assert!(!artifact.matches(&plan(VerySlow)));
     }
 
     #[test]

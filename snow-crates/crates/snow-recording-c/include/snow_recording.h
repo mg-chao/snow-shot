@@ -96,6 +96,11 @@ snow_recording_clip_export_plan_start(const SnowRecordingClipExportPlan* plan,
 SnowRecordingClipExport*
 snow_recording_clip_export_plan_deliver(const SnowRecordingClipExportPlan* plan,
                                         const char* destination, uint8_t replace);
+/* Verify a preset upgrade's original. Null destination checks the source for Copy;
+ * otherwise Save atomically publishes a copy of the verified file. */
+SnowRecordingClipExport*
+snow_recording_clip_export_plan_deliver_original(const SnowRecordingClipExportPlan* plan,
+                                                 const char* destination);
 void snow_recording_clip_export_plan_destroy(SnowRecordingClipExportPlan* plan);
 uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport* task, float* percent);
 /* A successful task returns an owned result that may outlive the task. */
@@ -378,6 +383,8 @@ SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
                                                        const SnowRecordingClipOptions* capture,
                                                        uint32_t export_preset,
                                                        SnowRecordingSource** out_source);
+/* Worker-only. Verify the original at the retained MP4 upgrade's path. */
+SnowRecordingResult snow_recording_source_verify_original(const SnowRecordingSource* source);
 SnowRecordingResult snow_recording_source_render_start(SnowRecordingSource* source,
                                                        SnowRecordingRenderTask** out_task);
 /* String getters return required bytes INCLUDING the terminator. A null buffer

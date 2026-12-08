@@ -300,8 +300,15 @@ void RecordingTrimSession::poll() {
             if (!result) {
                 finishExport(false, error, state == SNOW_RECORDING_RENDER_STATE_CANCELED,
                              sourceChanged);
+            } else if (m_request->usingOriginal) {
+                if (m_request->kind == ExportKind::Copy)
+                    m_request->destination = m_sourcePath;
+                finishExport(true, {});
             } else if (snow_recording_clip_export_result_reuses_source(result.get())) {
-                publishExisting(m_sourcePath, true);
+                if (m_request->upgradingOriginal)
+                    deliverOriginal();
+                else
+                    publishExisting(m_sourcePath, true);
             } else {
                 m_request->result = std::move(result);
                 finishExport(true, {});
@@ -634,7 +641,8 @@ void RecordingTrimSession::finishExport(bool ok, const QString& error, bool canc
            !ok && !canceled ? QtWarningMsg : QtInfoMsg);
     const auto kind = m_request->kind;
     const QString completedPath = m_request->destination;
-    if (!ok && m_request->upgradingOriginal && !m_detached) {
+    if (!ok && m_request->upgradingOriginal && !m_detached &&
+        (!m_request->usingOriginal || sourceChanged)) {
         const char* errorTranslation = nullptr;
         if (sourceChanged) {
             errorTranslation = RecordingRenderDialog::sourceChangedMessage();
@@ -682,18 +690,7 @@ void RecordingTrimSession::retainOriginal(const char* errorTranslation) {
         const Selection selection = m_request->selection;
         beginExport(m_request->kind, selection, m_request->destination);
     };
-    m_dialog->useOriginal = [this] {
-        QFile original(m_sourcePath);
-        if (!original.open(QIODevice::ReadOnly)) {
-            report(QStringLiteral("recording.trim_export_failed"), original.errorString(),
-                   QtWarningMsg);
-            m_dialog->errorTranslation = RecordingRenderDialog::sourceChangedMessage();
-            m_dialog->refresh();
-            return;
-        }
-        closeProgress();
-        publishExisting(m_sourcePath, true);
-    };
+    m_dialog->useOriginal = [this] { deliverOriginal(); };
     m_dialog->keep = [this] {
         m_request.reset();
         closeProgress();
@@ -702,6 +699,21 @@ void RecordingTrimSession::retainOriginal(const char* errorTranslation) {
     };
     m_dialog->refresh();
     m_dialog->modal->open();
+}
+void RecordingTrimSession::deliverOriginal() {
+    auto& request = *m_request;
+    request.usingOriginal = true;
+    const QByteArray destination = request.destination.toUtf8();
+    m_export = snow_recording_clip_export_plan_deliver_original(
+        request.selection.plan.get(),
+        request.kind == ExportKind::Save ? destination.constData() : nullptr);
+    if (!m_export) {
+        finishExport(false, nativeError());
+        return;
+    }
+    closeProgress();
+    m_percent = 0;
+    showProgress();
 }
 void RecordingTrimSession::showProgress() {
     if (m_dialog || m_detached)

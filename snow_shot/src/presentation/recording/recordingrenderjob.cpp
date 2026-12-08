@@ -7,7 +7,6 @@
 #include "widgets/modal.h"
 #include <QCoreApplication>
 #include <QEvent>
-#include <QFile>
 #include <QFutureWatcher>
 #include <QPointer>
 #include <QPromise>
@@ -237,15 +236,12 @@ struct RecordingRenderJob::Impl {
         auto* retiring = source;
         source = nullptr;
         cleanupFuture = runNotifying(
-            cleanupCompletion,
-            snow_shot::runtime::trackRuntimeWork([retiring, discard, outcome, path = path] {
+            cleanupCompletion, snow_shot::runtime::trackRuntimeWork([retiring, discard, outcome] {
                 snow_shot::platform::applyApplicationQoSToCurrentThread();
                 CleanupResult result;
-                if (outcome == Outcome::UsedOriginal) {
-                    QFile original(path);
-                    if (!original.open(QIODevice::ReadOnly))
-                        return CleanupResult{original.errorString(), retiring};
-                }
+                if (outcome == Outcome::UsedOriginal &&
+                    snow_recording_source_verify_original(retiring) != SNOW_RECORDING_RESULT_OK)
+                    return CleanupResult{nativeError(), retiring};
                 if (discard &&
                     snow_recording_source_discard(retiring) != SNOW_RECORDING_RESULT_OK) {
                     result.error = nativeError();

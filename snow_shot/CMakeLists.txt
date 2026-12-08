@@ -9298,7 +9298,8 @@ if(SNOW_SHOT_BUILD_TESTS)
     foreach(_operation open destroy info boundary seek set_speed set_presentation acquire frame_destroy
             error export_start export_start_with_speed prepare_export export_plan_matches
             export_plan_reuses_source export_plan_is_preset_upgrade export_plan_start
-            export_plan_deliver export_plan_destroy export_result export_result_reuses_source
+            export_plan_deliver export_plan_deliver_original export_plan_destroy export_result
+            export_result_reuses_source
             export_result_matches export_result_destroy export_poll export_error export_source_changed
             export_cancel export_destroy)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
@@ -9306,6 +9307,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     endforeach()
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
         snow_recording_prepare_mp4_upgrade=test_recording_prepare_mp4_upgrade
+        snow_recording_source_verify_original=test_recording_source_verify_original
         snow_recording_source_render_start=test_recording_source_render_start
         snow_recording_source_path=test_recording_source_path
         snow_recording_source_discard=test_recording_source_discard

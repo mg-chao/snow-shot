@@ -553,6 +553,23 @@ pub unsafe extern "C" fn snow_recording_clip_export_plan_deliver(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_recording_clip_export_plan_deliver_original(
+    plan: *const SnowRecordingClipExportPlanImpl,
+    destination: *const c_char,
+) -> *mut SnowRecordingClipExportImpl {
+    let result = (|| -> Result<_, String> {
+        let plan = unsafe { plan.as_ref() }.ok_or("export plan is null")?;
+        let destination = (!destination.is_null())
+            .then(|| unsafe { path(destination) })
+            .transpose()?;
+        let task = ClipExportTask::start_original_delivery(plan.0.clone(), destination)
+            .map_err(|error| error.to_string())?;
+        Ok(SnowRecordingClipExportImpl { task })
+    })();
+    into_handle(result)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_recording_clip_export_result(
     task: *const SnowRecordingClipExportImpl,
 ) -> *mut SnowRecordingClipExportResultImpl {
@@ -776,6 +793,32 @@ mod tests {
             loop_images: 0,
         };
         unsafe {
+            let mut upgrade_source = ptr::null_mut();
+            assert_eq!(
+                deferred::snow_recording_prepare_mp4_upgrade(
+                    file.as_ptr(),
+                    &options,
+                    3,
+                    &mut upgrade_source,
+                ),
+                SnowRecordingResult::Ok
+            );
+            assert!(!upgrade_source.is_null());
+            let moved = directory.join("moved.mp4");
+            std::fs::rename(&config.output_path, &moved).unwrap();
+            std::fs::copy(&moved, &config.output_path).unwrap();
+            assert_ne!(
+                deferred::snow_recording_source_verify_original(upgrade_source),
+                SnowRecordingResult::Ok
+            );
+            std::fs::remove_file(&config.output_path).unwrap();
+            std::fs::rename(moved, &config.output_path).unwrap();
+            assert_eq!(
+                deferred::snow_recording_source_verify_original(upgrade_source),
+                SnowRecordingResult::Ok
+            );
+            deferred::snow_recording_source_destroy(upgrade_source);
+
             options.version = 999;
             assert!(snow_recording_clip_open(file.as_ptr(), &options).is_null());
             options.version = 1;
@@ -803,6 +846,26 @@ mod tests {
                 snow_recording_clip_export_plan_is_preset_upgrade(upgrade),
                 1
             );
+            let fallback_path = directory.join("fallback.mp4");
+            let fallback_name = CString::new(fallback_path.to_str().unwrap()).unwrap();
+            let fallback =
+                snow_recording_clip_export_plan_deliver_original(upgrade, fallback_name.as_ptr());
+            assert!(!fallback.is_null());
+            let started = std::time::Instant::now();
+            while snow_recording_clip_export_poll(fallback, ptr::null_mut()) == 0 {
+                assert!(started.elapsed().as_secs() < 5);
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                snow_recording_clip_export_poll(fallback, ptr::null_mut()),
+                1
+            );
+            assert_eq!(
+                std::fs::read(&fallback_path).unwrap(),
+                std::fs::read(&config.output_path).unwrap()
+            );
+            snow_recording_clip_export_destroy(fallback);
+            std::fs::remove_file(fallback_path).unwrap();
             snow_recording_clip_export_plan_destroy(upgrade);
             edits.export_preset = 0;
             edits.target.quality = 80;

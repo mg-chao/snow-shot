@@ -387,4 +387,28 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn videotoolbox_speed_hint_can_upgrade_only_when_readback_confirms_quality() {
+        let name = "h264_videotoolbox";
+        for (baseline, upgraded, expected) in [
+            (Some(10), Some(11), Some(11)),
+            (Some(10), Some(10), Some(10)),
+            (Some(10), None, Some(10)),
+            (Some(11), Some(11), Some(11)),
+            (None, Some(11), None),
+        ] {
+            let (_, applied) = open_with_higher_effort(
+                name,
+                VideoEncoderPurpose::OfflineOutput,
+                VerySlow,
+                |preset| {
+                    let tier = if preset.is_some() { upgraded } else { baseline };
+                    Ok(((), tier.and_then(|tier| AppliedPreset::new(name, tier))))
+                },
+            )
+            .unwrap();
+            assert_eq!(applied.map(|preset| preset.tier), expected);
+        }
+    }
 }

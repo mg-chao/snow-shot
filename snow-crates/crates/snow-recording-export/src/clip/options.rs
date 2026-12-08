@@ -162,8 +162,15 @@ impl ClipExportArtifact {
                     preset: Some(preset),
                 },
                 Some(applied),
-            )
-            | (
+            ) => {
+                let effective = if applied.is_software() {
+                    (*preset).max(request.config.video.speed)
+                } else {
+                    *preset
+                };
+                self.plan.same_edits(request) && applied.matches_tier(effective)
+            }
+            (
                 ClipExportAction::UpgradeVideo { .. },
                 ClipExportAction::UpgradeVideo { preset, .. },
                 Some(applied),

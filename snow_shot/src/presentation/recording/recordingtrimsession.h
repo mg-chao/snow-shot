@@ -78,6 +78,7 @@ class RecordingTrimSession final : public QObject {
         quint64 endUs;
         bool cacheHit = false;
         bool upgradingOriginal = false;
+        bool usingOriginal = false;
     };
     struct Publication {
         // Cancellation and final replacement have a single, nonblocking winner.
@@ -95,6 +96,7 @@ class RecordingTrimSession final : public QObject {
     void finishExport(bool ok, const QString& error, bool canceled = false,
                       bool sourceChanged = false);
     void retainOriginal(const char* errorTranslation);
+    void deliverOriginal();
     void closeProgress();
     [[nodiscard]] Selection selection() const;
     bool setPreviewPresentation(const QString& format, quint32 volumePercent);

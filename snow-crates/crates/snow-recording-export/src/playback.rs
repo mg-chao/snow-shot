@@ -493,6 +493,15 @@ impl ClipExportTask {
         Self::spawn(move |token, progress| plan.deliver(&path, replace, token, progress))
     }
 
+    pub fn start_original_delivery(
+        plan: ClipExportPlan,
+        destination: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
+        Self::spawn(move |token, progress| {
+            plan.deliver_original(destination.as_deref(), token, progress)
+        })
+    }
+
     fn spawn(
         export: impl FnOnce(&CancellationToken, &mut dyn FnMut(f32)) -> Result<ClipExportOutcome>
         + Send

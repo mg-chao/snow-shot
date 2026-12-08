@@ -140,6 +140,8 @@ struct SnowRecordingClipImpl {
     quint64 position = 0;
     bool playing = false;
     uint32_t speedPercent = 100;
+    QString sourcePath;
+    qint64 originalSize = -1;
 };
 struct SnowRecordingClipFrameImpl {
     QByteArray rgba{32 * 24 * 4, '\x7f'};
@@ -182,6 +184,7 @@ struct SnowRecordingClipExportImpl {
     QString destination;
     std::optional<SnowRecordingClipExportResult> result;
     mutable bool completed = false;
+    std::optional<uint32_t> originalDeliveryState{};
 };
 struct SnowRecordingSessionImpl {
     SnowRecordingFollowSnapshot follow{};
@@ -197,6 +200,7 @@ struct SnowRecordingAudioMonitorImpl {
 };
 struct SnowRecordingSourceImpl {
     QByteArray originalPath;
+    qint64 originalSize = -1;
 };
 struct SnowRecordingRenderTaskImpl {};
 struct SnowWebcam {
@@ -4082,9 +4086,16 @@ SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
                                                        SnowRecordingSource** source) {
     *source = nullptr;
     if (preset > capture->preset + 1u) {
-        *source = new SnowRecordingSource{QByteArray(path)};
+        *source =
+            new SnowRecordingSource{QByteArray(path), QFileInfo(QString::fromUtf8(path)).size()};
     }
     return SNOW_RECORDING_RESULT_OK;
+}
+SnowRecordingResult snow_recording_source_verify_original(const SnowRecordingSource* source) {
+    QFile original(QString::fromUtf8(source->originalPath));
+    return original.open(QIODevice::ReadOnly) && original.size() == source->originalSize
+               ? SNOW_RECORDING_RESULT_OK
+               : SNOW_RECORDING_RESULT_IO_ERROR;
 }
 SnowRecordingResult snow_recording_source_render_start(SnowRecordingSource*,
                                                        SnowRecordingRenderTask** task) {
@@ -4199,6 +4210,8 @@ SnowRecordingClip* snow_recording_clip_open(const char* path,
     ++clipOpens;
     clipPreviewSpeed = 100;
     auto* clip = new SnowRecordingClip;
+    clip->sourcePath = clipPath;
+    clip->originalSize = QFileInfo(clipPath).size();
     clip->audioOnly = options && options->format == SNOW_RECORDING_OUTPUT_FORMAT_M4A;
     clip->hasAudio = clip->audioOnly || lastDirectConfig.enable_microphone ||
                      lastDirectConfig.enable_system_audio;
@@ -4292,6 +4305,10 @@ SnowRecordingClipExport* snow_recording_clip_export_start_with_speed(const SnowR
     return snow_recording_clip_export_start(clip, first, end, path);
 }
 uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport* task, float* percent) {
+    if (task->originalDeliveryState) {
+        *percent = 100;
+        return *task->originalDeliveryState;
+    }
     *percent = clipExportState == SNOW_RECORDING_RENDER_STATE_RUNNING ? 41.75f : 100;
     if (clipExportState == SNOW_RECORDING_RENDER_STATE_SUCCEEDED && task->result &&
         !task->result->reusedSource && !task->completed) {
@@ -4344,9 +4361,28 @@ snow_recording_clip_export_plan_deliver(const SnowRecordingClipExportPlan* plan,
     return new SnowRecordingClipExport{
         QString::fromUtf8(path), SnowRecordingClipExportResult{*plan, clipExportReusesSource}};
 }
+SnowRecordingClipExport*
+snow_recording_clip_export_plan_deliver_original(const SnowRecordingClipExportPlan* plan,
+                                                 const char* path) {
+    auto* task = new SnowRecordingClipExport;
+    QFile original(plan->clip->sourcePath);
+    if (!original.open(QIODevice::ReadOnly) || original.size() != plan->clip->originalSize) {
+        task->originalDeliveryState = SNOW_RECORDING_RENDER_STATE_FAILED;
+        return task;
+    }
+    if (path) {
+        QFile destination(QString::fromUtf8(path));
+        require(destination.open(QIODevice::WriteOnly) && destination.write(original.readAll()) > 0,
+                "the verified capture is saved to the requested destination");
+    }
+    task->originalDeliveryState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+    task->result = SnowRecordingClipExportResult{*plan, true};
+    return task;
+}
 SnowRecordingClipExportResult*
 snow_recording_clip_export_result(const SnowRecordingClipExport* task) {
-    return clipExportState == SNOW_RECORDING_RENDER_STATE_SUCCEEDED && task->result
+    const auto state = task->originalDeliveryState.value_or(clipExportState);
+    return state == SNOW_RECORDING_RENDER_STATE_SUCCEEDED && task->result
                ? new SnowRecordingClipExportResult(*task->result)
                : nullptr;
 }
@@ -4372,7 +4408,9 @@ size_t snow_recording_clip_export_error(const SnowRecordingClipExport*, char* bu
         qstrncpy(buffer, clipExportError.constData(), capacity);
     return static_cast<size_t>(clipExportError.size()) + 1;
 }
-uint8_t snow_recording_clip_export_source_changed(const SnowRecordingClipExport*) {
+uint8_t snow_recording_clip_export_source_changed(const SnowRecordingClipExport* task) {
+    if (task->originalDeliveryState)
+        return *task->originalDeliveryState == SNOW_RECORDING_RENDER_STATE_FAILED;
     return clipExportSourceChanged;
 }
 void snow_recording_clip_export_cancel(SnowRecordingClipExport*) {
@@ -5987,6 +6025,20 @@ void recordingExportPresetLifecycle(const QString& directory) {
             renderSourceChanged = false;
             verifyRecoveryMessage(
                 *modal, QStringLiteral("The original recording changed or is no longer available"));
+            const QString moved = path + QStringLiteral(".moved");
+            require(QFile::rename(path, moved),
+                    "move the actual capture before using the original");
+            {
+                QFile replacement(path);
+                require(replacement.open(QIODevice::WriteOnly) && replacement.write("other") == 5,
+                        "create a readable replacement at the old path");
+            }
+            original->click();
+            require(QTest::qWaitFor([&] { return original->isEnabled(); }) && retained() &&
+                        delivered.isEmpty() && clipboardPath().isEmpty(),
+                    "Use original refuses a readable replacement and keeps recovery open");
+            require(QFile::remove(path) && QFile::rename(moved, path),
+                    "restore the capture before using it");
             original->click();
         }
         require(QTest::qWaitFor([&] { return !delivered.isEmpty(); }) && !controller.isOpen() &&
@@ -7687,6 +7739,17 @@ void recordingChooseAtExportTests(const QString& directory) {
             verifyRecoveryMessage(
                 *recoveryModal,
                 QStringLiteral("The original recording changed or is no longer available"));
+            {
+                QFile replacement(clipPath);
+                require(replacement.open(QIODevice::WriteOnly) && replacement.write("other") == 5,
+                        "put a readable replacement at the original trim path");
+            }
+            recoveryButton("screenRecordingRenderKeepSource")->click();
+            require(QTest::qWaitFor(
+                        [&] { return recoveryButton("screenRecordingRenderRetry") != nullptr; }) &&
+                        !QFileInfo::exists(requestedFile),
+                    "Use original refuses to save the replacement");
+            require(QFile::remove(clipPath), "remove the replacement before restoring the capture");
             require(QFile::rename(movedSource, clipPath), "restore the original before Retry");
             clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
             recoveryButton("screenRecordingRenderRetry")->click();
