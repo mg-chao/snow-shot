@@ -56,42 +56,55 @@ pub trait AudioRecorderEngine: Send {
     }
 }
 
-/// Drain currently available input before each wait. Endpoints that reach the stop
-/// boundary or fail are removed from the wait set while the others can still deliver.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) enum DrainProgress {
+    Finished,
+    Pending,
+    Read,
+}
+
+/// Service each endpoint before waiting. Give remaining endpoints one last
+/// nonblocking pass over buffered input at the deadline.
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn drain_capture_sources<H: Copy + Default>(
     mut endpoints: [Option<H>; 2],
     deadline: Instant,
     cancellation: &snow_core::cancellation::CancellationToken,
-    mut finished: impl FnMut(crate::AudioSourceKind) -> bool,
+    mut read: impl FnMut(crate::AudioSourceKind, bool) -> DrainProgress,
     mut wait: impl FnMut(&[H], Duration) -> AudioResult<()>,
 ) -> AudioResult<()> {
     use crate::AudioSourceKind::{Microphone, System};
 
     while !cancellation.is_canceled() {
+        let final_pass = Instant::now() >= deadline;
         let mut pending = [H::default(); 2];
         let mut count = 0;
+        let mut read_any = false;
         for (source, endpoint) in [System, Microphone].into_iter().zip(&mut endpoints) {
             if let Some(handle) = *endpoint {
-                if finished(source) {
-                    *endpoint = None;
-                } else {
-                    pending[count] = handle;
-                    count += 1;
+                match read(source, final_pass) {
+                    DrainProgress::Finished => *endpoint = None,
+                    progress => {
+                        read_any |= matches!(progress, DrainProgress::Read);
+                        pending[count] = handle;
+                        count += 1;
+                    }
                 }
             }
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if count == 0 || remaining.is_zero() || cancellation.is_canceled() {
+        if final_pass || count == 0 || cancellation.is_canceled() {
             break;
         }
-        // The endpoint event has no connection to the Rust cancellation token.
-        wait(&pending[..count], remaining.min(Duration::from_millis(25)))?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if !read_any && !remaining.is_zero() {
+            // Native endpoint events have no connection to the Rust cancellation token.
+            wait(&pending[..count], remaining.min(Duration::from_millis(25)))?;
+        }
     }
     Ok(())
 }
 
-/// Keep an optional endpoint's shutdown failure local while another source is healthy.
+/// Keep optional shutdown failures in source status so the recording can finish.
 #[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn record_drain_error(
     states: &mut [crate::AudioSourceStatus; 2],
@@ -106,7 +119,7 @@ pub(crate) fn record_drain_error(
         crate::AudioError::Canceled => Stopped,
         _ => Unavailable,
     };
-    if required || !states.contains(&Ready) {
+    if required {
         events.push(AudioEvent::Error(error));
     }
 }
@@ -146,9 +159,14 @@ mod tests {
             [Some(1), Some(2)],
             Instant::now() + Duration::from_secs(60),
             &Default::default(),
-            |source| {
+            |source, final_pass| {
+                assert!(!final_pass);
                 reads.push(source);
-                source == System || waits.get() == 1
+                if source == System || waits.get() == 1 {
+                    DrainProgress::Finished
+                } else {
+                    DrainProgress::Pending
+                }
             },
             |handles, timeout| {
                 assert_eq!(handles, [2]);
@@ -169,10 +187,11 @@ mod tests {
             [None, Some(2)],
             Instant::now(),
             &Default::default(),
-            |source| {
+            |source, final_pass| {
+                assert!(final_pass);
                 assert_eq!(source, Microphone);
                 reads += 1;
-                false
+                DrainProgress::Pending
             },
             |_, _| panic!("waited past the stop deadline"),
         )
@@ -181,7 +200,7 @@ mod tests {
     }
 
     #[test]
-    fn final_drain_reports_optional_failure_when_the_last_source_is_lost() {
+    fn final_drain_preserves_optional_failure_status_without_a_fatal_event() {
         let mut states = [Ready, Ready];
         let mut events = Vec::new();
         record_drain_error(
@@ -201,9 +220,71 @@ mod tests {
             &mut events,
         );
         assert_eq!(states, [Unavailable, PermissionDenied]);
+        assert!(events.is_empty());
+        record_drain_error(
+            &mut states,
+            Microphone,
+            true,
+            AudioError::DeviceLost,
+            &mut events,
+        );
+        assert_eq!(states, [Unavailable, Unavailable]);
         assert!(matches!(
             events.as_slice(),
             [AudioEvent::Error(AudioError::DeviceLost)]
         ));
+    }
+
+    #[test]
+    fn final_drain_services_a_burst_of_microphone_callbacks_before_waiting_again() {
+        use std::cell::{Cell, RefCell};
+        use std::collections::VecDeque;
+
+        let queued = RefCell::new(VecDeque::new());
+        let waits = Cell::new(0);
+        let mut received = Vec::new();
+        drain_capture_sources(
+            [Some(()), Some(())],
+            Instant::now() + Duration::from_secs(60),
+            &Default::default(),
+            |source, final_pass| {
+                assert!(!final_pass);
+                if source == System {
+                    return DrainProgress::Pending;
+                }
+                let Some(buffer) = queued.borrow_mut().pop_front() else {
+                    return DrainProgress::Pending;
+                };
+                received.push(buffer);
+                if buffer == 10 {
+                    DrainProgress::Finished
+                } else {
+                    DrainProgress::Read
+                }
+            },
+            |handles, _| {
+                let pass = waits.get();
+                waits.set(pass + 1);
+                match pass {
+                    0 => {
+                        assert_eq!(handles.len(), 2);
+                        queued.borrow_mut().extend(1..=8);
+                    }
+                    1 => {
+                        assert_eq!(handles.len(), 2);
+                        assert!(queued.borrow().is_empty());
+                        queued.borrow_mut().extend(9..=10);
+                    }
+                    2 => {
+                        assert_eq!(handles.len(), 1);
+                        return Err(AudioError::Canceled);
+                    }
+                    _ => panic!("waited after the scripted stop"),
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(received, (1..=10).collect::<Vec<_>>());
     }
 }

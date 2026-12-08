@@ -410,7 +410,11 @@ fn stream_loop_with_controls(
                     if config
                         .cancellation
                         .commit(|| {
-                            if let Some((source, measurement)) = measurement {
+                            // Buffered PCM can outlive a failed endpoint. Publishing
+                            // its meter during Stop would mark that endpoint Ready again.
+                            if let Some((source, measurement)) = measurement
+                                && stop.get().is_none()
+                            {
                                 control.publish(
                                     source,
                                     measurement.peak,

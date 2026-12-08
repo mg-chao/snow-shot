@@ -796,6 +796,93 @@ mod tests {
     }
 
     #[test]
+    fn optional_microphone_loss_during_stop_preserves_buffered_pcm() {
+        use crate::AudioSourceStatus;
+        use crate::backend::{AudioRecorderEngine, EngineEvent, record_drain_error};
+
+        struct DrainFailure {
+            packet: Option<AudioPacket>,
+            states: [AudioSourceStatus; 2],
+            required: bool,
+        }
+        impl AudioRecorderEngine for DrainFailure {
+            fn poll(&mut self, _: Duration) -> AudioResult<EngineEvent> {
+                std::thread::yield_now();
+                Ok(EngineEvent::Idle)
+            }
+
+            fn source_states(&self) -> Option<[AudioSourceStatus; 2]> {
+                Some(self.states)
+            }
+
+            fn drain_pending(&mut self, _: Instant) -> Vec<AudioEvent> {
+                let mut events = vec![AudioEvent::Packet(self.packet.take().unwrap())];
+                record_drain_error(
+                    &mut self.states,
+                    AudioSourceKind::Microphone,
+                    self.required,
+                    AudioError::DeviceLost,
+                    &mut events,
+                );
+                events
+            }
+        }
+
+        let origin = Instant::now();
+        let stop = origin + Duration::from_millis(15);
+        for required in [false, true] {
+            let output_dir = std::env::temp_dir().join(format!(
+                "snow-audio-drain-failure-{}-{required}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&output_dir).unwrap();
+            let config = AudioRecordingConfig {
+                output_dir: output_dir.clone(),
+                tracks: vec![AudioTrackConfig {
+                    required,
+                    ..AudioTrackConfig::microphone_default("microphone")
+                }],
+                ..Default::default()
+            };
+            let control = AudioControlHandle::new();
+            control.set_metering(AudioSourceKind::Microphone, true);
+            let mut packet = timed_packet(origin + Duration::from_millis(20), 1_000_000, 1);
+            packet.data.fill(321);
+            let stream = crate::AudioStreamHandle::start_with_controls(
+                Box::new(DrainFailure {
+                    packet: Some(packet),
+                    states: [AudioSourceStatus::Disabled, AudioSourceStatus::Ready],
+                    required,
+                }),
+                build_stream_config(&config),
+                control.clone(),
+            )
+            .unwrap();
+            let result = run_audio_recording_worker(
+                stream,
+                config,
+                RecordingClock::new(origin),
+                Arc::new(OnceLock::from(stop)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            assert_eq!(
+                control.source_status(AudioSourceKind::Microphone),
+                AudioSourceStatus::Unavailable
+            );
+            if required {
+                assert!(matches!(result, Err(AudioError::DeviceLost)));
+            } else {
+                let artifact = result.unwrap();
+                let track = &artifact.tracks[0];
+                assert_eq!(track.manifest.duration_frames, 720);
+                let bytes = std::fs::read(&track.path).unwrap();
+                assert_eq!(bytes, 321i16.to_le_bytes().repeat(720 * 2));
+            }
+            std::fs::remove_dir_all(output_dir).unwrap();
+        }
+    }
+
+    #[test]
     fn pcm_overflow_metadata_matches_inserted_silence_in_sample_time() {
         let started = std::time::Instant::now();
         let output_dir =

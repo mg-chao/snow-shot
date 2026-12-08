@@ -1,6 +1,9 @@
 use crate::{
     AudioControlHandle, AudioFormat, AudioSourceStatus,
-    backend::{AudioBackend, AudioRecorderEngine, EngineEvent},
+    backend::{
+        AudioBackend, AudioRecorderEngine, DrainProgress, EngineEvent, drain_capture_sources,
+        record_drain_error,
+    },
     control::source_index,
     convert::{AudioConverter, NativeAudioFormat, NativeSampleFormat},
     device::{AudioDeviceInfo, DeviceFlow, DeviceSelector},
@@ -10,7 +13,11 @@ use crate::{
 };
 use snow_core::cancellation::CancellationToken;
 use snow_core::timestamp::{MediaTime, StreamTimestamp, TickFormat};
-use snow_macos::{MacError, audio::SystemAudioStream, microphone::MicrophoneStream};
+use snow_macos::{
+    MacError,
+    audio::{AudioSamples, SystemAudioStream},
+    microphone::MicrophoneStream,
+};
 use std::time::{Duration, Instant};
 pub(crate) struct MacAudioBackend;
 fn map_error(e: MacError) -> AudioError {
@@ -438,35 +445,79 @@ impl Engine {
         })
     }
 
-    fn next_packet(
+    fn try_sample(&self, source: AudioSourceKind) -> AudioResult<Option<AudioSamples>> {
+        let sample = match source {
+            AudioSourceKind::System => self.system.as_ref().map(|s| s.next_samples(Duration::ZERO)),
+            AudioSourceKind::Microphone => self
+                .microphone
+                .as_ref()
+                .map(|s| s.next_samples(Duration::ZERO)),
+        };
+        match sample {
+            Some(Ok(sample)) => Ok(Some(sample)),
+            None | Some(Err(MacError::Timeout)) => Ok(None),
+            Some(Err(error)) => Err(map_error(error)),
+        }
+    }
+
+    fn convert_sample(
         &mut self,
         source: AudioSourceKind,
-        timeout: Duration,
+        sample: AudioSamples,
     ) -> AudioResult<Option<AudioPacket>> {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let wait = deadline.saturating_duration_since(Instant::now());
-            let sample = match source {
-                AudioSourceKind::System => self.system.as_ref().map(|s| s.next_samples(wait)),
-                AudioSourceKind::Microphone => {
-                    self.microphone.as_ref().map(|s| s.next_samples(wait))
-                }
-            };
-            match sample {
-                Some(Ok(sample)) => {
-                    if let Some(packet) = self.packets[source_index(source)].packet(
-                        &sample.data,
-                        AudioFormat::new(sample.sample_rate, sample.channels),
-                        sample.timestamp,
-                        sample.discontinuity,
-                    )? {
-                        return Ok(Some(packet));
-                    }
-                }
-                None | Some(Err(MacError::Timeout)) => return Ok(None),
-                Some(Err(error)) => return Err(map_error(error)),
+        self.packets[source_index(source)].packet(
+            &sample.data,
+            AudioFormat::new(sample.sample_rate, sample.channels),
+            sample.timestamp,
+            sample.discontinuity,
+        )
+    }
+
+    fn next_packet(&mut self, source: AudioSourceKind) -> AudioResult<Option<AudioEvent>> {
+        while let Some(sample) = self.try_sample(source)? {
+            if let Some(packet) = self.convert_sample(source, sample)? {
+                return Ok(Some(AudioEvent::Packet(packet)));
             }
         }
+        Ok(None)
+    }
+
+    fn read_pending(
+        &mut self,
+        source: AudioSourceKind,
+        stopped_at: Instant,
+        final_pass: bool,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<DrainProgress> {
+        // Alternate callback queues while waiting. At the deadline, consume only
+        // the buffers already queued (and make one attempt to observe source errors).
+        let limit = if final_pass {
+            match source {
+                AudioSourceKind::System => self.system.as_ref().map_or(0, |s| s.pending_samples()),
+                AudioSourceKind::Microphone => {
+                    self.microphone.as_ref().map_or(0, |s| s.pending_samples())
+                }
+            }
+            .max(1)
+        } else {
+            1
+        };
+        for _ in 0..limit {
+            if self.config.cancellation.is_canceled()
+                || self.packets[source_index(source)]
+                    .capture_end
+                    .is_some_and(|end| end >= stopped_at)
+            {
+                return Ok(DrainProgress::Finished);
+            }
+            let Some(sample) = self.try_sample(source)? else {
+                return Ok(DrainProgress::Pending);
+            };
+            if let Some(packet) = self.convert_sample(source, sample)? {
+                events.push(AudioEvent::Packet(packet));
+            }
+        }
+        Ok(DrainProgress::Read)
     }
 }
 impl AudioRecorderEngine for Engine {
@@ -478,42 +529,47 @@ impl AudioRecorderEngine for Engine {
         // A tap may still be collecting the block that straddles Stop. Both sources
         // share one deadline; silent or disconnected devices cannot extend it.
         let deadline = stopped_at.min(Instant::now()) + crate::MAX_AUDIO_DELIVERY_DELAY;
-        for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-            let queued = match source {
-                AudioSourceKind::System => self.system.as_ref().map_or(0, |s| s.pending_samples()),
-                AudioSourceKind::Microphone => {
-                    self.microphone.as_ref().map_or(0, |s| s.pending_samples())
+        let cancellation = self.config.cancellation.clone();
+        let mut terminal_errors = Vec::new();
+        let wait = drain_capture_sources(
+            [
+                self.system.as_ref().map(|_| ()),
+                self.microphone.as_ref().map(|_| ()),
+            ],
+            deadline,
+            &cancellation,
+            |source, final_pass| match self.read_pending(
+                source,
+                stopped_at,
+                final_pass,
+                &mut events,
+            ) {
+                Ok(progress) => progress,
+                Err(error) => {
+                    let required = match source {
+                        AudioSourceKind::System => self.config.system.required,
+                        AudioSourceKind::Microphone => self.config.microphone.required,
+                    };
+                    record_drain_error(
+                        &mut self.source_states,
+                        source,
+                        required,
+                        error,
+                        &mut terminal_errors,
+                    );
+                    DrainProgress::Finished
                 }
-            };
-            for index in 0.. {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if self.config.cancellation.is_canceled()
-                    || self.packets[source_index(source)]
-                        .capture_end
-                        .is_some_and(|end| end >= stopped_at)
-                    || (remaining.is_zero() && index >= queued)
-                {
-                    break;
-                }
-                match self.next_packet(source, remaining) {
-                    Ok(Some(packet)) => events.push(AudioEvent::Packet(packet)),
-                    Ok(None) => break,
-                    Err(error) => {
-                        let required = match source {
-                            AudioSourceKind::System => self.config.system.required,
-                            AudioSourceKind::Microphone => self.config.microphone.required,
-                        };
-                        crate::backend::record_drain_error(
-                            &mut self.source_states,
-                            source,
-                            required,
-                            error,
-                            &mut events,
-                        );
-                        break;
-                    }
-                }
-            }
+            },
+            |_, timeout| {
+                let _ = cancellation
+                    .receiver()
+                    .recv_timeout(timeout.min(Duration::from_millis(2)));
+                Ok(())
+            },
+        );
+        events.extend(terminal_errors);
+        if let Err(error) = wait {
+            events.push(AudioEvent::Error(error));
         }
         events
     }
@@ -528,9 +584,7 @@ impl AudioRecorderEngine for Engine {
             let refresh = self.refresh_microphone();
             self.collect_source_event(AudioSourceKind::Microphone, refresh, &mut events)?;
             for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-                let result = self
-                    .next_packet(source, Duration::ZERO)
-                    .map(|packet| packet.map(AudioEvent::Packet));
+                let result = self.next_packet(source);
                 self.collect_source_event(source, result, &mut events)?;
             }
             if !events.is_empty() {

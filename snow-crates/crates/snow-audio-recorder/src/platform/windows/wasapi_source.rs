@@ -375,6 +375,13 @@ struct WasapiClock {
     // Rust's Windows Instant and WASAPI both use QPC. Calibrate their epochs once.
     anchor: Option<(Instant, i64)>,
     last_qpc_start: Option<i64>,
+    capture_anchor: Option<CaptureAnchor>,
+}
+
+struct CaptureAnchor {
+    end: Instant,
+    device_end: u64,
+    frames_since_anchor: u32,
 }
 
 impl WasapiClock {
@@ -434,6 +441,30 @@ impl WasapiClock {
 
         (read_at, None)
     }
+
+    fn estimate_end(
+        &mut self,
+        read_at: Instant,
+        device_start: Option<u64>,
+        frames: u32,
+        sample_rate: u32,
+    ) -> Option<Instant> {
+        let mut anchor = self.capture_anchor.take()?;
+        let expected_start = anchor
+            .device_end
+            .checked_add(u64::from(anchor.frames_since_anchor))?;
+        if read_at.saturating_duration_since(anchor.end) > crate::MAX_AUDIO_DELIVERY_DELAY
+            || device_start.is_some_and(|position| position != expected_start)
+        {
+            return None;
+        }
+        anchor.frames_since_anchor = anchor.frames_since_anchor.checked_add(frames)?;
+        let end = anchor
+            .end
+            .checked_add(frames_to_duration(anchor.frames_since_anchor, sample_rate))?;
+        self.capture_anchor = Some(anchor);
+        Some(end.min(read_at))
+    }
 }
 
 /// Normalize the first-frame WASAPI positions to the end of the native chunk
@@ -450,7 +481,7 @@ fn pending_metadata_for_wasapi_chunk(
     let timestamp_valid = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
     let discontinuity = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
     let duration = frames_to_duration(native_frames, native_sample_rate);
-    let (end, qpc_position_100ns) = clock.packet_end(
+    let (mut end, qpc_position_100ns) = clock.packet_end(
         read_at,
         if timestamp_valid {
             qpc_position_100ns
@@ -459,12 +490,30 @@ fn pending_metadata_for_wasapi_chunk(
         },
         duration,
     );
+    let device_start = timestamp_valid.then_some(device_position_frames);
+    let device_end = device_start.and_then(|start| start.checked_add(u64::from(native_frames)));
+    if qpc_position_100ns.is_some() {
+        clock.capture_anchor = device_end.map(|device_end| CaptureAnchor {
+            end,
+            device_end,
+            frames_since_anchor: 0,
+        });
+    } else if discontinuity {
+        clock.capture_anchor = None;
+    } else if let Some(estimated_end) =
+        clock.estimate_end(read_at, device_start, native_frames, native_sample_rate)
+    {
+        // Count native frames from the last reliable packet across a short,
+        // continuous timestamp outage. Keep the raw timestamp unavailable.
+        end = estimated_end;
+    }
+    // Without a usable anchor, read time is only an upper bound. Keep it so
+    // the Stop cut cannot move possibly post-stop samples into the recording.
 
     PendingMetadata {
         capture_time: Some(end),
         qpc_position_100ns,
-        device_position_frames: timestamp_valid
-            .then(|| device_position_frames.saturating_add(u64::from(native_frames))),
+        device_position_frames: device_end,
         native_frames: Some(native_frames),
         native_sample_rate: Some(native_sample_rate),
         discontinuity,
@@ -548,10 +597,19 @@ impl WasapiSource {
         &mut self,
         stopped_at: Instant,
         packets: &mut Vec<AudioPacket>,
-    ) -> AudioResult<bool> {
+    ) -> AudioResult<crate::backend::DrainProgress> {
+        use crate::backend::DrainProgress;
+
         // Bound each pass so the other endpoint and the stop deadline are serviced.
-        self.read_available(self.runtime.buffer_frames, Some(stopped_at), packets)?;
-        Ok(self.captured_through(stopped_at))
+        let budget_used =
+            self.read_available(self.runtime.buffer_frames, Some(stopped_at), packets)?;
+        Ok(if self.captured_through(stopped_at) {
+            DrainProgress::Finished
+        } else if budget_used {
+            DrainProgress::Read
+        } else {
+            DrainProgress::Pending
+        })
     }
 
     pub fn finish(
@@ -574,7 +632,7 @@ impl WasapiSource {
         mut remaining_frames: u32,
         stopped_at: Option<Instant>,
         packets: &mut Vec<AudioPacket>,
-    ) -> AudioResult<()> {
+    ) -> AudioResult<bool> {
         while remaining_frames != 0 && stopped_at.is_none_or(|at| !self.captured_through(at)) {
             let next = unsafe { self.runtime.capture_client.GetNextPacketSize() }
                 .map_err(|err| map_hresult(err.code(), "IAudioCaptureClient::GetNextPacketSize"))?;
@@ -659,7 +717,7 @@ impl WasapiSource {
             remaining_frames = remaining_frames.saturating_sub(frames);
         }
 
-        Ok(())
+        Ok(remaining_frames == 0)
     }
 }
 
@@ -1100,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_wasapi_timestamps_keep_pcm_and_do_not_reuse_a_previous_chunk_stamp() {
+    fn invalid_wasapi_timestamps_use_continuity_without_fabricating_a_source_position() {
         let origin = Instant::now();
         let read_at = origin + Duration::from_millis(20);
         let mut clock = WasapiClock {
@@ -1135,7 +1193,10 @@ mod tests {
         let packet = &packets[0];
         assert_eq!(packet.data, [1, 2, 3, 4]);
         assert!(packet.metadata.capture_time_estimated);
-        assert_eq!(packet.end_capture_time(), Some(read_at));
+        assert_eq!(
+            packet.end_capture_time(),
+            Some(origin + Duration::from_millis(4))
+        );
         assert_eq!(packet.end_qpc_position_100ns(), None);
         assert_eq!(packet.metadata.device_position_frames, None);
 
@@ -1148,6 +1209,100 @@ mod tests {
             (end, qpc),
             (origin + Duration::from_millis(6), Some(160_000))
         );
+    }
+
+    #[test]
+    fn delayed_estimated_packets_keep_only_the_pcm_before_stop() {
+        let origin = Instant::now();
+        let stop = origin + Duration::from_millis(25);
+        let format = AudioFormat::new(1_000, 1);
+        let mut clock = WasapiClock {
+            anchor: Some((origin, 100_000)),
+            ..WasapiClock::default()
+        };
+        let mut accumulator = PacketAccumulator::new(
+            AudioSourceKind::Microphone,
+            format,
+            Duration::from_millis(10),
+        )
+        .unwrap();
+        let mut sequence = 0;
+        let mut tail = Vec::new();
+        for i in 0..4 {
+            let invalid = i != 0;
+            let metadata = pending_metadata_for_wasapi_chunk(
+                &mut clock,
+                origin + Duration::from_millis(if invalid { 50 + i } else { 15 }),
+                100_000 + i * 100_000,
+                i * 10,
+                10,
+                format.sample_rate,
+                if invalid {
+                    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32
+                } else {
+                    0
+                },
+            );
+            let packets = accumulator
+                .push_chunk(
+                    (i as i16 * 10..(i as i16 + 1) * 10).collect(),
+                    10,
+                    metadata,
+                    &mut sequence,
+                )
+                .unwrap();
+            if invalid {
+                tail.extend(packets);
+            }
+        }
+        estimate_batch_times(&mut tail);
+        assert!(
+            tail.iter()
+                .all(|packet| packet.metadata.capture_time_estimated)
+        );
+        tail.retain_mut(|packet| packet.truncate_at(stop));
+        assert_eq!(
+            tail[0].start_capture_time(),
+            Some(origin + Duration::from_millis(10))
+        );
+        assert_eq!(tail.last().unwrap().end_capture_time(), Some(stop));
+        assert!(tail.into_iter().flat_map(|packet| packet.data).eq(10..25));
+    }
+
+    #[test]
+    fn estimates_do_not_bridge_gaps_or_use_stale_anchors() {
+        let origin = Instant::now();
+        let invalid_timestamp = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32;
+        let gap = AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32;
+        for (delay_ms, position, flags) in [
+            (40, 10, invalid_timestamp | gap),
+            (40, 20, 0),
+            (700, 10, invalid_timestamp),
+        ] {
+            let mut clock = WasapiClock {
+                anchor: Some((origin, 100_000)),
+                ..WasapiClock::default()
+            };
+            let first_read = origin + Duration::from_millis(10);
+            pending_metadata_for_wasapi_chunk(&mut clock, first_read, 100_000, 0, 10, 1_000, 0);
+            let read_at = origin + Duration::from_millis(delay_ms);
+            let unanchored = pending_metadata_for_wasapi_chunk(
+                &mut clock, read_at, 0, position, 10, 1_000, flags,
+            );
+            assert_eq!(unanchored.capture_time, Some(read_at));
+            assert!(unanchored.qpc_position_100ns.is_none());
+            let later = read_at + Duration::from_millis(10);
+            let next = pending_metadata_for_wasapi_chunk(
+                &mut clock,
+                later,
+                0,
+                position + 10,
+                10,
+                1_000,
+                invalid_timestamp,
+            );
+            assert_eq!(next.capture_time, Some(later));
+        }
     }
 
     #[test]

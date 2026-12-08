@@ -67,8 +67,9 @@ impl AudioPacket {
             .and_then(|end| end.checked_sub(self.duration()))
     }
 
-    /// Keep samples whose capture instant precedes Stop. Return false for a wholly
-    /// post-stop packet. Untimed packets retain the stream's existing fallback.
+    /// Keep samples placed before Stop by the backend's clock or bounded estimate.
+    /// A read-time upper bound preserves only the prefix known to precede Stop.
+    /// Untimed packets retain the stream's existing fallback.
     pub(crate) fn truncate_at(&mut self, stop: Instant) -> bool {
         let Some(start) = self.start_capture_time() else {
             return true;

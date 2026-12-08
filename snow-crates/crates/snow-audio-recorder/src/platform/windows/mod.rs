@@ -14,8 +14,8 @@ use windows::Win32::Foundation::{HANDLE, WAIT_FAILED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::WaitForMultipleObjects;
 
 use crate::backend::{
-    AudioBackend, AudioBackendKind, AudioRecorderEngine, EngineEvent, drain_capture_sources,
-    record_drain_error,
+    AudioBackend, AudioBackendKind, AudioRecorderEngine, DrainProgress, EngineEvent,
+    drain_capture_sources, record_drain_error,
 };
 use crate::device::{AudioDeviceInfo, DeviceFlow};
 use crate::error::{AudioError, AudioResult};
@@ -526,16 +526,16 @@ impl AudioRecorderEngine for WasapiEngine {
             endpoints,
             deadline,
             &self.config.cancellation,
-            |kind| {
+            |kind, _| {
                 let Some(source) = com.source_mut(kind) else {
-                    return true;
+                    return DrainProgress::Finished;
                 };
                 let index = source_index(kind);
                 match source.read_pending(stopped_at, &mut packets[index]) {
-                    Ok(finished) => finished,
+                    Ok(progress) => progress,
                     Err(error) => {
                         errors[index] = Some(error);
-                        true
+                        DrainProgress::Finished
                     }
                 }
             },
