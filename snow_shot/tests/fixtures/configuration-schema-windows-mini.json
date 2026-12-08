@@ -1868,6 +1868,23 @@
     },
     {
       "allowedStringValues": [
+        "disabled",
+        "ultrafast",
+        "veryfast",
+        "medium",
+        "veryslow",
+        "placebo"
+      ],
+      "defaultJsonType": 3,
+      "defaultStringIsNull": false,
+      "defaultValue": "disabled",
+      "integerRange": null,
+      "key": "screen_recording/export_encoding_preset",
+      "maximumListItems": -1,
+      "valueKind": "String"
+    },
+    {
+      "allowedStringValues": [
         "dxgi",
         "wgc",
         "gdi"

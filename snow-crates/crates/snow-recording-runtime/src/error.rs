@@ -115,6 +115,9 @@ impl From<snow_recording_export::RecordingExportError> for ScreenRecorderError {
             snow_recording_export::RecordingExportError::Io(error) => Self::Io(error),
             snow_recording_export::RecordingExportError::Decode(error) => Self::Decode(error),
             snow_recording_export::RecordingExportError::Export(error) => Self::Export(error),
+            changed @ snow_recording_export::RecordingExportError::SourceChanged => {
+                Self::InvalidConfig(changed.to_string())
+            }
             snow_recording_export::RecordingExportError::ExportCanceled => Self::ExportCanceled,
         }
     }

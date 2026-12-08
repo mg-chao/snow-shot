@@ -9297,12 +9297,17 @@ if(SNOW_SHOT_BUILD_TESTS)
     endforeach()
     foreach(_operation open destroy info boundary seek set_speed set_presentation acquire frame_destroy
             error export_start export_start_with_speed prepare_export export_plan_matches
-            export_plan_reuses_source export_plan_start export_plan_destroy
-            export_poll export_error export_cancel export_destroy)
+            export_plan_reuses_source export_plan_is_preset_upgrade export_plan_start
+            export_plan_deliver export_plan_deliver_original export_plan_destroy export_result
+            export_result_reuses_source
+            export_result_matches export_result_destroy export_poll export_error export_source_changed
+            export_cancel export_destroy)
         target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
             "snow_recording_clip_${_operation}=test_recording_clip_${_operation}")
     endforeach()
     target_compile_definitions(snow-shot-screen-recording-controller-tests PRIVATE
+        snow_recording_prepare_mp4_upgrade=test_recording_prepare_mp4_upgrade
+        snow_recording_source_verify_original=test_recording_source_verify_original
         snow_recording_source_render_start=test_recording_source_render_start
         snow_recording_source_path=test_recording_source_path
         snow_recording_source_discard=test_recording_source_discard
@@ -9310,6 +9315,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_recording_render_task_poll=test_recording_render_task_poll
         snow_recording_render_task_cancel=test_recording_render_task_cancel
         snow_recording_render_task_error=test_recording_render_task_error
+        snow_recording_render_task_source_changed=test_recording_render_task_source_changed
         snow_recording_render_task_destroy=test_recording_render_task_destroy
         snow_recording_last_error_message=test_recording_last_error_message
         snow_recording_last_error_status=test_recording_last_error_status
@@ -9386,6 +9392,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-recording-style-wheel-tests
         COMMAND snow-shot-screen-recording-controller-tests --style-wheel-only -platform offscreen)
     set_tests_properties(snow-shot-recording-style-wheel-tests PROPERTIES LABELS "unit" TIMEOUT 60)
+    add_test(NAME snow-shot-recording-export-preset-tests
+        COMMAND snow-shot-screen-recording-controller-tests --export-preset-only -platform offscreen)
+    set_tests_properties(snow-shot-recording-export-preset-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60 SNOW_TEST_CROSS_PLATFORM TRUE)
     add_test(NAME snow-shot-recording-choose-at-export-tests
         COMMAND snow-shot-screen-recording-controller-tests --choose-at-export-only -platform offscreen)
     set_tests_properties(snow-shot-recording-choose-at-export-tests PROPERTIES

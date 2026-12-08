@@ -106,6 +106,7 @@ enum class SettingsSelectBinding {
     AnimatedImageFrameRate,
     ScreenRecordingEncoder,
     ScreenRecordingEncodingPreset,
+    ScreenRecordingExportEncodingPreset,
     ScreenshotImageFormat,
     ScreenshotCompressionLevel,
     HistoryRetentionMode,

@@ -1,0 +1,297 @@
+Expose negotiated hardware compression effort to recording export planning.
+
+--- a/configure
++++ b/configure
+@@ -7717,7 +7717,7 @@
+ #endif
+ EOF
+ 
+-mediafoundation_extralibs="-lmfuuid -lole32 -lstrmiids"
++mediafoundation_extralibs="-lmfuuid -lole32 -loleaut32 -lstrmiids"
+ 
+ if enabled uwp; then
+     # In UWP mode, we can't use LoadLibrary+GetProcAddress to conditionally
+--- a/libavcodec/videotoolboxenc.c
++++ b/libavcodec/videotoolboxenc.c
+@@ -297,6 +297,7 @@
+     int require_sw;
+     double alpha_quality;
+     int prio_speed;
++    int snow_effort, snow_preset_tier, snow_preset_lookahead;
+ 
+     bool flushing;
+     int has_b_frames;
+@@ -1194,6 +1195,76 @@
+     return 0;
+ }
+ 
++/* "LookAheadFrames" is supplied by the system's compression preset dictionary. */
++static int vtenc_lookahead(VTCompressionSessionRef session)
++{
++    CFTypeRef value = NULL;
++    int frames = -1;
++    if (VTSessionCopyProperty(session, CFSTR("LookAheadFrames"), NULL, &value) == noErr && value) {
++        if (CFGetTypeID(value) == CFNumberGetTypeID())
++            CFNumberGetValue(value, kCFNumberIntType, &frames);
++        CFRelease(value);
++    }
++    return frames;
++}
++
++/* Apply the encoder's own preset before the caller's explicit rate, colour and latency
++ * controls. Legacy speed hints live in a separate tier domain from native presets. */
++static void vtenc_apply_effort(VTEncContext *ctx)
++{
++    ctx->snow_preset_tier = -1;
++    ctx->snow_preset_lookahead = -1;
++#if TARGET_OS_OSX && defined(__MAC_26_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_26_0
++    if (__builtin_available(macOS 26.0, *)) {
++        CFDictionaryRef presets = NULL;
++        const CFStringRef names[] = { kVTCompressionPreset_HighSpeed, kVTCompressionPreset_Balanced,
++                                      kVTCompressionPreset_HighQuality };
++        if (VTSessionCopyProperty(ctx->session, kVTCompressionPropertyKey_SupportedPresetDictionaries,
++                                  NULL, &presets) == noErr && presets) {
++            int selected = -1;
++            if (ctx->snow_effort < 0) {
++                /* Preserve the driver's defaults. Record a baseline only when
++                 * the encoder exposes native presets and confirms zero lookahead. */
++                if ((CFDictionaryContainsKey(presets, names[1]) ||
++                     CFDictionaryContainsKey(presets, names[2])) &&
++                    vtenc_lookahead(ctx->session) == 0) {
++                    ctx->snow_preset_tier = 12;
++                    ctx->snow_preset_lookahead = 0;
++                }
++                CFRelease(presets);
++                return;
++            }
++            for (int i = 0; i < 3; ++i) {
++                if (CFDictionaryContainsKey(presets, names[i]) &&
++                    (selected < 0 || abs(i - ctx->snow_effort) < abs(selected - ctx->snow_effort)))
++                    selected = i;
++            }
++            if (selected >= 0) {
++                CFDictionaryRef properties = CFDictionaryGetValue(presets, names[selected]);
++                if (VTSessionSetProperties(ctx->session, properties) == noErr) {
++                    for (int i = 0; i < selected; ++i) {
++                        CFTypeRef lower = CFDictionaryGetValue(presets, names[i]);
++                        if (lower && CFEqual(lower, properties)) {
++                            selected = i;
++                            break;
++                        }
++                    }
++                    ctx->snow_preset_tier = selected;
++                    ctx->snow_preset_lookahead = vtenc_lookahead(ctx->session);
++                }
++            }
++            CFRelease(presets);
++            if (ctx->snow_preset_tier >= 0)
++                return;
++        }
++    }
++#endif
++    if (ctx->snow_effort >= 0)
++        VTSessionSetProperty(ctx->session,
++            compat_keys.kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
++            ctx->snow_effort == 0 ? kCFBooleanTrue : kCFBooleanFalse);
++}
++
+ static int vtenc_create_encoder(AVCodecContext   *avctx,
+                                 CMVideoCodecType codec_type,
+                                 CFStringRef      profile_level,
+@@ -1256,6 +1327,8 @@
+         }
+     }
+ #endif
++
++    vtenc_apply_effort(vtctx);
+ 
+     status = vt_dump_encoder(avctx);
+     if (status < 0)
+@@ -1825,6 +1898,24 @@
+         if (!vtctx->dts_pts)
+             return AVERROR(ENOMEM);
+     }
++
++    if ((vtctx->snow_preset_tier == 12 && vtenc_lookahead(vtctx->session) != 0) ||
++        ((vtctx->snow_preset_tier == 1 || vtctx->snow_preset_tier == 2) &&
++         (vtctx->snow_preset_lookahead <= 0 ||
++          vtenc_lookahead(vtctx->session) != vtctx->snow_preset_lookahead)))
++        vtctx->snow_preset_tier = -1;
++    else if (vtctx->snow_preset_tier < 0) {
++        CFTypeRef actual = NULL;
++        /* Read the effective hint after applying the caller's latency controls.
++         * A default open must also report a tier on legacy devices. */
++        if (VTSessionCopyProperty(vtctx->session,
++                compat_keys.kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
++                NULL, &actual) == noErr && actual) {
++            if (CFGetTypeID(actual) == CFBooleanGetTypeID())
++                vtctx->snow_preset_tier = CFBooleanGetValue((CFBooleanRef)actual) ? 10 : 11;
++            CFRelease(actual);
++        }
++    }
+ 
+     return 0;
+ }
+@@ -2837,6 +2928,8 @@
+         OFFSET(frames_before), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, VE }, \
+     { "frames_after", "Other frames will come after the frames in this session. This helps smooth concatenation issues.", \
+         OFFSET(frames_after), AV_OPT_TYPE_BOOL, { .i64 = 0 }, 0, 1, VE }, \
++    { "snow_preset_tier", "Negotiated encoding effort", OFFSET(snow_preset_tier), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 12, VE | AV_OPT_FLAG_EXPORT | AV_OPT_FLAG_READONLY }, \
++    { "snow_effort", "Compression effort (speed, balanced, quality)", OFFSET(snow_effort), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 2, VE }, \
+     { "prio_speed", "prioritize encoding speed", OFFSET(prio_speed), AV_OPT_TYPE_BOOL, \
+         { .i64 = -1 }, -1, 1, VE }, \
+     { "power_efficient", "Set to 1 to enable more power-efficient encoding if supported.", \
+--- a/libavcodec/qsvenc.h
++++ b/libavcodec/qsvenc.h
+@@ -53,6 +53,7 @@
+ 
+ #define QSV_COMMON_OPTS \
+ { "async_depth", "Maximum processing parallelism", OFFSET(qsv.async_depth), AV_OPT_TYPE_INT, { .i64 = ASYNC_DEPTH_DEFAULT }, 1, INT_MAX, VE },                          \
++{ "snow_preset_tier", "Negotiated encoding effort", OFFSET(qsv.snow_preset_tier), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 7, VE | AV_OPT_FLAG_EXPORT | AV_OPT_FLAG_READONLY }, \
+ { "preset", NULL, OFFSET(qsv.preset), AV_OPT_TYPE_INT, { .i64 = MFX_TARGETUSAGE_UNKNOWN }, MFX_TARGETUSAGE_UNKNOWN, MFX_TARGETUSAGE_BEST_SPEED,   VE, .unit = "preset" }, \
+ { "veryfast",    NULL, 0, AV_OPT_TYPE_CONST, { .i64 = MFX_TARGETUSAGE_BEST_SPEED  },   INT_MIN, INT_MAX, VE, .unit = "preset" },                                          \
+ { "faster",      NULL, 0, AV_OPT_TYPE_CONST, { .i64 = MFX_TARGETUSAGE_6  },            INT_MIN, INT_MAX, VE, .unit = "preset" },                                          \
+@@ -214,6 +215,7 @@
+     int profile;
+     int tier;
+     int preset;
++    int snow_preset_tier;
+     int avbr_accuracy;
+     int avbr_convergence;
+     int pic_timing_sei;
+--- a/libavcodec/qsvenc.c
++++ b/libavcodec/qsvenc.c
+@@ -1509,6 +1509,9 @@
+ 
+     q->packet_size = q->param.mfx.BufferSizeInKB * q->param.mfx.BRCParamMultiplier * 1000;
+ 
++    if (q->param.mfx.TargetUsage >= 1 && q->param.mfx.TargetUsage <= 7)
++        q->snow_preset_tier = 8 - q->param.mfx.TargetUsage;
++
+     if (!extradata.SPSBufSize || (need_pps && !extradata.PPSBufSize)
+         || (q->hevc_vps && !extradata_vps.VPSBufSize)
+     ) {
+@@ -1646,6 +1649,7 @@
+     const AVDictionaryEntry *param = NULL;
+ #endif
+ 
++    q->snow_preset_tier = -1;
+     q->param.AsyncDepth = q->async_depth;
+ 
+     q->async_fifo = av_fifo_alloc2(q->async_depth, sizeof(QSVPacket), AV_FIFO_FLAG_AUTO_GROW);
+--- a/libavcodec/amfenc.h
++++ b/libavcodec/amfenc.h
+@@ -75,6 +75,7 @@
+     int                 latency;
+     int                 preencode;
+     int                 quality;
++    int                 snow_preset_tier;
+     int                 b_frame_delta_qp;
+     int                 ref_b_frame_delta_qp;
+     int                 bit_depth;
+--- a/libavcodec/amfenc_h264.c
++++ b/libavcodec/amfenc_h264.c
+@@ -73,6 +73,7 @@
+     { "latency",        "enables low latency mode", OFFSET(latency), AV_OPT_TYPE_BOOL, {.i64 = -1 },  -1, 1, VE },
+ 
+     /// Quality Preset
++    { "snow_preset_tier", "Negotiated encoding effort", OFFSET(snow_preset_tier), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 3, VE | AV_OPT_FLAG_EXPORT | AV_OPT_FLAG_READONLY },
+     { "quality",        "Set the encoding quality preset",  OFFSET(quality),    AV_OPT_TYPE_INT,   { .i64 = -1 }, -1, AMF_VIDEO_ENCODER_QUALITY_PRESET_HIGH_QUALITY, VE, .unit = "quality" },
+     { "preset",         "Set the encoding quality preset",  OFFSET(quality),    AV_OPT_TYPE_INT,   { .i64 = -1 }, -1, AMF_VIDEO_ENCODER_QUALITY_PRESET_HIGH_QUALITY, VE, .unit = "quality" },
+     { "balanced",       "Balanced",                         0,                  AV_OPT_TYPE_CONST, { .i64 = AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED },    0, 0, VE, .unit = "quality" },
+@@ -335,6 +336,8 @@
+ 
+     if (ctx->quality != -1) {
+         AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_QUALITY_PRESET, ctx->quality);
++        if (res != AMF_OK && ctx->quality == AMF_VIDEO_ENCODER_QUALITY_PRESET_HIGH_QUALITY)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_QUALITY_PRESET, AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY);
+     }
+ 
+     // Dynamic parameters
+@@ -554,6 +557,16 @@
+     // Initialize Encoder
+     res = ctx->encoder->pVtbl->Init(ctx->encoder, ctx->format, avctx->width, avctx->height);
+     AMF_RETURN_IF_FALSE(ctx, res == AMF_OK, AVERROR_BUG, "encoder->Init() failed with error %d\n", res);
++    ctx->snow_preset_tier = -1;
++    if (ctx->encoder->pVtbl->GetProperty(ctx->encoder, AMF_VIDEO_ENCODER_QUALITY_PRESET, &var) == AMF_OK &&
++        var.type == AMF_VARIANT_INT64) {
++        switch (var.int64Value) {
++        case AMF_VIDEO_ENCODER_QUALITY_PRESET_SPEED:        ctx->snow_preset_tier = 0; break;
++        case AMF_VIDEO_ENCODER_QUALITY_PRESET_BALANCED:     ctx->snow_preset_tier = 1; break;
++        case AMF_VIDEO_ENCODER_QUALITY_PRESET_QUALITY:      ctx->snow_preset_tier = 2; break;
++        case AMF_VIDEO_ENCODER_QUALITY_PRESET_HIGH_QUALITY: ctx->snow_preset_tier = 3; break;
++        }
++    }
+ 
+     // Enforce HRD, Filler Data, VBAQ, Frame Skipping, Deblocking Filter
+     if (ctx->enforce_hrd != -1) {
+--- a/libavcodec/amfenc_hevc.c
++++ b/libavcodec/amfenc_hevc.c
+@@ -66,6 +66,7 @@
+     { "6.1",            "", 0, AV_OPT_TYPE_CONST, { .i64 = AMF_LEVEL_6_1 }, 0, 0, VE, .unit = "level" },
+     { "6.2",            "", 0, AV_OPT_TYPE_CONST, { .i64 = AMF_LEVEL_6_2 }, 0, 0, VE, .unit = "level" },
+ 
++    { "snow_preset_tier", "Negotiated encoding effort", OFFSET(snow_preset_tier), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 3, VE | AV_OPT_FLAG_EXPORT | AV_OPT_FLAG_READONLY },
+     { "quality",        "Set the encoding quality preset",  OFFSET(quality),    AV_OPT_TYPE_INT,   { .i64 = -1 }, -1, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_HIGH_QUALITY, VE, .unit = "quality" },
+     { "preset",         "Set the encoding quality preset",  OFFSET(quality),    AV_OPT_TYPE_INT,   { .i64 = -1 }, -1, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_HIGH_QUALITY, VE, .unit = "quality" },
+     { "quality",        "", 0, AV_OPT_TYPE_CONST, { .i64 = AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY  }, 0, 0, VE, .unit = "quality" },
+@@ -235,6 +236,8 @@
+ 
+     if (ctx->quality != -1) {
+         AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, ctx->quality);
++        if (res != AMF_OK && ctx->quality == AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_HIGH_QUALITY)
++            AMF_ASSIGN_PROPERTY_INT64(res, ctx->encoder, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY);
+     }
+ 
+     // Maximum Reference Frames
+@@ -486,6 +489,16 @@
+     // init encoder
+     res = ctx->encoder->pVtbl->Init(ctx->encoder, ctx->format, avctx->width, avctx->height);
+     AMF_RETURN_IF_FALSE(ctx, res == AMF_OK, AVERROR_BUG, "encoder->Init() failed with error %d\n", res);
++    ctx->snow_preset_tier = -1;
++    if (ctx->encoder->pVtbl->GetProperty(ctx->encoder, AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET, &var) == AMF_OK &&
++        var.type == AMF_VARIANT_INT64) {
++        switch (var.int64Value) {
++        case AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_SPEED:        ctx->snow_preset_tier = 0; break;
++        case AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_BALANCED:     ctx->snow_preset_tier = 1; break;
++        case AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_QUALITY:      ctx->snow_preset_tier = 2; break;
++        case AMF_VIDEO_ENCODER_HEVC_QUALITY_PRESET_HIGH_QUALITY: ctx->snow_preset_tier = 3; break;
++        }
++    }
+ 
+     // init dynamic picture control params
+     if (ctx->max_au_size != -1) {
+--- a/libavcodec/mfenc.c
++++ b/libavcodec/mfenc.c
+@@ -62,6 +62,7 @@
+     // set by AVOption
+     int opt_enc_rc;
+     int opt_enc_quality;
++    int snow_preset_tier;
+     int opt_enc_scenario;
+     int opt_enc_hw;
+     AVD3D11VADeviceContext* device_hwctx;
+@@ -1314,6 +1315,15 @@
+         }
+         av_log(avctx, AV_LOG_VERBOSE, "%s extradata in %d ms\n",
+                avctx->extradata ? "Got" : "Didn't get", total / 1000);
++    }
++
++    c->snow_preset_tier = -1;
++    if (c->codec_api) {
++        VARIANT actual = {0};
++        if (ICodecAPI_GetValue(c->codec_api, &ff_CODECAPI_AVEncCommonQualityVsSpeed, &actual) == S_OK &&
++            V_VT(&actual) == VT_UI4 && V_UI4(&actual) <= 100)
++            c->snow_preset_tier = V_UI4(&actual) <= 33 ? 0 : V_UI4(&actual) <= 66 ? 1 : 2;
++        VariantClear(&actual);
+     }
+ 
+     return 0;
+@@ -1450,6 +1460,7 @@
+ 
+ #define VE AV_OPT_FLAG_VIDEO_PARAM | AV_OPT_FLAG_ENCODING_PARAM
+ static const AVOption venc_opts[] = {
++    { "snow_preset_tier", "Negotiated encoding effort", OFFSET(snow_preset_tier), AV_OPT_TYPE_INT, { .i64 = -1 }, -1, 2, VE | AV_OPT_FLAG_EXPORT | AV_OPT_FLAG_READONLY },
+     {"rate_control",  "Select rate control mode", OFFSET(opt_enc_rc), AV_OPT_TYPE_INT, {.i64 = -1}, -1, INT_MAX, VE, .unit = "rate_control"},
+     { "default",      "Default mode", 0, AV_OPT_TYPE_CONST, {.i64 = -1}, 0, 0, VE, .unit = "rate_control"},
+     { "cbr",          "CBR mode", 0, AV_OPT_TYPE_CONST, {.i64 = ff_eAVEncCommonRateControlMode_CBR}, 0, 0, VE, .unit = "rate_control"},

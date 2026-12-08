@@ -72,9 +72,10 @@ template <typename Work> auto runNotifying(QFutureWatcher<void>& watcher, Work w
 
 struct RecordingRenderJob::Impl {
     explicit Impl(RecordingRenderJob& owner, SnowRecordingSource* source, bool visible,
-                  QScreen* screen, const QRect& anchorGeometry, QWidget* windowOwner)
-        : owner(owner), source(source), visible(visible), screen(screen),
-          anchorGeometry(anchorGeometry), windowOwner(windowOwner) {
+                  QScreen* screen, const QRect& anchorGeometry, QWidget* windowOwner,
+                  bool originalAvailable)
+        : owner(owner), source(source), visible(visible), originalAvailable(originalAvailable),
+          screen(screen), anchorGeometry(anchorGeometry), windowOwner(windowOwner) {
         path = nativeString([source](char* buffer, size_t capacity) {
             return snow_recording_source_path(source, buffer, capacity);
         });
@@ -128,12 +129,12 @@ struct RecordingRenderJob::Impl {
             owner.changed();
     }
     void setError(QString error, const char* fallback = nullptr) {
-        errorTranslation = error.isEmpty() ? fallback : nullptr;
-        lastError = errorTranslation ? renderText(errorTranslation) : std::move(error);
+        errorTranslation = (originalAvailable || error.isEmpty()) ? fallback : nullptr;
+        lastError = errorTranslation ? renderText(errorTranslation) : error;
         if (!lastError.isEmpty())
             snow_shot::diagnostics::DiagnosticsService::instance().record(
                 QtWarningMsg, QStringLiteral("snow_shot.recording"),
-                QStringLiteral("recording.render_failed"), lastError,
+                QStringLiteral("recording.render_failed"), error.isEmpty() ? lastError : error,
                 {{QStringLiteral("operation"), operation},
                  {QStringLiteral("stage"), static_cast<int>(stage)},
                  {QStringLiteral("duration_ms"), static_cast<qint64>(durationMs)}});
@@ -147,6 +148,8 @@ struct RecordingRenderJob::Impl {
         dialog->cancel = [this] { static_cast<void>(owner.cancel()); };
         dialog->retry = [this] { static_cast<void>(owner.retry()); };
         dialog->keep = [this] { static_cast<void>(owner.release(false)); };
+        dialog->originalAvailable = originalAvailable;
+        dialog->useOriginal = [this] { static_cast<void>(owner.useOriginalRecording()); };
         dialog->discard = [this] { static_cast<void>(owner.release(true)); };
         refresh();
     }
@@ -161,6 +164,7 @@ struct RecordingRenderJob::Impl {
         dialog->stage = stage;
         dialog->path = path;
         dialog->lastError = lastError;
+        dialog->errorTranslation = errorTranslation;
         dialog->refresh();
     }
     void start() {
@@ -235,6 +239,9 @@ struct RecordingRenderJob::Impl {
             cleanupCompletion, snow_shot::runtime::trackRuntimeWork([retiring, discard, outcome] {
                 snow_shot::platform::applyApplicationQoSToCurrentThread();
                 CleanupResult result;
+                if (outcome == Outcome::UsedOriginal &&
+                    snow_recording_source_verify_original(retiring) != SNOW_RECORDING_RESULT_OK)
+                    return CleanupResult{nativeError(), retiring};
                 if (discard &&
                     snow_recording_source_discard(retiring) != SNOW_RECORDING_RESULT_OK) {
                     result.error = nativeError();
@@ -262,7 +269,10 @@ struct RecordingRenderJob::Impl {
                 if (cleanup.retainedSource) {
                     source = cleanup.retainedSource;
                     releasing.reset();
-                    retain(cleanup.error);
+                    setError(cleanup.error, originalAvailable
+                                                ? RecordingRenderDialog::sourceChangedMessage()
+                                                : nullptr);
+                    retain(lastError);
                     return;
                 }
                 if (!cleanup.error.isEmpty())
@@ -323,13 +333,20 @@ struct RecordingRenderJob::Impl {
             return;
         }
         terminalSucceeded = snapshot.state == SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
-        if (terminalSucceeded)
+        if (terminalSucceeded) {
             percent = 100;
-        else if (snapshot.state == SNOW_RECORDING_RENDER_STATE_FAILED)
+        } else if (snapshot.state == SNOW_RECORDING_RENDER_STATE_FAILED) {
+            const char* message =
+                snow_recording_render_task_source_changed(task)
+                    ? RecordingRenderDialog::sourceChangedMessage()
+                : originalAvailable
+                    ? RecordingRenderDialog::presetExportFailedMessage()
+                    : QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering failed");
             setError(nativeString([this](char* buffer, size_t capacity) {
                          return snow_recording_render_task_error(task, buffer, capacity);
                      }),
-                     QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering failed"));
+                     message);
+        }
         disposeTask();
         notify();
     }
@@ -338,6 +355,7 @@ struct RecordingRenderJob::Impl {
     SnowRecordingRenderTask* task = nullptr;
     snow_shot::runtime::RuntimeActivityLease renderActivity;
     const bool visible;
+    const bool originalAvailable;
     QPointer<QScreen> screen;
     const QRect anchorGeometry;
     QPointer<QWidget> windowOwner;
@@ -366,9 +384,11 @@ struct RecordingRenderJob::Impl {
 
 RecordingRenderJob::RecordingRenderJob(SnowRecordingSource* source, bool showDialog,
                                        QScreen* screen, QObject* parent,
-                                       const QRect& anchorGeometry, QWidget* windowOwner)
-    : QObject(parent), m_impl(std::make_unique<Impl>(*this, source, showDialog, screen,
-                                                     anchorGeometry, windowOwner)) {}
+                                       const QRect& anchorGeometry, QWidget* windowOwner,
+                                       bool originalAvailable)
+    : QObject(parent),
+      m_impl(std::make_unique<Impl>(*this, source, showDialog, screen, anchorGeometry, windowOwner,
+                                    originalAvailable)) {}
 RecordingRenderJob::~RecordingRenderJob() {
     // Closing the modal can notify observers that inspect this job's final state.
     m_impl->shutdown();
@@ -385,6 +405,7 @@ void RecordingRenderJob::prepareForSessionEnd() {
         m_impl->dialog->cancel = {};
         m_impl->dialog->retry = {};
         m_impl->dialog->keep = {};
+        m_impl->dialog->useOriginal = {};
         m_impl->dialog->discard = {};
     }
     // This process is ending. Native render destruction cancels and joins, so the complete
@@ -429,9 +450,19 @@ bool RecordingRenderJob::retry() {
     return true;
 }
 bool RecordingRenderJob::release(bool discard) {
+    if (discard && m_impl->originalAvailable)
+        return false;
     if (!m_impl->retained || m_impl->releasing || !m_impl->source || m_impl->cleanupFuture.valid())
         return false;
     m_impl->release(discard ? Outcome::Discarded : Outcome::Kept, discard);
+    return true;
+}
+bool RecordingRenderJob::useOriginalRecording() {
+    if (!m_impl->originalAvailable || !m_impl->retained || m_impl->releasing || !m_impl->source ||
+        m_impl->cleanupFuture.valid())
+        return false;
+    m_impl->setError({});
+    m_impl->release(Outcome::UsedOriginal, false);
     return true;
 }
 QJsonObject RecordingRenderJob::state() const {

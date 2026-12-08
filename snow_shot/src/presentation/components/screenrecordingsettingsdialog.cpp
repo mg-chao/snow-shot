@@ -74,8 +74,10 @@ class ScreenRecordingSettingsBody final : public QWidget {
             QStringLiteral("screen-recording.mouse-effects-frame-rate");
         const auto* encoder = m_registry.field(QStringLiteral("screen-recording.encoder"));
         const auto* preset = m_registry.field(QStringLiteral("screen-recording.encoding-preset"));
+        const auto* exportPreset =
+            m_registry.field(QStringLiteral("screen-recording.export-encoding-preset"));
         for (const auto& descriptor : m_registry.fields()) {
-            if (&descriptor == encoder || &descriptor == preset)
+            if (&descriptor == encoder || &descriptor == preset || &descriptor == exportPreset)
                 continue;
             addField(descriptor);
             if (descriptor.id == mouseEffectsFrameRateId) {
@@ -83,6 +85,8 @@ class ScreenRecordingSettingsBody final : public QWidget {
                     addField(*encoder);
                 if (preset)
                     addField(*preset);
+                if (exportPreset)
+                    addField(*exportPreset);
             }
         }
         // Adding a field rebuilds AdForm's default layout. Arrange the complete
@@ -92,12 +96,14 @@ class ScreenRecordingSettingsBody final : public QWidget {
             auto* item = field->controller()->item();
             m_form->layout()->removeWidget(item);
             const auto& id = field->descriptor().id;
-            const bool startsRow =
-                id == videoQualityId || id == QStringLiteral("screen-recording.api-mode");
+            const bool startsRow = id == videoQualityId ||
+                                   (exportPreset && id == exportPreset->id) ||
+                                   id == QStringLiteral("screen-recording.api-mode");
             if (startsRow && cell % 2)
                 ++cell;
             grid->addWidget(item, cell / 2, cell % 2, Qt::AlignTop);
-            ++cell;
+            // Reserve the right column beside the export preset.
+            cell += exportPreset && id == exportPreset->id ? 2 : 1;
         }
         static_cast<QVBoxLayout*>(m_form->layout())->addLayout(grid);
         m_form->setAutoFillBackground(false);

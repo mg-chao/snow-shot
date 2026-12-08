@@ -597,6 +597,10 @@ constexpr SchemaAllowedValues kSchemaAllowed26 = {kSchemaStrings30, std::size(kS
 constexpr SchemaString kSchemaStrings31[] = {u"ultrafast", u"veryfast", u"medium", u"veryslow",
                                              u"placebo"};
 constexpr SchemaAllowedValues kSchemaAllowed27 = {kSchemaStrings31, std::size(kSchemaStrings31)};
+constexpr SchemaString kExportPresetValues[] = {u"disabled", u"ultrafast", u"veryfast",
+                                                u"medium",   u"veryslow",  u"placebo"};
+constexpr SchemaAllowedValues kExportPresets = {kExportPresetValues,
+                                                std::size(kExportPresetValues)};
 constexpr SchemaString kSchemaStrings32[] = {u"dxgi", u"wgc", u"gdi"};
 constexpr SchemaAllowedValues kSchemaAllowed28 = {kSchemaStrings32, std::size(kSchemaStrings32)};
 constexpr ConfigurationIntegerRange kSchemaRange12{0, 10, 1};
@@ -1297,6 +1301,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Integer, &kMouseEffectsFrameRateRange},
     {u"screen_recording/encoding_preset", stringDefault(u"veryfast"),
      ConfigurationValueKind::String, nullptr, &kSchemaAllowed27},
+    {u"screen_recording/export_encoding_preset", stringDefault(u"disabled"),
+     ConfigurationValueKind::String, nullptr, &kExportPresets},
 
 #ifdef Q_OS_WIN
     {u"screen_recording/api_mode", stringDefault(u"wgc"), ConfigurationValueKind::String, nullptr,

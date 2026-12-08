@@ -1161,6 +1161,114 @@ fn retimed_deferred_audio_preserves_separate_routes_and_exact_endpoint() {
 }
 
 #[test]
+fn deferred_preset_snapshot_controls_the_final_encode_after_reopen() {
+    let fixture = fixture(
+        crate::ExportFormat::Mp4,
+        crate::VideoCodec::H264,
+        false,
+        true,
+        false,
+    );
+    let root = fixture._directory.path();
+    let footer = read_recording_bundle_footer(&fixture.bundle).unwrap();
+    assert_eq!(
+        read_bundle_profile(&fixture.bundle, &footer).unwrap().1,
+        None
+    );
+    let paths: Vec<_> = footer
+        .assets
+        .iter()
+        .enumerate()
+        .map(|(index, asset)| {
+            let path = root.join(format!("asset-{index}"));
+            if asset.kind == BundleAssetKind::OutputSettings {
+                write_deferred_output_profile(
+                    &path,
+                    &fixture.config,
+                    Some(VideoEncodingSpeed::Medium),
+                )
+                .unwrap();
+            } else {
+                let bytes = snow_recording_model::read_recording_bundle_asset(
+                    &fixture.bundle,
+                    asset.kind,
+                    asset.asset_id.as_deref(),
+                )
+                .unwrap()
+                .unwrap();
+                std::fs::write(&path, bytes).unwrap();
+            }
+            path
+        })
+        .collect();
+    let assets: Vec<_> = footer
+        .assets
+        .iter()
+        .zip(&paths)
+        .map(|(asset, path)| RecordingBundleAsset {
+            kind: asset.kind,
+            asset_id: asset.asset_id.as_deref(),
+            path,
+        })
+        .collect();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&fixture.bundle)
+        .unwrap()
+        .set_len(footer.video_payload_len)
+        .unwrap();
+    snow_recording_model::write_recording_bundle(&fixture.bundle, &footer.manifest, &assets)
+        .unwrap();
+    let config = read_deferred_output_settings(&fixture.bundle).unwrap();
+    assert_eq!(config.video.speed, VideoEncodingSpeed::VeryFast);
+    let result = render_bundle(
+        &fixture.bundle,
+        config.clone(),
+        fixture.metadata,
+        &CancellationToken::default(),
+        |_, _, _, _| {},
+    )
+    .unwrap();
+    let input = ffmpeg::format::input(&result.output_path).unwrap();
+    let tier = input
+        .metadata()
+        .get(crate::presets::METADATA_KEY)
+        .and_then(crate::presets::AppliedPreset::parse)
+        .unwrap();
+    assert!(tier.matches_tier(VideoEncodingSpeed::Medium));
+    assert_eq!(result.duration_ms, 1001);
+
+    let source = Arc::new(ClipSource::open(&fixture.bundle, None).unwrap());
+    let range = source.range(0, source.frame_count()).unwrap();
+    let disabled = ClipExportPlan::new(
+        source,
+        range,
+        &ClipExportOptions {
+            export_preset: ClipExportPreset::Disabled,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(disabled.render_preset(), None);
+
+    let session = crate::EditingSession::open(
+        snow_recording_model::RecordingArtifact::open(fixture.bundle).unwrap(),
+    )
+    .unwrap();
+    let mut request = session.export_request();
+    request.output_path = root.join("explicit.mp4");
+    request.video.speed = VideoEncodingSpeed::UltraFast;
+    let result = session.export(request).unwrap();
+    let input = ffmpeg::format::input(&result.output_path).unwrap();
+    let tier = input
+        .metadata()
+        .get(crate::presets::METADATA_KEY)
+        .and_then(crate::presets::AppliedPreset::parse)
+        .unwrap();
+    assert!(tier.matches_tier(VideoEncodingSpeed::UltraFast));
+}
+
+#[test]
 fn choose_at_export_renders_each_target_from_mp4_and_bundle() {
     use crate::ExportFormat::{Apng, Gif, M4a, Mp4, Webp};
     use crate::clip::{AudioReader, ClipExportOptions, ClipExportTarget, ClipSource, ClipVolume};
@@ -1189,6 +1297,7 @@ fn choose_at_export_renders_each_target_from_mp4_and_bundle() {
     for (name, source) in [("bundle", bundle), ("direct", direct)] {
         for format in [Mp4, Gif, Apng, Webp, M4a] {
             let options = ClipExportOptions {
+                export_preset: ClipExportPreset::Disabled,
                 target: Some(ClipExportTarget {
                     format,
                     maximum_size: (120, 90),
@@ -1290,6 +1399,7 @@ fn full_length_silent_sources_export_real_audio_and_never_upscale() {
         let range = source.range(0, source.frame_count()).unwrap();
         for format in [Gif, M4a] {
             let options = ClipExportOptions {
+                export_preset: ClipExportPreset::Disabled,
                 target: Some(ClipExportTarget {
                     format,
                     maximum_size: (1920, 1080),
@@ -1398,7 +1508,8 @@ fn export_plans_use_the_recorded_canvas_and_compare_only_effective_edits() {
     saved.height = 12;
     saved.fps = 10;
     let source = Arc::new(
-        ClipSource::from_bundle(&fixture.bundle, fixture.metadata.clone(), saved).unwrap(),
+        ClipSource::from_bundle_with_config(&fixture.bundle, fixture.metadata.clone(), saved)
+            .unwrap(),
     );
     assert_eq!(source.canvas(), (32, 24));
     assert_eq!(source.boundary(1), 33_333);

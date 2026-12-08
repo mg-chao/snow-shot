@@ -473,6 +473,7 @@ fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() ->
     let mut deferred = DeferredRecordingSession::create(
         config(&deferred_path, initial),
         DeferredRecordingOptions {
+            export_preset: None,
             working_directory: Some(directory.join("sources")),
             ..Default::default()
         },

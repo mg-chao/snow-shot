@@ -22,6 +22,7 @@ mod frame_converter;
 mod gif_encoder;
 mod gif_palette;
 mod output_scaler;
+mod presets;
 pub(crate) use snow_recording_model::video_quality;
 
 pub use config::{
@@ -30,7 +31,7 @@ pub use config::{
 };
 pub use deferred::{
     DeferredRenderProgress, DeferredRenderState, DeferredRenderTask, read_deferred_output_settings,
-    write_deferred_output_settings,
+    write_deferred_output_profile, write_deferred_output_settings,
 };
 pub use editing::EditingSession;
 pub use error::RecordingExportError;

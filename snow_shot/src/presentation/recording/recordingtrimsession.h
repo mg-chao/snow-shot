@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QDateTime>
 #include <QSize>
 #include <future>
 #include <functional>
@@ -20,7 +21,6 @@ class ScreenRecordingToolbarWindow;
 class RecordingTrimToolbar;
 class RecordingRenderDialog;
 class QFileDialog;
-class QTemporaryDir;
 
 // The media lifetime is independent of the two recording windows. Native work never joins on UI.
 class RecordingTrimSession final : public QObject {
@@ -30,7 +30,7 @@ class RecordingTrimSession final : public QObject {
     ~RecordingTrimSession() override;
     void open(const QString& sourcePath, const QString& outputPath,
               const SnowRecordingClipOptions& options, bool deferred, bool saveWhenReady,
-              snow_shot::storage::ScreenshotExportContext exportContext);
+              snow_shot::storage::ScreenshotExportContext exportContext, uint32_t exportPreset = 0);
     void exportClip(bool save);
     void detach();
     void prepareForSessionEnd();
@@ -52,7 +52,6 @@ class RecordingTrimSession final : public QObject {
     struct PublishResult {
         bool ok = false;
         QString error;
-        std::unique_ptr<QTemporaryDir> retainedDirectory;
     };
     struct Selection {
         quint64 first = 0;
@@ -62,23 +61,24 @@ class RecordingTrimSession final : public QObject {
         QString suffix;
         std::shared_ptr<SnowRecordingClipExportPlan> plan;
     };
-    struct ExportFile {
-        QString path;
-        std::unique_ptr<QTemporaryDir> temporaryDirectory;
-    };
-    struct CachedClip {
-        std::shared_ptr<SnowRecordingClipExportPlan> plan;
-        ExportFile file;
-    };
     enum class ExportKind { Save, Copy };
+    struct PublishedClip {
+        std::shared_ptr<SnowRecordingClipExportResult> result;
+        QString path;
+        qint64 bytes;
+        QDateTime modified;
+        ExportKind kind;
+    };
     struct ExportRequest {
         ExportKind kind;
         Selection selection;
         QString destination;
-        ExportFile encoding;
+        std::shared_ptr<SnowRecordingClipExportResult> result;
         quint64 startUs;
         quint64 endUs;
         bool cacheHit = false;
+        bool upgradingOriginal = false;
+        bool usingOriginal = false;
     };
     struct Publication {
         // Cancellation and final replacement have a single, nonblocking winner.
@@ -93,14 +93,20 @@ class RecordingTrimSession final : public QObject {
     void togglePlayback();
     void setSpeed(quint32 percent);
     void setBusy(bool busy);
-    void finishExport(bool ok, const QString& error, bool canceled = false);
+    void finishExport(bool ok, const QString& error, bool canceled = false,
+                      bool sourceChanged = false);
+    void retainOriginal(const char* errorTranslation);
+    void deliverOriginal();
+    void closeProgress();
     [[nodiscard]] Selection selection() const;
     bool setPreviewPresentation(const QString& format, quint32 volumePercent);
     void updatePresentation();
     void chooseSavePath(const Selection& selection);
     void beginExport(ExportKind kind, const Selection& selection, QString destination = {});
-    void publish(const ExportFile& input);
-    void retireExportTask(bool succeeded);
+    void publishExisting(const QString& path, bool copyUsesPath);
+    const PublishedClip* findPublication(const ExportRequest& request) const;
+    void rememberPublication();
+    void retireExportTask();
     void releaseMedia();
     void showProgress();
     void report(const QString& event, const QString& message = {}, QtMsgType level = QtInfoMsg);
@@ -117,6 +123,7 @@ class RecordingTrimSession final : public QObject {
     SnowRecordingClipExport* m_export = nullptr;
     SnowRecordingClipInfo m_info{};
     SnowRecordingClipOptions m_options{};
+    uint32_t m_exportPreset = 0;
     QString m_operation;
     QElapsedTimer m_exportTimer;
     int m_exportAttempt = 0;
@@ -130,7 +137,7 @@ class RecordingTrimSession final : public QObject {
     QString m_sourcePath;
     QString m_outputPath;
     snow_shot::storage::ScreenshotExportContext m_exportContext;
-    std::optional<CachedClip> m_cachedClip;
+    QList<PublishedClip> m_publishedClips;
     std::optional<ExportRequest> m_request;
     bool m_deferred = false;
     bool m_busy = true;

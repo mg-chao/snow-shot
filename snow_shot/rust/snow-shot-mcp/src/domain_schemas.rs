@@ -361,6 +361,14 @@ choices!(EncodingPreset {
     Veryslow,
     Placebo
 });
+choices!(ExportEncodingPreset {
+    Disabled,
+    Ultrafast,
+    Veryfast,
+    Medium,
+    Veryslow,
+    Placebo
+});
 choices!(PostProcessingEffect {
     ProgressBar,
     PlaybackTime
@@ -407,6 +415,7 @@ recording_options! {
     animated_clarity: AnimatedClarity,
     encoder: Encoder,
     encoding_preset: EncodingPreset,
+    export_encoding_preset: ExportEncodingPreset,
     r#loop: bool,
     capture_toolbar: bool,
     post_processing: bool,
@@ -446,6 +455,7 @@ choices!(RecordingAction {
     Close,
     Retry,
     KeepSource,
+    UseOriginalRecording,
     Discard,
     Annotations,
     Undo,
@@ -903,7 +913,7 @@ pub const TOOLS: &[(&str, &str, bool)] = &[
     ),
     (
         "snow_shot_recording_control",
-        "Pause, resume, finish, copy, or close an owned recording; cancel_render stops rendering, retry repeats it, keep_source preserves files, and discard explicitly removes them.",
+        "Pause, resume, finish, copy, or close an owned recording; cancel_render stops rendering, retry repeats it, keep_source preserves files, use_original_recording delivers the retained original after a preset upgrade fails, and discard explicitly removes them.",
         false,
     ),
     (
@@ -1337,7 +1347,14 @@ mod tests {
                 "{key}"
             );
         }
-        for action in ["cancel", "cancel_render", "retry", "keep_source", "discard"] {
+        for action in [
+            "cancel",
+            "cancel_render",
+            "retry",
+            "keep_source",
+            "use_original_recording",
+            "discard",
+        ] {
             assert!(
                 schema(
                     "snow_shot_recording_control",

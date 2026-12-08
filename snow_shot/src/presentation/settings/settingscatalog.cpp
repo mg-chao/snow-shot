@@ -2497,6 +2497,19 @@ QVector<SettingsItemDefinition> screenRecordingAnimationItems() {
 }
 
 QVector<SettingsItemDefinition> screenRecordingEncodingItems() {
+    const QVector<SettingsOptionDefinition> presets = {
+        {QStringLiteral("ultrafast"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Ultra fast"))},
+        {QStringLiteral("veryfast"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Very fast"))},
+        {QStringLiteral("medium"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Medium"))},
+        {QStringLiteral("veryslow"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Very slow"))},
+        {QStringLiteral("placebo"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Maximum compression"))}};
+    auto exportPresets = presets;
+    exportPresets.prepend({QStringLiteral("disabled"),
+                           settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Disabled"))});
     return {
         fixedSelectItem(
             QStringLiteral("screen-recording.encoder"),
@@ -2514,23 +2527,19 @@ QVector<SettingsItemDefinition> screenRecordingEncodingItems() {
              {QStringLiteral("h264"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "H.264"))},
              {QStringLiteral("h265"),
               settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "H.265"))}}),
-        fixedSelectItem(
-            QStringLiteral("screen-recording.encoding-preset"),
-            QT_TRANSLATE_NOOP("SettingsCatalog", "Encoding preset"),
-            QT_TRANSLATE_NOOP("SettingsCatalog",
-                              "Balance encoding speed against compression efficiency"),
-            QStringLiteral("screen_recording/encoding_preset"),
-            SettingsSelectBinding::ScreenRecordingEncodingPreset,
-            {{QStringLiteral("ultrafast"),
-              settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Ultra fast"))},
-             {QStringLiteral("veryfast"),
-              settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Very fast"))},
-             {QStringLiteral("medium"),
-              settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Medium"))},
-             {QStringLiteral("veryslow"),
-              settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Very slow"))},
-             {QStringLiteral("placebo"),
-              settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Maximum compression"))}})};
+        fixedSelectItem(QStringLiteral("screen-recording.encoding-preset"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "Encoding preset"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog",
+                                          "Balance encoding speed against compression efficiency"),
+                        QStringLiteral("screen_recording/encoding_preset"),
+                        SettingsSelectBinding::ScreenRecordingEncodingPreset, presets),
+        fixedSelectItem(QStringLiteral("screen-recording.export-encoding-preset"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "Export encoding preset"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog",
+                                          "Use a higher compression preset for MP4 exports. "
+                                          "Disabled uses the recording preset"),
+                        QStringLiteral("screen_recording/export_encoding_preset"),
+                        SettingsSelectBinding::ScreenRecordingExportEncodingPreset, exportPresets)};
 }
 
 SettingsItemDefinition screenRecordingCaptureToolbarItem() {
@@ -6705,6 +6714,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSelectBinding::ScreenRecordingEncoder:
                         expectedKey = QStringLiteral("screen_recording/encoder");
+                        break;
+                    case SettingsSelectBinding::ScreenRecordingExportEncodingPreset:
+                        expectedKey = QStringLiteral("screen_recording/export_encoding_preset");
                         break;
                     case SettingsSelectBinding::ScreenRecordingEncodingPreset:
                         expectedKey = QStringLiteral("screen_recording/encoding_preset");

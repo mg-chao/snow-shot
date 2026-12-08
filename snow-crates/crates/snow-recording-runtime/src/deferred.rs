@@ -26,7 +26,7 @@ use snow_media::geometry::{DesktopRect, DesktopTransform, PixelRect, PixelSize, 
 use snow_recording_export::StreamingEncoder;
 #[cfg(any(not(target_os = "macos"), test))]
 use snow_recording_export::{ExportExecutionMode, ExportFormat, SoftwareH264Priority};
-use snow_recording_export::{StreamingEncoderConfig, write_deferred_output_settings};
+use snow_recording_export::{StreamingEncoderConfig, write_deferred_output_profile};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_model::CursorShapeCompositionMode;
 use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
@@ -47,12 +47,14 @@ mod gpu;
 pub struct DeferredRecordingOptions {
     pub working_directory: Option<PathBuf>,
     pub playback_overlay: PlaybackOverlay,
+    pub export_preset: Option<VideoEncodingSpeed>,
 }
 impl Default for DeferredRecordingOptions {
     fn default() -> Self {
         Self {
             working_directory: None,
             playback_overlay: PlaybackOverlay::None,
+            export_preset: None,
         }
     }
 }
@@ -470,7 +472,14 @@ fn run_recording(
         stopping || capture_state.load(Ordering::Acquire) != 0,
     )?;
     webcam_capture.stop();
-    finalize_source(directory, product, config, parent, options.playback_overlay)
+    finalize_source(
+        directory,
+        product,
+        config,
+        parent,
+        options.playback_overlay,
+        options.export_preset,
+    )
 }
 
 fn finish_capture<T>(
@@ -507,8 +516,16 @@ fn finalize_source(
     config: DirectRecordingConfig,
     parent: PathBuf,
     overlay: PlaybackOverlay,
+    export_preset: Option<VideoEncodingSpeed>,
 ) -> Result<DeferredRecordingSource> {
-    let result = pack_source(directory.path(), product, config, parent, overlay);
+    let result = pack_source(
+        directory.path(),
+        product,
+        config,
+        parent,
+        overlay,
+        export_preset,
+    );
     match result {
         Ok(source) => Ok(source),
         Err(error) => Err(retain_source_failure(directory, error)),
@@ -521,6 +538,7 @@ fn pack_source(
     config: DirectRecordingConfig,
     parent: PathBuf,
     overlay: PlaybackOverlay,
+    export_preset: Option<VideoEncodingSpeed>,
 ) -> Result<DeferredRecordingSource> {
     let timeline =
         FinalizedTimeline::new(product.duration_ms, config.output_fps).map_err(invalid)?;
@@ -537,7 +555,7 @@ fn pack_source(
     output.width = product.logical.0;
     output.height = product.logical.1;
     let output_path = directory.join("output.bin");
-    write_deferred_output_settings(&output_path, &output)?;
+    write_deferred_output_profile(&output_path, &output, export_preset)?;
     // Empty legacy store makes the bundle structurally readable by v2-aware editors.
     // Newly recorded input is exclusively streamed through the bounded v3 asset.
     let mouse = directory.join("mouse.bin");
@@ -2804,6 +2822,7 @@ mod tests {
             config,
             parent.path().to_path_buf(),
             PlaybackOverlay::None,
+            None,
         )
         .err()
         .expect("missing asset must fail packing");

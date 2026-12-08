@@ -1,51 +1,398 @@
 //! Execute a prepared clip export. Media-specific encoders own the frame and audio buffers.
-use super::{ClipExportPlan, VideoReader, check_cancel, media_error};
+use super::options::ClipExportAction;
+use super::{
+    ClipExportArtifact, ClipExportOutcome, ClipExportPlan, VideoReader, check_cancel, media_error,
+};
 use crate::error::{RecordingExportError as Error, Result};
+use crate::presets::AppliedPreset;
 use crate::{
     ExportResult, ExportRuntimeReport, ExportStage, StreamingEncoder, StreamingEncoderConfig,
     StreamingEncoderReport,
 };
+use ffmpeg::{Rescale, Rounding};
 use ffmpeg_next as ffmpeg;
 use snow_core::cancellation::CancellationToken;
 use snow_memory::RasterBuffer;
-use snow_recording_model::PlaybackSpeed;
+use snow_recording_model::{PlaybackSpeed, VideoEncodingSpeed};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
+
+struct OriginalVideoTiming {
+    start: i64,
+    end: i64,
+    last_pts: i64,
+    time_base: ffmpeg::Rational,
+}
+
+impl OriginalVideoTiming {
+    fn matches(&self, path: &Path) -> Result<bool> {
+        let input = ffmpeg::format::input(path).map_err(media_error)?;
+        let stream = input
+            .streams()
+            .best(ffmpeg::media::Type::Video)
+            .ok_or_else(|| media_error("missing upgraded video track"))?;
+        let start = stream.start_time();
+        let time_base = stream.time_base();
+        Ok(start.rescale(time_base, self.time_base) == self.start
+            && start
+                .checked_add(stream.duration())
+                .is_some_and(|end| end.rescale(time_base, self.time_base) == self.end))
+    }
+}
 
 impl ClipExportPlan {
     pub fn export(
-        mut self,
+        self,
         destination: &Path,
         token: &CancellationToken,
         mut progress: impl FnMut(f32),
     ) -> Result<()> {
-        if destination.exists() || destination == self.source.path {
+        self.materialize(destination, token, &mut progress)
+            .map(|_| ())
+    }
+
+    // Legacy exports promise a new file at destination even for source reuse.
+    pub(crate) fn materialize(
+        &self,
+        destination: &Path,
+        token: &CancellationToken,
+        mut progress: impl FnMut(f32),
+    ) -> Result<ClipExportOutcome> {
+        let outcome = self.deliver(destination, false, token, &mut progress)?;
+        if matches!(outcome, ClipExportOutcome::ReusedSource) {
+            copy_source(
+                std::fs::File::open(&self.source.path)?,
+                destination,
+                token,
+                |_| {},
+                |ready| publish_clip(ready, destination, false),
+            )?;
+            progress(100.0);
+        }
+        Ok(outcome)
+    }
+
+    pub(crate) fn deliver(
+        &self,
+        destination: &Path,
+        replace: bool,
+        token: &CancellationToken,
+        mut progress: impl FnMut(f32),
+    ) -> Result<ClipExportOutcome> {
+        check_cancel(token)?;
+        if destination == self.source.path
+            || (destination.exists()
+                && (!replace || destination.canonicalize()? == self.source.path.canonicalize()?))
+        {
             return Err(Error::InvalidConfig(
-                "clip destination already exists or is the source".into(),
+                "clip destination cannot be replaced or is the source".into(),
             ));
         }
-        self.config.output_path = destination.into();
-        self.config.validate().map_err(Error::InvalidConfig)?;
-        if self.reuses_source() {
-            copy_source(&self.source.path, destination, token)?;
+        let mut config = self.config.clone();
+        // The Save dialog may supply its own suffix. The staging file still needs
+        // the extension that describes the selected encoder to FFmpeg.
+        config.output_path = if replace {
+            destination.with_extension(config.format.file_extension())
         } else {
-            self.render(token, |stage, done, total, _| {
-                progress(if stage == ExportStage::Finalize {
-                    98.0
-                } else {
-                    98.0 * done as f32 / total.max(1) as f32
-                });
+            destination.into()
+        };
+        config.validate().map_err(Error::InvalidConfig)?;
+
+        let applied_preset = match &self.action {
+            ClipExportAction::ReuseSource => {
+                std::fs::File::open(&self.source.path)?;
+                return Ok(ClipExportOutcome::ReusedSource);
+            }
+            ClipExportAction::UpgradeVideo { capture, preset } => {
+                config.output_path = destination.into();
+                let Some(applied) =
+                    self.write_upgrade(config, capture, *preset, replace, token, &mut progress)?
+                else {
+                    return Ok(ClipExportOutcome::ReusedSource);
+                };
+                Some(applied)
+            }
+            ClipExportAction::Render { .. } => {
+                // Keep in-progress media private. The final rename publishes it
+                // directly from the destination filesystem without copying it.
+                let staging =
+                    crate::streaming::ClipStaging::create(destination_parent(destination))?;
+                config.output_path = staging
+                    .path()
+                    .join("clip")
+                    .with_extension(config.format.file_extension());
+                let ready = tempfile::TempPath::try_from_path(config.output_path.clone())?;
+                let mut staged = self.clone();
+                staged.config = config;
+                let (_, applied) = staged.render_output(token, |stage, done, total, _| {
+                    progress(if stage == ExportStage::Finalize {
+                        98.0
+                    } else {
+                        98.0 * done as f32 / total.max(1) as f32
+                    });
+                })?;
+                token
+                    .commit(|| publish_clip(ready, destination, replace))
+                    .map_err(|_| Error::ExportCanceled)??;
+                applied
+            }
+        };
+        progress(100.0);
+        Ok(ClipExportOutcome::Written(Arc::new(ClipExportArtifact {
+            plan: self.clone(),
+            applied_preset,
+        })))
+    }
+
+    /// Replace the capture only after a confirmed upgrade and a successful mux.
+    /// The published recording remains playable through cancellation and retry.
+    pub fn upgrade_original(
+        &self,
+        token: &CancellationToken,
+        mut progress: impl FnMut(f32),
+    ) -> Result<()> {
+        match &self.action {
+            ClipExportAction::ReuseSource => {
+                check_cancel(token)?;
+                self.source.open_verified_capture()?;
+                Ok(())
+            }
+            ClipExportAction::UpgradeVideo { capture, preset } => {
+                let mut config = self.config.clone();
+                config.output_path = self.source.path.clone();
+                self.write_upgrade(config, capture, *preset, true, token, &mut progress)?;
+                progress(100.0);
+                Ok(())
+            }
+            ClipExportAction::Render { .. } => Err(Error::InvalidConfig(
+                "only a full preset upgrade may replace the capture".into(),
+            )),
+        }
+    }
+
+    pub(crate) fn deliver_original(
+        &self,
+        destination: Option<&Path>,
+        token: &CancellationToken,
+        progress: impl FnMut(f32),
+    ) -> Result<ClipExportOutcome> {
+        if !self.is_preset_upgrade() {
+            return Err(Error::InvalidConfig(
+                "only a full preset upgrade may deliver the original as a fallback".into(),
+            ));
+        }
+        check_cancel(token)?;
+        let original = self.source.open_verified_capture()?;
+        if let Some(destination) = destination {
+            let check_destination = || -> Result<()> {
+                if destination == self.source.path
+                    || (destination.exists()
+                        && destination.canonicalize()? == self.source.path.canonicalize()?)
+                {
+                    return Err(Error::InvalidConfig(
+                        "clip destination is the source".into(),
+                    ));
+                }
+                Ok(())
+            };
+            check_destination()?;
+            copy_source(original, destination, token, progress, |ready| {
+                self.source.open_verified_capture()?;
+                check_destination()?;
+                publish_clip(ready, destination, true)
             })?;
         }
-        progress(100.0);
-        Ok(())
+        Ok(ClipExportOutcome::ReusedSource)
+    }
+
+    fn write_upgrade(
+        &self,
+        mut video: StreamingEncoderConfig,
+        capture: &AppliedPreset,
+        preset: VideoEncodingSpeed,
+        replace: bool,
+        token: &CancellationToken,
+        mut progress: impl FnMut(f32),
+    ) -> Result<Option<AppliedPreset>> {
+        check_cancel(token)?;
+        let destination = std::mem::take(&mut video.output_path);
+        let staging = crate::streaming::ClipStaging::create(destination_parent(&destination))?;
+        let video_path = staging.path().join("video.mp4");
+        video.output_path = video_path.clone();
+        video.audio.clear();
+        if capture.is_software() {
+            video.prefer_hardware_h264 = false;
+            video.execution_mode = crate::ExportExecutionMode::SoftwareOnly;
+        }
+        self.source.open_verified_capture()?;
+        let upgraded =
+            self.export_original_video(video, capture, preset, token, |done, total| {
+                progress(95.0 * done as f32 / total.max(1) as f32)
+            })?;
+        self.source.open_verified_capture()?;
+        let Some((timing, applied)) = upgraded else {
+            check_cancel(token)?;
+            return Ok(None);
+        };
+        let audio = (!self.config.audio.is_empty()).then_some(self.source.path.as_path());
+        let ready = if audio.is_none() && timing.start == 0 && timing.matches(&video_path)? {
+            video_path
+        } else {
+            let muxed = staging.path().join("complete.mp4");
+            crate::streaming::remux(
+                &video_path,
+                audio,
+                &muxed,
+                (timing.start, timing.time_base),
+                (timing.end, timing.time_base),
+                Some((timing.last_pts, timing.time_base)),
+                Some(token),
+            )?;
+            if !timing.matches(&muxed)? {
+                return Err(media_error("upgraded video changed the recording timeline"));
+            }
+            muxed
+        };
+        let ready = tempfile::TempPath::try_from_path(ready)?;
+        token
+            .commit(|| -> Result<()> {
+                self.source.open_verified_capture()?;
+                publish_clip(ready, &destination, replace)
+            })
+            .map_err(|_| Error::ExportCanceled)??;
+        Ok(Some(applied))
+    }
+
+    fn export_original_video(
+        &self,
+        config: StreamingEncoderConfig,
+        capture: &AppliedPreset,
+        preset: VideoEncodingSpeed,
+        token: &CancellationToken,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<Option<(OriginalVideoTiming, AppliedPreset)>> {
+        let source = self.source.as_ref();
+        let hdr_output = crate::preserves_hdr_output(source.hdr, config.format, config.codec);
+        let mut encoder = open_clip_encoder(&config, Some(preset), Some(capture), hdr_output)?;
+        let Some(applied) = encoder
+            .applied_preset
+            .clone()
+            .filter(|preset| preset.higher_than(capture))
+        else {
+            return Ok(None);
+        };
+        let cores = crate::codec::auto_thread_count_from_physical_cores();
+        let mut reader = VideoReader::open_with_decoder(source.clone(), |source, codec| {
+            offline_decoder_settings(codec, source.canvas(), source.hdr, cores)
+        })?;
+        let workers =
+            crate::frame_converter::offline_conversion_threads(&config, hdr_output, cores);
+        if workers > 1 {
+            encoder.configure_conversion_threads(workers)?;
+        }
+
+        // Upgrading a capture preserves the video track's position on the movie clock.
+        // Encode each decoded picture once, with its original spacing. Shift the staged
+        // video back to its original start during remux, alongside the untouched audio.
+        let stream = reader
+            .input
+            .stream(reader.stream)
+            .ok_or_else(|| media_error("missing original video track"))?;
+        let time_base = stream.time_base();
+        let start = stream.start_time();
+        let duration = stream.duration();
+        let end = start
+            .checked_add(duration)
+            .filter(|_| {
+                start >= 0
+                    && duration > 0
+                    && time_base.numerator() > 0
+                    && time_base.denominator() > 0
+            })
+            .ok_or_else(|| media_error("invalid original video timing"))?;
+        let frame_clock = (1, config.fps.min(i32::MAX as u32) as i32);
+        let duration_overflow = || media_error("original video duration overflow");
+        let total = u64::try_from(duration.rescale_with(time_base, frame_clock, Rounding::Up))
+            .map_err(|_| duration_overflow())?;
+        let duration_us = u64::try_from(duration.rescale(time_base, (1, 1_000_000)))
+            .map_err(|_| duration_overflow())?;
+        let mut pixels = RasterBuffer::new();
+        let mut conversion = None;
+        let mut yuv_frame = ffmpeg::frame::Video::empty();
+        let mut hdr_frame = hdr_output.then(|| {
+            ffmpeg::frame::Video::new(encoder.input_pixel_format(), config.width, config.height)
+        });
+        let mut last_slot = None;
+        while let Some(timestamp) = reader.read_next(token)? {
+            let relative = timestamp
+                .checked_sub(start)
+                .filter(|relative| (0..duration).contains(relative))
+                .ok_or_else(|| media_error("decoded frame is outside the original video track"))?;
+            let slot = relative.rescale(time_base, frame_clock);
+            // Capture PTS are on the frame grid, allowing a tick of container rounding.
+            if last_slot.map_or(slot != 0, |last| slot <= last)
+                || slot.rescale(frame_clock, time_base).abs_diff(relative) > 1
+            {
+                return Err(media_error(
+                    "decoded frame does not match the original frame clock",
+                ));
+            }
+            let decoded = reader.current_frame()?;
+            if let Some(hdr_frame) = &mut hdr_frame {
+                encode_hdr_frame(
+                    &mut encoder,
+                    &mut conversion,
+                    hdr_frame,
+                    decoded,
+                    slot as u64,
+                )?;
+            } else if !source.hdr && can_submit_sdr_yuv(decoded, encoder.input_pixel_format()) {
+                encode_sdr_yuv_frame(
+                    &mut encoder,
+                    &mut conversion,
+                    &mut yuv_frame,
+                    decoded,
+                    slot as u64,
+                )?;
+            } else {
+                reader.copy_rgba_buffer(&mut pixels)?;
+                pixels = encoder.push_raster_rgba_frame_at_pts(slot as u64, pixels)?;
+            }
+            last_slot = Some(slot);
+            progress((slot as u64 + 1).min(total), total);
+        }
+        let last_slot = last_slot.ok_or_else(|| media_error("recording has no decoded frames"))?;
+        encoder.finish_at_duration_us_with_end_pts_cancelable(
+            duration_us,
+            total.max(last_slot as u64 + 1),
+            token,
+        )?;
+        Ok(Some((
+            OriginalVideoTiming {
+                start,
+                end,
+                last_pts: start + last_slot.rescale(frame_clock, time_base),
+                time_base,
+            },
+            applied,
+        )))
     }
 
     pub(crate) fn render(
         &self,
         token: &CancellationToken,
-        mut progress: impl FnMut(ExportStage, u64, u64, Instant),
+        progress: impl FnMut(ExportStage, u64, u64, Instant),
     ) -> Result<ExportResult> {
+        self.render_output(token, progress)
+            .map(|(result, _)| result)
+    }
+
+    fn render_output(
+        &self,
+        token: &CancellationToken,
+        mut progress: impl FnMut(ExportStage, u64, u64, Instant),
+    ) -> Result<(ExportResult, Option<AppliedPreset>)> {
         let config = &self.config;
         check_cancel(token)?;
         if let Ok(output) = config.output_path.canonicalize()
@@ -56,11 +403,14 @@ impl ClipExportPlan {
             ));
         }
         let started = Instant::now();
-        let report = if config.format == crate::ExportFormat::M4a {
+        let (report, applied) = if config.format == crate::ExportFormat::M4a {
             progress(ExportStage::Plan, 0, 1, started);
-            self.export_audio(config, token, |done, total| {
-                progress(ExportStage::AudioEncode, done, total, started)
-            })?
+            (
+                self.export_audio(config, token, |done, total| {
+                    progress(ExportStage::AudioEncode, done, total, started)
+                })?,
+                None,
+            )
         } else if let Some(metadata) = &self.source.metadata {
             return crate::deferred::render_planned_video(self, metadata, token, progress);
         } else {
@@ -70,17 +420,21 @@ impl ClipExportPlan {
             })?
         };
         progress(ExportStage::Finalize, 1, 1, started);
-        Ok(ExportResult {
-            output_path: config.output_path.clone(),
-            format: config.format,
-            duration_ms: self.timing.duration_us().map_err(Error::InvalidConfig)? / 1000,
-            runtime_report: ExportRuntimeReport {
-                video_encoder: (!report.video_encoder.is_empty()).then_some(report.video_encoder),
-                audio_encoder: report.audio_encoder,
-                used_hardware_encode: report.used_hardware_video_encoder,
-                ..Default::default()
+        Ok((
+            ExportResult {
+                output_path: config.output_path.clone(),
+                format: config.format,
+                duration_ms: self.timing.duration_us().map_err(Error::InvalidConfig)? / 1000,
+                runtime_report: ExportRuntimeReport {
+                    video_encoder: (!report.video_encoder.is_empty())
+                        .then_some(report.video_encoder),
+                    audio_encoder: report.audio_encoder,
+                    used_hardware_encode: report.used_hardware_video_encoder,
+                    ..Default::default()
+                },
             },
-        })
+            applied,
+        ))
     }
 
     fn export_file_video(
@@ -88,7 +442,7 @@ impl ClipExportPlan {
         mut config: StreamingEncoderConfig,
         token: &CancellationToken,
         mut progress: impl FnMut(u64, u64),
-    ) -> Result<StreamingEncoderReport> {
+    ) -> Result<(StreamingEncoderReport, Option<AppliedPreset>)> {
         let source = self.source.as_ref();
         let range = self.range;
         let speed = self.speed;
@@ -130,20 +484,14 @@ impl ClipExportPlan {
                     .map_err(|_| Error::InvalidConfig("animation duration overflow".into()))?;
         }
         let cores = crate::codec::auto_thread_count_from_physical_cores();
+        let hdr_output = crate::preserves_hdr_output(source.hdr, config.format, config.codec);
+        let mut encoder = open_clip_encoder(&config, self.render_preset(), None, hdr_output)?;
         let mut reader = VideoReader::open_with_decoder(source.clone(), |source, codec| {
             offline_decoder_settings(codec, source.canvas(), source.hdr, cores)
         })?;
         let mut audio = (!config.audio.is_empty())
             .then(|| crate::tempo::RetimedAudioReader::for_export(self))
             .transpose()?;
-        let mut builder = StreamingEncoder::builder(config.clone())
-            .offline_output()
-            .audio_input_channels(2);
-        let hdr_output = crate::preserves_hdr_output(source.hdr, config.format, config.codec);
-        if hdr_output {
-            builder = builder.hdr10_cpu_input();
-        }
-        let mut encoder = builder.create()?;
         let workers =
             crate::frame_converter::offline_conversion_threads(&config, hdr_output, cores);
         if workers > 1 {
@@ -227,31 +575,14 @@ impl ClipExportPlan {
             if !variable_delays && picture == previous_picture {
                 let keep_pts = !unity && config.format == crate::ExportFormat::Mp4;
                 encoder.repeat_video_frame_at_pts(pts, keep_pts)?;
-            } else if hdr_output {
-                let decoded = reader.current_frame()?;
-                if hdr_conversion.is_none() {
-                    let mut scaler = ffmpeg::software::scaling::Context::get(
-                        decoded.format(),
-                        decoded.width(),
-                        decoded.height(),
-                        encoder.input_pixel_format(),
-                        config.width,
-                        config.height,
-                        ffmpeg::software::scaling::Flags::BICUBIC,
-                    )
-                    .map_err(media_error)?;
-                    crate::hdr::scaler_colors(&mut scaler, true, false)?;
-                    hdr_conversion = Some(scaler);
-                }
-                let hdr_frame = hdr_frame.as_mut().unwrap();
-                crate::codec::ensure_video_frame_writable(hdr_frame)?;
-                hdr_conversion
-                    .as_mut()
-                    .unwrap()
-                    .run(decoded, hdr_frame)
-                    .map_err(media_error)?;
-                crate::hdr::frame(hdr_frame, true);
-                encoder.push_prepared_video_frame_ref_at_pts(pts, hdr_frame)?;
+            } else if let Some(hdr_frame) = &mut hdr_frame {
+                encode_hdr_frame(
+                    &mut encoder,
+                    &mut hdr_conversion,
+                    hdr_frame,
+                    reader.current_frame()?,
+                    pts,
+                )?;
             } else if prepared_sdr {
                 reader.prepare_rgba()?;
                 let frame = encoder.prepare_rgba_video_frame(&reader.converted)?;
@@ -293,11 +624,13 @@ impl ClipExportPlan {
                 self.volume,
             )?;
         }
-        if variable_delays {
+        let applied = encoder.applied_preset.clone();
+        let report = if variable_delays {
             encoder.finish_at_duration_us_cancelable(output_duration_us, token)
         } else {
             encoder.finish_at_duration_us_with_end_pts_cancelable(output_duration_us, total, token)
-        }
+        }?;
+        Ok((report, applied))
     }
 
     fn export_audio(
@@ -346,6 +679,107 @@ impl ClipExportPlan {
     }
 }
 
+fn open_clip_encoder(
+    config: &StreamingEncoderConfig,
+    preset: Option<VideoEncodingSpeed>,
+    capture: Option<&AppliedPreset>,
+    hdr_output: bool,
+) -> Result<StreamingEncoder> {
+    let mut builder = StreamingEncoder::builder(config.clone())
+        .offline_output_with_preset(preset)
+        .capture_preset(capture)
+        .audio_input_channels(2);
+    if hdr_output {
+        builder = builder.hdr10_cpu_input();
+    }
+    builder.create()
+}
+
+fn can_submit_sdr_yuv(decoded: &ffmpeg::frame::Video, target: ffmpeg::format::Pixel) -> bool {
+    use ffmpeg::format::Pixel::{NV12, YUV420P};
+    matches!(decoded.format(), YUV420P | NV12)
+        && matches!(target, YUV420P | NV12)
+        && decoded.color_space() == ffmpeg::color::Space::BT709
+        && decoded.color_range() != ffmpeg::color::Range::JPEG
+}
+
+fn encode_sdr_yuv_frame(
+    encoder: &mut StreamingEncoder,
+    conversion: &mut Option<ffmpeg::software::scaling::Context>,
+    output: &mut ffmpeg::frame::Video,
+    decoded: &ffmpeg::frame::Video,
+    pts: u64,
+) -> Result<()> {
+    let target = encoder.input_pixel_format();
+    if decoded.format() == target {
+        return encoder.push_prepared_video_frame_ref_at_pts(pts, decoded);
+    }
+    // A layout conversion between limited-range 4:2:0 formats keeps the YUV samples intact.
+    if conversion
+        .as_ref()
+        .is_none_or(|context| context.input().format != decoded.format())
+    {
+        *output = ffmpeg::frame::Video::new(target, decoded.width(), decoded.height());
+        *conversion = Some(
+            ffmpeg::software::scaling::Context::get(
+                decoded.format(),
+                decoded.width(),
+                decoded.height(),
+                target,
+                decoded.width(),
+                decoded.height(),
+                ffmpeg::software::scaling::Flags::POINT,
+            )
+            .map_err(media_error)?,
+        );
+    }
+    crate::codec::ensure_video_frame_writable(output)?;
+    conversion
+        .as_mut()
+        .expect("YUV layout conversion")
+        .run(decoded, output)
+        .map_err(media_error)?;
+    encoder.push_prepared_video_frame_ref_at_pts(pts, output)
+}
+
+fn encode_hdr_frame(
+    encoder: &mut StreamingEncoder,
+    conversion: &mut Option<ffmpeg::software::scaling::Context>,
+    output: &mut ffmpeg::frame::Video,
+    decoded: &ffmpeg::frame::Video,
+    pts: u64,
+) -> Result<()> {
+    if decoded.format() == output.format()
+        && decoded.width() == output.width()
+        && decoded.height() == output.height()
+        && decoded.color_range() != ffmpeg::color::Range::JPEG
+    {
+        return encoder.push_prepared_video_frame_ref_at_pts(pts, decoded);
+    }
+    if conversion.is_none() {
+        let mut scaler = ffmpeg::software::scaling::Context::get(
+            decoded.format(),
+            decoded.width(),
+            decoded.height(),
+            output.format(),
+            output.width(),
+            output.height(),
+            ffmpeg::software::scaling::Flags::BICUBIC,
+        )
+        .map_err(media_error)?;
+        crate::hdr::scaler_colors(&mut scaler, true, false)?;
+        *conversion = Some(scaler);
+    }
+    crate::codec::ensure_video_frame_writable(output)?;
+    conversion
+        .as_mut()
+        .unwrap()
+        .run(decoded, output)
+        .map_err(media_error)?;
+    crate::hdr::frame(output, true);
+    encoder.push_prepared_video_frame_ref_at_pts(pts, output)
+}
+
 fn offline_decoder_settings(
     codec: ffmpeg::codec::Id,
     (width, height): (u32, u32),
@@ -368,16 +802,107 @@ fn offline_decoder_settings(
     (true, 2)
 }
 
-fn copy_source(path: &Path, destination: &Path, token: &CancellationToken) -> Result<()> {
+fn destination_parent(destination: &Path) -> &Path {
+    destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn publish_clip(ready: tempfile::TempPath, destination: &Path, replace: bool) -> Result<()> {
+    if replace {
+        match std::fs::metadata(destination) {
+            Ok(metadata) => {
+                let permissions = metadata.permissions();
+                if permissions.readonly() {
+                    return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+                }
+                if !metadata.is_file() {
+                    return Err(Error::InvalidConfig(
+                        "clip destination is not a regular file".into(),
+                    ));
+                }
+                // Check write access without truncating the destination, including ACLs.
+                std::fs::OpenOptions::new().write(true).open(destination)?;
+                #[cfg(unix)]
+                std::fs::set_permissions(&ready, permissions)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        ready
+            .persist(destination)
+            .map_err(|failure| failure.error)?;
+    } else {
+        ready
+            .persist_noclobber(destination)
+            .map_err(|failure| failure.error)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn publishing_a_replacement_preserves_private_file_permissions() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let previous = directory.path().join("recording.mp4");
+    fs::write(&previous, b"previous recording").unwrap();
+    fs::set_permissions(&previous, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let staged = tempfile::NamedTempFile::new_in(directory.path())
+        .unwrap()
+        .into_temp_path();
+    fs::write(&staged, b"exported recording").unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o644)).unwrap();
+    publish_clip(staged, &previous, true).unwrap();
+
+    assert_eq!(fs::read(&previous).unwrap(), b"exported recording");
+    assert_eq!(
+        fs::metadata(&previous).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn publishing_a_replacement_rejects_a_read_only_destination() {
+    use std::fs;
+    use std::io::ErrorKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let destination = directory.path().join("recording.mp4");
+    fs::write(&destination, b"previous recording").unwrap();
+    let permissions = fs::metadata(&destination).unwrap().permissions();
+    let mut read_only = permissions.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&destination, read_only).unwrap();
+    let staged = tempfile::NamedTempFile::new_in(directory.path())
+        .unwrap()
+        .into_temp_path();
+    fs::write(&staged, b"exported recording").unwrap();
+
+    let result = publish_clip(staged, &destination, true);
+    let original = fs::read(&destination).unwrap();
+    fs::set_permissions(&destination, permissions).unwrap();
+    assert!(matches!(result, Err(Error::Io(error)) if error.kind() == ErrorKind::PermissionDenied));
+    assert_eq!(original, b"previous recording");
+}
+
+fn copy_source(
+    mut source: std::fs::File,
+    destination: &Path,
+    token: &CancellationToken,
+    mut progress: impl FnMut(f32),
+    publish: impl FnOnce(tempfile::TempPath) -> Result<()>,
+) -> Result<()> {
     use std::io::{Read, Write};
-    let mut source = std::fs::File::open(path)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(
-        destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new(".")),
-    )?;
+    let mut temporary = tempfile::NamedTempFile::new_in(destination_parent(destination))?;
     let mut buffer = vec![0; 256 * 1024];
+    let total = source.metadata()?.len().max(1);
+    let mut copied = 0;
     loop {
         check_cancel(token)?;
         let count = source.read(&mut buffer)?;
@@ -385,16 +910,14 @@ fn copy_source(path: &Path, destination: &Path, token: &CancellationToken) -> Re
             break;
         }
         temporary.write_all(&buffer[..count])?;
+        copied += count as u64;
+        progress(98.0 * copied.min(total) as f32 / total as f32);
     }
     temporary.flush()?;
+    let ready = temporary.into_temp_path();
     token
-        .commit(|| {
-            temporary
-                .persist_noclobber(destination)
-                .map_err(|e| e.error)
-        })
-        .map_err(|_| Error::ExportCanceled)??;
-    Ok(())
+        .commit(|| publish(ready))
+        .map_err(|_| Error::ExportCanceled)?
 }
 
 fn animation_pts(elapsed_us: u64, speed: PlaybackSpeed, fps: u32) -> u64 {

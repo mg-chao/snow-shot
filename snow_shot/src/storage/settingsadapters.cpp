@@ -2688,6 +2688,14 @@ bool RecordingSettings::setEncodingPreset(const QString& preset) const {
     return cache().setValue(QStringLiteral("screen_recording/encoding_preset"), preset);
 }
 
+QString RecordingSettings::exportEncodingPreset() const {
+    return cache().value(QStringLiteral("screen_recording/export_encoding_preset")).toString();
+}
+
+bool RecordingSettings::setExportEncodingPreset(const QString& preset) const {
+    return cache().setValue(QStringLiteral("screen_recording/export_encoding_preset"), preset);
+}
+
 bool RecordingSettings::captureToolbarInRecording() const {
     return cache().value(QStringLiteral("screen_recording/capture_toolbar_in_recording")).toBool();
 }

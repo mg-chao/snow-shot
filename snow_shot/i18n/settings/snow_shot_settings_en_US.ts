@@ -3174,6 +3174,10 @@
             <translation>Export configuration</translation>
         </message>
         <message>
+            <source>Export encoding preset</source>
+            <translation>Export encoding preset</translation>
+        </message>
+        <message>
             <source>Export logs</source>
             <translation>Export logs</translation>
         </message>
@@ -5764,6 +5768,10 @@
         <message>
             <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
             <translation>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</translation>
+        </message>
+        <message>
+            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
+            <translation>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>

@@ -157,6 +157,24 @@ pub extern "C" fn snow_recording_macos_set_microphone_diagnostic_callback(
     snow_macos::microphone::set_diagnostic_callback(callback);
 }
 
+fn video_preset(value: u32) -> Option<VideoEncodingSpeed> {
+    const PRESETS: [VideoEncodingSpeed; 5] = [
+        VideoEncodingSpeed::UltraFast,
+        VideoEncodingSpeed::VeryFast,
+        VideoEncodingSpeed::Medium,
+        VideoEncodingSpeed::VerySlow,
+        VideoEncodingSpeed::Placebo,
+    ];
+    PRESETS.get(value as usize).copied()
+}
+
+fn parse_export_preset(value: u32) -> Result<Option<VideoEncodingSpeed>, String> {
+    value
+        .checked_sub(1)
+        .map(|index| video_preset(index).ok_or_else(|| "invalid export encoding preset".to_owned()))
+        .transpose()
+}
+
 fn parse_output_format(value: u32) -> Result<ExportFormat, String> {
     match value {
         0 => Ok(ExportFormat::Mp4),
@@ -1344,14 +1362,12 @@ fn parse_direct_recording_config(
         1 => VideoCodec::H265,
         value => return Err(format!("invalid direct recording video codec: {value}")),
     };
-    let preset = match config.preset {
-        0 => VideoEncodingSpeed::UltraFast,
-        1 => VideoEncodingSpeed::VeryFast,
-        2 => VideoEncodingSpeed::Medium,
-        3 => VideoEncodingSpeed::VerySlow,
-        4 => VideoEncodingSpeed::Placebo,
-        value => return Err(format!("invalid direct recording encoding preset: {value}")),
-    };
+    let preset = video_preset(config.preset).ok_or_else(|| {
+        format!(
+            "invalid direct recording encoding preset: {}",
+            config.preset
+        )
+    })?;
     let quality = if config.version >= 9 {
         u8::try_from(config.quality)
             .ok()
@@ -1859,14 +1875,8 @@ fn parse_recording_export_config(
         1 => VideoCodec::H265,
         value => return Err(format!("invalid recording video codec: {value}")),
     };
-    let preset = match config.preset {
-        0 => VideoEncodingSpeed::UltraFast,
-        1 => VideoEncodingSpeed::VeryFast,
-        2 => VideoEncodingSpeed::Medium,
-        3 => VideoEncodingSpeed::VerySlow,
-        4 => VideoEncodingSpeed::Placebo,
-        value => return Err(format!("invalid recording encoding preset: {value}")),
-    };
+    let preset = video_preset(config.preset)
+        .ok_or_else(|| format!("invalid recording encoding preset: {}", config.preset))?;
     let prefer_hardware_h264 = match config.encoder_preference {
         0 => false,
         1 => true,
@@ -2373,6 +2383,7 @@ mod tests {
     fn audio_ffi_controls_validate_and_share_recording_targets() {
         let _guard = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut config = direct_config(c"recording.mp4");
+        config.capture_backend = 0; // Select the platform's native backend.
         config.system_audio_gain_db = -9;
         config.microphone_gain_db = 6;
         let mut session = ptr::null_mut();
@@ -3170,6 +3181,7 @@ mod tests {
     }
     #[test]
     fn gpu_probe_rejects_invalid_and_software_configs_before_capture() {
+        let _guard = SESSION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(
             unsafe { snow_recording_gpu_probe(ptr::null(), 0) },
             SnowRecordingResult::InvalidArgument

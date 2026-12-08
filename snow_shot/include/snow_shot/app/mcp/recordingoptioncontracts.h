@@ -106,6 +106,16 @@ inline const QJsonObject& recordingAutomationOptionContracts() {
                  QStringLiteral("medium"),
                  QStringLiteral("veryslow"),
                  QStringLiteral("placebo")}}}},
+        {QStringLiteral("export_encoding_preset"),
+         QJsonObject{
+             {QStringLiteral("type"), QStringLiteral("string")},
+             {QStringLiteral("enum"), QJsonArray{
+                 QStringLiteral("disabled"),
+                 QStringLiteral("ultrafast"),
+                 QStringLiteral("veryfast"),
+                 QStringLiteral("medium"),
+                 QStringLiteral("veryslow"),
+                 QStringLiteral("placebo")}}}},
         {QStringLiteral("quality"),
          QJsonObject{
              {QStringLiteral("type"), QStringLiteral("integer")},

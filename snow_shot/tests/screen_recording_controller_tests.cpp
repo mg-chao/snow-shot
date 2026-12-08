@@ -140,11 +140,12 @@ struct SnowRecordingClipImpl {
     quint64 position = 0;
     bool playing = false;
     uint32_t speedPercent = 100;
+    QString sourcePath;
+    qint64 originalSize = -1;
 };
 struct SnowRecordingClipFrameImpl {
     QByteArray rgba{32 * 24 * 4, '\x7f'};
 };
-struct SnowRecordingClipExportImpl {};
 struct SnowRecordingClipExportPlanImpl {
     const SnowRecordingClip* clip;
     uint64_t first;
@@ -154,6 +155,7 @@ struct SnowRecordingClipExportPlanImpl {
     uint32_t height;
     uint32_t gain;
     bool reuse;
+    bool upgrade;
 
     auto key() const {
         return std::tuple{clip,
@@ -166,12 +168,23 @@ struct SnowRecordingClipExportPlanImpl {
                           edits.target.quality,
                           edits.target.codec,
                           edits.target.preset,
+                          edits.export_preset,
                           edits.target.hardware,
                           edits.target.loop,
                           edits.audio_bitrate_kbps,
                           width,
                           height};
     }
+};
+struct SnowRecordingClipExportResultImpl {
+    SnowRecordingClipExportPlan plan;
+    bool reusedSource;
+};
+struct SnowRecordingClipExportImpl {
+    QString destination;
+    std::optional<SnowRecordingClipExportResult> result;
+    mutable bool completed = false;
+    std::optional<uint32_t> originalDeliveryState{};
 };
 struct SnowRecordingSessionImpl {
     SnowRecordingFollowSnapshot follow{};
@@ -185,7 +198,10 @@ struct SnowRecordingAudioMonitorImpl {
     uint32_t source = 0;
     int gain = 0;
 };
-struct SnowRecordingSourceImpl {};
+struct SnowRecordingSourceImpl {
+    QByteArray originalPath;
+    qint64 originalSize = -1;
+};
 struct SnowRecordingRenderTaskImpl {};
 struct SnowWebcam {
     uint32_t size = 150;
@@ -207,6 +223,8 @@ std::unique_ptr<RecordingEffectsSource> testEffectsSource() {
 SnowRecordingSession* lastCreatedSession = nullptr;
 std::atomic<int> clipOpens = 0, clipDestroys = 0, clipExports = 0;
 std::atomic<uint32_t> clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+bool clipExportReusesSource = false;
+bool clipExportSourceChanged = false;
 std::atomic<int> clipAutoplays = 0;
 std::atomic<int> clipSpeedChanges = 0;
 std::atomic<uint32_t> clipPreviewSpeed = 100, clipExportSpeed = 100;
@@ -257,6 +275,7 @@ std::shared_future<void> renderCancelGate;
 std::atomic<bool> renderCancelEntered = false;
 std::atomic<uint32_t> renderState = SNOW_RECORDING_RENDER_STATE_RUNNING;
 std::atomic<float> renderPercent = 0;
+bool renderSourceChanged = false;
 QByteArray renderSourcePath("D:/recordings/test-source");
 std::atomic<int> exports = 0;
 std::shared_future<void> exportGate;
@@ -4061,6 +4080,23 @@ SnowRecordingResult snow_recording_session_finalize_deferred(SnowRecordingSessio
     *source = result == SNOW_RECORDING_RESULT_OK ? new SnowRecordingSource : nullptr;
     return result;
 }
+SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
+                                                       const SnowRecordingClipOptions* capture,
+                                                       uint32_t preset,
+                                                       SnowRecordingSource** source) {
+    *source = nullptr;
+    if (preset > capture->preset + 1u) {
+        *source =
+            new SnowRecordingSource{QByteArray(path), QFileInfo(QString::fromUtf8(path)).size()};
+    }
+    return SNOW_RECORDING_RESULT_OK;
+}
+SnowRecordingResult snow_recording_source_verify_original(const SnowRecordingSource* source) {
+    QFile original(QString::fromUtf8(source->originalPath));
+    return original.open(QIODevice::ReadOnly) && original.size() == source->originalSize
+               ? SNOW_RECORDING_RESULT_OK
+               : SNOW_RECORDING_RESULT_IO_ERROR;
+}
 SnowRecordingResult snow_recording_source_render_start(SnowRecordingSource*,
                                                        SnowRecordingRenderTask** task) {
     ++renderStarts;
@@ -4074,8 +4110,10 @@ SnowRecordingResult snow_recording_source_render_start(SnowRecordingSource*,
     *task = new SnowRecordingRenderTask;
     return SNOW_RECORDING_RESULT_OK;
 }
-size_t snow_recording_source_path(const SnowRecordingSource*, char* buffer, size_t capacity) {
-    const QByteArray& value = renderSourcePath;
+size_t snow_recording_source_path(const SnowRecordingSource* source, char* buffer,
+                                  size_t capacity) {
+    const QByteArray& value =
+        source->originalPath.isEmpty() ? renderSourcePath : source->originalPath;
     if (buffer && capacity) {
         const size_t count = std::min(capacity - 1, static_cast<size_t>(value.size()));
         std::copy_n(value.constData(), count, buffer);
@@ -4128,6 +4166,9 @@ size_t snow_recording_render_task_error(const SnowRecordingRenderTask*, char* bu
     }
     return static_cast<size_t>(value.size()) + 1;
 }
+uint8_t snow_recording_render_task_source_changed(const SnowRecordingRenderTask*) {
+    return renderSourceChanged;
+}
 void snow_recording_render_task_destroy(SnowRecordingRenderTask* task) {
     ++taskDestroys;
     --activeRenderTasks;
@@ -4169,6 +4210,8 @@ SnowRecordingClip* snow_recording_clip_open(const char* path,
     ++clipOpens;
     clipPreviewSpeed = 100;
     auto* clip = new SnowRecordingClip;
+    clip->sourcePath = clipPath;
+    clip->originalSize = QFileInfo(clipPath).size();
     clip->audioOnly = options && options->format == SNOW_RECORDING_OUTPUT_FORMAT_M4A;
     clip->hasAudio = clip->audioOnly || lastDirectConfig.enable_microphone ||
                      lastDirectConfig.enable_system_audio;
@@ -4261,8 +4304,19 @@ SnowRecordingClipExport* snow_recording_clip_export_start_with_speed(const SnowR
     clipExportSpeed = percent;
     return snow_recording_clip_export_start(clip, first, end, path);
 }
-uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport*, float* percent) {
+uint32_t snow_recording_clip_export_poll(const SnowRecordingClipExport* task, float* percent) {
+    if (task->originalDeliveryState) {
+        *percent = 100;
+        return *task->originalDeliveryState;
+    }
     *percent = clipExportState == SNOW_RECORDING_RENDER_STATE_RUNNING ? 41.75f : 100;
+    if (clipExportState == SNOW_RECORDING_RENDER_STATE_SUCCEEDED && task->result &&
+        !task->result->reusedSource && !task->completed) {
+        QFile file(task->destination);
+        require(file.open(QIODevice::WriteOnly), "the completed trim delivers its file");
+        file.write("trim fixture");
+        task->completed = true;
+    }
     return clipExportState;
 }
 SnowRecordingClipExportPlan*
@@ -4276,11 +4330,16 @@ snow_recording_clip_prepare_export(const SnowRecordingClip* clip, uint64_t first
     const bool reuse =
         !clipDeferred && first == 0 && end == 30 && options->speed_percent == 100 && gain == 100 &&
         (!options->target.version || options->target.format == SNOW_RECORDING_OUTPUT_FORMAT_MP4);
-    return new SnowRecordingClipExportPlan{clip, first, end, *options, width, height, gain, reuse};
+    const bool upgrade = reuse && options->export_preset > lastDirectConfig.preset + 1u;
+    return new SnowRecordingClipExportPlan{
+        clip, first, end, *options, width, height, gain, reuse && !upgrade, upgrade};
 }
 uint8_t snow_recording_clip_export_plan_matches(const SnowRecordingClipExportPlan* a,
                                                 const SnowRecordingClipExportPlan* b) {
     return a->key() == b->key();
+}
+uint8_t snow_recording_clip_export_plan_is_preset_upgrade(const SnowRecordingClipExportPlan* plan) {
+    return plan->upgrade;
 }
 uint8_t snow_recording_clip_export_plan_reuses_source(const SnowRecordingClipExportPlan* plan) {
     return plan->reuse;
@@ -4290,6 +4349,53 @@ snow_recording_clip_export_plan_start(const SnowRecordingClipExportPlan* plan, c
     lastClipExport = plan->edits;
     return snow_recording_clip_export_start_with_speed(plan->clip, plan->first, plan->end, path,
                                                        plan->edits.speed_percent);
+}
+SnowRecordingClipExport*
+snow_recording_clip_export_plan_deliver(const SnowRecordingClipExportPlan* plan, const char* path,
+                                        uint8_t) {
+    lastClipExport = plan->edits;
+    clipExportSpeed = plan->edits.speed_percent;
+    clipFirst = plan->first;
+    clipEnd = plan->end;
+    ++clipExports;
+    return new SnowRecordingClipExport{
+        QString::fromUtf8(path), SnowRecordingClipExportResult{*plan, clipExportReusesSource}};
+}
+SnowRecordingClipExport*
+snow_recording_clip_export_plan_deliver_original(const SnowRecordingClipExportPlan* plan,
+                                                 const char* path) {
+    auto* task = new SnowRecordingClipExport;
+    QFile original(plan->clip->sourcePath);
+    if (!original.open(QIODevice::ReadOnly) || original.size() != plan->clip->originalSize) {
+        task->originalDeliveryState = SNOW_RECORDING_RENDER_STATE_FAILED;
+        return task;
+    }
+    if (path) {
+        QFile destination(QString::fromUtf8(path));
+        require(destination.open(QIODevice::WriteOnly) && destination.write(original.readAll()) > 0,
+                "the verified capture is saved to the requested destination");
+    }
+    task->originalDeliveryState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+    task->result = SnowRecordingClipExportResult{*plan, true};
+    return task;
+}
+SnowRecordingClipExportResult*
+snow_recording_clip_export_result(const SnowRecordingClipExport* task) {
+    const auto state = task->originalDeliveryState.value_or(clipExportState);
+    return state == SNOW_RECORDING_RENDER_STATE_SUCCEEDED && task->result
+               ? new SnowRecordingClipExportResult(*task->result)
+               : nullptr;
+}
+uint8_t
+snow_recording_clip_export_result_reuses_source(const SnowRecordingClipExportResult* result) {
+    return result->reusedSource;
+}
+uint8_t snow_recording_clip_export_result_matches(const SnowRecordingClipExportResult* result,
+                                                  const SnowRecordingClipExportPlan* plan) {
+    return !result->reusedSource && result->plan.key() == plan->key();
+}
+void snow_recording_clip_export_result_destroy(SnowRecordingClipExportResult* result) {
+    delete result;
 }
 void snow_recording_clip_export_plan_destroy(SnowRecordingClipExportPlan* plan) {
     delete plan;
@@ -4301,6 +4407,11 @@ size_t snow_recording_clip_export_error(const SnowRecordingClipExport*, char* bu
     if (buffer && capacity)
         qstrncpy(buffer, clipExportError.constData(), capacity);
     return static_cast<size_t>(clipExportError.size()) + 1;
+}
+uint8_t snow_recording_clip_export_source_changed(const SnowRecordingClipExport* task) {
+    if (task->originalDeliveryState)
+        return *task->originalDeliveryState == SNOW_RECORDING_RENDER_STATE_FAILED;
+    return clipExportSourceChanged;
 }
 void snow_recording_clip_export_cancel(SnowRecordingClipExport*) {
     clipExportState = SNOW_RECORDING_RENDER_STATE_CANCELED;
@@ -5081,8 +5192,8 @@ void recordingSettingsDialog() {
                 "recording preferences must keep descriptions out of the compact form rows");
     }
     const int apiModeCount = form->field(QStringLiteral("screen-recording.api-mode")) ? 1 : 0;
-    // Video/audio (6), animation (3), encoding (2), capture (1).
-    require(form->items().size() == expectedCount && expectedCount == 12 + apiModeCount,
+    // Video/audio (6), animation (3), encoding (3), capture (1).
+    require(form->items().size() == expectedCount && expectedCount == 13 + apiModeCount,
             "recording popup must contain exactly the requested settings categories");
     auto* recordingToolbar = qobject_cast<ScreenRecordingToolbarWindow*>(toolbarPalette->window());
     require(recordingToolbar != nullptr, "recording settings have their recording toolbar");
@@ -5148,12 +5259,14 @@ void recordingSettingsDialog() {
     auto* mouseRateRow = form->field(mouseRateId);
     auto* encoderRow = form->field(QStringLiteral("screen-recording.encoder"));
     auto* presetRow = form->field(QStringLiteral("screen-recording.encoding-preset"));
+    auto* exportRow = form->field(QStringLiteral("screen-recording.export-encoding-preset"));
     auto* audioRow = form->field(QStringLiteral("screen-recording.audio-quality"));
     auto* tracksRow = form->field(QStringLiteral("screen-recording.separate-audio-tracks"));
     require(items.indexOf(mouseRateRow) == items.indexOf(videoRow) + 1 &&
                 items.indexOf(encoderRow) == items.indexOf(mouseRateRow) + 1 &&
                 items.indexOf(presetRow) == items.indexOf(encoderRow) + 1 &&
-                items.indexOf(audioRow) == items.indexOf(presetRow) + 1 &&
+                items.indexOf(exportRow) == items.indexOf(presetRow) + 1 &&
+                items.indexOf(audioRow) == items.indexOf(exportRow) + 1 &&
                 items.indexOf(tracksRow) == items.indexOf(audioRow) + 1 &&
                 videoRow->geometry().bottom() < encoderRow->geometry().top() &&
                 videoRow->geometry().top() == mouseRateRow->geometry().top() &&
@@ -5162,7 +5275,10 @@ void recordingSettingsDialog() {
                 videoRow->geometry().right() == encoderRow->geometry().right() &&
                 encoderRow->geometry().right() < presetRow->geometry().left() &&
                 encoderRow->geometry().top() == presetRow->geometry().top() &&
-                encoderRow->geometry().bottom() < audioRow->geometry().top() &&
+                presetRow->geometry().bottom() < exportRow->geometry().top() &&
+                encoderRow->geometry().left() == exportRow->geometry().left() &&
+                encoderRow->geometry().width() == exportRow->geometry().width() &&
+                exportRow->geometry().bottom() < audioRow->geometry().top() &&
                 audioRow->geometry().right() < tracksRow->geometry().left() &&
                 audioRow->geometry().top() == tracksRow->geometry().top(),
             "mouse effects sit to the right of video quality, above the encoder and audio rows");
@@ -5201,6 +5317,16 @@ void recordingSettingsDialog() {
     select("screen-recording.animated-image-frame-rate", 15);
     select("screen-recording.encoder", QStringLiteral("h265_hw"));
     select("screen-recording.encoding-preset", QStringLiteral("medium"));
+    auto* exportControl =
+        form->findChild<AdSelect*>(QStringLiteral("screen-recording.export-encoding-preset"));
+    QStringList exportValues;
+    for (const auto& value : exportControl->options())
+        exportValues.append(value.value.toString());
+    require(exportControl->currentValue().toString() == u"disabled" &&
+                exportValues == QStringList({"disabled", "ultrafast", "veryfast", "medium",
+                                             "veryslow", "placebo"}),
+            "the export preset starts disabled and offers all five ordered presets");
+    select("screen-recording.export-encoding-preset", QStringLiteral("veryslow"));
     auto* quality = form->findChild<AdSlider*>(QStringLiteral("screen-recording.video-quality"));
     require(quality != nullptr && quality->minimum() == 0 && quality->maximum() == 100,
             "recording quality must use the shared schema range");
@@ -5220,15 +5346,16 @@ void recordingSettingsDialog() {
     toggle("screen-recording.separate-audio-tracks", true);
     toggle("screen-recording.capture-toolbar", false);
     const snow_shot::storage::RecordingSettings saved;
-    require(saved.screenRecordingClarity() == QStringLiteral("4k") && saved.frameRate() == 60 &&
-                saved.animatedImageClarity() == QStringLiteral("1080p") &&
-                saved.animatedImageFrameRate() == 15 &&
-                saved.encoder() == QStringLiteral("h265_hw") &&
-                saved.encodingPreset() == QStringLiteral("medium") && saved.videoQuality() == 65 &&
-                saved.mouseEffectsFrameRate() == 110 && !saved.loopAnimatedImages() &&
-                saved.separateAudioTracks() && !saved.captureToolbarInRecording() &&
-                saved.audioQuality() == QStringLiteral("highest"),
-            "every recording popup editor must persist through the shared settings backend");
+    require(
+        saved.screenRecordingClarity() == QStringLiteral("4k") && saved.frameRate() == 60 &&
+            saved.animatedImageClarity() == QStringLiteral("1080p") &&
+            saved.animatedImageFrameRate() == 15 && saved.encoder() == QStringLiteral("h265_hw") &&
+            saved.encodingPreset() == QStringLiteral("medium") &&
+            saved.exportEncodingPreset() == QStringLiteral("veryslow") &&
+            saved.videoQuality() == 65 && saved.mouseEffectsFrameRate() == 110 &&
+            !saved.loopAnimatedImages() && saved.separateAudioTracks() &&
+            !saved.captureToolbarInRecording() && saved.audioQuality() == QStringLiteral("highest"),
+        "every recording popup editor must persist through the shared settings backend");
     require(saved.setFrameRate(30) && saved.setMouseEffectsFrameRate(95) &&
                 saved.setAudioQuality(QStringLiteral("medium")),
             "external settings write must succeed");
@@ -5775,6 +5902,178 @@ void recordingRenderLayout() {
     }
     renderSourcePath = previousPath;
     QApplication::setFont(previousFont);
+}
+
+void verifyRecoveryMessage(adqt::widgets::AdModal& modal, const QString& message,
+                           const QString& diagnostic = {}) {
+    const auto containsMessage = [&modal](const QString& message) {
+        const auto labels = modal.contentWidget()->findChildren<QLabel*>();
+        return std::any_of(labels.cbegin(), labels.cend(), [&](const QLabel* label) {
+            return label->isVisible() && label->text().startsWith(message);
+        });
+    };
+    require(containsMessage(message), "the recovery dialog explains the export failure");
+    require(diagnostic.isEmpty() || !containsMessage(diagnostic),
+            "the recovery dialog keeps backend diagnostics out of its visible text");
+
+    class RecoveryTranslator final : public QTranslator {
+      public:
+        bool isEmpty() const override {
+            return false;
+        }
+        QString translate(const char* context, const char* source, const char*,
+                          int) const override {
+            return QByteArrayView(context) == "RecordingRenderDialog"
+                       ? QStringLiteral("Translated: ") + QString::fromUtf8(source)
+                       : QString();
+        }
+    } translator;
+    QCoreApplication::installTranslator(&translator);
+    QEvent languageChange(QEvent::LanguageChange);
+    QApplication::sendEvent(modal.contentWidget(), &languageChange);
+    require(containsMessage(QStringLiteral("Translated: ") + message),
+            "the open recovery dialog retranslates the export failure");
+    QCoreApplication::removeTranslator(&translator);
+    QEvent restoreLanguage(QEvent::LanguageChange);
+    QApplication::sendEvent(modal.contentWidget(), &restoreLanguage);
+}
+
+void recordingExportPresetLifecycle(const QString& directory) {
+    using namespace adqt::widgets;
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setOutputFormat(QStringLiteral("mp4")) && settings.setStartDelaySeconds(0) &&
+                settings.setPostProcessingEnabled(false) &&
+                settings.setVideoSaveDirectory(directory) &&
+                settings.setEncodingPreset(QStringLiteral("medium")) &&
+                settings.setNotifyAfterExportCompletes(true) &&
+                settings.setAutoExitAfterRecordingEnds(true),
+            "prepare real-time MP4 delivery");
+    recordingFileFixture = true;
+    const auto reset = qScopeGuard([] { recordingFileFixture = false; });
+    const auto clipboardPath = [] {
+        return QApplication::clipboard()->mimeData()->urls().value(0).toLocalFile();
+    };
+    for (const auto* requested : {"disabled", "veryfast", "medium", "veryslow", "placebo"}) {
+        require(settings.setExportEncodingPreset(QString::fromLatin1(requested)),
+                "set export preset");
+        const bool upgrade =
+            QByteArrayView(requested) == "veryslow" || QByteArrayView(requested) == "placebo";
+        const bool dismiss = QByteArrayView(requested) == "placebo";
+        const int before = renderStarts.load();
+        QApplication::clipboard()->setText(QStringLiteral("pending"));
+        QString delivered;
+        ScreenRecordingController controller(testEffectsSource);
+        QObject::connect(&controller, &ScreenRecordingController::exportNotificationRequested,
+                         &controller, [&](const QString& path) {
+                             require(clipboardPath() == path, "Copy completes before notification");
+                             delivered = path;
+                         });
+        controller.open(QRect(80, 80, 320, 240));
+        controller.startRecording();
+        waitForRecording(controller);
+        require(lastDirectConfig.preset == SNOW_CAPTURE_VIDEO_ENCODING_PRESET_MEDIUM,
+                "capture always uses the base preset");
+        recordingToolbarButton("Copy recording")->click();
+        if (upgrade) {
+            require(QTest::qWaitFor([&] { return renderStarts > before; }),
+                    "higher preset starts one render");
+            auto* modal =
+                controller.findChild<AdModal*>(QStringLiteral("screenRecordingRenderModal"));
+            require(modal && modal->isOpen(), "full MP4 upgrade uses the rendering dialog");
+            const auto button = [modal](const char* name) {
+                return modal->footerWidget()->findChild<AdButton*>(QString::fromLatin1(name));
+            };
+            button("screenRecordingRenderCancel")->click();
+            const auto retained = [&] {
+                return controller.automationState()
+                    .value(QStringLiteral("source_retained"))
+                    .toBool();
+            };
+            require(QTest::qWaitFor(retained), "canceling retains the playable capture");
+            auto* original = button("screenRecordingRenderKeepSource");
+            require(original->isVisible() && original->text() == u"Use original recording" &&
+                        !button("screenRecordingRenderDiscard")->isVisible() &&
+                        delivered.isEmpty() && clipboardPath().isEmpty() && controller.isOpen(),
+                    "recovery needs an explicit delivery decision");
+            const QString path =
+                controller.automationState().value(QStringLiteral("source_path")).toString();
+            require(QFileInfo::exists(path), "the normal output path still contains the original");
+            if (dismiss) {
+                button("screenRecordingRenderRetry")->click();
+                require(QTest::qWaitFor([&] { return renderStarts == before + 2; }),
+                        "recovery can retry the full recording export");
+                renderState = SNOW_RECORDING_RENDER_STATE_FAILED;
+                require(QTest::qWaitFor(retained), "render failure keeps the original available");
+                verifyRecoveryMessage(
+                    *modal,
+                    QStringLiteral("Unable to export the recording with the selected preset"),
+                    QStringLiteral("test rendering failure"));
+                modal->closeRequested(AdModal::CloseReason::Keyboard);
+                waitForIdle(controller);
+                require(delivered.isEmpty() && clipboardPath().isEmpty() && controller.isOpen() &&
+                            QFileInfo::exists(path),
+                        "dismissing recovery preserves the original without delivery or auto-exit");
+                continue;
+            }
+            button("screenRecordingRenderRetry")->click();
+            require(QTest::qWaitFor([&] { return renderStarts == before + 2; }),
+                    "retry runs exactly once");
+            renderSourceChanged = true;
+            renderState = SNOW_RECORDING_RENDER_STATE_FAILED;
+            require(QTest::qWaitFor(retained) && delivered.isEmpty(),
+                    "failure retains the pending Copy");
+            renderSourceChanged = false;
+            verifyRecoveryMessage(
+                *modal, QStringLiteral("The original recording changed or is no longer available"));
+            const QString moved = path + QStringLiteral(".moved");
+            require(QFile::rename(path, moved),
+                    "move the actual capture before using the original");
+            {
+                QFile replacement(path);
+                require(replacement.open(QIODevice::WriteOnly) && replacement.write("other") == 5,
+                        "create a readable replacement at the old path");
+            }
+            original->click();
+            require(QTest::qWaitFor([&] { return original->isEnabled(); }) && retained() &&
+                        delivered.isEmpty() && clipboardPath().isEmpty(),
+                    "Use original refuses a readable replacement and keeps recovery open");
+            require(QFile::remove(path) && QFile::rename(moved, path),
+                    "restore the capture before using it");
+            original->click();
+        }
+        require(QTest::qWaitFor([&] { return !delivered.isEmpty(); }) && !controller.isOpen() &&
+                    QFileInfo::exists(delivered) && renderStarts == before + (upgrade ? 2 : 0),
+                "deliver the requested MP4 once and apply auto-exit");
+    }
+    ScreenRecordingController controller(testEffectsSource);
+    int finalized = 0;
+    QStringList notifications;
+    QObject::connect(&controller, &ScreenRecordingController::finalized, &controller,
+                     [&] { ++finalized; });
+    QObject::connect(&controller, &ScreenRecordingController::exportNotificationRequested,
+                     &controller, [&](const QString& path) { notifications.append(path); });
+    QApplication::clipboard()->setText(QStringLiteral("pending"));
+    QString error;
+    const int before = renderStarts.load();
+    require(controller.startAutomation(
+                {40, 40, 320, 240},
+                {{QStringLiteral("export_encoding_preset"), QStringLiteral("veryslow")}}, &error),
+            "start a recording with an export override");
+    waitForRecording(controller);
+    require(controller.controlAutomation(QStringLiteral("stop"), {}, &error) &&
+                QTest::qWaitFor([&] {
+                    return controller.automationState()
+                               .value(QStringLiteral("render_duration_ms"))
+                               .toInteger() == 2300;
+                }) &&
+                notifications.isEmpty() && finalized == 0 && controller.isOpen(),
+            "Stop waits for the full recording to finish encoding");
+    renderState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+    require(QTest::qWaitFor([&] { return finalized == 1; }) && !controller.isOpen() &&
+                renderStarts == before + 1 && notifications.size() == 1 &&
+                QFileInfo::exists(notifications.first()) &&
+                QApplication::clipboard()->text() == u"pending",
+            "Stop delivers the completed MP4 once before exiting");
 }
 
 void recordingPostProcessingLifecycle() {
@@ -7386,6 +7685,123 @@ void recordingChooseAtExportTests(const QString& directory) {
         require(!format->popupVisible() && controller.isOpen(),
                 "Escape dismisses the export selector and keeps editing");
         if (stop) {
+            require(settings.setExportEncodingPreset(QStringLiteral("veryslow")) &&
+                        clipExports == beforeExports,
+                    "choosing an MP4 preset leaves the original ready");
+            clipExportError = "encode error: video packet mux: Invalid argument";
+            clipExportState = SNOW_RECORDING_RENDER_STATE_FAILED;
+            save->click();
+            require(QTest::qWaitFor([&] { return saveDialog() != nullptr; }),
+                    "full MP4 Save requests a destination");
+            const QString requestedFile = output.filePath(QStringLiteral("upgraded.mp4"));
+            require(settings.setExportEncodingPreset(QStringLiteral("disabled")),
+                    "change settings after initiating Save");
+            saveDialog()->selectFile(requestedFile);
+            QMetaObject::invokeMethod(saveDialog(), "accept", Qt::DirectConnection);
+            const auto recoveryButton = [&](const char* name) -> AdButton* {
+                for (auto* modal : controller.findChildren<AdModal*>()) {
+                    if (modal->isOpen() && modal->objectName() == u"screenRecordingRenderModal") {
+                        auto* candidate =
+                            modal->footerWidget()->findChild<AdButton*>(QString::fromLatin1(name));
+                        if (candidate && candidate->isVisible())
+                            return candidate;
+                    }
+                }
+                return nullptr;
+            };
+            require(QTest::qWaitFor(
+                        [&] { return recoveryButton("screenRecordingRenderRetry") != nullptr; }) &&
+                        lastClipExport.export_preset == 4 && !QFileInfo::exists(requestedFile),
+                    "failed Save retains the chosen preset and waits for a decision");
+            auto* recoveryModal =
+                controller.findChild<AdModal*>(QStringLiteral("screenRecordingRenderModal"));
+            require(recoveryModal != nullptr, "failed trim Save has a recovery dialog");
+            verifyRecoveryMessage(
+                *recoveryModal,
+                QStringLiteral("Unable to export the recording with the selected preset"),
+                QString::fromUtf8(clipExportError));
+            clipExportError.clear();
+            const QString movedSource = clipPath + QStringLiteral(".moved");
+            require(QFile::rename(clipPath, movedSource),
+                    "simulate a missing original during Retry");
+            clipExportSourceChanged = true;
+            recoveryButton("screenRecordingRenderRetry")->click();
+            require(QTest::qWaitFor([&] {
+                        return clipExports == beforeExports + 2 &&
+                               recoveryButton("screenRecordingRenderRetry") != nullptr;
+                    }) &&
+                        !QFileInfo::exists(requestedFile),
+                    "a missing original and destination leave Retry available after the failure");
+            clipExportSourceChanged = false;
+            recoveryModal =
+                controller.findChild<AdModal*>(QStringLiteral("screenRecordingRenderModal"));
+            require(recoveryModal != nullptr, "trim Retry has a recovery dialog");
+            verifyRecoveryMessage(
+                *recoveryModal,
+                QStringLiteral("The original recording changed or is no longer available"));
+            {
+                QFile replacement(clipPath);
+                require(replacement.open(QIODevice::WriteOnly) && replacement.write("other") == 5,
+                        "put a readable replacement at the original trim path");
+            }
+            recoveryButton("screenRecordingRenderKeepSource")->click();
+            require(QTest::qWaitFor(
+                        [&] { return recoveryButton("screenRecordingRenderRetry") != nullptr; }) &&
+                        !QFileInfo::exists(requestedFile),
+                    "Use original refuses to save the replacement");
+            require(QFile::remove(clipPath), "remove the replacement before restoring the capture");
+            require(QFile::rename(movedSource, clipPath), "restore the original before Retry");
+            clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+            recoveryButton("screenRecordingRenderRetry")->click();
+            require(
+                QTest::qWaitFor(
+                    [&] { return save->isEnabled() && QFileInfo::exists(requestedFile); }) &&
+                    clipExports == beforeExports + 3 && QFileInfo::exists(clipPath),
+                "Retry publishes to the requested Save destination and retains the editor source");
+            require(settings.setExportEncodingPreset(QStringLiteral("veryslow")),
+                    "restore equivalent Copy settings");
+            copy->click();
+            require(QTest::qWaitFor([&] { return copy->isEnabled() && !copiedPath().isEmpty(); }) &&
+                        copiedPath() != clipPath && clipExports == beforeExports + 3,
+                    "Copy reuses the completed Save export");
+            const QString reusable = copiedPath();
+            speed->setCurrentValue(125u);
+            copy->click();
+            require(
+                QTest::qWaitFor([&] { return copy->isEnabled() && copiedPath() != reusable; }) &&
+                    lastClipExport.export_preset == 4 && clipExports == beforeExports + 4,
+                "speed edits use the selected MP4 preset in one encode");
+            speed->setCurrentValue(100u);
+            copy->click();
+            require(QTest::qWaitFor([&] { return copiedPath() == reusable; }) &&
+                        clipExports == beforeExports + 4,
+                    "returning to an earlier edit reuses its available published file");
+            require(settings.setExportEncodingPreset(QStringLiteral("placebo")),
+                    "choose a higher tier for Copy");
+            clipExportState = SNOW_RECORDING_RENDER_STATE_CANCELED;
+            copy->click();
+            require(QTest::qWaitFor([&] {
+                        return recoveryButton("screenRecordingRenderKeepSource") != nullptr;
+                    }) &&
+                        copiedPath() != clipPath,
+                    "canceled Copy leaves the clipboard alone");
+            recoveryButton("screenRecordingRenderKeepSource")->click();
+            require(QTest::qWaitFor([&] { return copy->isEnabled() && copiedPath() == clipPath; }),
+                    "Use original recording completes the pending Copy");
+            clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
+            clipExportReusesSource = true;
+            QApplication::clipboard()->clear();
+            copy->click();
+            require(
+                QTest::qWaitFor([&] { return copy->isEnabled() && copiedPath() == clipPath; }) &&
+                    clipExports == beforeExports + 6,
+                "a skipped upgrade delivers the original path");
+            clipExportReusesSource = false;
+            copy->click();
+            require(
+                QTest::qWaitFor([&] { return copy->isEnabled() && copiedPath() != clipPath; }) &&
+                    clipExports == beforeExports + 7,
+                "a skipped upgrade does not cache the original as an encoded result");
             for (const auto* animation : {"gif", "apng", "webp"}) {
                 format->setCurrentValue(QString::fromLatin1(animation));
                 require(!volume->isEnabled() && !area->audioOnly(),
@@ -7394,7 +7810,8 @@ void recordingChooseAtExportTests(const QString& directory) {
             const QString original = clipPath;
             recordingToolbarButton("Close recording")->click();
             require(!controller.isOpen() && QFileInfo::exists(original) &&
-                        clipExports == beforeExports && settings.lastTrimExportFormat() == u"webp",
+                        clipExports == beforeExports + 7 &&
+                        settings.lastTrimExportFormat() == u"webp",
                     "leaving trim retains the finalized MP4 and format preference");
         } else {
             format->setCurrentValue(QStringLiteral("m4a"));
@@ -7470,7 +7887,7 @@ void recordingChooseAtExportTests(const QString& directory) {
                         [&] { return copy->isEnabled() && copiedPath().endsWith(u".m4a"); }) &&
                         QFileInfo::exists(copiedPath()) &&
                         lastClipExport.target.format == SNOW_RECORDING_OUTPUT_FORMAT_M4A &&
-                        lastClipExport.speed_percent == 125 &&
+                        lastClipExport.export_preset == 0 && lastClipExport.speed_percent == 125 &&
                         lastClipExport.volume_percent == 150 &&
                         lastClipExport.audio_bitrate_kbps == 192 && clipPreviewVolume == 150 &&
                         clipFirst == 3 && clipEnd == 21,
@@ -7509,9 +7926,9 @@ void recordingChooseAtExportTests(const QString& directory) {
             require(
                 QTest::qWaitFor([&] { return copy->isEnabled() && QFileInfo::exists(saved); }) &&
                     lastClipExport.target.format == SNOW_RECORDING_OUTPUT_FORMAT_WEBP &&
-                    lastClipExport.target.fps == 10 && lastClipExport.maximum_width == 854 &&
-                    lastClipExport.maximum_height == 480 && lastClipExport.target.loop &&
-                    lastClipExport.volume_percent == 100,
+                    lastClipExport.export_preset == 0 && lastClipExport.target.fps == 10 &&
+                    lastClipExport.maximum_width == 854 && lastClipExport.maximum_height == 480 &&
+                    lastClipExport.target.loop && lastClipExport.volume_percent == 100,
                 "Save publishes an animation using the current animation profile");
             const int savedExports = clipExports;
             copy->click();
@@ -7535,6 +7952,8 @@ void recordingChooseAtExportTests(const QString& directory) {
     ScreenRecordingController automation(testEffectsSource);
     QString error;
     const int oldOpens = clipOpens;
+    require(settings.setExportEncodingPreset(QStringLiteral("disabled")),
+            "restore the capture preset for automation");
     const QString path = output.filePath(QStringLiteral("automated.mp4"));
     require(automation.startAutomation(
                 region,
@@ -8682,14 +9101,6 @@ void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
         const QDir recordingDirectory(saveDirectory.path());
         require(recordingDirectory.mkdir(QStringLiteral("exports")), "create the Save destination");
         const QDir exportsDirectory(saveDirectory.filePath(QStringLiteral("exports")));
-        const auto temporaryDirectories = [&] {
-            require(recordingDirectory
-                        .entryList({QStringLiteral(".snow-shot-trim-*")}, QDir::Dirs | QDir::Hidden)
-                        .isEmpty(),
-                    "Save stages alongside the chosen destination");
-            return exportsDirectory.entryList({QStringLiteral(".snow-shot-trim-*")},
-                                              QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
-        };
         ScreenRecordingController controller(testEffectsSource);
         QString error;
         require(controller.startAutomation(QRect(80, 80, 320, 240),
@@ -8718,16 +9129,19 @@ void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
         const int beforeExports = clipExports;
         const QString firstSave = selectSavePath(QStringLiteral("first-save"));
         wait([&] { return save->isEnabled() && QFileInfo::exists(firstSave); });
-        const QStringList firstCache = temporaryDirectories();
-        require(firstCache.size() == 1 && clipExports == beforeExports + 1,
-                "Save holds one private encoded output for the selected range");
+        require(clipExports == beforeExports + 1,
+                "Save encodes once and publishes at the selected destination");
+        require(
+            exportsDirectory.entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot) ==
+                QStringList{QStringLiteral("first-save.mp4")},
+            "a completed Save retains only the published file");
         const QString secondSave = selectSavePath(QStringLiteral("second-save"));
         wait([&] { return save->isEnabled() && QFileInfo::exists(secondSave); });
-        require(temporaryDirectories() == firstCache && clipExports == beforeExports + 1,
-                "another Save of the same range reuses the private encoding");
+        require(clipExports == beforeExports + 1,
+                "another Save of the same range reuses the published encoding");
 
         copy->click();
-        wait([&] { return copy->isEnabled() && temporaryDirectories().isEmpty(); });
+        wait([&] { return copy->isEnabled(); });
         const QString copied = QApplication::clipboard()->mimeData()->urls().value(0).toLocalFile();
         QFile copiedFile(copied);
         require(QFileInfo(copied).absoluteDir() == recordingDirectory &&
@@ -8740,25 +9154,24 @@ void recordingTrimmingTests(const QString& directory, bool uiOnly = false) {
         start->setValue(6);
         const QString thirdSave = selectSavePath(QStringLiteral("third-save"));
         wait([&] { return save->isEnabled() && QFileInfo::exists(thirdSave); });
-        const QStringList thirdCache = temporaryDirectories();
-        require(thirdCache.size() == 1, "a new Save holds only its private cache");
+        require(clipExports == beforeExports + 2, "a changed selection encodes once");
 
         start->setValue(7);
         clipExportState = SNOW_RECORDING_RENDER_STATE_FAILED;
         const QString failedSave = selectSavePath(QStringLiteral("failed-save"));
-        wait([&] { return save->isEnabled() && temporaryDirectories() == thirdCache; });
-        require(!QFileInfo::exists(failedSave), "a failed encode releases its pending directory");
+        wait([&] { return save->isEnabled() && clipExports == beforeExports + 3; });
+        require(!QFileInfo::exists(failedSave), "a failed encode leaves the destination empty");
 
         clipExportState = SNOW_RECORDING_RENDER_STATE_RUNNING;
         const QString detachedSave = selectSavePath(QStringLiteral("detached-save"));
-        require(temporaryDirectories().size() == 2, "an in-flight Save owns its pending file");
+        require(!QFileInfo::exists(detachedSave), "an in-flight Save has yet to publish its file");
         recordingToolbarButton("Close recording")->click();
-        require(!controller.isOpen() && temporaryDirectories().size() == 2,
-                "closing the windows retains media while the original Save is still running");
+        require(!controller.isOpen() && !QFileInfo::exists(detachedSave),
+                "closing the windows leaves the Save running in the background");
         clipExportState = SNOW_RECORDING_RENDER_STATE_SUCCEEDED;
         wait([&] {
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            return QFileInfo::exists(detachedSave) && temporaryDirectories().isEmpty();
+            return QFileInfo::exists(detachedSave);
         });
         require(QFileInfo::exists(original) && QFileInfo::exists(copied) &&
                     QFileInfo::exists(firstSave) && QFileInfo::exists(secondSave) &&
@@ -10165,6 +10578,10 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
     if (app.arguments().contains(QStringLiteral("--store-preservation-only"))) {
         recordingSessionEndPreservation();
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--export-preset-only"))) {
+        recordingExportPresetLifecycle(temporary.path());
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--choose-at-export-only"))) {

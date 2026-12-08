@@ -74,8 +74,9 @@ RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
             retry();
     });
     connect(keepButton, &AdButton::clicked, this, [this] {
-        if (keep)
-            keep();
+        const auto action = originalAvailable ? useOriginal : keep;
+        if (action)
+            action();
     });
     connect(discardButton, &AdButton::clicked, this, [this] {
         if (discard)
@@ -91,20 +92,31 @@ RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
     refresh();
 }
 
+const char* RecordingRenderDialog::presetExportFailedMessage() {
+    return QT_TRANSLATE_NOOP("RecordingRenderDialog",
+                             "Unable to export the recording with the selected preset");
+}
+
+const char* RecordingRenderDialog::sourceChangedMessage() {
+    return QT_TRANSLATE_NOOP("RecordingRenderDialog",
+                             "The original recording changed or is no longer available");
+}
+
 void RecordingRenderDialog::refresh() {
     using adqt::widgets::AdProgress;
+    const QString error = errorTranslation ? renderText(errorTranslation) : lastError;
     modal->setWindowTitle(
         renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering recording")));
     progress->setAccessibleName(
         renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering progress")));
     progress->setPercent(std::floor(percent));
-    progress->setStatus(retained && !lastError.isEmpty() ? AdProgress::Status::Exception
-                        : terminalSucceeded              ? AdProgress::Status::Success
-                                                         : AdProgress::Status::Active);
+    progress->setStatus(retained && !error.isEmpty() ? AdProgress::Status::Exception
+                        : terminalSucceeded          ? AdProgress::Status::Success
+                                                     : AdProgress::Status::Active);
     const char* text =
-        retained          ? (lastError.isEmpty()
-                                 ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering canceled")
-                                 : QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering failed"))
+        retained
+            ? (error.isEmpty() ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering canceled")
+                               : QT_TRANSLATE_NOOP("RecordingRenderDialog", "Rendering failed"))
         : cancelRequested ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Canceling rendering...")
         : stage == SNOW_RECORDING_RENDER_STAGE_PREPARE
             ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Preparing recording for export...")
@@ -114,18 +126,22 @@ void RecordingRenderDialog::refresh() {
     status->setText(renderText(text));
     details->setVisible(retained);
     details->setText(
-        (lastError.isEmpty() ? QString() : lastError + QStringLiteral("\n\n")) +
-        renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Source files are preserved in:\n%1"))
+        (error.isEmpty() ? QString() : error + QStringLiteral("\n\n")) +
+        renderText(
+            originalAvailable
+                ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Original recording:\n%1")
+                : QT_TRANSLATE_NOOP("RecordingRenderDialog", "Source files are preserved in:\n%1"))
             .arg(path));
     cancelButton->setText(renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Cancel")));
     retryButton->setText(renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Retry")));
-    keepButton->setText(
-        renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Keep source files")));
+    keepButton->setText(renderText(
+        originalAvailable ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Use original recording")
+                          : QT_TRANSLATE_NOOP("RecordingRenderDialog", "Keep source files")));
     discardButton->setText(renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Discard")));
     cancelButton->setVisible(!retained);
     cancelButton->setEnabled(!cancelRequested && !busy);
     for (auto* button : {retryButton, keepButton, discardButton}) {
-        button->setVisible(retained);
+        button->setVisible(retained && (button != discardButton || !originalAvailable));
         button->setEnabled(!busy);
     }
     modal->setInitialFocusWidget(retained ? retryButton : cancelButton);

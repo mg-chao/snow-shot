@@ -6,7 +6,7 @@ pub enum IntermediateRecordingProfile {
     EditFast,
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VideoEncodingSpeed {
     UltraFast,
     SuperFast,

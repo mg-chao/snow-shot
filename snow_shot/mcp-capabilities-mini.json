@@ -270,6 +270,7 @@
         "animated_clarity",
         "encoder",
         "encoding_preset",
+        "export_encoding_preset",
         "quality",
         "loop",
         "capture_toolbar",
@@ -398,6 +399,17 @@
         "encoding_preset": {
           "type": "string",
           "enum": [
+            "ultrafast",
+            "veryfast",
+            "medium",
+            "veryslow",
+            "placebo"
+          ]
+        },
+        "export_encoding_preset": {
+          "type": "string",
+          "enum": [
+            "disabled",
             "ultrafast",
             "veryfast",
             "medium",

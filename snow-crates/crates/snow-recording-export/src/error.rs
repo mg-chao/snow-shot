@@ -19,6 +19,9 @@ pub enum RecordingExportError {
     #[error("export error: {0}")]
     Export(String),
 
+    #[error("the original recording changed or is no longer available")]
+    SourceChanged,
+
     #[error("export canceled")]
     ExportCanceled,
 }

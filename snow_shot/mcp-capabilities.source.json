@@ -365,6 +365,17 @@
               "placebo"
             ]
           },
+          "export_encoding_preset": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "ultrafast",
+              "veryfast",
+              "medium",
+              "veryslow",
+              "placebo"
+            ]
+          },
           "quality": {
             "type": "integer",
             "minimum": 0,

@@ -81,6 +81,12 @@
             <translation>Сохранить исходные файлы</translation>
         </message>
         <message>
+            <source>Original recording:
+%1</source>
+            <translation>Исходная запись:
+%1</translation>
+        </message>
+        <message>
             <source>Preparing recording for export...</source>
             <translation>Подготовка записи к экспорту…</translation>
         </message>
@@ -115,12 +121,24 @@
 %1</translation>
         </message>
         <message>
+            <source>The original recording changed or is no longer available</source>
+            <translation>Исходная запись изменилась или больше недоступна</translation>
+        </message>
+        <message>
+            <source>Unable to export the recording with the selected preset</source>
+            <translation>Не удалось экспортировать запись с выбранным пресетом</translation>
+        </message>
+        <message>
             <source>Unable to read rendering progress</source>
             <translation>Не удалось прочитать ход отрисовки</translation>
         </message>
         <message>
             <source>Unable to start rendering</source>
             <translation>Не удалось начать отрисовку</translation>
+        </message>
+        <message>
+            <source>Use original recording</source>
+            <translation>Использовать исходную запись</translation>
         </message>
     </context>
     <context>

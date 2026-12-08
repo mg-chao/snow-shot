@@ -35,7 +35,12 @@ snow-media = { path = "../snow-media" }
 
 [target.'cfg(windows)'.dependencies]
 snow-d3d11 = { path = "../snow-d3d11" }
-windows = { workspace = true, features = ["Win32_Graphics_Direct3D11", "Win32_Media_Audio", "Win32_System_Com"] }
+windows = { workspace = true, features = [
+  "Win32_Graphics_Direct3D11",
+  "Win32_Media_Audio",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+] }
 
 [dev-dependencies]
 anyhow.workspace = true

@@ -224,6 +224,7 @@ pub(crate) fn run() -> Result<()> {
     let mut session = DeferredRecordingSession::create(
         config,
         DeferredRecordingOptions {
+            export_preset: None,
             working_directory: Some(directory),
             playback_overlay,
         },

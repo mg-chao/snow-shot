@@ -304,7 +304,8 @@ void cloudSyncConfiguration() {
     const auto ignoredPinExportKey =
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
-    require(keys.size() == 362 &&
+    const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
+    require(keys.size() == 363 &&
                 unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
                 unique.contains(QStringLiteral("system/context_menu_merge")) &&
                 unique.contains(QStringLiteral("pin_to_screen/border_width")) &&
@@ -312,7 +313,10 @@ void cloudSyncConfiguration() {
                 unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
                 unique.size() == keys.size() &&
                 std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 200,
-            "cloud allowlist requires all 362 unique schema keys and 200 platform records");
+            "cloud allowlist requires all 363 unique schema keys and 200 platform records");
+    require(unique.contains(exportPresetKey) && !cloudSettingPlatformSpecific(exportPresetKey) &&
+                cloudSettingSupported(exportPresetKey) == !snow_shot::app::edition::isMini,
+            "the export encoding preset syncs across platforms in Full");
     require(unique.contains(mouseRateKey) && !cloudSettingPlatformSpecific(mouseRateKey) &&
                 cloudSettingSupported(mouseRateKey) == !snow_shot::app::edition::isMini,
             "mouse effects frame rate syncs across platforms in Full");
