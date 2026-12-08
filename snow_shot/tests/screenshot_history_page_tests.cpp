@@ -2128,12 +2128,55 @@ void historyGridJustifiesRoundedRows() {
                 layout.firstVisibleEntry(358) == -1,
             "the scroll anchor uses the first row intersecting the viewport top or below it");
     const auto narrow = HistoryEntryLayout::grid({1, 2}, 1, 4);
-    require(narrow.entries == QVector<QRect>({{0, 0, 1, 1}, {0, 5, 1, 1}}) &&
+    require(narrow.entries == QVector<QRect>({{0, 0, 1, 48}, {0, 52, 1, 48}}) &&
                 HistoryEntryLayout::grid({}, 357, 4).height() == 0,
-            "empty and single-pixel layouts have finite scroll extents");
+            "an empty grid has no height and a narrow grid fits the available width");
     const auto list = HistoryEntryLayout::list(9, 320, 40, 4);
     require(list.visibleEntries(176, 215, 0, 8) == QVector<int>({0, 3, 4, 5, 8}),
             "scrolling retains the visible row, its neighbors and the rows needed for focus");
+}
+
+void screenshotGridKeepsExtremeImagesSelectable() {
+    const storage::InterfaceSettings settings;
+    const auto original = settings.screenshotHistoryViewMode();
+    const auto restore = qScopeGuard([&] { settings.setScreenshotHistoryViewMode(original); });
+    settings.setScreenshotHistoryViewMode(storage::HistoryViewMode::Grid);
+
+    QTemporaryDir directory;
+    require(directory.isValid(), "extreme grid covers require a temporary directory");
+    const QVector<QSize> sizes{{8, 960}, {120, 120}, {120, 120}, {960, 8}};
+    PreviewHistoryDataSource source;
+    auto records = historyRecords(static_cast<int>(sizes.size()));
+    for (int index = 0; index < records.size(); ++index) {
+        auto& record = records[index];
+        QImage image(sizes[index], QImage::Format_RGB32);
+        image.fill(Qt::red);
+        const QString path = directory.filePath(record.id + QStringLiteral(".png"));
+        require(image.save(path), "save a grid cover for the minimum size test");
+        record.result = storage::CaptureHistoryResultRecord{image.size(), 100};
+        source.assets[record.id] = {
+            record.id,
+            storage::CaptureHistoryResultAsset{record.id, image.size(), QUrl::fromLocalFile(path)},
+            {}};
+    }
+    source.setRecords(records);
+    ScreenshotHistoryPageWidget page(&source, nullptr);
+    page.resize(800, 640);
+    page.show();
+    const QString prefix = QStringLiteral("screenshotHistory");
+    for (int index : {0, 3}) {
+        waitUntil(
+            [&] {
+                auto* tile = history_grid_test::tile(page, prefix, records[index].id);
+                return tile && tile->findChild<adqt::widgets::AdImage*>()->naturalImageSize() ==
+                                   sizes[index];
+            },
+            "the extreme screenshot cover loads at its recorded natural size");
+        history_sticky_test::settleLayout();
+        history_grid_test::verifyMinimumTile(
+            history_grid_test::tile(page, prefix, records[index].id), require);
+    }
+    history_grid_test::verifyRows(page, prefix, require);
 }
 
 void screenshotGridRetriesOnlyInvalidCovers() {
@@ -2741,6 +2784,7 @@ int main(int argc, char** argv) {
             "isolated application storage must initialize");
     if (application.arguments().contains(QStringLiteral("--grid-only"))) {
         historyGridJustifiesRoundedRows();
+        screenshotGridKeepsExtremeImagesSelectable();
         screenshotGridRetriesOnlyInvalidCovers();
         screenshotGridKeepsPageAndSelection();
         screenshotGridSharesCoverAndActions();
