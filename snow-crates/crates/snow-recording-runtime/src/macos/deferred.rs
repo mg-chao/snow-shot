@@ -19,7 +19,7 @@ pub(crate) fn run_capture(
     commands: Receiver<Command>,
     state: Arc<AtomicU8>,
     ready: Sender<()>,
-    stop_boundary: Arc<Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     capture_controls: DeferredCaptureControls,
 ) -> Result<CaptureProduct> {
@@ -87,17 +87,11 @@ pub(crate) fn run_capture(
                 match command {
                     Command::Pause(at) if !paused => {
                         recording.pause_capture_at(at);
-                        if let Some(audio) = &audio {
-                            audio.pause();
-                        }
                         input.reset(&clock, at)?;
                         paused = true;
                     }
                     Command::Resume(at) if paused => {
                         recording.resume_capture(at);
-                        if let Some(audio) = &audio {
-                            audio.resume();
-                        }
                         input.reset(&clock, at)?;
                         paused = false;
                         since = at;
@@ -116,7 +110,7 @@ pub(crate) fn run_capture(
             if state.load(Ordering::Acquire) == 3 {
                 return Err(ScreenRecorderError::ExportCanceled);
             }
-            if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(at) = stop_boundary.get().copied() {
                 stop = Some(at);
                 break;
             }
@@ -141,7 +135,7 @@ pub(crate) fn run_capture(
                 }
                 NativeRecordingEvent::Configuration { .. } | NativeRecordingEvent::Idle => {}
             }
-            if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+            if let Some(at) = stop_boundary.get().copied() {
                 stop = Some(at);
                 break;
             }

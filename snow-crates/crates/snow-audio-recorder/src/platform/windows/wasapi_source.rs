@@ -27,7 +27,7 @@ use crate::packet::{
 use crate::session::SourceConfig;
 
 use super::com::EventHandle;
-use super::convert::{AudioConverter, NativeAudioFormat, NativeSampleFormat};
+use super::convert::{AudioConverter, ConvertedChunk, NativeAudioFormat, NativeSampleFormat};
 use super::device_enum;
 use super::hresult::map_hresult;
 
@@ -55,6 +55,34 @@ pub(crate) struct PendingMetadata {
     native_sample_rate: Option<u32>,
     discontinuity: bool,
     is_silent: bool,
+}
+
+impl PendingMetadata {
+    fn for_output(&self, chunk: &ConvertedChunk, output_rate: u32) -> Self {
+        let mut meta = self.clone();
+        meta.discontinuity = chunk.discontinuity;
+        if self.native_sample_rate == Some(output_rate) {
+            return meta;
+        }
+        if let Some(rate) = self.native_sample_rate {
+            meta.native_frames = Some(scale_output_frames_to_native(
+                chunk.frames,
+                output_rate,
+                rate,
+            ));
+            let delayed_frames = (chunk.end_delay.as_secs_f64() * f64::from(rate)).round() as u64;
+            meta.device_position_frames = meta
+                .device_position_frames
+                .map(|end| end.saturating_sub(delayed_frames));
+        }
+        meta.capture_time = meta
+            .capture_time
+            .and_then(|end| end.checked_sub(chunk.end_delay));
+        meta.qpc_position_100ns = meta
+            .qpc_position_100ns
+            .map(|end| end.saturating_sub((chunk.end_delay.as_nanos() / 100) as i64));
+        meta
+    }
 }
 
 struct BufferedChunk {
@@ -366,6 +394,7 @@ pub(crate) struct WasapiSource {
     accumulator: PacketAccumulator,
     clock: WasapiClock,
     capture_end: Option<Instant>,
+    last_input: Option<PendingMetadata>,
     sequence: u64,
     silence_scratch: Vec<u8>,
 }
@@ -569,6 +598,7 @@ impl WasapiSource {
             accumulator,
             clock: WasapiClock::new(),
             capture_end: None,
+            last_input: None,
             sequence: 0,
             silence_scratch: Vec::new(),
         })
@@ -582,11 +612,12 @@ impl WasapiSource {
         self.event.raw()
     }
 
-    pub fn drain_packets(&mut self) -> AudioResult<Vec<AudioPacket>> {
+    pub fn drain_packets(&mut self, events: &mut Vec<crate::AudioEvent>) -> AudioResult<()> {
         let mut packets = Vec::new();
-        self.read_available(u32::MAX, None, &mut packets)?;
+        let result = self.read_available(u32::MAX, None, &mut packets);
         estimate_batch_times(&mut packets);
-        Ok(packets)
+        events.extend(packets.into_iter().map(crate::AudioEvent::Packet));
+        result.map(|_| ())
     }
 
     fn captured_through(&self, stopped_at: Instant) -> bool {
@@ -612,19 +643,35 @@ impl WasapiSource {
         })
     }
 
+    fn flush_resampler(&mut self, packets: &mut Vec<AudioPacket>) -> AudioResult<()> {
+        if let Some(tail) = self.converter.finish_capture_segment()?
+            && let Some(last) = &self.last_input
+        {
+            let meta = last.for_output(&tail, self.accumulator.format.sample_rate);
+            packets.extend(self.accumulator.push_chunk(
+                tail.samples,
+                tail.frames,
+                meta,
+                &mut self.sequence,
+            )?);
+        }
+        Ok(())
+    }
+
     pub fn finish(
         &mut self,
         mut packets: Vec<AudioPacket>,
         events: &mut Vec<crate::AudioEvent>,
     ) -> AudioResult<()> {
         // Preserve converted PCM even if the device disappears during the last read.
+        let tail = self.flush_resampler(&mut packets);
         let flush = self
             .accumulator
             .flush(&mut self.sequence)
             .map(|partial| packets.extend(partial));
         estimate_batch_times(&mut packets);
         events.extend(packets.into_iter().map(crate::AudioEvent::Packet));
-        flush
+        tail.and(flush)
     }
 
     fn read_available(
@@ -670,6 +717,10 @@ impl WasapiSource {
 
                 let is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0;
 
+                let gap = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                if gap {
+                    self.flush_resampler(packets)?;
+                }
                 let input = if is_silent {
                     self.silence_scratch.resize(byte_count, 0);
                     &self.silence_scratch[..byte_count]
@@ -681,7 +732,7 @@ impl WasapiSource {
                     }
                     unsafe { slice::from_raw_parts(data_ptr, byte_count) }
                 };
-                let mut meta = pending_metadata_for_wasapi_chunk(
+                let meta = pending_metadata_for_wasapi_chunk(
                     &mut self.clock,
                     read_at,
                     qpc_position,
@@ -694,13 +745,14 @@ impl WasapiSource {
                 if meta.qpc_position_100ns.is_some() {
                     self.capture_end = meta.capture_time;
                 }
+                self.last_input = Some(meta.clone());
                 let Some(chunk) =
                     self.converter
                         .convert_capture_chunk(input, frames, meta.discontinuity)?
                 else {
                     return Ok(Vec::new());
                 };
-                meta.discontinuity = chunk.discontinuity;
+                let meta = meta.for_output(&chunk, self.accumulator.format.sample_rate);
                 self.accumulator
                     .push_chunk(chunk.samples, chunk.frames, meta, &mut self.sequence)
             })();
@@ -1349,6 +1401,47 @@ mod tests {
             Some(origin + Duration::from_millis(4))
         );
         assert_eq!(packets[0].metadata.device_position_frames, Some(14));
+    }
+
+    #[test]
+    fn resampled_tail_ends_on_the_last_native_frame_before_a_gap() {
+        let end = Instant::now();
+        let meta = PendingMetadata {
+            capture_time: Some(end),
+            qpc_position_100ns: Some(1_000_000),
+            device_position_frames: Some(256),
+            native_frames: Some(256),
+            native_sample_rate: Some(96_000),
+            ..Default::default()
+        };
+        let mut converter = AudioConverter::new(
+            NativeAudioFormat {
+                channels: 1,
+                sample_rate: 96_000,
+                sample_format: NativeSampleFormat::F32,
+            },
+            AudioFormat::new(48_000, 1),
+        )
+        .unwrap();
+        let input = 0.5f32.to_le_bytes().repeat(256);
+        let head = converter
+            .convert_capture_chunk(&input, 256, true)
+            .unwrap()
+            .unwrap();
+        let tail = converter.finish_capture_segment().unwrap().unwrap();
+        let head_end = meta.for_output(&head, 48_000);
+        let tail_end = meta.for_output(&tail, 48_000);
+        assert_eq!(head.frames + tail.frames, 128);
+        assert_eq!(
+            head_end.capture_time,
+            Some(end - Duration::from_micros(250))
+        );
+        assert_eq!(head_end.qpc_position_100ns, Some(997_500));
+        assert_eq!(head_end.device_position_frames, Some(232));
+        assert_eq!(tail_end.native_frames, Some(24));
+        assert_eq!(tail_end.capture_time, Some(end));
+        assert_eq!(tail_end.device_position_frames, Some(256));
+        assert!(head_end.discontinuity && !tail_end.discontinuity);
     }
 
     #[test]

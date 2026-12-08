@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::error::{AudioError, AudioResult};
 use crate::format::{AudioFormat, MAX_CHANNELS};
 
@@ -37,6 +39,8 @@ pub(crate) struct ConvertedChunk {
     pub samples: Vec<i16>,
     pub frames: u32,
     pub discontinuity: bool,
+    /// Capture time still held for the symmetric filter's lookahead.
+    pub end_delay: Duration,
 }
 
 pub(crate) struct AudioConverter {
@@ -52,6 +56,11 @@ pub(crate) struct AudioConverter {
 impl AudioConverter {
     pub fn new(input: NativeAudioFormat, output: AudioFormat) -> AudioResult<Self> {
         output.validate()?;
+        if input.sample_rate == 0 {
+            return Err(AudioError::InvalidConfig(
+                "native sample rate must be positive".into(),
+            ));
+        }
         let resampler = (input.sample_rate != output.sample_rate).then(|| {
             WindowedSincResampler::new(input.sample_rate, output.sample_rate, output.channels)
         });
@@ -72,13 +81,39 @@ impl AudioConverter {
         input_frames: u32,
         discontinuity: bool,
     ) -> AudioResult<Option<ConvertedChunk>> {
-        if discontinuity {
-            if let Some(filter) = &mut self.resampler {
-                filter.reset();
-            }
-            self.pending_discontinuity = true;
-        }
+        self.pending_discontinuity |= discontinuity;
         let samples = self.convert_chunk(input_bytes, input_frames)?;
+        let delay = self.resampler.as_ref().map_or(Duration::ZERO, |filter| {
+            Duration::from_secs_f64(filter.pending_frames() / f64::from(self.input.sample_rate))
+        });
+        self.capture_output(samples, delay)
+    }
+
+    /// Complete the old segment using its own last frame for filter lookahead.
+    /// Call before changing input format, crossing a discontinuity, or ending capture.
+    pub fn finish_capture_segment(&mut self) -> AudioResult<Option<ConvertedChunk>> {
+        let Some(filter) = &mut self.resampler else {
+            return Ok(None);
+        };
+        if filter.input_buffer.is_empty() {
+            return Ok(None);
+        }
+        let channels = usize::from(filter.channels);
+        let last_frame = &filter.input_buffer[filter.input_buffer.len() - channels..];
+        let padding = last_frame.repeat(WindowedSincResampler::HALF_TAPS);
+        self.resample_buffer.clear();
+        filter.process(&padding, &mut self.resample_buffer);
+        filter.reset();
+        let mut samples = Vec::new();
+        quantize_f32_samples_to_i16(&self.resample_buffer, &mut samples);
+        self.capture_output(samples, Duration::ZERO)
+    }
+
+    fn capture_output(
+        &mut self,
+        samples: Vec<i16>,
+        end_delay: Duration,
+    ) -> AudioResult<Option<ConvertedChunk>> {
         // A short first block may only seed the filter. Keep the gap for the first output.
         if samples.is_empty() {
             return Ok(None);
@@ -89,6 +124,7 @@ impl AudioConverter {
             samples,
             frames,
             discontinuity: std::mem::take(&mut self.pending_discontinuity),
+            end_delay,
         }))
     }
 
@@ -533,6 +569,11 @@ impl WindowedSincResampler {
             .collect()
     }
 
+    fn pending_frames(&self) -> f64 {
+        let frames = (self.input_buffer.len() - self.start_sample) / usize::from(self.channels);
+        (frames as f64 - self.position_in_frames).max(0.0)
+    }
+
     fn reset(&mut self) {
         self.input_buffer.clear();
         self.start_sample = 0;
@@ -742,6 +783,13 @@ mod tests {
                 .unwrap();
             assert!(!before.discontinuity && before.samples.iter().any(|&s| s > 20_000));
 
+            let tail = converter.finish_capture_segment().unwrap().unwrap();
+            let segment_frames = (256u32 * 48_000).div_ceil(input_rate);
+            assert_eq!(before.frames + tail.frames, segment_frames);
+            assert!(tail.samples.iter().all(|&s| s > 20_000));
+            assert!(tail.end_delay.is_zero());
+            assert!(converter.finish_capture_segment().unwrap().is_none());
+
             let after = converter
                 .convert_capture_chunk(&f32_bytes(&[0.0; 256]), 256, true)
                 .unwrap()
@@ -751,6 +799,10 @@ mod tests {
                 after.samples.iter().copied().map(i16::unsigned_abs).max(),
                 Some(0)
             );
+
+            let tail = converter.finish_capture_segment().unwrap().unwrap();
+            assert_eq!(after.frames + tail.frames, segment_frames);
+            assert!(tail.samples.iter().all(|&s| s == 0));
 
             let partial = converter
                 .convert_capture_chunk(&f32_bytes(&[0.5]), 1, true)

@@ -81,6 +81,9 @@ impl OwnedEncoder {
             config.create()?
         };
         encoder.retain_failed_output();
+        if let Some(audio) = &audio {
+            audio.follow_recording_clock(&clock);
+        }
         let mixer = encoder
             .has_audio()
             .then(|| LiveAudioMixer::new(selection.0, selection.1));
@@ -109,13 +112,6 @@ impl OwnedEncoder {
     }
 
     fn pause(&mut self) {
-        if let Some(audio) = &self.audio {
-            if let Some(at) = self.clock.paused_at() {
-                audio.pause_recording_at(at);
-            } else {
-                audio.pause();
-            }
-        }
         if let Some(mixer) = &mut self.mixer {
             mixer.reset_alignment(None);
         }
@@ -123,9 +119,6 @@ impl OwnedEncoder {
     }
 
     fn resume(&mut self) {
-        if let Some(audio) = &self.audio {
-            audio.resume();
-        }
         self.paused = false;
     }
 
@@ -718,11 +711,15 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         for asynchronous in [false, true] {
             let (observed, received) = crossbeam_channel::bounded(1);
+            let recording_stop = Arc::new(OnceLock::new());
             let stream = AudioSession::builder()
                 .with_backend(Arc::new(ObserveStop(observed)))
                 .build()
                 .unwrap()
-                .start_streaming(AudioStreamConfig::default())
+                .start_streaming(AudioStreamConfig {
+                    recording_stop: Some(recording_stop.clone()),
+                    ..Default::default()
+                })
                 .unwrap();
             let origin = Instant::now() - Duration::from_secs(5);
             let stopped_at = origin + Duration::from_millis(100);
@@ -742,10 +739,14 @@ mod tests {
             encoder
                 .push_owned_rgba_frame_at_pts(0, vec![80; 16 * 16 * 4].into())
                 .unwrap();
+            recording_stop.set(stopped_at).unwrap();
+            assert_eq!(
+                received.recv_timeout(Duration::from_secs(5)).unwrap(),
+                stopped_at
+            );
             encoder
                 .finish_at_duration_ms(1, 100, stopped_at, CancellationToken::default())
                 .unwrap();
-            assert_eq!(received.try_recv().unwrap(), stopped_at);
         }
     }
 

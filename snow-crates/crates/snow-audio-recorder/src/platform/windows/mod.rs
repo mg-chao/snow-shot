@@ -343,7 +343,7 @@ impl WasapiEngine {
                 changes.capture_default_changed,
             );
             if self.source_should_rebind_on_default_change(kind, changed) {
-                self.begin_retry(kind, None);
+                self.begin_retry(kind, None, out)?;
             }
         }
 
@@ -358,7 +358,7 @@ impl WasapiEngine {
 
             for (idx, kind) in SOURCE_KINDS.iter().copied().enumerate() {
                 if should_retry[idx] {
-                    self.begin_retry(kind, None);
+                    self.begin_retry(kind, None, out)?;
                 }
             }
         }
@@ -370,13 +370,23 @@ impl WasapiEngine {
 
     /// Start a deferred retry sequence for the given source. If a retry is
     /// already in progress it is reset (e.g. a new device-change notification).
-    fn begin_retry(&mut self, kind: AudioSourceKind, last_error: Option<AudioError>) {
+    fn begin_retry(
+        &mut self,
+        kind: AudioSourceKind,
+        last_error: Option<AudioError>,
+        out: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
         self.source_states[source_index(kind)] = AudioSourceStatus::Reconnecting;
-        if let Some(com) = self.com.as_mut() {
-            *com.source_mut(kind) = None;
+        if let Some(mut source) = self
+            .com
+            .as_mut()
+            .and_then(|com| com.source_mut(kind).take())
+        {
+            source.finish(Vec::new(), out)?;
         }
         let state = SourceRetryState::new(self.config.restart_policy.initial_backoff, last_error);
         *self.retry_mut(kind) = Some(state);
+        Ok(())
     }
 
     /// Non-blocking: attempt one retry tick for each source that has a pending
@@ -475,16 +485,12 @@ impl WasapiEngine {
             None => return Ok(()),
         };
 
-        let result = source.drain_packets();
+        let result = source.drain_packets(out);
 
         match result {
-            Ok(packets) => {
-                out.extend(packets.into_iter().map(AudioEvent::Packet));
-                Ok(())
-            }
+            Ok(()) => Ok(()),
             Err(err) if err.is_retryable() || err.requires_worker_reset() => {
-                self.begin_retry(kind, None);
-                self.begin_retry(kind, Some(err.clone()));
+                self.begin_retry(kind, Some(err.clone()), out)?;
                 self.tick_source_retry(kind, out)?;
                 if self.retry_ref(kind).is_some() {
                     Ok(())

@@ -5,7 +5,7 @@ use crate::{
         record_drain_error,
     },
     control::source_index,
-    convert::{AudioConverter, NativeAudioFormat, NativeSampleFormat},
+    convert::{AudioConverter, ConvertedChunk, NativeAudioFormat, NativeSampleFormat},
     device::{AudioDeviceInfo, DeviceFlow, DeviceSelector},
     error::{AudioError, AudioResult},
     packet::{AudioEvent, AudioPacket, AudioPacketMetadata, AudioSourceKind},
@@ -226,6 +226,7 @@ struct SourcePackets {
     converter: Option<(AudioFormat, AudioConverter)>,
     sequence: u64,
     capture_end: Option<Instant>,
+    last_end: Option<(MediaTime, Instant)>,
     restarted: bool,
 }
 
@@ -237,8 +238,54 @@ impl SourcePackets {
             converter: None,
             sequence: 0,
             capture_end: None,
+            last_end: None,
             restarted: false,
         }
+    }
+
+    fn push_chunk(
+        &mut self,
+        chunk: ConvertedChunk,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
+        let (native_end, instant) = self.last_end.expect("converted input has a timestamp");
+        let ticks = chunk.end_delay.as_nanos() * u128::from(native_end.timescale) / 1_000_000_000;
+        let raw_end = i64::try_from(i128::from(native_end.value) - ticks as i128)
+            .map_err(|_| AudioError::BufferOverflow)?;
+        self.sequence = self.sequence.wrapping_add(1);
+        events.push(AudioEvent::Packet(AudioPacket {
+            source: self.source,
+            format: self.output,
+            frames: chunk.frames,
+            data: chunk.samples,
+            metadata: AudioPacketMetadata {
+                sequence: self.sequence,
+                capture_time_estimated: self.capture_end.is_none(),
+                discontinuity: chunk.discontinuity,
+                stream_timestamp: Some(StreamTimestamp {
+                    instant: instant
+                        .checked_sub(chunk.end_delay)
+                        .ok_or(AudioError::BufferOverflow)?,
+                    raw_os_ticks: Some(raw_end),
+                    tick_format: TickFormat::Rational {
+                        timescale: native_end.timescale,
+                        domain: native_end.domain,
+                        epoch: native_end.epoch,
+                    },
+                }),
+                ..Default::default()
+            },
+        }));
+        Ok(())
+    }
+
+    fn finish_segment(&mut self, events: &mut Vec<AudioEvent>) -> AudioResult<()> {
+        if let Some((_, converter)) = &mut self.converter
+            && let Some(tail) = converter.finish_capture_segment()?
+        {
+            self.push_chunk(tail, events)?;
+        }
+        Ok(())
     }
 
     fn packet(
@@ -246,15 +293,20 @@ impl SourcePackets {
         samples: &[f32],
         input: AudioFormat,
         timestamp: MediaTime,
-        mut gap: bool,
-    ) -> AudioResult<Option<AudioPacket>> {
-        if self
+        gap: bool,
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
+        let changed = self
             .converter
             .as_ref()
-            .is_none_or(|(format, _)| *format != input)
-        {
+            .is_some_and(|(format, _)| *format != input);
+        let gap = gap || self.restarted || changed;
+        self.restarted = false;
+        if gap {
+            self.finish_segment(events)?;
+        }
+        if self.converter.is_none() || changed {
             input.validate()?;
-            gap |= self.converter.is_some();
             let converter = AudioConverter::new(
                 NativeAudioFormat {
                     sample_rate: input.sample_rate,
@@ -265,49 +317,27 @@ impl SourcePackets {
             )?;
             self.converter = Some((input, converter));
         }
-        let (_, converter) = self.converter.as_mut().unwrap();
         let frames = u32::try_from(samples.len() / usize::from(input.channels))
             .map_err(|_| AudioError::BufferOverflow)?;
-        // Native macOS Float32 PCM is little endian. The converter borrows these bytes synchronously.
+        let duration = Duration::from_secs_f64(f64::from(frames) / f64::from(input.sample_rate));
+        let end = timestamp
+            .checked_add_duration(duration)
+            .ok_or_else(|| AudioError::InvalidConfig("audio host timestamp overflow".into()))?;
+        self.capture_end = snow_macos::time::host_time_to_instant(timestamp)
+            .and_then(|time| time.checked_add(duration));
+        self.last_end = Some((end, self.capture_end.unwrap_or_else(Instant::now)));
+        // The converter borrows native macOS Float32 PCM synchronously.
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 samples.as_ptr().cast::<u8>(),
                 std::mem::size_of_val(samples),
             )
         };
-        gap |= std::mem::take(&mut self.restarted);
-        let Some(chunk) = converter.convert_capture_chunk(bytes, frames, gap)? else {
-            return Ok(None);
-        };
-        let duration = Duration::from_secs_f64(f64::from(frames) / f64::from(input.sample_rate));
-        let capture_time = snow_macos::time::host_time_to_instant(timestamp)
-            .and_then(|time| time.checked_add(duration));
-        let end = timestamp
-            .checked_add_duration(duration)
-            .ok_or_else(|| AudioError::InvalidConfig("audio host timestamp overflow".into()))?;
-        self.capture_end = capture_time;
-        self.sequence = self.sequence.wrapping_add(1);
-        Ok(Some(AudioPacket {
-            source: self.source,
-            format: self.output,
-            frames: chunk.frames,
-            data: chunk.samples,
-            metadata: AudioPacketMetadata {
-                sequence: self.sequence,
-                capture_time_estimated: capture_time.is_none(),
-                discontinuity: chunk.discontinuity,
-                stream_timestamp: Some(StreamTimestamp {
-                    instant: capture_time.unwrap_or_else(Instant::now),
-                    raw_os_ticks: Some(end.value),
-                    tick_format: TickFormat::Rational {
-                        timescale: end.timescale,
-                        domain: end.domain,
-                        epoch: end.epoch,
-                    },
-                }),
-                ..Default::default()
-            },
-        }))
+        let (_, converter) = self.converter.as_mut().unwrap();
+        if let Some(chunk) = converter.convert_capture_chunk(bytes, frames, gap)? {
+            self.push_chunk(chunk, events)?;
+        }
+        Ok(())
     }
 }
 
@@ -445,13 +475,20 @@ impl Engine {
         })
     }
 
-    fn try_sample(&self, source: AudioSourceKind) -> AudioResult<Option<AudioSamples>> {
+    fn try_sample(
+        &self,
+        source: AudioSourceKind,
+        final_pass: bool,
+    ) -> AudioResult<Option<AudioSamples>> {
         let sample = match source {
             AudioSourceKind::System => self.system.as_ref().map(|s| s.next_samples(Duration::ZERO)),
-            AudioSourceKind::Microphone => self
-                .microphone
-                .as_ref()
-                .map(|s| s.next_samples(Duration::ZERO)),
+            AudioSourceKind::Microphone => self.microphone.as_ref().map(|s| {
+                if final_pass {
+                    s.final_samples()
+                } else {
+                    s.next_samples(Duration::ZERO)
+                }
+            }),
         };
         match sample {
             Some(Ok(sample)) => Ok(Some(sample)),
@@ -464,22 +501,15 @@ impl Engine {
         &mut self,
         source: AudioSourceKind,
         sample: AudioSamples,
-    ) -> AudioResult<Option<AudioPacket>> {
+        events: &mut Vec<AudioEvent>,
+    ) -> AudioResult<()> {
         self.packets[source_index(source)].packet(
             &sample.data,
             AudioFormat::new(sample.sample_rate, sample.channels),
             sample.timestamp,
             sample.discontinuity,
+            events,
         )
-    }
-
-    fn next_packet(&mut self, source: AudioSourceKind) -> AudioResult<Option<AudioEvent>> {
-        while let Some(sample) = self.try_sample(source)? {
-            if let Some(packet) = self.convert_sample(source, sample)? {
-                return Ok(Some(AudioEvent::Packet(packet)));
-            }
-        }
-        Ok(None)
     }
 
     fn read_pending(
@@ -510,12 +540,10 @@ impl Engine {
             {
                 return Ok(DrainProgress::Finished);
             }
-            let Some(sample) = self.try_sample(source)? else {
+            let Some(sample) = self.try_sample(source, final_pass)? else {
                 return Ok(DrainProgress::Pending);
             };
-            if let Some(packet) = self.convert_sample(source, sample)? {
-                events.push(AudioEvent::Packet(packet));
-            }
+            self.convert_sample(source, sample, events)?;
         }
         Ok(DrainProgress::Read)
     }
@@ -567,6 +595,11 @@ impl AudioRecorderEngine for Engine {
                 Ok(())
             },
         );
+        for packets in &mut self.packets {
+            if let Err(error) = packets.finish_segment(&mut events) {
+                terminal_errors.push(AudioEvent::Error(error));
+            }
+        }
         events.extend(terminal_errors);
         if let Err(error) = wait {
             events.push(AudioEvent::Error(error));
@@ -582,10 +615,22 @@ impl AudioRecorderEngine for Engine {
             }
             let mut events = Vec::with_capacity(3);
             let refresh = self.refresh_microphone();
+            if !matches!(refresh, Ok(None)) {
+                self.packets[source_index(AudioSourceKind::Microphone)]
+                    .finish_segment(&mut events)?;
+            }
             self.collect_source_event(AudioSourceKind::Microphone, refresh, &mut events)?;
             for source in [AudioSourceKind::System, AudioSourceKind::Microphone] {
-                let result = self.next_packet(source);
-                self.collect_source_event(source, result, &mut events)?;
+                let result = self
+                    .try_sample(source, false)
+                    .and_then(|sample| match sample {
+                        Some(sample) => self.convert_sample(source, sample, &mut events),
+                        None => Ok(()),
+                    });
+                if let Err(error) = result {
+                    self.packets[source_index(source)].finish_segment(&mut events)?;
+                    self.collect_source_event(source, Err(error), &mut events)?;
+                }
             }
             if !events.is_empty() {
                 return Ok(EngineEvent::Events(events));
@@ -622,37 +667,79 @@ mod tests {
             domain: snow_core::timestamp::ClockDomain::MacHostTime,
             epoch: 0,
         };
-        let before = source
-            .packet(&[0.5; 256], input, stamp, false)
-            .unwrap()
+        let mut events = Vec::new();
+        source
+            .packet(&[0.5; 256], input, stamp, false, &mut events)
             .unwrap();
-        assert_eq!(before.metadata.sequence, 1);
-        assert!(!before.metadata.discontinuity);
         source.restarted = true;
-        assert!(
-            source
-                .packet(&[0.0], input, stamp, false)
-                .unwrap()
-                .is_none()
+        let resumed = MediaTime {
+            value: 9_600,
+            ..stamp
+        };
+        source
+            .packet(&[0.0], input, resumed, false, &mut events)
+            .unwrap();
+        source
+            .packet(
+                &[0.0; 255],
+                input,
+                MediaTime {
+                    value: 9_601,
+                    ..stamp
+                },
+                false,
+                &mut events,
+            )
+            .unwrap();
+        source
+            .packet(
+                &[0.25; 256],
+                AudioFormat::new(48_000, 1),
+                MediaTime {
+                    value: 10_000,
+                    ..stamp
+                },
+                false,
+                &mut events,
+            )
+            .unwrap();
+        source.finish_segment(&mut events).unwrap();
+        let packets: Vec<_> = events
+            .iter()
+            .map(|event| match event {
+                AudioEvent::Packet(packet) => packet,
+                _ => panic!("expected PCM"),
+            })
+            .collect();
+        assert_eq!(
+            packets
+                .iter()
+                .map(|p| (p.frames, p.metadata.discontinuity))
+                .collect::<Vec<_>>(),
+            [
+                (116, false),
+                (12, false),
+                (116, true),
+                (12, false),
+                (256, true)
+            ]
         );
-        let post_gap = source
-            .packet(&[0.0; 256], input, stamp, false)
-            .unwrap()
-            .unwrap();
-        assert_eq!(post_gap.metadata.sequence, 2);
-        assert!(post_gap.metadata.discontinuity);
-        assert!(post_gap.data.iter().all(|&s| s == 0));
-        let next = source
-            .packet(&[0.5; 256], input, stamp, false)
-            .unwrap()
-            .unwrap();
-        assert!(!next.metadata.discontinuity);
-        let changed = source
-            .packet(&[0.25; 256], AudioFormat::new(48_000, 1), stamp, false)
-            .unwrap()
-            .unwrap();
-        assert!(changed.metadata.discontinuity);
-        assert_eq!(changed.metadata.sequence, 4);
+        for (index, packet) in packets.iter().enumerate() {
+            assert_eq!(packet.metadata.sequence, index as u64 + 1);
+        }
+        assert!(packets[1].data.iter().all(|&s| s > 0));
+        assert!(packets[2..4].iter().all(|p| p.data.iter().all(|&s| s == 0)));
+        let ticks = |index: usize| {
+            packets[index]
+                .metadata
+                .stream_timestamp
+                .as_ref()
+                .unwrap()
+                .raw_os_ticks
+                .unwrap()
+        };
+        assert!(ticks(1).abs_diff(256) <= 1);
+        assert!(ticks(3).abs_diff(9_856) <= 1);
     }
 
     #[test]

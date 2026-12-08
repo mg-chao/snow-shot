@@ -280,13 +280,29 @@ impl MicrophoneStream {
         self.samples.len()
     }
 
+    /// Read queued PCM before classifying an inactive input at the stop deadline.
+    pub fn final_samples(&self) -> MacResult<AudioSamples> {
+        final_microphone_read(|| self.next_samples(Duration::ZERO), || self.is_running())
+    }
+
     pub fn next_samples(&self, timeout: Duration) -> MacResult<AudioSamples> {
-        let (mut result, discontinuity) = self
-            .samples
-            .recv_timeout(timeout)
-            .map_err(|_| MacError::Timeout)?;
+        let (mut result, discontinuity) =
+            self.samples.recv_timeout(timeout).map_err(|e| match e {
+                crossbeam_channel::RecvTimeoutError::Timeout => MacError::Timeout,
+                crossbeam_channel::RecvTimeoutError::Disconnected => MacError::TargetUnavailable,
+            })?;
         result.discontinuity = discontinuity;
         Ok(result)
+    }
+}
+
+fn final_microphone_read<T>(
+    read: impl FnOnce() -> MacResult<T>,
+    running: impl FnOnce() -> bool,
+) -> MacResult<T> {
+    match read() {
+        Err(MacError::Timeout) if !running() => Err(MacError::TargetUnavailable),
+        result => result,
     }
 }
 
@@ -359,6 +375,23 @@ fn input_tap(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn final_read_returns_queued_pcm_before_reporting_a_stopped_input() {
+        use super::*;
+        assert_eq!(
+            final_microphone_read(|| Ok(42), || panic!("queued input")).unwrap(),
+            42
+        );
+        assert!(matches!(
+            final_microphone_read::<()>(|| Err(MacError::Timeout), || true),
+            Err(MacError::Timeout)
+        ));
+        assert!(matches!(
+            final_microphone_read::<()>(|| Err(MacError::Timeout), || false),
+            Err(MacError::TargetUnavailable)
+        ));
+    }
+
     #[test]
     fn high_rate_microphone_tap_accepts_native_blocks_and_preserves_both_channels() {
         use super::*;

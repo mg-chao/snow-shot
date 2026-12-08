@@ -1,5 +1,5 @@
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crate::backend::{self, AudioBackend, AudioBackendKind};
 use crate::device::{AudioDeviceInfo, DeviceFlow, DeviceSelector};
@@ -71,6 +71,8 @@ impl Default for RestartPolicy {
 
 #[derive(Clone, Debug)]
 pub struct AudioStreamConfig {
+    /// Controller-accepted stop, visible even while the consumer is busy finalizing video.
+    pub recording_stop: Option<Arc<OnceLock<Instant>>>,
     pub cancellation: snow_core::cancellation::CancellationToken,
     pub system: SourceConfig,
     pub microphone: SourceConfig,
@@ -82,6 +84,7 @@ pub struct AudioStreamConfig {
 impl Default for AudioStreamConfig {
     fn default() -> Self {
         Self {
+            recording_stop: None,
             cancellation: Default::default(),
             system: SourceConfig::default_system(),
             microphone: SourceConfig::default_microphone(),

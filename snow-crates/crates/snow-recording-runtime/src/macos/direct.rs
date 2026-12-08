@@ -165,7 +165,7 @@ pub struct DirectSession {
     audio_control: AudioControlHandle,
     exclusion_control: snow_macos::desktop::ExclusionControl,
     stop_requested: std::sync::atomic::AtomicBool,
-    stop_boundary: Arc<std::sync::Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<std::sync::Mutex<Option<RecordingClock>>>,
 }
 impl DirectSession {
@@ -200,7 +200,7 @@ impl DirectSession {
             audio_control,
             exclusion_control: Default::default(),
             stop_requested: std::sync::atomic::AtomicBool::new(false),
-            stop_boundary: Arc::new(std::sync::Mutex::new(None)),
+            stop_boundary: Default::default(),
             control_clock: Arc::new(std::sync::Mutex::new(None)),
         })
     }
@@ -245,10 +245,12 @@ impl DirectSession {
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
                 let result = (|| {
-                    let mut recording = NativeRecordingSession::start_with_controls(
-                        native_config(config, cancellation)?,
-                        audio_control.clone(),
-                    )?;
+                    let mut config = native_config(config, cancellation)?;
+                    if let Some(audio) = &mut config.audio {
+                        audio.recording_stop = Some(stop_boundary.clone());
+                    }
+                    let mut recording =
+                        NativeRecordingSession::start_with_controls(config, audio_control.clone())?;
                     recording.capture.set_exclusion_control(exclusion_control);
                     recording.set_stop_boundary(Arc::clone(&stop_boundary));
                     *control_clock.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -256,7 +258,7 @@ impl DirectSession {
                     state.store(1, Ordering::Release);
                     let _ = ready_tx.send(());
                     loop {
-                        if let Some(at) = *stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) {
+                        if let Some(at) = stop_boundary.get().copied() {
                             recording.freeze_source(at);
                             return recording.finish_at(at);
                         }
@@ -418,7 +420,7 @@ impl DirectSession {
             if let Some(clock) = control.as_ref() {
                 clock.controller().mark_pause(at);
             }
-            *self.stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+            let _ = self.stop_boundary.set(at);
             let _ = self.send(Command::Stop(at));
         }
         Ok(())

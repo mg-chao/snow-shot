@@ -5,7 +5,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -622,7 +622,7 @@ pub struct DirectRecordingSession {
     align_capture: bool,
     stop_requested: AtomicBool,
     cancellation: CancellationToken,
-    stop_boundary: Arc<Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     #[cfg(feature = "bench-synthetic-input")]
     bench_synthetic_input: bool,
@@ -702,7 +702,7 @@ impl DirectRecordingSession {
             align_capture,
             stop_requested: AtomicBool::new(false),
             cancellation: CancellationToken::default(),
-            stop_boundary: Arc::new(Mutex::new(None)),
+            stop_boundary: Default::default(),
             control_clock: Arc::new(Mutex::new(None)),
             #[cfg(feature = "bench-synthetic-input")]
             bench_synthetic_input: false,
@@ -1227,7 +1227,7 @@ impl DirectRecordingSession {
                     let asynchronous = asynchronous && gpu_compositor.is_none();
                     let created = RecordingEncoder::new(
                         streaming_config,
-                        start_optional_audio_stream(&config, audio_control.clone()),
+                        start_optional_audio_stream(&config, audio_control.clone(), &stop_boundary),
                         (config.enable_system_audio, config.enable_microphone),
                         clock.clone(),
                         asynchronous,
@@ -1245,7 +1245,11 @@ impl DirectRecordingSession {
                             capture_stream = DirectCapture::cpu(&config, include_cursor)?;
                             RecordingEncoder::new(
                                 fallback_config,
-                                start_optional_audio_stream(&config, audio_control.clone()),
+                                start_optional_audio_stream(
+                                    &config,
+                                    audio_control.clone(),
+                                    &stop_boundary,
+                                ),
                                 (config.enable_system_audio, config.enable_microphone),
                                 clock.clone(),
                                 false,
@@ -1403,7 +1407,7 @@ impl DirectRecordingSession {
             if let Some(clock) = control.as_ref() {
                 clock.controller().mark_pause(at);
             }
-            *self.stop_boundary.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+            let _ = self.stop_boundary.set(at);
             let _ = runtime.control_tx.try_send(ControlCommand::Stop(at));
         }
         Ok(())
@@ -1635,19 +1639,17 @@ fn state_from_u8(value: u8) -> RecordingState {
 
 fn direct_termination(
     cancel: &CancellationToken,
-    stop: &Mutex<Option<Instant>>,
+    stop: &OnceLock<Instant>,
 ) -> Option<(Instant, bool)> {
     if cancel.is_canceled() {
         return Some((Instant::now(), true));
     }
-    stop.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .map(|at| (at, false))
+    stop.get().copied().map(|at| (at, false))
 }
 
 struct DirectWorkerInputs {
     capture_viewport: crate::capture_viewport::CaptureViewportState,
-    stop_boundary: Arc<Mutex<Option<Instant>>>,
+    stop_boundary: Arc<OnceLock<Instant>>,
     cancellation: CancellationToken,
     include_cursor: bool,
     align_capture: bool,
@@ -2458,6 +2460,7 @@ fn report_from_encoder(
 fn start_optional_audio_stream(
     config: &DirectRecordingConfig,
     controls: AudioControlHandle,
+    stop_boundary: &Arc<OnceLock<Instant>>,
 ) -> Option<AudioStreamHandle> {
     if config.format != ExportFormat::Mp4
         || (!config.enable_system_audio && !config.enable_microphone)
@@ -2474,6 +2477,7 @@ fn start_optional_audio_stream(
     stream_config.microphone.output_format = AudioFormat::new(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS);
     stream_config.microphone.packet_duration = Duration::from_millis(AUDIO_SLOT_MS);
     stream_config.event_buffer_depth = 64;
+    stream_config.recording_stop = Some(stop_boundary.clone());
     match AudioSession::new()
         .and_then(|session| session.start_streaming_with_controls(stream_config, controls.clone()))
     {
@@ -4302,7 +4306,7 @@ mod tests {
         assert_eq!(session.state(), RecordingState::Paused);
         assert!(!clock.is_active_at(Instant::now()));
         session.request_stop().unwrap();
-        let stop = session.stop_boundary.lock().unwrap().unwrap();
+        let stop = *session.stop_boundary.get().unwrap();
         assert_eq!(
             direct_termination(&session.cancellation, &session.stop_boundary),
             Some((stop, false))

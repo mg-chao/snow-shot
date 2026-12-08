@@ -165,6 +165,7 @@ pub struct AudioRecordingArtifact {
 pub struct AudioRecordingSession {
     stopped_at: Arc<OnceLock<Instant>>,
     pause_flag: Arc<AtomicBool>,
+    clock: RecordingClock,
     join_handle: Option<JoinHandle<AudioResult<AudioRecordingArtifact>>>,
 }
 
@@ -182,18 +183,20 @@ impl AudioRecordingSession {
         create_dir_all(&config.output_dir).map_err(AudioError::platform)?;
 
         let session = AudioSession::new()?;
-        let stream_config = build_stream_config(&config);
-        let stream = session.start_streaming_with_controls(stream_config, audio_control)?;
         let stopped_at = Arc::new(OnceLock::new());
+        let mut stream_config = build_stream_config(&config);
+        stream_config.recording_stop = Some(Arc::clone(&stopped_at));
+        let stream = session.start_streaming_with_controls(stream_config, audio_control)?;
         let pause_flag = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stopped_at);
         let worker_pause = Arc::clone(&pause_flag);
+        let worker_clock = clock.clone();
 
         let join_handle = std::thread::Builder::new()
             .name("snow-audio-recording".to_string())
             .spawn(move || {
                 snow_core::qos::apply_current_thread();
-                run_audio_recording_worker(stream, config, clock, worker_stop, worker_pause)
+                run_audio_recording_worker(stream, config, worker_clock, worker_stop, worker_pause)
             })
             .map_err(|err| {
                 AudioError::platform(anyhow::anyhow!(
@@ -204,6 +207,7 @@ impl AudioRecordingSession {
         Ok(Self {
             stopped_at,
             pause_flag,
+            clock,
             join_handle: Some(join_handle),
         })
     }
@@ -211,7 +215,8 @@ impl AudioRecordingSession {
     /// Pause delivery while keeping delayed audio from before the recording
     /// clock's pause boundary. The writer re-anchors on resume.
     pub fn pause(&self) {
-        self.pause_flag.store(true, Ordering::Release);
+        self.pause_flag
+            .store(self.clock.paused_at().is_none(), Ordering::Release);
     }
 
     pub fn resume(&self) {
@@ -293,18 +298,20 @@ fn run_audio_recording_worker(
 ) -> AudioResult<AudioRecordingArtifact> {
     let format = AudioFormat::new(config.sample_rate_hz, config.channels);
     let mut writers = RecordingTrackWriters::new(&config, format)?;
+    stream.follow_recording_clock(&clock);
+    let mut delivery_paused = false;
     let stop = loop {
         if let Some(at) = stopped_at.get() {
             break *at;
         }
-        if pause_flag.load(Ordering::Acquire) {
-            if let Some(at) = clock.paused_at() {
-                stream.pause_recording_at(at);
-            } else {
+        let pause_delivery = pause_flag.load(Ordering::Acquire);
+        if pause_delivery != delivery_paused {
+            if pause_delivery {
                 stream.pause();
+            } else {
+                stream.follow_recording_clock(&clock);
             }
-        } else {
-            stream.resume();
+            delivery_paused = pause_delivery;
         }
         match stream.recv_timeout(Duration::from_millis(25)) {
             Ok(mut event) => {

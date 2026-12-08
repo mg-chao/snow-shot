@@ -24,6 +24,7 @@ use snow_recording_export::{
 };
 use std::{
     path::PathBuf,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -97,7 +98,7 @@ pub struct NativeRecordingSession {
     cpu_readbacks: u64,
     audio_ends: [Option<Instant>; 2],
     logical_output: Option<PixelSize>,
-    stop_boundary: Option<std::sync::Arc<std::sync::Mutex<Option<Instant>>>>,
+    stop_boundary: Option<std::sync::Arc<OnceLock<Instant>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +301,9 @@ impl NativeRecordingSession {
         )?;
         // Startup (including audio-device initialization) is outside the recording timeline.
         let clock = RecordingClock::new(Instant::now());
+        if let Some(audio) = &audio {
+            audio.follow_recording_clock(&clock);
+        }
         if let Some(effects) = &effects {
             effects.reset_mouse_sampling(Some(clock.started_at()));
         }
@@ -361,9 +365,6 @@ impl NativeRecordingSession {
             if let Some(webcam) = &self.config.webcam {
                 webcam.source.set_recording_active(false);
             }
-            if let Some(audio) = &self.audio {
-                audio.pause_recording_at(at);
-            }
             if let Some(mixer) = &mut self.mixer {
                 mixer.reset_alignment(None);
             }
@@ -387,9 +388,6 @@ impl NativeRecordingSession {
             self.paused = false;
             if let Some(webcam) = &self.config.webcam {
                 webcam.source.set_recording_active(true);
-            }
-            if let Some(audio) = &self.audio {
-                audio.resume();
             }
             if let Some(effects) = &self.effects {
                 effects.reset_mouse_sampling(Some(at));
@@ -501,12 +499,10 @@ impl NativeRecordingSession {
         };
         let now = Instant::now();
         if !self.clock.is_active_at(now)
-            || self.stop_boundary.as_ref().is_some_and(|boundary| {
-                boundary
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some_and(|stop| now >= stop)
-            })
+            || self
+                .stop_boundary
+                .as_ref()
+                .is_some_and(|boundary| boundary.get().copied().is_some_and(|stop| now >= stop))
         {
             return Ok(NativeRecordingEvent::Idle);
         }
@@ -801,10 +797,7 @@ impl NativeRecordingSession {
     pub(super) fn source_clock(&self) -> RecordingClock {
         self.clock.clone()
     }
-    pub(super) fn set_stop_boundary(
-        &mut self,
-        boundary: std::sync::Arc<std::sync::Mutex<Option<Instant>>>,
-    ) {
+    pub(super) fn set_stop_boundary(&mut self, boundary: std::sync::Arc<OnceLock<Instant>>) {
         self.stop_boundary = Some(boundary);
     }
     pub(super) fn source_transform(&self) -> DesktopTransform {
