@@ -1,15 +1,139 @@
 //! Compression effort is ordered within one encoder. Live latency, quality and
 //! rate control are independent of that ordering.
 use ffmpeg_next as ffmpeg;
-use snow_recording_model::VideoEncodingSpeed;
+use snow_recording_model::{VideoEncodeConfig, VideoEncodingSpeed};
 
 use crate::codec::VideoEncoderPurpose;
 use crate::error::Result;
 
+// Store the requested offline pass separately from the encoder's negotiated native tier.
+// Older captures (and drivers without tier readback) may have neither tag.
+pub(crate) const EXPORT_PRESET_KEY: &str = "snow_export_encoding_preset";
 pub(crate) const METADATA_KEY: &str = "snow_video_encoding_preset";
 // The native encoder reported zero lookahead with its default controls. This is
 // comparable to a lookahead preset without claiming the entire profile matched.
 const VT_WITHOUT_LOOKAHEAD: u8 = 12;
+pub(crate) const MIN_COMPACT_BIT_RATE: usize = 256_000;
+
+// FFmpeg represents the complete display transform as nine native-endian 32-bit values.
+pub(crate) type DisplayMatrix = [u8; size_of::<[i32; 9]>()];
+
+/// Video-only rate and signaling of an unedited MP4. Audio is remuxed separately.
+#[derive(Clone)]
+pub(crate) struct OriginalVideo {
+    pub encoder: Option<AppliedPreset>,
+    pub export_preset: Option<u8>,
+    pub bit_rate: i64,
+    pub srgb: bool,
+    pub display_matrix: Option<DisplayMatrix>,
+}
+
+/// Settings derived from an existing video for one encoder opening.
+#[derive(Clone)]
+pub(crate) struct SourceVideoEncoding {
+    pub preferred_encoder: Option<AppliedPreset>,
+    pub target_rate: Option<usize>,
+    pub srgb: bool,
+    pub display_matrix: Option<DisplayMatrix>,
+}
+
+pub(crate) fn compact_video_config(mut video: VideoEncodeConfig) -> VideoEncodeConfig {
+    video.quality -= video.quality / 10;
+    video
+}
+
+impl OriginalVideo {
+    pub fn read(
+        input: &ffmpeg::format::context::Input,
+        stream: &ffmpeg::Stream<'_>,
+        config: &crate::StreamingEncoderConfig,
+        hdr: bool,
+    ) -> Option<Self> {
+        // The whole-file path replaces one video stream and copies all audio. Keep
+        // the original if anything else in the recording would be lost in that mux.
+        let parameters = stream.parameters();
+        if config.format != crate::ExportFormat::Mp4
+            || !input.format().name().split(',').any(|name| name == "mp4")
+            || parameters.id() != crate::codec::choose_video_codec_id(config.format, config.codec)
+            || (hdr && !crate::preserves_hdr_output(hdr, config.format, config.codec))
+            || input.nb_chapters() != 0
+            || input.streams().any(|s| {
+                s.index() != stream.index() && s.parameters().medium() != ffmpeg::media::Type::Audio
+            })
+        {
+            return None;
+        }
+        let metadata = input.metadata();
+        let display_matrix = match stream
+            .side_data()
+            .find(|side| side.kind() == ffmpeg::codec::packet::side_data::Type::DisplayMatrix)
+        {
+            Some(side) => Some(side.data().try_into().ok()?),
+            None => None,
+        };
+        // These codec parameters belong to the open demuxer.
+        let video = unsafe { &*parameters.as_ptr() };
+        Some(Self {
+            display_matrix,
+            encoder: metadata.get(METADATA_KEY).and_then(AppliedPreset::parse),
+            export_preset: metadata
+                .get(EXPORT_PRESET_KEY)
+                .and_then(|value| value.parse::<u8>().ok())
+                .filter(|&tier| tier <= VideoEncodingSpeed::Placebo as u8),
+            bit_rate: video.bit_rate,
+            srgb: video.color_trc
+                == ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1,
+        })
+    }
+
+    pub fn searches_rates(&self, preset: VideoEncodingSpeed, hdr: bool) -> bool {
+        preset == VideoEncodingSpeed::Placebo && !hdr && self.bit_rate > 0
+    }
+
+    pub fn needs_export(&self, requested: VideoEncodingSpeed, hdr: bool) -> bool {
+        // Some hardware maps Very slow and Maximum to the same tier. A completed
+        // Maximum stays reusable; a lower tier has never tried the smaller budgets.
+        self.export_preset.is_none_or(|done| {
+            done < requested as u8
+                && (self.searches_rates(requested, hdr)
+                    || self
+                        .encoder
+                        .as_ref()
+                        .is_none_or(|encoder| encoder.could_upgrade(requested)))
+        })
+    }
+
+    pub fn encoding(
+        &self,
+        config: &crate::StreamingEncoderConfig,
+        source_rate: i64,
+    ) -> SourceVideoEncoding {
+        let ceiling = crate::video_quality::smart_quality_bitrate_bps(
+            config.width,
+            config.height,
+            config.fps,
+            &compact_video_config(config.video),
+            false,
+        );
+        SourceVideoEncoding {
+            preferred_encoder: self.encoder.clone(),
+            target_rate: Self::target_bit_rate(source_rate, ceiling),
+            srgb: self.srgb,
+            display_matrix: self.display_matrix,
+        }
+    }
+
+    fn target_bit_rate(source_rate: i64, quality_rate: usize) -> Option<usize> {
+        // Aim to save one third of the recorded video bytes. A sparse desktop
+        // can average almost nothing between scene changes; give those bursts room.
+        let rate = usize::try_from(source_rate).ok().filter(|rate| *rate > 0)?;
+        Some(
+            (rate - rate / 3)
+                .max(MIN_COMPACT_BIT_RATE)
+                .min(quality_rate),
+        )
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Family {
@@ -77,12 +201,18 @@ pub(crate) fn open_with_higher_effort<T>(
     }
 
     let (encoder, applied) = open(None)?;
-    let Some(baseline) = applied
-        .as_ref()
-        .filter(|preset| preset.could_upgrade(requested))
-    else {
-        return Ok((encoder, applied));
+    let Some(baseline) = applied.as_ref() else {
+        // A driver without tier readback can still accept a high-effort request.
+        // The completed file size decides whether a whole-file pass is published.
+        if requested >= VideoEncodingSpeed::VerySlow {
+            drop(encoder);
+            return open(Some(requested)).or_else(|_| open(None));
+        }
+        return Ok((encoder, None));
     };
+    if !baseline.could_upgrade(requested) {
+        return Ok((encoder, applied));
+    }
 
     // Release each encoder before opening the next one. Some devices limit
     // concurrent encoding sessions.
@@ -255,6 +385,39 @@ mod tests {
     const PRESETS: [VideoEncodingSpeed; 5] = [UltraFast, VeryFast, Medium, VerySlow, Placebo];
 
     #[test]
+    fn reopening_a_compact_export_skips_equivalent_hardware_presets() {
+        let mut video = OriginalVideo {
+            display_matrix: None,
+            encoder: AppliedPreset::parse("hevc_videotoolbox:2"),
+            export_preset: None,
+            bit_rate: 0,
+            srgb: false,
+        };
+        assert!(video.needs_export(VerySlow, false));
+        video.export_preset = Some(VerySlow as u8);
+        assert!(!video.needs_export(Placebo, false));
+        video.bit_rate = 2_000_000;
+        assert!(video.needs_export(Placebo, false));
+        assert!(!video.needs_export(Placebo, true));
+        video.export_preset = Some(Placebo as u8);
+        assert!(!video.needs_export(Placebo, false));
+        video.export_preset = Some(VerySlow as u8);
+        video.encoder = None;
+        assert!(!video.needs_export(VerySlow, false));
+        assert!(video.needs_export(Placebo, false));
+    }
+
+    #[test]
+    fn recording_video_budget_respects_missing_rates_and_quality_limits() {
+        let budget = OriginalVideo::target_bit_rate;
+        assert_eq!(budget(-1, 8_000_000), None);
+        assert_eq!(budget(0, 8_000_000), None);
+        assert_eq!(budget(50_000, 8_000_000), Some(256_000));
+        assert_eq!(budget(3_000_000, 8_000_000), Some(2_000_000));
+        assert_eq!(budget(20_000_000, 8_000_000), Some(8_000_000));
+    }
+
+    #[test]
     fn all_preset_pairs_use_the_native_encoder_tier() {
         for (name, tiers) in [
             ("libx264", [0, 2, 5, 8, 9]),
@@ -324,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn negotiated_export_preset_must_report_higher_effort() {
+    fn negotiated_export_preserves_a_known_higher_tier() {
         use std::cell::Cell;
 
         struct EncoderLease<'a>(&'a Cell<bool>);
@@ -364,6 +527,7 @@ mod tests {
             })
             .unwrap();
             let (expected_tier, expected_attempts) = match (baseline, requested, candidate) {
+                (None, VerySlow, _) => (candidate, vec![None, Some(requested)]),
                 (None, _, _) | (_, Medium, _) => (baseline, vec![None]),
                 (_, _, Some(6)) => (candidate, vec![None, Some(requested)]),
                 _ => (baseline, vec![None, Some(requested), None]),
@@ -396,7 +560,7 @@ mod tests {
             (Some(10), Some(10), Some(10)),
             (Some(10), None, Some(10)),
             (Some(11), Some(11), Some(11)),
-            (None, Some(11), None),
+            (None, Some(11), Some(11)),
         ] {
             let (_, applied) = open_with_higher_effort(
                 name,

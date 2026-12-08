@@ -4085,7 +4085,7 @@ SnowRecordingResult snow_recording_prepare_mp4_upgrade(const char* path,
                                                        uint32_t preset,
                                                        SnowRecordingSource** source) {
     *source = nullptr;
-    if (preset > capture->preset + 1u) {
+    if (capture->format == SNOW_RECORDING_OUTPUT_FORMAT_MP4 && preset != 0) {
         *source =
             new SnowRecordingSource{QByteArray(path), QFileInfo(QString::fromUtf8(path)).size()};
     }
@@ -4330,7 +4330,8 @@ snow_recording_clip_prepare_export(const SnowRecordingClip* clip, uint64_t first
     const bool reuse =
         !clipDeferred && first == 0 && end == 30 && options->speed_percent == 100 && gain == 100 &&
         (!options->target.version || options->target.format == SNOW_RECORDING_OUTPUT_FORMAT_MP4);
-    const bool upgrade = reuse && options->export_preset > lastDirectConfig.preset + 1u;
+    const bool upgrade = reuse && options->export_preset != 0 &&
+                         options->export_preset != SNOW_RECORDING_CLIP_EXPORT_PRESET_INHERIT;
     return new SnowRecordingClipExportPlan{
         clip, first, end, *options, width, height, gain, reuse && !upgrade, upgrade};
 }
@@ -5956,8 +5957,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
     for (const auto* requested : {"disabled", "veryfast", "medium", "veryslow", "placebo"}) {
         require(settings.setExportEncodingPreset(QString::fromLatin1(requested)),
                 "set export preset");
-        const bool upgrade =
-            QByteArrayView(requested) == "veryslow" || QByteArrayView(requested) == "placebo";
+        const bool upgrade = QByteArrayView(requested) != "disabled";
         const bool dismiss = QByteArrayView(requested) == "placebo";
         const int before = renderStarts.load();
         QApplication::clipboard()->setText(QStringLiteral("pending"));
@@ -5976,7 +5976,7 @@ void recordingExportPresetLifecycle(const QString& directory) {
         recordingToolbarButton("Copy recording")->click();
         if (upgrade) {
             require(QTest::qWaitFor([&] { return renderStarts > before; }),
-                    "higher preset starts one render");
+                    "an enabled export preset starts one render");
             auto* modal =
                 controller.findChild<AdModal*>(QStringLiteral("screenRecordingRenderModal"));
             require(modal && modal->isOpen(), "full MP4 upgrade uses the rendering dialog");
@@ -7797,11 +7797,26 @@ void recordingChooseAtExportTests(const QString& directory) {
                     clipExports == beforeExports + 6,
                 "a skipped upgrade delivers the original path");
             clipExportReusesSource = false;
+            const QString keptFile = output.filePath(QStringLiteral("kept-original.mp4"));
+            save->click();
+            require(QTest::qWaitFor([&] { return saveDialog() != nullptr; }),
+                    "Save asks where to deliver the retained recording");
+            saveDialog()->selectFile(keptFile);
+            QMetaObject::invokeMethod(saveDialog(), "accept", Qt::DirectConnection);
+            require(
+                QTest::qWaitFor([&] { return save->isEnabled() && QFileInfo::exists(keptFile); }),
+                "Save delivers the verified original after Copy");
+            QFile kept(keptFile), capture(clipPath);
+            require(kept.open(QIODevice::ReadOnly) && capture.open(QIODevice::ReadOnly) &&
+                        kept.readAll() == capture.readAll() && clipExports == beforeExports + 6,
+                    "the same preset reuses the size and quality comparison for Save");
+            require(settings.setExportEncodingPreset(QStringLiteral("medium")),
+                    "select a preset with no completed comparison");
             copy->click();
             require(
                 QTest::qWaitFor([&] { return copy->isEnabled() && copiedPath() != clipPath; }) &&
                     clipExports == beforeExports + 7,
-                "a skipped upgrade does not cache the original as an encoded result");
+                "a different preset performs its own comparison");
             for (const auto* animation : {"gif", "apng", "webp"}) {
                 format->setCurrentValue(QString::fromLatin1(animation));
                 require(!volume->isEnabled() && !area->audioOnly(),

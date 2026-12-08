@@ -4362,6 +4362,10 @@
             <translation>Rapidly drag a pinned window back and forth to show hidden pinned windows in the current group, or hide the other pinned windows when none are hidden</translation>
         </message>
         <message>
+            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
+            <translation>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</translation>
+        </message>
+        <message>
             <source>Real-time</source>
             <translation>Real-time</translation>
         </message>
@@ -5768,10 +5772,6 @@
         <message>
             <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
             <translation>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</translation>
-        </message>
-        <message>
-            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
-            <translation>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>

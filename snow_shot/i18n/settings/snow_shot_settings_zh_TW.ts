@@ -4362,6 +4362,10 @@
             <translation>快速來回拖曳固定到螢幕的視窗，以顯示目前群組中已隱藏的固定到螢幕視窗；如果沒有隱藏的視窗，則隱藏其他固定到螢幕視窗</translation>
         </message>
         <message>
+            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
+            <translation>重新編碼 MP4 影片以節省空間。匯出完整的 SDR 錄影時，「極致壓縮」可以嘗試多種位元率，在保留畫面細節的同時縮小檔案</translation>
+        </message>
+        <message>
             <source>Real-time</source>
             <translation>即時</translation>
         </message>
@@ -5768,10 +5772,6 @@
         <message>
             <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
             <translation>在可用時使用 GPU 加速。加速不可用時，辨識將使用 CPU</translation>
-        </message>
-        <message>
-            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
-            <translation>匯出 MP4 時使用壓縮程度較高的預設。停用時使用錄製預設</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>

@@ -138,6 +138,7 @@ class RecordingTrimSession final : public QObject {
     QString m_outputPath;
     snow_shot::storage::ScreenshotExportContext m_exportContext;
     QList<PublishedClip> m_publishedClips;
+    QList<std::shared_ptr<SnowRecordingClipExportPlan>> m_plansKeepingOriginal;
     std::optional<ExportRequest> m_request;
     bool m_deferred = false;
     bool m_busy = true;

@@ -4362,6 +4362,10 @@
             <translation>Быстро двигать закреплённое окно туда-сюда, чтобы показать скрытые закреплённые окна текущей группы или скрыть остальные, если скрытых нет</translation>
         </message>
         <message>
+            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
+            <translation>Перекодировать видео MP4 для экономии места. При экспорте полной записи в SDR режим «Максимальное сжатие» может попробовать несколько значений битрейта, чтобы уменьшить размер файла и сохранить детали изображения</translation>
+        </message>
+        <message>
             <source>Real-time</source>
             <translation>В реальном времени</translation>
         </message>
@@ -5768,10 +5772,6 @@
         <message>
             <source>Use GPU acceleration when available. Recognition uses the CPU while acceleration is unavailable</source>
             <translation>Использовать ускорение GPU, когда оно доступно. Без ускорения распознавание выполняется на CPU</translation>
-        </message>
-        <message>
-            <source>Use a higher compression preset for MP4 exports. Disabled uses the recording preset</source>
-            <translation>Использовать более высокую степень сжатия при экспорте MP4. Если отключено, используется предустановка записи</translation>
         </message>
         <message>
             <source>Use an HTTP proxy for HTTP and HTTPS requests, for example http://127.0.0.1:7890</source>
