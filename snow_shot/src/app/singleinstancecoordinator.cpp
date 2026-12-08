@@ -45,6 +45,19 @@ QString runtimeDirectory() {
     return QDir::cleanPath(path);
 }
 
+QString primaryLockPath(const QString& identity) {
+    return QDir(runtimeDirectory())
+        .filePath(QStringLiteral("snow-shot-") + identity + QStringLiteral(".lock"));
+}
+
+std::unique_ptr<QLockFile> makePrimaryLock(const QString& path) {
+    if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+        return {};
+    auto lock = std::make_unique<QLockFile>(path);
+    lock->setStaleLockTime(0);
+    return lock;
+}
+
 QByteArray requestPayload(const QStringList& arguments, const QString& requestId,
                           int protocolVersion) {
     QJsonArray argumentArray;
@@ -82,20 +95,27 @@ bool writeFrame(QLocalSocket& socket, const QByteArray& frame,
 }
 } // namespace
 
-SingleInstanceCoordinator::SingleInstanceCoordinator(QObject* parent) : QObject(parent) {
+SingleInstanceCoordinator::SingleInstanceCoordinator(QObject* parent)
+    : SingleInstanceCoordinator({}, parent) {}
+
+SingleInstanceCoordinator::SingleInstanceCoordinator(std::unique_ptr<QLockFile> reservation,
+                                                     QObject* parent)
+    : QObject(parent), m_lock(std::move(reservation)) {
     const QString identity = instanceIdentity();
     m_legacyServerName = QStringLiteral("snow-shot-") + identity;
     m_receiptServerName = m_legacyServerName + QStringLiteral("-v2");
-    m_lockFilePath =
-        QDir(runtimeDirectory())
-            .filePath(QStringLiteral("snow-shot-") + identity + QStringLiteral(".lock"));
+    m_lockFilePath = primaryLockPath(identity);
 }
 
 SingleInstanceCoordinator::~SingleInstanceCoordinator() {
     stopAcceptingLaunchRequests();
-    if (m_primary && m_lock != nullptr) {
-        m_lock->unlock();
-    }
+}
+
+std::unique_ptr<QLockFile> SingleInstanceCoordinator::reservePrimaryLock() {
+    auto lock = makePrimaryLock(primaryLockPath(instanceIdentity()));
+    if (!lock || !lock->tryLock(0))
+        return {};
+    return lock;
 }
 
 SingleInstanceResult
@@ -104,12 +124,12 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
     if (m_primary) {
         return {SingleInstanceOutcome::Primary, {}};
     }
-    if (!QDir().mkpath(QFileInfo(m_lockFilePath).absolutePath())) {
+    if (!m_lock)
+        m_lock = makePrimaryLock(m_lockFilePath);
+    if (!m_lock) {
         return {SingleInstanceOutcome::Failed,
                 QStringLiteral("The single-instance runtime directory is unavailable")};
     }
-    m_lock = std::make_unique<QLockFile>(m_lockFilePath);
-    m_lock->setStaleLockTime(0);
     const QString requestId = QUuid::createUuid().toString(QUuid::Id128);
     const int forwardTimeoutMilliseconds = std::max(1, forwardingTimeoutMilliseconds);
     QElapsedTimer timer;
@@ -117,7 +137,8 @@ SingleInstanceCoordinator::acquireOrForward(const QStringList& arguments,
     QString forwardError;
     bool receiptRequired = false;
     do {
-        if (m_lock->tryLock(0) || (m_lock->removeStaleLockFile() && m_lock->tryLock(0))) {
+        if (m_lock->isLocked() || m_lock->tryLock(0) ||
+            (m_lock->removeStaleLockFile() && m_lock->tryLock(0))) {
             QString error;
             if (!startServer(&error)) {
                 m_lock->unlock();

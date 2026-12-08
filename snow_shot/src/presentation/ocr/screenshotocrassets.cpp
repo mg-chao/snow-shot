@@ -44,6 +44,7 @@
 
 namespace {
 constexpr auto kManifestName = "asset-manifest.json";
+constexpr auto kV6OnlyWindowsRuntime = "1.5.4";
 #if defined(Q_OS_MACOS) && defined(Q_PROCESSOR_ARM_64)
 constexpr auto kPlatform = "macos-arm64";
 #elif defined(Q_OS_MACOS) && defined(Q_PROCESSOR_X86_64)
@@ -256,8 +257,11 @@ std::optional<Descriptor> loadDescriptor(const QString& root, QString* error) {
                                   .arg(result.runtimeVersion, QString::fromLatin1(kPlatform));
     const bool currentRuntime =
         result.runtimeVersion == QLatin1StringView(snow_shot::ocr::protocol::kRuntimeVersion);
-    // The published Windows archive still supports the general-purpose V6 models.
-    const bool legacyRuntime = !result.bundled && result.runtimeVersion == QStringLiteral("1.5.4");
+    // The previous Windows workers speak protocol 8. Only 1.5.4 lacks language-specific models.
+    const bool legacyRuntime =
+        !result.bundled && (result.runtimeVersion == QStringLiteral("1.5.6") ||
+                            result.runtimeVersion == QStringLiteral("1.5.5") ||
+                            result.runtimeVersion == QLatin1StringView(kV6OnlyWindowsRuntime));
     if (rootObject.value(QStringLiteral("schema")).toInt() != (result.bundled ? 3 : 2) ||
         (!currentRuntime && !legacyRuntime) || result.platform != QString::fromLatin1(kPlatform) ||
         rootObject.value(QStringLiteral("default_model")).toString() != QStringLiteral("small")) {
@@ -962,8 +966,7 @@ class ScreenshotOcrAssets::Impl final {
             return false;
         }
         if (!model->paragraph && screenshotOcrModelIsLanguageSpecific(model->type) &&
-            descriptor->runtimeVersion !=
-                QLatin1StringView(snow_shot::ocr::protocol::kRuntimeVersion)) {
+            descriptor->runtimeVersion == QLatin1StringView(kV6OnlyWindowsRuntime)) {
             *error = QStringLiteral("ocr_model_requires_new_runtime");
             return false;
         }

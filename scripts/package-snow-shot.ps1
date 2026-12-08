@@ -426,14 +426,13 @@ if (-not (Test-Path -LiteralPath $ocrAssetManifestPath -PathType Leaf)) {
     throw "A trusted $($windowsTarget.Platform) OCR manifest is required. Prepare the native runtime, then pass -OcrRuntimeArchive or commit its generated manifest."
 }
 $trustedOcrAssets = Get-Content -LiteralPath $ocrAssetManifestPath -Raw | ConvertFrom-Json
-$ocrWorkerPackage = Get-Content -LiteralPath (Join-Path $repoRoot 'snow-crates/crates/snow-ocr-process/Cargo.toml') -Raw
-if ($ocrWorkerPackage -cnotmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"\s*$' -or
-    $trustedOcrAssets.runtime.version -cne $Matches[1]) {
-    throw 'The pinned OCR runtime must match the worker package version. Prepare the native runtime and pin its verified manifest before packaging.'
-}
+# Application packages use the published runtime, whose version can lag the local worker source.
 if ($trustedOcrAssets.schema -ne 2 -or $trustedOcrAssets.default_model -cne 'small' -or
     ($trustedOcrAssets.models.type -join ',') -cne 'extra_small,small,medium,russian_v5,korean_v5') {
     throw 'The trusted OCR assets must describe all five recognition models.'
+}
+if ($trustedOcrAssets.runtime.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+    throw 'The pinned OCR runtime version is invalid.'
 }
 if (-not $SkipBuild) {
     $configureArguments = @(Get-SnowConfigureArguments -Preset $releasePreset `
@@ -1040,7 +1039,7 @@ function Assert-ZipMatchesFileManifest {
 $runtimeWork = Join-Path $artifactRoot "snow-ocr-runtime-$ocrRuntimeVersion"
 Reset-ReleaseDirectory -Path $runtimeWork
 $runtimeArchivePath = Join-Path $buildDirectory $ocrRuntimeArchiveName
-if ($pinnedRuntime.version -cne $ocrRuntimeVersion -or $pinnedRuntime.platform -cne $ocrPlatform -or
+if ($pinnedRuntime.platform -cne $ocrPlatform -or
     $pinnedRuntime.archive.url -cne $ocrRuntimeUrl -or $pinnedRuntime.archive.name -cne $ocrRuntimeArchiveName) {
     throw 'The release OCR runtime identity differs from the checked-in manifest.'
 }

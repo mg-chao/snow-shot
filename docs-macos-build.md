@@ -850,13 +850,17 @@ macOS diagnostics use the shared rotating JSON log service and a bundled Crashpa
 handler. The handler captures native faults, stack overflow, fatal Qt errors,
 C++ termination, and Rust panics. The OCR worker inherits the Mach exception
 handler and adds its own role, session, and operation breadcrumbs. Reports stay
-local; automatic uploads are disabled. Daily log export includes crash summaries,
-while binary dumps remain in the `crashes` database under the selected log directory.
+local and automatic uploads are disabled. Daily log export includes the crashed
+process role and originating session when present in the dump. Binary dumps live
+in the `crashes` database under the selected log directory.
 Permission transitions and display geometry/scaling changes are recorded without
 hardware serial numbers or captured content.
-Fatal/terminate/panic paths also write bounded emergency evidence independently
-of the asynchronous log queue. Forced termination and power loss may leave only
-the prior logs and an unexpected-session-termination marker.
+Fatal errors and panics write emergency records independently of the asynchronous
+log queue. The main process also records `SIGTERM`, `SIGINT`, and `SIGHUP`, as well
+as common fault signals when Crashpad fails to initialize. OCR exit logs retain the
+native signal and distinguish unrequested termination from cancellation. For a
+main-process `SIGKILL` or power loss, the next launch can recover the interrupted
+session and its last persisted event.
 
 Packaging builds `snow-shot-diagnostics-symbols`, placing UUID-matched application
 and OCR worker dSYMs under `build/<preset>/symbols/`. Archive these beside each

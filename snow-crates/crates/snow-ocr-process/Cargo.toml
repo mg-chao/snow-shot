@@ -1,6 +1,6 @@
 [package]
 name = "snow-ocr-process"
-version = "1.5.5"
+version = "1.5.7"
 edition = "2024"
 license.workspace = true
 

@@ -8,6 +8,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -22,6 +23,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <array>
+#include <csignal>
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -231,14 +233,16 @@ void allocatorPolicyAppliesOnlyToTheOcrChild() {
         QByteArray output;
         bool finished = false;
         snow_shot::ocr::ScreenshotOcrTransport transport(
-            &receiver,
-            {[](qint64) {}, [&](QByteArray chunk) { output += chunk; }, [](QByteArray) {},
-             [&](int code, QProcess::ExitStatus status) {
-                 require(code == 0 && status == QProcess::NormalExit,
-                         "the child environment probe must exit successfully");
-                 finished = true;
-             },
-             [](QString, QString) { require(false, "the child environment probe must launch"); }});
+            &receiver, {[](qint64) {}, [&](QByteArray chunk) { output += chunk; },
+                        [&](int code, QProcess::ExitStatus status) {
+                            require(code == 0 && status == QProcess::NormalExit,
+                                    "the child environment probe must exit successfully");
+                            finished = true;
+                        },
+                        [](QString stage, QString, QJsonObject) {
+                            require(stage != QStringLiteral("start_failed"),
+                                    "the child environment probe must launch");
+                        }});
         ScreenshotOcrResolvedAssets assets;
         assets.processPath = QStringLiteral("/usr/bin/env");
         assets.runtimeDirectory = QDir::tempPath();
@@ -332,6 +336,24 @@ int runOcrLifecycleChild() {
             return 3;
         if (kind == 1) {
             event("start");
+            if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_EARLY_EXIT")) {
+                if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_FATAL_EXIT")) {
+                    const QByteArray oversized(9000, 'x');
+                    std::fputs("private oversized diagnostic ", stderr);
+                    std::fwrite(oversized.constData(), 1, static_cast<size_t>(oversized.size()),
+                                stderr);
+                    std::fputs(" private partial diagnostic\n", stderr);
+                }
+                std::fputs("snow.diagnostics: crash capture registration failed\n", stderr);
+                if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_FATAL_EXIT"))
+                    std::fputs("snow.diagnostics: fatal cpp.terminate", stderr);
+                std::fflush(stderr);
+#ifdef Q_OS_UNIX
+                if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_SIGNAL_EXIT"))
+                    std::raise(SIGKILL);
+#endif
+                return qEnvironmentVariableIntValue("SNOW_TEST_OCR_EARLY_EXIT");
+            }
             const auto crashPath = QFileInfo(qEnvironmentVariable("SNOW_TEST_OCR_LIFECYCLE_MARKER"))
                                        .dir()
                                        .filePath(QStringLiteral("crash"));
@@ -349,9 +371,10 @@ int runOcrLifecycleChild() {
             QByteArray ready;
             QDataStream output(&ready, QIODevice::WriteOnly);
             output.setByteOrder(QDataStream::LittleEndian);
-            output << quint8(1) << quint32(0) << quint32(5);
-            output.writeRawData("1.5.5", 5);
-            output << quint32(8);
+            const QByteArray runtimeVersion(snow_shot::ocr::protocol::kRuntimeVersion);
+            output << quint8(1) << quint32(0) << quint32(runtimeVersion.size());
+            output.writeRawData(runtimeVersion.constData(), runtimeVersion.size());
+            output << quint32(snow_shot::ocr::protocol::kProtocolVersion);
             reply(2, 0, ready);
         } else if (kind == 19) {
             event("acceleration " + payload.toHex());
@@ -368,6 +391,13 @@ int runOcrLifecycleChild() {
             }
         } else if (kind == 8) {
             event("prepare " + payload.toHex());
+            if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_CLOSE_INPUT")) {
+                std::fclose(stdin);
+                reply(9, token, QByteArray(1, '\1'));
+                // The parent must detect the failed write while the child is still alive.
+                QEventLoop().exec();
+                return 0;
+            }
             if (qEnvironmentVariableIsSet("SNOW_TEST_OCR_PREPARE_HOLD")) {
                 const auto gate = QFileInfo(qEnvironmentVariable("SNOW_TEST_OCR_LIFECYCLE_MARKER"))
                                       .dir()
@@ -1220,6 +1250,7 @@ void ocrProcessLifecycleTests() {
     qunsetenv("SNOW_TEST_OCR_LIFECYCLE_COMPLETE");
     {
         qputenv("SNOW_TEST_OCR_OLD_PROTOCOL", "1");
+        const auto initialExits = processExits().size();
         ScreenshotOcrRecognitionService service(options);
         QObject receiver;
         QImage image(8, 8, QImage::Format_RGBA8888);
@@ -1230,6 +1261,12 @@ void ocrProcessLifecycleTests() {
             [&](ScreenshotOcrRecognitionResult result) { rejected = !result.error.isEmpty(); });
         require(waitUntil([&] { return rejected; }),
                 "protocol 7 workers must be rejected explicitly");
+        require(waitUntil([&] { return processExits().size() == initialExits + 1; }),
+                "retiring an incompatible worker must retain its final exit");
+        const auto fields = processExits().back().value(QStringLiteral("fields")).toObject();
+        require(fields.value(QStringLiteral("outcome")) == QStringLiteral("failed") &&
+                    fields.value(QStringLiteral("reason")) == QStringLiteral("failure_cleanup"),
+                "tearing down a failed protocol must record a failure cleanup");
         qunsetenv("SNOW_TEST_OCR_OLD_PROTOCOL");
     }
     qputenv("SNOW_TEST_OCR_TEXT_COLOR", "1");
@@ -1270,6 +1307,126 @@ void ocrProcessLifecycleTests() {
     }
     qunsetenv("SNOW_TEST_OCR_TEXT_COLOR");
     qunsetenv("SNOW_TEST_OCR_LIFECYCLE_COMPLETE");
+    struct EarlyExit {
+        int code;
+        bool fatal = false;
+        bool signaled = false;
+        bool noDump = false;
+    };
+    const EarlyExit earlyExits[] = {
+        {0},
+        {42},
+        {42, true},
+#ifdef Q_OS_UNIX
+        {SIGKILL, false, true},
+#elif defined(Q_OS_WIN)
+        {static_cast<int>(0xffff7001u), false, false, true},
+#endif
+    };
+    for (const auto [code, fatal, signaled, noDump] : earlyExits) {
+        qputenv("SNOW_TEST_OCR_EARLY_EXIT", QByteArray::number(code));
+        if (fatal)
+            qputenv("SNOW_TEST_OCR_FATAL_EXIT", "1");
+        if (signaled)
+            qputenv("SNOW_TEST_OCR_SIGNAL_EXIT", "1");
+        const auto initialExits = processExits().size();
+        const auto failureEvent = QStringLiteral("ocr.process_failed");
+        const auto captureEvent = QStringLiteral("ocr.crash_capture");
+        const auto fatalEvent = QStringLiteral("ocr.process_fatal");
+        const auto stderrEvent = QStringLiteral("ocr.stderr");
+        const auto oversizedEvent = QStringLiteral("ocr.stderr_oversized");
+        const auto initialFailures = recordsFor(failureEvent).size();
+        const auto initialCapture = recordsFor(captureEvent).size();
+        const auto initialFatal = recordsFor(fatalEvent).size();
+        const auto initialStderr = recordsFor(stderrEvent).size();
+        const auto initialOversized = recordsFor(oversizedEvent).size();
+        ScreenshotOcrRecognitionService service(options);
+        QObject receiver;
+        QImage image(8, 8, QImage::Format_RGBA8888);
+        image.fill(Qt::white);
+        bool failed = false;
+        require(service.recognize({image, QRectF(0, 0, 8, 8)}, &receiver,
+                                  [&](auto result) { failed = !result.error.isEmpty(); }) != 0 &&
+                    waitUntil([&] { return failed; }),
+                "a worker that exits before its handshake must fail recognition");
+        const auto exits = processExits();
+        require(exits.size() == initialExits + 1, "each worker exit must be logged once");
+        const auto exit = exits.back();
+        const auto fields = exit.value(QStringLiteral("fields")).toObject();
+        const auto pid = fields.value(QStringLiteral("child_pid")).toInteger();
+        const auto outcome = signaled          ? QStringLiteral("terminated")
+                             : fatal || noDump ? QStringLiteral("crashed")
+                             : code == 0       ? QStringLiteral("unexpected_exit")
+                                               : QStringLiteral("failed");
+        require(exit.value(QStringLiteral("level")) == (fatal || signaled || noDump
+                                                            ? QStringLiteral("ERROR")
+                                                            : QStringLiteral("WARN")) &&
+                    fields.value(QStringLiteral("status")) ==
+                        (signaled ? QStringLiteral("crash_exit") : QStringLiteral("normal_exit")) &&
+                    fields.value(QStringLiteral("exit_code")).toInt(-1) == code &&
+                    fields.value(QStringLiteral("outcome")) == outcome && pid > 0 &&
+                    !fields.value(QStringLiteral("version")).toString().isEmpty(),
+                "unexpected exits must retain severity, native status, exit code and identity");
+        if (signaled) {
+            require(fields.value(QStringLiteral("exit_signal")).toInt() == code,
+                    "a forced OCR termination preserves the native signal");
+            qunsetenv("SNOW_TEST_OCR_SIGNAL_EXIT");
+        }
+        if (noDump)
+            require(fields.value(QStringLiteral("native_exit_reason")) ==
+                        QStringLiteral("crashpad_no_dump"),
+                    "a failed Crashpad dump preserves its exit reason");
+        const auto failures = recordsFor(failureEvent);
+        require(failures.size() == initialFailures + 1 &&
+                    failures.back()
+                            .value(QStringLiteral("fields"))
+                            .toObject()
+                            .value(QStringLiteral("status")) == QStringLiteral("starting"),
+                "an early exit must indicate that the worker was still starting");
+        const auto captures = recordsFor(captureEvent);
+        const auto fatals = recordsFor(fatalEvent);
+        require(captures.size() == initialCapture + 1 &&
+                    fatals.size() == initialFatal + (fatal ? 1 : 0),
+                "the worker must relay each diagnostic marker once");
+        const auto capture = captures.back().value(QStringLiteral("fields")).toObject();
+        require(capture.value(QStringLiteral("status")) == QStringLiteral("failed") &&
+                    capture.value(QStringLiteral("child_pid")).toInteger() == pid,
+                "capture registration failure must be correlated with the child exit");
+        if (fatal) {
+            const auto marker = fatals.back().value(QStringLiteral("fields")).toObject();
+            require(marker.value(QStringLiteral("reason")) == QStringLiteral("cpp.terminate") &&
+                        marker.value(QStringLiteral("child_pid")).toInteger() == pid,
+                    "a final fatal marker without a newline must survive a normal-status exit");
+            require(recordsFor(stderrEvent).size() == initialStderr &&
+                        recordsFor(oversizedEvent).size() == initialOversized + 1,
+                    "an oversized diagnostic line must be discarded before relaying later lines");
+            qunsetenv("SNOW_TEST_OCR_FATAL_EXIT");
+        }
+    }
+    qunsetenv("SNOW_TEST_OCR_EARLY_EXIT");
+    {
+        qputenv("SNOW_TEST_OCR_CLOSE_INPUT", "1");
+        const auto failureEvent = QStringLiteral("ocr.process_failed");
+        const auto initialFailures = recordsFor(failureEvent).size();
+        ScreenshotOcrRecognitionService service(options);
+        QObject receiver;
+        QImage image(8, 8, QImage::Format_RGBA8888);
+        image.fill(Qt::white);
+        bool failed = false;
+        require(service.recognize({image, QRectF(0, 0, 8, 8)}, &receiver,
+                                  [&](auto result) { failed = !result.error.isEmpty(); }) != 0 &&
+                    waitUntil([&] { return failed; }),
+                "a broken command pipe must fail pending recognition");
+        const auto failures = recordsFor(failureEvent);
+        require(failures.size() == initialFailures + 1,
+                "the broken pipe must produce one process failure");
+        const auto fields = failures.back().value(QStringLiteral("fields")).toObject();
+        require(fields.value(QStringLiteral("stage")) == QStringLiteral("write_error") &&
+                    fields.value(QStringLiteral("status")) == QStringLiteral("ready") &&
+                    !failures.back().value(QStringLiteral("message")).toString().isEmpty(),
+                "the command pipe failure must preserve the stage and operating system error");
+        qunsetenv("SNOW_TEST_OCR_CLOSE_INPUT");
+    }
     processStartFailuresRetainSystemError();
     diagnostics.shutdown();
     qunsetenv("SNOW_TEST_OCR_LIFECYCLE_CHILD");

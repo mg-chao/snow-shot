@@ -2,24 +2,24 @@
   "schema": 2,
   "default_model": "small",
   "runtime": {
-    "version": "1.5.5",
+    "version": "1.5.6",
     "platform": "windows-arm64",
     "archive": {
-      "name": "snow-ocr-runtime-1.5.5-windows-arm64.zip",
-      "size": 8879515,
-      "sha256": "19b2858c5ae5c729decc15b1505191cb7dcbba92271d7f20a6e0150234487e37",
-      "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/runtime/1.5.5/windows-arm64/snow-ocr-runtime-1.5.5-windows-arm64.zip"
+      "name": "snow-ocr-runtime-1.5.6-windows-arm64.zip",
+      "size": 8879763,
+      "sha256": "08e7fc37545ffd96cc88009e497554d7a28bc40a6d26bce8e076cbb211f7f65e",
+      "url": "https://www.modelscope.cn/models/mgchao/SnowShotOCR/resolve/master/runtime/1.5.6/windows-arm64/snow-ocr-runtime-1.5.6-windows-arm64.zip"
     },
     "files": [
       {
-        "name": "snow-ocr-process-1.5.5-windows-arm64.exe",
-        "size": 11493376,
-        "sha256": "c20c7ec86af8e41fb7eb639008c9b11fcf812e321578136479e8329a6a84068b"
+        "name": "snow-ocr-process-1.5.6-windows-arm64.exe",
+        "size": 11494912,
+        "sha256": "6d3fcd7b5649fa6dff7c96d1b56a2011e8ab727d9d2dbeb0fbc63e48357f8032"
       },
       {
         "name": "runtime-manifest.json",
         "size": 296,
-        "sha256": "3d64a8f72b8e915f6a6dc67a89d9d58d00d03db085819b6d385b1dcc8d51c3ab"
+        "sha256": "1dc37cf1df37762e1eb915d17bfe168320a3e791cb8d722bcb8bf14f88ab1f89"
       }
     ]
   },

@@ -3,7 +3,9 @@
 
 #include <QCoreApplication>
 #include <QFileInfo>
+#include <QHash>
 #include <QFile>
+#include <QRegularExpression>
 #include <QTimeZone>
 
 #include <QtEndian>
@@ -34,9 +36,91 @@ QString qtPath(const base::FilePath& path) {
 #endif
 }
 
+QByteArray readDumpBytes(QFile& file, qint64 offset, qint64 size) {
+    if (offset <= 0 || size <= 0 || size > file.size() - offset || !file.seek(offset))
+        return {};
+    return file.read(size);
+}
+
+QByteArray readLocation(QFile& file, const char* descriptor, quint32 limit) {
+    const auto size = qFromLittleEndian<quint32>(descriptor);
+    const auto offset = qFromLittleEndian<quint32>(descriptor + 4);
+    return size <= limit ? readDumpBytes(file, offset, size) : QByteArray{};
+}
+
+QByteArray readAnnotationString(QFile& file, const char* reference) {
+    const qint64 offset = qFromLittleEndian<quint32>(reference);
+    const auto header = readDumpBytes(file, offset, 4);
+    if (header.size() != 4)
+        return {};
+    const auto size = qFromLittleEndian<quint32>(header.constData());
+    return size <= 128 ? readDumpBytes(file, offset + 4, size) : QByteArray{};
+}
+
+QJsonObject readSnowAnnotations(QFile& file, const QByteArray& dictionary) {
+    if (dictionary.size() < 4)
+        return {};
+    const char* data = dictionary.constData();
+    const auto count = qFromLittleEndian<quint32>(data);
+    if (count > static_cast<quint32>((dictionary.size() - 4) / 8))
+        return {};
+
+    QJsonObject fields;
+    bool snowProduct = false;
+    for (quint32 index = 0; index < count; ++index) {
+        const char* entry = data + 4 + index * 8;
+        const auto key = readAnnotationString(file, entry);
+        if (key != "product" && key != "role" && key != "session" && key != "phase")
+            continue;
+        const auto value = readAnnotationString(file, entry + 4);
+        if (key == "product") {
+            snowProduct = value == "Snow Shot" || value == "Snow Shot Mini";
+        } else if (key == "role") {
+            if (value == "application" || value == "ocr" || value == "updater")
+                fields.insert(QStringLiteral("process_role"), QString::fromLatin1(value));
+        } else if (key == "session") {
+            static const QRegularExpression sessionId(QStringLiteral("\\A[a-fA-F0-9]{32}\\z"));
+            const auto session = QString::fromLatin1(value);
+            if (sessionId.match(session).hasMatch())
+                fields.insert(QStringLiteral("crash_session"), session);
+        } else if (value == "service" || value == "transaction_state" || value == "launch" ||
+                   value == "broker") {
+            fields.insert(QStringLiteral("stage"), QString::fromLatin1(value));
+        }
+    }
+    return snowProduct && fields.contains(QStringLiteral("process_role")) ? fields : QJsonObject{};
+}
+
+QJsonObject crashpadContext(QFile& file, quint32 offset, quint32 size) {
+    // Snow's simple annotations belong to the module that registered the Crashpad client.
+    // Read the version-1 prefix of MinidumpCrashpadInfo and its module links.
+    const auto stream = size >= 52 ? readDumpBytes(file, offset, 52) : QByteArray{};
+    if (stream.size() != 52 || qFromLittleEndian<quint32>(stream.constData()) == 0)
+        return {};
+    const auto modules = readLocation(file, stream.constData() + 44, 4 + 128 * 12);
+    if (modules.size() < 4)
+        return {};
+    const auto count = qFromLittleEndian<quint32>(modules.constData());
+    if (count > static_cast<quint32>((modules.size() - 4) / 12))
+        return {};
+    for (quint32 index = 0; index < count; ++index) {
+        const auto module = readLocation(file, modules.constData() + 8 + index * 12, 256);
+        if (module.size() < 20 || qFromLittleEndian<quint32>(module.constData()) == 0)
+            continue;
+        const auto annotations = readLocation(file, module.constData() + 12, 4 + 128 * 8);
+        const auto fields = readSnowAnnotations(file, annotations);
+        if (!fields.isEmpty())
+            return fields;
+    }
+    return {};
+}
+
 // Minidumps use the same little-endian wire format on Windows and macOS.
 // Read bounded fields rather than host SDK structs (whose layout is platform-specific).
-QJsonObject exceptionContext(const QString& path) {
+QJsonObject dumpContext(const QString& path) {
+    const QFileInfo info(path);
+    if (!info.isFile() || info.isSymLink())
+        return {};
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
         return {};
@@ -49,32 +133,49 @@ QJsonObject exceptionContext(const QString& path) {
     if (count > 1024 ||
         static_cast<quint64>(offset) + count * 12ULL > static_cast<quint64>(file.size()))
         return {};
+    QJsonObject context;
     for (quint32 index = 0; index < count; ++index) {
         if (!file.seek(static_cast<qint64>(offset) + index * 12LL))
-            return {};
+            break;
         const QByteArray directory = file.read(12);
         if (directory.size() != 12)
-            return {};
+            break;
         bytes = reinterpret_cast<const uchar*>(directory.constData());
-        if (qFromLittleEndian<quint32>(bytes) != 6) // ExceptionStream
-            continue;
+        const quint32 type = qFromLittleEndian<quint32>(bytes);
         const quint32 size = qFromLittleEndian<quint32>(bytes + 4);
         const quint32 rva = qFromLittleEndian<quint32>(bytes + 8);
-        if (size < 168 || static_cast<quint64>(rva) + size > static_cast<quint64>(file.size()) ||
-            !file.seek(rva))
-            return {};
-        const QByteArray exception = file.read(32);
-        if (exception.size() != 32)
-            return {};
-        bytes = reinterpret_cast<const uchar*>(exception.constData());
-        return {
-            {QStringLiteral("exception_code"),
-             QStringLiteral("0x%1").arg(qFromLittleEndian<quint32>(bytes + 8), 8, 16, u'0')},
-            {QStringLiteral("exception_address"),
-             QStringLiteral("0x%1").arg(qFromLittleEndian<quint64>(bytes + 24), 0, 16)},
-            {QStringLiteral("thread_id"), static_cast<qint64>(qFromLittleEndian<quint32>(bytes))}};
+        if (static_cast<quint64>(rva) + size > static_cast<quint64>(file.size()) || !file.seek(rva))
+            continue;
+        if (type == 6 && size >= 168) { // ExceptionStream
+            const QByteArray exception = file.read(32);
+            if (exception.size() != 32)
+                continue;
+            bytes = reinterpret_cast<const uchar*>(exception.constData());
+            context.insert(
+                QStringLiteral("exception_code"),
+                QStringLiteral("0x%1").arg(qFromLittleEndian<quint32>(bytes + 8), 8, 16, u'0'));
+            context.insert(
+                QStringLiteral("exception_address"),
+                QStringLiteral("0x%1").arg(qFromLittleEndian<quint64>(bytes + 24), 0, 16));
+            context.insert(QStringLiteral("thread_id"),
+                           static_cast<qint64>(qFromLittleEndian<quint32>(bytes)));
+        } else if (type == 15 && size >= 12) { // MiscInfoStream, MINIDUMP_MISC_INFO
+            const QByteArray misc = file.read(12);
+            if (misc.size() != 12)
+                continue;
+            bytes = reinterpret_cast<const uchar*>(misc.constData());
+            if (qFromLittleEndian<quint32>(bytes) >= 12 &&
+                (qFromLittleEndian<quint32>(bytes + 4) & 1) != 0) { // MINIDUMP_MISC1_PROCESS_ID
+                context.insert(QStringLiteral("process_id"),
+                               static_cast<qint64>(qFromLittleEndian<quint32>(bytes + 8)));
+            }
+        } else if (type == 0x43500001) { // MinidumpCrashpadInfo
+            const auto fields = crashpadContext(file, rva, size);
+            for (auto field = fields.begin(); field != fields.end(); ++field)
+                context.insert(field.key(), field.value());
+        }
     }
-    return {};
+    return context;
 }
 #endif
 class LocalCrashCollector final : public CrashCollector {
@@ -87,6 +188,7 @@ class LocalCrashCollector final : public CrashCollector {
         const bool capture = !handler.isEmpty() || !session.isEmpty();
         const QString registered = capture ? QString::fromUtf8(snow_diag_database()) : QString();
         m_directory = registered.isEmpty() ? directory : registered;
+        m_contexts.clear();
         m_database = crashpad::CrashReportDatabase::Initialize(nativePath(m_directory));
         if (!m_database || !m_database->GetSettings()->SetUploadsEnabled(false)) {
             *error = QString::fromUtf8(QT_TRANSLATE_NOOP(
@@ -125,13 +227,20 @@ class LocalCrashCollector final : public CrashCollector {
         m_database->GetPendingReports(&reports);
         m_database->GetCompletedReports(&completed);
         reports.insert(reports.end(), completed.begin(), completed.end());
+        // A completed dump is immutable. Keep only entries still present in the database.
+        QHash<QString, QJsonObject> contexts;
         for (const auto& report : reports) {
-            result.push_back({QString::fromStdString(report.uuid.ToString()),
-                              qtPath(report.file_path),
+            const auto id = QString::fromStdString(report.uuid.ToString());
+            const auto path = qtPath(report.file_path);
+            const auto cached = m_contexts.constFind(id);
+            const auto context = cached == m_contexts.cend() ? dumpContext(path) : cached.value();
+            if (!context.isEmpty())
+                contexts.insert(id, context);
+            result.push_back({id, path,
                               QDateTime::fromSecsSinceEpoch(report.creation_time, QTimeZone::UTC),
-                              static_cast<qint64>(report.total_size),
-                              exceptionContext(qtPath(report.file_path))});
+                              static_cast<qint64>(report.total_size), context});
         }
+        m_contexts.swap(contexts);
 #endif
         return result;
     }
@@ -171,6 +280,7 @@ class LocalCrashCollector final : public CrashCollector {
     QString m_directory;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     std::unique_ptr<crashpad::CrashReportDatabase> m_database;
+    QHash<QString, QJsonObject> m_contexts;
 #endif
 };
 } // namespace

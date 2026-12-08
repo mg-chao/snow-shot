@@ -1,11 +1,15 @@
 #include "snow_shot/proxyconfiguration.h"
 #include "snow_shot/app/edition.h"
+#include "snow_shot/diagnostics/diagnostics.h"
+#include "snow_shot/diagnostics/processdiagnostics.h"
 #include "snow_shot/update/updateservice.h"
 #include "snow_shot/update/relaunchintent.h"
 #include "snow_shot/app/distribution.h"
 
+#include <QAbstractEventDispatcher>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFileInfo>
 #include <QHash>
@@ -15,6 +19,7 @@
 #include <QLoggingCategory>
 #include <QProcess>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QSet>
 #include <QThread>
 #include <QTimer>
@@ -24,7 +29,8 @@ namespace snow_shot::update {
 namespace {
 constexpr int kProtocolVersion = 2;
 constexpr qsizetype kMaximumFrameBytes = kMaximumUpdateFrameBytes;
-constexpr qsizetype kMaximumDiagnosticBytes = 8 * 1024;
+constexpr qsizetype kMaximumDiagnosticBytes = diagnostics::ChildDiagnosticLines::maximumBytes;
+const auto kDiagnosticsCategory = QStringLiteral("snow_shot.update");
 
 QJsonObject progressTexts() {
     return {
@@ -80,6 +86,13 @@ QString translatedError(const QJsonObject& object) {
                             : QCoreApplication::translate("UpdateErrors", source.constData());
 }
 
+QJsonObject errorFields(const QJsonObject& error) {
+    static const QRegularExpression identifier(QStringLiteral("\\A[a-z0-9_]{1,80}\\z"));
+    const auto code = error.value(QStringLiteral("code")).toString();
+    return identifier.match(code).hasMatch() ? QJsonObject{{QStringLiteral("code"), code}}
+                                             : QJsonObject{};
+}
+
 enum class Operation { None, Probe, Check, Download, Apply };
 enum class Trigger { Startup, Periodic, User, PolicyChange };
 enum class Lifecycle { Stopped, Starting, Running, ExpectedExit };
@@ -133,9 +146,9 @@ int operationPriority(Operation operation) {
 
 struct UpdateService::Impl {
     Impl(UpdateService& owner, Options value)
-        : q(owner), options(std::move(value)), process(&owner), handshakeTimeout(&owner),
-          scheduleTimer(&owner) {
-        process.setProcessChannelMode(QProcess::SeparateChannels);
+        : q(owner), options(std::move(value)), process(new QProcess(&owner)),
+          handshakeTimeout(&owner), scheduleTimer(&owner) {
+        process->setProcessChannelMode(QProcess::SeparateChannels);
         handshakeTimeout.setSingleShot(true);
         handshakeTimeout.setInterval(10000);
         scheduleTimer.setSingleShot(true);
@@ -146,31 +159,45 @@ struct UpdateService::Impl {
         });
         QObject::connect(&handshakeTimeout, &QTimer::timeout, &q, [this] {
             if (!handshakeComplete) {
+                const QPointer<UpdateService> lifetime(&q);
+                logProcessEvent(QtWarningMsg, QStringLiteral("updater.handshake_timeout"));
                 stopProcess();
-                unavailable(QCoreApplication::translate(
-                    "UpdateErrors", "Could not contact the update coordinator"));
+                if (lifetime) {
+                    unavailable(QCoreApplication::translate(
+                        "UpdateErrors", "Could not contact the update coordinator"));
+                }
             }
         });
-        QObject::connect(&process, &QProcess::readyReadStandardOutput, &q,
+        QObject::connect(process, &QProcess::started, &q, [this] {
+            childPid = process->processId();
+            logProcessEvent(QtInfoMsg, QStringLiteral("updater.process_start"));
+        });
+        QObject::connect(process, &QProcess::readyReadStandardOutput, &q,
                          [this] { readProtocol(); });
-        QObject::connect(&process, &QProcess::readyReadStandardError, &q,
+        QObject::connect(process, &QProcess::readyReadStandardError, &q,
                          [this] { readDiagnostics(); });
         QObject::connect(
-            &process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &q,
+            process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), &q,
             [this](int exitCode, QProcess::ExitStatus exitStatus) {
                 const QPointer<UpdateService> lifetime(&q);
-                readDiagnostics();
+                readDiagnostics(true);
                 readProtocol();
                 if (!lifetime)
                     return;
                 if (!stdoutBuffer.isEmpty() && !preserveStatusOnExit) {
-                    protocolFailure();
+                    protocolFailure(
+                        QCoreApplication::translate(
+                            "UpdateErrors", "The update service protocol message is invalid"),
+                        QStringLiteral("incomplete_message"));
+                    if (!lifetime)
+                        return;
                 }
                 const Operation finishedOperation = activeOperation;
                 const Trigger finishedTrigger = activeTrigger;
                 const bool intentional = stopping || handoffCommittedReported ||
                                          preserveStatusOnExit ||
                                          lifecycle == Lifecycle::ExpectedExit;
+                recordExit(exitCode, exitStatus, intentional);
                 handshakeTimeout.stop();
                 handshakeComplete = false;
                 stdoutBuffer.clear();
@@ -180,8 +207,6 @@ struct UpdateService::Impl {
                     launchPending();
                     return;
                 }
-                qWarning().noquote()
-                    << "Snow Shot updater service exited unexpectedly" << exitCode << exitStatus;
                 if (status.state == UpdateState::Checking ||
                     status.state == UpdateState::Downloading ||
                     status.state == UpdateState::Verifying ||
@@ -192,71 +217,123 @@ struct UpdateService::Impl {
                     unavailable(QCoreApplication::translate(
                         "UpdateErrors", "Could not contact the update coordinator"));
                 }
+                if (!lifetime)
+                    return;
                 activeOperation = Operation::None;
-                if (finishedOperation == Operation::Probe) {
-                    scheduleTimer.stop();
-                    automaticCheckDue = false;
-                    if (pendingTrigger != Trigger::User) {
-                        pendingOperation = Operation::None;
-                    }
-                }
-                if (finishedOperation == Operation::Check &&
-                    (finishedTrigger == Trigger::Startup || finishedTrigger == Trigger::Periodic)) {
-                    armAutomaticInterval();
-                }
-                queueDueAutomaticCheck();
+                scheduleAfterFailure(finishedOperation, finishedTrigger);
                 launchPending();
             });
-        QObject::connect(&process, &QProcess::errorOccurred, &q, [this](QProcess::ProcessError) {
-            if (!stopping && !preserveStatusOnExit && process.state() == QProcess::NotRunning &&
-                !handshakeComplete) {
+        QObject::connect(
+            process, &QProcess::errorOccurred, &q, [this](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) {
+                    if (error != QProcess::Crashed && !parentStoppedProcess && !stopping) {
+                        logProcessEvent(QtWarningMsg, QStringLiteral("updater.process_error"),
+                                        {{QStringLiteral("code"), static_cast<int>(error)}});
+                    }
+                    return;
+                }
+                logProcessEvent(
+                    QtWarningMsg, QStringLiteral("updater.process_start_failed"),
+                    {{QStringLiteral("code"), static_cast<int>(error)},
+                     {QStringLiteral("program_exists"), QFileInfo(process->program()).isFile()},
+                     {QStringLiteral("working_directory_exists"),
+                      QFileInfo(process->workingDirectory()).isDir()}});
+                if (stopping || preserveStatusOnExit)
+                    return;
+
+                const QPointer<UpdateService> lifetime(&q);
+                handshakeTimeout.stop();
                 const Operation failedOperation = activeOperation;
                 const Trigger failedTrigger = activeTrigger;
                 lifecycle = Lifecycle::Stopped;
                 unavailable(QCoreApplication::translate(
                     "UpdateErrors", "Could not launch the application update helper"));
+                if (!lifetime)
+                    return;
                 activeOperation = Operation::None;
-                if (failedOperation == Operation::Probe) {
-                    scheduleTimer.stop();
-                    automaticCheckDue = false;
-                    if (pendingTrigger != Trigger::User) {
-                        pendingOperation = Operation::None;
-                    }
-                }
-                if (failedOperation == Operation::Check &&
-                    (failedTrigger == Trigger::Startup || failedTrigger == Trigger::Periodic)) {
-                    armAutomaticInterval();
-                }
-                queueDueAutomaticCheck();
+                scheduleAfterFailure(failedOperation, failedTrigger);
                 launchPending();
-            }
-        });
+            });
     }
 
     ~Impl() {
         stopping = true;
-        if (process.state() == QProcess::NotRunning) {
-            return;
-        }
-        if (handshakeComplete) {
+        if (process->state() == QProcess::Starting)
+            process->waitForStarted(250);
+        if (!childPid)
+            childPid = process->processId();
+        if (process->state() != QProcess::NotRunning && handshakeComplete) {
+            // Teardown never dispatches protocol failures or observer callbacks.
             send(QStringLiteral("shutdown"));
-            if (process.waitForFinished(250)) {
-                return;
+            process->waitForFinished(250);
+        }
+        if (process->state() != QProcess::NotRunning) {
+            parentStoppedProcess = true;
+            process->terminate();
+            if (!process->waitForFinished(250) && process->state() != QProcess::NotRunning) {
+                process->kill();
+                process->waitForFinished(1000);
             }
         }
-        process.terminate();
-        if (!process.waitForFinished(250)) {
-            process.kill();
-            process.waitForFinished(250);
+        if (!exitRecorded && childPid && process->state() == QProcess::NotRunning) {
+            readDiagnostics(true);
+            recordExit(process->exitCode(), process->exitStatus(), true);
         }
+        // An observer can destroy the service from a QProcess signal. Let the sender unwind.
+        process->setParent(QAbstractEventDispatcher::instance());
+        process->deleteLater();
+    }
+
+    void recordExit(int code, QProcess::ExitStatus exitStatus, bool expected) {
+        if (exitRecorded)
+            return;
+        exitRecorded = true;
+        auto fields = diagnostics::childExitFields(code, exitStatus);
+        if (!fatalReason.isEmpty())
+            fields.insert(QStringLiteral("reason"), fatalReason);
+        QString outcome;
+        QtMsgType level = QtWarningMsg;
+        switch (
+            diagnostics::classifyChildExit(code, exitStatus, fatalReason, parentStoppedProcess)) {
+        case diagnostics::ChildExit::Crash:
+        case diagnostics::ChildExit::Terminated:
+            outcome = QStringLiteral("crash");
+            level = QtCriticalMsg;
+            break;
+        case diagnostics::ChildExit::StoppedByParent:
+            outcome = QStringLiteral("stopped_by_parent");
+            level = QtInfoMsg;
+            break;
+        case diagnostics::ChildExit::Nonzero:
+            outcome = QStringLiteral("nonzero_exit");
+            break;
+        case diagnostics::ChildExit::Clean:
+            outcome =
+                expected ? QStringLiteral("expected_exit") : QStringLiteral("unexpected_exit");
+            level = expected ? QtInfoMsg : QtWarningMsg;
+            break;
+        }
+        fields.insert(QStringLiteral("outcome"), outcome);
+        logProcessEvent(level, QStringLiteral("updater.process_exit"), fields);
+        if (level != QtInfoMsg)
+            diagnostics::DiagnosticsService::instance().requestMaintenance();
     }
 
     QString executablePath() const {
-#ifdef Q_OS_MACOS
         return QDir(options.applicationDirectory).filePath(app::edition::updaterName());
-#else
-        return QDir(options.applicationDirectory).filePath(app::edition::updaterName());
-#endif
+    }
+
+    void logProcessEvent(QtMsgType level, const QString& event, QJsonObject fields = {},
+                         const QString& message = {}) const {
+        fields.insert(QStringLiteral("operation"), operationName(activeOperation));
+        fields.insert(QStringLiteral("stage"), handshakeComplete ? QStringLiteral("operation")
+                                                                 : QStringLiteral("handshake"));
+        if (childPid > 0)
+            fields.insert(QStringLiteral("child_pid"), childPid);
+        if (processTime.isValid())
+            fields.insert(QStringLiteral("duration_ms"), processTime.elapsed());
+        diagnostics::DiagnosticsService::instance().record(level, kDiagnosticsCategory, event,
+                                                           message, fields);
     }
 
     bool automaticEnabled() const {
@@ -304,7 +381,9 @@ struct UpdateService::Impl {
             emit q.operationFinished(operationName(operation), QStringLiteral("unsupported"));
             return;
         }
-        if (process.state() != QProcess::NotRunning || lifecycle != Lifecycle::Stopped) {
+        // A completion observer can request a retry while the failed operation is still owned.
+        if (process->state() != QProcess::NotRunning || lifecycle != Lifecycle::Stopped ||
+            activeOperation != Operation::None) {
             if (operationPriority(operation) > operationPriority(pendingOperation) ||
                 (operation == pendingOperation && trigger == Trigger::User)) {
                 pendingOperation = operation;
@@ -322,7 +401,7 @@ struct UpdateService::Impl {
     }
 
     void launchPending() {
-        if (stopping || process.state() != QProcess::NotRunning ||
+        if (stopping || process->state() != QProcess::NotRunning ||
             pendingOperation == Operation::None) {
             return;
         }
@@ -333,6 +412,7 @@ struct UpdateService::Impl {
     }
 
     void completeOperation(const QString& outcome) {
+        const QPointer<UpdateService> lifetime(&q);
         if (outcome == u"success" && mode == u"check" &&
             (activeOperation == Operation::Probe ||
              (activeOperation == Operation::Check && activeTrigger != Trigger::User)) &&
@@ -340,6 +420,8 @@ struct UpdateService::Impl {
             announcedVersion != status.version) {
             announcedVersion = status.version;
             emit q.automaticUpdateAvailable(status.version);
+            if (!lifetime)
+                return;
         }
         if (activeOperation == Operation::Probe && status.state == UpdateState::Unavailable) {
             scheduleTimer.stop();
@@ -349,6 +431,8 @@ struct UpdateService::Impl {
             }
         }
         notifyReady();
+        if (!lifetime)
+            return;
         if (activeOperation == Operation::Check &&
             (activeTrigger == Trigger::Startup || activeTrigger == Trigger::Periodic)) {
             armAutomaticInterval();
@@ -384,7 +468,7 @@ struct UpdateService::Impl {
     }
 
     void spawn() {
-        if (process.state() != QProcess::NotRunning) {
+        if (process->state() != QProcess::NotRunning) {
             return;
         }
         stopping = false;
@@ -401,7 +485,12 @@ struct UpdateService::Impl {
         pendingRelaunchRequestIds.clear();
         handoffCommittedReported = false;
         stdoutBuffer.clear();
-        stderrBuffer.clear();
+        stderrLines = {};
+        fatalReason.clear();
+        reportedFailureCode.reset();
+        exitRecorded = false;
+        parentStoppedProcess = false;
+        childPid = 0;
         QStringList arguments{
             QStringLiteral("--service"),
             QStringLiteral("--target"),
@@ -418,22 +507,26 @@ struct UpdateService::Impl {
         if (options.allowLocalHttp) {
             arguments.append(QStringLiteral("--allow-local-http"));
         }
-        process.setProgram(executablePath());
-        process.setArguments(arguments);
-        process.setWorkingDirectory(options.root);
-        process.start(QIODevice::ReadWrite);
+        process->setProgram(executablePath());
+        process->setArguments(arguments);
+        process->setWorkingDirectory(options.root);
+        process->setProcessEnvironment(
+            diagnostics::DiagnosticsService::instance().childProcessEnvironment());
+        processTime.start();
         handshakeTimeout.start();
+        process->start(QIODevice::ReadWrite);
     }
 
     void stopProcess() {
-        if (process.state() != QProcess::NotRunning) {
-            process.kill();
-            process.waitForFinished(500);
+        if (process->state() != QProcess::NotRunning) {
+            parentStoppedProcess = true;
+            process->kill();
+            process->waitForFinished(500);
         }
     }
 
     quint64 send(const QString& command, QJsonObject payload = {}) {
-        if (!handshakeComplete || process.state() != QProcess::Running) {
+        if (!handshakeComplete || process->state() != QProcess::Running) {
             return 0;
         }
         const quint64 requestId = nextRequestId++;
@@ -446,7 +539,10 @@ struct UpdateService::Impl {
             return 0;
         }
         frame.append('\n');
-        if (process.write(frame) != frame.size()) {
+        if (process->write(frame) != frame.size()) {
+            if (stopping)
+                return 0;
+            logProcessEvent(QtWarningMsg, QStringLiteral("updater.protocol_write_failed"));
             fail(QCoreApplication::translate("UpdateErrors", "Could not send updater status"));
             return 0;
         }
@@ -465,17 +561,24 @@ struct UpdateService::Impl {
 
     void readProtocol() {
         const QPointer<UpdateService> lifetime(&q);
-        stdoutBuffer.append(process.readAllStandardOutput());
+        const auto data = process->readAllStandardOutput();
+        if (preserveStatusOnExit)
+            return;
+        stdoutBuffer.append(data);
         if (stdoutBuffer.size() > kMaximumFrameBytes && !stdoutBuffer.contains('\n')) {
-            protocolFailure(QCoreApplication::translate(
-                "UpdateErrors", "The update service sent an oversized protocol message"));
+            protocolFailure(
+                QCoreApplication::translate(
+                    "UpdateErrors", "The update service sent an oversized protocol message"),
+                QStringLiteral("oversized_message"));
             return;
         }
         qsizetype newline = -1;
         while ((newline = stdoutBuffer.indexOf('\n')) >= 0) {
             if (newline > kMaximumFrameBytes) {
-                protocolFailure(QCoreApplication::translate(
-                    "UpdateErrors", "The update service sent an oversized protocol message"));
+                protocolFailure(
+                    QCoreApplication::translate(
+                        "UpdateErrors", "The update service sent an oversized protocol message"),
+                    QStringLiteral("oversized_message"));
                 return;
             }
             QByteArray frame = stdoutBuffer.left(newline);
@@ -490,40 +593,54 @@ struct UpdateService::Impl {
                 return;
             }
             handleEvent(document.object());
-            if (!lifetime)
+            if (!lifetime || preserveStatusOnExit)
                 return;
         }
         if (stdoutBuffer.size() > kMaximumFrameBytes) {
-            protocolFailure(QCoreApplication::translate(
-                "UpdateErrors", "The update service sent an oversized protocol message"));
+            protocolFailure(
+                QCoreApplication::translate(
+                    "UpdateErrors", "The update service sent an oversized protocol message"),
+                QStringLiteral("oversized_message"));
         }
     }
 
-    void readDiagnostics() {
-        stderrBuffer.append(process.readAllStandardError());
-        if (stderrBuffer.size() > kMaximumDiagnosticBytes && !stderrBuffer.contains('\n')) {
-            qWarning().noquote() << "snow-shot-updater:"
-                                 << QString::fromUtf8(stderrBuffer.left(kMaximumDiagnosticBytes));
-            stderrBuffer.clear();
-        }
-        qsizetype newline = -1;
-        while ((newline = stderrBuffer.indexOf('\n')) >= 0) {
-            QByteArray line = stderrBuffer.left(newline);
-            stderrBuffer.remove(0, newline + 1);
-            if (line.endsWith('\r')) {
-                line.chop(1);
-            }
-            if (!line.isEmpty()) {
-                qWarning().noquote() << "snow-shot-updater:"
-                                     << QString::fromUtf8(line.left(kMaximumDiagnosticBytes));
-            }
-        }
+    void readDiagnostics(bool finished = false) {
+        stderrLines.consume(
+            process->readAllStandardError(), finished,
+            [this](const QByteArray& line, bool oversized) {
+                if (oversized) {
+                    logProcessEvent(QtWarningMsg, QStringLiteral("updater.stderr_oversized"));
+                    return;
+                }
+                const QString message = QString::fromUtf8(line);
+                switch (diagnostics::childCrashMessage(message, &fatalReason)) {
+                case diagnostics::ChildCrashMessage::Registered:
+                    logProcessEvent(QtInfoMsg, QStringLiteral("updater.crash_capture"),
+                                    {{QStringLiteral("status"), QStringLiteral("registered")}});
+                    break;
+                case diagnostics::ChildCrashMessage::RegistrationFailed:
+                    logProcessEvent(QtWarningMsg, QStringLiteral("updater.crash_capture"),
+                                    {{QStringLiteral("status"), QStringLiteral("failed")}});
+                    break;
+                case diagnostics::ChildCrashMessage::Fatal:
+                    logProcessEvent(QtCriticalMsg, QStringLiteral("updater.process_fatal"),
+                                    {{QStringLiteral("reason"), fatalReason}});
+                    break;
+                case diagnostics::ChildCrashMessage::Other:
+                    if (!message.isEmpty())
+                        logProcessEvent(QtWarningMsg, QStringLiteral("updater.stderr"), {},
+                                        message);
+                    break;
+                }
+            });
     }
 
     void handleEvent(const QJsonObject& event) {
         if (event.value(QStringLiteral("protocol")).toInt(-1) != kProtocolVersion) {
-            protocolFailure(QCoreApplication::translate(
-                "UpdateErrors", "The update service protocol version is unsupported"));
+            protocolFailure(
+                QCoreApplication::translate("UpdateErrors",
+                                            "The update service protocol version is unsupported"),
+                QStringLiteral("unsupported_version"));
             return;
         }
         const QString type = event.value(QStringLiteral("type")).toString();
@@ -542,8 +659,9 @@ struct UpdateService::Impl {
             command.insert(QStringLiteral("trigger"), triggerName(activeTrigger));
             command.insert(QStringLiteral("systemProxy"), systemProxy);
             command.insert(QStringLiteral("httpProxy"), httpProxy);
+            const QPointer<UpdateService> lifetime(&q);
             send(QStringLiteral("execute"), command);
-            if (cancelWhenRunning) {
+            if (lifetime && cancelWhenRunning) {
                 cancelWhenRunning = false;
                 send(QStringLiteral("cancel"));
             }
@@ -562,8 +680,10 @@ struct UpdateService::Impl {
                 protocolFailure();
                 return;
             }
+            const QPointer<UpdateService> lifetime(&q);
             applyStatus(event.value(QStringLiteral("status")).toObject());
-            completeOperation(outcome);
+            if (lifetime && !preserveStatusOnExit)
+                completeOperation(outcome);
         } else if (type == u"handoff_ready") {
             const QPointer<UpdateService> lifetime(&q);
             bool proceed = false;
@@ -610,21 +730,9 @@ struct UpdateService::Impl {
             pendingHandoffRequestId = send(QStringLiteral("handoff_decision"), decision);
         } else if (type == u"fatal") {
             const auto error = event.value(QStringLiteral("error")).toObject();
-            fail(translatedError(error));
-            if (activeOperation == Operation::Probe) {
-                scheduleTimer.stop();
-                automaticCheckDue = false;
-                if (pendingTrigger != Trigger::User) {
-                    pendingOperation = Operation::None;
-                }
-            }
-            if (activeOperation == Operation::Check &&
-                (activeTrigger == Trigger::Startup || activeTrigger == Trigger::Periodic)) {
-                armAutomaticInterval();
-            }
-            queueDueAutomaticCheck();
-            preserveStatusOnExit = true;
-            stopProcess();
+            logProcessEvent(QtWarningMsg, QStringLiteral("updater.reported_fatal"),
+                            errorFields(error));
+            stopAfterFailure(translatedError(error));
         } else if (type != u"command_result") {
             protocolFailure();
         } else if (pendingHandoffRequestId != 0 &&
@@ -663,11 +771,21 @@ struct UpdateService::Impl {
             protocolFailure();
             return;
         }
+        const auto error = object.value(QStringLiteral("error")).toObject();
+        if (state == UpdateState::Failed) {
+            const auto fields = errorFields(error);
+            const auto code = fields.value(QStringLiteral("code")).toString();
+            if (!reportedFailureCode || (!code.isEmpty() && *reportedFailureCode != code)) {
+                logProcessEvent(QtWarningMsg, QStringLiteral("updater.operation_failed"), fields);
+                reportedFailureCode = code;
+            }
+        } else {
+            reportedFailureCode.reset();
+        }
         status.state = state;
         status.version = object.value(QStringLiteral("version")).toString();
         status.received = object.value(QStringLiteral("received")).toVariant().toLongLong();
         status.total = object.value(QStringLiteral("total")).toVariant().toLongLong();
-        const auto error = object.value(QStringLiteral("error")).toObject();
         errorSource = error.value(QStringLiteral("message")).toString().toUtf8();
         status.error = translatedError(error);
         const QString detail = error.value(QStringLiteral("detail")).toString();
@@ -680,26 +798,38 @@ struct UpdateService::Impl {
     }
 
     void protocolFailure(const QString& error = QCoreApplication::translate(
-                             "UpdateErrors", "The update service protocol message is invalid")) {
-        if (handshakeComplete) {
-            fail(error);
-        } else {
-            unavailable(error);
-        }
+                             "UpdateErrors", "The update service protocol message is invalid"),
+                         const QString& reason = QStringLiteral("invalid_message")) {
+        logProcessEvent(QtWarningMsg, QStringLiteral("updater.protocol_failed"),
+                        {{QStringLiteral("reason"), reason}});
+        stopAfterFailure(error);
+    }
+
+    void stopAfterFailure(const QString& error) {
+        const QPointer<UpdateService> lifetime(&q);
         preserveStatusOnExit = true;
-        if (activeOperation == Operation::Probe) {
+        scheduleAfterFailure(activeOperation, activeTrigger);
+        if (handshakeComplete)
+            fail(error);
+        else
+            unavailable(error);
+        if (lifetime)
+            stopProcess();
+    }
+
+    void scheduleAfterFailure(Operation operation, Trigger trigger) {
+        if (operation == Operation::Probe) {
             scheduleTimer.stop();
             automaticCheckDue = false;
             if (pendingTrigger != Trigger::User) {
                 pendingOperation = Operation::None;
             }
         }
-        if (activeOperation == Operation::Check &&
-            (activeTrigger == Trigger::Startup || activeTrigger == Trigger::Periodic)) {
+        if (operation == Operation::Check &&
+            (trigger == Trigger::Startup || trigger == Trigger::Periodic)) {
             armAutomaticInterval();
         }
         queueDueAutomaticCheck();
-        stopProcess();
     }
 
     void reportCompletion(const QString& outcome) {
@@ -707,8 +837,10 @@ struct UpdateService::Impl {
             return;
         }
         operationFinishedReported = true;
+        const QPointer<UpdateService> lifetime(&q);
         setHandoffPending(false);
-        emit q.operationFinished(operationName(activeOperation), outcome);
+        if (lifetime)
+            emit q.operationFinished(operationName(activeOperation), outcome);
     }
 
     void setHandoffPending(bool pending) {
@@ -727,30 +859,40 @@ struct UpdateService::Impl {
     }
 
     void fail(const QString& error) {
+        const QPointer<UpdateService> lifetime(&q);
         errorSource.clear();
         status.state = UpdateState::Failed;
         status.error = error;
         emit q.statusChanged();
-        reportCompletion(QStringLiteral("failed"));
+        if (lifetime)
+            reportCompletion(QStringLiteral("failed"));
     }
 
     void unavailable(const QString& error) {
+        const QPointer<UpdateService> lifetime(&q);
         errorSource.clear();
         status.state = UpdateState::Unavailable;
         status.error = error;
         emit q.statusChanged();
-        reportCompletion(QStringLiteral("failed"));
+        if (lifetime)
+            reportCompletion(QStringLiteral("failed"));
     }
 
     UpdateService& q;
     Options options;
     const bool storeManaged = options.storeManaged.value_or(app::distribution::isStoreManaged());
-    QProcess process;
+    QProcess* const process;
     QTimer handshakeTimeout;
     QTimer scheduleTimer;
+    QElapsedTimer processTime;
+    qint64 childPid = 0;
     UpdateStatus status;
     QByteArray stdoutBuffer;
-    QByteArray stderrBuffer;
+    diagnostics::ChildDiagnosticLines stderrLines;
+    QString fatalReason;
+    std::optional<QString> reportedFailureCode;
+    bool exitRecorded = false;
+    bool parentStoppedProcess = false;
     QByteArray errorSource;
     QString mode = QStringLiteral("next_launch");
     QJsonObject progressAppearance;
@@ -793,9 +935,7 @@ UpdateService::~UpdateService() {
     // Reaping the helper can dispatch its last frames. Observers must not receive
     // callbacks from a service whose dependent application objects are tearing down.
     QObject::disconnect(this, nullptr, nullptr, nullptr);
-    QObject::disconnect(&m_impl->process, nullptr, this, nullptr);
-    m_impl->handoffApproval = [] { return false; };
-    m_impl->handoffValidation = [] { return false; };
+    QObject::disconnect(m_impl->process, nullptr, this, nullptr);
     m_impl.reset();
 }
 
@@ -852,7 +992,7 @@ bool UpdateService::managedByStore() const {
     return m_impl->storeManaged;
 }
 bool UpdateService::busy() const {
-    return m_impl->process.state() != QProcess::NotRunning ||
+    return m_impl->process->state() != QProcess::NotRunning ||
            m_impl->lifecycle != Lifecycle::Stopped || m_impl->pendingOperation != Operation::None;
 }
 

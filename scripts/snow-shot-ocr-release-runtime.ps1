@@ -1,4 +1,18 @@
 # Import an already published OCR runtime; application releases must not rebuild immutable assets.
+function Read-SnowOcrRuntimeManifest {
+    param([Parameter(Mandatory)][IO.Compression.ZipArchive]$Archive,
+        [Parameter(Mandatory)][string]$Platform)
+    $entry = $Archive.GetEntry('runtime-manifest.json')
+    if (-not $entry -or $entry.Length -le 0 -or $entry.Length -gt 1MB) { throw 'Missing or oversized OCR runtime manifest.' }
+    $reader = [IO.StreamReader]::new($entry.Open())
+    try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    if ($manifest.schema -ne 1 -or $manifest.platform -cne $Platform -or $manifest.protocol -ne 8 -or
+        $manifest.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+        throw 'The OCR runtime manifest has an unexpected platform, protocol, or version.'
+    }
+    return $manifest
+}
+
 function Expand-PinnedSnowOcrRuntime {
     [CmdletBinding()]
     param(
@@ -51,7 +65,14 @@ function Expand-PinnedSnowOcrRuntime {
                 finally { $input.Dispose() }
                 if ($actual -cne $file.sha256) { throw 'OCR archive entry hash mismatch.' }
             }
-            # No entry is written until the entire pinned archive inventory has passed.
+            $manifest = Read-SnowOcrRuntimeManifest -Archive $archive -Platform $Runtime.platform
+            $worker = $expected[$expectedNames[0]]
+            if ($manifest.version -cne $Runtime.version -or $manifest.files.Count -ne 1 -or
+                $manifest.files[0].name -cne $worker.name -or $manifest.files[0].size -ne $worker.size -or
+                $manifest.files[0].sha256 -cne $worker.sha256) {
+                throw 'The OCR runtime manifest differs from the pinned runtime version or worker.'
+            }
+            # Verify the inventory and protocol before writing any entries.
             foreach ($entry in $archive.Entries) {
                 $output = [IO.File]::Open((Join-Path $Destination $entry.FullName), [IO.FileMode]::CreateNew)
                 $input = $entry.Open()
@@ -103,14 +124,7 @@ function New-SnowOcrAssetManifest {
     $archivePathResolved = (Resolve-Path -LiteralPath $ArchivePath).Path
     $zip = [IO.Compression.ZipFile]::OpenRead($archivePathResolved)
     try {
-        $entry = $zip.GetEntry('runtime-manifest.json')
-        if (-not $entry -or $entry.Length -le 0 -or $entry.Length -gt 1MB) { throw 'Missing or oversized OCR runtime manifest.' }
-        $reader = [IO.StreamReader]::new($entry.Open())
-        try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-        if ($manifest.schema -ne 1 -or $manifest.platform -cne $platform -or $manifest.protocol -ne 8 -or
-            $manifest.version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-            throw 'The OCR runtime manifest has an unexpected platform, protocol, or version.'
-        }
+        $manifest = Read-SnowOcrRuntimeManifest -Archive $zip -Platform $platform
         $version = $manifest.version
         $names = @("snow-ocr-process-$version-$platform.exe", 'runtime-manifest.json')
         if ($zip.Entries.Count -ne 2 -or $manifest.files.Count -ne 1) { throw 'Unexpected OCR runtime inventory.' }
@@ -120,12 +134,6 @@ function New-SnowOcrAssetManifest {
             finally { $input.Dispose() }
             [ordered]@{ name = $_.FullName; size = $_.Length; sha256 = $hash }
         })
-        foreach ($name in $names[0]) {
-            $declared = @($manifest.files | Where-Object { $_.name -ceq $name })
-            $actual = @($files | Where-Object { $_.name -ceq $name })
-            if ($declared.Count -ne 1 -or $actual.Count -ne 1 -or $declared[0].size -ne $actual[0].size -or
-                $declared[0].sha256 -cne $actual[0].sha256) { throw 'OCR runtime files differ from their runtime manifest.' }
-        }
         $files = @($names | ForEach-Object {
             $name = $_
             $files | Where-Object { $_.name -ceq $name }

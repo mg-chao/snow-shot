@@ -12,19 +12,26 @@
 #include <QThread>
 #include <QtEndian>
 
+#include <array>
+#include <cerrno>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #ifdef Q_OS_WIN
 #include <Windows.h>
 #include <malloc.h>
+extern "C" int __cdecl _purecall();
 #else
 #include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 using namespace snow_shot::diagnostics;
 extern "C" void snow_test_rust_panic(void (*callback)(const unsigned char*, size_t));
 extern "C" void snow_test_ocr_initialize();
+extern "C" void snow_test_ocr_panic();
 namespace {
 void require(bool condition, const char* message) {
     if (!condition)
@@ -51,33 +58,152 @@ void* inaccessiblePage() {
     return page;
 #endif
 }
-int fixture(const QStringList& arguments) {
+QByteArray fatalEvent(const QString& kind) {
+    if (kind == QStringLiteral("fatal") || kind == QStringLiteral("early-fatal"))
+        return QByteArrayLiteral("qt.fatal");
+    if (kind == QStringLiteral("terminate") || kind == QStringLiteral("ocr-terminate") ||
+        kind == QStringLiteral("ocr-full-stderr"))
+        return QByteArrayLiteral("cpp.terminate");
+    if (kind == QStringLiteral("panic") || kind == QStringLiteral("ocr-panic"))
+        return QByteArrayLiteral("runtime.panic");
+#ifdef Q_OS_WIN
+    if (kind == QStringLiteral("abort") || kind == QStringLiteral("ocr-abort"))
+        return QByteArrayLiteral("runtime.abort");
+    if (kind == QStringLiteral("invalid-parameter") ||
+        kind == QStringLiteral("ocr-invalid-parameter"))
+        return QByteArrayLiteral("crt.invalid_parameter");
+    if (kind == QStringLiteral("purecall"))
+        return QByteArrayLiteral("crt.pure_virtual_call");
+    if (kind == QStringLiteral("unhandled-access"))
+        return QByteArrayLiteral("windows.exception.c0000005");
+#else
+    if (kind == QStringLiteral("unhandled-access"))
+        return QByteArrayLiteral("posix.signal.SIGBUS");
+#endif
+    return {};
+}
+
+QByteArray emergencyRecords(const QString& path) {
+    QByteArray result;
+    QDirIterator files(path, {QStringLiteral("emergency-*.log")}, QDir::Files,
+                       QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        QFile file(files.next());
+        require(file.open(QIODevice::ReadOnly), "emergency log readable");
+        result += file.readAll();
+    }
+    return result;
+}
+
+// Replace stderr after registration. Keep the read end open and undrained until the child dies.
+void fillStderrPipe() {
+#ifdef Q_OS_WIN
+    const QString name = QStringLiteral("\\\\.\\pipe\\snow-shot-full-stderr-") +
+                         QString::number(QCoreApplication::applicationPid());
+    const auto* path = reinterpret_cast<LPCWSTR>(name.utf16());
+    const HANDLE reader = CreateNamedPipeW(path, PIPE_ACCESS_INBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1,
+                                           0, 4096, 0, nullptr);
+    require(reader != INVALID_HANDLE_VALUE, "create backpressure pipe");
+    const HANDLE writer =
+        CreateFileW(path, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    require(writer != INVALID_HANDLE_VALUE &&
+                (ConnectNamedPipe(reader, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED),
+            "connect the overlapped stderr writer");
+    DWORD mode = PIPE_NOWAIT;
+    require(SetNamedPipeHandleState(writer, &mode, nullptr, nullptr), "set nonblocking writer");
+    static std::array<char, 512> bytes{};
+    static OVERLAPPED operation{};
+    operation.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    require(operation.hEvent != nullptr, "create the overlapped writer event");
+    DWORD written;
+    do {
+        require(WriteFile(writer, bytes.data(), static_cast<DWORD>(bytes.size()), nullptr,
+                          &operation) ||
+                    GetLastError() == ERROR_IO_PENDING,
+                "fill the stderr pipe");
+        require(GetOverlappedResultEx(writer, &operation, &written, 1000, FALSE),
+                "complete the pipe fill without a reader");
+    } while (written != 0);
+    CloseHandle(operation.hEvent);
+    mode = PIPE_WAIT;
+    require(SetNamedPipeHandleState(writer, &mode, nullptr, nullptr) &&
+                SetStdHandle(STD_ERROR_HANDLE, writer),
+            "install the full blocking stderr pipe");
+#else
+    std::array<char, 512> bytes{};
+    int pipeFds[2];
+    require(pipe(pipeFds) == 0, "create backpressure pipe");
+    const int writer = pipeFds[1];
+    const int flags = fcntl(writer, F_GETFL);
+    require(flags >= 0 && fcntl(writer, F_SETFL, flags | O_NONBLOCK) == 0,
+            "set nonblocking writer");
+    while (write(writer, bytes.data(), bytes.size()) > 0) {
+    }
+    while (write(writer, bytes.data(), 1) > 0) {
+    }
+    require(errno == EAGAIN && fcntl(writer, F_SETFL, flags) == 0 &&
+                dup2(writer, STDERR_FILENO) >= 0,
+            "install the full blocking stderr pipe");
+#endif
+}
+
+int fixture(const QStringList& arguments, bool captureEnabled = true) {
+    const QString kind = arguments.at(3);
 #ifdef Q_OS_WIN
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#else
+    if (kind == u"ignored-signal")
+        std::signal(SIGTERM, SIG_IGN);
 #endif
     DiagnosticsOptions options;
     options.directories = {arguments.at(2)};
-    options.handlerPath = QStringLiteral(SNOW_TEST_CRASHPAD_HANDLER);
+    options.handlerPath = captureEnabled
+                              ? QStringLiteral(SNOW_TEST_CRASHPAD_HANDLER)
+                              : QDir(arguments.at(2)).filePath(QStringLiteral("missing-handler"));
     options.mirrorToConsole = false;
+    snow_shot::diagnostics::DiagnosticsStartup startup(options);
+    if (kind == u"early-fatal") {
+        constexpr char breadcrumb[] = "crash.breadcrumb startup";
+        snow_diag_breadcrumb(breadcrumb, sizeof(breadcrumb) - 1);
+        QMessageLogger("private/source/startup_fixture.cpp", 42, "test")
+            .fatal("private fatal message");
+    }
     DiagnosticsService service;
-    require(service.initialize(options), "fixture logger starts");
-    require(service.status().crashCaptureAvailable, "fixture collector starts");
-    const QByteArray database = service.crashCaptureDirectory().toUtf8();
-    const QByteArray otherDatabase =
-        QDir(arguments.at(2)).filePath(QStringLiteral("other")).toUtf8();
-    require(snow_diag_start(SNOW_TEST_CRASHPAD_HANDLER, otherDatabase.constData(), "rejected",
-                            "test", "test") == 0 &&
-                QByteArray(snow_diag_database()) == database,
-            "native registration refuses to rebind an active crash database");
+    require(service.startPrepared(std::move(startup)), "fixture logger starts");
+    require(service.status().crashCaptureAvailable == captureEnabled, "fixture collector status");
+    if (captureEnabled) {
+        const QByteArray database = service.crashCaptureDirectory().toUtf8();
+        const QByteArray otherDatabase =
+            QDir(arguments.at(2)).filePath(QStringLiteral("other")).toUtf8();
+        require(snow_diag_start(SNOW_TEST_CRASHPAD_HANDLER, otherDatabase.constData(), "rejected",
+                                "test", "test") == 0 &&
+                    QByteArray(snow_diag_database()) == database,
+                "native registration refuses to rebind an active crash database");
+    }
     service.record(QtWarningMsg, QStringLiteral("test"), QStringLiteral("crash.breadcrumb"));
     require(service.flush(), "pre-crash flush");
-    const QString kind = arguments.at(3);
+#ifdef Q_OS_MACOS
+    if (kind == u"wait-for-signal") {
+        std::fputs("ready\n", stdout);
+        std::fflush(stdout);
+        return QCoreApplication::exec();
+    }
+    if (kind == u"ignored-signal")
+        return std::raise(SIGTERM);
+#endif
     if (kind == QStringLiteral("fatal"))
-        qFatal("intentional diagnostic test");
+        QMessageLogger("private/source/fatal_fixture.cpp", 42, "test")
+            .fatal("private fatal message");
     if (kind == QStringLiteral("abort"))
         std::abort();
     if (kind == QStringLiteral("terminate"))
         std::terminate();
+#ifdef Q_OS_WIN
+    if (kind == QStringLiteral("invalid-parameter"))
+        _invalid_parameter_noinfo_noreturn();
+    if (kind == QStringLiteral("purecall"))
+        _purecall();
+#endif
     if (kind == QStringLiteral("panic")) {
         snow_test_rust_panic(snow_diag_panic);
     }
@@ -94,16 +220,19 @@ int fixture(const QStringList& arguments) {
         require(child.readAllStandardOutput() == QByteArrayLiteral("IPC"),
                 "child diagnostics preserve stdout IPC");
         require(child.exitCode() != 0, "OCR crash terminates child");
+        const auto event = fatalEvent(kind);
+        if (!event.isEmpty()) {
+            const QByteArray errors = child.readAllStandardError();
+            require((kind == u"ocr-full-stderr" ||
+                     errors.contains("snow.diagnostics: fatal " + event)) &&
+                        !errors.contains("private panic payload"),
+                    "child reports a redacted fatal event on stderr");
+        }
         return 4;
     }
-    if (kind == QStringLiteral("stack")) {
-#ifdef Q_OS_WIN
-        ULONG guarantee = 64 * 1024;
-        SetThreadStackGuarantee(&guarantee);
-#endif
+    if (kind == QStringLiteral("stack"))
         exhaustStack(0);
-    }
-    if (kind == QStringLiteral("access")) {
+    if (kind == QStringLiteral("access") || kind == QStringLiteral("unhandled-access")) {
         void* allocation = inaccessiblePage();
         *static_cast<volatile char*>(allocation) = 1;
     }
@@ -178,6 +307,163 @@ void verifyFailedStartup() {
             "failed native startup remains safe on subsequent initialization");
 }
 
+#ifdef SNOW_TEST_UPDATER_EXECUTABLE
+int updaterFixture(const QString& directory, const QString& executable, bool expectPanicDump) {
+    DiagnosticsOptions options;
+    options.directories = {directory};
+    options.handlerPath = QStringLiteral(SNOW_TEST_CRASHPAD_HANDLER);
+    options.mirrorToConsole = false;
+    DiagnosticsService service;
+    require(service.initialize(options) && service.status().crashCaptureAvailable,
+            "updater fixture starts its parent collector");
+    QProcess child;
+    child.setProcessEnvironment(service.childProcessEnvironment());
+    child.start(executable,
+                {QStringLiteral("--transaction-state"), QStringLiteral("--target"), directory});
+    require(child.waitForFinished(15000) && child.exitCode() == 0 &&
+                child.readAllStandardOutput().trimmed() == "clean" &&
+                child.readAllStandardError().contains("snow.diagnostics: crash capture registered"),
+            "the installed updater attaches and preserves the transaction reply");
+
+    // Rust's Unicode argument iterator encounters this invalid Windows UTF-16 argument after
+    // native registration. Exercise the production panic path without adding a crash switch.
+    child.start(executable, {QStringLiteral("--transaction-state"), QStringLiteral("--target"),
+                             QString(1, QChar(0xD800))});
+    require(child.waitForStarted(5000), "start real updater panic fixture");
+    const auto pid = child.processId();
+    require(child.waitForFinished(15000) && child.exitCode() != 0 &&
+                child.readAllStandardOutput().isEmpty(),
+            "the real updater exits on a panic without writing protocol data");
+    const auto error = child.readAllStandardError();
+    require(error.contains("snow.diagnostics: crash capture registered") &&
+                error.contains("updater.runtime_panic") && !error.contains("OsString"),
+            "the real updater keeps only redacted panic context");
+    auto collector = makeCrashCollector();
+    QString collectorError;
+    require(collector->initialize(service.crashCaptureDirectory(), {}, {}, &collectorError),
+            "open the database shared with the updater");
+    const auto reports = collector->reports();
+    if (expectPanicDump) {
+        require(error.contains("snow.diagnostics: fatal runtime.panic") && reports.size() == 1 &&
+                    reports.front().context.value(QStringLiteral("process_id")).toInteger() == pid,
+                "the production updater produces one dump in the parent database");
+        const auto context = reports.front().context;
+        require(context.value(QStringLiteral("process_role")) == QStringLiteral("updater") &&
+                    context.value(QStringLiteral("crash_session")) == service.status().sessionId &&
+                    context.value(QStringLiteral("stage")) == QStringLiteral("transaction_state"),
+                "the updater summary identifies its role, phase and parent session");
+        QFile dump(reports.front().path);
+        require(dump.open(QIODevice::ReadOnly) && dump.readAll().contains("transaction_state"),
+                "the updater dump identifies the active phase");
+    } else {
+        require(reports.isEmpty(), "an unwinding updater keeps its normal panic exit behavior");
+    }
+    return 0;
+}
+
+void verifyUpdaterAttachment() {
+    QTemporaryDir directory;
+    QProcess process;
+    process.start(QCoreApplication::applicationFilePath(),
+                  {QStringLiteral("--updater-fixture"), directory.path()});
+    require(process.waitForFinished(40000), "real updater diagnostics fixture finishes");
+    if (process.exitCode() != 0)
+        std::fputs(process.readAllStandardError().constData(), stderr);
+    require(process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+            "real updater diagnostics fixture passes");
+}
+#endif
+
+void verifyFallbackFatal(const QString& kind, bool child) {
+    QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
+                            QStringLiteral("/snow-diag-XXXXXX"));
+    QProcess process;
+    if (child) {
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("SNOW_SHOT_CRASHPAD_PIPE"), QString());
+        environment.insert(QStringLiteral("SNOW_SHOT_DIAGNOSTICS_SESSION"),
+                           QStringLiteral("fallback-ocr-test"));
+        process.setProcessEnvironment(environment);
+        process.start(QCoreApplication::applicationFilePath(),
+                      {QStringLiteral("--ocr-fixture"), kind});
+    } else {
+        process.start(QCoreApplication::applicationFilePath(),
+                      {QStringLiteral("--no-collector-fixture"), directory.path(), kind});
+    }
+    require(process.waitForStarted(5000) && process.waitForFinished(15000) &&
+                (process.exitCode() != 0 || process.exitStatus() == QProcess::CrashExit),
+            "runtime failure terminates when no collector is available");
+    const QByteArray records =
+        child ? process.readAllStandardError() : emergencyRecords(directory.path());
+    auto event = fatalEvent(kind);
+#ifdef Q_OS_MACOS
+    if (kind == u"abort") {
+        event = QByteArrayLiteral("posix.signal.SIGABRT");
+        require(process.exitStatus() == QProcess::CrashExit && process.exitCode() == SIGABRT,
+                "abort retains its native exit status with fallback enabled");
+    } else if (kind == u"unhandled-access") {
+        const int signal = process.exitCode();
+        require(process.exitStatus() == QProcess::CrashExit &&
+                    (signal == SIGBUS || signal == SIGSEGV),
+                "the access fault keeps its native signal with fallback enabled");
+        if (signal == SIGSEGV)
+            event = QByteArrayLiteral("posix.signal.SIGSEGV");
+    } else if (!child) {
+        require(records.count("\"level\":\"FATAL\"") == 1,
+                "explicit fatal callbacks and the abort signal leave one record");
+    }
+#endif
+    require(!event.isEmpty() && records.contains(event) &&
+                !records.contains("private panic payload"),
+            "fallback preserves a redacted fatal event");
+    if (child) {
+        require(records.contains("crash capture registration failed") &&
+                    records.contains("snow.diagnostics: fatal " + event) &&
+                    process.readAllStandardOutput() == QByteArrayLiteral("IPC"),
+                "child fallback reports stderr diagnostics and preserves stdout IPC");
+    }
+}
+
+#ifdef Q_OS_MACOS
+void verifyExternalTermination() {
+    QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
+                            QStringLiteral("/snow-diag-XXXXXX"));
+    QProcess process;
+    process.start(
+        QCoreApplication::applicationFilePath(),
+        {QStringLiteral("--fixture"), directory.path(), QStringLiteral("wait-for-signal")});
+    require(process.waitForStarted(5000) && process.waitForReadyRead(5000) &&
+                process.readAllStandardOutput().trimmed() == "ready",
+            "fixture is ready to receive a termination signal with Crashpad running");
+    const qint64 pid = process.processId();
+    process.terminate();
+    require(process.waitForFinished(15000) && process.exitStatus() == QProcess::CrashExit &&
+                process.exitCode() == SIGTERM,
+            "logging preserves the operating system's termination behavior");
+
+    DiagnosticsService recovery;
+    DiagnosticsOptions options;
+    options.directories = {directory.path()};
+    options.enableCrashCapture = false;
+    options.installMessageHandler = false;
+    require(recovery.initialize(options) && recovery.flush(), "recover the terminated session");
+    QFile log(recovery.status().currentFile);
+    require(log.open(QIODevice::ReadOnly), "read the recovered termination reason");
+    const QByteArray records = log.readAll();
+    require(records.contains("\"last_fatal_event\":\"posix.signal.SIGTERM\"") &&
+                records.contains("\"last_fatal_time\":") &&
+                records.contains("\"previous_pid\":" + QByteArray::number(pid)),
+            "recovery correlates the termination signal and time with the ended session");
+
+    process.start(QCoreApplication::applicationFilePath(),
+                  {QStringLiteral("--no-collector-fixture"), directory.path(),
+                   QStringLiteral("ignored-signal")});
+    require(process.waitForStarted(5000) && process.waitForFinished(15000) &&
+                process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
+            "a previously ignored signal stays ignored");
+}
+#endif
+
 void verifyCrash(const QString& kind) {
     std::fprintf(stderr, "Testing crash fixture: %s\n", qPrintable(kind));
     QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
@@ -186,6 +472,7 @@ void verifyCrash(const QString& kind) {
     process.start(QCoreApplication::applicationFilePath(),
                   {QStringLiteral("--fixture"), directory.path(), kind});
     require(process.waitForStarted(5000), "fixture starts");
+    const qint64 pid = process.processId();
     if (!process.waitForFinished(25000)) {
         process.kill();
         process.waitForFinished(5000);
@@ -218,30 +505,55 @@ void verifyCrash(const QString& kind) {
     const quint32 count = qFromLittleEndian<quint32>(bytes + 8);
     const quint32 offset = qFromLittleEndian<quint32>(bytes + 12);
     bool exception = false;
+    quint32 crashpadInfo = 0;
     for (quint32 i = 0; i < count; ++i) {
         const quint64 position = static_cast<quint64>(offset) + i * 12ULL;
         require(position + 12 <= static_cast<quint64>(data.size()), "valid stream directory");
-        if (qFromLittleEndian<quint32>(bytes + position) == 6)
+        const auto streamType = qFromLittleEndian<quint32>(bytes + position);
+        if (streamType == 6)
             exception = true;
+        if (streamType == 0x43500001)
+            crashpadInfo = qFromLittleEndian<quint32>(bytes + position + 8);
     }
     require(exception, "dump contains an exception stream");
     require(reports.front().context.contains(QStringLiteral("exception_code")),
             "readable crash exception summary");
+    const auto crashPid = reports.front().context.value(QStringLiteral("process_id")).toInteger();
+    require(kind.startsWith(u"ocr-") ? crashPid > 0 && crashPid != pid : crashPid == pid,
+            "dump summary identifies the crashed process");
+    const auto role =
+        kind.startsWith(u"ocr-") ? QStringLiteral("ocr") : QStringLiteral("application");
+    const auto crashedSession = reports.front().context.value(QStringLiteral("crash_session"));
+    require(reports.front().context.value(QStringLiteral("process_role")) == role &&
+                crashedSession.toString().size() == 32 &&
+                data.contains(crashedSession.toString().toLatin1()),
+            "dump summary correlates the process role and the original logging session");
     require(data.contains("Snow Shot") && data.contains("crash.breadcrumb"),
             "build identity and recent event survive");
-    if (kind == QStringLiteral("fatal") || kind == QStringLiteral("terminate") ||
-        kind == QStringLiteral("panic")) {
-        QByteArray emergency;
-        QDirIterator files(directory.path(), {QStringLiteral("emergency-*.log")}, QDir::Files,
-                           QDirIterator::Subdirectories);
-        while (files.hasNext()) {
-            QFile file(files.next());
-            require(file.open(QIODevice::ReadOnly), "emergency log readable");
-            emergency += file.readAll();
-        }
-        require(emergency.contains("runtime.panic"),
-                "fatal evidence persisted independently of queue");
+    const QByteArray event = fatalEvent(kind);
+    if (!event.isEmpty() && event != QByteArrayLiteral("runtime.panic"))
+        require(data.contains(event), "dump identifies the fatal runtime callback");
+    if (kind == u"fatal" || kind == u"early-fatal") {
+        const QByteArray location =
+            kind == u"fatal" ? "fatal_fixture.cpp:42" : "startup_fixture.cpp:42";
+        require(data.contains("qt.fatal " + location),
+                "dump contains only the fatal call-site basename");
+    }
+    QByteArray emergencyEvent = event;
+#ifdef Q_OS_WIN
+    if (kind == u"access")
+        emergencyEvent = QByteArrayLiteral("windows.exception.c0000005");
+#endif
+    if (!emergencyEvent.isEmpty() && !kind.startsWith(u"ocr-")) {
+        const QByteArray emergency = emergencyRecords(directory.path());
+        require(emergency.contains(emergencyEvent),
+                "fatal evidence persisted independently of queue and collector");
         require(!emergency.contains("private panic payload"), "panic payload excluded from logs");
+        if (kind == u"fatal" || kind == u"early-fatal") {
+            require(emergency.count("\"level\":\"FATAL\"") == 1 &&
+                        !emergency.contains("private fatal message"),
+                    "Qt fatal writes one emergency record without the message");
+        }
     }
     DiagnosticsOptions recoveryOptions;
     recoveryOptions.directories = {directory.path()};
@@ -252,44 +564,131 @@ void verifyCrash(const QString& kind) {
     require(exported.success, "crash day can be exported");
     QFile snapshot(exported.path);
     require(snapshot.open(QIODevice::ReadOnly), "crash day export readable");
-    require(snapshot.readAll().contains("crash.summary"), "crash summary included in daily export");
+    const auto exportedRecords = snapshot.readAll();
+    QJsonObject summary;
+    for (const auto& line : exportedRecords.split('\n')) {
+        const auto record = QJsonDocument::fromJson(line).object();
+        if (record.value(QStringLiteral("event")) == QStringLiteral("crash.summary"))
+            summary = record.value(QStringLiteral("fields")).toObject();
+    }
+    require(summary.value(QStringLiteral("process_role")) == role &&
+                summary.value(QStringLiteral("crash_session")) == crashedSession,
+            "the daily export keeps the process and session correlation");
+    if (!emergencyEvent.isEmpty() && !kind.startsWith(u"ocr-"))
+        require(exportedRecords.contains("\"last_fatal_event\":\"" + emergencyEvent + '"'),
+                "next startup recovers the last emergency reason");
     recovery.shutdown();
+    if (kind == u"access") {
+        // Break the module-list RVA in a real dump, with the exception stream still intact.
+        const quint32 invalidRva = qToLittleEndian<quint32>(0xffffffffu);
+        require(crashpadInfo > 0 && dump.open(QIODevice::ReadWrite) &&
+                    dump.seek(static_cast<qint64>(crashpadInfo) + 48) &&
+                    dump.write(reinterpret_cast<const char*>(&invalidRva), 4) == 4,
+                "corrupt the annotation directory for the parser fixture");
+        dump.close();
+        require(collector->reports().front().context == reports.front().context,
+                "maintenance reuses the captured context for a known dump UUID");
+        collector = makeCrashCollector();
+        require(
+            collector->initialize(directory.filePath(QStringLiteral("crashes")), {}, {}, &error),
+            "open a fresh reader for the damaged dump");
+        const auto corrupted = collector->reports();
+        require(corrupted.size() == 1 &&
+                    corrupted.front().context.contains(QStringLiteral("exception_code")) &&
+                    !corrupted.front().context.contains(QStringLiteral("process_role")),
+                "a broken annotation stream leaves the exception details readable");
+    }
     require(collector->removeReport(reports.front().id), "database API deletes report");
     require(collector->reports().isEmpty(), "report metadata removed with dump");
 }
 } // namespace
 int main(int argc, char** argv) {
-    QCoreApplication app(argc, argv);
     try {
+        if (argc == 4 && QByteArray(argv[1]) == "--fixture" &&
+            QByteArray(argv[3]) == "early-fatal") {
+            return fixture({QString::fromLocal8Bit(argv[0]), QString::fromLocal8Bit(argv[1]),
+                            QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3])});
+        }
+        QCoreApplication app(argc, argv);
         if (app.arguments().value(1) == QStringLiteral("--ocr-fixture")) {
 #ifdef Q_OS_WIN
             SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
             snow_test_ocr_initialize();
             const QByteArray endpoint = qgetenv("SNOW_SHOT_CRASHPAD_PIPE");
-            const QByteArray session = qgetenv("SNOW_SHOT_DIAGNOSTICS_SESSION");
-            require(snow_diag_attach(endpoint.constData(), session.constData(), "test") == 1,
-                    "repeated OCR attachment preserves the registered client");
+            if (!endpoint.isEmpty()) {
+                require(snow_diag_attach(endpoint.constData(), "other-session", "test", "updater",
+                                         "Snow Shot Mini", "launch") == 1,
+                        "repeat attachment keeps the original registration and dump identity");
+            }
             constexpr char breadcrumb[] = "crash.breadcrumb OCR";
             snow_diag_breadcrumb(breadcrumb, sizeof(breadcrumb) - 1);
             std::fwrite("IPC", 1, 3, stdout);
             std::fflush(stdout);
+#ifdef Q_OS_WIN
+            if (app.arguments().value(2) == QStringLiteral("ocr-invalid-parameter"))
+                _invalid_parameter_noinfo_noreturn();
+            if (app.arguments().value(2) == QStringLiteral("ocr-abort"))
+                std::abort();
+#endif
+            if (app.arguments().value(2) == u"ocr-full-stderr") {
+                fillStderrPipe();
+                std::terminate();
+            }
+            if (app.arguments().value(2) == QStringLiteral("ocr-terminate"))
+                std::terminate();
             if (app.arguments().value(2) == QStringLiteral("ocr-panic"))
-                snow_test_rust_panic(snow_diag_panic);
+                snow_test_ocr_panic();
+            if (app.arguments().value(2) == QStringLiteral("ocr-stack"))
+                exhaustStack(0);
             void* allocation = inaccessiblePage();
             *static_cast<volatile char*>(allocation) = 1;
             return 5;
         }
         if (app.arguments().value(1) == QStringLiteral("--fixture"))
             return fixture(app.arguments());
+        if (app.arguments().value(1) == QStringLiteral("--no-collector-fixture"))
+            return fixture(app.arguments(), false);
         if (app.arguments().value(1) == QStringLiteral("--failed-start-fixture"))
             return failedStartupFixture(app.arguments().at(2));
+#ifdef SNOW_TEST_UPDATER_EXECUTABLE
+        if (app.arguments().value(1) == QStringLiteral("--updater-fixture")) {
+#ifdef SNOW_TEST_UPDATER_PANIC_DUMP
+            constexpr bool production = true;
+#else
+            constexpr bool production = false;
+#endif
+            return updaterFixture(
+                app.arguments().at(2),
+                app.arguments().value(3, QStringLiteral(SNOW_TEST_UPDATER_EXECUTABLE)),
+                production || app.arguments().contains(QStringLiteral("--expect-dump")));
+        }
+        verifyUpdaterAttachment();
+#endif
         verifyEmergencyLogging();
         verifyFailedStartup();
+        verifyFallbackFatal(QStringLiteral("fatal"), false);
+        verifyFallbackFatal(QStringLiteral("terminate"), false);
+        verifyFallbackFatal(QStringLiteral("ocr-panic"), true);
+        verifyFallbackFatal(QStringLiteral("abort"), false);
+        verifyFallbackFatal(QStringLiteral("unhandled-access"), false);
+#ifdef Q_OS_MACOS
+        verifyExternalTermination();
+#elif defined(Q_OS_WIN)
+        verifyFallbackFatal(QStringLiteral("invalid-parameter"), false);
+        verifyFallbackFatal(QStringLiteral("ocr-invalid-parameter"), true);
+        verifyCrash(QStringLiteral("invalid-parameter"));
+        verifyCrash(QStringLiteral("purecall"));
+        verifyCrash(QStringLiteral("ocr-invalid-parameter"));
+        verifyCrash(QStringLiteral("ocr-abort"));
+        verifyCrash(QStringLiteral("ocr-stack"));
+#endif
         for (const QString& kind :
              {QStringLiteral("access"), QStringLiteral("stack"), QStringLiteral("fatal"),
-              QStringLiteral("abort"), QStringLiteral("terminate"), QStringLiteral("panic"),
-              QStringLiteral("ocr-access"), QStringLiteral("ocr-panic")}) {
+              QStringLiteral("early-fatal"), QStringLiteral("abort"), QStringLiteral("terminate"),
+              QStringLiteral("panic"), QStringLiteral("ocr-access"),
+              QStringLiteral("ocr-terminate"), QStringLiteral("ocr-full-stderr"),
+              QStringLiteral("ocr-panic")}) {
             verifyCrash(kind);
         }
     } catch (const std::exception& error) {

@@ -2,6 +2,7 @@
 #define SNOW_SHOT_APP_SINGLEINSTANCECOORDINATOR_H
 
 #include <QObject>
+#include <QLockFile>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -13,7 +14,6 @@
 
 class QLocalServer;
 class QLocalSocket;
-class QLockFile;
 
 namespace snow_shot::app {
 enum class SingleInstanceOutcome {
@@ -32,8 +32,12 @@ class SingleInstanceCoordinator final : public QObject {
 
   public:
     explicit SingleInstanceCoordinator(QObject* parent = nullptr);
+    explicit SingleInstanceCoordinator(std::unique_ptr<QLockFile> reservation,
+                                       QObject* parent = nullptr);
     ~SingleInstanceCoordinator() override;
 
+    // Reserve primary startup before QApplication. The IPC servers start in acquireOrForward.
+    [[nodiscard]] static std::unique_ptr<QLockFile> reservePrimaryLock();
     // Modern primaries acknowledge receipt IDs on a versioned endpoint. Legacy primaries
     // retain one-way forwarding, with no retry once a write has started.
     [[nodiscard]] SingleInstanceResult acquireOrForward(const QStringList& arguments,
