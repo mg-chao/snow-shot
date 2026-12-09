@@ -35,6 +35,7 @@ crashpad::CrashpadClient client;
 crashpad::SimpleStringDictionary annotations;
 std::string pipeName;
 std::string databaseDirectory;
+std::string runIdentity;
 std::mutex captureMutex;
 bool captureAttempted = false;
 std::atomic<HANDLE> emergencyHandle{INVALID_HANDLE_VALUE};
@@ -289,9 +290,9 @@ int snow_diag_start(const char* handler, const char* database, const char* sessi
         // StartHandler mutates process-wide exception state even if handler startup fails.
         // It must never be called again, including after an unsuccessful first attempt.
         captureAttempted = true;
-        const bool started =
-            client.StartHandler(base::FilePath(wide(handler)), base::FilePath(wide(database)),
-                                base::FilePath(), "", {}, {"--no-periodic-tasks"}, true, false);
+        const bool started = client.StartHandler(
+            base::FilePath(wide(handler)), base::FilePath(wide(database)), base::FilePath(), "",
+            {{"snow_run_id", session}}, {"--no-periodic-tasks"}, true, false);
         // StartHandler installs its own SIGABRT handler even if the handler fails to launch.
         // Keep the same crash exception code and leave an emergency record before requesting a
         // dump.
@@ -305,6 +306,7 @@ int snow_diag_start(const char* handler, const char* database, const char* sessi
         pipeName.resize(static_cast<size_t>(count));
         WideCharToMultiByte(CP_UTF8, 0, pipe.c_str(), static_cast<int>(pipe.size()),
                             pipeName.data(), count, nullptr, nullptr);
+        runIdentity = session;
         databaseDirectory = database;
         collectorReady.store(true);
         return 1;
@@ -344,6 +346,10 @@ int snow_diag_attach(const char* pipe, const char* session, const char* version,
 }
 
 #ifdef _WIN32
+const char* snow_diag_run_id(void) {
+    return collectorReady.load() ? runIdentity.c_str() : "";
+}
+
 int snow_diag_prepare_updater(const char* session, const char* version, const char* product,
                               const char* phase) {
     try {

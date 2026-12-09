@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QFile>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -185,6 +186,12 @@ int fixture(const QStringList& arguments, bool captureEnabled = true) {
     }
     service.record(QtWarningMsg, QStringLiteral("test"), QStringLiteral("crash.breadcrumb"));
     require(service.flush(), "pre-crash flush");
+#ifdef Q_OS_WIN
+    if (kind == u"force-no-dump")
+        TerminateProcess(GetCurrentProcess(), 0xe1234567);
+    if (kind == u"clean-quit")
+        return 0;
+#endif
 #ifdef Q_OS_MACOS
     if (kind == u"wait-for-signal") {
         std::fputs("ready\n", stdout);
@@ -241,6 +248,61 @@ int fixture(const QStringList& arguments, bool captureEnabled = true) {
     }
     return 3;
 }
+#ifdef Q_OS_WIN
+void verifyExitWithoutDump(const QString& kind, bool capture) {
+    QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
+                            QStringLiteral("/snow-exit-XXXXXX"));
+    QProcess process;
+    process.start(QCoreApplication::applicationFilePath(),
+                  {capture ? QStringLiteral("--fixture") : QStringLiteral("--no-collector-fixture"),
+                   directory.path(), kind});
+    require(process.waitForStarted(), "exit fixture started");
+    const auto pid = process.processId();
+    require(process.waitForFinished(15000), "exit fixture terminated");
+    if (capture) {
+        const QDir database(directory.filePath(QStringLiteral("crashes")));
+        QDeadlineTimer deadline(5000);
+        while (database.entryList({QStringLiteral("exit-*.record")}, QDir::Files).isEmpty() &&
+               !deadline.hasExpired())
+            QThread::msleep(10);
+    }
+    DiagnosticsOptions options;
+    options.directories = {directory.path()};
+    options.installMessageHandler = false;
+    options.enableCrashCapture = false;
+    DiagnosticsService reader;
+    require(reader.initialize(options), "read previous exit");
+    const auto day = reader.exportDay(QDate::currentDate()).get();
+    QFile file(day.path);
+    require(day.success && file.open(QIODevice::ReadOnly), "exit snapshot can be read");
+    const auto bytes = file.readAll();
+    for (const auto& line : bytes.split('\n')) {
+        const auto row = QJsonDocument::fromJson(line).object();
+        const auto fields = row.value(QStringLiteral("fields")).toObject();
+        if (row.value(QStringLiteral("event")).toString() != u"session.summary" ||
+            fields.value(QStringLiteral("process_id")).toInteger() != pid)
+            continue;
+        require(fields.value(QStringLiteral("application_dump_status")).toString() ==
+                        u"unavailable" &&
+                    fields.value(QStringLiteral("exception_status")).toString() == u"unavailable",
+                "no dump or exception is invented");
+        const bool clean = kind == u"clean-quit";
+        require(fields.value(QStringLiteral("outcome")).toString() ==
+                    (clean ? u"expected" : u"unexpected"),
+                "exit classification follows completion");
+        require(capture ? fields.value(QStringLiteral("exit_code")).toInteger(-1) ==
+                                  (clean ? 0 : 0xe1234567LL) &&
+                              fields.value(QStringLiteral("exit_code_hex")).toString() ==
+                                  (clean ? u"0x00000000" : u"0xe1234567")
+                        : fields.value(QStringLiteral("exit_code_status")).toString() ==
+                                  u"unavailable" &&
+                              !fields.contains(QStringLiteral("exit_code")),
+                "native code includes all 32 bits only when observed");
+        return;
+    }
+    require(false, "missing summary for fixture process");
+}
+#endif
 void verifyEmergencyLogging() {
     QTemporaryDir directory(QDir(QDir::tempPath()).canonicalPath() +
                             QStringLiteral("/snow-diag-XXXXXX"));
@@ -630,17 +692,41 @@ void verifyCrash(const QString& kind) {
     recoveryOptions.mirrorToConsole = false;
     DiagnosticsService recovery;
     require(recovery.initialize(recoveryOptions), "logger recovers after crash");
+#ifdef Q_OS_WIN
+    QDeadlineTimer deadline(5000);
+    const auto observed =
+        directory.filePath(QStringLiteral("crashes/exit-%1.record").arg(crashedSession.toString()));
+    while (!QFileInfo::exists(observed) && !deadline.hasExpired())
+        QThread::msleep(10);
+#endif
     const auto exported = recovery.exportDay(QDate::currentDate()).get();
     require(exported.success, "crash day can be exported");
     QFile snapshot(exported.path);
     require(snapshot.open(QIODevice::ReadOnly), "crash day export readable");
     const auto exportedRecords = snapshot.readAll();
     QJsonObject summary;
+#ifdef Q_OS_WIN
+    QJsonObject processSummary;
+#endif
     for (const auto& line : exportedRecords.split('\n')) {
         const auto record = QJsonDocument::fromJson(line).object();
         if (record.value(QStringLiteral("event")) == QStringLiteral("crash.summary"))
             summary = record.value(QStringLiteral("fields")).toObject();
+#ifdef Q_OS_WIN
+        const auto fields = record.value(QStringLiteral("fields")).toObject();
+        if (record.value(QStringLiteral("event")).toString() == u"session.summary" &&
+            fields.value(QStringLiteral("session")) == crashedSession)
+            processSummary = fields;
+#endif
     }
+#ifdef Q_OS_WIN
+    require(processSummary.value(QStringLiteral("exit_code")).toInteger(-1) ==
+                static_cast<quint32>(process.exitCode()),
+            "observed primary exit matches the process handle");
+    require(processSummary.value(QStringLiteral("application_dump_status")).toString() ==
+                (kind.startsWith(u"ocr-") ? u"unavailable" : u"available"),
+            "child dump is identified separately from application exit");
+#endif
     require(summary.value(QStringLiteral("process_role")) == role &&
                 summary.value(QStringLiteral("crash_session")) == crashedSession,
             "the daily export keeps the process and session correlation");
@@ -747,6 +833,9 @@ int main(int argc, char** argv) {
 #ifdef Q_OS_MACOS
         verifyExternalTermination();
 #elif defined(Q_OS_WIN)
+        verifyExitWithoutDump(QStringLiteral("force-no-dump"), true);
+        verifyExitWithoutDump(QStringLiteral("force-no-dump"), false);
+        verifyExitWithoutDump(QStringLiteral("clean-quit"), true);
         verifyFallbackFatal(QStringLiteral("invalid-parameter"), false);
         verifyFallbackFatal(QStringLiteral("ocr-invalid-parameter"), true);
         verifyCrash(QStringLiteral("invalid-parameter"));

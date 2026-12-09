@@ -11,6 +11,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 class QProcessEnvironment;
 
@@ -24,12 +25,21 @@ struct CrashReport {
     QJsonObject context;
 };
 
+struct CrashReportListing {
+    enum class Status { Complete, Partial, Failed };
+    QVector<CrashReport> reports;
+    Status status = Status::Complete;
+};
+
 class CrashCollector {
   public:
     virtual ~CrashCollector() = default;
     virtual bool initialize(const QString& directory, const QString& handler,
                             const QString& session, QString* error) = 0;
-    virtual QVector<CrashReport> reports() = 0;
+    virtual CrashReportListing listReports() = 0;
+    QVector<CrashReport> reports() {
+        return listReports().reports;
+    }
     virtual bool removeReport(const QString& id) = 0;
     virtual QString pipeName() const = 0;
     virtual QString databaseDirectory() const {
@@ -39,6 +49,12 @@ class CrashCollector {
         return true;
     }
 };
+
+#ifdef Q_OS_WIN
+using WindowsEventVisitor = std::function<bool(const QString&)>;
+using WindowsEventReader =
+    std::function<quint32(const QDateTime&, const QDateTime&, const WindowsEventVisitor&)>;
+#endif
 
 struct DiagnosticsOptions {
     QStringList directories;
@@ -62,6 +78,9 @@ struct DiagnosticsOptions {
     std::function<bool(const QString&)> removeFile;
     std::function<bool(const QString&, const QByteArray&)> appendFile;
     std::shared_ptr<CrashCollector> crashCollector;
+#ifdef Q_OS_WIN
+    WindowsEventReader windowsEventReader;
+#endif
 };
 
 struct DiagnosticsStatus {
@@ -135,6 +154,7 @@ class DiagnosticsService final : public QObject {
 
   private:
     struct Impl;
+    std::shared_future<LogExportResult> startExport(std::optional<QDate> date);
     // Readers retain their session while a storage migration publishes its replacement.
     std::shared_ptr<Impl> sessionSnapshot() const;
     void publishSession(std::shared_ptr<Impl> session);

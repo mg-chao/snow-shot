@@ -174,7 +174,7 @@ class ProbeCollector final : public snow_shot::diagnostics::CrashCollector {
     bool initialize(const QString&, const QString&, const QString&, QString*) override {
         return true;
     }
-    QVector<snow_shot::diagnostics::CrashReport> reports() override {
+    snow_shot::diagnostics::CrashReportListing listReports() override {
         return {};
     }
     bool removeReport(const QString&) override {

@@ -70,7 +70,8 @@ QJsonObject readSnowAnnotations(QFile& file, const QByteArray& dictionary) {
     for (quint32 index = 0; index < count; ++index) {
         const char* entry = data + 4 + index * 8;
         const auto key = readAnnotationString(file, entry);
-        if (key != "product" && key != "role" && key != "session" && key != "phase")
+        if (key != "product" && key != "role" && key != "session" && key != "phase" &&
+            key != "build" && key != "revision" && key != "version")
             continue;
         const auto value = readAnnotationString(file, entry + 4);
         if (key == "product") {
@@ -83,6 +84,12 @@ QJsonObject readSnowAnnotations(QFile& file, const QByteArray& dictionary) {
             const auto session = QString::fromLatin1(value);
             if (sessionId.match(session).hasMatch())
                 fields.insert(QStringLiteral("crash_session"), session);
+        } else if (key != "phase") {
+            static const QRegularExpression identifier(
+                QStringLiteral("\\A[a-zA-Z0-9_.-]{1,96}\\z"));
+            const QString token = QString::fromLatin1(value);
+            if (identifier.match(token).hasMatch())
+                fields.insert(QString::fromLatin1(key), token);
         } else if (value == "service" || value == "transaction_state" || value == "launch" ||
                    value == "broker") {
             fields.insert(QStringLiteral("stage"), QString::fromLatin1(value));
@@ -217,16 +224,24 @@ class LocalCrashCollector final : public CrashCollector {
         return false;
 #endif
     }
-    QVector<CrashReport> reports() override {
-        QVector<CrashReport> result;
+    CrashReportListing listReports() override {
+        using Status = CrashReportListing::Status;
+        CrashReportListing result;
+        result.status = Status::Failed;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (!m_database)
             return result;
         std::vector<crashpad::CrashReportDatabase::Report> reports;
         std::vector<crashpad::CrashReportDatabase::Report> completed;
-        m_database->GetPendingReports(&reports);
-        m_database->GetCompletedReports(&completed);
+        const bool pendingRead =
+            m_database->GetPendingReports(&reports) == crashpad::CrashReportDatabase::kNoError;
+        const bool completedRead =
+            m_database->GetCompletedReports(&completed) == crashpad::CrashReportDatabase::kNoError;
         reports.insert(reports.end(), completed.begin(), completed.end());
+        if (pendingRead && completedRead)
+            result.status = Status::Complete;
+        else if (pendingRead || completedRead || !reports.empty())
+            result.status = Status::Partial;
         // A completed dump is immutable. Keep only entries still present in the database.
         QHash<QString, QJsonObject> contexts;
         for (const auto& report : reports) {
@@ -236,9 +251,9 @@ class LocalCrashCollector final : public CrashCollector {
             const auto context = cached == m_contexts.cend() ? dumpContext(path) : cached.value();
             if (!context.isEmpty())
                 contexts.insert(id, context);
-            result.push_back({id, path,
-                              QDateTime::fromSecsSinceEpoch(report.creation_time, QTimeZone::UTC),
-                              static_cast<qint64>(report.total_size), context});
+            result.reports.push_back(
+                {id, path, QDateTime::fromSecsSinceEpoch(report.creation_time, QTimeZone::UTC),
+                 static_cast<qint64>(report.total_size), context});
         }
         m_contexts.swap(contexts);
 #endif

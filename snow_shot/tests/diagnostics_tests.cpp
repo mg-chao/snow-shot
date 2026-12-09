@@ -794,6 +794,8 @@ void reentrantClockAndFiltering() {
     require(service.flush(), "reentrant writer flushes");
     const auto bytes = read(service.status().currentFile);
     require(!bytes.contains("filtered") && bytes.contains("outer"), "release severity filtering");
+    require(service.exportDay(QDate::currentDate()).get().success,
+            "a clock that records diagnostics can also be used for exports");
 }
 class FixtureCollector final : public CrashCollector {
   public:
@@ -805,14 +807,14 @@ class FixtureCollector final : public CrashCollector {
     bool initialize(const QString&, const QString&, const QString&, QString*) override {
         return true;
     }
-    QVector<CrashReport> reports() override {
+    CrashReportListing listReports() override {
         if (dump.isEmpty() || deleted)
             return {};
-        return {{QStringLiteral("oversized"),
-                 dump,
-                 QDateTime::currentDateTime(),
-                 QFileInfo(dump).size(),
-                 {}}};
+        return {{{QStringLiteral("oversized"),
+                  dump,
+                  QDateTime::currentDateTime(),
+                  QFileInfo(dump).size(),
+                  {}}}};
     }
     bool removeReport(const QString& id) override {
         deleted =
