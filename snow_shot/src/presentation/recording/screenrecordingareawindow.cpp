@@ -324,6 +324,16 @@ void ScreenRecordingAreaWindow::placeViewport(const QRectF& viewport, QScreen* t
 #endif
 }
 
+QRect ScreenRecordingAreaWindow::viewportClientGeometry() const {
+#ifdef Q_OS_MACOS
+    // The crop and the requested window frame are both in desktop points. A hidden
+    // Cocoa window can still report its old origin after QWidget::setGeometry().
+    return m_viewportWindowGeometry;
+#else
+    return isVisible() ? nativeClientGeometry(*this) : QRect();
+#endif
+}
+
 QRectF ScreenRecordingAreaWindow::localViewport(const QRectF& viewport,
                                                 const QRect& nativeClient) const {
     if (nativeClient.isValid())
@@ -338,8 +348,7 @@ void ScreenRecordingAreaWindow::synchronizeCaptureViewport() {
     // Native move/paint notifications only reconcile the committed origin. Reuse
     // the mapping from the last viewport/DPI change instead of placing it again.
     const qreal scale = m_viewportScale;
-    const QRectF selection =
-        localViewport(m_captureViewport, isVisible() ? nativeClientGeometry(*this) : QRect());
+    const QRectF selection = localViewport(m_captureViewport, viewportClientGeometry());
     const auto metrics = snow_shot::presentation::recording::screenRecordingAreaFrameMetrics(scale);
     const QRectF frame = metrics.expandedRect(selection);
     const qreal padding = metrics.paddingWidth;
@@ -398,7 +407,7 @@ void ScreenRecordingAreaWindow::placeRecordingRegion(const QRect& region, bool r
 #endif
     placeViewport(QRectF(region), target, restoreFromFollow);
     const qreal scale = m_viewportScale;
-    QRect client = isVisible() ? nativeClientGeometry(*this) : QRect();
+    QRect client = viewportClientGeometry();
 #ifdef Q_OS_WIN
     if (!client.isValid() && target &&
         QGuiApplication::platformName() == QStringLiteral("windows")) {
@@ -991,7 +1000,7 @@ void ScreenRecordingAreaWindow::scheduleGeometrySynchronization() {
         Qt::QueuedConnection);
 }
 
-void ScreenRecordingAreaWindow::synchronizeWindowGeometry() {
+void ScreenRecordingAreaWindow::synchronizeWindowGeometry(const QEvent* geometryEvent) {
     if (m_settingRegion || !m_recordingRegion.isValid()) {
         return;
     }
@@ -1002,6 +1011,24 @@ void ScreenRecordingAreaWindow::synchronizeWindowGeometry() {
             synchronizeCaptureViewport();
         return;
     }
+#ifdef Q_OS_MACOS
+    if (geometry() == m_viewportWindowGeometry)
+        return;
+    if (!geometryEvent) {
+        const QScopedValueRollback<bool> settingRegion(m_settingRegion, true);
+        setGeometry(m_viewportWindowGeometry);
+        return;
+    }
+    // Let native placement finish before restoring the selected frame. Only
+    // explicit QWidget moves and resizes may feed back into the capture region.
+    if (geometryEvent->spontaneous() || !isVisible()) {
+        scheduleGeometrySynchronization();
+        return;
+    }
+    m_viewportWindowGeometry = geometry();
+#else
+    Q_UNUSED(geometryEvent);
+#endif
 #if defined(Q_OS_WIN) || defined(_WIN32)
     // QWidget delivers its initial move/resize before applying geometry to a hidden HWND.
     // The deferred observation after Show/WM_WINDOWPOSCHANGED sees the committed client pixels.
@@ -1012,15 +1039,9 @@ void ScreenRecordingAreaWindow::synchronizeWindowGeometry() {
 #endif
     layoutSelection();
 #ifdef Q_OS_MACOS
-    const qreal scale = 1.0;
+    const QRect region = m_selectionRect.translated(geometry().topLeft()).toRect();
 #else
     const qreal scale = devicePixelRatioF();
-#endif
-#ifdef Q_OS_MACOS
-    Q_UNUSED(scale);
-    const QRect region((QPointF(mapToGlobal(QPoint())) + m_selectionRect.topLeft()).toPoint(),
-                       m_selectionRect.size().toSize());
-#else
     const QScreen* currentScreen = screen();
     const QPoint logicalOrigin =
         currentScreen != nullptr ? currentScreen->geometry().topLeft() : QPoint();
@@ -1096,13 +1117,13 @@ bool ScreenRecordingAreaWindow::event(QEvent* event) {
 
 void ScreenRecordingAreaWindow::moveEvent(QMoveEvent* event) {
     QWidget::moveEvent(event);
-    synchronizeWindowGeometry();
+    synchronizeWindowGeometry(event);
     layoutRegionDragHandle();
 }
 
 void ScreenRecordingAreaWindow::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    synchronizeWindowGeometry();
+    synchronizeWindowGeometry(event);
     layoutRegionDragHandle();
 }
 
