@@ -1203,7 +1203,7 @@ void AdButton::keyPressEvent(QKeyEvent* event) {
   if (interactionBlocked() && isActivationKey(event->key())) {
     d_->enterPressed = false;
     setDown(false);
-    event->ignore();
+    event->setAccepted(isEnterKey(event->key()));
     return;
   }
 
@@ -1237,7 +1237,9 @@ void AdButton::keyReleaseEvent(QKeyEvent* event) {
   }
 
   if (enterKey) {
-    const bool triggerClick = d_->enterPressed && !event->isAutoRepeat();
+    event->accept();
+    if (event->isAutoRepeat()) return;
+    const bool triggerClick = d_->enterPressed;
     d_->enterPressed = false;
     setDown(false);
     if (triggerClick) {
@@ -1246,7 +1248,6 @@ void AdButton::keyReleaseEvent(QKeyEvent* event) {
       if (!lifetime) return;
       triggerInteractionWaveOverlay();
     }
-    event->accept();
     update();
     return;
   }

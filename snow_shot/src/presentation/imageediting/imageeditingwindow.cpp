@@ -2102,12 +2102,9 @@ void ImageEditingWindow::confirmDiscard(std::function<void(bool)> done) {
         done(code == AdModal::DialogCode::Accepted);
     });
     dialog->setOpen(true);
-    if (dialog->acceptButton()) {
-        dialog->acceptButton()->setAutoDefault(false);
+    if (dialog->acceptButton())
         dialog->acceptButton()->setDefault(false);
-    }
     if (dialog->rejectButton()) {
-        dialog->rejectButton()->setAutoDefault(true);
         dialog->setInitialFocusWidget(dialog->rejectButton());
         dialog->rejectButton()->setDefault(true);
         dialog->rejectButton()->setFocus();

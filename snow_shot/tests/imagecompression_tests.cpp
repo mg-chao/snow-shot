@@ -698,7 +698,10 @@ void runImageCompressionTests() {
     quality->setValue(80);
     quality->setValue(10);
     const auto previousFormat = settings.lastManualSaveFormat();
-    copy->click();
+    auto* preview = child<ScreenshotSavePreviewCanvas>(editor, "savePreviewCanvas");
+    preview->setFocus();
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(preview, &enter);
     require(copy->busy(), "The copy is pending before supersession");
     static_cast<void>(ScreenshotClipboardService::reservePublication());
     until([&] { return copy->isEnabled() && !copy->busy(); });

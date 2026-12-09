@@ -287,7 +287,10 @@ void closeCommitsPendingCellBeforeReview() {
         auto decision = confirmation(*window);
         require(decision && table->model()->index(0, 0).data(Qt::EditRole).toString() == text,
                 "close commits the table draft before presenting the discard decision");
-        decision->reject();
+        auto* surface = decision->rejectButton()->window();
+        surface->setFocus();
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(surface, &enter);
         awaitCondition([&] { return !decision; }, "Continue Editing dismisses its decision");
         require(window && window->modal()->isOpen() && window->dirty() &&
                     table->model()->index(0, 0).data(Qt::EditRole).toString() == text,

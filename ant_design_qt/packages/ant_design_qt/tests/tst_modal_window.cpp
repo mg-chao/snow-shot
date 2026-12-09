@@ -10,6 +10,8 @@
 #include <QScreen>
 #include <QScopeGuard>
 #include <QLabel>
+#include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QToolButton>
 #include <QVariant>
 #include <QWidget>
@@ -33,6 +35,7 @@ extern "C" void NSBeep(void) { ++blockedClickBeeps; }
 #endif
 
 #include "widgets/modal.h"
+#include "widgets/switch.h"
 #include "widgets/window_caption.h"
 #include "theme/theme.h"
 #include "widgets/form.h"
@@ -216,6 +219,102 @@ class TstModalWindow : public QObject {
     }
     qApp->processEvents();
     QVERIFY(QApplication::activeWindow() == nullptr);
+  }
+
+  void enterActivatesDefaultFooterButton_data() {
+    QTest::addColumn<AdModal::Mode>("mode");
+    QTest::newRow("window") << AdModal::Mode::Window;
+    QTest::newRow("overlay") << AdModal::Mode::Overlay;
+  }
+
+  void enterActivatesDefaultFooterButton() {
+    QFETCH(AdModal::Mode, mode);
+    QWidget owner;
+    owner.show();
+    AdModal modal(&owner);
+    modal.setMode(mode);
+    modal.setClosePolicy(AdModal::ClosePolicy::Manual);
+    auto* content = new QWidget;
+    auto* fields = new QVBoxLayout(content);
+    auto* name = new QLineEdit(content);
+    auto* notes = new QPlainTextEdit(content);
+    fields->addWidget(name);
+    fields->addWidget(notes);
+    modal.setContentWidget(content);
+    modal.open();
+
+    QSignalSpy accepted(modal.acceptButton(), &QAbstractButton::clicked);
+    QSignalSpy rejected(modal.rejectButton(), &QAbstractButton::clicked);
+    QTRY_VERIFY(modal.acceptButton()->hasFocus());
+    name->setFocus();
+    QTest::keyClick(name, Qt::Key_Return);
+    QCOMPARE(accepted.size(), 1);
+    notes->setFocus();
+    QTest::keyClick(notes, Qt::Key_Return);
+    QCOMPARE(notes->toPlainText(), QStringLiteral("\n"));
+    modal.rejectButton()->setFocus();
+    QTest::keyClick(modal.rejectButton(), Qt::Key_Enter, Qt::KeypadModifier);
+    QCOMPARE(rejected.size(), 1);
+    QCOMPARE(accepted.size(), 1);
+
+    auto* custom = new adqt::widgets::AdButton;
+    custom->setDefault(true);
+    modal.setFooterWidget(custom);
+    QSignalSpy customClicks(custom, &QAbstractButton::clicked);
+    name->setFocus();
+    QTest::keyClick(name, Qt::Key_Enter, Qt::KeypadModifier);
+    QCOMPARE(customClicks.size(), 1);
+    QTest::keyClick(name, Qt::Key_Return, Qt::ControlModifier);
+    QKeyEvent repeat(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, {}, true);
+    QApplication::sendEvent(name, &repeat);
+    custom->setEnabled(false);
+    QTest::keyClick(name, Qt::Key_Return);
+    custom->setEnabled(true);
+    custom->setBusy(true);
+    QTest::keyClick(name, Qt::Key_Return);
+    custom->setBusy(false);
+    modal.setFooterVisible(false);
+    QTest::keyClick(name, Qt::Key_Return);
+    QCOMPARE(customClicks.size(), 1);
+    QCOMPARE(accepted.size(), 1);
+    modal.close();
+    modal.setFooterVisible(true);
+    modal.open();
+    QCOMPARE(custom->window()->focusWidget(), custom);
+  }
+
+  void focusedControlsHandleHeldAndBusyEnter() {
+    AdModal modal;
+    modal.setMode(AdModal::Mode::Window);
+    auto* content = new QWidget;
+    auto* layout = new QVBoxLayout(content);
+    auto* button = new adqt::widgets::AdButton(content);
+    auto* toggle = new adqt::widgets::AdSwitch(content);
+    layout->addWidget(button);
+    layout->addWidget(toggle);
+    modal.setContentWidget(content);
+    modal.open();
+    QSignalSpy accepted(&modal, &AdModal::accepted);
+    for (auto* control : QList<QAbstractButton*>{button, toggle}) {
+      control->setFocus();
+      QTRY_VERIFY(control->hasFocus());
+      QSignalSpy clicks(control, &QAbstractButton::clicked);
+      QTest::keyPress(control, Qt::Key_Return);
+      for (auto type : {QEvent::KeyRelease, QEvent::KeyPress}) {
+        QKeyEvent repeat(type, Qt::Key_Return, Qt::NoModifier, {}, true);
+        QApplication::sendEvent(control, &repeat);
+      }
+      QCOMPARE(clicks.size(), 0);
+      QTest::keyRelease(control, Qt::Key_Return);
+      QCOMPARE(clicks.size(), 1);
+      if (control == button)
+        button->setBusy(true);
+      else
+        toggle->setLoading(true);
+      QTest::keyClick(control, Qt::Key_Return);
+      QCOMPARE(clicks.size(), 1);
+      QCOMPARE(accepted.size(), 0);
+    }
   }
 
 #ifdef Q_OS_MACOS

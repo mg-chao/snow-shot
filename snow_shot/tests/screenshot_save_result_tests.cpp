@@ -563,10 +563,10 @@ void resultActions(const QString& directory) {
         child<AdLineEdit>(dialog.content(), "saveFilenameInput")
             ->setText(QStringLiteral("folder \u56fe\u50cf, #1"));
         dialog.save();
+        auto* resultView = child<QWidget>(dialog.content(), "saveResultScroll");
+        resultView->setFocus();
         QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-        QApplication::sendEvent(dialog.button("saveOpenFolderButton"), &enter);
-        QKeyEvent release(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
-        QApplication::sendEvent(dialog.button("saveOpenFolderButton"), &release);
+        QApplication::sendEvent(resultView, &enter);
         dialog.complete();
         require(revealedPaths == QStringList{dialog.savedPath} &&
                     QFileInfo(dialog.savedPath).isFile() && QDir::isAbsolutePath(dialog.savedPath),
