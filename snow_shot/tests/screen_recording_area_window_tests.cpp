@@ -635,10 +635,17 @@ void geometryAndTransparentCanvasFollowThePhysicalSelection() {
     ScreenRecordingAreaWindow area;
     const QRect physical = testRecordingRegion();
     area.setRecordingRegion(physical);
+#ifdef Q_OS_MACOS
+    // Cocoa can create the surface before the recording controls are shown.
+    static_cast<void>(area.winId());
+    area.windowHandle()->setGeometry(QRect(0, 0, 260, 180));
+#endif
     area.show();
     QCoreApplication::processEvents();
 
 #ifdef Q_OS_MACOS
+    require(area.recordingRegion() == physical,
+            "showing the native surface must preserve the requested desktop rectangle");
     const auto expected = snow_shot::presentation::recording::screenRecordingAreaWindowGeometry(
         QRectF(physical), 1.0);
 #else

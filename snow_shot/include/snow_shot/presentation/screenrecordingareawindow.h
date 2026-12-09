@@ -117,6 +117,7 @@ class ScreenRecordingAreaWindow final : public QWidget {
     void applyInputMode(InputActivation activation = InputActivation::Activate);
     void placeRecordingRegion(const QRect& region, bool restoreFromFollow = false);
     void placeViewport(const QRectF& viewport, QScreen* screen, bool selectScreen);
+    [[nodiscard]] QRect viewportClientGeometry() const;
     [[nodiscard]] QRectF localViewport(const QRectF& viewport, const QRect& nativeClient) const;
     void layoutCaptureViewport();
     void synchronizeCaptureViewport();
@@ -132,7 +133,7 @@ class ScreenRecordingAreaWindow final : public QWidget {
     [[nodiscard]] Qt::Edges resizeEdgesAt(const QPointF& position) const;
     void cancelRegionInteraction();
     void finishRegionInteraction();
-    void synchronizeWindowGeometry();
+    void synchronizeWindowGeometry(const QEvent* geometryEvent = nullptr);
     void scheduleGeometrySynchronization();
     void layoutSelection();
     void layoutCountdownOverlay();

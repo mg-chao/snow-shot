@@ -9450,6 +9450,16 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     if(APPLE)
+        add_test(NAME snow-shot-macos-recording-region-placement-tests
+            COMMAND snow-shot-screen-recording-controller-tests --native-region-placement-only
+                -platform offscreen:configfile=macos_recording_screens.json)
+        set_tests_properties(snow-shot-macos-recording-region-placement-tests PROPERTIES
+            LABELS "unit;macos" TIMEOUT 30 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        add_test(NAME snow-shot-macos-recording-region-native-placement-tests
+            COMMAND snow-shot-screen-recording-controller-tests --native-region-placement-only
+                -platform cocoa)
+        set_tests_properties(snow-shot-macos-recording-region-native-placement-tests PROPERTIES
+            LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 30)
         add_test(NAME snow-shot-macos-recording-region-drag-preview-tests
             COMMAND snow-shot-screen-recording-controller-tests --region-drag-preview-only
                 -platform offscreen)

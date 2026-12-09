@@ -3509,6 +3509,51 @@ void regionDragDefersMacOSPreviewSync() {
                 error == QStringLiteral("permission_required") && silentAdmissionChecks == 1,
             "automation must admit starts using current permissions");
 }
+
+void nativePlacementPreservesRecordingRegion(QScreen* screen) {
+    const QRect selected(screen->geometry().topLeft() + QPoint(123, 81), QSize(321, 239));
+    int changes = 0;
+    ScreenRecordingController controller(testEffectsSource);
+    controller.open(selected);
+    auto* area = recordingAreaWindow();
+    const auto checkPlacement = [&] {
+        require(area->recordingRegion() == selected &&
+                    area->canvas()->mapToGlobal(QPoint()) == selected.topLeft() &&
+                    area->canvasGeometry().size() == selected.size(),
+                "recording entry must preserve the desktop selection on its display");
+        const QRect canvas = area->canvasGeometry();
+        const QRect frame = canvas.adjusted(-3, -3, 3, 3);
+        const QRegion border = QRegion(frame) - canvas.adjusted(-1, -1, 1, 1);
+        const QImage image = previewImage(*area);
+        require(image.rect().contains(frame), "all four recording edges must fit in the window");
+        for (const QRect& strip : border)
+            for (int y = strip.top(); y <= strip.bottom(); ++y)
+                for (int x = strip.left(); x <= strip.right(); ++x)
+                    require(image.pixelColor(x, y) == QColor(0x40, 0x96, 0xff),
+                            "the idle recording border must be continuous around the selection");
+    };
+    checkPlacement();
+    QObject::connect(area, &ScreenRecordingAreaWindow::recordingRegionChanged, &controller,
+                     [&](const QRect&) { ++changes; });
+    // Deliver a platform move and resize while the initial show is still settling.
+    area->windowHandle()->setGeometry(QRect(0, 0, 290, 180));
+    QCoreApplication::processEvents();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+    QCoreApplication::processEvents();
+    require(area->recordingRegion() == selected && changes == 0,
+            "native overlay placement must not edit the selected recording region");
+    checkPlacement();
+    controller.startRecording();
+    waitForRecording(controller);
+    const QRect capture(lastDirectConfig.x, lastDirectConfig.y,
+                        static_cast<int>(lastDirectConfig.width),
+                        static_cast<int>(lastDirectConfig.height));
+    require(capture == selected,
+            "capture must use the selected desktop rectangle after native placement");
+    palette()->recordingStopRequested();
+    waitForIdle(controller);
+    palette()->recordingCloseRequested();
+}
 #endif
 
 void permissionsAndExactLogicalRegion() {
@@ -11246,6 +11291,13 @@ template <typename Application> int runRecordingControllerTests(Application& app
         blockingFirstFrameTimeoutRestoresRecordingControls();
         return 0;
     }
+#ifdef Q_OS_MACOS
+    if (app.arguments().contains(QStringLiteral("--native-region-placement-only"))) {
+        for (auto* screen : QGuiApplication::screens())
+            nativePlacementPreservesRecordingRegion(screen);
+        return 0;
+    }
+#endif
     if (app.arguments().contains(QStringLiteral("--entry-placement-only"))) {
         recordingEntryPlacementStaysVisible();
         recordingPanelSwitchesPublishOnlyFinalLayout();

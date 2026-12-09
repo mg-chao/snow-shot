@@ -1,0 +1,22 @@
+{
+  "screens": [
+    {
+      "name": "retina",
+      "x": 0,
+      "y": 0,
+      "width": 1920,
+      "height": 1080,
+      "dpr": 2
+    },
+    {
+      "name": "external",
+      "x": -1600,
+      "y": 234,
+      "width": 1600,
+      "height": 900,
+      "dpr": 1
+    }
+  ],
+  "windowFrameMargins": false,
+  "synchronousWindowSystemEvents": false
+}
