@@ -35,6 +35,12 @@ add_library(snow_shot_diagnostics STATIC
 target_include_directories(snow_shot_diagnostics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(snow_shot_diagnostics PUBLIC Qt6::Core
     PRIVATE snow_shot_crash_bridge MINIZIP::minizip-ng)
+if(WIN32)
+    target_sources(snow_shot_diagnostics PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/windowsevents.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/diagnostics/windowssession.cpp")
+    target_link_libraries(snow_shot_diagnostics PRIVATE wevtapi)
+endif()
 if(APPLE)
     target_sources(snow_shot_diagnostics PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/macos/applicationqos.cpp")
     target_link_libraries(snow_shot_diagnostics PRIVATE snow_shot_rust_ffi_selector)

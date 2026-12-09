@@ -26,6 +26,10 @@ if(VCPKG_TARGET_IS_OSX)
     return()
 endif()
 
+# Apply only to the Crashpad checkout (the upstream port fetches mini_chromium separately).
+string(REPLACE "        \"${_snow_upstream}/fix-linux.patch\""
+    "        \"${CMAKE_CURRENT_LIST_DIR}/windows-initial-client-exit.patch\"\n        \"${_snow_upstream}/fix-linux.patch\"" _snow_port "${_snow_port}")
+
 set(_snow_escape [=[
     foreach(_snow_flags VCPKG_COMBINED_C_FLAGS_DEBUG VCPKG_COMBINED_CXX_FLAGS_DEBUG
             VCPKG_COMBINED_C_FLAGS_RELEASE VCPKG_COMBINED_CXX_FLAGS_RELEASE

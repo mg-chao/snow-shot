@@ -26,6 +26,7 @@ void snow_diag_emergency(const char* record, size_t length);
 void snow_diag_fatal(const char* event);
 void snow_diag_qt_fatal(const char* event, const char* location, size_t length);
 #ifdef _WIN32
+const char* snow_diag_run_id(void);
 // Keep updater metadata and thread-local setup on its main thread. The connection may block.
 int snow_diag_prepare_updater(const char* session, const char* version, const char* product,
                               const char* phase);
