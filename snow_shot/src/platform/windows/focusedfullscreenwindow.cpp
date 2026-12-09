@@ -7,6 +7,7 @@
 #include <dwmapi.h>
 #include <qt_windows.h>
 #include <QtGui/qscreen_platform.h>
+#include "focusedfullscreenwindow_p.h"
 #endif
 
 #include <cstdlib>
@@ -21,8 +22,15 @@ namespace snow_shot::platform::windows {
 namespace {
 #if defined(Q_OS_WIN) || defined(_WIN32)
 bool coordinatesMatch(LONG lhs, LONG rhs) {
-    constexpr LONG tolerance = 1;
-    return std::abs(lhs - rhs) <= tolerance;
+    constexpr LONG tolerance = 2;
+    return std::abs(static_cast<long long>(lhs) - rhs) <= tolerance;
+}
+
+bool boundsMatchMonitor(const RECT& window, const RECT& monitor) {
+    return coordinatesMatch(window.left, monitor.left) &&
+           coordinatesMatch(window.top, monitor.top) &&
+           coordinatesMatch(window.right, monitor.right) &&
+           coordinatesMatch(window.bottom, monitor.bottom);
 }
 
 QStringList registryStrings(HKEY key, const wchar_t* valueName, DWORD type) {
@@ -87,18 +95,36 @@ bool isGameWindow(HWND window, DWORD processId) {
 #endif
 } // namespace
 
+#if defined(Q_OS_WIN) || defined(_WIN32)
+bool detail::matchesFullscreenWindow(LONG_PTR style, const RECT& monitorBounds, bool gamesOnly,
+                                     const FullscreenWindowQueries& queries) {
+    constexpr LONG_PTR maximizedWindowWithBorder = WS_MAXIMIZE | WS_BORDER;
+    if ((style & maximizedWindowWithBorder) == maximizedWindowWithBorder)
+        return false;
+
+    RECT bounds{};
+    if ((!queries.windowBounds(bounds) || !boundsMatchMonitor(bounds, monitorBounds)) &&
+        (!queries.visibleFrameBounds(bounds) || !boundsMatchMonitor(bounds, monitorBounds))) {
+        return false;
+    }
+    if (!gamesOnly || queries.isKnownGame())
+        return true;
+
+    // The shell reports a session-wide state. Use it only after checking the foreground bounds.
+    QUERY_USER_NOTIFICATION_STATE state{};
+    return queries.notificationState(&state) == S_OK && state == QUNS_RUNNING_D3D_FULL_SCREEN;
+}
+#endif
+
 bool focusedFullscreenWindowMatches(const QScreen* screen, bool gamesOnly = false) {
 #if defined(Q_OS_WIN) || defined(_WIN32)
     const HWND foreground = GetForegroundWindow();
-    HWND window = foreground;
-    if (window == nullptr || IsWindow(window) == 0 || IsWindowVisible(window) == 0 ||
-        IsIconic(window) != 0) {
+    if (foreground == nullptr || IsWindow(foreground) == 0 || IsWindowVisible(foreground) == 0) {
         return false;
     }
-    if (HWND root = GetAncestor(window, GA_ROOT); root != nullptr) {
-        window = root;
-    }
-    if (window == GetDesktopWindow() || window == GetShellWindow()) {
+    const HWND root = GetAncestor(foreground, GA_ROOT);
+    const HWND window = root != nullptr ? root : foreground;
+    if (IsIconic(window) != 0 || window == GetDesktopWindow() || window == GetShellWindow()) {
         return false;
     }
 
@@ -114,17 +140,13 @@ bool focusedFullscreenWindowMatches(const QScreen* screen, bool gamesOnly = fals
         return false;
     }
 
-    RECT frame{};
-    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &frame, sizeof(frame)))) {
-        return false;
-    }
     const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONULL);
     if (monitor == nullptr) {
         return false;
     }
-    MONITORINFOEXW monitorInfo{};
+    MONITORINFO monitorInfo{};
     monitorInfo.cbSize = sizeof(monitorInfo);
-    if (GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&monitorInfo)) == 0) {
+    if (GetMonitorInfoW(monitor, &monitorInfo) == 0) {
         return false;
     }
 
@@ -133,12 +155,20 @@ bool focusedFullscreenWindowMatches(const QScreen* screen, bool gamesOnly = fals
         if (!native || native->handle() != monitor)
             return false;
     }
-    const RECT& bounds = monitorInfo.rcMonitor;
-    if (!coordinatesMatch(frame.left, bounds.left) || !coordinatesMatch(frame.top, bounds.top) ||
-        !coordinatesMatch(frame.right, bounds.right) ||
-        !coordinatesMatch(frame.bottom, bounds.bottom) ||
-        (gamesOnly && !isGameWindow(window, processId)))
+    const detail::FullscreenWindowQueries queries{
+        .windowBounds = [window](RECT& bounds) { return GetWindowRect(window, &bounds) != 0; },
+        .visibleFrameBounds =
+            [window](RECT& bounds) {
+                return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &bounds,
+                                                       sizeof(bounds)));
+            },
+        .isKnownGame = [window, processId] { return isGameWindow(window, processId); },
+        .notificationState = SHQueryUserNotificationState,
+    };
+    if (!detail::matchesFullscreenWindow(GetWindowLongPtrW(window, GWL_STYLE),
+                                         monitorInfo.rcMonitor, gamesOnly, queries)) {
         return false;
+    }
     DWORD finalProcessId = 0;
     return GetForegroundWindow() == foreground &&
            GetWindowThreadProcessId(window, &finalProcessId) != 0 && finalProcessId == processId;
