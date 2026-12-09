@@ -21,6 +21,7 @@
 #endif
 #include <windows.h>
 #include <dwmapi.h>
+#include "../src/platform/windows/focusedfullscreenwindow_p.h"
 #include "../src/platform/windows/globalshortcutbackend_p.h"
 #endif
 
@@ -125,6 +126,124 @@ class FakeBackend final : public GlobalShortcutBackend {
 };
 
 #ifdef Q_OS_WIN
+void windowsFullscreenMatchesMonitorBounds() {
+    using snow_shot::platform::windows::detail::FullscreenWindowQueries;
+    using snow_shot::platform::windows::detail::matchesFullscreenWindow;
+
+    for (const RECT& monitor : {RECT{0, 0, 1920, 1080}, RECT{-2560, -320, 0, 1120}}) {
+        RECT window = monitor;
+        bool windowAvailable = true;
+        bool visibleFrameAvailable = false;
+        int visibleFrameQueries = 0;
+        const FullscreenWindowQueries queries{
+            .windowBounds =
+                [&](RECT& bounds) {
+                    bounds = window;
+                    return windowAvailable;
+                },
+            .visibleFrameBounds =
+                [&](RECT& bounds) {
+                    ++visibleFrameQueries;
+                    bounds = monitor;
+                    return visibleFrameAvailable;
+                },
+        };
+        const auto matches = [&](LONG_PTR style) {
+            return matchesFullscreenWindow(style, monitor, false, queries);
+        };
+
+        require(matches(WS_POPUP) && visibleFrameQueries == 0,
+                "use matching window bounds without requesting the visible frame");
+        require(matches(WS_POPUP | WS_MAXIMIZE), "allow a maximized borderless fullscreen window");
+        require(!matches(WS_BORDER | WS_MAXIMIZE),
+                "reject a maximized bordered window even when it fills the monitor");
+
+        window = {monitor.left - 2, monitor.top + 2, monitor.right + 2, monitor.bottom - 2};
+        require(matches(WS_POPUP), "allow a two-pixel difference on all four monitor edges");
+        for (const auto edge : {&RECT::left, &RECT::top, &RECT::right, &RECT::bottom}) {
+            window = monitor;
+            window.*edge += 3;
+            require(!matches(WS_POPUP), "reject any edge outside the two-pixel tolerance");
+        }
+        window = {monitor.left, monitor.top, monitor.right, monitor.bottom - 40};
+        require(!matches(WS_POPUP), "reject a window that only fills the monitor work area");
+
+        visibleFrameAvailable = true;
+        window = {monitor.left - 8, monitor.top, monitor.right + 8, monitor.bottom + 8};
+        require(matches(WS_POPUP), "use the visible frame when resize borders extend beyond it");
+        windowAvailable = false;
+        require(matches(WS_POPUP),
+                "use the visible frame when the window rectangle is unavailable");
+        visibleFrameAvailable = false;
+        require(!matches(WS_POPUP), "require at least one available rectangle to match");
+    }
+}
+
+void windowsFullscreenGameFallbackFollowsWindowFilter() {
+    using snow_shot::platform::windows::detail::FullscreenWindowQueries;
+    using snow_shot::platform::windows::detail::matchesFullscreenWindow;
+
+    constexpr RECT monitor{0, 0, 1920, 1080};
+    RECT window = monitor;
+    bool knownGame = false;
+    HRESULT result = S_OK;
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_RUNNING_D3D_FULL_SCREEN;
+    int gameQueries = 0;
+    int shellQueries = 0;
+    const FullscreenWindowQueries queries{
+        .windowBounds =
+            [&](RECT& bounds) {
+                bounds = window;
+                return true;
+            },
+        .visibleFrameBounds = [](RECT&) { return false; },
+        .isKnownGame =
+            [&] {
+                ++gameQueries;
+                return knownGame;
+            },
+        .notificationState =
+            [&](QUERY_USER_NOTIFICATION_STATE* queriedState) {
+                ++shellQueries;
+                *queriedState = state;
+                return result;
+            },
+    };
+    const auto matches = [&](bool gamesOnly, LONG_PTR style = WS_POPUP) {
+        gameQueries = 0;
+        shellQueries = 0;
+        return matchesFullscreenWindow(style, monitor, gamesOnly, queries);
+    };
+
+    window.bottom -= 3;
+    require(!matches(true) && gameQueries == 0 && shellQueries == 0,
+            "require fullscreen geometry before checking any game signals");
+    window = monitor;
+    require(!matches(true, WS_BORDER | WS_MAXIMIZE) && gameQueries == 0 && shellQueries == 0,
+            "the exclusive Direct3D state cannot admit a regular maximized window");
+    require(matches(false) && gameQueries == 0 && shellQueries == 0,
+            "all-window fullscreen mode skips both game checks");
+
+    knownGame = true;
+    state = QUNS_ACCEPTS_NOTIFICATIONS;
+    require(matches(true) && gameQueries == 1 && shellQueries == 0,
+            "a known borderless game does not need the exclusive Direct3D signal");
+
+    knownGame = false;
+    for (const auto otherState : {QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_PRESENTATION_MODE}) {
+        state = otherState;
+        require(!matches(true) && gameQueries == 1 && shellQueries == 1,
+                "only exclusive Direct3D is sufficient when the game is unknown");
+    }
+    state = QUNS_RUNNING_D3D_FULL_SCREEN;
+    result = E_FAIL;
+    require(!matches(true) && gameQueries == 1 && shellQueries == 1,
+            "a failed shell query cannot identify a game");
+    result = S_OK;
+    require(matches(true) && gameQueries == 1 && shellQueries == 1,
+            "the exclusive Direct3D state identifies an otherwise unknown fullscreen game");
+}
+
 bool activateNativeFixtureWindow(HWND window) {
     const DWORD currentThread = GetCurrentThreadId();
     const DWORD foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), nullptr);
@@ -168,21 +287,56 @@ int runNativeFullscreenFixture() {
         CreateWindowExW(0, windowClass.lpszClassName, L"Fullscreen game filter test", WS_POPUP,
                         frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top,
                         nullptr, nullptr, windowClass.hInstance, nullptr);
-    if (!window)
+    const HWND maximizedWindow = CreateWindowExW(
+        0, windowClass.lpszClassName, L"Maximized window filter test", WS_OVERLAPPEDWINDOW,
+        frame.left, frame.top, 640, 480, nullptr, nullptr, windowClass.hInstance, nullptr);
+    if (!window || !maximizedWindow)
         return 1;
     SetTimer(window, 1, 15000, nullptr);
+    ShowWindow(maximizedWindow, SW_SHOWMAXIMIZED);
     ShowWindow(window, SW_SHOW);
     SetWindowPos(window, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     UpdateWindow(window);
     activateNativeFixtureWindow(window);
     DwmFlush();
-    std::cout << reinterpret_cast<quintptr>(window) << std::endl;
+    std::cout << reinterpret_cast<quintptr>(window) << ' '
+              << reinterpret_cast<quintptr>(maximizedWindow) << std::endl;
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
     return 0;
+}
+
+bool nativeInputSuppressionFollowsFocus(HWND fullscreenWindow, HWND maximizedWindow) {
+    const snow_shot::storage::GlobalShortcutSettings settings;
+    if (!settings.setDisableOnFocusedFullscreenWindow(true) ||
+        !settings.setFullscreenWindowFilter(QStringLiteral("all_windows")) ||
+        !settings.setFullscreenDisableScope(
+            {QStringLiteral("global_shortcuts"), QStringLiteral("global_mouse")})) {
+        return false;
+    }
+
+    bool mouseSuppressed = false;
+    GlobalShortcutManager manager(std::make_unique<FakeBackend>());
+    QObject::connect(&manager, &GlobalShortcutManager::focusedFullscreenMouseSuppressionChanged,
+                     &manager, [&](bool active) { mouseSuppressed = active; });
+    manager.initialize();
+    if (!manager.setShortcuts(GlobalShortcutAction::Screenshot, {QStringLiteral("Ctrl+F10")}))
+        return false;
+
+    const auto suppressionMatches = [&](HWND window, bool expected) {
+        if (!activateNativeFixtureWindow(window))
+            return false;
+        manager.refreshFocusedFullscreenState();
+        const auto bindings = manager.state(GlobalShortcutAction::Screenshot).bindings;
+        return manager.focusedFullscreenSuppressionActive() == expected &&
+               mouseSuppressed == expected && !bindings.isEmpty() &&
+               bindings.first().registered == !expected;
+    };
+    return IsZoomed(maximizedWindow) != 0 && suppressionMatches(fullscreenWindow, true) &&
+           suppressionMatches(maximizedWindow, false) && suppressionMatches(fullscreenWindow, true);
 }
 
 bool nativeFullscreenGameClassificationProbe() {
@@ -208,10 +362,13 @@ bool nativeFullscreenGameClassificationProbe() {
     if (!correct)
         std::cerr << "Fixture startup: " << fixture.errorString().toStdString() << ' '
                   << fixture.readAllStandardError().toStdString() << '\n';
-    const HWND window = correct ? reinterpret_cast<HWND>(static_cast<quintptr>(
-                                      fixture.readLine().trimmed().toULongLong()))
-                                : nullptr;
-    correct = correct && window && IsWindow(window);
+    const auto handles = fixture.readLine().trimmed().split(' ');
+    correct = correct && handles.size() == 2;
+    const HWND window =
+        correct ? reinterpret_cast<HWND>(static_cast<quintptr>(handles[0].toULongLong())) : nullptr;
+    const HWND maximizedWindow =
+        correct ? reinterpret_cast<HWND>(static_cast<quintptr>(handles[1].toULongLong())) : nullptr;
+    correct = correct && IsWindow(window) != 0 && IsWindow(maximizedWindow) != 0;
     if (correct) {
         const bool focused = activateNativeFixtureWindow(window);
         const bool fullscreen = snow_shot::platform::focusedFullscreenWindowExists();
@@ -233,6 +390,11 @@ bool nativeFullscreenGameClassificationProbe() {
         correct = config.remove() && correct;
         correct = correct && snow_shot::platform::focusedFullscreenWindowExists() &&
                   !snow_shot::platform::focusedFullscreenGameWindowExists();
+        if (correct && !nativeInputSuppressionFollowsFocus(window, maximizedWindow)) {
+            std::cerr << "input suppression must follow focus between fullscreen and maximized "
+                         "windows\n";
+            correct = false;
+        }
         PostMessageW(window, WM_CLOSE, 0, 0);
     }
     if (!fixture.waitForFinished(5000)) {
@@ -2081,6 +2243,8 @@ int main(int argc, char** argv) {
         storage.shutdown();
         return success ? 0 : 1;
     }
+    windowsFullscreenMatchesMonitorBounds();
+    windowsFullscreenGameFallbackFollowsWindowFilter();
 #endif
     fullscreenGameFilterControlsRegistration();
     require(snow_shot::storage::GlobalShortcutSettings().setFullscreenWindowFilter(
