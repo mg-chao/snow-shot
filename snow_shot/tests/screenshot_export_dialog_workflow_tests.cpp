@@ -102,6 +102,15 @@ void flush() {
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
+void pressEnter(Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    for (auto type : {QEvent::KeyPress, QEvent::KeyRelease}) {
+        auto* window = QGuiApplication::focusWindow();
+        require(window != nullptr, "Enter needs an active export dialog");
+        PhysicalKeyEvent event(type, key, modifiers);
+        QApplication::sendEvent(window, &event);
+    }
+}
+
 void requireJoinedPathControl(DirectoryPathInput* control) {
     require(control != nullptr, "path input component is missing");
     control->setFixedWidth(320);
@@ -2141,7 +2150,9 @@ void previewAndSave(QWidget& owner, const QTemporaryDir& temp) {
                              if (key == QStringLiteral("screenshot/last_manual_save_directory"))
                                  ++changes;
                          });
-    modal->acceptButton()->click();
+    modal->acceptButton()->setFocus(Qt::TabFocusReason);
+    require(modal->acceptButton()->hasFocus(), "Save must receive keyboard focus");
+    pressEnter(Qt::Key_Return);
     processUntil([&] { return !savedPath.isEmpty(); });
     QObject::disconnect(connection);
     require(finished == 1 && changes == 1 &&
@@ -2579,8 +2590,11 @@ void overwriteRequiresConfirmation(QWidget& owner, const QTemporaryDir& temp) {
         storage::ScreenshotSettings().manualSaveFormatOptions();
     child<AdSelect>(content, "saveCompressionLevelSelect")->setCurrentValue(QStringLiteral("high"));
     child<AdLineEdit>(content, "saveDirectoryInput")->setText(temp.path());
-    child<AdLineEdit>(content, "saveFilenameInput")->setText(QStringLiteral("existing.jpg"));
-    modal->acceptButton()->click();
+    auto* filename = child<AdLineEdit>(content, "saveFilenameInput");
+    filename->setText(QStringLiteral("existing.jpg"));
+    require(modal->acceptButton()->isDefault() && modal->acceptButton()->isEnabled(),
+            "the ready save dialog must offer Save as its default action");
+    pressEnter(Qt::Key_Return);
     auto* confirmation = child<AdModal>(content, "saveOverwriteModal");
     require(confirmation->isOpen(), "normalized destination must trigger overwrite confirmation");
     confirmation->rejectButton()->click();
@@ -2592,8 +2606,12 @@ void overwriteRequiresConfirmation(QWidget& owner, const QTemporaryDir& temp) {
             "canceling overwrite must retain the form without persisting format options");
     require(existing.readAll() == QByteArray("existing"), "canceling overwrite modified the file");
     existing.close();
-    modal->acceptButton()->click();
-    child<AdModal>(content, "saveOverwriteModal")->acceptButton()->click();
+    filename->setFocus();
+    require(filename->hasFocus(), "the file name field must receive keyboard focus");
+    pressEnter(Qt::Key_Enter, Qt::KeypadModifier);
+    auto* replace = child<AdModal>(content, "saveOverwriteModal")->acceptButton();
+    require(replace->hasFocus(), "overwrite confirmation must focus Replace");
+    pressEnter(Qt::Key_Return);
     processUntil([&] { return !saved.isEmpty(); });
     require(saved == destination && snow_shot::image_codec::inspectFile(
                                         saved, snow::image::Format::png, QSize(160, 100)),

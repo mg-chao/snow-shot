@@ -1129,7 +1129,7 @@ void AdSwitch::keyPressEvent(QKeyEvent* event) {
     d_->enterPressed = false;
     setPressedState(false, true);
     setDown(false);
-    event->ignore();
+    event->setAccepted(isEnterKey(event->key()));
     return;
   }
 
@@ -1158,6 +1158,10 @@ void AdSwitch::keyReleaseEvent(QKeyEvent* event) {
   }
 
   const bool enterKey = isEnterKey(event->key());
+  if (enterKey && event->isAutoRepeat()) {
+    event->accept();
+    return;
+  }
   const bool interactiveKey = event->key() == Qt::Key_Space;
   const bool triggerWave = !interactionBlocked() && interactiveKey;
   setPressedState(false);
@@ -1171,7 +1175,7 @@ void AdSwitch::keyReleaseEvent(QKeyEvent* event) {
 
   if (enterKey) {
     event->accept();
-    const bool triggerClick = d_->enterPressed && !event->isAutoRepeat();
+    const bool triggerClick = d_->enterPressed;
     d_->enterPressed = false;
     setDown(false);
     if (triggerClick) {

@@ -23,6 +23,7 @@
 #ifdef Q_OS_WIN
 #include <QImage>
 #endif
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
 #include <QList>
@@ -2097,6 +2098,20 @@ bool AdModal::eventFilter(QObject* watched, QEvent* event) {
     return true;
   }
 
+  if (watched == overlay_ && open_ && event->type() == QEvent::KeyPress) {
+    auto* key = static_cast<QKeyEvent*>(event);
+    if ((key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter) &&
+        (key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier)) {
+      // The surface is a QWidget. Provide QDialog's default action only after the
+      // focused control has had a chance to handle Enter. Keep it inside this modal.
+      key->accept();
+      if (!key->isAutoRepeat()) {
+        if (auto* button = defaultFooterButton()) button->click();
+      }
+      return true;
+    }
+  }
+
   if (!usesWindowSurface() && watched == overlay_ && event->type() == QEvent::MouseButtonPress &&
       open_) {
     auto* mouseEvent = static_cast<QMouseEvent*>(event);
@@ -2669,7 +2684,8 @@ void AdModal::ensureOverlay() {
   auto* acceptButton = new AdButton(tr("OK"), footerButtonsHost);
   acceptButton->setButtonStyle(acceptButtonStyle_);
   acceptButton->setAccentRole(acceptAccentRole_);
-  acceptButton->setAutoDefault(true);
+  // Without a QDialog parent, autoDefault clears an explicit default on focus-out.
+  acceptButton->setAutoDefault(false);
   acceptButton->setDefault(true);
 
   connect(rejectButton, &QAbstractButton::clicked, this,
@@ -3306,6 +3322,19 @@ QWidget* AdModal::firstFocusableWidget(bool reverse) const {
   return nextFocusableFrom(seed, !reverse);
 }
 
+QPushButton* AdModal::defaultFooterButton() const {
+  if (!footer_ || !footer_->isVisible()) return nullptr;
+  const auto buttons = footer_->findChildren<QPushButton*>();
+  for (auto* button : buttons) {
+    if (!button->isDefault() || !button->isVisible() || !button->isEnabled() ||
+        !footer_->isAncestorOf(button))
+      continue;
+    const auto* adButton = qobject_cast<AdButton*>(button);
+    if (!adButton || !adButton->busy()) return button;
+  }
+  return nullptr;
+}
+
 QWidget* AdModal::resolveInitialFocusTarget() const {
   if (initialFocusWidget_ && overlay_ && overlay_->isAncestorOf(initialFocusWidget_) &&
       isFocusableWidget(initialFocusWidget_)) {
@@ -3314,6 +3343,7 @@ QWidget* AdModal::resolveInitialFocusTarget() const {
       return target;
     }
   }
+  if (auto* button = defaultFooterButton(); isFocusableWidget(button)) return button;
   if (acceptButtonControl_ && acceptButtonControl_->isVisible() &&
       acceptButtonControl_->isEnabled()) {
     return acceptButtonControl_;
