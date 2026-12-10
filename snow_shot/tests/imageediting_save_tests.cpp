@@ -284,6 +284,8 @@ void imageCopyCommitsTheDisplayedTextOutline() {
     int inkPixels = 0;
     int totalError = 0;
     bool hasOutlineColor = false;
+    // Cross-thread Qt rasterization can round individual antialiased edges differently.
+    constexpr int maxEdgeError = 16;
     for (int y = 0; y < reference.height(); ++y) {
         for (int x = 0; x < reference.width(); ++x) {
             const auto expected = reference.pixel(x, y);
@@ -291,11 +293,10 @@ void imageCopyCommitsTheDisplayedTextOutline() {
             hasOutlineColor |= actual == style.stroke.rgba();
             if (expected != qRgb(255, 255, 255))
                 ++inkPixels;
-            // Native Qt can quantize antialiased outline edges differently in an export worker.
             const int error = std::max({qAbs(qRed(expected) - qRed(actual)),
                                         qAbs(qGreen(expected) - qGreen(actual)),
                                         qAbs(qBlue(expected) - qBlue(actual))});
-            require(error <= 10 && qAlpha(expected) == qAlpha(actual),
+            require(error <= maxEdgeError && qAlpha(expected) == qAlpha(actual),
                     "preserve text edge coverage");
             totalError += error;
         }

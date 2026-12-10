@@ -490,7 +490,8 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     bool measurePresentationText();
     bool withPresentationUpdate(const std::function<bool()>& update, bool previewFrame = false);
     bool previewStyleEdit(const SnowCanvasStyleEdit& edit);
-    bool clearStylePreview();
+    enum class StylePreviewClearResult { Failed, NoCurrentTarget, CurrentTarget };
+    StylePreviewClearResult clearStylePreview();
     bool stylePreviewFrame = false;
     std::optional<SnowTextStyle> draftBeforeStylePreview;
     bool applyMutation(const std::function<snow_canvas_commands::MutationResult()>& mutate);
@@ -2653,11 +2654,15 @@ bool SnowCanvasWidget::createSerialNumberText() {
 
 bool SnowCanvasWidget::Impl::prepareForImageExport() {
     const QPointer<SnowCanvasWidget> lifetime(&widget);
-    if (auto edit = textStylePreview) {
-        if (!clearStylePreview() || !lifetime)
+    if (const auto edit = textStylePreview) {
+        const auto result = clearStylePreview();
+        if (!lifetime || result == StylePreviewClearResult::Failed)
             return false;
         emit widget.textStylePreviewFinishedForExport();
-        if (!lifetime || !widget.commitStyleEdit(*edit) || !lifetime)
+        if (!lifetime)
+            return false;
+        if (result == StylePreviewClearResult::CurrentTarget &&
+            (!widget.commitStyleEdit(*edit) || !lifetime))
             return false;
     }
     if (auto sample = std::exchange(selectionDragSample, {})) {
@@ -4740,9 +4745,9 @@ bool SnowCanvasWidget::Impl::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
     return ok;
 }
 
-bool SnowCanvasWidget::Impl::clearStylePreview() {
+SnowCanvasWidget::Impl::StylePreviewClearResult SnowCanvasWidget::Impl::clearStylePreview() {
     if (!hasViewport() || stylePreviewFrame)
-        return false;
+        return StylePreviewClearResult::Failed;
     if (std::exchange(textStylePreview, {}))
         finishTextPreview();
     if (const auto draft = std::exchange(draftBeforeStylePreview, {});
@@ -4756,10 +4761,11 @@ bool SnowCanvasWidget::Impl::clearStylePreview() {
     if (snow_viewport_clear_style_preview_ex(runtimeBinding.engine(),
                                              runtimeBinding.viewportHandle(), &targetCurrent,
                                              changed.outParam()) != SNOW_OK)
-        return false;
+        return StylePreviewClearResult::Failed;
     if (snow_changed_viewports_count(changed.get()) > 0)
         runtimeBinding.syncChangedViewports(changed.get());
-    return targetCurrent != 0;
+    return targetCurrent ? StylePreviewClearResult::CurrentTarget
+                         : StylePreviewClearResult::NoCurrentTarget;
 }
 
 bool SnowCanvasWidget::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
@@ -4767,7 +4773,7 @@ bool SnowCanvasWidget::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
 }
 
 bool SnowCanvasWidget::clearStylePreview() {
-    return m_impl->clearStylePreview();
+    return m_impl->clearStylePreview() == Impl::StylePreviewClearResult::CurrentTarget;
 }
 
 bool SnowCanvasWidget::commitStyleEdit(const SnowCanvasStyleEdit& edit) {

@@ -114,8 +114,8 @@ bool prepareDistance(const LinePaint& line, LineResources& resources, const QRec
         for (int x = 0; x < distance.width(); ++x) {
             const int alpha = qAlpha(seedRow[x]);
             const double d = alpha > 0 && alpha < 255 ? 0.5 - alpha / 255.0
-                             : out[x] > 0             ? out[x] - 0.5
-                                                      : 0.5 - in[x];
+                             : out[x] > 0             ? static_cast<double>(out[x]) - 0.5
+                                                      : 0.5 - static_cast<double>(in[x]);
             dst[x] = static_cast<quint16>(32768 + qRound(qBound(-511.0, d, 511.0) * 64));
         }
     }
@@ -202,7 +202,7 @@ LineTile rasterize(const LinePaint& line, LineResources& resources, const LineLa
         p.setTransform(layer.grid, true);
         if (line.stroke) {
             recordOutline(line, resources, nativeOutline, stats);
-            p.setOpacity(layer.opacity * line.color.alphaF());
+            p.setOpacity(layer.opacity * static_cast<qreal>(line.color.alphaF()));
             // QPicture playback scales by the target's logical DPI.
             p.scale(qreal(resources.strokeShape.logicalDpiX()) / tile.image.logicalDpiX(),
                     qreal(resources.strokeShape.logicalDpiY()) / tile.image.logicalDpiY());

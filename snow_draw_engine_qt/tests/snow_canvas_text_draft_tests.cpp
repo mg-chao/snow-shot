@@ -2274,25 +2274,37 @@ void imageExportFinishesTextInputAndOutlinePreview() {
     SnowCanvasWidget peer(runtime);
     peer.resize(canvas.size());
     renderCanvasWidget(peer);
-    const auto original = runtime.documentCheckpoint();
     style.strokeWidth = 9;
     style.stroke = QColor(218, 63, 30);
     const SnowCanvasTextEdit edit{style, SnowCanvasTextStyleMixedStrokeWidth |
                                              SnowCanvasTextStyleMixedStroke};
+    int finished = 0;
+    QObject::connect(&canvas, &SnowCanvasWidget::textStylePreviewFinishedForExport, &canvas,
+                     [&] { ++finished; });
+    require(canvas.previewStyleEdit(edit), "preview an outline before a document change");
+    const auto unrelated = runtime.applyAnnotationTransaction(
+        R"({"version":1,"operations":[{"type":"rectangle","bounds":[10,10,50,40]}]})");
+    require(!unrelated.isEmpty(), "add an unrelated annotation during the preview");
+    require(canvas.canvasStyleToolbarState().source == SnowCanvasStyleToolbarSource::SelectedText,
+            "the text remains selected");
+    const auto original = runtime.documentCheckpoint();
+    require(runtime.prepareForImageExport() && finished == 1 &&
+                runtime.documentCheckpoint() == original,
+            "export finishes the stale gesture and preserves the committed document");
+    require(runtime.prepareForImageExport() && finished == 1,
+            "export finishes each preview only once");
+
     require(canvas.previewStyleEdit(edit), "preview the outline slider");
     renderCanvasWidget(peer);
     require(PaintCache::viewportStatistics(peer).previewTiles > 0,
             "a second viewport uses the shared slider preview");
     const auto preview = canvas.renderContentToImage(target);
-    int finished = 0;
-    QObject::connect(&canvas, &SnowCanvasWidget::textStylePreviewFinishedForExport, &canvas,
-                     [&] { ++finished; });
-    require(runtime.prepareForImageExport() && finished == 1,
+    require(runtime.prepareForImageExport() && finished == 2,
             "export should consume the displayed outline once");
     require(canvas.renderContentToImage(target) == preview &&
                 runtime.documentCheckpoint() != original,
             "the export should retain the exact width and color shown in the live draft");
-    require(runtime.prepareForImageExport() && finished == 1 && canvas.undo() &&
+    require(runtime.prepareForImageExport() && finished == 2 && canvas.undo() &&
                 runtime.documentCheckpoint() == original,
             "one undo restores the style before the exported slider gesture");
 }

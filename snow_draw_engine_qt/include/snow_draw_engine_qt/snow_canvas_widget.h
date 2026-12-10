@@ -244,7 +244,7 @@ class SnowCanvasWidget : public QWidget {
     void setShowDirtyRects(bool show);
 
   signals:
-    // The canvas has taken ownership of the slider's last value for image export.
+    // Image export ended the active text style preview.
     void textStylePreviewFinishedForExport();
     void autoFilterRegionsChanged();
     void autoFilterInteractionStarting();
