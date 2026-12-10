@@ -585,6 +585,18 @@ class ImageCompressionWindow final : public ImageExportEditor {
         showError(error);
         startDecode();
     }
+    void showError(const QString& message) override {
+        if (message.isEmpty()) {
+            if (m_errorNotice)
+                m_errorNotice->close();
+            m_errorNotice.clear();
+            return;
+        }
+        AdMessage::Request request;
+        request.key = QStringLiteral("imageCompressionError");
+        request.content = message;
+        m_errorNotice = AdMessageService::error(std::move(request), window());
+    }
     void exportReady() override {
         if (m_exportJob.isValid())
             return;
@@ -676,6 +688,7 @@ class ImageCompressionWindow final : public ImageExportEditor {
     QPointer<QFileDialog> m_picker;
     QPointer<AdModal> m_overwrite;
     QPointer<AdMessageHandle> m_exportNotice;
+    QPointer<AdMessageHandle> m_errorNotice;
     bool m_resolving = false;
     QString m_savePath;
     bool m_replaceExisting = false;

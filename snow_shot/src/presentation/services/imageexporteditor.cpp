@@ -176,18 +176,11 @@ void ImageExportEditor::initializeControls() {
     m_compression = new AdSelect(m_form);
     m_compression->setObjectName(QStringLiteral("saveCompressionLevelSelect"));
     m_compressionItem = addField("Compression level", m_compression, "compression-level");
-    m_error = new QLabel(m_form);
-    m_error->setObjectName(QStringLiteral("saveErrorLabel"));
-    m_error->setWordWrap(true);
-    auto* errorItem = m_form->addField({}, m_error);
-    errorItem->setNoStyle(true);
-    m_error->hide();
     m_form->layout()->setAlignment(Qt::AlignTop);
     connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged, this,
             [this] {
                 updateSizeLabelTheme();
                 updateOutputDescriptionTheme();
-                showError(m_error->text());
                 m_preview->update();
             });
 
@@ -374,15 +367,6 @@ void ImageExportEditor::persistFormatOptions() {
             ScreenshotImageFileService::formatKey(m_state.output.format),
             serializedFormatOptions()))
         m_modifiedFormats.clear();
-}
-
-void ImageExportEditor::showError(const QString& message) {
-    m_error->setText(message);
-    m_error->setVisible(!message.isEmpty());
-    const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
-    QPalette palette = m_error->palette();
-    palette.setColor(QPalette::WindowText, theme.colorError);
-    m_error->setPalette(palette);
 }
 
 void ImageExportEditor::updateSizeLabelTheme() {

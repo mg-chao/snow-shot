@@ -44,11 +44,11 @@ class ImageExportEditor : public QWidget {
     virtual void validateFields() = 0;
     virtual void exportFailed(const QString& message) = 0;
     virtual void exportReady() = 0;
+    virtual void showError(const QString& message) = 0;
     virtual void sourceSizeReady() {}
     adqt::widgets::AdFormItem* addField(const char* label, QWidget* editor, const char* key);
     void persistFormatOptions();
     void setOutputFormat(ScreenshotImageFileFormat format);
-    void showError(const QString& message);
     void commitDimensionEdit();
     void updateControls();
     void changed();
@@ -66,7 +66,6 @@ class ImageExportEditor : public QWidget {
     adqt::widgets::AdForm* m_form = nullptr;
     adqt::widgets::AdInputNumber* m_width = nullptr;
     adqt::widgets::AdInputNumber* m_height = nullptr;
-    QLabel* m_error = nullptr;
     QStackedWidget* m_rightPanel = nullptr;
     std::shared_ptr<ScreenshotExportArtifact> m_artifact;
     std::shared_ptr<ScreenshotExportArtifact> m_pendingArtifact;

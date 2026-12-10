@@ -10,6 +10,7 @@
 #include "imageexporteditor_p.h"
 #include "screenshotsavefooter.h"
 #include "screenshotsaveresult.h"
+#include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/context_menu.h"
 #include "widgets/detail/flow_layout.h"
@@ -140,6 +141,13 @@ class SaveContent final : public ImageExportEditor {
                 validateFields();
         });
         initializeControls();
+        m_error = new QLabel(m_form);
+        m_error->setObjectName(QStringLiteral("saveErrorLabel"));
+        m_error->setWordWrap(true);
+        m_form->addField({}, m_error)->setNoStyle(true);
+        m_error->hide();
+        connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged,
+                this, [this] { showError(m_error->text()); });
         retranslate();
         m_form->setDisabled(true);
         m_preview->setBusy(true);
@@ -560,6 +568,14 @@ class SaveContent final : public ImageExportEditor {
         showError(error);
         startDecode();
     }
+    void showError(const QString& message) override {
+        m_error->setText(message);
+        m_error->setVisible(!message.isEmpty());
+        const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
+        QPalette palette = m_error->palette();
+        palette.setColor(QPalette::WindowText, theme.colorError);
+        m_error->setPalette(palette);
+    }
     void exportReady() override {
         if (m_saveJob.isValid())
             return;
@@ -653,6 +669,7 @@ class SaveContent final : public ImageExportEditor {
     ScreenshotExportJobHandle m_saveJob;
     DirectoryPathInput* m_directory = nullptr;
     AdLineEdit* m_filename = nullptr;
+    QLabel* m_error = nullptr;
     QWidget* m_shortcutsHost = nullptr;
     adqt::widgets::detail::FlowLayout* m_shortcutsLayout = nullptr;
     QVector<Shortcut> m_shortcuts;
