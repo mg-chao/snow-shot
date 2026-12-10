@@ -630,9 +630,10 @@ struct ScreenRecordingController::Impl {
         SNOW_SHOT_RECORDING_PERF_MILESTONE("open.toolbar_connected");
         uiSession->shortcuts =
             std::make_unique<ScreenRecordingShortcutController>(*areaWindow, *toolbarWindow);
-        uiSession->shortcuts->setAreaHistoryActions(
-            [this] { return canNavigateAreaHistory(); },
-            [this](bool previous) { navigateAreaHistory(previous); });
+        uiSession->shortcuts->setAreaActions(
+            [this] { return canChangeRecordingArea(); },
+            [this](bool previous) { navigateAreaHistory(previous); },
+            [this] { return selectCurrentScreen(); });
         SNOW_SHOT_RECORDING_PERF_MILESTONE("open.shortcuts_created");
 
         sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
@@ -729,7 +730,7 @@ struct ScreenRecordingController::Impl {
         return std::chrono::steady_clock::now();
     }
 
-    static QRect followDisplayBounds(const QScreen& screen) {
+    static QRect recordingDisplayBounds(const QScreen& screen) {
 #ifdef Q_OS_MACOS
         return screen.geometry();
 #else
@@ -805,7 +806,7 @@ struct ScreenRecordingController::Impl {
                 const bool matches = followSnapshot.display_id
                                          ? ScreenshotGeometryMapper::nativeDisplayIdForScreen(
                                                *screen) == followSnapshot.display_id
-                                         : QRectF(followDisplayBounds(*screen)) ==
+                                         : QRectF(recordingDisplayBounds(*screen)) ==
                                                desktopRect(followSnapshot.display_bounds);
                 if (matches) {
                     followScreen = screen;
@@ -817,7 +818,7 @@ struct ScreenRecordingController::Impl {
                 return;
         }
 
-        const QRect bounds = followDisplayBounds(*followScreen);
+        const QRect bounds = recordingDisplayBounds(*followScreen);
         if (!bounds.isValid())
             return;
 #ifdef Q_OS_MACOS
@@ -1517,14 +1518,32 @@ struct ScreenRecordingController::Impl {
                                needsInputMonitoringPermission(), notify);
     }
 
-    bool canNavigateAreaHistory() const {
+    bool canChangeRecordingArea() const {
         return recordingOptionsEditable() && !sessionEnding && !trimRequested && !trimSession &&
                uiSession && areaWindow->canRestoreRecordingRegion() &&
                toolbarWindow->palette()->recordingExportSettingsVisible();
     }
 
+    bool selectCurrentScreen() {
+        const auto* screen = QGuiApplication::screenAt(QCursor::pos());
+        if (!screen)
+            return false;
+        const QRect currentScreen = recordingDisplayBounds(*screen);
+        if (!currentScreen.isValid())
+            return false;
+
+        QRect allScreens;
+        for (const auto* display : QGuiApplication::screens())
+            allScreens = allScreens.united(recordingDisplayBounds(*display));
+
+        // Match screenshot selection: expand a whole display to the desktop.
+        const bool expandToAllScreens =
+            recordingRegion == currentScreen || recordingRegion == allScreens;
+        return areaWindow->restoreRecordingRegion(expandToAllScreens ? allScreens : currentScreen);
+    }
+
     void navigateAreaHistory(bool previous) {
-        if (!canNavigateAreaHistory())
+        if (!canChangeRecordingArea())
             return;
         const auto entries = snow_shot::storage::RecordingAreaHistorySettings().entries();
         if (areaHistoryIndex >= entries.size())
@@ -1538,14 +1557,9 @@ struct ScreenRecordingController::Impl {
             if (entry.coordinateSpace != snow_shot::storage::recordingAreaCoordinateSpace())
                 continue;
             bool onDesktop = false;
-            for (auto* screen : QGuiApplication::screens()) {
-#ifdef Q_OS_MACOS
-                const QRect bounds = screen->geometry();
-#else
-                const QRect bounds = ScreenshotGeometryMapper::physicalRectForScreen(*screen);
-#endif
-                onDesktop = onDesktop || bounds.intersects(entry.rectangle);
-            }
+            for (const auto* screen : QGuiApplication::screens())
+                onDesktop =
+                    onDesktop || recordingDisplayBounds(*screen).intersects(entry.rectangle);
             if (!onDesktop)
                 continue;
             const QScopedValueRollback<bool> restoring(restoringAreaHistory, true);

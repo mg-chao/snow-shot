@@ -1392,13 +1392,14 @@ void recordingAreaHistoryShortcuts() {
     int next = 0;
     bool eligible = true;
     ScreenRecordingShortcutController shortcuts(area, toolbar);
-    shortcuts.setAreaHistoryActions([&] { return eligible; },
-                                    [&](bool backwards) {
-                                        if (backwards)
-                                            ++previous;
-                                        else
-                                            ++next;
-                                    });
+    shortcuts.setAreaActions([&] { return eligible; },
+                             [&](bool backwards) {
+                                 if (backwards)
+                                     ++previous;
+                                 else
+                                     ++next;
+                             },
+                             {});
     auto* palette = toolbar.palette();
     auto* settings = palette->findChild<adqt::widgets::AdButton*>(
         QStringLiteral("screenRecordingExportSettings"));
