@@ -12,7 +12,7 @@ use snow_recording_effects::{
     keyboard_overlay::{KeyboardOverlay, KeyboardOverlayConfig},
     mouse_effects::RenderClick,
     mouse_hook::ObservedMouseButton,
-    surface::{Surface, Tile, TileSurface},
+    surface::{ClippedSurface, Surface, Tile, TileSurface},
 };
 use snow_recording_model::input::{DesktopPointerSample, PointerViewport};
 use std::collections::VecDeque;
@@ -494,15 +494,16 @@ impl Effects {
             sampled_cursor.unwrap_or_else(|| self.last_cursor.as_ref().map(|&(x, y, _)| (x, y)))
         {
             snow_recording_effects::mouse_effects::draw_highlight_to(
-                &mut self.highlight,
+                &mut ClippedSurface::new(&mut self.highlight, destination),
                 center,
                 self.config.highlight_rgba,
                 false,
                 self.config.highlight_radius,
             );
         }
+        let desktop = &mut ClippedSurface::new(&mut self.surface, destination);
         self.input_effects.draw_mouse_layers_to(
-            &mut self.surface,
+            desktop,
             now,
             (self.output.width, self.output.height),
             if self.config.trail {
@@ -521,7 +522,7 @@ impl Effects {
             && let Some((x, y, shape)) = &self.last_cursor
         {
             draw_cursor(
-                &mut self.surface,
+                desktop,
                 shape,
                 *x,
                 *y,
@@ -540,7 +541,7 @@ impl Effects {
     }
 }
 fn draw_cursor(
-    surface: &mut TileSurface,
+    surface: &mut impl Surface,
     shape: &snow_macos::cursor::CursorShape,
     x: i32,
     y: i32,

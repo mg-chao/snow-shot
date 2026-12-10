@@ -778,6 +778,7 @@ pub struct SnowCaptureDirectRecordingConfig {
     follow_mouse_reduce_jitter: u32,
     audio_bitrate_kbps: u32,
     mouse_effects_fps: u32,
+    follow_mouse_optimize_full_screen: u32,
 }
 
 #[repr(C)]
@@ -787,7 +788,14 @@ struct SnowCaptureDirectRecordingConfigHeader {
     struct_size: u32,
 }
 
-pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 21;
+pub const DIRECT_RECORDING_CONFIG_VERSION: u32 = 22;
+const DIRECT_RECORDING_CONFIG_V21_FIELDS_SIZE: usize = std::mem::offset_of!(
+    SnowCaptureDirectRecordingConfig,
+    follow_mouse_optimize_full_screen
+);
+const DIRECT_RECORDING_CONFIG_V21_SIZE: u32 = DIRECT_RECORDING_CONFIG_V21_FIELDS_SIZE
+    .next_multiple_of(std::mem::align_of::<SnowCaptureDirectRecordingConfig>())
+    as u32;
 const DIRECT_RECORDING_CONFIG_V20_FIELDS_SIZE: usize =
     std::mem::offset_of!(SnowCaptureDirectRecordingConfig, mouse_effects_fps);
 const DIRECT_RECORDING_CONFIG_V20_SIZE: u32 = DIRECT_RECORDING_CONFIG_V20_FIELDS_SIZE
@@ -867,6 +875,7 @@ fn direct_config_size(version: u32) -> Result<u32, String> {
         18 => Ok(DIRECT_RECORDING_CONFIG_V18_SIZE),
         19 => Ok(DIRECT_RECORDING_CONFIG_V19_SIZE),
         20 => Ok(DIRECT_RECORDING_CONFIG_V20_SIZE),
+        21 => Ok(DIRECT_RECORDING_CONFIG_V21_SIZE),
         DIRECT_RECORDING_CONFIG_VERSION => Ok(DIRECT_RECORDING_CONFIG_SIZE),
         _ => Err(format!(
             "unsupported direct recording config version: {version}"
@@ -1333,6 +1342,9 @@ fn parse_direct_recording_config(
     if config.show_cursor > 1 {
         return Err("show_cursor must be zero or one".into());
     }
+    if config.version >= 22 && config.follow_mouse_optimize_full_screen > 1 {
+        return Err("full-screen follow option must be zero or one".to_string());
+    }
     if config.version >= 18 && config.follow_mouse > 1 {
         return Err("follow mouse must be zero or one".to_string());
     }
@@ -1431,6 +1443,8 @@ fn parse_direct_recording_config(
         loop_animated_images,
         region: RecordingRegion::new(config.x, config.y, config.width, config.height),
         follow_mouse: config.version >= 18 && config.follow_mouse != 0,
+        follow_mouse_optimize_full_screen: config.version >= 22
+            && config.follow_mouse_optimize_full_screen != 0,
         follow_mouse_options: snow_media::follow_mouse::FollowMouseOptions {
             smooth_movement: config.version >= 19 && config.follow_mouse_smooth_movement != 0,
             reduce_jitter: config.version >= 19 && config.follow_mouse_reduce_jitter != 0,
@@ -1521,6 +1535,8 @@ unsafe fn read_direct_recording_config(
         DIRECT_RECORDING_CONFIG_V19_FIELDS_SIZE
     } else if header.version == 20 {
         DIRECT_RECORDING_CONFIG_V20_FIELDS_SIZE
+    } else if header.version == 21 {
+        DIRECT_RECORDING_CONFIG_V21_FIELDS_SIZE
     } else {
         required_size as usize
     };
@@ -2113,6 +2129,34 @@ mod tests {
     }
 
     #[test]
+    fn follow_mouse_full_screen_flag_respects_version_size_and_legacy_padding() {
+        let mut raw = direct_config(c"full-screen.mp4");
+        raw.follow_mouse = 1;
+        for flag in [0, 1, 2, u32::MAX] {
+            raw.follow_mouse_optimize_full_screen = flag;
+            let copied = read_config_from_exact_prefix(&raw).unwrap();
+            let result = parse_direct_recording_config(&copied);
+            if flag > 1 {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap().follow_mouse_optimize_full_screen, flag != 0);
+            }
+        }
+        raw.version = 21;
+        raw.struct_size = direct_config_size(21).unwrap();
+        let copied = read_config_from_exact_prefix(&raw).unwrap();
+        assert_eq!(copied.follow_mouse_optimize_full_screen, 0);
+        assert!(
+            !parse_direct_recording_config(&copied)
+                .unwrap()
+                .follow_mouse_optimize_full_screen
+        );
+        raw.version = 22;
+        raw.struct_size = direct_config_size(22).unwrap() - 1;
+        assert!(read_config_from_exact_prefix(&raw).is_err());
+    }
+
+    #[test]
     fn follow_mouse_v19_validates_and_preserves_independent_motion_flags() {
         for smooth in [0, 1, 2, u32::MAX] {
             for jitter in [0, 1, 2, u32::MAX] {
@@ -2593,7 +2637,8 @@ mod tests {
 
     #[test]
     fn direct_recording_exclusion_abi_layout() {
-        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 21);
+        assert_eq!(DIRECT_RECORDING_CONFIG_VERSION, 22);
+        assert_eq!(direct_config_size(21).unwrap(), 344);
         assert_eq!(direct_config_size(20).unwrap(), 336);
         assert_eq!(direct_config_size(19).unwrap(), 336);
         assert_eq!(
@@ -3068,6 +3113,7 @@ mod tests {
             follow_mouse: 0,
             follow_mouse_smooth_movement: 0,
             follow_mouse_reduce_jitter: 0,
+            follow_mouse_optimize_full_screen: 0,
             exclusions: Default::default(),
             audio_mode: 0,
             audio_bitrate_kbps: 0,

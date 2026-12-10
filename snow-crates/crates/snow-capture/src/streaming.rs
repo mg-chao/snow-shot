@@ -16,7 +16,7 @@ use snow_core::cancellation::CancellationToken;
 use snow_core::error::{RecvError, RecvTimeoutError, TryRecvError};
 use snow_core::stream_queue::StreamQueue;
 #[cfg(windows)]
-use snow_media::follow_mouse::FollowMouseOptions;
+use snow_media::follow_mouse::{FollowMouseOptions, FollowViewport};
 
 use crate::backend::CaptureWorkload;
 use crate::capture_session::CaptureSession;
@@ -289,6 +289,25 @@ impl CaptureStream {
         motion: FollowMouseOptions,
         deadline: FirstFrameDeadline,
     ) -> CaptureResult<Self> {
+        Self::spawn_follow_viewport(
+            nominal_region,
+            preferred_backend,
+            options,
+            config,
+            FollowViewport::Region(motion),
+            deadline,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn spawn_follow_viewport(
+        nominal_region: crate::CaptureRegion,
+        preferred_backend: crate::backend::CaptureBackendKind,
+        options: crate::CaptureOptions,
+        config: CaptureStreamConfig,
+        viewport: FollowViewport,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<Self> {
         if config.target_fps == 0
             || nominal_region.width == 0
             || nominal_region.height == 0
@@ -335,7 +354,7 @@ impl CaptureStream {
                         preferred: preferred_backend,
                         options,
                         config,
-                        motion,
+                        viewport,
                         gpu: false,
                         recycled: Some(recycle_rx),
                     },

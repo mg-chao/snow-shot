@@ -636,6 +636,8 @@ class RecordingSettings final {
     bool setFollowMouseSmoothMovement(bool enabled) const;
     [[nodiscard]] bool followMouseReduceJitter() const;
     bool setFollowMouseReduceJitter(bool enabled) const;
+    [[nodiscard]] bool followMouseOptimizeFullScreen() const;
+    bool setFollowMouseOptimizeFullScreen(bool enabled) const;
     [[nodiscard]] bool webcamEnabled() const;
     bool setWebcamEnabled(bool enabled) const;
     [[nodiscard]] int webcamSize() const;

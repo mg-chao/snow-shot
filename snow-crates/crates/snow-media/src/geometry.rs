@@ -31,6 +31,10 @@ pub struct PixelRect {
 }
 
 impl PixelRect {
+    pub fn dimensions(self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     pub fn from_size((width, height): (u32, u32)) -> Self {
         Self {
             x: 0,

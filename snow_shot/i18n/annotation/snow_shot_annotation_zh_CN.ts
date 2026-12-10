@@ -999,6 +999,10 @@
             <translation>打开电子表格文件</translation>
         </message>
         <message>
+            <source>Optimize full-screen recording</source>
+            <translation>优化全屏录制</translation>
+        </message>
+        <message>
             <source>Outlined circle</source>
             <translation>轮廓圆形</translation>
         </message>
@@ -1705,6 +1709,10 @@
         <message>
             <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
             <translation>启用后，滚动截图可能会捕获截图工具栏和滚动截图的缩略图预览</translation>
+        </message>
+        <message>
+            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
+            <translation>录制整个显示器时，捕获光标所在显示器的完整画面。</translation>
         </message>
         <message>
             <source>Yellow</source>

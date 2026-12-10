@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use objc2_screen_capture_kit::SCShareableContent;
 use snow_media::{
     CursorMode, DynamicRange, PixelFormat,
-    follow_mouse::FollowMouseOptions,
+    follow_mouse::{FollowMouseOptions, FollowViewport},
     geometry::{DesktopRect, DesktopSpace, DesktopTransform, PixelRect, PixelSize},
     macos::PixelBuffer,
     time::MediaTime,
@@ -143,9 +143,10 @@ pub struct DesktopConfig {
     pub opaque: bool,
     /// Live-window policy; snapshot and recording callers keep the default.
     pub persistent_window: bool,
-    /// Record a fixed-size viewport of the monitor containing the pointer.
+    /// Follow the pointer within a region or across entire monitors.
     pub follow_mouse: bool,
     pub follow_mouse_options: FollowMouseOptions,
+    pub follow_mouse_optimize_full_screen: bool,
 }
 impl DesktopConfig {
     pub fn new(target: DesktopTarget) -> Self {
@@ -163,6 +164,7 @@ impl DesktopConfig {
             persistent_window: false,
             follow_mouse: false,
             follow_mouse_options: FollowMouseOptions::default(),
+            follow_mouse_optimize_full_screen: false,
         }
     }
     fn validate(&self, support: crate::capabilities::CaptureSupport) -> MacResult<()> {
@@ -582,7 +584,13 @@ impl DesktopSession {
         config.excluded_processes.sort_unstable();
         config.excluded_processes.dedup();
         let topology = topology()?;
-        let layout_content = Plan::content(&config)?;
+        // Following also needs offscreen windows for its initial capture exclusions.
+        // Use the same ScreenCaptureKit snapshot for selection, pointer display and stream.
+        let layout_content = if config.follow_mouse {
+            content::shareable_content_cancelable(config.timeout, &config.cancellation)?
+        } else {
+            Plan::content(&config)?
+        };
         let mut plan = Plan::resolve_with(&config, &layout_content)?;
         let display_snapshot = if prepare_snapshot_filter {
             complete_display_snapshot(&config, &plan).map(|display_id| DisplaySnapshotCache {
@@ -603,12 +611,9 @@ impl DesktopSession {
         };
         let mut pending_content = None;
         let follow = if config.follow_mouse {
-            let (mut follow, content) = follow::FollowState::new(&config, &plan)?;
-            let point = follow::cursor_position().unwrap_or((
-                follow.nominal.x + follow.nominal.width * 0.5,
-                follow.nominal.y + follow.nominal.height * 0.5,
-            ));
-            plan.transform.source = follow.initialize_viewport(point, Instant::now())?;
+            let (follow, transform) =
+                follow::FollowState::new(&config, &plan, topology, &layout_content)?;
+            plan.transform = transform;
             plan.sources = vec![SourcePlan {
                 target: Target::Display(follow.display.id),
                 process_id: None,
@@ -620,7 +625,7 @@ impl DesktopSession {
                     height: plan.transform.output.height,
                 },
             }];
-            pending_content = Some(content);
+            pending_content = Some(SharedSnapshot::new(layout_content.clone()));
             Some(follow)
         } else {
             None
@@ -973,10 +978,12 @@ impl DesktopSession {
             follow.changed_at = Instant::now();
             follow.retire(previous);
         }
+        let output = follow.output_size(self.plan.transform.output);
         if let Some(source) = follow.advance_viewport(cursor, Instant::now())?
-            && source != self.plan.transform.source
+            && (source != self.plan.transform.source || output != self.plan.transform.output)
         {
-            self.plan.transform.source = source;
+            self.plan.transform = DesktopTransform::new(source, output).map_err(geometry)?;
+            self.plan.sources[0].destination = PixelRect::from_size((output.width, output.height));
             self.generation = self
                 .generation
                 .checked_add(1)
@@ -1073,6 +1080,14 @@ impl DesktopSession {
             for (index, stream) in self.streams.iter().enumerate() {
                 match stream.next_frame(Duration::ZERO) {
                     Ok(frame) => {
+                        if let Some(follow) = &mut self.follow
+                            && follow.viewport == FollowViewport::FullDisplay
+                            && frame.image.size() != follow.display.pixels
+                        {
+                            follow.recover = true;
+                            unavailable = true;
+                            continue;
+                        }
                         if self.config.persistent_window
                             && frame.image.size() != self.plan.transform.output
                         {
@@ -1291,7 +1306,14 @@ impl DesktopSession {
             self.plan.sources.first().map(|source| source.target),
             Some(Target::Display(_))
         );
-        let image = if let Some(follow) = &self.follow {
+        let image = if self
+            .follow
+            .as_ref()
+            .is_some_and(|follow| follow.viewport == FollowViewport::FullDisplay)
+        {
+            // The recording compositor fits this native buffer into its fixed output canvas.
+            frames[0].image.clone()
+        } else if let Some(follow) = &self.follow {
             if self.compositor.is_none() {
                 self.compositor = Some(Compositor::new(
                     self.plan.transform.output,

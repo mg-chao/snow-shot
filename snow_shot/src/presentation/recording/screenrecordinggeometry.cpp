@@ -25,16 +25,20 @@ qreal physicalBorderWidth(qreal scale) {
 #endif
 }
 
-qreal fitFollowOrigin(qreal origin, qreal leading, qreal trailing) {
-    if (leading <= trailing)
-        return qBound(leading, origin, trailing);
-    // The painted extent exceeds the display. Keep the nearer edge fully visible.
-    return qAbs(origin - leading) <= qAbs(origin - trailing) ? leading : trailing;
+QRectF followGuideInterior(const QRectF& bounds, qreal physicalScale) {
+    const qreal inset = physicalBorderWidth(validScale(physicalScale)) + kPhysicalBorderPadding;
+    return bounds.adjusted(inset, inset, -inset, -inset);
 }
 
-QPointF fitFollowOrigin(const QPointF& origin, const QSizeF& size, const QRectF& interior) {
-    return {fitFollowOrigin(origin.x(), interior.left(), interior.right() - size.width()),
-            fitFollowOrigin(origin.y(), interior.top(), interior.bottom() - size.height())};
+QRectF fitFollowGuide(const QRectF& crop, const QRectF& interior) {
+    // When a crop fills an axis, inset the painted edges on that axis. The
+    // capture and encoder continue to use the full, unmodified source extent.
+    const QSizeF size = crop.size().boundedTo(interior.size());
+    const qreal travelX = interior.width() - size.width();
+    const qreal travelY = interior.height() - size.height();
+    return {{qBound(interior.left(), crop.left(), interior.left() + travelX),
+             qBound(interior.top(), crop.top(), interior.top() + travelY)},
+            size};
 }
 
 } // namespace
@@ -56,15 +60,16 @@ ScreenRecordingFollowGuideMotion::ScreenRecordingFollowGuideMotion(const QPointF
 
 void ScreenRecordingFollowGuideMotion::setCrop(const QRectF& crop, const QRectF& displayBounds,
                                                qreal physicalScale) {
-    const qreal inset = physicalBorderWidth(validScale(physicalScale)) + kPhysicalBorderPadding;
-    const QRectF interior = displayBounds.adjusted(inset, inset, -inset, -inset);
-    m_target = fitFollowOrigin(crop.topLeft(), crop.size(), interior);
+    const QRectF interior = followGuideInterior(displayBounds, physicalScale);
+    if (interior.isEmpty())
+        return;
+    const QRectF fitted = fitFollowGuide(crop, interior);
+    m_target = fitted.topLeft();
     if (!m_smoothMovement) {
-        m_viewport = QRectF(m_target, crop.size());
-    } else if (m_interior != interior || m_viewport.size() != crop.size()) {
+        m_viewport = fitted;
+    } else if (m_interior != interior || m_viewport.size() != fitted.size()) {
         m_interior = interior;
-        m_viewport =
-            QRectF(fitFollowOrigin(m_viewport.topLeft(), crop.size(), interior), crop.size());
+        m_viewport = fitFollowGuide(QRectF(m_viewport.topLeft(), fitted.size()), interior);
     }
 }
 

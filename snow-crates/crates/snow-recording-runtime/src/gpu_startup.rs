@@ -134,6 +134,7 @@ pub(crate) fn probe_encoder(
 pub(crate) fn prepare_capture(
     config: &crate::DirectRecordingConfig,
     include_cursor: bool,
+    follow: Option<snow_media::follow_mouse::FollowViewport>,
     diagnostics: &mut Negotiation,
 ) -> snow_capture::error::CaptureResult<
     Option<(
@@ -156,11 +157,11 @@ pub(crate) fn prepare_capture(
         |backend| {
             diagnostics.stage = Some("capture_startup".into());
             let stream_config = crate::direct::capture::stream_config(config, include_cursor);
-            let (stream, frame) = GpuCaptureStream::start_with_first_frame(
+            let (stream, frame) = GpuCaptureStream::start_with_viewport(
                 region,
                 backend,
                 stream_config,
-                config.follow_mouse.then_some(config.follow_mouse_options),
+                follow,
                 deadline.clone(),
             )?;
             diagnostics.adapter = Some(stream.device().identity().description.clone());

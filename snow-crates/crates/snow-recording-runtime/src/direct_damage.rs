@@ -11,9 +11,6 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    pub(super) fn size(&self) -> (u32, u32) {
-        self.size
-    }
     pub(super) fn new(size: (u32, u32)) -> Self {
         Self {
             size,

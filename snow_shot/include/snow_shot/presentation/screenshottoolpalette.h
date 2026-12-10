@@ -464,7 +464,8 @@ class ScreenshotToolPalette final : public QWidget,
     [[nodiscard]] int recordingKeyboardSize() const;
     void setRecordingFollowMouseEnabled(bool enabled);
     [[nodiscard]] bool recordingFollowMouseEnabled() const;
-    void setRecordingFollowMouseOptions(bool smoothMovement, bool reduceJitter);
+    void setRecordingFollowMouseOptions(bool smoothMovement, bool reduceJitter,
+                                        bool optimizeFullScreen);
     [[nodiscard]] adqt::widgets::AdPopover* recordingFollowMousePopover() const;
     void setRecordingWebcamEnabled(bool enabled);
     [[nodiscard]] bool recordingWebcamEnabled() const;
@@ -704,6 +705,7 @@ class ScreenshotToolPalette final : public QWidget,
     void recordingFollowMouseEnabledChanged(bool enabled);
     void recordingFollowMouseSmoothMovementChanged(bool enabled);
     void recordingFollowMouseReduceJitterChanged(bool enabled);
+    void recordingFollowMouseOptimizeFullScreenChanged(bool enabled);
     void recordingWebcamEnabledChanged(bool enabled);
     void recordingWebcamSizeChanged(int size);
     void recordingWebcamShapeChanged(const QString& shape);
@@ -1165,9 +1167,11 @@ class ScreenshotToolPalette final : public QWidget,
     adqt::widgets::AdPopover* m_recordFollowMousePopover = nullptr;
     QPointer<adqt::widgets::AdCheckbox> m_recordFollowMouseSmoothMovementCheckbox;
     QPointer<adqt::widgets::AdCheckbox> m_recordFollowMouseReduceJitterCheckbox;
+    QPointer<adqt::widgets::AdCheckbox> m_recordFollowMouseOptimizeFullScreenCheckbox;
     bool m_recordingFollowMouseEnabled = false;
     bool m_recordingFollowMouseSmoothMovement = true;
     bool m_recordingFollowMouseReduceJitter = true;
+    bool m_recordingFollowMouseOptimizeFullScreen = true;
     adqt::widgets::AdButton* m_recordWebcamButton = nullptr;
     adqt::widgets::AdPopover* m_recordWebcamPopover = nullptr;
     QPointer<adqt::widgets::AdRadio> m_recordWebcamSquareRadio;

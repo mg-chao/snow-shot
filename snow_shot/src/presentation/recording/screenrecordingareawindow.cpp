@@ -245,6 +245,25 @@ void ScreenRecordingAreaWindow::setFollowCaptureActive(bool active, InputActivat
     m_captureScreen.clear();
     m_captureViewport = active ? QRectF(m_recordingRegion) : QRectF();
     if (active) {
+#ifdef Q_OS_MACOS
+        auto* screen = QGuiApplication::screenAt(m_recordingRegion.center());
+        const QRect bounds = screen ? screen->geometry() : QRect();
+        const qreal scale = 1.0;
+#else
+        auto* screen = ScreenshotGeometryMapper::screenForPhysicalRect(m_recordingRegion);
+        const QRect bounds =
+            screen ? ScreenshotGeometryMapper::physicalRectForScreen(*screen) : QRect();
+        const qreal scale = screen ? screen->devicePixelRatio() : 1.0;
+#endif
+        if (bounds.isValid()) {
+            snow_shot::presentation::recording::ScreenRecordingFollowGuideMotion guide(
+                m_captureViewport.topLeft(), false);
+            guide.setCrop(m_captureViewport, bounds, scale);
+            if (guide.viewport().isValid()) {
+                m_captureViewport = guide.viewport();
+                m_captureScreen = screen;
+            }
+        }
         m_canvas->hide();
         layoutCaptureViewport();
     } else {

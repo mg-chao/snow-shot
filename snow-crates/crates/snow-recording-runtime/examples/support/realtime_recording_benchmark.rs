@@ -1121,6 +1121,7 @@ fn run_sample(
     };
     let config = DirectRecordingConfig {
         follow_mouse: options.follow_mouse.is_some(),
+        follow_mouse_optimize_full_screen: false,
         follow_mouse_options: options.follow_mouse_options,
         keyboard_filter: Default::default(),
         webcam: options

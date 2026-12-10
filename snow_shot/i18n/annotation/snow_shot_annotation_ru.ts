@@ -999,6 +999,10 @@
             <translation>Открыть файл таблицы</translation>
         </message>
         <message>
+            <source>Optimize full-screen recording</source>
+            <translation>Оптимизировать полноэкранную запись</translation>
+        </message>
+        <message>
             <source>Outlined circle</source>
             <translation>Контурный круг</translation>
         </message>
@@ -1705,6 +1709,10 @@
         <message>
             <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
             <translation>Если включить эту опцию, на скриншот с прокруткой могут попасть панель инструментов скриншота и миниатюра для его предпросмотра</translation>
+        </message>
+        <message>
+            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
+            <translation>При полноэкранной записи захватывать весь экран монитора, на котором находится указатель.</translation>
         </message>
         <message>
             <source>Yellow</source>

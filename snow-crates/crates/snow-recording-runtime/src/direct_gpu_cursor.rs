@@ -66,6 +66,7 @@ impl CursorRenderer {
         cursor: &AttachedCursorSample,
         shape: &CursorShape,
         source_size: (u32, u32),
+        content: PixelRect,
     ) -> Result<u64> {
         let device = self.device.clone();
         let _lock = device.lock();
@@ -107,22 +108,34 @@ impl CursorRenderer {
                 view.ok_or_else(|| gpu_error("missing cursor view"))?,
             ));
         }
-        let size = output.dimensions();
-        let origin = scale_point(cursor.x, cursor.y, source_size, size);
+        let size = content.dimensions();
+        let (left, width) = scaled_cursor_axis(
+            cursor.x,
+            shape.hotspot_x,
+            shape.width,
+            source_size.0,
+            size.0,
+        );
+        let (top, height) = scaled_cursor_axis(
+            cursor.y,
+            shape.hotspot_y,
+            shape.height,
+            source_size.1,
+            size.1,
+        );
         let constants = [
-            size.0 as i32,
-            size.1 as i32,
-            origin.0 - scale_coordinate(shape.hotspot_x as i32, source_size.0, size.0),
-            origin.1 - scale_coordinate(shape.hotspot_y as i32, source_size.1, size.1),
-            ((u64::from(shape.width) * u64::from(size.0) / u64::from(source_size.0)).max(1)) as i32,
-            ((u64::from(shape.height) * u64::from(size.1) / u64::from(source_size.1)).max(1))
-                as i32,
+            content.x as i32,
+            content.y as i32,
+            left.saturating_add(content.x as i32),
+            top.saturating_add(content.y as i32),
+            width as i32,
+            height as i32,
             shape.width as i32,
             shape.height as i32,
             i32::from(shape.composition_mode == CursorCompositionMode::MaskedColor),
             0,
-            0,
-            0,
+            (content.x + content.width) as i32,
+            (content.y + content.height) as i32,
         ];
         self.draw(
             background,
@@ -137,27 +150,27 @@ impl CursorRenderer {
         &mut self,
         background: &Texture,
         output: &Texture,
+        content: PixelRect,
         center: (i32, i32),
         color: [u8; 4],
         radius: u32,
     ) -> Result<()> {
-        let size = output.dimensions();
         self.draw(
             background,
             output,
             &[
-                size.0 as i32,
-                size.1 as i32,
-                center.0,
-                center.1,
+                content.x as i32,
+                content.y as i32,
+                content.x as i32 + center.0,
+                content.y as i32 + center.1,
                 i32::from(color[0]),
                 i32::from(color[1]),
                 i32::from(color[2]),
                 i32::from(color[3]),
                 2,
                 radius as i32,
-                0,
-                0,
+                (content.x + content.width) as i32,
+                (content.y + content.height) as i32,
             ],
             None,
         )
