@@ -999,6 +999,10 @@
             <translation>開啟試算表檔案</translation>
         </message>
         <message>
+            <source>Optimize full-screen recording</source>
+            <translation>最佳化全螢幕錄製</translation>
+        </message>
+        <message>
             <source>Outlined circle</source>
             <translation>輪廓圓形</translation>
         </message>
@@ -1705,6 +1709,10 @@
         <message>
             <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
             <translation>啟用後，捲動截圖可能會擷取截圖工具列和捲動截圖的縮圖預覽</translation>
+        </message>
+        <message>
+            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
+            <translation>錄製整個顯示器時，擷取游標所在顯示器的完整畫面。</translation>
         </message>
         <message>
             <source>Yellow</source>

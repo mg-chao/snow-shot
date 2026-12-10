@@ -135,8 +135,10 @@ void followGuidePlacesTheWholeBorderAtDisplayEdges() {
         const auto place = [&](const QRectF& crop) {
             recording::ScreenRecordingFollowGuideMotion guide(bounds.center(), false);
             guide.setCrop(crop, bounds, scale);
-            require(guide.viewport().size() == crop.size() && !guide.isMoving(),
-                    "edge placement applies the crop extent immediately with smoothing off");
+            const QRectF interior = bounds.adjusted(inset, inset, -inset, -inset);
+            require(guide.viewport().size() == crop.size().boundedTo(interior.size()) &&
+                        interior.contains(guide.viewport()) && !guide.isMoving(),
+                    "all four painted edges fit immediately with smoothing off");
             return guide.viewport();
         };
         for (const bool right : {false, true}) {
@@ -148,10 +150,10 @@ void followGuidePlacesTheWholeBorderAtDisplayEdges() {
                         "each corner translates by the existing border and padding");
             }
         }
-        require(place(bounds) == bounds.translated(inset, inset),
-                "a display-sized crop keeps the top and left edges visible on a tie");
+        require(place(bounds) == bounds.adjusted(inset, inset, -inset, -inset),
+                "a display-sized guide paints all four border strips within the display");
         const QRectF wide(bounds.left(), -100, bounds.width(), 50);
-        require(place(wide) == wide.translated(inset, 0),
+        require(place(wide) == wide.adjusted(inset, 0, -inset, 0),
                 "horizontal overflow leaves the vertical position and extent intact");
         const QRectF interior(-920.5, -24.25, 100.5, 40.25);
         require(place(interior) == interior,

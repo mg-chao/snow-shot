@@ -218,7 +218,7 @@ typedef struct SnowCaptureExclusions {
 } SnowCaptureExclusions;
 #endif
 
-#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 21u
+#define SNOW_CAPTURE_DIRECT_RECORDING_CONFIG_VERSION 22u
 
 /* Strings are bounded UTF-8 key names, copied during session creation. */
 typedef struct SnowCaptureKeyboardLabel {
@@ -321,6 +321,9 @@ typedef struct SnowCaptureDirectRecordingConfig {
     /* Version 21: requested mouse effects samples per second, capped at 120.
        0 or older versions use 60. Video frame rates may raise the effective rate. */
     uint32_t mouse_effects_fps;
+    /* Version 22: follow entire displays when the initial selection exactly matches one
+       monitor. 0 or older versions retain region following. */
+    uint32_t follow_mouse_optimize_full_screen;
 } SnowCaptureDirectRecordingConfig;
 
 #define SNOW_RECORDING_DEFERRED_OPTIONS_VERSION 3u

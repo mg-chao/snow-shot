@@ -11,6 +11,28 @@ pub struct FollowMouseOptions {
     pub reduce_jitter: bool,
 }
 
+/// Capture policy resolved once, from the selection and display layout at recording startup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FollowViewport {
+    Region(FollowMouseOptions),
+    FullDisplay,
+}
+
+impl FollowViewport {
+    pub fn for_selection(
+        motion: FollowMouseOptions,
+        selection: DesktopRect,
+        displays: impl IntoIterator<Item = DesktopRect>,
+    ) -> Self {
+        let mut matches = displays.into_iter().filter(|bounds| *bounds == selection);
+        if matches.next().is_some() && matches.next().is_none() {
+            Self::FullDisplay
+        } else {
+            Self::Region(motion)
+        }
+    }
+}
+
 /// Follow state sampled with a frame's desktop crop (in the same coordinate space).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FollowSample {
@@ -19,6 +41,17 @@ pub struct FollowSample {
     pub display_bounds: DesktopRect,
     /// Top-left of the destination crop. Jitter reduction uses it as its dead-zone anchor.
     pub target: (f64, f64),
+}
+
+impl FollowSample {
+    pub fn for_display(display_id: u64, bounds: DesktopRect, sampled_at: Instant) -> Self {
+        Self {
+            display_id,
+            display_bounds: bounds,
+            sampled_at,
+            target: (bounds.x, bounds.y),
+        }
+    }
 }
 
 struct Axis {
@@ -201,6 +234,61 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn full_display_follow_requires_one_exact_starting_selection() {
+        let left = DesktopRect {
+            space: DesktopSpace::PhysicalPixels,
+            x: -1280.0,
+            y: 10.0,
+            width: 1280.0,
+            height: 721.0,
+        };
+        let right = DesktopRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+            ..left
+        };
+        let options = FollowMouseOptions {
+            smooth_movement: true,
+            reduce_jitter: true,
+        };
+        for selection in [left, right] {
+            assert_eq!(
+                FollowViewport::for_selection(options, selection, [left, right]),
+                FollowViewport::FullDisplay
+            );
+        }
+        for selection in [
+            DesktopRect {
+                x: left.x + 1.0,
+                ..left
+            },
+            DesktopRect {
+                width: left.width - 1.0,
+                ..left
+            },
+            DesktopRect {
+                width: left.width + right.width,
+                ..left
+            },
+            DesktopRect {
+                space: DesktopSpace::Points,
+                ..left
+            },
+        ] {
+            assert_eq!(
+                FollowViewport::for_selection(options, selection, [left, right]),
+                FollowViewport::Region(options)
+            );
+        }
+        assert_eq!(
+            FollowViewport::for_selection(options, left, [left, left]),
+            FollowViewport::Region(options)
+        );
     }
 
     fn motion(smooth_movement: bool, reduce_jitter: bool, now: Instant) -> FollowMouseMotion {

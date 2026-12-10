@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use crate::keyboard_hook::{KeyObservation, KeyboardInput};
 use crate::mouse_hook::{MouseClickObservation, MouseHookObserver, ObservedMouseButton};
 use crate::mouse_position::{FixedPointerTrail, MousePositionStream};
+use crate::recording_canvas::fitted_rect;
 use crate::{DirectRecordingConfig, RecordingState, ScreenRecorderError, error::Result};
 use crossbeam_channel::{Receiver, Sender};
 use snow_audio_recorder::{
@@ -21,7 +22,9 @@ use snow_audio_recorder::{
     AudioTrackConfig, RecordedAudioTrack,
 };
 use snow_core::recording_clock::RecordingClock;
-use snow_media::geometry::{DesktopRect, DesktopTransform, PixelRect, PixelSize, aspect_fit};
+#[cfg(test)]
+use snow_media::geometry::PixelSize;
+use snow_media::geometry::{DesktopRect, DesktopTransform, PixelRect};
 #[cfg(not(target_os = "macos"))]
 use snow_recording_export::StreamingEncoder;
 #[cfg(any(not(target_os = "macos"), test))]
@@ -707,7 +710,8 @@ fn run_capture(
     control_clock: Arc<Mutex<Option<RecordingClock>>>,
     capture_controls: DeferredCaptureControls,
 ) -> Result<CaptureProduct> {
-    use crate::direct::capture::{DirectCapture, DirectCaptureEvent, DirectFrame};
+    use crate::direct::capture::{DirectCapture, DirectCaptureEvent, DirectFrame, follow_viewport};
+    let follow = follow_viewport(config)?;
     let logical = config.output_dimensions();
     let coded = (logical.0.div_ceil(2) * 2, logical.1.div_ceil(2) * 2);
     let video = path.join("source.mp4");
@@ -728,37 +732,38 @@ fn run_capture(
     let mut negotiation = crate::gpu_startup::Negotiation::default();
     #[cfg(windows)]
     let native = {
-        let result = gpu::prepare(config, &source, logical, coded, &mut negotiation);
+        let result = gpu::prepare(config, follow, &source, logical, coded, &mut negotiation);
         negotiation.fallback(result)?
     };
     #[cfg(windows)]
-    let (mut encoder, mut capture, mut gpu_canvas) =
-        if let Some((capture, canvas, encoder)) = native {
-            (encoder, DirectCapture::Gpu(capture), Some(canvas))
-        } else {
-            let capture = negotiation
-                .take_capture_deadline()
-                .map(|deadline| {
-                    DirectCapture::cpu_with_deadline(config, config.show_cursor, Some(deadline))
-                })
-                .transpose()?;
-            (
-                StreamingEncoder::builder(source)
-                    .recording_source()
-                    .create()?,
-                match capture {
-                    Some(capture) => capture,
-                    None => DirectCapture::cpu(config, config.show_cursor)?,
-                },
-                None,
-            )
-        };
+    let (mut encoder, mut capture, mut gpu_canvas) = if let Some((capture, canvas, encoder)) =
+        native
+    {
+        (encoder, DirectCapture::Gpu(capture), Some(canvas))
+    } else {
+        let capture = negotiation
+            .take_capture_deadline()
+            .map(|deadline| {
+                DirectCapture::cpu_with_deadline(config, config.show_cursor, follow, Some(deadline))
+            })
+            .transpose()?;
+        (
+            StreamingEncoder::builder(source)
+                .recording_source()
+                .create()?,
+            match capture {
+                Some(capture) => capture,
+                None => DirectCapture::cpu(config, config.show_cursor, follow)?,
+            },
+            None,
+        )
+    };
     #[cfg(not(windows))]
     let (mut encoder, capture) = (
         StreamingEncoder::builder(source)
             .recording_source()
             .create()?,
-        DirectCapture::cpu(config, config.show_cursor)?,
+        DirectCapture::cpu(config, config.show_cursor, follow)?,
     );
     let clock = RecordingClock::new(Instant::now());
     clock.controller().mark_pause(clock.started_at());
@@ -850,6 +855,7 @@ fn run_capture(
                 gpu::recover(
                     &reason,
                     config,
+                    follow,
                     &mut encoder,
                     &mut capture,
                     &mut gpu_canvas,
@@ -1329,13 +1335,8 @@ impl CleanCanvas {
         }
     }
     fn compose(&mut self, frame: &snow_capture::CapturedFrame) -> Result<RasterBuffer> {
-        use snow_media::geometry::{PixelSize, aspect_fit};
         let size = frame.dimensions();
-        let destination = aspect_fit(
-            PixelSize::new(size.0, size.1).map_err(|e| invalid(e.to_string()))?,
-            PixelSize::new(self.logical.0, self.logical.1).map_err(|e| invalid(e.to_string()))?,
-        )
-        .map_err(|e| invalid(e.to_string()))?;
+        let destination = fitted_rect(size, self.logical)?;
         let bgra = frame.pixel_format() == snow_capture::CapturePixelFormat::Bgra8;
         if self
             .resize
@@ -1358,7 +1359,7 @@ impl CleanCanvas {
             // The area filter treats all channels independently, so BGRA can
             // be filtered before swizzling at the smaller output resolution.
             if size == fitted {
-                Self::copy_rgba(frame.as_bytes(), &mut self.pixels, bgra);
+                crate::recording_canvas::copy_rgba(frame.as_bytes(), &mut self.pixels, bgra);
             } else {
                 plan.resize_into(frame.as_bytes(), &mut self.pixels);
                 if bgra {
@@ -1377,23 +1378,13 @@ impl CleanCanvas {
             plan.resize_into(frame.as_bytes(), &mut self.scaled);
             &self.scaled
         };
-        let stride = self.coded.0 as usize * 4;
-        let left = destination.x as usize * 4;
-        let len = destination.width as usize * 4;
-        let top = destination.y as usize;
-        let bottom = top + destination.height as usize;
-        Self::black(&mut self.pixels[..top * stride]);
-        Self::black(&mut self.pixels[bottom * stride..]);
-        for y in 0..destination.height as usize {
-            let row = &mut self.pixels[(y + top) * stride..(y + top + 1) * stride];
-            Self::black(&mut row[..left]);
-            Self::copy_rgba(
-                &source[y * len..(y + 1) * len],
-                &mut row[left..left + len],
-                bgra,
-            );
-            Self::black(&mut row[left + len..]);
-        }
+        crate::recording_canvas::place_rgba(
+            source,
+            destination,
+            &mut self.pixels,
+            self.coded.0 as usize * 4,
+            bgra,
+        );
         // 4:2:0 source padding replicates the last logical edge; final rendering crops it away.
         if self.coded.0 > self.logical.0 {
             for y in 0..self.logical.1 as usize {
@@ -1408,22 +1399,6 @@ impl CleanCanvas {
             self.pixels.copy_within(from..from + row, from + row);
         }
         Ok(std::mem::take(&mut self.pixels))
-    }
-
-    fn black(pixels: &mut [u8]) {
-        for pixel in pixels.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[0, 0, 0, 255]);
-        }
-    }
-
-    fn copy_rgba(source: &[u8], output: &mut [u8], bgra: bool) {
-        if bgra {
-            for (source, output) in source.chunks_exact(4).zip(output.chunks_exact_mut(4)) {
-                output.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-            }
-        } else {
-            output.copy_from_slice(source);
-        }
     }
 }
 
@@ -1442,24 +1417,14 @@ impl InputGeometry {
         }
     }
 }
-fn fitted_rect(source: (u32, u32), logical: (u32, u32)) -> Result<PixelRect> {
-    aspect_fit(
-        PixelSize::new(source.0, source.1).map_err(|e| invalid(e.to_string()))?,
-        PixelSize::new(logical.0, logical.1).map_err(|e| invalid(e.to_string()))?,
-    )
-    .map_err(|e| invalid(e.to_string()))
-}
 fn project_canvas_point(
     point: (i32, i32),
     source: (u32, u32),
     destination: PixelRect,
 ) -> (i32, i32) {
-    let (x, y) = snow_recording_effects::mouse_effects::scale_point(
-        point.0,
-        point.1,
-        source,
-        (destination.width, destination.height),
-    );
+    use snow_recording_effects::mouse_effects::scale_cursor_coordinate;
+    let x = scale_cursor_coordinate(point.0, source.0, destination.width);
+    let y = scale_cursor_coordinate(point.1, source.1, destination.height);
     (
         x.saturating_add(destination.x as i32),
         y.saturating_add(destination.y as i32),
@@ -1770,6 +1735,9 @@ impl InputRecorder {
         };
         if self.geometry != geometry {
             if self.follow_mouse {
+                // Native macOS records already include the scale in their shape identity.
+                // Other backends reuse the source bitmap ID when changing raster sizes.
+                #[cfg(not(target_os = "macos"))]
                 if self.geometry.source != geometry.source
                     || self.geometry.destination != geometry.destination
                     || self.geometry.desktop.width != geometry.desktop.width
@@ -2195,6 +2163,64 @@ mod tests {
         assert!(reader.next_event().unwrap().is_none());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn follow_mouse_deferred_retains_the_native_cursor_shape_across_backing_scale_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("follow-inputs");
+        let mut config = test_config(directory.path().join("out.mp4"));
+        config.follow_mouse = true;
+        config.region = crate::RecordingRegion::new(0, 0, 80, 60);
+        let mut input = InputRecorder::new(&config, &path, (80, 60)).unwrap();
+        let at = Instant::now();
+        let clock = RecordingClock::new(at);
+        let shape = CursorShapeRecord {
+            shape_id: 1,
+            width: 1,
+            height: 1,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            mode: snow_recording_model::CursorShapeCompositionMode::AlphaBlend,
+            shape_rgba: vec![255; 4],
+        };
+        let cursor = CursorFrameRecord {
+            timestamp_ms: 0,
+            x: 40,
+            y: 30,
+            visible: true,
+            shape_id: Some(shape.shape_id),
+        };
+        input
+            .native_cursor(&clock, at, Some(shape), cursor.clone())
+            .unwrap();
+
+        let mut desktop = config.region.desktop_rect();
+        desktop.x += desktop.width;
+        let retina = DesktopTransform::new(desktop, PixelSize::new(160, 120).unwrap()).unwrap();
+        assert!(
+            input
+                .update_geometry(&clock, at, (160, 120), Some(retina))
+                .unwrap()
+        );
+        input.native_cursor(&clock, at, None, cursor).unwrap();
+        input.finish().unwrap();
+
+        let mut reader = snow_recording_model::InputStoreReader::open(&path).unwrap();
+        let mut shapes = 0;
+        let mut cursors = 0;
+        while let Some(event) = reader.next_event().unwrap() {
+            match event.event {
+                RecordedInput::CursorShape(_) => shapes += 1,
+                RecordedInput::Cursor(frame) => {
+                    assert_eq!(frame.shape_id, Some(1));
+                    cursors += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((shapes, cursors), (1, 2));
+    }
+
     #[test]
     fn fixed_highlight_store_omits_off_crop_motion_and_restarts_after_reset() {
         let directory = tempfile::tempdir().unwrap();
@@ -2526,6 +2552,7 @@ mod tests {
     fn test_config(output_path: PathBuf) -> DirectRecordingConfig {
         DirectRecordingConfig {
             follow_mouse: false,
+            follow_mouse_optimize_full_screen: false,
             follow_mouse_options: Default::default(),
             keyboard_filter: Default::default(),
             webcam: None,
@@ -3014,5 +3041,15 @@ mod tests {
         let center = project_canvas_point((540, 960), (1080, 1920), portrait);
         assert!((center.0 - 960).abs() <= 1);
         assert_eq!(center.1, 540);
+
+        let fitted = fitted_rect((1080, 1920), (1280, 720)).unwrap();
+        assert_eq!(
+            project_canvas_point((1079, 1919), (1080, 1920), fitted),
+            (841, 719)
+        );
+        assert_eq!(
+            project_canvas_point((1080, 1920), (1080, 1920), fitted),
+            (842, 720)
+        );
     }
 }

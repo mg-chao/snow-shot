@@ -10077,7 +10077,8 @@ void recordingFollowMouseTests() {
                     !previewTileVisible(*area, *preview),
                 "following keeps its area and countdown visible while retiring the preview "
                 "before native startup");
-        require(settings.setFollowMouseReduceJitter(false),
+        require(settings.setFollowMouseReduceJitter(false) &&
+                    settings.setFollowMouseOptimizeFullScreen(false),
                 "save a different jitter preference for the next start during countdown");
         wait(
             [&] {
@@ -10107,7 +10108,8 @@ void recordingFollowMouseTests() {
         require(!countdown->isVisible() && area->isVisible() && area->windowOpacity() == 1.0 &&
                     !preview->active && lastDirectConfig.follow_mouse == 1 &&
                     lastDirectConfig.follow_mouse_smooth_movement == 0 &&
-                    lastDirectConfig.follow_mouse_reduce_jitter == 1,
+                    lastDirectConfig.follow_mouse_reduce_jitter == 1 &&
+                    lastDirectConfig.follow_mouse_optimize_full_screen == 1,
                 "recording preserves both accepted motion flags through countdown");
         const QRect toolbarBeforeFollow = toolbar->geometry();
         const QRect canvasBeforeFollow = canvas->geometry();
@@ -10184,7 +10186,8 @@ void recordingFollowMouseTests() {
         require(tools->recordingFollowMouseEnabled() && area->isVisible() &&
                     area->windowOpacity() == 1.0 && lastDirectConfig.follow_mouse == 1 &&
                     lastDirectConfig.follow_mouse_smooth_movement == 0 &&
-                    lastDirectConfig.follow_mouse_reduce_jitter == 0,
+                    lastDirectConfig.follow_mouse_reduce_jitter == 0 &&
+                    lastDirectConfig.follow_mouse_optimize_full_screen == 0,
                 "active recording retains the accepted follow snapshot");
         PhysicalKeyEvent closePress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(toolbar, &closePress);
@@ -10297,8 +10300,9 @@ void recordingFollowMouseTests() {
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     require(settings.setFollowMouse(false) && settings.setFollowMouseSmoothMovement(true) &&
-                settings.setFollowMouseReduceJitter(true) && settings.setStartDelaySeconds(0) &&
-                settings.setWebcamEnabled(false),
+                settings.setFollowMouseReduceJitter(true) &&
+                settings.setFollowMouseOptimizeFullScreen(true) &&
+                settings.setStartDelaySeconds(0) && settings.setWebcamEnabled(false),
             "restore follow fixture defaults");
 }
 
@@ -10557,6 +10561,45 @@ void recordingFollowDisplayHandoff() {
     require(area->captureViewport() == QRectF(selected) && area->recordingRegion() == selected,
             "trim finalization restores the original selection before preview");
     tools->recordingCloseRequested();
+
+    controller.open(firstBounds);
+    controller.startRecording();
+    waitForRecording(controller);
+    area = recordingAreaWindow();
+    const auto guideForDisplay = [&](const QRect& bounds, QScreen* screen) {
+        const int inset = guideInset(*screen);
+        return QRectF(bounds).adjusted(inset, inset, -inset, -inset);
+    };
+    const auto requirePaintedEdges = [&](QScreen* screen) {
+        const QImage image = previewImage(*area);
+        const QRect display(area->mapFromGlobal(screen->geometry().topLeft()),
+                            screen->geometry().size());
+        require(image.rect().contains(display), "the guide window covers the display edges");
+        const auto center = display.center();
+        for (const auto& pixel :
+             {QPoint(display.left(), center.y()), QPoint(display.right(), center.y()),
+              QPoint(center.x(), display.top()), QPoint(center.x(), display.bottom())}) {
+            require(image.pixelColor(pixel) == QColor(0xf5, 0x22, 0x2d),
+                    "all four outer screen edges paint the recording red");
+        }
+    };
+    require(area->captureViewport() == guideForDisplay(firstBounds, first),
+            "the initial full-screen guide fits all four sides before the first snapshot");
+    requirePaintedEdges(first);
+    submitFollowCrop(1, secondBounds, second);
+    controller.pollCaptureViewportForTests();
+    require(
+        area->captureViewport() == guideForDisplay(secondBounds, second) &&
+            area->recordingRegion() == firstBounds,
+        "a full-screen handoff immediately fits the destination guide and preserves the selection");
+    requirePaintedEdges(second);
+    submitFollowCrop(2, firstBounds, first);
+    controller.pollCaptureViewportForTests();
+    require(area->captureViewport() == guideForDisplay(firstBounds, first),
+            "a return handoff immediately restores the guide at the original DPI");
+    requirePaintedEdges(first);
+    palette()->recordingCloseRequested();
+    waitForIdle(controller);
 }
 
 template <typename Application> int runRecordingControllerTests(Application& app) {

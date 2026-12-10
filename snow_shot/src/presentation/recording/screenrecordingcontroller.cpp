@@ -337,6 +337,7 @@ struct ScreenRecordingController::Impl {
         followMouse = settings.followMouse();
         followMouseSmoothMovement = settings.followMouseSmoothMovement();
         followMouseReduceJitter = settings.followMouseReduceJitter();
+        followMouseOptimizeFullScreen = settings.followMouseOptimizeFullScreen();
         webcamSize = settings.webcamSize();
         webcamOffset = QPoint(settings.webcamOffsetLeft(), settings.webcamOffsetBottom());
         webcamShape = settings.webcamShape();
@@ -370,7 +371,8 @@ struct ScreenRecordingController::Impl {
                 }
                 if (key == QStringLiteral("screen_recording/follow_mouse") ||
                     key == QStringLiteral("screen_recording/follow_mouse_smooth_movement") ||
-                    key == QStringLiteral("screen_recording/follow_mouse_reduce_jitter")) {
+                    key == QStringLiteral("screen_recording/follow_mouse_reduce_jitter") ||
+                    key == QStringLiteral("screen_recording/follow_mouse_optimize_full_screen")) {
                     followSettingsRefreshPending = true;
                     if (!automationOwned && recordingOptionsEditable())
                         syncUi();
@@ -1176,6 +1178,16 @@ struct ScreenRecordingController::Impl {
                              }
                              syncUi();
                          });
+        QObject::connect(
+            palette, &ScreenshotToolPalette::recordingFollowMouseOptimizeFullScreenChanged,
+            uiSession->connections.get(), [this](bool enabled) {
+                if (recordingOptionsEditable()) {
+                    setOption(followMouseOptimizeFullScreen, enabled);
+                    snow_shot::storage::RecordingSettings().setFollowMouseOptimizeFullScreen(
+                        enabled);
+                }
+                syncUi();
+            });
         QObject::connect(palette, &ScreenshotToolPalette::recordingWebcamEnabledChanged,
                          uiSession->connections.get(), [this](bool enabled) {
                              setOption(webcamEnabled, enabled);
@@ -1701,6 +1713,7 @@ struct ScreenRecordingController::Impl {
                 config.follow_mouse = followsMouse();
                 config.follow_mouse_smooth_movement = followMouseSmoothMovement;
                 config.follow_mouse_reduce_jitter = followMouseReduceJitter;
+                config.follow_mouse_optimize_full_screen = followMouseOptimizeFullScreen;
             }
             const QDateTime outputTimestamp = QDateTime::currentDateTime();
             const QString directoryTemplate = settings.videoSaveDirectory();
@@ -3009,6 +3022,7 @@ struct ScreenRecordingController::Impl {
             setOption(followMouse, settings.followMouse());
             setOption(followMouseSmoothMovement, settings.followMouseSmoothMovement());
             setOption(followMouseReduceJitter, settings.followMouseReduceJitter());
+            setOption(followMouseOptimizeFullScreen, settings.followMouseOptimizeFullScreen());
         }
         refreshAudioGains();
         refreshWebcamSettings();
@@ -3045,8 +3059,8 @@ struct ScreenRecordingController::Impl {
             palette->setRecordingKeyboardSize(keyboardSize);
             palette->setRecordingWebcamEnabled(webcamEnabled && !audioOnly());
             palette->setRecordingFollowMouseEnabled(followsMouse());
-            palette->setRecordingFollowMouseOptions(followMouseSmoothMovement,
-                                                    followMouseReduceJitter);
+            palette->setRecordingFollowMouseOptions(
+                followMouseSmoothMovement, followMouseReduceJitter, followMouseOptimizeFullScreen);
             palette->setRecordingWebcamSize(webcamSize);
             palette->setRecordingWebcamShape(webcamShape);
             palette->setRecordingKeyboardBackgroundColor(keyboardBackgroundColor);
@@ -3199,6 +3213,7 @@ struct ScreenRecordingController::Impl {
     bool followMouse = false;
     bool followMouseSmoothMovement = true;
     bool followMouseReduceJitter = true;
+    bool followMouseOptimizeFullScreen = true;
     bool followSettingsRefreshPending = false;
     int webcamSize = 150;
     QPoint webcamOffset{48, 48};
@@ -3648,6 +3663,7 @@ bool ScreenRecordingController::startAutomation(const QRect& region, const QJson
     s.followMouse = options.value(QStringLiteral("follow_mouse")).toBool(settings.followMouse());
     s.followMouseSmoothMovement = settings.followMouseSmoothMovement();
     s.followMouseReduceJitter = settings.followMouseReduceJitter();
+    s.followMouseOptimizeFullScreen = settings.followMouseOptimizeFullScreen();
     s.showKeyboard = options.value(QStringLiteral("show_keyboard")).toBool(settings.showKeyboard());
     s.recordNumberKeys =
         options.value(QStringLiteral("record_number_keys")).toBool(settings.recordNumberKeys());

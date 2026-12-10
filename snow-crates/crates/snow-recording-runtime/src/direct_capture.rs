@@ -116,6 +116,27 @@ pub(super) fn capture_options(config: &DirectRecordingConfig) -> CaptureOptions 
     }
 }
 
+/// Resolve against the original selection before any backend is opened. All
+/// replacement streams receive this same policy, including GPU-to-CPU recovery.
+pub(crate) fn follow_viewport(config: &DirectRecordingConfig) -> Result<Option<FollowViewport>> {
+    if !config.follow_mouse {
+        return Ok(None);
+    }
+    #[cfg(windows)]
+    if config.follow_mouse_optimize_full_screen {
+        let layout = snow_capture::MonitorLayout::snapshot()?;
+        return Ok(Some(FollowViewport::for_selection(
+            config.follow_mouse_options,
+            config.region.desktop_rect(),
+            layout
+                .monitors
+                .iter()
+                .map(|m| RecordingRegion::new(m.x, m.y, m.width, m.height).desktop_rect()),
+        )));
+    }
+    Ok(Some(FollowViewport::Region(config.follow_mouse_options)))
+}
+
 impl DirectCapture {
     #[cfg(windows)]
     pub fn gpu_dropped_frames(&self) -> u64 {
@@ -124,17 +145,25 @@ impl DirectCapture {
             Self::Cpu(_) => 0, // CPU drop notifications are already counted.
         }
     }
-    pub fn cpu(config: &DirectRecordingConfig, include_cursor: bool) -> Result<Self> {
+    pub fn cpu(
+        config: &DirectRecordingConfig,
+        include_cursor: bool,
+        follow: Option<FollowViewport>,
+    ) -> Result<Self> {
         #[cfg(windows)]
-        return Self::cpu_with_deadline(config, include_cursor, None);
+        return Self::cpu_with_deadline(config, include_cursor, follow, None);
         #[cfg(not(windows))]
-        Self::cpu_inner(config, include_cursor)
+        {
+            let _ = follow;
+            Self::cpu_inner(config, include_cursor)
+        }
     }
 
     #[cfg(windows)]
     pub fn cpu_with_deadline(
         config: &DirectRecordingConfig,
         include_cursor: bool,
+        follow: Option<FollowViewport>,
         inherited: Option<FirstFrameDeadline>,
     ) -> Result<Self> {
         let region = snow_capture::CaptureRegion {
@@ -147,13 +176,13 @@ impl DirectCapture {
             FirstFrameDeadline::continuous(&snow_capture::CaptureTarget::Region(region))
         });
         deadline.check().inspect_err(first_frame::report_timeout)?;
-        if config.follow_mouse {
-            return Ok(Self::Cpu(CaptureStream::spawn_follow_mouse_with_deadline(
+        if let Some(viewport) = follow {
+            return Ok(Self::Cpu(CaptureStream::spawn_follow_viewport(
                 region,
                 config.capture_backend,
                 capture_options(config),
                 stream_config(config, include_cursor),
-                config.follow_mouse_options,
+                viewport,
                 deadline,
             )?));
         }

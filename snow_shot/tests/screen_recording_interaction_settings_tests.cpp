@@ -41,16 +41,21 @@ int main(int argc, char** argv) {
             "follow mouse accepts and persists only boolean values");
     const QString smoothKey = QStringLiteral("screen_recording/follow_mouse_smooth_movement");
     const QString jitterKey = QStringLiteral("screen_recording/follow_mouse_reduce_jitter");
+    const QString optimizeKey =
+        QStringLiteral("screen_recording/follow_mouse_optimize_full_screen");
     require(recording.followMouseSmoothMovement() && recording.followMouseReduceJitter() &&
                 storage::ConfigurationSchema::defaultValue(smoothKey).toBool() &&
-                storage::ConfigurationSchema::defaultValue(jitterKey).toBool(),
-            "both follow motion options default to checked");
+                storage::ConfigurationSchema::defaultValue(jitterKey).toBool() &&
+                recording.followMouseOptimizeFullScreen() &&
+                storage::ConfigurationSchema::defaultValue(optimizeKey).toBool(),
+            "all follow options default to checked");
     require(!applicationStorage.configuration().setValue(smoothKey, QStringLiteral("false")) &&
                 !applicationStorage.configuration().setValue(jitterKey, QStringLiteral("false")),
             "follow motion options reject non-boolean preferences");
     require(recording.setFollowMouseSmoothMovement(false) &&
                 !recording.followMouseSmoothMovement() && recording.followMouseReduceJitter() &&
-                recording.setFollowMouseReduceJitter(false),
+                recording.setFollowMouseReduceJitter(false) &&
+                recording.setFollowMouseOptimizeFullScreen(false),
             "follow motion options can be disabled independently");
     const QStringList keyboardKeys{QStringLiteral("screen_recording/record_number_keys"),
                                    QStringLiteral("screen_recording/record_letters_and_symbols"),
@@ -148,7 +153,8 @@ int main(int argc, char** argv) {
     storage::ConfigurationStore reloaded(temporary.filePath(QStringLiteral("data/config.json")),
                                          true, true, 60000);
     require(reloaded.value(followKey).toBool(), "follow mouse survives configuration reload");
-    require(!reloaded.value(smoothKey).toBool() && !reloaded.value(jitterKey).toBool(),
+    require(!reloaded.value(smoothKey).toBool() && !reloaded.value(jitterKey).toBool() &&
+                !reloaded.value(optimizeKey).toBool(),
             "unchecked follow motion options survive configuration reload");
     require(reloaded.value(QStringLiteral("screen_recording/enable_webcam")).toBool() &&
                 reloaded.value(QStringLiteral("screen_recording/webcam_size")).toInt() == 500 &&
@@ -184,8 +190,8 @@ int main(int argc, char** argv) {
                 recording.recordControlKeys() && recording.preserveKeyboardShortcuts(),
             "Action Toolbar reset must restore all keyboard options to checked");
     require(recording.followMouse() && recording.followMouseSmoothMovement() &&
-                recording.followMouseReduceJitter(),
-            "Action Toolbar reset checks both motion options and preserves Follow mouse");
+                recording.followMouseReduceJitter() && recording.followMouseOptimizeFullScreen(),
+            "Action Toolbar reset checks all follow options and preserves Follow mouse");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenRecordingCapture) &&
                 backend.switchValue(autoHideBinding) && !backend.switchValue(promptsBinding),
             "recording capture reset must preserve toolbar auto-hide");

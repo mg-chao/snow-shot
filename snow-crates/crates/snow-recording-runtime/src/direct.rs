@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::recording_canvas::{ContentSurface, fitted_rect, place_rgba};
 use crossbeam_channel::{Receiver, Sender};
 use snow_audio_recorder::timeline::{
     ActivePcmSpan, PcmTimeline, admit_active_pcm, duration_to_frames_round,
@@ -23,7 +24,9 @@ use snow_capture::{
 };
 use snow_core::recording_clock::RecordingClock;
 use snow_cursor::{AttachedCursorSample, CursorCompositionMode, CursorShape, CursorShapeState};
+use snow_media::follow_mouse::FollowViewport;
 use snow_media::geometry::PixelRect;
+use snow_recording_effects::surface::{RgbaSurface, Surface};
 use snow_recording_export::resize::RecordingResizePlan;
 use snow_recording_export::{
     ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingAudioConfig,
@@ -56,7 +59,7 @@ use snow_recording_effects::InputEffectsState;
 use snow_recording_effects::keyboard_filter::{KeyboardFilter, KeyboardFilterConfig};
 
 use snow_recording_effects::mouse_effects::{
-    CLICK_ANIMATION_MS, CLICK_QUEUE_DEPTH, RenderClick, draw_clicks, scale_coordinate, scale_point,
+    CLICK_ANIMATION_MS, CLICK_QUEUE_DEPTH, RenderClick, scale_point, scaled_cursor_axis,
 };
 #[path = "direct_encoder.rs"]
 mod encoding;
@@ -155,6 +158,8 @@ pub struct DirectRecordingConfig {
     pub region: RecordingRegion,
     /// Follow the desktop pointer within its monitor, preserving the encoded size.
     pub follow_mouse: bool,
+    /// Follow whole monitors when the original region exactly matches one display.
+    pub follow_mouse_optimize_full_screen: bool,
     pub follow_mouse_options: snow_media::follow_mouse::FollowMouseOptions,
     /// Preferred recording backend on Windows; other backends remain available as fallbacks.
     pub capture_backend: CaptureBackendKind,
@@ -198,6 +203,7 @@ impl DirectRecordingConfig {
     pub fn audio_only(output_path: PathBuf) -> Self {
         Self {
             follow_mouse: false,
+            follow_mouse_optimize_full_screen: false,
             follow_mouse_options: Default::default(),
             keyboard_filter: Default::default(),
             webcam: None,
@@ -1127,7 +1133,7 @@ impl DirectRecordingSession {
                 snow_core::qos::apply_current_thread();
                 let result = (|| {
                     let mut compositor = VisualCompositor::new(config.output_dimensions());
-                    compositor.configure_follow_mouse(&config);
+                    compositor.configure_follow_mouse(&config)?;
                     let render = config.render_config(
                         config.output_dimensions(),
                         snow_recording_model::PlaybackOverlay::None,
@@ -1205,6 +1211,7 @@ impl DirectRecordingSession {
                                 DirectCapture::cpu_with_deadline(
                                     &config,
                                     include_cursor,
+                                    compositor.follow,
                                     negotiation.take_capture_deadline(),
                                 )?,
                                 None,
@@ -1214,7 +1221,8 @@ impl DirectRecordingSession {
                         }
                     };
                     #[cfg(not(windows))]
-                    let capture_stream = DirectCapture::cpu(&config, include_cursor)?;
+                    let capture_stream =
+                        DirectCapture::cpu(&config, include_cursor, compositor.follow)?;
                     let clock = RecordingClock::new(Instant::now());
                     *control_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some(clock.clone());
                     #[cfg(windows)]
@@ -1242,7 +1250,8 @@ impl DirectRecordingSession {
                             fallback_reason = negotiation.fallback_reason();
                             capture_stream.stop();
                             gpu_compositor.take();
-                            capture_stream = DirectCapture::cpu(&config, include_cursor)?;
+                            capture_stream =
+                                DirectCapture::cpu(&config, include_cursor, compositor.follow)?;
                             RecordingEncoder::new(
                                 fallback_config,
                                 start_optional_audio_stream(
@@ -2027,7 +2036,7 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
             encoder.recover_to_software(&reason)?;
             gpu_metrics.sample(gpu_compositor.as_ref());
             gpu_compositor.take();
-            capture_stream = DirectCapture::cpu(&config, include_cursor)
+            capture_stream = DirectCapture::cpu(&config, include_cursor, compositor.follow)
                 .map_err(|error| encoder.preserve_failure(error))?;
             if paused {
                 capture_stream.pause();
@@ -2081,7 +2090,7 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                     content: pointer_rect(source_size),
                 },
                 source_size,
-                compositor.output_size,
+                compositor.content.dimensions(),
             );
             for sample in mouse.take_through(&clock, slot.at, None) {
                 changed |= compositor.observe_mouse_position(&config, sample);
@@ -2179,8 +2188,9 @@ fn run_direct_worker(inputs: DirectWorkerInputs) -> Result<DirectRecordingReport
                         encoder.recover_to_software(&reason)?;
                         gpu_metrics.sample(gpu_compositor.as_ref());
                         gpu_compositor.take();
-                        capture_stream = DirectCapture::cpu(&config, include_cursor)
-                            .map_err(|error| encoder.preserve_failure(error))?;
+                        capture_stream =
+                            DirectCapture::cpu(&config, include_cursor, compositor.follow)
+                                .map_err(|error| encoder.preserve_failure(error))?;
                         if align_capture {
                             capture_stream.set_pacing_origin(
                                 Instant::now()
@@ -3015,6 +3025,9 @@ fn pointer_rect((width, height): (u32, u32)) -> PixelRect {
 }
 
 struct VisualCompositor {
+    follow: Option<FollowViewport>,
+    content: PixelRect,
+    fitted_pixels: RasterBuffer,
     pointer_viewport: Option<(snow_media::geometry::DesktopRect, (u32, u32))>,
     // Some(None) is a sampled pointer with no visible highlight.
     sampled_highlight: Option<Option<(i32, i32)>>,
@@ -3052,6 +3065,9 @@ struct VisualCompositor {
 impl VisualCompositor {
     fn new(output_size: (u32, u32)) -> Self {
         Self {
+            follow: None,
+            content: PixelRect::from_size(output_size),
+            fitted_pixels: RasterBuffer::new(),
             pointer_viewport: None,
             sampled_highlight: None,
             webcam: Default::default(),
@@ -3086,13 +3102,16 @@ impl VisualCompositor {
         }
     }
 
-    fn configure_follow_mouse(&mut self, config: &DirectRecordingConfig) {
-        if config.follow_mouse {
-            self.pointer_viewport = Some((
-                config.region.desktop_rect(),
-                (config.region.width, config.region.height),
-            ));
+    fn configure_follow_mouse(&mut self, config: &DirectRecordingConfig) -> Result<()> {
+        self.follow = capture::follow_viewport(config)?;
+        if let Some(follow) = self.follow {
+            let size = (config.region.width, config.region.height);
+            self.pointer_viewport = Some((config.region.desktop_rect(), size));
+            if follow == FollowViewport::FullDisplay {
+                self.content = fitted_rect(size, self.output_size)?;
+            }
         }
+        Ok(())
     }
 
     fn project_mouse_observation(&self, point: (i32, i32)) -> (i32, i32) {
@@ -3119,6 +3138,12 @@ impl VisualCompositor {
         if (previous, previous_size) == (transform.source, source_size) {
             return Ok(false);
         }
+        let content =
+            if previous_size != source_size && self.follow == Some(FollowViewport::FullDisplay) {
+                fitted_rect(source_size, self.output_size)?
+            } else {
+                self.content
+            };
         let destination = pointer_rect(source_size);
         let source = snow_recording_model::PointerTransform::between(
             previous,
@@ -3126,13 +3151,13 @@ impl VisualCompositor {
             transform.source,
             destination,
         )?;
-        let output_rect = pointer_rect(self.output_size);
         let output = snow_recording_model::PointerTransform::between(
             previous,
-            output_rect,
+            pointer_rect(self.content.dimensions()),
             transform.source,
-            output_rect,
+            pointer_rect(content.dimensions()),
         )?;
+        self.content = content;
         self.input_effects.reproject_pointer(source, output);
         if self.sampled_highlight.is_some() {
             self.input_effects.set_desktop_view(
@@ -3141,7 +3166,7 @@ impl VisualCompositor {
                     content: destination,
                 },
                 source_size,
-                self.output_size,
+                content.dimensions(),
             );
             self.sampled_highlight = Some(
                 self.input_effects
@@ -3231,22 +3256,12 @@ impl VisualCompositor {
             frame.metadata().capture_transform(),
             frame.dimensions(),
         )?;
-        let fallback;
-        let effects = if let Some(effects) = &self.effects {
-            effects
-        } else {
-            fallback = config
-                .render_config(
-                    self.output_size,
-                    snow_recording_model::PlaybackOverlay::None,
-                )
-                .effects;
-            &fallback
-        };
         self.input_effects
             .trail
-            .set_lifetime_ms(effects.mouse_trail_duration_ms);
+            .set_lifetime_ms(config.mouse_trail_duration_ms);
         let source_size = frame.dimensions();
+        let content_size = self.content.dimensions();
+        let letterboxed = content_size != self.output_size;
         let backend = frame.metadata().backend_kind();
         let use_resize_pool = self.resize_domain.is_none_or(|domain| {
             if self.resize_backend.is_some() {
@@ -3274,22 +3289,23 @@ impl VisualCompositor {
         let geometry_changed = self
             .resize_plan
             .as_ref()
-            .is_none_or(|plan| !plan.matches(source_size, self.output_size));
+            .is_none_or(|plan| !plan.matches(source_size, content_size));
         if geometry_changed {
             self.resize_plan = Some(RecordingResizePlan::new(
                 source_size.0,
                 source_size.1,
-                self.output_size.0,
-                self.output_size.1,
+                content_size.0,
+                content_size.1,
             ));
         }
         let bytes = self.output_size.0 as usize * self.output_size.1 as usize * 4;
         #[cfg(any(test, feature = "bench-synthetic-input"))]
         if self.direct_output
+            && !letterboxed
             && !self.webcam.visible()
-            && !effects.show_cursor
-            && effects.mouse_trail_rgba[3] == 0
-            && effects.mouse_click_rgba[3] == 0
+            && !config.show_cursor
+            && config.mouse_trail_rgba[3] == 0
+            && config.mouse_click_rgba[3] == 0
             && self.input_effects.keyboard.is_none()
         {
             // A pristine background is needed only when restoring overlays.
@@ -3328,6 +3344,7 @@ impl VisualCompositor {
             let plan = self.resize_plan.as_ref().expect("resize plan");
             #[cfg(any(test, feature = "bench-synthetic-input"))]
             let partial_updated = if self.partial
+                && !letterboxed
                 && !geometry_changed
                 && self.background_sequence.is_some()
                 && self
@@ -3349,10 +3366,31 @@ impl VisualCompositor {
             #[cfg(not(any(test, feature = "bench-synthetic-input")))]
             let partial_updated = false;
             if !partial_updated {
-                if let Some(pool) = resize_pool {
-                    plan.resize_into_with_pool(frame.as_rgba_bytes(), &mut self.background, pool);
+                let resize = |target: &mut [u8]| {
+                    if let Some(pool) = resize_pool {
+                        plan.resize_into_with_pool(frame.as_rgba_bytes(), target, pool);
+                    } else {
+                        plan.resize_into(frame.as_rgba_bytes(), target);
+                    }
+                };
+                if letterboxed {
+                    let pixels = if source_size == content_size {
+                        frame.as_rgba_bytes()
+                    } else {
+                        self.fitted_pixels
+                            .resize(content_size.0 as usize * content_size.1 as usize * 4, 0);
+                        resize(&mut self.fitted_pixels);
+                        &self.fitted_pixels
+                    };
+                    place_rgba(
+                        pixels,
+                        self.content,
+                        &mut self.background,
+                        self.output_size.0 as usize * 4,
+                        false,
+                    );
                 } else {
-                    plan.resize_into(frame.as_rgba_bytes(), &mut self.background);
+                    resize(&mut self.background);
                 }
             }
         }
@@ -3418,124 +3456,44 @@ impl VisualCompositor {
                 });
         }
         let mut cursor = cursor.cloned();
-        if effects.mouse_highlight_rgba[3] != 0
+        if config.mouse_highlight_rgba[3] != 0
             && let Some(cursor) = &mut cursor
         {
             self.align_cursor_with_highlight(cursor);
         }
-        if effects.show_cursor
-            && effects.mouse_highlight_rgba[3] != 0
-            && let Some((x, y)) = self.highlight_position(cursor.as_ref(), source_size)
-        {
-            let center = scale_point(x, y, source_size, self.output_size);
-            if let Some(rows) = touched.as_mut() {
-                snow_recording_effects::mouse_effects::draw_highlight_to(
-                    &mut TrackedSurface {
-                        pixels: &mut rgba,
-                        rows,
-                    },
-                    center,
-                    effects.mouse_highlight_rgba,
-                    true,
-                    effects.mouse_highlight_radius,
-                );
-            } else {
-                snow_recording_effects::mouse_effects::draw_highlight_to(
-                    &mut snow_recording_effects::surface::RgbaSurface {
-                        pixels: &mut rgba,
-                        dimensions: self.output_size,
-                    },
-                    center,
-                    effects.mouse_highlight_rgba,
-                    true,
-                    effects.mouse_highlight_radius,
-                );
-            }
-        }
-        #[cfg(feature = "bench-compositor-timing")]
-        let stage = Instant::now();
-        if effects.mouse_trail_rgba[3] == 0 {
-            self.input_effects.trail.clear();
-        } else if self.sampled_highlight.is_none() {
-            self.input_effects.trail.observe(
-                cursor
-                    .as_ref()
-                    .filter(|cursor| cursor.visible)
-                    .map(|cursor| (cursor.x, cursor.y)),
+        if let Some(rows) = touched.as_mut() {
+            self.draw_pointer_effects(
+                &mut TrackedSurface {
+                    pixels: &mut rgba,
+                    rows,
+                },
+                config,
                 source_size,
-                self.output_size,
+                cursor.as_ref(),
+                timestamp_ms,
+            );
+        } else {
+            self.draw_pointer_effects(
+                &mut RgbaSurface {
+                    pixels: &mut rgba,
+                    dimensions: self.output_size,
+                },
+                config,
+                source_size,
+                cursor.as_ref(),
                 timestamp_ms,
             );
         }
-        #[cfg(feature = "bench-compositor-timing")]
-        self.timings
-            .record("compose.trail_observe", stage.elapsed());
 
         #[cfg(feature = "bench-compositor-timing")]
         let stage = Instant::now();
-        if effects.mouse_trail_rgba[3] != 0 {
-            if partial_overlays {
-                self.input_effects.trail.draw_dense_to(
-                    &mut TrackedSurface {
-                        pixels: &mut rgba,
-                        rows: touched.as_mut().unwrap(),
-                    },
-                    timestamp_ms,
-                    effects.mouse_trail_rgba,
-                );
-            } else {
-                self.input_effects.trail.draw(
-                    &mut rgba,
-                    self.output_size,
-                    timestamp_ms,
-                    effects.mouse_trail_rgba,
-                );
-            }
-        }
-        #[cfg(feature = "bench-compositor-timing")]
-        self.timings.record("compose.trail_draw", stage.elapsed());
-
-        #[cfg(feature = "bench-compositor-timing")]
-        let stage = Instant::now();
-        while self.input_effects.clicks.front().is_some_and(|click| {
-            timestamp_ms.saturating_sub(click.timestamp_ms) > CLICK_ANIMATION_MS
-        }) {
-            self.input_effects.clicks.pop_front();
-        }
-        if effects.mouse_click_rgba[3] != 0 {
-            if partial_overlays {
-                snow_recording_effects::mouse_effects::draw_clicks_to(
-                    &mut TrackedSurface {
-                        pixels: &mut rgba,
-                        rows: touched.as_mut().unwrap(),
-                    },
-                    &self.input_effects.clicks,
-                    timestamp_ms,
-                    effects.mouse_click_rgba,
-                    source_size,
-                );
-            } else {
-                draw_clicks(
-                    &mut rgba,
-                    self.output_size,
-                    &self.input_effects.clicks,
-                    timestamp_ms,
-                    effects.mouse_click_rgba,
-                    source_size,
-                );
-            }
-        }
-        #[cfg(feature = "bench-compositor-timing")]
-        self.timings.record("compose.clicks", stage.elapsed());
-
-        #[cfg(feature = "bench-compositor-timing")]
-        let stage = Instant::now();
-        if effects.show_cursor
+        if config.show_cursor
             && let Some(cursor) = cursor.as_ref()
         {
-            draw_cursor(
+            draw_cursor_in(
                 &mut rgba,
                 self.output_size,
+                self.content,
                 source_size,
                 cursor,
                 &mut self.cursor_shape,
@@ -3544,6 +3502,7 @@ impl VisualCompositor {
                 // Cursor coverage includes masked/XOR pixels, not only alpha.
                 mark_cursor_rows(
                     touched.as_mut().unwrap(),
+                    self.content,
                     source_size,
                     cursor,
                     &self.cursor_shape,
@@ -3595,6 +3554,77 @@ impl VisualCompositor {
         Ok(rgba)
     }
 
+    fn draw_pointer_effects(
+        &mut self,
+        canvas: &mut impl Surface,
+        config: &DirectRecordingConfig,
+        source_size: (u32, u32),
+        cursor: Option<&AttachedCursorSample>,
+        timestamp_ms: u64,
+    ) {
+        let surface = &mut ContentSurface {
+            surface: canvas,
+            rect: self.content,
+        };
+        let size = surface.size();
+        if config.show_cursor
+            && config.mouse_highlight_rgba[3] != 0
+            && let Some((x, y)) = self.highlight_position(cursor, source_size)
+        {
+            snow_recording_effects::mouse_effects::draw_highlight_to(
+                surface,
+                scale_point(x, y, source_size, size),
+                config.mouse_highlight_rgba,
+                true,
+                config.mouse_highlight_radius,
+            );
+        }
+        #[cfg(feature = "bench-compositor-timing")]
+        let stage = Instant::now();
+        if config.mouse_trail_rgba[3] == 0 {
+            self.input_effects.trail.clear();
+        } else if self.sampled_highlight.is_none() {
+            self.input_effects.trail.observe(
+                cursor
+                    .filter(|cursor| cursor.visible)
+                    .map(|cursor| (cursor.x, cursor.y)),
+                source_size,
+                size,
+                timestamp_ms,
+            );
+        }
+        #[cfg(feature = "bench-compositor-timing")]
+        self.timings
+            .record("compose.trail_observe", stage.elapsed());
+        #[cfg(feature = "bench-compositor-timing")]
+        let stage = Instant::now();
+        if config.mouse_trail_rgba[3] != 0 {
+            self.input_effects
+                .trail
+                .draw_dense_to(surface, timestamp_ms, config.mouse_trail_rgba);
+        }
+        #[cfg(feature = "bench-compositor-timing")]
+        self.timings.record("compose.trail_draw", stage.elapsed());
+        #[cfg(feature = "bench-compositor-timing")]
+        let stage = Instant::now();
+        while self.input_effects.clicks.front().is_some_and(|click| {
+            timestamp_ms.saturating_sub(click.timestamp_ms) > CLICK_ANIMATION_MS
+        }) {
+            self.input_effects.clicks.pop_front();
+        }
+        if config.mouse_click_rgba[3] != 0 {
+            snow_recording_effects::mouse_effects::draw_clicks_to(
+                surface,
+                &self.input_effects.clicks,
+                timestamp_ms,
+                config.mouse_click_rgba,
+                source_size,
+            );
+        }
+        #[cfg(feature = "bench-compositor-timing")]
+        self.timings.record("compose.clicks", stage.elapsed());
+    }
+
     fn has_active_animation(&mut self, config: &DirectRecordingConfig, timestamp_ms: u64) -> bool {
         let fallback;
         let effects = if let Some(effects) = &self.effects {
@@ -3615,6 +3645,7 @@ impl VisualCompositor {
 
 fn mark_cursor_rows(
     rows: &mut Rows,
+    content: PixelRect,
     source_size: (u32, u32),
     cursor: &AttachedCursorSample,
     retained: &Option<CursorShape>,
@@ -3630,28 +3661,27 @@ fn mark_cursor_rows(
     if !cursor.visible {
         return;
     }
-    let size = rows.size();
-    let (x, y) = scale_point(cursor.x, cursor.y, source_size, size);
-    let left = x.saturating_sub(scale_coordinate(
-        shape.hotspot_x.min(i32::MAX as u32) as i32,
+    let size = content.dimensions();
+    let (left, width) = scaled_cursor_axis(
+        cursor.x,
+        shape.hotspot_x,
+        shape.width,
         source_size.0,
         size.0,
-    ));
-    let top = y.saturating_sub(scale_coordinate(
-        shape.hotspot_y.min(i32::MAX as u32) as i32,
+    );
+    let (top, height) = scaled_cursor_axis(
+        cursor.y,
+        shape.hotspot_y,
+        shape.height,
         source_size.1,
         size.1,
-    ));
-    let width =
-        (u64::from(shape.width) * u64::from(size.0) / u64::from(source_size.0.max(1))).max(1);
-    let height =
-        (u64::from(shape.height) * u64::from(size.1) / u64::from(source_size.1.max(1))).max(1);
+    );
     let right = (i64::from(left) + width as i64).clamp(0, i64::from(size.0)) as u32;
     let bottom = (i64::from(top) + height as i64).clamp(0, i64::from(size.1)) as u32;
     for row in top.max(0) as u32..bottom {
         rows.mark(
-            left.max(0) as u32,
-            row,
+            content.x + left.max(0) as u32,
+            content.y + row,
             right.saturating_sub(left.max(0) as u32),
         );
     }
@@ -3673,9 +3703,28 @@ fn resolve_cursor_shape<'a>(
     }
 }
 
+#[cfg(test)]
 fn draw_cursor(
     rgba: &mut [u8],
     output_size: (u32, u32),
+    source_size: (u32, u32),
+    cursor: &AttachedCursorSample,
+    retained: &mut Option<CursorShape>,
+) {
+    draw_cursor_in(
+        rgba,
+        output_size,
+        PixelRect::from_size(output_size),
+        source_size,
+        cursor,
+        retained,
+    );
+}
+
+fn draw_cursor_in(
+    rgba: &mut [u8],
+    output_size: (u32, u32),
+    content: PixelRect,
     source_size: (u32, u32),
     cursor: &AttachedCursorSample,
     retained: &mut Option<CursorShape>,
@@ -3687,25 +3736,21 @@ fn draw_cursor(
     if !cursor.visible {
         return;
     }
-    let (cursor_x, cursor_y) = scale_point(cursor.x, cursor.y, source_size, output_size);
-    let scaled_width = ((u64::from(shape.width) * u64::from(output_size.0))
-        / u64::from(source_size.0.max(1)))
-    .max(1) as u32;
-    let scaled_height = ((u64::from(shape.height) * u64::from(output_size.1))
-        / u64::from(source_size.1.max(1)))
-    .max(1) as u32;
-    let hotspot_x = scale_coordinate(
-        shape.hotspot_x.min(i32::MAX as u32) as i32,
+    let fitted = content.dimensions();
+    let (origin_x, scaled_width) = scaled_cursor_axis(
+        cursor.x,
+        shape.hotspot_x,
+        shape.width,
         source_size.0,
-        output_size.0,
+        fitted.0,
     );
-    let hotspot_y = scale_coordinate(
-        shape.hotspot_y.min(i32::MAX as u32) as i32,
+    let (origin_y, scaled_height) = scaled_cursor_axis(
+        cursor.y,
+        shape.hotspot_y,
+        shape.height,
         source_size.1,
-        output_size.1,
+        fitted.1,
     );
-    let origin_x = cursor_x.saturating_sub(hotspot_x);
-    let origin_y = cursor_y.saturating_sub(hotspot_y);
     for y in 0..scaled_height {
         let source_y = (u64::from(y) * u64::from(shape.height) / u64::from(scaled_height)) as u32;
         for x in 0..scaled_width {
@@ -3714,11 +3759,16 @@ fn draw_cursor(
             if index + 4 > shape.shape_rgba.len() {
                 continue;
             }
+            let px = origin_x.saturating_add(x as i32);
+            let py = origin_y.saturating_add(y as i32);
+            if px < 0 || py < 0 || px as u32 >= content.width || py as u32 >= content.height {
+                continue;
+            }
             composite_cursor_pixel(
                 rgba,
                 output_size,
-                origin_x.saturating_add(x as i32),
-                origin_y.saturating_add(y as i32),
+                content.x as i32 + px,
+                content.y as i32 + py,
                 [
                     shape.shape_rgba[index],
                     shape.shape_rgba[index + 1],
@@ -4084,7 +4134,7 @@ mod tests {
         config.follow_mouse = true;
         config.region = RecordingRegion::new(-200, 10, 100, 100);
         let mut state = VisualCompositor::new((200, 200));
-        state.configure_follow_mouse(&config);
+        state.configure_follow_mouse(&config).unwrap();
         assert_eq!(state.project_mouse_observation((-150, 60)), (50, 50));
         state.input_effects.click(RenderClick {
             timestamp_ms: 10,
@@ -4130,6 +4180,102 @@ mod tests {
     }
 
     #[test]
+    fn full_display_follow_preserves_edges_bars_and_cursor_through_handoffs() {
+        use snow_media::geometry::{DesktopTransform, PixelSize};
+        let mut config = config();
+        config.follow_mouse = true;
+        config.show_cursor = true;
+        config.region = RecordingRegion::new(0, 0, 16, 12);
+        config.mouse_click_rgba = [0; 4];
+        config.mouse_trail_rgba = [0; 4];
+        config.mouse_highlight_rgba = [0; 4];
+        let mut state = VisualCompositor::new((16, 12));
+        state.configure_follow_mouse(&config).unwrap();
+        state.follow = Some(FollowViewport::FullDisplay);
+        let black = [0, 0, 0, 255];
+        let cursor_color = [254, 0, 125, 255];
+        // Each corner has its own color. Exercise both forms of padding, enlargement,
+        // reduction, and overwriting the old bars on return to the original display.
+        for (width, height, expected) in [
+            (16, 12, (0, 0, 16, 12)),
+            (4, 6, (4, 0, 8, 12)),
+            (32, 8, (0, 4, 16, 4)),
+            (16, 12, (0, 0, 16, 12)),
+        ] {
+            let region = RecordingRegion::new(-100, 24, width, height);
+            let transform = DesktopTransform::new(
+                region.desktop_rect(),
+                PixelSize::new(width, height).unwrap(),
+            )
+            .unwrap();
+            state
+                .update_pointer_viewport(&config, Some(transform), (width, height))
+                .unwrap();
+            let (left, top, w, h) = expected;
+            assert_eq!(
+                state.content,
+                PixelRect {
+                    x: left,
+                    y: top,
+                    width: w,
+                    height: h
+                }
+            );
+            let quadrant = |x, y, w, h| {
+                [
+                    if x < w / 2 { 30 } else { 200 },
+                    if y < h / 2 { 50 } else { 220 },
+                    80,
+                    255,
+                ]
+            };
+            let pixels = (0..height)
+                .flat_map(|y| (0..width).flat_map(move |x| quadrant(x, y, width, height)))
+                .collect();
+            let frame = CapturedFrame::from(
+                snow_capture::frame::Frame::from_rgba8(width, height, pixels).unwrap(),
+            );
+            let cursor = AttachedCursorSample {
+                x: (width / 2) as i32,
+                y: (height / 2) as i32,
+                visible: true,
+                shape: CursorShapeState::Embedded(CursorShape::from_rgba(
+                    0,
+                    0,
+                    1,
+                    1,
+                    CursorCompositionMode::AlphaBlend,
+                    cursor_color.to_vec(),
+                )),
+            };
+            let output = state
+                .compose_with_cursor(&config, &frame, 0, Some(&cursor))
+                .unwrap();
+            let pixel = |x: u32, y: u32| {
+                &output[((y * 16 + x) * 4) as usize..((y * 16 + x) * 4 + 4) as usize]
+            };
+            for y in 0..12 {
+                for x in 0..16 {
+                    if x < left || x >= left + w || y < top || y >= top + h {
+                        assert_eq!(pixel(x, y), black, "bar at {x},{y}");
+                    }
+                }
+            }
+            for x in [0, w - 1] {
+                for y in [0, h - 1] {
+                    assert_eq!(
+                        pixel(left + x, top + y),
+                        quadrant(x, y, w, h),
+                        "corner at {x},{y}"
+                    );
+                }
+            }
+            assert_eq!(pixel(left + w / 2, top + h / 2), cursor_color);
+            state.rgba = output;
+        }
+    }
+
+    #[test]
     fn follow_mouse_cursor_only_updates_wake_static_clamped_capture() {
         let mut config = config();
         config.follow_mouse = true;
@@ -4164,7 +4310,7 @@ mod tests {
         config.region = RecordingRegion::new(0, 0, 100, 100);
         let size = (100, 100);
         let mut compositor = VisualCompositor::new(size);
-        compositor.configure_follow_mouse(&config);
+        compositor.configure_follow_mouse(&config).unwrap();
         let view = PointerViewport {
             desktop: config.region.desktop_rect(),
             content: pointer_rect(size),
@@ -4237,7 +4383,7 @@ mod tests {
         config.mouse_highlight_rgba = [255, 255, 0, 128];
         let size = (100, 100);
         let mut compositor = VisualCompositor::new(size);
-        compositor.configure_follow_mouse(&config);
+        compositor.configure_follow_mouse(&config).unwrap();
         let origin = Instant::now();
         let mouse = MousePositionStream::from_test_positions([(origin, Some((150.0, 50.0)))]);
         let clock = RecordingClock::new(origin);

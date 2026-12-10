@@ -8,11 +8,11 @@ use snow_recording_model::{
 };
 
 use crate::keyboard_overlay::{KeyboardOverlay, KeyboardOverlayConfig, KeycapRasterizer};
-use crate::mouse_effects::{RenderClick, draw_highlight_to, scale_coordinate, scale_point};
+use crate::mouse_effects::{RenderClick, draw_highlight_to, scale_point, scaled_cursor_axis};
 use crate::mouse_hook::ObservedMouseButton;
 use crate::playback::PlaybackRenderer;
 use crate::state::{CoalescedPointer, InputEffectsState};
-use crate::surface::{RgbaSurface, Surface, Tile, TileSurface};
+use crate::surface::{ClippedSurface, RgbaSurface, Surface, Tile, TileSurface};
 
 const MAX_CURSOR_SHAPES: usize = 128;
 const MAX_CURSOR_BYTES: usize = 32 * 1024 * 1024;
@@ -188,12 +188,26 @@ impl RecordedEffects {
             // Capture may sample a stationary cursor on every slot. Its timestamp
             // does not affect rendering; only its visual state invalidates pixels.
             RecordedInput::Cursor(next) => {
+                let mut next = next.clone();
+                if next.visible
+                    && let Some(view) = self.input_effects.trail.desktop_viewport()
+                {
+                    // Older deferred writers could round the final source pixel to
+                    // the exclusive edge, even though the hotspot was visible.
+                    let rect = view.content;
+                    if next.x == (rect.x + rect.width) as i32 {
+                        next.x -= 1;
+                    }
+                    if next.y == (rect.y + rect.height) as i32 {
+                        next.y -= 1;
+                    }
+                }
                 let changed = effects.show_cursor
                     && self.cursor.as_ref().is_none_or(|previous| {
                         (previous.x, previous.y, previous.visible, previous.shape_id)
                             != (next.x, next.y, next.visible, next.shape_id)
                     });
-                self.cursor = Some(next.clone());
+                self.cursor = Some(next);
                 changed
             }
             RecordedInput::DesktopPointerSample(sample) => {
@@ -458,6 +472,11 @@ impl RecordedEffects {
             );
         }
         let effects = &self.config.effects;
+        let clip =
+            self.input_effects.trail.desktop_clip().unwrap_or_else(|| {
+                snow_recording_model::input::PixelRect::from_size(surface.size())
+            });
+        let desktop = &mut ClippedSurface::new(surface, clip);
         if effects.show_cursor
             && effects.mouse_highlight_rgba[3] != 0
             && let Some((x, y)) = self
@@ -479,15 +498,15 @@ impl RecordedEffects {
                 })
         {
             draw_highlight_to(
-                surface,
-                scale_point(x, y, self.source_size, surface.size()),
+                desktop,
+                scale_point(x, y, self.source_size, desktop.size()),
                 effects.mouse_highlight_rgba,
                 cfg!(windows) && S::OPAQUE,
                 effects.mouse_highlight_radius,
             );
         }
         self.input_effects
-            .draw_mouse_to(surface, now, self.source_size, effects);
+            .draw_mouse_to(desktop, now, self.source_size, effects);
         if effects.show_cursor
             && let Some(cursor) = self.cursor.as_ref().filter(|cursor| cursor.visible)
             && let Some(id) = cursor.shape_id
@@ -507,7 +526,7 @@ impl RecordedEffects {
                     .shapes
                     .get(&id)
                     .ok_or("recorded cursor references an unavailable shape")?;
-                draw_cursor_to(surface, &cursor, shape, self.source_size)?;
+                draw_cursor_to(desktop, &cursor, shape, self.source_size)?;
             }
         }
         self.input_effects.draw_keyboard_to(surface, now)?;
@@ -571,12 +590,9 @@ fn draw_cursor_to<S: Surface>(
     source: (u32, u32),
 ) -> Result<(), String> {
     let output = surface.size();
-    let (cursor_x, cursor_y) = scale_point(cursor.x, cursor.y, source, output);
-    let width = (u64::from(shape.width) * u64::from(output.0) / u64::from(source.0)).max(1) as u32;
-    let height =
-        (u64::from(shape.height) * u64::from(output.1) / u64::from(source.1)).max(1) as u32;
-    let x = cursor_x.saturating_sub(scale_coordinate(shape.hotspot_x as i32, source.0, output.0));
-    let y = cursor_y.saturating_sub(scale_coordinate(shape.hotspot_y as i32, source.1, output.1));
+    let (x, width) = scaled_cursor_axis(cursor.x, shape.hotspot_x, shape.width, source.0, output.0);
+    let (y, height) =
+        scaled_cursor_axis(cursor.y, shape.hotspot_y, shape.height, source.1, output.1);
     let left = i64::from(x).max(0);
     let top = i64::from(y).max(0);
     let right = (i64::from(x) + i64::from(width)).min(i64::from(output.0));
@@ -712,6 +728,95 @@ mod tests {
             },
             content: PixelRect::from_size((120, 100)),
         }
+    }
+
+    #[test]
+    fn full_display_follow_replay_clips_pointer_effects_to_the_fitted_monitor() {
+        let mut policy = config(PlaybackOverlay::None);
+        policy.effects.show_cursor = true;
+        policy.effects.mouse_highlight_rgba = [255, 0, 0, 255];
+        let mut effects = RecordedEffects::new(policy, (120, 100), None).unwrap();
+        let mut view = desktop_view(-40.0);
+        view.desktop.width = 40.0;
+        view.content = PixelRect {
+            x: 40,
+            y: 0,
+            width: 40,
+            height: 100,
+        };
+        effects
+            .observe(&input(0, 0, RecordedInput::DesktopPointerViewport(view)))
+            .unwrap();
+        effects
+            .observe(&input(
+                1,
+                1,
+                RecordedInput::DesktopPointerSample(DesktopPointerSample {
+                    position: Some((-40.0, 50.0)),
+                    at_ms: 1,
+                    cursor_visible: true,
+                    break_before: true,
+                }),
+            ))
+            .unwrap();
+        let original = pixels();
+        let mut painted = original.clone();
+        effects.apply_rgba(&mut painted, frame(1, 1, 0.0)).unwrap();
+        assert_ne!(painted, original);
+        for y in 0..100 {
+            for x in 0..120 {
+                if !(40..80).contains(&x) {
+                    let i = (y * 120 + x) * 4;
+                    assert_eq!(&painted[i..i + 4], &original[i..i + 4], "bar at {x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_display_follow_replay_keeps_a_saved_edge_cursor_inside_the_monitor() {
+        let mut policy = config(PlaybackOverlay::None);
+        policy.effects.show_cursor = true;
+        let mut effects = RecordedEffects::new(policy, (120, 100), None).unwrap();
+        let mut view = desktop_view(0.0);
+        view.desktop.width = 40.0;
+        view.content = PixelRect {
+            x: 40,
+            y: 0,
+            width: 40,
+            height: 100,
+        };
+        let color = [255, 0, 0, 255];
+        for (sequence, event) in [
+            RecordedInput::DesktopPointerViewport(view),
+            RecordedInput::CursorShape(CursorShapeRecord {
+                shape_id: 1,
+                width: 1,
+                height: 1,
+                hotspot_x: 0,
+                hotspot_y: 0,
+                mode: CursorShapeCompositionMode::AlphaBlend,
+                shape_rgba: color.to_vec(),
+            }),
+            RecordedInput::Cursor(CursorFrameRecord {
+                timestamp_ms: 0,
+                x: 80,
+                y: 100,
+                visible: true,
+                shape_id: Some(1),
+            }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            effects.observe(&input(sequence as u64, 0, event)).unwrap();
+        }
+        let mut expected = pixels();
+        let mut actual = expected.clone();
+        let pixel = (99 * 120 + 79) * 4;
+        expected[pixel..pixel + 4].copy_from_slice(&color);
+        effects.apply_rgba(&mut actual, frame(0, 0, 0.0)).unwrap();
+        assert_eq!(actual, expected);
     }
 
     #[test]

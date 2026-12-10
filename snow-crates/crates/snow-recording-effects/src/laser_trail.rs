@@ -146,6 +146,12 @@ impl LaserTrail {
         self.mapping?.desktop
     }
 
+    pub(crate) fn desktop_clip(&self) -> Option<PixelRect> {
+        self.mapping
+            .filter(|mapping| mapping.desktop.is_some())
+            .map(TrailMapping::clip)
+    }
+
     pub(crate) fn forget_desktop_view(&mut self) {
         if self.desktop_viewport().is_some() {
             self.mapping = None;

@@ -1261,6 +1261,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"screen_recording/follow_mouse_reduce_jitter", booleanDefault(true),
      ConfigurationValueKind::Boolean},
+    {u"screen_recording/follow_mouse_optimize_full_screen", booleanDefault(true),
+     ConfigurationValueKind::Boolean},
     {u"screen_recording/enable_webcam", booleanDefault(false), ConfigurationValueKind::Boolean},
     {u"screen_recording/webcam_orientation", integerDefault(0), ConfigurationValueKind::Integer,
      &kSchemaRange8},

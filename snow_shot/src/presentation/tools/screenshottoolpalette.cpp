@@ -2743,13 +2743,16 @@ bool ScreenshotToolPalette::recordingFollowMouseEnabled() const {
     return m_recordingFollowMouseEnabled;
 }
 
-void ScreenshotToolPalette::setRecordingFollowMouseOptions(bool smoothMovement, bool reduceJitter) {
+void ScreenshotToolPalette::setRecordingFollowMouseOptions(bool smoothMovement, bool reduceJitter,
+                                                           bool optimizeFullScreen) {
     if (m_recordingFollowMouseSmoothMovement == smoothMovement &&
-        m_recordingFollowMouseReduceJitter == reduceJitter) {
+        m_recordingFollowMouseReduceJitter == reduceJitter &&
+        m_recordingFollowMouseOptimizeFullScreen == optimizeFullScreen) {
         return;
     }
     m_recordingFollowMouseSmoothMovement = smoothMovement;
     m_recordingFollowMouseReduceJitter = reduceJitter;
+    m_recordingFollowMouseOptimizeFullScreen = optimizeFullScreen;
     refreshRecordingFollowMouseOptions();
 }
 
@@ -3062,7 +3065,8 @@ void ScreenshotToolPalette::refreshRecordingKeyboardOptions() {
 }
 
 void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
-    if (!m_recordFollowMouseSmoothMovementCheckbox || !m_recordFollowMouseReduceJitterCheckbox) {
+    if (!m_recordFollowMouseSmoothMovementCheckbox || !m_recordFollowMouseReduceJitterCheckbox ||
+        !m_recordFollowMouseOptimizeFullScreenCheckbox) {
         return;
     }
     const auto updateCheckbox = [this](adqt::widgets::AdCheckbox* checkbox, const QString& label,
@@ -3090,6 +3094,10 @@ void ScreenshotToolPalette::refreshRecordingFollowMouseOptions() {
         tr("Start moving the recording area when the cursor enters the outer twelfth of its width "
            "or height."),
         m_recordingFollowMouseReduceJitter);
+    updateCheckbox(
+        m_recordFollowMouseOptimizeFullScreenCheckbox, tr("Optimize full-screen recording"),
+        tr("When recording a full monitor, capture the entire monitor under the cursor."),
+        m_recordingFollowMouseOptimizeFullScreen);
     if (auto* content = m_recordFollowMousePopover->contentWidget()) {
         content->layout()->setSpacing(scaledMetric(8));
     }
@@ -8055,8 +8063,12 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
             m_recordFollowMouseReduceJitterCheckbox = new adqt::widgets::AdCheckbox(content);
             m_recordFollowMouseReduceJitterCheckbox->setObjectName(
                 QStringLiteral("screenRecordingFollowMouseReduceJitter"));
+            m_recordFollowMouseOptimizeFullScreenCheckbox = new adqt::widgets::AdCheckbox(content);
+            m_recordFollowMouseOptimizeFullScreenCheckbox->setObjectName(
+                QStringLiteral("screenRecordingFollowMouseOptimizeFullScreen"));
             options->addWidget(m_recordFollowMouseSmoothMovementCheckbox);
             options->addWidget(m_recordFollowMouseReduceJitterCheckbox);
+            options->addWidget(m_recordFollowMouseOptimizeFullScreenCheckbox);
             refreshRecordingFollowMouseOptions();
             connect(m_recordFollowMouseSmoothMovementCheckbox, &QAbstractButton::toggled, this,
                     [this](bool enabled) {
@@ -8067,6 +8079,11 @@ void ScreenshotToolPalette::createRecordingExportSettingsToolbar() {
                     [this](bool enabled) {
                         m_recordingFollowMouseReduceJitter = enabled;
                         emit recordingFollowMouseReduceJitterChanged(enabled);
+                    });
+            connect(m_recordFollowMouseOptimizeFullScreenCheckbox, &QAbstractButton::toggled, this,
+                    [this](bool enabled) {
+                        m_recordingFollowMouseOptimizeFullScreen = enabled;
+                        emit recordingFollowMouseOptimizeFullScreenChanged(enabled);
                     });
             installWheelFilters(this, content);
             emit materializedScope(content);

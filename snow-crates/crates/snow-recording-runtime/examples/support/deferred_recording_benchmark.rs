@@ -145,6 +145,7 @@ pub(crate) fn run() -> Result<()> {
     };
     let config = DirectRecordingConfig {
         follow_mouse: false,
+        follow_mouse_optimize_full_screen: false,
         follow_mouse_options: Default::default(),
         keyboard_filter: Default::default(),
         webcam: None,

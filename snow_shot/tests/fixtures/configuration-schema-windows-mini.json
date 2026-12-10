@@ -676,7 +676,9 @@
       "allowedStringValues": [
         "extra_small",
         "small",
-        "medium"
+        "medium",
+        "russian_v5",
+        "korean_v5"
       ],
       "defaultJsonType": 3,
       "defaultStringIsNull": false,
@@ -1600,6 +1602,16 @@
       "defaultValue": true,
       "integerRange": null,
       "key": "screen_recording/follow_mouse_reduce_jitter",
+      "maximumListItems": -1,
+      "valueKind": "Boolean"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 1,
+      "defaultStringIsNull": false,
+      "defaultValue": true,
+      "integerRange": null,
+      "key": "screen_recording/follow_mouse_optimize_full_screen",
       "maximumListItems": -1,
       "valueKind": "Boolean"
     },
@@ -4450,6 +4462,19 @@
       "defaultValue": "system",
       "integerRange": null,
       "key": "pin_to_screen/text_background_color",
+      "maximumListItems": -1,
+      "valueKind": "String"
+    },
+    {
+      "allowedStringValues": [
+        "smooth",
+        "sharp"
+      ],
+      "defaultJsonType": 3,
+      "defaultStringIsNull": false,
+      "defaultValue": "smooth",
+      "integerRange": null,
+      "key": "pin_to_screen/image_scaling_effect",
       "maximumListItems": -1,
       "valueKind": "String"
     },

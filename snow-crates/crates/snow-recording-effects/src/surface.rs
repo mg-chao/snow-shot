@@ -1,4 +1,5 @@
 //! Sparse premultiplied surfaces; video callers retain their contiguous destination.
+use snow_recording_model::input::PixelRect;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -35,6 +36,52 @@ pub trait Surface {
                 (alpha + (u32::from(pixel[3]) * (255 - alpha) + 127) / 255) as u8
             };
         });
+    }
+}
+
+/// Restrict drawing to the displayed desktop while keeping coordinates in the output canvas.
+pub struct ClippedSurface<'a, S> {
+    surface: &'a mut S,
+    clip: PixelRect,
+    full: bool,
+}
+
+impl<'a, S: Surface> ClippedSurface<'a, S> {
+    pub fn new(surface: &'a mut S, clip: PixelRect) -> Self {
+        let full = clip == PixelRect::from_size(surface.size());
+        Self {
+            surface,
+            clip,
+            full,
+        }
+    }
+}
+
+impl<S: Surface> Surface for ClippedSurface<'_, S> {
+    const OPAQUE: bool = S::OPAQUE;
+    fn size(&self) -> (u32, u32) {
+        self.surface.size()
+    }
+    fn span(&mut self, x: u32, y: u32, width: u32, mut visit: impl FnMut(&mut [u8], usize)) {
+        if self.full {
+            self.surface.span(x, y, width, visit);
+        } else if (self.clip.y..self.clip.y + self.clip.height).contains(&y) {
+            let left = x.max(self.clip.x);
+            let right = (x + width).min(self.clip.x + self.clip.width);
+            if left < right {
+                self.surface.span(left, y, right - left, |pixels, offset| {
+                    visit(pixels, (left - x) as usize + offset);
+                });
+            }
+        }
+    }
+    fn blend_index(&mut self, index: usize, color: [u8; 4]) {
+        if self.full {
+            self.surface.blend_index(index, color);
+        } else {
+            let width = self.surface.size().0 as usize;
+            self.blend_pixel((index % width) as i32, (index / width) as i32, color);
+        }
     }
 }
 

@@ -29,6 +29,7 @@ fn capture_config(config: &DirectRecordingConfig) -> Result<DesktopConfig> {
     capture.fps = config.capture_fps;
     capture.follow_mouse = config.follow_mouse;
     capture.follow_mouse_options = config.follow_mouse_options;
+    capture.follow_mouse_optimize_full_screen = config.follow_mouse_optimize_full_screen;
     capture.cursor = if config.show_cursor {
         snow_media::CursorMode::Embedded
     } else {
@@ -468,6 +469,7 @@ mod tests {
             microphone_gain_db: 0,
             loop_animated_images: true,
             follow_mouse: false,
+            follow_mouse_optimize_full_screen: false,
             follow_mouse_options: FollowMouseOptions::default(),
             region: crate::RecordingRegion::new(-321, -99, 641, 359),
             capture_backend: crate::CaptureBackendKind::Auto,

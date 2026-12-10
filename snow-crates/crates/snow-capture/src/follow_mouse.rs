@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use snow_cursor::{CursorProjector, CursorSampler, CursorShape, CursorSnapshot, CursorTargetInfo};
 use snow_d3d11::{Rect, SharedDevice, TexturePool, VideoLayer};
-use snow_media::follow_mouse::{FollowMouseMotion, FollowMouseOptions, FollowSample};
+use snow_media::follow_mouse::{FollowMouseMotion, FollowSample, FollowViewport};
 use snow_media::geometry::{DesktopRect, DesktopSpace, DesktopTransform, PixelSize};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -66,6 +66,19 @@ impl Monitor {
             topology,
         }
     }
+    fn initial_crop(
+        self,
+        viewport: FollowViewport,
+        nominal: CaptureRegion,
+        x: i32,
+        y: i32,
+    ) -> CaptureRegion {
+        match viewport {
+            FollowViewport::Region(_) => crop(nominal, self.bounds, x, y),
+            FollowViewport::FullDisplay => self.bounds,
+        }
+    }
+
     fn contains(&self, x: i32, y: i32) -> bool {
         i64::from(x) >= i64::from(self.bounds.x)
             && i64::from(y) >= i64::from(self.bounds.y)
@@ -280,7 +293,7 @@ pub(crate) struct Settings {
     pub preferred: CaptureBackendKind,
     pub options: CaptureOptions,
     pub config: CaptureStreamConfig,
-    pub motion: FollowMouseOptions,
+    pub viewport: FollowViewport,
     pub gpu: bool,
     pub recycled: Option<Receiver<Frame>>,
 }
@@ -871,9 +884,9 @@ impl NativeSource {
         point: &CursorSnapshot,
         acquisition: &Acquisition,
     ) -> CaptureResult<Self> {
-        let region = crop(
+        let region = monitor.initial_crop(
+            settings.viewport,
             settings.nominal,
-            monitor.bounds,
             point.absolute_x,
             point.absolute_y,
         );
@@ -890,10 +903,17 @@ impl NativeSource {
                 CaptureTarget::Region(monitor.bounds),
                 settings.options.clone(),
             )?);
-            return Ok(Self::Filtered {
-                capture,
-                canonical: Frame::empty(),
-                upload: output.map(Upload::new),
+            let upload = output.map(Upload::new);
+            // A whole-display source already has exactly the requested filtered
+            // pixels. Hand its recycled frame straight to the consumer.
+            return Ok(if settings.viewport == FollowViewport::FullDisplay {
+                Self::Cpu { capture, upload }
+            } else {
+                Self::Filtered {
+                    capture,
+                    canonical: Frame::empty(),
+                    upload,
+                }
             });
         }
         if backend == CaptureBackendKind::Gdi {
@@ -1181,9 +1201,9 @@ fn source_loop(
                 sample_cursor(&mut cursor, settings).unwrap_or_else(|_| last_cursor.clone());
             last_cursor = point.clone();
             let sampled_at = Instant::now();
-            let region = crop(
+            let region = monitor.initial_crop(
+                settings.viewport,
                 settings.nominal,
-                monitor.bounds,
                 point.absolute_x,
                 point.absolute_y,
             );
@@ -1245,12 +1265,16 @@ fn source_loop(
         }
     }
     let (mut source, initial_region) = source.ok_or(last_error)?;
-    let mut motion = FollowMouseMotion::new(
-        desktop_rect(initial_region),
-        desktop_rect(monitor.bounds),
-        settings.motion,
-        Instant::now(),
-    );
+    let display_bounds = desktop_rect(monitor.bounds);
+    let mut motion = match settings.viewport {
+        FollowViewport::Region(options) => Some(FollowMouseMotion::new(
+            desktop_rect(initial_region),
+            display_bounds,
+            options,
+            Instant::now(),
+        )),
+        FollowViewport::FullDisplay => None,
+    };
     let mut cadence = AlignedCaptureCadence {
         origin: Instant::now(),
         fps: settings.config.target_fps,
@@ -1281,25 +1305,31 @@ fn source_loop(
         }
         let point = sample_cursor(&mut cursor, settings).unwrap_or_else(|_| last_cursor.clone());
         last_cursor = point.clone();
-        if pause_revision != last_pause_revision {
-            motion.restart_clock();
-            last_pause_revision = pause_revision;
-        }
         let now = Instant::now();
-        let position = (f64::from(point.absolute_x), f64::from(point.absolute_y));
-        let view = if control.admitted.load(Ordering::Acquire) {
-            motion.advance(position, now)
+        let view = if let Some(motion) = &mut motion {
+            if pause_revision != last_pause_revision {
+                motion.restart_clock();
+                last_pause_revision = pause_revision;
+            }
+            let point = (f64::from(point.absolute_x), f64::from(point.absolute_y));
+            let crop = if control.admitted.load(Ordering::Acquire) {
+                motion.advance(point, now)
+            } else {
+                motion.center(point, now)
+            };
+            FollowView {
+                region: CaptureRegion {
+                    x: crop.x as i32,
+                    y: crop.y as i32,
+                    ..initial_region
+                },
+                sample: motion.sample(monitor.display_id),
+            }
         } else {
-            motion.center(position, now)
-        };
-        let region = CaptureRegion {
-            x: view.x as i32,
-            y: view.y as i32,
-            ..initial_region
-        };
-        let view = FollowView {
-            region,
-            sample: motion.sample(monitor.display_id),
+            FollowView {
+                region: monitor.bounds,
+                sample: FollowSample::for_display(monitor.display_id, display_bounds, now),
+            }
         };
         match source.capture(
             settings,
@@ -1557,6 +1587,30 @@ mod tests {
             control: Arc::new(SourceControl::new(30)),
             frames,
             thread: None,
+        }
+    }
+
+    #[test]
+    fn full_display_follow_uses_the_entire_cursor_monitor_at_any_pointer_position() {
+        let nominal = region(0, 0, 1920, 1080);
+        let monitor = Monitor {
+            display_id: 2,
+            key: MonitorKey {
+                adapter_luid: 0,
+                output_id: 2,
+            },
+            bounds: region(-1080, -200, 1080, 1920),
+            topology: 1,
+        };
+        for (x, y) in [(-1080, -200), (-500, 800), (-1, 1719)] {
+            assert_eq!(
+                monitor.initial_crop(FollowViewport::FullDisplay, nominal, x, y),
+                monitor.bounds
+            );
+            assert_ne!(
+                monitor.initial_crop(FollowViewport::Region(Default::default()), nominal, x, y),
+                monitor.bounds
+            );
         }
     }
 

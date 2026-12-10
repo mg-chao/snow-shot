@@ -2531,6 +2531,15 @@ bool RecordingSettings::followMouseReduceJitter() const {
 bool RecordingSettings::setFollowMouseReduceJitter(bool enabled) const {
     return cache().setValue(QStringLiteral("screen_recording/follow_mouse_reduce_jitter"), enabled);
 }
+bool RecordingSettings::followMouseOptimizeFullScreen() const {
+    return cache()
+        .value(QStringLiteral("screen_recording/follow_mouse_optimize_full_screen"))
+        .toBool();
+}
+bool RecordingSettings::setFollowMouseOptimizeFullScreen(bool enabled) const {
+    return cache().setValue(QStringLiteral("screen_recording/follow_mouse_optimize_full_screen"),
+                            enabled);
+}
 
 bool RecordingSettings::webcamEnabled() const {
     return cache().value(QStringLiteral("screen_recording/enable_webcam")).toBool();

@@ -1,13 +1,13 @@
 Texture2D<float4> desktop : register(t0);
 Texture2D<float4> cursorImage : register(t1);
 cbuffer Parameters : register(b0) {
-    int2 outputSize;
+    int2 contentStart;
     int2 origin;
     int2 scaledSize;
     int2 shapeSize;
     int masked;
     int highlightRadius;
-    int2 reserved;
+    int2 contentEnd;
 };
 
 float4 vertex(uint id : SV_VertexID) : SV_Position {
@@ -18,6 +18,9 @@ float4 vertex(uint id : SV_VertexID) : SV_Position {
 float4 pixel(float4 screen : SV_Position) : SV_Target {
     int2 coordinate = int2(screen.xy);
     uint4 background = (uint4)round(saturate(desktop.Load(int3(coordinate, 0))) * 255.0);
+    if (any(coordinate < contentStart) || any(coordinate >= contentEnd)) {
+        return float4(background.rgb / 255.0, 1.0);
+    }
     int2 position = coordinate - origin;
     if (masked == 2) {
         float2 delta = float2(position) + 0.5;

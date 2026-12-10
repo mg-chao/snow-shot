@@ -7,7 +7,7 @@ use snow_core::error::{RecvError, RecvTimeoutError, TryRecvError};
 use snow_core::event::{DeliveryLane, StreamEvent};
 use snow_core::stream_queue::StreamQueue;
 use snow_d3d11::SharedDevice;
-use snow_media::follow_mouse::FollowMouseOptions;
+use snow_media::follow_mouse::{FollowMouseOptions, FollowViewport};
 
 use super::{GpuCaptureSession, GpuCapturedFrame};
 use crate::backend::CaptureBackendKind;
@@ -144,14 +144,21 @@ impl GpuCaptureStream {
         motion: FollowMouseOptions,
         deadline: FirstFrameDeadline,
     ) -> CaptureResult<Self> {
-        Self::spawn_follow(nominal_region, backend, config, motion, deadline, None)
+        Self::spawn_follow(
+            nominal_region,
+            backend,
+            config,
+            FollowViewport::Region(motion),
+            deadline,
+            None,
+        )
     }
 
     fn spawn_follow(
         nominal_region: CaptureRegion,
         backend: CaptureBackendKind,
         config: CaptureStreamConfig,
-        motion: FollowMouseOptions,
+        viewport: FollowViewport,
         deadline: FirstFrameDeadline,
         mut first_delivery: Option<FirstDelivery>,
     ) -> CaptureResult<Self> {
@@ -189,7 +196,7 @@ impl GpuCaptureStream {
                             ..Default::default()
                         },
                         config,
-                        motion,
+                        viewport,
                         gpu: true,
                         recycled: None,
                     },
@@ -268,9 +275,25 @@ impl GpuCaptureStream {
         motion: Option<FollowMouseOptions>,
         deadline: FirstFrameDeadline,
     ) -> CaptureResult<(Self, GpuCapturedFrame)> {
-        open_with_first_delivery(|sender| match motion {
-            Some(motion) => {
-                Self::spawn_follow(region, backend, config, motion, deadline, Some(sender))
+        Self::start_with_viewport(
+            region,
+            backend,
+            config,
+            motion.map(FollowViewport::Region),
+            deadline,
+        )
+    }
+
+    pub fn start_with_viewport(
+        region: CaptureRegion,
+        backend: CaptureBackendKind,
+        config: CaptureStreamConfig,
+        viewport: Option<FollowViewport>,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<(Self, GpuCapturedFrame)> {
+        open_with_first_delivery(|sender| match viewport {
+            Some(viewport) => {
+                Self::spawn_follow(region, backend, config, viewport, deadline, Some(sender))
             }
             None => Self::spawn_fixed(region, backend, config, deadline, Some(sender)),
         })

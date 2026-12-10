@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use snow_capture::gpu::GpuCapturedFrame;
 use snow_d3d11::{Rect, SharedDevice, Texture, VideoLayer, VideoProcessor};
+use snow_recording_effects::mouse_effects::scale_coordinate;
 use snow_recording_effects::surface::{TILE_SIZE, Tile, TileSurface};
 use snow_recording_export::gpu::GpuEncoderFrame;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -39,7 +40,9 @@ pub(super) fn prepare(
         SharedDevice,
     )>,
 > {
-    let Some((stream, observation)) = prepare_capture(config, include_cursor, diagnostics)? else {
+    let Some((stream, observation)) =
+        prepare_capture(config, include_cursor, state.follow, diagnostics)?
+    else {
         return Ok(None);
     };
     let device = stream.device().clone();
@@ -249,6 +252,7 @@ pub(super) struct GpuVisualCompositor {
     scratch: [Texture; 2],
     desktop_output: Option<Texture>,
     desktop_revision: Option<DesktopRevision>,
+    content: PixelRect,
     overlay: Option<OverlayTexture>,
     webcam: Option<WebcamTexture>,
     webcam_upload: Vec<u8>,
@@ -304,6 +308,7 @@ impl GpuVisualCompositor {
             scratch,
             desktop_output: None,
             desktop_revision: None,
+            content: PixelRect::from_size(size),
             overlay: None,
             webcam: None,
             webcam_upload: Vec::new(),
@@ -338,7 +343,16 @@ impl GpuVisualCompositor {
         // immediate-context lock needed by capture and hardware encoding.
         let source_size = frame.dimensions();
         state.update_pointer_viewport(config, frame.metadata().capture_transform(), source_size)?;
+        if self.content != state.content {
+            self.content = state.content;
+            self.desktop_revision = None;
+        }
+        let fitted = self.content.dimensions();
         self.tiles.clear();
+        let mut desktop_tiles = ContentSurface {
+            surface: &mut self.tiles,
+            rect: self.content,
+        };
         state
             .input_effects
             .trail
@@ -350,14 +364,15 @@ impl GpuVisualCompositor {
                         .filter(|cursor| cursor.visible)
                         .map(|cursor| (cursor.x, cursor.y)),
                     source_size,
-                    self.size,
+                    fitted,
                     timestamp,
                 );
             }
-            state
-                .input_effects
-                .trail
-                .draw_to(&mut self.tiles, timestamp, config.mouse_trail_rgba);
+            state.input_effects.trail.draw_to(
+                &mut desktop_tiles,
+                timestamp,
+                config.mouse_trail_rgba,
+            );
         } else {
             state.input_effects.trail.clear();
         }
@@ -370,7 +385,7 @@ impl GpuVisualCompositor {
             state.input_effects.clicks.pop_front();
         }
         snow_recording_effects::mouse_effects::draw_clicks_to(
-            &mut self.tiles,
+            &mut desktop_tiles,
             &state.input_effects.clicks,
             timestamp,
             config.mouse_click_rgba,
@@ -482,7 +497,8 @@ impl GpuVisualCompositor {
             self.cursor_renderer.highlight(
                 &background,
                 &self.scratch[index],
-                scale_point(x, y, source_size, self.size),
+                self.content,
+                scale_point(x, y, source_size, fitted),
                 config.mouse_highlight_rgba,
                 config.mouse_highlight_radius,
             )?;
@@ -519,6 +535,7 @@ impl GpuVisualCompositor {
                     &cursor,
                     &shape,
                     source_size,
+                    self.content,
                 )?;
                 background = self.scratch[index].clone();
                 index = 1 - index;
@@ -622,7 +639,8 @@ impl GpuVisualCompositor {
         {
             self.desktop_render_count += 1;
         }
-        if source_size.0 <= self.size.0 && source_size.1 <= self.size.1 {
+        let fitted = self.content.dimensions();
+        if source_size.0 <= fitted.0 && source_size.1 <= fitted.1 {
             self.scaler = None;
             if source_size == self.size {
                 if layers.len() == 1
@@ -662,21 +680,21 @@ impl GpuVisualCompositor {
             self.native_desktop = None;
             let mut enlarged = layers.to_vec();
             for layer in &mut enlarged {
-                let left = scale_coordinate(layer.destination.x, source_size.0, self.size.0);
-                let top = scale_coordinate(layer.destination.y, source_size.1, self.size.1);
+                let left = scale_coordinate(layer.destination.x, source_size.0, fitted.0);
+                let top = scale_coordinate(layer.destination.y, source_size.1, fitted.1);
                 let right = scale_coordinate(
                     layer.destination.x + layer.destination.width as i32,
                     source_size.0,
-                    self.size.0,
+                    fitted.0,
                 );
                 let bottom = scale_coordinate(
                     layer.destination.y + layer.destination.height as i32,
                     source_size.1,
-                    self.size.1,
+                    fitted.1,
                 );
                 layer.destination = Rect {
-                    x: left,
-                    y: top,
+                    x: self.content.x as i32 + left,
+                    y: self.content.y as i32 + top,
                     width: (right - left).max(0) as u32,
                     height: (bottom - top).max(0) as u32,
                 };
@@ -734,9 +752,16 @@ impl GpuVisualCompositor {
         if self.scaler.is_none() {
             self.scaler = Some(AreaScaler::new(self.device.clone())?);
         }
-        let filtered = self.scaler.as_mut().unwrap().resize(&source, self.size)?;
+        let filtered = self.scaler.as_mut().unwrap().resize(&source, fitted)?;
+        let mut layer = self.layer(filtered, false);
+        layer.destination = Rect {
+            x: self.content.x as i32,
+            y: self.content.y as i32,
+            width: fitted.0,
+            height: fitted.1,
+        };
         self.processor
-            .blit(&[self.layer(filtered, false)], self.scratch[0].raw(), 0)
+            .blit(&[layer], self.scratch[0].raw(), 0)
             .map_err(|error| gpu_error(format!("filtered desktop pass: {error:#}")))?;
         Ok(0)
     }
@@ -844,6 +869,7 @@ mod tests {
     fn config(path: PathBuf, backend: CaptureBackendKind) -> DirectRecordingConfig {
         DirectRecordingConfig {
             follow_mouse: false,
+            follow_mouse_optimize_full_screen: false,
             follow_mouse_options: Default::default(),
             keyboard_filter: Default::default(),
             webcam: None,
@@ -954,6 +980,98 @@ mod tests {
                 let frame = compositor.desktop(std::slice::from_ref(&layer), source, revision)?;
                 assert_eq!(compositor.desktop_render_count, before + 1);
                 assert_eq!(read_downscale_rgb(&device, &frame)?, expected);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an offscreen D3D11 VideoProcessor"]
+    fn hardware_full_display_follow_fits_each_monitor_and_clips_cursor() -> Result<()> {
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+        use windows::core::Interface;
+        let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.map_err(gpu_error)?;
+        let adapter = unsafe { factory.EnumAdapters1(0) }
+            .map_err(gpu_error)?
+            .cast()
+            .map_err(gpu_error)?;
+        let device = SharedDevice::create(&adapter).map_err(gpu_error)?;
+        let _lock = device.lock();
+        let output = (64, 48);
+        let mut compositor = GpuVisualCompositor::new(device.clone(), output, output, 30)?;
+        let shape = CursorShape::from_rgba(
+            2,
+            2,
+            4,
+            4,
+            CursorCompositionMode::AlphaBlend,
+            [255, 0, 0, 255].repeat(16),
+        );
+        let cursor = AttachedCursorSample {
+            x: 0,
+            y: 0,
+            visible: true,
+            shape: CursorShapeState::Embedded(shape.clone()),
+        };
+        for source in [output, (12, 24), (192, 48), output] {
+            let fit = fitted_rect(source, output)?;
+            compositor.content = fit;
+            let texture = device
+                .texture(
+                    source.0,
+                    source.1,
+                    DXGI_FORMAT_B8G8R8X8_UNORM,
+                    (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+                )
+                .map_err(gpu_error)?;
+            let layer = VideoLayer {
+                texture,
+                source: Rect::full(source),
+                destination: Rect::full(source),
+                rotation: 0,
+                alpha: false,
+            };
+            // Solid grey reaches every source edge, so a stale frame, missing edge, or
+            // misplaced bar is detectable independently of the driver's resize filter.
+            let pixels = [96u8, 96, 96, 255].repeat((source.0 * source.1) as usize);
+            unsafe {
+                device.context().UpdateSubresource(
+                    layer.texture.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    source.0 * 4,
+                    0,
+                );
+            }
+            let background = compositor.desktop(&[layer], source, None)?;
+            compositor.cursor_renderer.cursor(
+                &background,
+                &compositor.scratch[0],
+                &cursor,
+                &shape,
+                source,
+                fit,
+            )?;
+            let pixels = read_downscale_rgb(&device, &compositor.scratch[0])?;
+            for y in 0..output.1 {
+                for x in 0..output.0 {
+                    let i = ((y * output.0 + x) * 4) as usize;
+                    let rgb = &pixels[i..i + 3]; // BGR on readback
+                    if x < fit.x || x >= fit.x + fit.width || y < fit.y || y >= fit.y + fit.height {
+                        assert!(
+                            rgb.iter().all(|&v| v <= 2),
+                            "bar at {x},{y} for {source:?}: {rgb:?}"
+                        );
+                    } else if (x, y) == (fit.x, fit.y) {
+                        assert_eq!(rgb, &[0, 0, 255], "cursor at image origin for {source:?}");
+                    } else if x >= fit.x + 4 || y >= fit.y + 4 {
+                        assert!(
+                            rgb.iter().all(|&v| v.abs_diff(96) <= 2),
+                            "image at {x},{y} for {source:?}: {rgb:?}"
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -2489,7 +2607,14 @@ mod tests {
                             true,
                             radius as u32,
                         );
-                        renderer.highlight(&background, &output, center, color, radius as u32)?;
+                        renderer.highlight(
+                            &background,
+                            &output,
+                            PixelRect::from_size(output.dimensions()),
+                            center,
+                            color,
+                            radius as u32,
+                        )?;
                         unsafe {
                             device.context().CopyResource(&staging, output.raw());
                         }
@@ -2646,7 +2771,14 @@ mod tests {
                         };
                         let mut expected = reference.clone();
                         draw_cursor(&mut expected, size, source, &sample, &mut None);
-                        renderer.cursor(&background, &output, &sample, &shape, source)?;
+                        renderer.cursor(
+                            &background,
+                            &output,
+                            &sample,
+                            &shape,
+                            source,
+                            PixelRect::from_size(output.dimensions()),
+                        )?;
                         unsafe {
                             device.context().CopyResource(&staging, output.raw());
                         }

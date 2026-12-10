@@ -15,6 +15,7 @@ fn error(cause: impl std::fmt::Display) -> ScreenRecorderError {
 
 pub(super) fn prepare(
     config: &DirectRecordingConfig,
+    follow: Option<snow_media::follow_mouse::FollowViewport>,
     settings: &StreamingEncoderConfig,
     logical: (u32, u32),
     coded: (u32, u32),
@@ -29,7 +30,8 @@ pub(super) fn prepare(
     if !config.excluded_windows.is_empty() || !config.excluded_processes.is_empty() {
         return Ok(None);
     }
-    let Some((capture, observation)) = prepare_capture(config, config.show_cursor, diagnostics)?
+    let Some((capture, observation)) =
+        prepare_capture(config, config.show_cursor, follow, diagnostics)?
     else {
         return Ok(None);
     };
@@ -56,6 +58,7 @@ pub(super) fn prepare(
 pub(super) fn recover(
     reason: &str,
     config: &DirectRecordingConfig,
+    follow: Option<snow_media::follow_mouse::FollowViewport>,
     encoder: &mut StreamingEncoder,
     capture: &mut crate::direct::capture::DirectCapture,
     canvas: &mut Option<CleanGpuCanvas>,
@@ -64,7 +67,7 @@ pub(super) fn recover(
     capture.stop();
     encoder.recover_to_software(reason)?;
     canvas.take();
-    *capture = crate::direct::capture::DirectCapture::cpu(config, config.show_cursor)?;
+    *capture = crate::direct::capture::DirectCapture::cpu(config, config.show_cursor, follow)?;
     if paused {
         capture.pause();
     }

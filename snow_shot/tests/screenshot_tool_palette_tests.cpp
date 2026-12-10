@@ -782,6 +782,7 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
     };
     const auto smoothName = QStringLiteral("screenRecordingFollowMouseSmoothMovement");
     const auto jitterName = QStringLiteral("screenRecordingFollowMouseReduceJitter");
+    const auto optimizeName = QStringLiteral("screenRecordingFollowMouseOptimizeFullScreen");
     const QPoint previousCursor = QCursor::pos();
     const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(previousCursor); });
     const QPoint local = trigger->rect().center();
@@ -802,14 +803,16 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
     popover->show();
     auto* smooth = checkbox(smoothName);
     auto* jitter = checkbox(jitterName);
+    auto* optimize = checkbox(optimizeName);
     auto* layout = popover->contentWidget()->layout();
-    require(popover->isVisible() && !trigger->isChecked() && smooth && jitter && layout &&
-                layout->count() == 2 && layout->itemAt(0)->widget() == smooth &&
-                layout->itemAt(1)->widget() == jitter &&
+    require(popover->isVisible() && !trigger->isChecked() && smooth && jitter && optimize &&
+                layout && layout->count() == 3 && layout->itemAt(0)->widget() == smooth &&
+                layout->itemAt(1)->widget() == jitter && layout->itemAt(2)->widget() == optimize &&
                 smooth->text() == QStringLiteral("Smooth movement") &&
-                jitter->text() == QStringLiteral("Reduce jitter"),
+                jitter->text() == QStringLiteral("Reduce jitter") &&
+                optimize->text() == QStringLiteral("Optimize full-screen recording"),
             "Follow mouse options can be configured with the main toggle off");
-    for (auto* option : {smooth, jitter}) {
+    for (auto* option : {smooth, jitter, optimize}) {
         require(option->isChecked() && option->isEnabled() &&
                     option->accessibleName() == option->text() &&
                     !option->accessibleDescription().isEmpty(),
@@ -817,6 +820,10 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
     }
     int smoothChanges = 0;
     int jitterChanges = 0;
+    int optimizeChanges = 0;
+    QObject::connect(&palette,
+                     &ScreenshotToolPalette::recordingFollowMouseOptimizeFullScreenChanged,
+                     &palette, [&](bool) { ++optimizeChanges; });
     QObject::connect(&palette, &ScreenshotToolPalette::recordingFollowMouseSmoothMovementChanged,
                      &palette, [&](bool) { ++smoothChanges; });
     QObject::connect(&palette, &ScreenshotToolPalette::recordingFollowMouseReduceJitterChanged,
@@ -825,11 +832,13 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
     require(!smooth->isChecked() && jitter->isChecked() && !trigger->isChecked(),
             "changing Smooth movement leaves Reduce jitter and Follow mouse untouched");
     jitter->click();
+    optimize->click();
     trigger->click();
-    require(smoothChanges == 1 && jitterChanges == 1 && !smooth->isChecked() &&
-                !jitter->isChecked() && trigger->isChecked(),
+    require(smoothChanges == 1 && jitterChanges == 1 && optimizeChanges == 1 &&
+                !optimize->isChecked() && !smooth->isChecked() && !jitter->isChecked() &&
+                trigger->isChecked(),
             "the options and main toggle act independently");
-    palette.setRecordingFollowMouseOptions(false, true);
+    palette.setRecordingFollowMouseOptions(false, true, false);
     require(!smooth->isChecked() && jitter->isChecked() && smoothChanges == 1 && jitterChanges == 1,
             "programmatic preference changes update the options without emitting user signals");
     require(palette.setPhysicalScale(1.5) && layout->spacing() == 12 &&
@@ -841,6 +850,8 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
     require(popover->isVisible() &&
                 smooth->text() == QStringLiteral("Translated Smooth movement") &&
                 jitter->text() == QStringLiteral("Translated Reduce jitter") &&
+                optimize->text() == QStringLiteral("Translated Optimize full-screen recording") &&
+                optimize->accessibleName() == optimize->text() &&
                 smooth->accessibleName() == smooth->text() &&
                 jitter->accessibleName() == jitter->text() &&
                 smooth->accessibleDescription().startsWith(QStringLiteral("Translated ")) &&
@@ -856,7 +867,7 @@ void recordingFollowMouseOptionsAreIndependentAndLazy() {
     exportSettings->click();
     popover->show();
     require(popover->isVisible() && !checkbox(smoothName)->isChecked() &&
-                checkbox(jitterName)->isChecked(),
+                checkbox(jitterName)->isChecked() && !checkbox(optimizeName)->isChecked(),
             "recreated Follow mouse options restore their individual preferences");
     palette.setRecordingSession(ScreenshotToolPalette::RecordingSessionStatus::starting());
     require(!popover->isEnabled() && !popover->isVisible() && !trigger->isEnabled(),

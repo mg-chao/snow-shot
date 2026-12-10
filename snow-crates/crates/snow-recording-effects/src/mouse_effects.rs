@@ -30,6 +30,33 @@ pub fn scale_coordinate(value: i32, source_extent: u32, output_extent: u32) -> i
     .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
+/// Round to the nearest pixel, keeping positions inside the source within the output.
+pub fn scale_cursor_coordinate(position: i32, source: u32, output: u32) -> i32 {
+    let scaled = scale_coordinate(position, source, output);
+    if position >= 0 && (position as u32) < source {
+        scaled.min(output.saturating_sub(1).min(i32::MAX as u32) as i32)
+    } else {
+        scaled
+    }
+}
+
+/// Quantize bitmap extent and hotspot together so a downscaled pointer still
+/// covers its hotspot, even when the whole shape becomes a single pixel.
+pub fn scaled_cursor_axis(
+    position: i32,
+    hotspot: u32,
+    extent: u32,
+    source: u32,
+    output: u32,
+) -> (i32, u32) {
+    let length = (u64::from(extent) * u64::from(output) / u64::from(source.max(1)))
+        .clamp(1, i32::MAX as u64) as u32;
+    let hotspot = scale_coordinate(hotspot.min(i32::MAX as u32) as i32, source, output)
+        .min((length - 1) as i32);
+    let position_out = scale_cursor_coordinate(position, source, output);
+    (position_out.saturating_sub(hotspot), length)
+}
+
 pub fn draw_clicks(
     rgba: &mut [u8],
     output_size: (u32, u32),
@@ -108,6 +135,13 @@ fn draw_circle_outline_rgba(
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+    #[test]
+    fn full_display_follow_keeps_subpixel_cursor_hotspots_inside_the_image() {
+        assert_eq!(scaled_cursor_axis(0, 2, 4, 192, 64), (0, 1));
+        assert_eq!(scaled_cursor_axis(191, 2, 4, 192, 64), (63, 1));
+        assert_eq!(scaled_cursor_axis(0, 2, 4, 12, 24), (-4, 8));
+    }
+
     #[test]
     fn future_click_does_not_appear_in_an_earlier_output_slot() {
         let mut pixels = vec![0; 100 * 100 * 4];

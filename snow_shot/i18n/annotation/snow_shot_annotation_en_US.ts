@@ -999,6 +999,10 @@
             <translation>Open spreadsheet file</translation>
         </message>
         <message>
+            <source>Optimize full-screen recording</source>
+            <translation>Optimize full-screen recording</translation>
+        </message>
+        <message>
             <source>Outlined circle</source>
             <translation>Outlined circle</translation>
         </message>
@@ -1705,6 +1709,10 @@
         <message>
             <source>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</source>
             <translation>When enabled, scrolling screenshots may include the screenshot toolbar and the scrolling screenshot thumbnail preview</translation>
+        </message>
+        <message>
+            <source>When recording a full monitor, capture the entire monitor under the cursor.</source>
+            <translation>When recording a full monitor, capture the entire monitor under the cursor.</translation>
         </message>
         <message>
             <source>Yellow</source>

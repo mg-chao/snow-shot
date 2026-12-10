@@ -191,6 +191,7 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, message: u32, wp: WPARAM, lp: L
 fn config(path: &Path, initial: (i32, i32)) -> DirectRecordingConfig {
     DirectRecordingConfig {
         follow_mouse: true,
+        follow_mouse_optimize_full_screen: false,
         follow_mouse_options: snow_media::follow_mouse::FollowMouseOptions {
             smooth_movement: true,
             reduce_jitter: true,
@@ -274,6 +275,14 @@ struct Decoded {
     end_ms: i64,
 }
 fn decode(path: &Path, size: (u32, u32)) -> Result<Decoded> {
+    decode_with(path, size, |_| {})
+}
+
+fn decode_with(
+    path: &Path,
+    size: (u32, u32),
+    mut inspect: impl FnMut(&ffmpeg::util::frame::Video),
+) -> Result<Decoded> {
     let mut input = ffmpeg::format::input(path)?;
     let stream = input
         .streams()
@@ -327,6 +336,7 @@ fn decode(path: &Path, size: (u32, u32)) -> Result<Decoded> {
             }
             let mut rgb = ffmpeg::util::frame::Video::empty();
             scaler.run(&frame, &mut rgb)?;
+            inspect(&rgb);
             let offset = (size.1 as usize / 2) * rgb.stride(0) + size.0 as usize / 2 * 3;
             decoded
                 .colors
@@ -391,6 +401,123 @@ fn assert_timeline_and_views(decoded: &Decoded, expected: &[Rgb], label: &str) {
         "{label}: missing/reordered static views; decoded {:?}",
         decoded.colors
     );
+}
+
+fn verify_full_display_handoff(directory: &Path, monitors: &[MonitorGeometry]) -> Result<()> {
+    use snow_media::geometry::{PixelSize, aspect_fit};
+    let [selected, other] = monitors else {
+        return Ok(());
+    };
+    let pointer = |m: &MonitorGeometry| (m.x + m.width as i32 / 4, m.y + m.height as i32 / 2);
+    let selected_region =
+        RecordingRegion::new(selected.x, selected.y, selected.width, selected.height);
+    let cap = (Some(1280), Some(720));
+    let size = snow_recording_export::scaled_output_dimensions(
+        selected.width,
+        selected.height,
+        cap.0,
+        cap.1,
+        ExportFormat::Mp4,
+    );
+    let make_config = |path: &Path| DirectRecordingConfig {
+        region: selected_region,
+        follow_mouse_optimize_full_screen: true,
+        maximum_width: cap.0,
+        maximum_height: cap.1,
+        ..config(path, pointer(other))
+    };
+    let switch = |snapshot: &dyn Fn() -> Option<FollowSnapshot>| -> Result<()> {
+        for m in [other, selected] {
+            snow_capture::set_bench_follow_mouse_position(Some(pointer(m)));
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(view) = snapshot()
+                    && view.crop == view.display_bounds
+                    && (view.crop.x, view.crop.y, view.crop.width, view.crop.height)
+                        == (
+                            f64::from(m.x),
+                            f64::from(m.y),
+                            f64::from(m.width),
+                            f64::from(m.height),
+                        )
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    bail!(
+                        "full-display follow never reached {m:?}, last view {:?}",
+                        snapshot()
+                    );
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            thread::sleep(Duration::from_millis(200));
+        }
+        Ok(())
+    };
+    let verify_video = |path: &Path| -> Result<()> {
+        let mut observed = Vec::new();
+        let canvas = PixelSize::new(size.0, size.1)?;
+        let fits = [selected, other].map(|m| {
+            aspect_fit(
+                PixelSize {
+                    width: m.width,
+                    height: m.height,
+                },
+                canvas,
+            )
+            .unwrap()
+        });
+        decode_with(path, size, |image| {
+            // Both markers must be present in their expected positions on the same frame.
+            let screen = fits.iter().zip(COLORS).position(|(fit, colors)| {
+                colors.iter().enumerate().all(|(marker, color)| {
+                    let x = fit.x + (2 * marker as u32 + 1) * fit.width / 4;
+                    let y = fit.y + fit.height / 2;
+                    let offset = y as usize * image.stride(0) + 3 * x as usize;
+                    image.data(0)[offset..offset + 3]
+                        .iter()
+                        .zip(color)
+                        .all(|(a, b)| a.abs_diff(*b) <= 25)
+                })
+            });
+            if observed.last() != Some(&screen) {
+                observed.push(screen);
+            }
+        })?;
+        assert_eq!(
+            observed,
+            [Some(1), Some(0)],
+            "decoded monitor order in {path:?}"
+        );
+        Ok(())
+    };
+
+    let direct_path = directory.join("full-display-direct.mp4");
+    snow_capture::set_bench_follow_mouse_position(Some(pointer(other)));
+    let mut direct = DirectRecordingSession::create(make_config(&direct_path))?;
+    direct.start()?;
+    switch(&|| direct.follow_snapshot())?;
+    direct.stop()?;
+    verify_video(&direct_path)?;
+
+    let deferred_path = directory.join("full-display-deferred.mp4");
+    snow_capture::set_bench_follow_mouse_position(Some(pointer(other)));
+    let mut deferred = DeferredRecordingSession::create(
+        make_config(&deferred_path),
+        DeferredRecordingOptions {
+            working_directory: Some(directory.join("full-display-sources")),
+            ..Default::default()
+        },
+    )?;
+    deferred.start()?;
+    switch(&|| deferred.follow_snapshot())?;
+    let source = deferred.stop()?;
+    source.render_async()?.wait()?;
+    verify_video(&deferred_path)?;
+    source.discard()?;
+    eprintln!("Verified full-display direct and deferred handoff at {size:?}");
+    Ok(())
 }
 
 #[test]
@@ -515,6 +642,7 @@ fn native_follow_direct_and_deferred_decode_static_pans_and_monitor_handoff() ->
         }
     }
     source.discard()?;
+    verify_full_display_handoff(&directory, &monitors)?;
     eprintln!(
         "Verified direct+deferred {size:?}, {} static views, {} monitors, PTS ends {}/{}ms",
         expected.len(),
