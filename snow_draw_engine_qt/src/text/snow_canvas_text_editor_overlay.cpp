@@ -2,6 +2,7 @@
 
 #include "snow_canvas_text_layout.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QBrush>
 #include <QColor>
 #include <QPainter>
@@ -10,11 +11,11 @@
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QVector>
+#include <QtMath>
 
 namespace snow_canvas_text_editor_overlay {
 namespace {
 
-constexpr double kRadiansToDegrees = 180.0 / 3.14159265358979323846;
 namespace text_layout = snow_canvas_text_layout;
 
 QColor toQColor(const SnowColorRgba8& color) {
@@ -25,13 +26,14 @@ QColor toQColor(const SnowColorRgba8& color) {
 
 void renderSelection(QPainter& painter, const SnowSceneDisplayItem& item, const QString& text,
                      int selectionStart, int selectionEnd, const QFont& baseFont,
-                     const QPointF& centerView, double zoom) {
+                     const QPointF& centerView, double zoom,
+                     snow_canvas_text_layout::RetainedDocument* retained) {
     if (selectionStart == selectionEnd) {
         return;
     }
 
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
     const QVector<QRectF> documentRects =
         text_layout::rangeRectsInDocument(layout.textDocument(), selectionStart, selectionEnd);
     if (documentRects.isEmpty()) {
@@ -42,18 +44,20 @@ void renderSelection(QPainter& painter, const SnowSceneDisplayItem& item, const 
 
     painter.save();
     painter.translate(centerView);
-    painter.rotate(item.rotation * kRadiansToDegrees);
+    painter.rotate(qRadiansToDegrees(item.rotation));
+    if (item.text_mirrored)
+        painter.scale(-1, 1);
     painter.setPen(Qt::NoPen);
     painter.setBrush(highlight);
-    for (const QRectF& documentRect : documentRects) {
-        painter.drawRect(text_layout::documentRectToLocalItemRect(documentRect, layout));
-    }
+    for (const auto& rect : documentRects)
+        painter.drawRect(text_layout::documentRectToLocalItemRect(rect, layout));
     painter.restore();
 }
 
 void renderSelectedText(QPainter& painter, const SnowSceneDisplayItem& item, const QString& text,
                         int selectionStart, int selectionEnd, const QFont& baseFont,
-                        const QPointF& centerView, double zoom) {
+                        const QPointF& centerView, double zoom,
+                        snow_canvas_text_layout::RetainedDocument* retained) {
     if (selectionStart == selectionEnd) {
         return;
     }
@@ -65,7 +69,7 @@ void renderSelectedText(QPainter& painter, const SnowSceneDisplayItem& item, con
     }
 
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
     QTextDocument& document = layout.textDocument();
     const QVector<QRectF> documentRects =
         text_layout::rangeRectsInDocument(document, selectionStart, selectionEnd);
@@ -73,47 +77,38 @@ void renderSelectedText(QPainter& painter, const SnowSceneDisplayItem& item, con
         return;
     }
 
-    QTextCursor documentCursor(&document);
-    documentCursor.select(QTextCursor::Document);
-    QTextCharFormat hiddenFormat;
-    hiddenFormat.setForeground(QBrush(Qt::transparent));
-    documentCursor.mergeCharFormat(hiddenFormat);
-
-    const int documentEnd = qMax(0, document.characterCount() - 1);
-    const int boundedSelectionStart = qBound(0, qMin(selectionStart, selectionEnd), documentEnd);
-    const int boundedSelectionEnd =
-        qBound(boundedSelectionStart, qMax(selectionStart, selectionEnd), documentEnd);
-    QTextCursor selectedCursor(&document);
-    selectedCursor.setPosition(boundedSelectionStart);
-    selectedCursor.setPosition(boundedSelectionEnd, QTextCursor::KeepAnchor);
-    QTextCharFormat selectedFormat;
-    selectedFormat.setForeground(QBrush(selectedTextColor));
-    selectedCursor.mergeCharFormat(selectedFormat);
+    QAbstractTextDocumentLayout::PaintContext context;
+    context.palette.setColor(QPalette::Text, Qt::transparent);
+    QAbstractTextDocumentLayout::Selection selection;
+    selection.cursor = QTextCursor(&document);
+    const int end = document.characterCount() - 1;
+    selection.cursor.setPosition(qBound(0, selectionStart, end));
+    selection.cursor.setPosition(qBound(0, selectionEnd, end), QTextCursor::KeepAnchor);
+    selection.format.setForeground(selectedTextColor);
+    context.selections.append(selection);
 
     painter.save();
-    painter.translate(centerView);
-    painter.rotate(item.rotation * kRadiansToDegrees);
-    painter.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
-    painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
+    painter.setTransform(text_layout::documentToViewTransform(item, centerView, layout), true);
     painter.setOpacity(qBound(0.0, item.opacity, 1.0));
-    for (const QRectF& documentRect : documentRects) {
+    for (const auto& rect : documentRects) {
         painter.save();
-        painter.setClipRect(documentRect, Qt::IntersectClip);
-        text_layout::drawDocument(painter, layout);
+        painter.setClipRect(rect, Qt::IntersectClip);
+        context.clip = rect;
+        document.documentLayout()->draw(&painter, context);
         painter.restore();
     }
     painter.restore();
 }
 
 void renderCaret(QPainter& painter, const SnowSceneDisplayItem& item, const QString& text,
-                 int cursorPosition, const QFont& baseFont, const QPointF& centerView,
-                 double zoom) {
+                 int cursorPosition, const QFont& baseFont, const QPointF& centerView, double zoom,
+                 snow_canvas_text_layout::RetainedDocument* retained) {
     if (item.font_size <= 0.0) {
         return;
     }
 
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
     if (layout.textDocument().documentLayout() == nullptr) {
         return;
     }
@@ -129,10 +124,7 @@ void renderCaret(QPainter& painter, const SnowSceneDisplayItem& item, const QStr
     pen.setCapStyle(Qt::FlatCap);
 
     painter.save();
-    painter.translate(centerView);
-    painter.rotate(item.rotation * kRadiansToDegrees);
-    painter.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
-    painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
+    painter.setTransform(text_layout::documentToViewTransform(item, centerView, layout), true);
     painter.setPen(pen);
     painter.drawLine(QPointF(cursorRect.center().x(), cursorRect.top()),
                      QPointF(cursorRect.center().x(), cursorRect.bottom()));
@@ -141,13 +133,14 @@ void renderCaret(QPainter& painter, const SnowSceneDisplayItem& item, const QStr
 
 void renderPreeditUnderline(QPainter& painter, const SnowSceneDisplayItem& item,
                             const QString& text, int preeditStart, int preeditLength,
-                            const QFont& baseFont, const QPointF& centerView, double zoom) {
+                            const QFont& baseFont, const QPointF& centerView, double zoom,
+                            snow_canvas_text_layout::RetainedDocument* retained) {
     if (preeditLength <= 0 || item.font_size <= 0.0) {
         return;
     }
 
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
     const QVector<QRectF> documentRects = text_layout::rangeRectsInDocument(
         layout.textDocument(), preeditStart, preeditStart + preeditLength);
     if (documentRects.isEmpty()) {
@@ -163,10 +156,7 @@ void renderPreeditUnderline(QPainter& painter, const SnowSceneDisplayItem& item,
     pen.setStyle(Qt::DashLine);
 
     painter.save();
-    painter.translate(centerView);
-    painter.rotate(item.rotation * kRadiansToDegrees);
-    painter.translate(-layout.itemWidth / 2.0, -layout.itemHeight / 2.0 + layout.topOffset);
-    painter.scale(layout.documentToViewScale(), layout.documentToViewScale());
+    painter.setTransform(text_layout::documentToViewTransform(item, centerView, layout), true);
     painter.setPen(pen);
     for (const QRectF& documentRect : documentRects) {
         const qreal y = documentRect.bottom() - 1.0;

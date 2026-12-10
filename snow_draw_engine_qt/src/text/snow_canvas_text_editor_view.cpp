@@ -29,16 +29,18 @@ QRegion previewRegion(const SnowSceneDisplayItem& item, const SceneDisplayInfo& 
 }
 
 QRectF cursorRect(const SnowSceneDisplayItem& item, const QFont& baseFont,
-                  const SceneDisplayInfo& sceneInfo, const QString& text, int cursorPosition) {
+                  const SceneDisplayInfo& sceneInfo, const QString& text, int cursorPosition,
+                  snow_canvas_text_layout::RetainedDocument* retained) {
     return snow_canvas_text_edit_geometry::cursorRectForTextPosition(
         item, baseFont, canvasToViewPoint(sceneInfo, QPointF(item.center_x, item.center_y)),
-        sceneInfo.camera_zoom, text, cursorPosition);
+        sceneInfo.camera_zoom, text, cursorPosition, retained);
 }
 
 QRegion caretRegion(const SnowSceneDisplayItem& item, const SnowCanvasTextDraft& draft,
-                    const QFont& baseFont, const SceneDisplayInfo& sceneInfo, int paddingPx) {
-    const QRectF caretBounds =
-        cursorRect(item, baseFont, sceneInfo, draft.displayText(), draft.displayCursorPosition());
+                    const QFont& baseFont, const SceneDisplayInfo& sceneInfo, int paddingPx,
+                    snow_canvas_text_layout::RetainedDocument* retained) {
+    const QRectF caretBounds = cursorRect(item, baseFont, sceneInfo, draft.displayText(),
+                                          draft.displayCursorPosition(), retained);
     if (caretBounds.isEmpty()) {
         return {};
     }
@@ -46,25 +48,28 @@ QRegion caretRegion(const SnowSceneDisplayItem& item, const SnowCanvasTextDraft&
 }
 
 QRegion editingRegion(const SnowSceneDisplayItem& item, const SnowCanvasTextDraft& draft,
-                      const QFont& baseFont, const SceneDisplayInfo& sceneInfo) {
+                      const QFont& baseFont, const SceneDisplayInfo& sceneInfo,
+                      snow_canvas_text_layout::RetainedDocument* retained) {
     QRegion region = previewRegion(item, sceneInfo, 2);
-    region += caretRegion(item, draft, baseFont, sceneInfo);
+    region += caretRegion(item, draft, baseFont, sceneInfo, 3, retained);
     return region;
 }
 
 int cursorPositionForViewPosition(const SnowSceneDisplayItem& item, const QFont& baseFont,
                                   const SceneDisplayInfo& sceneInfo, const QPointF& viewPosition,
-                                  const QString& text) {
+                                  const QString& text,
+                                  snow_canvas_text_layout::RetainedDocument* retained) {
     return snow_canvas_text_edit_geometry::cursorPositionForViewPoint(
         item, baseFont, canvasToViewPoint(sceneInfo, QPointF(item.center_x, item.center_y)),
-        sceneInfo.camera_zoom, viewPosition, text);
+        sceneInfo.camera_zoom, viewPosition, text, retained);
 }
 
 int movedCursorPosition(const SnowSceneDisplayItem& item, const QFont& baseFont,
                         const SceneDisplayInfo& sceneInfo, const QString& text, int cursorPosition,
-                        QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode) {
+                        QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode,
+                        snow_canvas_text_layout::RetainedDocument* retained) {
     return snow_canvas_text_edit_geometry::movedCursorPosition(
-        item, baseFont, sceneInfo.camera_zoom, text, cursorPosition, operation, mode);
+        item, baseFont, sceneInfo.camera_zoom, text, cursorPosition, operation, mode, retained);
 }
 
 QFont inputMethodFont(const SnowSceneDisplayItem& item, const QFont& baseFont,
@@ -75,26 +80,30 @@ QFont inputMethodFont(const SnowSceneDisplayItem& item, const QFont& baseFont,
 
 void renderOverlay(QPainter& painter, const SnowSceneDisplayItem& item,
                    const SnowCanvasTextDraft& draft, const QFont& baseFont,
-                   const SceneDisplayInfo& sceneInfo, bool caretVisible) {
+                   const SceneDisplayInfo& sceneInfo, bool caretVisible,
+                   snow_canvas_text_layout::RetainedDocument* retained) {
+    snow_canvas_text_layout::RetainedDocument local;
+    if (!retained)
+        retained = &local;
     const QString renderedText = draft.displayText();
     const QPointF centerView = canvasToViewPoint(sceneInfo, QPointF(item.center_x, item.center_y));
     if (draft.hasSelection() && !draft.hasPreedit()) {
         snow_canvas_text_editor_overlay::renderSelection(
             painter, item, renderedText, draft.selectionStart(), draft.selectionEnd(), baseFont,
-            centerView, sceneInfo.camera_zoom);
+            centerView, sceneInfo.camera_zoom, retained);
         snow_canvas_text_editor_overlay::renderSelectedText(
             painter, item, renderedText, draft.selectionStart(), draft.selectionEnd(), baseFont,
-            centerView, sceneInfo.camera_zoom);
+            centerView, sceneInfo.camera_zoom, retained);
     }
     if (draft.hasPreedit()) {
         snow_canvas_text_editor_overlay::renderPreeditUnderline(
             painter, item, renderedText, draft.preeditStart(), draft.preeditLength(), baseFont,
-            centerView, sceneInfo.camera_zoom);
+            centerView, sceneInfo.camera_zoom, retained);
     }
     if (caretVisible) {
         snow_canvas_text_editor_overlay::renderCaret(painter, item, renderedText,
                                                      draft.displayCursorPosition(), baseFont,
-                                                     centerView, sceneInfo.camera_zoom);
+                                                     centerView, sceneInfo.camera_zoom, retained);
     }
 }
 

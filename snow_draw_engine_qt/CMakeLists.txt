@@ -164,6 +164,13 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_BENCHMARKS)
     target_link_libraries(snow-canvas-speech-bubble-benchmark PRIVATE snow_draw_engine_qt_canvas)
     snow_shot_import_offscreen_platform(snow-canvas-speech-bubble-benchmark)
 
+    add_executable(snow-canvas-outlined-text-benchmark tests/snow_canvas_outlined_text_benchmark.cpp)
+    target_include_directories(snow-canvas-outlined-text-benchmark PRIVATE
+        ${SNOW_CANVAS_QT_PRIVATE_SOURCE_DIRS}
+        "${CMAKE_CURRENT_SOURCE_DIR}/crates/snow-draw-engine-c/include")
+    target_link_libraries(snow-canvas-outlined-text-benchmark PRIVATE snow_draw_engine_qt_canvas)
+    snow_shot_import_offscreen_platform(snow-canvas-outlined-text-benchmark)
+
     add_executable(snow-canvas-arrow-text-benchmark tests/snow_canvas_arrow_text_benchmark.cpp)
     target_link_libraries(snow-canvas-arrow-text-benchmark PRIVATE snow_draw_engine_qt_canvas)
     snow_shot_import_offscreen_platform(snow-canvas-arrow-text-benchmark)
@@ -518,6 +525,26 @@ if(SNOW_DRAW_ENGINE_QT_BUILD_TESTS)
     add_test(NAME snow-canvas-text-input-tests
         COMMAND snow-canvas-text-draft-tests --text-input-only -platform offscreen)
     set_tests_properties(snow-canvas-text-input-tests PROPERTIES LABELS unit TIMEOUT 30)
+
+    add_test(NAME snow-canvas-text-export-tests
+        COMMAND snow-canvas-text-draft-tests --text-export-only -platform offscreen)
+    set_tests_properties(snow-canvas-text-export-tests PROPERTIES LABELS unit TIMEOUT 60)
+
+    add_executable(snow-canvas-outlined-text-tests tests/snow_canvas_outlined_text_tests.cpp)
+    target_include_directories(snow-canvas-outlined-text-tests PRIVATE
+        ${SNOW_CANVAS_QT_PRIVATE_SOURCE_DIRS}
+        "${CMAKE_CURRENT_SOURCE_DIR}/crates/snow-draw-engine-c/include")
+    target_link_libraries(snow-canvas-outlined-text-tests PRIVATE snow_draw_engine_qt_canvas)
+    snow_shot_import_offscreen_platform(snow-canvas-outlined-text-tests)
+    add_test(NAME snow-canvas-outlined-text-tests COMMAND snow-canvas-outlined-text-tests -platform offscreen)
+    set_tests_properties(snow-canvas-outlined-text-tests PROPERTIES LABELS unit TIMEOUT 60
+        ENVIRONMENT "QT_QPA_FONTDIR=${CMAKE_CURRENT_SOURCE_DIR}/../test-support/fonts")
+    if(WIN32)
+        # The Windows raster engine also exercises destination-dependent LCD text blending.
+        add_test(NAME snow-canvas-outlined-text-native-tests
+            COMMAND snow-canvas-outlined-text-tests -platform windows)
+        set_tests_properties(snow-canvas-outlined-text-native-tests PROPERTIES LABELS "unit;windows" TIMEOUT 60)
+    endif()
 
     add_executable(snow-canvas-text-emphasis-tests tests/snow_canvas_text_emphasis_tests.cpp)
     target_include_directories(snow-canvas-text-emphasis-tests PRIVATE

@@ -54,6 +54,9 @@ class SnowCanvasRuntime {
     // Cost and size depend only on current content, never on accumulated history.
     // Retains the persisted-session limit of 16 MiB for current content.
     QByteArray serializeDocumentSnapshot() const;
+    // Ask the IME to commit and finish any style or selection gesture at its current value
+    // before freezing a user-requested image. Passive snapshots leave edits active.
+    bool prepareForImageExport();
     // Canonical current-document JSON bytes, not a hash or a restorable session.
     // Excludes history, editor defaults, revisions and unused trailing element slots.
     QByteArray documentCheckpoint() const;

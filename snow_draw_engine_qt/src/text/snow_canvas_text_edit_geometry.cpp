@@ -86,18 +86,12 @@ std::optional<double> automaticTextWidthLimit(const SnowSceneDisplayItem& item,
 
 int cursorPositionForViewPoint(const SnowSceneDisplayItem& item, const QFont& baseFont,
                                const QPointF& centerView, double zoom, const QPointF& viewPosition,
-                               const QString& text) {
+                               const QString& text,
+                               snow_canvas_text_layout::RetainedDocument* retained) {
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
-    const QPointF delta = viewPosition - centerView;
-    const double radians = -item.rotation;
-    const double cosine = std::cos(radians);
-    const double sine = std::sin(radians);
-    const QPointF local(delta.x() * cosine - delta.y() * sine,
-                        delta.x() * sine + delta.y() * cosine);
-    const double scale = layout.documentToViewScale();
-    const QPointF documentPoint((local.x() + layout.itemWidth / 2.0) / scale,
-                                (local.y() + layout.itemHeight / 2.0 - layout.topOffset) / scale);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
+    const QPointF documentPoint =
+        text_layout::documentToViewTransform(item, centerView, layout).inverted().map(viewPosition);
 
     int cursorPosition =
         layout.textDocument().documentLayout()->hitTest(documentPoint, Qt::FuzzyHit);
@@ -109,9 +103,10 @@ int cursorPositionForViewPoint(const SnowSceneDisplayItem& item, const QFont& ba
 
 int movedCursorPosition(const SnowSceneDisplayItem& item, const QFont& baseFont, double zoom,
                         const QString& text, int cursorPosition,
-                        QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode) {
+                        QTextCursor::MoveOperation operation, QTextCursor::MoveMode mode,
+                        snow_canvas_text_layout::RetainedDocument* retained) {
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
     QTextCursor cursor(&layout.textDocument());
     const int documentEnd = qMax(0, layout.textDocument().characterCount() - 1);
     cursor.setPosition(qBound(0, cursorPosition, documentEnd));
@@ -121,9 +116,10 @@ int movedCursorPosition(const SnowSceneDisplayItem& item, const QFont& baseFont,
 
 QRectF cursorRectForTextPosition(const SnowSceneDisplayItem& item, const QFont& baseFont,
                                  const QPointF& centerView, double zoom, const QString& text,
-                                 int cursorPosition) {
+                                 int cursorPosition,
+                                 snow_canvas_text_layout::RetainedDocument* retained) {
     text_layout::DocumentLayout layout =
-        text_layout::createDocumentLayout(item, baseFont, zoom, text, true);
+        text_layout::createDocumentLayout(item, baseFont, zoom, text, true, retained);
     if (layout.textDocument().documentLayout() == nullptr) {
         return {};
     }

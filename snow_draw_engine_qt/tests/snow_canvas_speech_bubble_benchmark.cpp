@@ -7,6 +7,7 @@
 #include "snow_canvas_commands.h"
 #include "snow_canvas_text_measurement.h"
 #include "snow_canvas_text_render.h"
+#include "snow_canvas_text_paint_cache.h"
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -156,9 +157,10 @@ Fixture prepare(int count, int tails, const TextCase& textCase, bool thoughtBubb
         auto data = record.value(QStringLiteral("data")).toObject();
         auto bubble = data.value(QStringLiteral("SpeechBubble")).toObject();
         const auto body = bubble.value(QStringLiteral("body")).toObject();
-        const double radius = std::max(body.value(QStringLiteral("width")).toDouble(),
-                                       body.value(QStringLiteral("height")).toDouble()) *
-                              (thoughtBubble ? 1.25 : 0.65);
+        // Leave room for the body to grow during typing. The engine correctly
+        // removes a tail when the wrapped label grows past its fixed tip.
+        const double radius = 1.25 * std::max(body.value(QStringLiteral("width")).toDouble(),
+                                              body.value(QStringLiteral("height")).toDouble());
         QJsonArray values;
         for (int tail = 0; tail < tails; ++tail) {
             const double angle = kPi / 3 + 2 * kPi * tail / tails;
@@ -342,7 +344,6 @@ void run(const Fixture& fixture, int count, int tails, const TextCase& textCase,
     inputs.reserve(static_cast<std::size_t>(iterations));
     paints.reserve(static_cast<std::size_t>(iterations));
     frames.reserve(static_cast<std::size_t>(iterations));
-    snow_canvas_text_render::clearRenderCacheForCurrentThread();
     constexpr int warmup = 24;
     QPointF finalPosition = handle;
     for (int frame = 0; frame < iterations + warmup; ++frame) {
@@ -420,19 +421,21 @@ void run(const Fixture& fixture, int count, int tails, const TextCase& textCase,
                 "base input must widen the symmetric attachment instead of moving the bubble");
         require(afterBody == originalBody, "base drags must preserve body geometry");
     }
-    const auto cache = snow_canvas_text_render::renderCacheDiagnosticsForCurrentThread();
-    require(cache.builds > 0, "benchmark frames must actually paint their bound text");
-    require(cache.entries <= snow_canvas_text_render::kRenderCacheEntryLimit &&
-                cache.retainedCharacters <= snow_canvas_text_render::kRenderCacheCharacterLimit &&
-                cache.estimatedBytes <= snow_canvas_text_render::kRenderCacheByteLimit,
+    const auto cache = snow_canvas_text_render::PaintCache::viewportStatistics(canvas);
+    require(cache.shapedLayouts > 0, "benchmark frames must actually paint their bound text");
+    require(cache.items <= snow_canvas_text_render::kRenderCacheEntryLimit &&
+                cache.retainedBytes <= snow_canvas_text_render::PaintCache::rasterBudget &&
+                cache.layoutBytes <= snow_canvas_text_render::kRenderCacheByteLimit,
             "painted text layout cache must remain within every retention limit");
     if (operation == Operation::TipDrag || operation == Operation::BaseDrag)
-        require(cache.hits > cache.builds, "tail geometry must reuse painted text layouts");
+        require(cache.layoutHits > cache.shapedLayouts,
+                "tail geometry must reuse painted text layouts");
     std::cout << name(operation) << ',' << count << ',' << tails << ',' << textCase.name << ','
               << repeat << ',' << percentile(inputs, 0.5) << ',' << percentile(inputs, 0.95) << ','
               << percentile(paints, 0.5) << ',' << percentile(paints, 0.95) << ','
-              << percentile(frames, 0.5) << ',' << percentile(frames, 0.95) << ',' << cache.entries
-              << ',' << cache.estimatedBytes << ',' << cache.hits << ',' << cache.builds << '\n';
+              << percentile(frames, 0.5) << ',' << percentile(frames, 0.95) << ',' << cache.items
+              << ',' << cache.layoutBytes << ',' << cache.layoutHits << ',' << cache.shapedLayouts
+              << '\n';
 }
 } // namespace
 

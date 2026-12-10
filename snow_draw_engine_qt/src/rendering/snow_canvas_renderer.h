@@ -15,6 +15,9 @@
 #include <cstddef>
 
 class QPainter;
+namespace snow_canvas_text_render {
+class PaintCache;
+}
 class SnowCanvasCustomRenderer;
 struct SnowCanvasRenderContext;
 namespace snow_canvas_pen_mask {
@@ -146,6 +149,7 @@ struct SceneRenderRequest {
     bool replaceTargetPixels = false;
     // Full-size exports can reduce peak RSS by clearing their scratch before replay.
     bool eagerlyClearTransparentScratch = false;
+    snow_canvas_text_render::PaintCache* textPaintCache = nullptr;
 };
 
 std::uint64_t spotlightFingerprint(const SceneRenderRequest& request);

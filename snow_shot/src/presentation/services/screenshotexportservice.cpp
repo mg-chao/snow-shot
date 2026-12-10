@@ -364,6 +364,10 @@ bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
         return false;
     }
 
+    const QPointer<QObject> guardedReceiver(receiver);
+    const QPointer<QObject> guardedCompletionContext(m_completionContext);
+    if (!m_context.runtime.prepareForImageExport() || !guardedReceiver || !guardedCompletionContext)
+        return false;
     const snow_shot::presentation::clipboard_perf::Stopwatch requestTimer;
     const auto placement = prepareClipboardPlacement(selection, style, compaction);
     const auto encoding = snow_shot::presentation::screenshotEncodingOptions(
@@ -391,8 +395,7 @@ bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
     }
 
     auto* worker = static_cast<ScreenshotExportWorker*>(m_worker);
-    const QPointer<QObject> guardedReceiver(receiver);
-    const QPointer<QObject> guardedCompletionContext(m_completionContext);
+
     const snow_shot::presentation::clipboard_perf::Stopwatch workerQueueTimer;
     const bool scheduled = QMetaObject::invokeMethod(
         worker,

@@ -1,5 +1,9 @@
 #pragma once
 
+namespace snow_canvas_text_layout {
+class RetainedDocument;
+}
+
 #include <QFont>
 #include <QPointF>
 #include <QRectF>
@@ -22,14 +26,17 @@ std::optional<double> automaticTextWidthLimit(const SnowSceneDisplayItem& item,
 
 int cursorPositionForViewPoint(const SnowSceneDisplayItem& item, const QFont& baseFont,
                                const QPointF& centerView, double zoom, const QPointF& viewPosition,
-                               const QString& text);
+                               const QString& text,
+                               snow_canvas_text_layout::RetainedDocument* retained = nullptr);
 int movedCursorPosition(const SnowSceneDisplayItem& item, const QFont& baseFont, double zoom,
                         const QString& text, int cursorPosition,
                         QTextCursor::MoveOperation operation,
-                        QTextCursor::MoveMode mode = QTextCursor::MoveAnchor);
+                        QTextCursor::MoveMode mode = QTextCursor::MoveAnchor,
+                        snow_canvas_text_layout::RetainedDocument* retained = nullptr);
 QRectF cursorRectForTextPosition(const SnowSceneDisplayItem& item, const QFont& baseFont,
                                  const QPointF& centerView, double zoom, const QString& text,
-                                 int cursorPosition);
+                                 int cursorPosition,
+                                 snow_canvas_text_layout::RetainedDocument* retained = nullptr);
 bool viewPointInsideTextItem(const SnowSceneDisplayItem& item, const QPointF& centerView,
                              double zoom, const QPointF& viewPosition);
 

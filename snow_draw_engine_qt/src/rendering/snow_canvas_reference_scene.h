@@ -22,6 +22,7 @@ class SnowCanvasReferenceScene final {
     bool render(SnowRuntime runtime, const SnowCanvasFilterRenderReference& reference,
                 const snow_canvas_renderer::SceneRenderRequest& request,
                 const QTransform& canvasToView);
+    void invalidateCanvasRegion(const QRectF& bounds);
     void clearRenderState();
     void reset();
 

@@ -17,6 +17,7 @@
 #include "snow_canvas_state.h"
 #include "snow_canvas_text_editor_input.h"
 #include "snow_canvas_text_measurement.h"
+#include "snow_canvas_text_paint_cache.h"
 #include "snow_canvas_filter_tile_cache.h"
 #include "snow_canvas_smart_erase.h"
 #include "snow_canvas_spotlight_renderer.h"
@@ -66,6 +67,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QWheelEvent>
+#include <QNativeGestureEvent>
 #include <QWindow>
 
 #include <algorithm>
@@ -488,7 +490,8 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     bool measurePresentationText();
     bool withPresentationUpdate(const std::function<bool()>& update, bool previewFrame = false);
     bool previewStyleEdit(const SnowCanvasStyleEdit& edit);
-    bool clearStylePreview();
+    enum class StylePreviewClearResult { Failed, NoCurrentTarget, CurrentTarget };
+    StylePreviewClearResult clearStylePreview();
     bool stylePreviewFrame = false;
     std::optional<SnowTextStyle> draftBeforeStylePreview;
     bool applyMutation(const std::function<snow_canvas_commands::MutationResult()>& mutate);
@@ -515,6 +518,33 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     QRect symbolCursorBounds;
     bool pointerInsideCanvas = false;
     bool pointerButtonsDown = false;
+    bool runtimePointerCaptured = false;
+    bool peerTextPreview = false;
+    snow_canvas_text_render::PaintCache textPaintCache;
+    snow_canvas_text_render::PaintQuality idleTextQuality =
+        snow_canvas_text_render::PaintQuality::Exact;
+    QTimer textIdleTimer;
+    QTimer textRefineTimer;
+    std::optional<SnowCanvasTextEdit> textStylePreview;
+    std::optional<SnowInputEvent> selectionDragSample;
+    bool consumeExportedRelease = false;
+    bool prepareForImageExport() override;
+    bool hasTextEffectPreview() const override {
+        return textStylePreview.has_value() ||
+               (textInteraction.isActive() && !peerTextPreview &&
+                idleTextQuality == snow_canvas_text_render::PaintQuality::Edit);
+    }
+    void observeTextEffectPreview(bool active) override {
+        if (active) {
+            noteTextInput(snow_canvas_text_render::PaintQuality::Edit);
+            peerTextPreview = true;
+        } else if (std::exchange(peerTextPreview, false)) {
+            finishTextPreview();
+        }
+    }
+    void noteTextInput(snow_canvas_text_render::PaintQuality quality);
+    void refineText();
+    void finishTextPreview();
     void refreshCursorDevicePixelRatio() {
         cursorController.refreshDevicePixelRatio(widget.devicePixelRatioF());
     }
@@ -945,9 +975,47 @@ bool SnowCanvasWidget::Impl::processInput(const SnowInputEvent& input) {
     });
 }
 
+void SnowCanvasWidget::Impl::noteTextInput(snow_canvas_text_render::PaintQuality quality) {
+    peerTextPreview = false;
+    textRefineTimer.stop();
+    idleTextQuality = quality;
+    textIdleTimer.start(150);
+}
+
+void SnowCanvasWidget::Impl::finishTextPreview() {
+    peerTextPreview = false;
+    textIdleTimer.stop();
+    idleTextQuality = snow_canvas_text_render::PaintQuality::Exact;
+    refineText();
+}
+
+void SnowCanvasWidget::Impl::refineText() {
+    const auto bounds = textPaintCache.takeRefinementBounds();
+    if (bounds.isEmpty())
+        return;
+    const auto view = canvasToViewTransform();
+    const QRegion area(view.mapRect(bounds).adjusted(-2, -2, 2, 2).toAlignedRect());
+    const auto dpr = widget.devicePixelRatioF();
+    const auto& cache = displayState.displayCache();
+    auto damage = snow_canvas_renderer::sceneDamageThroughFilters(cache.executionPlan(dpr), area);
+    if (referenceScene.viewportId()) {
+        referenceScene.invalidateCanvasRegion(bounds);
+        damage += referenceScene.backdropDamage(area, view);
+    }
+    damage &= widget.rect();
+    snow_canvas_filter_tile_cache::invalidateRegion(&widget, damage, dpr);
+    widget.update(damage);
+}
+
 void SnowCanvasWidget::Impl::initializeWidget() {
+    textIdleTimer.setSingleShot(true);
+    textRefineTimer.setSingleShot(true);
+    QObject::connect(&textIdleTimer, &QTimer::timeout, &widget, [this] { finishTextPreview(); });
+    QObject::connect(&textRefineTimer, &QTimer::timeout, &widget, [this] { refineText(); });
     QObject::connect(qGuiApp, &QGuiApplication::fontDatabaseChanged, &widget, [this]() {
         const QPointer<SnowCanvasWidget> lifetime(&widget);
+        clearRenderState();
+        widget.update();
         refreshArrowTextMetrics();
         if (lifetime) {
             cursorController.configureSerialNumberCursor(nullptr);
@@ -1984,6 +2052,15 @@ bool SnowCanvasWidget::Impl::setViewportCamera(double centerX, double centerY, d
     return setCameraAndSync(centerX, centerY, zoom);
 }
 
+snow_canvas_text_render::PaintStatistics
+snow_canvas_text_render::PaintCache::viewportStatistics(const SnowCanvasWidget& widget) {
+    return widget.m_impl->textPaintCache.statistics();
+}
+
+void SnowCanvasWidget::finishViewportGesture() {
+    m_impl->finishTextPreview();
+}
+
 bool SnowCanvasWidget::setViewportCamera(double centerX, double centerY, double zoom) {
     return m_impl->setViewportCamera(centerX, centerY, zoom);
 }
@@ -2289,6 +2366,10 @@ void SnowCanvasWidget::Impl::attachRuntime(SnowRuntime runtime) {
 void SnowCanvasWidget::Impl::clearRetainedDisplayState() {
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     retireStatePublication();
+    selectionDragSample.reset();
+    runtimePointerCaptured = false;
+    peerTextPreview = false;
+    textStylePreview.reset();
     const auto resetEpoch = statePublicationEpoch;
     distanceCreationPixelScale.reset();
     snapGuideTargets.reset();
@@ -2334,6 +2415,10 @@ void SnowCanvasWidget::Impl::clearRetainedDisplayState() {
 }
 
 void SnowCanvasWidget::Impl::clearRenderState() {
+    textPaintCache.clear();
+    textRefineTimer.stop();
+    textIdleTimer.stop();
+    idleTextQuality = snow_canvas_text_render::PaintQuality::Exact;
     referenceScene.clearRenderState();
     displayState.displayCache().clearRenderState();
     snow_canvas_filter_tile_cache::invalidateNamespace(&widget);
@@ -2567,7 +2652,38 @@ bool SnowCanvasWidget::createSerialNumberText() {
     return m_impl->createSerialNumberText();
 }
 
+bool SnowCanvasWidget::Impl::prepareForImageExport() {
+    const QPointer<SnowCanvasWidget> lifetime(&widget);
+    if (const auto edit = textStylePreview) {
+        const auto result = clearStylePreview();
+        if (!lifetime || result == StylePreviewClearResult::Failed)
+            return false;
+        emit widget.textStylePreviewFinishedForExport();
+        if (!lifetime)
+            return false;
+        if (result == StylePreviewClearResult::CurrentTarget &&
+            (!widget.commitStyleEdit(*edit) || !lifetime))
+            return false;
+    }
+    if (auto sample = std::exchange(selectionDragSample, {})) {
+        sample->pointer.event_type = SNOW_POINTER_EVENT_UP;
+        sample->pointer.button = SNOW_POINTER_BUTTON_PRIMARY;
+        sample->pointer.buttons = 0;
+        if (!processInput(*sample) || !lifetime)
+            return false;
+        consumeExportedRelease = true;
+    }
+    if (textInteraction.isActive()) {
+        const auto result = commitText(false, false);
+        if (!lifetime || !result.success)
+            return false;
+    }
+    finishTextPreview();
+    return true;
+}
+
 bool SnowCanvasWidget::Impl::resetEditingState(bool restoreSelectTool) {
+    selectionDragSample.reset();
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     tabletGestureActive = false;
     suppressSynthesizedTabletMouse = false;
@@ -2924,6 +3040,15 @@ void SnowCanvasWidget::Impl::syncAfterEngineMutation(bool emitSignals) {
     std::uint8_t captureActive = 0;
     if (hasViewport() &&
         snow_runtime_has_pointer_capture(runtimeBinding.engine(), &captureActive) == SNOW_OK) {
+        if (!captureActive)
+            selectionDragSample.reset();
+        const bool released =
+            std::exchange(runtimePointerCaptured, captureActive != 0) && !captureActive;
+        if (released) {
+            finishTextPreview();
+            if (!lifetime || runtimeBinding.engine() != engineLease.get())
+                return;
+        }
         inputHandler.syncPointerCapture(captureActive != 0);
         if (!lifetime || statePublicationEpoch != publicationEpoch ||
             runtimeBinding.engine() != engineLease.get()) {
@@ -2936,6 +3061,8 @@ void SnowCanvasWidget::Impl::syncAfterEngineMutation(bool emitSignals) {
         runtimeBinding.engine() != engineLease.get()) {
         return;
     }
+    const auto previousCameraZoom = displayState.displayCache().sceneInfo().camera_zoom;
+    const auto previousCameraCenter = canvasToViewTransform().map(QPointF());
     const std::uint64_t previousSceneRevision =
         displayState.displayCache().patchCursor().scene_revision;
     const snow_canvas_widget_sync::Result result =
@@ -2962,6 +3089,10 @@ void SnowCanvasWidget::Impl::syncAfterEngineMutation(bool emitSignals) {
         return;
     }
     if (cache.patchCursor().scene_revision != previousSceneRevision) {
+        textPaintCache.prune(cache.sceneItems(), cache.sceneItemCount());
+        if (previousCameraZoom != cache.sceneInfo().camera_zoom ||
+            previousCameraCenter != canvasToViewTransform().map(QPointF()))
+            noteTextInput(snow_canvas_text_render::PaintQuality::Transform);
         // Paint events can coalesce patches, so consume each patch's dirty region
         // before the next display-cache sync replaces it.
         snow_canvas_filter_tile_cache::invalidateRegion(
@@ -3242,7 +3373,11 @@ void SnowCanvasWidget::Impl::updateCursorPointer(const SnowInputEvent& input) {
     if (input.kind == SNOW_INPUT_EVENT_POINTER) {
         pointerInsideCanvas = input.pointer.event_type != SNOW_POINTER_EVENT_LEAVE &&
                               input.pointer.event_type != SNOW_POINTER_EVENT_CANCEL;
-        pointerButtonsDown = input.pointer.buttons != 0;
+        const bool wasDown = pointerButtonsDown;
+        pointerButtonsDown =
+            input.pointer.buttons != 0 && input.pointer.event_type != SNOW_POINTER_EVENT_CANCEL;
+        if (wasDown && !pointerButtonsDown)
+            finishTextPreview();
         cursorPointerPosition = QPointF(input.pointer.position_x, input.pointer.position_y);
         cursorPointerModifiers = input.pointer.modifiers;
     } else if (input.kind == SNOW_INPUT_EVENT_WHEEL) {
@@ -3437,6 +3572,15 @@ bool SnowCanvasWidget::Impl::paint(QPainter& painter, const QRegion& exposedRegi
             QPoint(),
             canvasClearBackgroundEnabled,
         };
+        auto textQuality = idleTextQuality;
+        if (textStylePreview)
+            textQuality = snow_canvas_text_render::PaintQuality::Edit;
+        else if (pointerButtonsDown || runtimePointerCaptured)
+            textQuality = snow_canvas_text_render::PaintQuality::Transform;
+        if (purpose == SnowCanvasRenderContext::Purpose::Widget) {
+            textPaintCache.beginFrame(textQuality, &textInteraction.session());
+            sceneRequest.textPaintCache = &textPaintCache;
+        }
         if (auto* owner = runtimeBinding.runtimeOwner())
             sceneRequest.smartErase = owner->smartEraseSnapshot();
         sceneRequest.baseImageSources = &baseImageSources;
@@ -3463,6 +3607,10 @@ bool SnowCanvasWidget::Impl::paint(QPainter& painter, const QRegion& exposedRegi
             }
             snow_canvas_renderer::renderSceneItemsTiled(sceneRequest);
         }
+        if (sceneRequest.textPaintCache &&
+            textQuality == snow_canvas_text_render::PaintQuality::Exact &&
+            textPaintCache.hasPendingRefinement() && !textRefineTimer.isActive())
+            textRefineTimer.start(0);
         painter.save();
         snow_canvas_compositor::renderDocumentDecorations(painter, frame);
         painter.restore();
@@ -3604,6 +3752,15 @@ bool SnowCanvasWidget::event(QEvent* event) {
     if (!lifetime) {
         return handled;
     }
+    if (m_impl &&
+        (event->type() == QEvent::UngrabMouse || event->type() == QEvent::WindowDeactivate)) {
+        m_impl->selectionDragSample.reset();
+        m_impl->pointerButtonsDown = false;
+        m_impl->finishTextPreview();
+    }
+    if (m_impl && event->type() == QEvent::NativeGesture &&
+        static_cast<QNativeGestureEvent*>(event)->gestureType() == Qt::EndNativeGesture)
+        finishViewportGesture();
     if (m_impl && event->type() == QEvent::DevicePixelRatioChange) {
         m_impl->refreshCursorDevicePixelRatio();
     }
@@ -3611,6 +3768,7 @@ bool SnowCanvasWidget::event(QEvent* event) {
         (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange ||
          event->type() == QEvent::DevicePixelRatioChange ||
          event->type() == QEvent::ScreenChangeInternal)) {
+        m_impl->clearRenderState();
         m_impl->refreshArrowTextMetrics();
         if (lifetime) {
             m_impl->refreshPlacementCursor();
@@ -3641,6 +3799,10 @@ bool SnowCanvasWidget::Impl::handleMousePress(QMouseEvent* event,
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     if (event == nullptr || !interactionEnabled()) {
         return false;
+    }
+    if (event->button() == Qt::LeftButton) {
+        consumeExportedRelease = false;
+        selectionDragSample.reset();
     }
     if (!canBeginPointerInteraction(*event)) {
         event->accept();
@@ -3771,10 +3933,19 @@ bool SnowCanvasWidget::Impl::handleMousePress(QMouseEvent* event,
         event->accept();
         return true;
     }
-    const bool handled = dispatchInput(
-        event, pointerInput != nullptr
-                   ? *pointerInput
-                   : snow_canvas_input::makePointerInput(*event, SNOW_POINTER_EVENT_DOWN));
+    const auto down = pointerInput
+                          ? *pointerInput
+                          : snow_canvas_input::makePointerInput(*event, SNOW_POINTER_EVENT_DOWN);
+    const bool selectionPress =
+        event->button() == Qt::LeftButton &&
+        (pointerOverSelectionInteraction || canvasTool() == SnowCanvasTool::Select);
+    const bool handled = dispatchInput(event, down);
+    if (!lifetime)
+        return handled;
+    std::uint8_t captured = 0;
+    if (handled && selectionPress &&
+        snow_runtime_has_pointer_capture(runtimeBinding.engine(), &captured) == SNOW_OK && captured)
+        selectionDragSample = down;
     if (handled && event->button() == Qt::LeftButton) {
         auto draft = textInteraction.beginRequestedDistanceValue(
             runtimeBinding.engine(), runtimeBinding.viewportHandle(), displayState.displayCache(),
@@ -3841,6 +4012,10 @@ bool SnowCanvasWidget::Impl::handleMouseMove(QMouseEvent* event,
     if (event == nullptr || !interactionEnabled()) {
         return false;
     }
+    if (consumeExportedRelease && event->buttons().testFlag(Qt::LeftButton)) {
+        event->accept();
+        return true;
+    }
     if (textInteraction.handleEditorMouseMove(event, displayState.displayCache(), widget.font())) {
         return true;
     }
@@ -3864,7 +4039,11 @@ bool SnowCanvasWidget::Impl::handleMouseMove(QMouseEvent* event,
     if (!lifetime) {
         return false;
     }
-    return dispatchInput(event, input);
+    const bool handled = dispatchInput(event, input);
+    if (lifetime && handled && selectionDragSample &&
+        input.pointer.pointer_id == selectionDragSample->pointer.pointer_id)
+        selectionDragSample = input;
+    return handled;
 }
 
 bool SnowCanvasWidget::Impl::queueEraserMove(QMouseEvent* event, const SnowInputEvent& input) {
@@ -4052,6 +4231,13 @@ bool SnowCanvasWidget::Impl::handleMouseRelease(QMouseEvent* event,
     const QPointer<SnowCanvasWidget> lifetime(&widget);
     if (event == nullptr || !interactionEnabled()) {
         return false;
+    }
+    if (event->button() == Qt::LeftButton) {
+        selectionDragSample.reset();
+        if (std::exchange(consumeExportedRelease, false)) {
+            event->accept();
+            return true;
+        }
     }
     if (textInteraction.handleEditorMouseRelease(event)) {
         return true;
@@ -4333,7 +4519,10 @@ bool SnowCanvasWidget::Impl::handleWheel(QWheelEvent* event) {
 
 void SnowCanvasWidget::wheelEvent(QWheelEvent* event) {
     const QPointer<SnowCanvasWidget> lifetime(this);
-    if (m_impl->handleWheel(event) || !lifetime) {
+    const bool handled = m_impl->handleWheel(event);
+    if (lifetime && event->phase() == Qt::ScrollEnd)
+        finishViewportGesture();
+    if (handled || !lifetime) {
         return;
     }
     QWidget::wheelEvent(event);
@@ -4542,6 +4731,10 @@ bool SnowCanvasWidget::Impl::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
         draftBeforeStylePreview = textInteraction.currentTextStyle();
     }
     const QPointer<SnowCanvasWidget> lifetime(&widget);
+    if (auto* text = std::get_if<SnowCanvasTextEdit>(&edit))
+        textStylePreview = *text;
+    else
+        textStylePreview.reset();
     stylePreviewFrame = true;
     const bool ok = withPresentationUpdate([&] { return applyStyleEdit(edit, false); }, true);
     if (!lifetime)
@@ -4552,9 +4745,11 @@ bool SnowCanvasWidget::Impl::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
     return ok;
 }
 
-bool SnowCanvasWidget::Impl::clearStylePreview() {
+SnowCanvasWidget::Impl::StylePreviewClearResult SnowCanvasWidget::Impl::clearStylePreview() {
     if (!hasViewport() || stylePreviewFrame)
-        return false;
+        return StylePreviewClearResult::Failed;
+    if (std::exchange(textStylePreview, {}))
+        finishTextPreview();
     if (const auto draft = std::exchange(draftBeforeStylePreview, {});
         draft && textInteraction.isActive()) {
         auto& session = textInteraction.session();
@@ -4566,10 +4761,11 @@ bool SnowCanvasWidget::Impl::clearStylePreview() {
     if (snow_viewport_clear_style_preview_ex(runtimeBinding.engine(),
                                              runtimeBinding.viewportHandle(), &targetCurrent,
                                              changed.outParam()) != SNOW_OK)
-        return false;
+        return StylePreviewClearResult::Failed;
     if (snow_changed_viewports_count(changed.get()) > 0)
         runtimeBinding.syncChangedViewports(changed.get());
-    return targetCurrent != 0;
+    return targetCurrent ? StylePreviewClearResult::CurrentTarget
+                         : StylePreviewClearResult::NoCurrentTarget;
 }
 
 bool SnowCanvasWidget::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
@@ -4577,7 +4773,7 @@ bool SnowCanvasWidget::previewStyleEdit(const SnowCanvasStyleEdit& edit) {
 }
 
 bool SnowCanvasWidget::clearStylePreview() {
-    return m_impl->clearStylePreview();
+    return m_impl->clearStylePreview() == Impl::StylePreviewClearResult::CurrentTarget;
 }
 
 bool SnowCanvasWidget::commitStyleEdit(const SnowCanvasStyleEdit& edit) {
@@ -4614,6 +4810,10 @@ bool SnowCanvasWidget::Impl::handleKeyPress(QKeyEvent* event) {
             event, runtimeBinding.engine(), runtimeBinding.viewportHandle(), hasViewport(),
             displayState.displayCache(), deleteTextAfterCursor);
         if (result.handled) {
+            if (result.sessionEnded)
+                finishTextPreview();
+            else if (result.changedViewports.get())
+                noteTextInput(snow_canvas_text_render::PaintQuality::Edit);
             applyTextEditorEventResult(result);
             return true;
         }
@@ -4761,6 +4961,8 @@ bool SnowCanvasWidget::Impl::handleInputMethodEvent(QInputMethodEvent* event) {
         textInteraction.handleInputMethodEvent(event, runtimeBinding.engine(),
                                                runtimeBinding.viewportHandle(),
                                                displayState.displayCache(), widget.font());
+    if (result.changedViewports.get())
+        noteTextInput(snow_canvas_text_render::PaintQuality::Edit);
     if (!syncChangedViewports(result.changedViewports.get())) {
         return false;
     }

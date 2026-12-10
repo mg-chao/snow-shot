@@ -10,6 +10,10 @@
 #include "snow_draw_engine.h"
 
 class QPainter;
+class QTextDocument;
+namespace snow_canvas_text_layout {
+struct DocumentLayout;
+}
 
 namespace snow_canvas_text_render {
 
@@ -45,6 +49,10 @@ void drawBackground(QPainter& painter, const SnowSceneDisplayItem& item, const Q
                     const QRectF& localRect, double zoom);
 void drawStroke(QPainter& painter, const SnowSceneDisplayItem& item, const QFont& baseFont,
                 const QRectF& localRect, double zoom);
+void drawPreparedBackground(QPainter& painter, const SnowSceneDisplayItem& item,
+                            const QRectF& localRect,
+                            const snow_canvas_text_layout::DocumentLayout& layout);
+void setDocumentOutline(QTextDocument& document, const QColor& color, double width);
 void drawHoverUnderlines(QPainter& painter, const SnowSceneDisplayItem& item, const QFont& baseFont,
                          const QRectF& localRect, double zoom, const QColor& color,
                          double strokeWidth);

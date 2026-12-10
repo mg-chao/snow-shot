@@ -238,18 +238,19 @@ SnowCanvasSceneItem defaultPreviewItem(const SnowTextElementInfo& info) {
 }
 
 void updatePreviewFromEditorText(SnowCanvasSceneItem& item, const QString& text, bool autoResize,
-                                 const QFont& baseFont, std::optional<double> maximumWidth) {
+                                 const QFont& baseFont, std::optional<double> maximumWidth,
+                                 text_layout::RetainedDocument* retained) {
     copyTextToSceneItem(item, text);
     if (autoResize) {
         const text_layout::TextMeasuredLayout measured =
-            text_layout::measureAutomaticTextLayout(text, baseFont, item, maximumWidth);
+            text_layout::measureAutomaticTextLayout(text, baseFont, item, maximumWidth, retained);
         item.width = measured.layout.width();
         item.height = measured.layout.height();
         item.content_width = measured.content.width();
         item.content_height = measured.content.height();
     } else {
         const text_layout::TextMeasuredLayout measured =
-            text_layout::measureWrappedTextLayout(text, baseFont, item, item.width);
+            text_layout::measureWrappedTextLayout(text, baseFont, item, item.width, retained);
         item.height = measured.layout.height();
         item.content_width = measured.content.width();
         item.content_height = measured.content.height();

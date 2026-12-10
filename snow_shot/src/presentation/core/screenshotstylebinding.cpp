@@ -110,6 +110,8 @@ ScreenshotStyleBinding::ScreenshotStyleBinding(ScreenshotToolPalette& palette,
             return previewed;
         },
         clearPreview, [clearPreview] { static_cast<void>(clearPreview()); });
+    connect(&canvas, &SnowCanvasWidget::textStylePreviewFinishedForExport, &palette,
+            &ScreenshotToolPalette::cancelNumericSliderEdits);
     connect(&canvas, &SnowCanvasWidget::styleToolbarStateChanged, this,
             [this, source = QPointer<ScreenshotToolPalette>(&palette)] {
                 if (m_previewInProgress && source)

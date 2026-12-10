@@ -859,6 +859,7 @@ SnowCanvasWidgetTextInteraction::commit(SnowRuntime runtime, SnowViewport viewpo
     stopCaretBlink();
     m_selectionDragging = false;
     commitResult.sessionEnded = true;
+    commitResult.success = hasViewport;
     commitResult.finishedExistingEdit.elementId =
         snow_canvas_element_id::hasElementId(edit.bubbleId)  ? edit.bubbleId
         : snow_canvas_element_id::hasElementId(edit.arrowId) ? edit.arrowId
@@ -874,11 +875,12 @@ SnowCanvasWidgetTextInteraction::commit(SnowRuntime runtime, SnowViewport viewpo
 
     if (edit.distanceValue) {
         if (hasViewport && edit.distanceValueChanged && edit.parsedDistanceValue.has_value()) {
-            static_cast<void>(snow_viewport_commit_distance_value_ex(
-                runtime, viewport, edit.arrowId, *edit.parsedDistanceValue,
-                commitResult.changedViewports.outParam()));
+            commitResult.success = snow_viewport_commit_distance_value_ex(
+                                       runtime, viewport, edit.arrowId, *edit.parsedDistanceValue,
+                                       commitResult.changedViewports.outParam()) == SNOW_OK;
         }
         auto cleared = clearActiveDraftPresentation(runtime, viewport);
+        commitResult.success = commitResult.success && cleared.success;
         if (commitResult.changedViewports.get() == nullptr)
             commitResult.changedViewports = std::move(cleared.changedViewports);
         updateRegion = committedTextRegion(updateRegion, displayCache, m_widget.rect());
@@ -902,6 +904,7 @@ SnowCanvasWidgetTextInteraction::commit(SnowRuntime runtime, SnowViewport viewpo
                 edit.minimumGraphemeWidth,
                 edit.textInkReserve,
             });
+        commitResult.success = result.success;
         if (result.success) {
             commitResult.changedViewports = std::move(result.changedViewports);
         } else {
@@ -915,6 +918,7 @@ SnowCanvasWidgetTextInteraction::commit(SnowRuntime runtime, SnowViewport viewpo
     } else {
         snow_canvas_commands::MutationResult clearResult =
             clearActiveDraftPresentation(runtime, viewport);
+        commitResult.success = clearResult.success;
         if (clearResult.success) {
             commitResult.changedViewports = std::move(clearResult.changedViewports);
         }

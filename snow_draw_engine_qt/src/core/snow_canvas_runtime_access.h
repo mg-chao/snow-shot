@@ -33,7 +33,15 @@ class Client {
     virtual void smartEraseChanged() {
         clearRenderState();
     }
+    virtual bool prepareForImageExport() {
+        return true;
+    }
     virtual bool resetEditingState(bool restoreSelectTool) = 0;
+    // A text editor can have other visible views of the same document.
+    virtual bool hasTextEffectPreview() const {
+        return false;
+    }
+    virtual void observeTextEffectPreview(bool) {}
     virtual void syncAfterEngineMutation() = 0;
     virtual void refreshStateFromEngine(bool emitSignals) = 0;
 };

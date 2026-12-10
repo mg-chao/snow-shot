@@ -200,6 +200,16 @@ const SnowSceneDisplayItem* SnowCanvasTextEditorSession::previewItem() const {
     return m_hasPreview ? &m_previewItem : nullptr;
 }
 
+snow_canvas_text_layout::RetainedDocument*
+SnowCanvasTextEditorSession::documentForSceneItem(const SnowSceneDisplayItem& item) const {
+    if (!m_hasPreview || isDistanceValue())
+        return nullptr;
+    const bool matches = m_hasExistingElement
+                             ? snow_canvas_element_id::sameElementId(m_elementId, item.element_id)
+                             : item.element_id.index == std::numeric_limits<std::uint32_t>::max();
+    return matches ? &m_editLayout : nullptr;
+}
+
 QString SnowCanvasTextEditorSession::presentationText() const {
     return m_hasPreview ? m_draft.displayText() + m_distanceSuffix : QString();
 }
@@ -294,7 +304,7 @@ QRegion SnowCanvasTextEditorSession::editingRegion(const QFont& baseFont,
         return {};
     }
     return snow_canvas_text_editor_view::editingRegion(editableItem(baseFont), m_draft, baseFont,
-                                                       sceneInfo) +
+                                                       sceneInfo, &m_editLayout) +
            previewRegion(sceneInfo);
 }
 
@@ -304,7 +314,7 @@ QRegion SnowCanvasTextEditorSession::caretRegion(const QFont& baseFont,
         return {};
     }
     return snow_canvas_text_editor_view::caretRegion(editableItem(baseFont), m_draft, baseFont,
-                                                     sceneInfo);
+                                                     sceneInfo, 3, &m_editLayout);
 }
 
 void SnowCanvasTextEditorSession::updatePreviewFromState(const QFont& baseFont) {
@@ -378,7 +388,7 @@ bool SnowCanvasTextEditorSession::setCursorFromViewPosition(const QFont& baseFon
 
     const bool clearedPreedit = m_draft.ensureNoPreeditForDirectEdit();
     const int position = snow_canvas_text_editor_view::cursorPositionForViewPosition(
-        editableItem(baseFont), baseFont, sceneInfo, viewPosition, m_draft.text());
+        editableItem(baseFont), baseFont, sceneInfo, viewPosition, m_draft.text(), &m_editLayout);
     const bool cursorChanged = m_draft.setCursorPosition(position, keepSelection);
     if (clearedPreedit) {
         updatePreviewFromState(baseFont);
@@ -461,9 +471,9 @@ QVariant SnowCanvasTextEditorSession::inputMethodQuery(Qt::InputMethodQuery quer
     case Qt::ImHints:
         return static_cast<int>(isDistanceValue() ? Qt::ImhFormattedNumbersOnly : Qt::ImhMultiLine);
     case Qt::ImCursorRectangle:
-        return snow_canvas_text_editor_view::cursorRect(editableItem(baseFont), baseFont, sceneInfo,
-                                                        m_draft.displayText(),
-                                                        m_draft.inputMethodCursorPosition());
+        return snow_canvas_text_editor_view::cursorRect(
+            editableItem(baseFont), baseFont, sceneInfo, m_draft.displayText(),
+            m_draft.inputMethodCursorPosition(), &m_editLayout);
     case Qt::ImCursorPosition:
         return m_draft.inputMethodCursorPosition();
     case Qt::ImAnchorPosition:
@@ -487,7 +497,7 @@ void SnowCanvasTextEditorSession::renderEditorOverlay(QPainter& painter, const Q
     }
 
     snow_canvas_text_editor_view::renderOverlay(painter, editableItem(baseFont), m_draft, baseFont,
-                                                sceneInfo, caretVisible);
+                                                sceneInfo, caretVisible, &m_editLayout);
 }
 
 void SnowCanvasTextEditorSession::resetState() {
@@ -503,6 +513,7 @@ void SnowCanvasTextEditorSession::resetState() {
     m_previewItem = SnowCanvasSceneItem{};
     m_hasPreview = false;
     m_previewAutoResize = false;
+    m_editLayout.clear();
     m_draft.reset();
     m_distanceSuffix.clear();
     m_initialDistanceValue.clear();
@@ -515,6 +526,7 @@ void SnowCanvasTextEditorSession::releaseRetainedState() {
 }
 
 void SnowCanvasTextEditorSession::invalidateFontMetrics(const QFont& baseFont) {
+    m_editLayout.clear();
     m_bubbleLayouts.clear();
     updatePreviewLayout(baseFont, true);
 }
@@ -590,7 +602,7 @@ void SnowCanvasTextEditorSession::updatePreviewLayout(const QFont& baseFont, boo
     const auto maximumWidth = snow_canvas_text_edit_geometry::automaticTextWidthLimit(
         m_previewItem, m_canvasAnchor, m_textEditingBounds);
     snow_canvas_text::updatePreviewFromEditorText(m_previewItem, text, m_previewAutoResize,
-                                                  baseFont, maximumWidth);
+                                                  baseFont, maximumWidth, &m_editLayout);
     updatePreviewAnchor();
 }
 
@@ -618,6 +630,6 @@ bool SnowCanvasTextEditorSession::moveCursor(QTextCursor::MoveOperation operatio
     const bool clearedPreedit = m_draft.ensureNoPreeditForDirectEdit();
     const int position = snow_canvas_text_editor_view::movedCursorPosition(
         editableItem(baseFont), baseFont, sceneInfo, m_draft.text(), m_draft.cursorPosition(),
-        operation, mode);
+        operation, mode, &m_editLayout);
     return m_draft.setCursorPosition(position, mode == QTextCursor::KeepAnchor) || clearedPreedit;
 }

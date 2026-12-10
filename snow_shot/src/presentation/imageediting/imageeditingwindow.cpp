@@ -1489,7 +1489,7 @@ bool ImageEditingWindow::Impl::exportContent(ExportOperation operation,
         if (!lifetime || closing)
             return false;
     }
-    if (!q.preparePendingEdits() ||
+    if (!document.runtime().prepareForImageExport() || !lifetime || !q.preparePendingEdits() ||
         (copying && !ScreenshotClipboardService::publicationCurrent(copyOptions.publication)))
         return false;
 

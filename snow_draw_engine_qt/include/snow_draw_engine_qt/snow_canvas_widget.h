@@ -37,6 +37,10 @@ struct SnowCanvasDecorationRenderAreas {
     std::optional<QRectF> spotlight;
 };
 
+namespace snow_canvas_text_render {
+class PaintCache;
+}
+
 class SnowCanvasWidget : public QWidget {
     Q_OBJECT
 
@@ -201,6 +205,8 @@ class SnowCanvasWidget : public QWidget {
     bool showDirtyRects() const;
     std::uint64_t viewportId() const;
 
+    // Hosts handling camera gestures can request an immediate full-resolution repaint on release.
+    void finishViewportGesture();
     bool setViewportCamera(double centerX, double centerY, double zoom);
     // Clips document pixels and limits new pointer gestures to the host image bounds.
     // Existing selection controls and inline editing remain usable outside the image.
@@ -238,6 +244,8 @@ class SnowCanvasWidget : public QWidget {
     void setShowDirtyRects(bool show);
 
   signals:
+    // Image export ended the active text style preview.
+    void textStylePreviewFinishedForExport();
     void autoFilterRegionsChanged();
     void autoFilterInteractionStarting();
     void activeToolChanged();
@@ -278,6 +286,7 @@ class SnowCanvasWidget : public QWidget {
     void resizeEvent(QResizeEvent* event) override;
 
   private:
+    friend class snow_canvas_text_render::PaintCache;
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
