@@ -49,11 +49,27 @@ pub fn scaled_cursor_axis(
     source: u32,
     output: u32,
 ) -> (i32, u32) {
+    scaled_cursor_axis_at(
+        scale_cursor_coordinate(position, source, output),
+        hotspot,
+        extent,
+        source,
+        output,
+    )
+}
+
+/// Place the scaled bitmap at a hotspot already projected into the output.
+pub(crate) fn scaled_cursor_axis_at(
+    position_out: i32,
+    hotspot: u32,
+    extent: u32,
+    source: u32,
+    output: u32,
+) -> (i32, u32) {
     let length = (u64::from(extent) * u64::from(output) / u64::from(source.max(1)))
         .clamp(1, i32::MAX as u64) as u32;
     let hotspot = scale_coordinate(hotspot.min(i32::MAX as u32) as i32, source, output)
         .min((length - 1) as i32);
-    let position_out = scale_cursor_coordinate(position, source, output);
     (position_out.saturating_sub(hotspot), length)
 }
 

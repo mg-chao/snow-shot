@@ -2,13 +2,16 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use snow_recording_model::input::PixelRect;
 use snow_recording_model::{
     CursorFrameRecord, CursorShapeCompositionMode, CursorShapeRecord, FinalizedTimeline,
     InputMouseButton, PointerSample, RecordedInput, RecordedInputEvent, RenderConfig, RenderFrame,
 };
 
 use crate::keyboard_overlay::{KeyboardOverlay, KeyboardOverlayConfig, KeycapRasterizer};
-use crate::mouse_effects::{RenderClick, draw_highlight_to, scale_point, scaled_cursor_axis};
+use crate::mouse_effects::{
+    RenderClick, draw_highlight_to, scale_cursor_coordinate, scale_point, scaled_cursor_axis_at,
+};
 use crate::mouse_hook::ObservedMouseButton;
 use crate::playback::PlaybackRenderer;
 use crate::state::{CoalescedPointer, InputEffectsState};
@@ -472,10 +475,11 @@ impl RecordedEffects {
             );
         }
         let effects = &self.config.effects;
-        let clip =
-            self.input_effects.trail.desktop_clip().unwrap_or_else(|| {
-                snow_recording_model::input::PixelRect::from_size(surface.size())
-            });
+        let clip = self
+            .input_effects
+            .trail
+            .desktop_clip()
+            .unwrap_or_else(|| PixelRect::from_size(surface.size()));
         let desktop = &mut ClippedSurface::new(surface, clip);
         if effects.show_cursor
             && effects.mouse_highlight_rgba[3] != 0
@@ -526,7 +530,19 @@ impl RecordedEffects {
                     .shapes
                     .get(&id)
                     .ok_or("recorded cursor references an unavailable shape")?;
-                draw_cursor_to(desktop, &cursor, shape, self.source_size)?;
+                let source_content = self
+                    .input_effects
+                    .trail
+                    .desktop_viewport()
+                    .map(|view| view.content);
+                draw_cursor_to(
+                    surface,
+                    &cursor,
+                    shape,
+                    self.source_size,
+                    source_content,
+                    clip,
+                )?;
             }
         }
         self.input_effects.draw_keyboard_to(surface, now)?;
@@ -588,15 +604,33 @@ fn draw_cursor_to<S: Surface>(
     cursor: &CursorFrameRecord,
     shape: &CursorShapeRecord,
     source: (u32, u32),
+    source_content: Option<PixelRect>,
+    clip: PixelRect,
 ) -> Result<(), String> {
+    if clip.width == 0 || clip.height == 0 {
+        return Ok(());
+    }
     let output = surface.size();
-    let (x, width) = scaled_cursor_axis(cursor.x, shape.hotspot_x, shape.width, source.0, output.0);
+    let mut hotspot_x = scale_cursor_coordinate(cursor.x, source.0, output.0);
+    let mut hotspot_y = scale_cursor_coordinate(cursor.y, source.1, output.1);
+    let clip_right = (clip.x + clip.width) as i32;
+    let clip_bottom = (clip.y + clip.height) as i32;
+    if let Some(content) = source_content
+        && (content.x as i32..(content.x + content.width) as i32).contains(&cursor.x)
+        && (content.y as i32..(content.y + content.height) as i32).contains(&cursor.y)
+    {
+        // The clip rounds its edges up while the hotspot rounds to the nearest pixel.
+        hotspot_x = hotspot_x.clamp(clip.x as i32, clip_right - 1);
+        hotspot_y = hotspot_y.clamp(clip.y as i32, clip_bottom - 1);
+    }
+    let (x, width) =
+        scaled_cursor_axis_at(hotspot_x, shape.hotspot_x, shape.width, source.0, output.0);
     let (y, height) =
-        scaled_cursor_axis(cursor.y, shape.hotspot_y, shape.height, source.1, output.1);
-    let left = i64::from(x).max(0);
-    let top = i64::from(y).max(0);
-    let right = (i64::from(x) + i64::from(width)).min(i64::from(output.0));
-    let bottom = (i64::from(y) + i64::from(height)).min(i64::from(output.1));
+        scaled_cursor_axis_at(hotspot_y, shape.hotspot_y, shape.height, source.1, output.1);
+    let left = i64::from(x).max(i64::from(clip.x));
+    let top = i64::from(y).max(i64::from(clip.y));
+    let right = (i64::from(x) + i64::from(width)).min(i64::from(clip_right));
+    let bottom = (i64::from(y) + i64::from(height)).min(i64::from(clip_bottom));
     for target_y in top..bottom {
         let sy = (target_y - i64::from(y)) as u64 * u64::from(shape.height) / u64::from(height);
         for target_x in left..right {
@@ -636,7 +670,7 @@ mod tests {
     use crate::keyboard_overlay::KeyEvent;
     use crate::mouse_effects::draw_clicks_to;
     use snow_recording_model::input::{
-        DesktopPointerSample, DesktopRect, DesktopSpace, PixelRect, PointerViewport,
+        DesktopPointerSample, DesktopRect, DesktopSpace, PointerViewport,
     };
     use snow_recording_model::{EffectsConfig, PlaybackOverlay, RecordedMouseClick};
     #[test]
@@ -775,48 +809,64 @@ mod tests {
 
     #[test]
     fn full_display_follow_replay_keeps_a_saved_edge_cursor_inside_the_monitor() {
-        let mut policy = config(PlaybackOverlay::None);
-        policy.effects.show_cursor = true;
-        let mut effects = RecordedEffects::new(policy, (120, 100), None).unwrap();
         let mut view = desktop_view(0.0);
         view.desktop.width = 40.0;
+        view.desktop.height = 60.0;
         view.content = PixelRect {
             x: 40,
-            y: 0,
+            y: 20,
             width: 40,
-            height: 100,
+            height: 60,
         };
         let color = [255, 0, 0, 255];
-        for (sequence, event) in [
-            RecordedInput::DesktopPointerViewport(view),
-            RecordedInput::CursorShape(CursorShapeRecord {
-                shape_id: 1,
-                width: 1,
-                height: 1,
-                hotspot_x: 0,
-                hotspot_y: 0,
-                mode: CursorShapeCompositionMode::AlphaBlend,
-                shape_rgba: color.to_vec(),
-            }),
-            RecordedInput::Cursor(CursorFrameRecord {
-                timestamp_ms: 0,
-                x: 80,
-                y: 100,
-                visible: true,
-                shape_id: Some(1),
-            }),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            effects.observe(&input(sequence as u64, 0, event)).unwrap();
+        for ((width, height), (x, y), expected_hotspot) in [
+            ((120, 100), (80, 80), Some((79, 79))), // Legacy exclusive-edge coordinates.
+            ((60, 50), (79, 79), Some((39, 39))),
+            ((40, 32), (40, 20), Some((14, 7))),
+            ((60, 50), (81, 30), None), // Hotspot outside the monitor.
+            ((1, 1), (40, 20), None),   // The fitted monitor covers no output pixels.
+        ] {
+            let mut policy = config(PlaybackOverlay::None);
+            policy.effects.show_cursor = true;
+            policy.output_width = width;
+            policy.output_height = height;
+            let mut effects = RecordedEffects::new(policy, (120, 100), None).unwrap();
+            for (sequence, event) in [
+                RecordedInput::DesktopPointerViewport(view),
+                RecordedInput::CursorShape(CursorShapeRecord {
+                    shape_id: 1,
+                    width: 1,
+                    height: 1,
+                    hotspot_x: 0,
+                    hotspot_y: 0,
+                    mode: CursorShapeCompositionMode::AlphaBlend,
+                    shape_rgba: color.to_vec(),
+                }),
+                RecordedInput::Cursor(CursorFrameRecord {
+                    timestamp_ms: 0,
+                    x,
+                    y,
+                    visible: true,
+                    shape_id: Some(1),
+                }),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                effects.observe(&input(sequence as u64, 0, event)).unwrap();
+            }
+            let mut actual = [20, 40, 60, 255].repeat((width * height) as usize);
+            let mut expected = actual.clone();
+            if let Some((hotspot_x, hotspot_y)) = expected_hotspot {
+                let pixel = ((hotspot_y * width + hotspot_x) * 4) as usize;
+                expected[pixel..pixel + 4].copy_from_slice(&color);
+            }
+            effects.apply_rgba(&mut actual, frame(0, 0, 0.0)).unwrap();
+            assert!(
+                actual == expected,
+                "cursor at ({x}, {y}) on a {width}x{height} output"
+            );
         }
-        let mut expected = pixels();
-        let mut actual = expected.clone();
-        let pixel = (99 * 120 + 79) * 4;
-        expected[pixel..pixel + 4].copy_from_slice(&color);
-        effects.apply_rgba(&mut actual, frame(0, 0, 0.0)).unwrap();
-        assert_eq!(actual, expected);
     }
 
     #[test]

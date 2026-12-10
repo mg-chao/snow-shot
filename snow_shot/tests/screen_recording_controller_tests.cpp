@@ -1570,9 +1570,9 @@ void recordingToolbarPlacementAcrossDisplays() {
     }
 }
 
-#ifdef Q_OS_WIN
-void recordingToolbarAvoidsTaskbar() {
-    constexpr int taskbarExtent = 200;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+void recordingToolbarAvoidsReservedScreenEdges() {
+    constexpr int reservedExtent = 200;
     for (QScreen* screen : QGuiApplication::screens()) {
         const QRect nativeBounds = screen->handle()->geometry();
         const auto setWorkArea = [screen, nativeBounds](const QRect& workArea) {
@@ -1583,34 +1583,43 @@ void recordingToolbarAvoidsTaskbar() {
         const auto restoreWorkArea = qScopeGuard([&] { setWorkArea(originalWorkArea); });
 
         ScreenRecordingToolbarWindow toolbar;
+#ifdef Q_OS_MACOS
+        const QRect bounds = screen->geometry();
+#else
         const QRect bounds = ScreenshotGeometryMapper::physicalRectForScreen(*screen);
+#endif
         const auto occupied = [&] {
             return toolbar.occupiedContentRect().translated(toolbar.contentPosition());
         };
         struct Scenario {
-            QMargins taskbar;
+            QMargins reservedEdges;
             QRect region;
         };
         const Scenario scenarios[] = {
-            {{0, 0, 0, taskbarExtent}, QRect(bounds.center().x(), bounds.bottom() - 320, 160, 200)},
-            {{0, taskbarExtent, 0, 0}, QRect(bounds.center().x(), bounds.top() + 20, 160, 80)},
-            {{taskbarExtent, 0, 0, 0}, QRect(bounds.left() + 20, bounds.center().y(), 160, 80)},
-            {{0, 0, taskbarExtent, 0}, QRect(bounds.right() - 180, bounds.center().y(), 160, 80)},
+            {{0, 0, 0, reservedExtent},
+             QRect(bounds.center().x(), bounds.bottom() - 320, 160, 200)},
+            {{0, reservedExtent, 0, 0}, QRect(bounds.center().x(), bounds.top() + 20, 160, 80)},
+            {{reservedExtent, 0, 0, 0}, QRect(bounds.left() + 20, bounds.center().y(), 160, 80)},
+            {{0, 0, reservedExtent, 0}, QRect(bounds.right() - 180, bounds.center().y(), 160, 80)},
         };
-        for (const auto& [taskbar, region] : scenarios) {
-            setWorkArea(nativeBounds.marginsRemoved(taskbar));
+        for (const auto& [reservedEdges, region] : scenarios) {
+            setWorkArea(nativeBounds.marginsRemoved(reservedEdges));
             const QRect workArea = screen->availableGeometry();
             require(workArea != screen->geometry(),
-                    "the taskbar must reduce the display work area");
+                    "the reserved edge must reduce the display work area");
             toolbar.placeForRecordingRegion(region);
             toolbar.showWithoutActivating();
             QCoreApplication::processEvents();
-            require(workArea.contains(occupied()), "recording controls must avoid the taskbar");
-            if (taskbar.bottom() > 0) {
+            require(workArea.contains(occupied()), "recording controls must fit the work area");
+            if (reservedEdges.bottom() > 0) {
+#ifdef Q_OS_MACOS
+                const QRect logicalRegion = region;
+#else
                 const QRect logicalRegion =
                     ScreenshotGeometryMapper::logicalRectForPhysicalRect(region, screen);
+#endif
                 require(occupied().bottom() < logicalRegion.top(),
-                        "a bottom taskbar must move the toolbar to the top anchor when it fits");
+                        "a reserved bottom edge must move the toolbar above the selection");
             }
 
             toolbar.placeForRecordingRegion(bounds);
@@ -11400,9 +11409,9 @@ template <typename Application> int runRecordingControllerTests(Application& app
         recordingPanelSwitchesPublishOnlyFinalLayout();
         return 0;
     }
-#ifdef Q_OS_WIN
-    if (app.arguments().contains(QStringLiteral("--taskbar-placement-only"))) {
-        recordingToolbarAvoidsTaskbar();
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    if (app.arguments().contains(QStringLiteral("--work-area-placement-only"))) {
+        recordingToolbarAvoidsReservedScreenEdges();
         return 0;
     }
 #endif
