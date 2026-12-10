@@ -6,6 +6,7 @@
 #include "widgets/select.h"
 
 #include <QKeyEvent>
+#include <QKeySequence>
 
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
@@ -23,6 +24,17 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
     m_shortcutManager.addScopeWindow(toolbar.autoHideControlWindow());
     connect(toolbar.palette(), &ScreenshotToolPalette::materializedScope, this,
             [this](QWidget* scope) { m_shortcutManager.addScopeWindow(scope); });
+
+    ShortcutManager::Binding selectScreen;
+    selectScreen.id = QStringLiteral("recording.select_current_screen");
+    for (const auto& sequence : QKeySequence::keyBindings(QKeySequence::SelectAll))
+        selectScreen.keyCombinations.append(sequence[0]);
+    selectScreen.priority = ShortcutManager::StandardPriority::WindowCommand;
+    selectScreen.canActivate = [this](const auto& context) {
+        return m_selectCurrentScreen && canChangeArea(context);
+    };
+    selectScreen.activate = [this](const auto&) { return m_selectCurrentScreen(); };
+    static_cast<void>(m_shortcutManager.addBinding(this, std::move(selectScreen)));
 
     const auto drawingShortcuts = snow_shot::storage::DrawingShortcutSettings().allShortcuts();
     for (auto tool = drawingShortcuts.cbegin(); tool != drawingShortcuts.cend(); ++tool) {
@@ -59,14 +71,10 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
         }
         binding.priority = ShortcutManager::StandardPriority::WindowCommand;
         binding.canActivate = [this, actionId = action.key(), areaHistory](const auto& context) {
-            if (!canActivate(context))
-                return false;
-            if (areaHistory) {
-                return m_area->canRestoreRecordingRegion() &&
-                       m_toolbar->palette()->recordingExportSettingsVisible() &&
-                       m_canNavigateAreaHistory && m_canNavigateAreaHistory();
-            }
-            return m_toolbar->palette()->canActivateRecordingShortcut(actionId);
+            if (areaHistory)
+                return canChangeArea(context);
+            return canActivate(context) &&
+                   m_toolbar->palette()->canActivateRecordingShortcut(actionId);
         };
         binding.activate = [this, actionId = action.key(), areaHistory](const auto&) {
             if (areaHistory) {
@@ -97,10 +105,19 @@ ScreenRecordingShortcutController::ScreenRecordingShortcutController(
             });
 }
 
-void ScreenRecordingShortcutController::setAreaHistoryActions(std::function<bool()> canNavigate,
-                                                              std::function<void(bool)> navigate) {
-    m_canNavigateAreaHistory = std::move(canNavigate);
-    m_navigateAreaHistory = std::move(navigate);
+void ScreenRecordingShortcutController::setAreaActions(std::function<bool()> canChange,
+                                                       std::function<void(bool)> navigateHistory,
+                                                       std::function<bool()> selectCurrentScreen) {
+    m_canChangeArea = std::move(canChange);
+    m_navigateAreaHistory = std::move(navigateHistory);
+    m_selectCurrentScreen = std::move(selectCurrentScreen);
+}
+
+bool ScreenRecordingShortcutController::canChangeArea(
+    const ShortcutManager::ActivationContext& context) const {
+    return canActivate(context) && m_area->canRestoreRecordingRegion() &&
+           m_toolbar->palette()->recordingExportSettingsVisible() && m_canChangeArea &&
+           m_canChangeArea();
 }
 
 bool ScreenRecordingShortcutController::canActivate(

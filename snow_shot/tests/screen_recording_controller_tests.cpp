@@ -64,6 +64,7 @@
 #include <QApplication>
 #include <QAbstractEventDispatcher>
 #include <QClipboard>
+#include <QCursor>
 #include <QMimeData>
 #include <QtMath>
 #include <QDir>
@@ -9723,12 +9724,61 @@ void recordingFollowAreaExclusionTests() {
     }
 }
 
-QRect followTestDisplayBounds(const QScreen& screen) {
+QRect recordingTestDisplayBounds(const QScreen& screen) {
 #ifdef Q_OS_MACOS
     return screen.geometry();
 #else
     return ScreenshotGeometryMapper::physicalRectForScreen(screen);
 #endif
+}
+
+void recordingMonitorSelectionShortcuts() {
+    const snow_shot::storage::RecordingSettings settings;
+    require(settings.setStartDelaySeconds(0) && settings.setFollowMouse(false) &&
+                settings.setAutoHideToolbar(false) && settings.setPostProcessingEnabled(false),
+            "prepare a fixed region recording");
+    const auto screens = QGuiApplication::screens();
+    require(screens.size() == 2, "monitor selection requires two offscreen displays");
+    const QScreen& first = *screens.front();
+    const QScreen& second = *screens.back();
+    const QRect firstBounds = recordingTestDisplayBounds(first);
+    const QRect secondBounds = recordingTestDisplayBounds(second);
+    const QRect desktop = firstBounds.united(secondBounds);
+    const QPoint savedCursor = QCursor::pos();
+    const auto restoreCursor = qScopeGuard([&] { QCursor::setPos(savedCursor); });
+
+    ScreenRecordingController controller(testEffectsSource);
+    controller.open(QRect(firstBounds.topLeft() + QPoint(40, 40), QSize(320, 240)));
+    auto* area = recordingAreaWindow();
+    auto* toolbar = palette()->window();
+    const auto select = [](QWidget* receiver) {
+        PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_A, Qt::ControlModifier);
+        PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_A, Qt::ControlModifier);
+        QApplication::sendEvent(receiver, &press);
+        QApplication::sendEvent(receiver, &release);
+    };
+    QCursor::setPos(second.geometry().center());
+    select(area);
+    require(area->recordingRegion() == secondBounds,
+            "Ctrl+A selects the monitor under the pointer");
+    QCursor::setPos(first.geometry().center());
+    select(toolbar);
+    require(area->recordingRegion() == firstBounds,
+            "Ctrl+A switches to the monitor under the pointer from the toolbar");
+    select(area);
+    require(area->recordingRegion() == desktop,
+            "Ctrl+A expands the selected monitor to the whole desktop");
+    select(area);
+    require(area->recordingRegion() == desktop, "Ctrl+A retains a whole desktop selection");
+
+    controller.startRecording();
+    waitForRecording(controller);
+    const QRect capture(lastDirectConfig.x, lastDirectConfig.y,
+                        static_cast<int>(lastDirectConfig.width),
+                        static_cast<int>(lastDirectConfig.height));
+    require(capture == desktop, "recording uses the keyboard-selected desktop rectangle");
+    controller.stopRecordingAndCopy();
+    waitForIdle(controller);
 }
 
 void submitFollowCrop(uint64_t sequence, const QRectF& crop,
@@ -9739,7 +9789,7 @@ void submitFollowCrop(uint64_t sequence, const QRectF& crop,
     lastCreatedSession->follow = {sequence,
                                   sequence * 1000,
                                   ScreenshotGeometryMapper::nativeDisplayIdForScreen(*screen),
-                                  rect(followTestDisplayBounds(*screen)),
+                                  rect(recordingTestDisplayBounds(*screen)),
                                   rect(crop),
                                   crop.x(),
                                   crop.y()};
@@ -10383,8 +10433,8 @@ void recordingFollowDisplayHandoff() {
         std::swap(first, second);
     require(first->devicePixelRatio() != second->devicePixelRatio(),
             "follow handoff requires different display scales");
-    const QRect firstBounds = followTestDisplayBounds(*first);
-    const QRect secondBounds = followTestDisplayBounds(*second);
+    const QRect firstBounds = recordingTestDisplayBounds(*first);
+    const QRect secondBounds = recordingTestDisplayBounds(*second);
     require(secondBounds.x() < firstBounds.x(), "the second display is left of the first");
     const auto guideInset = [](const QScreen& screen) {
 #ifdef Q_OS_WIN
@@ -10437,7 +10487,7 @@ void recordingFollowDisplayHandoff() {
         QRect narrowerBounds = originalBounds;
         narrowerBounds.setWidth(originalBounds.width() * 2 / 3);
         resizeDisplay(narrowerBounds, narrowerBounds);
-        const QRect resizedBounds = followTestDisplayBounds(*first);
+        const QRect resizedBounds = recordingTestDisplayBounds(*first);
         require(resizedBounds.width() < firstBounds.width() &&
                     resizedBounds.contains(firstBounds.center()),
                 "the display shrinks around the same accepted capture viewport");
@@ -10618,6 +10668,10 @@ template <typename Application> int runRecordingControllerTests(Application& app
     }
     if (app.arguments().contains(QStringLiteral("--area-history-only"))) {
         recordingAreaHistoryTests();
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--monitor-selection-only"))) {
+        recordingMonitorSelectionShortcuts();
         return 0;
     }
 #ifdef Q_OS_MACOS
