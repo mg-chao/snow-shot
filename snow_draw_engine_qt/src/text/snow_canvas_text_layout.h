@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QFont>
+#include <QHash>
 #include <QColor>
 #include <QPointF>
 #include <QRectF>
@@ -29,7 +30,7 @@ struct DocumentLayout {
     double itemHeight = 1.0;
     double topOffset = 0.0;
     double documentToCanvasScale = 1.0;
-    std::unique_ptr<QTextDocument> document;
+    std::shared_ptr<QTextDocument> document;
 
     double documentToViewScale() const {
         return documentToCanvasScale * safeZoom;
@@ -73,6 +74,21 @@ struct TextMeasuredLayout {
     QSizeF content;
 };
 
+// Thread-confined editable document. View projection and paint styles never invalidate shaping.
+class RetainedDocument {
+  public:
+    std::shared_ptr<QTextDocument> prepare(const SnowSceneDisplayItem& item, const QFont& font,
+                                           double width, const QString& text);
+    double unwrappedWidth(const QString& text, const QFont& font);
+    void clear();
+
+  private:
+    std::shared_ptr<QTextDocument> m_document;
+    QString m_text;
+    QFont m_widthFont;
+    QHash<QString, double> m_paragraphWidths;
+};
+
 QSizeF measureNaturalText(const QString& text, const QFont& baseFont,
                           const SnowSceneDisplayItem& item);
 TextMeasuredLayout measureNaturalTextLayout(const QString& text, const QFont& baseFont,
@@ -80,11 +96,13 @@ TextMeasuredLayout measureNaturalTextLayout(const QString& text, const QFont& ba
 // Resolves natural width and optional wrapping with one QTextDocument layout.
 TextMeasuredLayout measureAutomaticTextLayout(const QString& text, const QFont& baseFont,
                                               const SnowSceneDisplayItem& item,
-                                              std::optional<double> maximumWidth = std::nullopt);
+                                              std::optional<double> maximumWidth = std::nullopt,
+                                              RetainedDocument* retained = nullptr);
 QSizeF measureWrappedText(const QString& text, const QFont& baseFont,
                           const SnowSceneDisplayItem& item, double width);
 TextMeasuredLayout measureWrappedTextLayout(const QString& text, const QFont& baseFont,
-                                            const SnowSceneDisplayItem& item, double width);
+                                            const SnowSceneDisplayItem& item, double width,
+                                            RetainedDocument* retained = nullptr);
 double measureMinimumWrappedWidth(const QFont& baseFont, const SnowSceneDisplayItem& item);
 
 struct GraphemeMetrics {
@@ -95,7 +113,8 @@ GraphemeMetrics measureGraphemeMetrics(const QString& text, const QFont& baseFon
                                        const SnowSceneDisplayItem& item);
 
 DocumentLayout createDocumentLayout(const SnowSceneDisplayItem& item, const QFont& baseFont,
-                                    double zoom, const QString& text, bool substituteEmptyText);
+                                    double zoom, const QString& text, bool substituteEmptyText,
+                                    RetainedDocument* retained = nullptr);
 QTransform documentToViewTransform(const SnowSceneDisplayItem& item, const QPointF& centerView,
                                    const DocumentLayout& layout);
 void drawDocument(QPainter& painter, const DocumentLayout& layout,

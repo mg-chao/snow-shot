@@ -17,6 +17,7 @@
 #include "snow_canvas_text.h"
 #include "snow_canvas_text_layout.h"
 #include "snow_canvas_text_render.h"
+#include "snow_canvas_text_paint_cache.h"
 #include "snow_canvas_filter_tile_cache.h"
 #include "snow_draw_engine_qt/snow_canvas_custom_renderer.h"
 
@@ -1087,7 +1088,7 @@ void drawArrowItem(QPainter& painter, const SceneDisplayInfo& displayInfo,
 }
 
 void drawTextItem(QPainter& painter, const SceneDisplayInfo& displayInfo,
-                  const SnowSceneDisplayItem& item, bool drawContents = true) {
+                  const SnowSceneDisplayItem& item, snow_canvas_text_render::PaintCache* cache) {
     const snow_canvas_render_geometry::ViewProjection projection =
         snow_canvas_render_geometry::sceneProjection(displayInfo);
     const QPointF center = canvasToView(projection, item.center_x, item.center_y);
@@ -1106,12 +1107,11 @@ void drawTextItem(QPainter& painter, const SceneDisplayInfo& displayInfo,
     painter.setOpacity(qBound(0.0, item.opacity, 1.0));
 
     const QRectF localRect(-width / 2.0, -height / 2.0, width, height);
-    if (snow_canvas_fill_render::hasVisibleFill(item.fill, item.fill_style)) {
+    if (cache) {
+        cache->paint(painter, item, painter.font(), localRect, zoom);
+    } else {
         snow_canvas_text_render::drawBackground(painter, item, painter.font(), localRect, zoom);
-    }
-
-    snow_canvas_text_render::drawStroke(painter, item, painter.font(), localRect, zoom);
-    if (drawContents) {
+        snow_canvas_text_render::drawStroke(painter, item, painter.font(), localRect, zoom);
         snow_canvas_text_render::drawContents(painter, item, painter.font(), localRect, zoom);
     }
     painter.restore();
@@ -1234,7 +1234,7 @@ void drawSerialNumberConnectorItem(QPainter& painter, const SceneDisplayInfo& di
 void drawSceneItem(QPainter& painter, const SceneDisplayInfo& displayInfo,
                    const SnowCanvasSceneItem& item, const SnowCanvasSmartEraseSnapshot& smartErase,
                    const QList<SnowCanvasBaseImageSource>* baseImageSources,
-                   const void* cacheNamespace) {
+                   const void* cacheNamespace, snow_canvas_text_render::PaintCache* textCache) {
     switch (item.kind) {
     case SNOW_SCENE_DISPLAY_ITEM_DRAW_RECT:
         drawRectItem(painter, displayInfo, item);
@@ -1246,7 +1246,7 @@ void drawSceneItem(QPainter& painter, const SceneDisplayInfo& displayInfo,
         drawArrowItem(painter, displayInfo, item, 1.0, cacheNamespace);
         break;
     case SNOW_SCENE_DISPLAY_ITEM_TEXT:
-        drawTextItem(painter, displayInfo, item);
+        drawTextItem(painter, displayInfo, item, textCache);
         break;
     case SNOW_SCENE_DISPLAY_ITEM_SERIAL_NUMBER:
         drawSerialNumberItem(painter, displayInfo, item);
@@ -3272,7 +3272,7 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                     const StageTimer replayTimer{g_filterDiagnostics.sceneReplayNanoseconds};
                     resumeScenePainting();
                     drawSceneItem(scenePainter, displayInfo, item, request.smartErase,
-                                  request.baseImageSources, cacheNamespace);
+                                  request.baseImageSources, cacheNamespace, request.textPaintCache);
                     ++g_filterDiagnostics.replayedItemCount;
                     renderedContent = true;
                     ++position;
@@ -3655,7 +3655,7 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
             const std::uint32_t index = candidateIndices[candidate];
             if (index < sceneItemCount) {
                 drawSceneItem(painter, displayInfo, sceneItems[index], request.smartErase,
-                              request.baseImageSources, cacheNamespace);
+                              request.baseImageSources, cacheNamespace, request.textPaintCache);
             }
         }
         return;
@@ -3666,7 +3666,7 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
             continue;
         }
         drawSceneItem(painter, displayInfo, item, request.smartErase, request.baseImageSources,
-                      cacheNamespace);
+                      cacheNamespace, request.textPaintCache);
     }
 }
 } // namespace

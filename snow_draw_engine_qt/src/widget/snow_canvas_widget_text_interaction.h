@@ -39,6 +39,7 @@ class SnowCanvasWidgetTextInteraction final {
         ScopedChangedViewportList changedViewports;
         FinishedExistingEdit finishedExistingEdit;
         bool restoredExistingSelection = false;
+        bool success = false;
         bool sessionEnded = false;
     };
     struct CancelResult {

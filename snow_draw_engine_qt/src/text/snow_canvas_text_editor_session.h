@@ -11,6 +11,7 @@
 #include "snow_canvas_display_cache.h"
 #include "snow_canvas_text_draft.h"
 #include "snow_canvas_text_measurement.h"
+#include "snow_canvas_text_layout.h"
 #include "snow_draw_engine.h"
 
 #include <optional>
@@ -91,6 +92,8 @@ class SnowCanvasTextEditorSession final {
 
     const SnowSceneDisplayItem* previewItem() const;
     QString presentationText() const;
+    snow_canvas_text_layout::RetainedDocument*
+    documentForSceneItem(const SnowSceneDisplayItem& item) const;
     bool activeDraftHasExistingElement() const;
     bool activeDraftAutoResize() const;
     SnowTextStyle currentTextStyle() const;
@@ -138,6 +141,7 @@ class SnowCanvasTextEditorSession final {
     SnowCanvasSceneItem m_previewItem;
     bool m_hasPreview = false;
     bool m_previewAutoResize = false;
+    mutable snow_canvas_text_layout::RetainedDocument m_editLayout;
     SnowCanvasTextDraft m_draft;
     QString m_distanceSuffix;
     QString m_initialDistanceValue;

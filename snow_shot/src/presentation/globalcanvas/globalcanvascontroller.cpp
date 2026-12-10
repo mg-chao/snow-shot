@@ -615,6 +615,7 @@ class GlobalCanvasController::Session final : public QWidget, public SnowCanvasC
         if (!panning)
             return;
         panning = false;
+        drawing->finishViewportGesture();
         drawing->clearCursorForLayer(SnowCanvasCursorLayer::Host);
         if (QWidget::mouseGrabber() == drawing.get())
             drawing->releaseMouse();

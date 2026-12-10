@@ -121,6 +121,16 @@ void ClientRegistry::resetDocumentRetainedState() {
     }
 }
 
+bool ClientRegistry::prepareForImageExport() {
+    const DetachedClients snapshot = m_clients;
+    const std::weak_ptr<const int> lifetime = m_lifetime;
+    for (const auto& entry : snapshot) {
+        if (entry->client && (!entry->client->prepareForImageExport() || lifetime.expired()))
+            return false;
+    }
+    return true;
+}
+
 bool ClientRegistry::resetEditingState() {
     const DetachedClients snapshot = m_clients;
     for (const auto& entry : snapshot) {
@@ -133,6 +143,11 @@ bool ClientRegistry::resetEditingState() {
 
 void ClientRegistry::syncChangedViewports(std::vector<std::uint64_t> changedViewportIds) {
     const DetachedClients snapshot = m_clients;
+    const bool liveTextEdit =
+        snapshot.size() > 1 &&
+        std::any_of(snapshot.cbegin(), snapshot.cend(), [](const auto& entry) {
+            return entry->client && entry->client->hasTextEffectPreview();
+        });
     for (const auto& entry : snapshot) {
         Client* client = entry->client;
         if (client == nullptr) {
@@ -141,7 +156,9 @@ void ClientRegistry::syncChangedViewports(std::vector<std::uint64_t> changedView
         if (std::any_of(
                 changedViewportIds.begin(), changedViewportIds.end(),
                 [client](std::uint64_t id) { return client->observesRuntimeViewport(id); })) {
-            client->syncAfterEngineMutation();
+            client->observeTextEffectPreview(liveTextEdit && !client->hasTextEffectPreview());
+            if (entry->client)
+                entry->client->syncAfterEngineMutation();
         } else {
             client->refreshStateFromEngine(true);
         }

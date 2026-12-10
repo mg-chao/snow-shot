@@ -9,6 +9,10 @@
 
 #include <optional>
 
+namespace snow_canvas_text_layout {
+class RetainedDocument;
+}
+
 namespace snow_canvas_text {
 
 double defaultTextFontSize();
@@ -30,6 +34,7 @@ SnowTextElementInfo newTextInfoAt(const QPointF& canvasPoint, const QFont& baseF
 SnowCanvasSceneItem defaultPreviewItem(const SnowTextElementInfo& info);
 void updatePreviewFromEditorText(SnowCanvasSceneItem& item, const QString& text, bool autoResize,
                                  const QFont& baseFont,
-                                 std::optional<double> maximumWidth = std::nullopt);
+                                 std::optional<double> maximumWidth = std::nullopt,
+                                 snow_canvas_text_layout::RetainedDocument* retained = nullptr);
 
 } // namespace snow_canvas_text

@@ -29,6 +29,7 @@
 #include <QHostAddress>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QTemporaryDir>
@@ -37,6 +38,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QWindow>
+#include <algorithm>
 #include <stdexcept>
 
 namespace {
@@ -232,6 +234,76 @@ void exportCompletionMayDestroyEditor() {
     awaitCondition([&] { return !lifetime; }, "export completion may destroy its editor");
     drainEvents();
     require(completions == 1, "export completes exactly once during reentrant destruction");
+}
+
+void imageCopyCommitsTheDisplayedTextOutline() {
+    ImageEditingSource input;
+    input.image = QImage(240, 120, QImage::Format_ARGB32_Premultiplied);
+    input.image.fill(Qt::white);
+    input.canvasRect = QRectF(QPointF(), input.image.size());
+    ImageEditingWindow window;
+    window.present(input);
+    auto& runtime = window.document()->runtime();
+    require(!runtime
+                 .applyAnnotationTransaction(R"({"version":1,"operations":[
+                {"type":"text","bounds":[32,30,150,50],"text":"Outlined"}]})")
+                 .isEmpty(),
+            "place editable text in the image");
+    window.palette()->selectRequested();
+    auto* canvas = window.canvas();
+    const QPointF point = canvas->canvasToViewTransform().map(QPointF(63, 53));
+    for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, point, canvas->mapToGlobal(point), Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(canvas, &event);
+    }
+    require(canvas->canvasStyleToolbarState().source == SnowCanvasStyleToolbarSource::SelectedText,
+            "select the text for a toolbar outline edit");
+    const auto checkpoint = runtime.documentCheckpoint();
+    auto style = canvas->canvasStyleToolbarState().textStyle;
+    style.stroke = QColor(221, 42, 27);
+    style.strokeWidth = 9;
+    require(canvas->previewStyleEdit(SnowCanvasTextEdit{
+                style, SnowCanvasTextStyleMixedStroke | SnowCanvasTextStyleMixedStrokeWidth}),
+            "preview a new outline without releasing the slider");
+    require(!canvas->grab().isNull(), "paint the live outline before copying");
+    bool copied = false;
+    QObject::connect(&window, &ImageEditingWindow::exportFinished, &window, [&](bool ok) {
+        require(ok, "copy the outlined text as an image");
+        copied = true;
+    });
+    window.palette()->copyRequested();
+    awaitCondition([&] { return copied; }, "publish the current outlined text");
+    const auto clipboard = readScreenshotClipboardOutput().image;
+    require(clipboard.size() == input.image.size() && runtime.documentCheckpoint() != checkpoint,
+            "copy commits the outline at the source resolution");
+    const auto reference =
+        runtime.renderToImage(input.canvasRect, input.image.size(), {}, input.image);
+    require(reference.size() == clipboard.size(), "render a full-resolution reference");
+    int inkPixels = 0;
+    int totalError = 0;
+    bool hasOutlineColor = false;
+    for (int y = 0; y < reference.height(); ++y) {
+        for (int x = 0; x < reference.width(); ++x) {
+            const auto expected = reference.pixel(x, y);
+            const auto actual = clipboard.pixel(x, y);
+            hasOutlineColor |= actual == style.stroke.rgba();
+            if (expected != qRgb(255, 255, 255))
+                ++inkPixels;
+            // Native Qt can quantize antialiased outline edges differently in an export worker.
+            const int error = std::max({qAbs(qRed(expected) - qRed(actual)),
+                                        qAbs(qGreen(expected) - qGreen(actual)),
+                                        qAbs(qBlue(expected) - qBlue(actual))});
+            require(error <= 10 && qAlpha(expected) == qAlpha(actual),
+                    "preserve text edge coverage");
+            totalError += error;
+        }
+    }
+    require(hasOutlineColor && totalError <= inkPixels,
+            "the clipboard preserves the new outline and native full-resolution coverage");
+    require(canvas->undo() && runtime.documentCheckpoint() == checkpoint,
+            "the exported outline width and color form one undo step");
 }
 
 void standardImageCopyFollowsFilePreferenceAndInvocationOrder() {
@@ -962,6 +1034,7 @@ void runImageEditingSaveTests() {
     exportCompletionMayDestroyEditor();
     clipboardPublicationMayDestroyEditor();
     standardImageCopyFollowsFilePreferenceAndInvocationOrder();
+    imageCopyCommitsTheDisplayedTextOutline();
     firstSmartOcrCopyWaitsForGrouping();
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
     conversionExportsKeepModelCheckpoints(directory);

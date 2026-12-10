@@ -456,6 +456,13 @@ bool RuntimeSession::clearDocumentPreservingViewports() {
     return true;
 }
 
+bool RuntimeSession::prepareForImageExport() {
+    const auto engine = retainHandle();
+    const std::weak_ptr<const int> lifetime = m_lifetime;
+    return engine && m_clients.prepareForImageExport() && !lifetime.expired() &&
+           engine == m_runtime;
+}
+
 void RuntimeSession::clearRenderState() {
     m_smartErase.clearCache();
     m_clients.clearRenderState();

@@ -116,6 +116,10 @@ set(SNOW_CANVAS_QT_SOURCES
     src/text/snow_canvas_text_layout.h
     src/text/snow_canvas_text_measurement.cpp
     src/text/snow_canvas_text_measurement.h
+    src/text/snow_canvas_text_line_raster.cpp
+    src/text/snow_canvas_text_line_raster.h
+    src/text/snow_canvas_text_paint_cache.cpp
+    src/text/snow_canvas_text_paint_cache.h
     src/text/snow_canvas_text_render.cpp
     src/text/snow_canvas_text_render.h
     src/widget/snow_canvas_widget.cpp

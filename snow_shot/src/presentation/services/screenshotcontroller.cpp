@@ -503,6 +503,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void completeScrollingResultExport(quint64 generation);
     void restoreToolUiAfterScrollingCapture(bool scrollingCaptureStopped);
     [[nodiscard]] bool resetCanvasEditingState(bool preserveTool = false);
+    [[nodiscard]] bool prepareCanvasForImageExport(bool preserveTool = false);
     [[nodiscard]] bool prepareHistoryCandidate(std::optional<ScreenshotHistoryEntry>* candidate);
     [[nodiscard]] QPoint canvasColorPhysicalPositionAt(ScreenshotOverlayWindow* overlay,
                                                        const QPointF& localPosition) const;
@@ -5089,7 +5090,7 @@ void ScreenshotController::Impl::uploadSelectionToCloud() {
     const auto config = ScreenshotCloudUploadService::configuration();
     const bool scrolling = m_scrollingCaptureController && m_scrollingCaptureController->active();
     if (!config || (!scrolling && !m_selection.hasPixelSelection()) || !ensureExportFeature() ||
-        !resetCanvasEditingState())
+        !prepareCanvasForImageExport())
         return;
     const auto epoch = m_captureEpoch;
     const auto generation = m_cloudUploadGeneration;
@@ -5201,7 +5202,7 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
             return {false, error};
         }
         if (!m_selection.hasPixelSelection() || !ensureExportFeature() ||
-            !resetCanvasEditingState())
+            !prepareCanvasForImageExport())
             return {};
         const QDateTime timestamp = QDateTime::currentDateTime();
         const auto directory = snow_shot::storage::expandScreenshotExportDirectory(
@@ -5250,7 +5251,7 @@ CaptureActionStart ScreenshotController::Impl::quickSaveSelection(ActionFeedback
 #endif
     const bool scrolling = m_scrollingCaptureController && m_scrollingCaptureController->active();
     if ((!scrolling && !m_selection.hasPixelSelection()) || !ensureExportFeature() ||
-        !resetCanvasEditingState()) {
+        !prepareCanvasForImageExport()) {
         return {};
     }
     auto history = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
@@ -5347,7 +5348,7 @@ void ScreenshotController::Impl::printSelection() {
     const QPointer<ScreenshotOverlayWindow> dialogOwner(screenshotSelectionDialogOwner(
         m_displaySession, m_geometry, dialogSelection, keyboardOwner));
     if (!dialogOwner || adqt::widgets::detail::blockingModalWindow(dialogOwner->windowHandle()) ||
-        !ensureExportFeature() || !resetCanvasEditingState())
+        !ensureExportFeature() || !prepareCanvasForImageExport())
         return;
     QList<QWidget*> printWindows;
     for (qsizetype i = 0; i < m_displaySession.size(); ++i)
@@ -5489,7 +5490,7 @@ void ScreenshotController::Impl::airDropSelection() {
     const QPointer<ScreenshotOverlayWindow> dialogOwner(
         screenshotSelectionDialogOwner(m_displaySession, m_geometry, selection, keyboardOwner));
     if (!dialogOwner || adqt::widgets::detail::blockingModalWindow(dialogOwner->windowHandle()) ||
-        !ensureExportFeature() || !resetCanvasEditingState())
+        !ensureExportFeature() || !prepareCanvasForImageExport())
         return;
     QList<QWidget*> windows;
     for (qsizetype i = 0; i < m_displaySession.size(); ++i)
@@ -5620,7 +5621,7 @@ void ScreenshotController::Impl::openSelectionInImageEditor() {
     if (!scrolling && !m_selection.hasPixelSelection())
         return;
     const auto epoch = m_captureEpoch;
-    if (!ensureExportFeature() || !resetCanvasEditingState(true)) {
+    if (!ensureExportFeature() || !prepareCanvasForImageExport(true)) {
         showError();
         return;
     }
@@ -5742,7 +5743,7 @@ void ScreenshotController::Impl::saveSelectionToFile() {
     }
     const bool scrolling = m_scrollingCaptureController && m_scrollingCaptureController->active();
     if ((!scrolling && !m_selection.hasPixelSelection()) || !ensureExportFeature() ||
-        !resetCanvasEditingState())
+        !prepareCanvasForImageExport())
         return;
     const bool fileOnly = scrollingFileOnly();
     auto history = std::make_shared<std::optional<ScreenshotHistoryEntry>>();
@@ -5875,7 +5876,7 @@ void ScreenshotController::Impl::saveRecognitionResultWithSystemDialog(
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION || SNOW_SHOT_ENABLE_LATEX_RECOGNITION ||                     \
     SNOW_SHOT_ENABLE_QR_RECOGNITION || SNOW_SHOT_ENABLE_TABLE_RECOGNITION
     if (owner.property("saveDialogOpen").toBool() || !m_selection.hasPixelSelection() ||
-        !ensureExportFeature() || !resetCanvasEditingState())
+        !ensureExportFeature() || !prepareCanvasForImageExport())
         return;
 #if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
     if (snapshot.document && m_documentSaveJob.isValid())
@@ -5997,7 +5998,7 @@ void ScreenshotController::Impl::saveSelectionWithSnowDialog() {
     const auto names = captureExportContext(namingSettings.imageSaveDirectory(),
                                             namingSettings.manualSaveFilenameFormat());
     if (owner.property("saveDialogOpen").toBool() || !ensureExportFeature() ||
-        !resetCanvasEditingState())
+        !prepareCanvasForImageExport())
         return;
     rememberKeyboardOwner(QApplication::focusWidget());
     const QPointer<ScreenshotOverlayWindow> keyboardOwner(keyboardOwnerOverlay());
@@ -6349,7 +6350,7 @@ ScreenshotExportTasks ScreenshotController::Impl::tasksFor(ExportTrigger trigger
     const bool editable =
         snow_shot::storage::ScreenshotSettings().keepAnnotationsEditableAfterPinningToScreen();
     std::optional<ScreenshotPinnedSelectionRequest> request;
-    if (editable && resetCanvasEditingState()) {
+    if (editable && prepareCanvasForImageExport()) {
         request = m_exportService->prepareEditablePinnedSelection(m_selection.pixelSelection(),
                                                                   m_selection.resultStyle());
         if (request) {
@@ -6454,7 +6455,8 @@ CaptureActionStart ScreenshotController::Impl::copySelection(bool userInitiated,
         return {m_ocrController->copyRecognitionAndEndCapture(ScreenshotRecognitionCopy::Result,
                                                               userInitiated)};
     }
-    if (!ensureExportFeature())
+    const QPointer<ScreenshotController> exportLifetime(&owner);
+    if (!ensureExportFeature() || !m_canvasRuntime.prepareForImageExport() || !exportLifetime)
         return {};
     const bool scrolling =
         m_scrollingCaptureController != nullptr && m_scrollingCaptureController->active();
@@ -6657,6 +6659,12 @@ void ScreenshotController::Impl::completeCopyExport(
     if (success) {
         publishHistoryResult(std::move(historyCandidate), historySource, std::move(artifact));
     }
+}
+
+bool ScreenshotController::Impl::prepareCanvasForImageExport(bool preserveTool) {
+    const QPointer<ScreenshotController> lifetime(&owner);
+    return m_canvasRuntime.prepareForImageExport() && lifetime &&
+           resetCanvasEditingState(preserveTool);
 }
 
 bool ScreenshotController::Impl::resetCanvasEditingState(bool preserveTool) {
@@ -8838,17 +8846,20 @@ std::shared_ptr<ScreenshotExportArtifact> ScreenshotController::mcpExportArtifac
     }
     const auto placement = m_impl->m_exportService->prepareClipboardPlacement(
         selection, style, m_impl->m_selection.exportLayoutCompaction());
+    if (!m_impl->m_canvasRuntime.prepareForImageExport() || !guard ||
+        m_impl->m_captureEpoch != epoch)
+        return {};
+    const auto compaction = m_impl->m_selection.exportLayoutCompaction();
+    auto load = m_impl->m_exportService->freezeSelectionResult(selection, style, compaction, scale);
+    if (!load)
+        return {};
     return std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromImageLoader(
-        [guard, epoch, selection, style, scale,
-         compaction = m_impl->m_selection.exportLayoutCompaction()](
-            QObject* receiver, std::function<void(QImage)> done) {
+        [guard, epoch, load = std::move(load)](QObject* receiver,
+                                               std::function<void(QImage)> done) {
             return guard && guard->m_impl->m_captureEpoch == epoch &&
-                   guard->m_impl->m_exportService->requestSelectionResultAtScale(
-                       selection, style, scale, receiver, std::move(done), compaction);
+                   load(receiver, std::move(done));
         },
-        placement,
-        screenshotSelectionClipboardAppearance(selection.size(), style,
-                                               m_impl->m_selection.exportLayoutCompaction())));
+        placement, screenshotSelectionClipboardAppearance(selection.size(), style, compaction)));
 }
 bool ScreenshotController::mcpPinArtifact(std::shared_ptr<ScreenshotExportArtifact> artifact,
                                           std::function<void(bool)> completion) {

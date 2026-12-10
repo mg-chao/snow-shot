@@ -970,6 +970,8 @@ bool ScreenshotPinnedWindow::handlePinnedGesture(QObject* watched, QEvent* event
             return true;
         }
         if (gesture->gestureType() == Qt::EndNativeGesture) {
+            if (m_canvas)
+                m_canvas->finishViewportGesture();
             m_pinchActive = false;
             gesture->accept();
             return true;
@@ -992,6 +994,8 @@ bool ScreenshotPinnedWindow::handlePinnedGesture(QObject* watched, QEvent* event
     if (wheel->phase() == Qt::ScrollBegin)
         resetPinnedGestures();
     if (wheel->phase() == Qt::ScrollEnd) {
+        if (m_canvas)
+            m_canvas->finishViewportGesture();
         resetPinnedGestures();
         wheel->accept();
         return true;

@@ -20,6 +20,9 @@ struct SnowCanvasRuntime::Impl {
     bool isOwnerThread() const;
     bool isValid() const;
     bool reset();
+    bool prepareForImageExport() {
+        return hasThreadAccess("prepareForImageExport") && session.prepareForImageExport();
+    }
     bool reorientDocument(const QTransform& transform,
                           const std::function<bool()>& commitGeometry) {
         return session.reorientDocument(transform, commitGeometry);
@@ -541,6 +544,10 @@ void SnowCanvasRuntime::Impl::clearRenderState() {
     if (hasThreadAccess("clearRenderState")) {
         session.clearRenderState();
     }
+}
+
+bool SnowCanvasRuntime::prepareForImageExport() {
+    return m_impl->prepareForImageExport();
 }
 
 void SnowCanvasRuntime::clearRenderState() {

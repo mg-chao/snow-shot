@@ -19,6 +19,16 @@ std::uint64_t SnowCanvasReferenceScene::viewportId() const {
     return id;
 }
 
+void SnowCanvasReferenceScene::invalidateCanvasRegion(const QRectF& bounds) {
+    if (m_image.isNull() || bounds.isEmpty())
+        return;
+    const QRegion source(sourceTransform().mapRect(bounds).adjusted(-2, -2, 2, 2).toAlignedRect());
+    const auto damage =
+        snow_canvas_renderer::sceneDamageThroughFilters(m_displayCache.executionPlan(1.0), source);
+    m_pendingDamage += damage.intersected(m_image.rect());
+    snow_canvas_filter_tile_cache::invalidateRegion(this, damage, 1.0);
+}
+
 void SnowCanvasReferenceScene::clearRenderState() {
     m_image = {};
     m_pendingDamage = {};

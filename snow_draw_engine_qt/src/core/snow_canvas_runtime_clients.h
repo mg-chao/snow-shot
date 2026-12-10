@@ -38,6 +38,7 @@ class ClientRegistry final {
     void clearRenderState();
     void resetDocumentRetainedState();
     void smartEraseChanged();
+    bool prepareForImageExport();
     bool resetEditingState();
     void syncChangedViewports(std::vector<std::uint64_t> changedViewportIds);
 

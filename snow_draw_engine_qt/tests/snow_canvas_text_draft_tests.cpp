@@ -9,6 +9,7 @@
 #include "snow_canvas_text_edit_geometry.h"
 #include "snow_canvas_text_layout.h"
 #include "snow_canvas_text_render.h"
+#include "snow_canvas_text_paint_cache.h"
 #include "snow_canvas_fill_render.h"
 #include "snow_canvas_text_measurement.h"
 #include "snow_canvas_element_id.h"
@@ -2048,7 +2049,8 @@ void textFontWheelPreservesMixedSelectionStyles() {
             "empty and invalid patches must leave the draft unchanged");
 }
 
-void textToolInitialSelectionFrameRendersAndResizesThroughWidgetEvents() {
+void textToolInitialSelectionFrameRendersAndResizesThroughWidgetEvents(
+    bool exportWhileDragging = false) {
     SnowCanvasRuntime runtime;
     require(runtime.isValid(), "widget selection interaction runtime should be valid");
     SnowRuntime runtimeHandle = snow_canvas_runtime::Access::handle(runtime);
@@ -2139,6 +2141,25 @@ void textToolInitialSelectionFrameRendersAndResizesThroughWidgetEvents() {
             "pressing an editing-mode resize handle should not deselect the text");
     const QPointF resizedPosition = resizeHandlePosition - QPointF(24.0, 16.0);
     sendCanvasMouseEvent(canvas, QEvent::MouseMove, resizedPosition, Qt::NoButton, Qt::LeftButton);
+    if (exportWhileDragging) {
+        require(runtime.prepareForImageExport(), "export should finish the active resize");
+        SnowTextElementInfo committed{};
+        require(snow_runtime_get_text_element(runtimeHandle, targetId, &committed) == SNOW_OK &&
+                    committed.width != beforeResize.width,
+                "the exported document should contain the displayed handle position");
+        const auto checkpoint = runtime.documentCheckpoint();
+        sendCanvasMouseEvent(canvas, QEvent::MouseMove, resizedPosition - QPointF(10, 10),
+                             Qt::NoButton, Qt::LeftButton);
+        sendCanvasMouseEvent(canvas, QEvent::MouseButtonRelease, resizedPosition - QPointF(10, 10),
+                             Qt::LeftButton, Qt::NoButton);
+        require(runtime.documentCheckpoint() == checkpoint,
+                "the physical release cannot commit a second resize");
+        require(canvas.undo() &&
+                    snow_runtime_get_text_element(runtimeHandle, targetId, &committed) == SNOW_OK,
+                "undo should restore the size before the exported gesture");
+        requireNear(committed.width, beforeResize.width, "the exported resize is one undo step");
+        return;
+    }
     sendCanvasMouseEvent(canvas, QEvent::MouseButtonRelease, resizedPosition, Qt::LeftButton,
                          Qt::NoButton);
     QApplication::processEvents();
@@ -2191,6 +2212,89 @@ void textToolInitialSelectionFrameRendersAndResizesThroughWidgetEvents() {
                 "widget commit must preserve the engine's resized content width");
     requireNear(committed.content_height, afterResize.content_height,
                 "widget commit must preserve the engine's resized content height");
+}
+
+void imageExportFinishesTextInputAndOutlinePreview() {
+    SnowCanvasRuntime runtime;
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(480, 320);
+    canvas.show();
+    QApplication::processEvents();
+    auto creation = canvas.canvasStyleToolbarState().textStyle;
+    creation.stroke = QColor(40, 70, 160);
+    creation.strokeWidth = 5;
+    require(canvas.setCanvasTextStyle(creation), "configure the draft outline");
+    beginTextDraftWithContent(canvas);
+    QInputMethodEvent commit;
+    const QString accepted = QStringLiteral("中文输入");
+    commit.setCommitString(accepted);
+    QApplication::sendEvent(&canvas, &commit);
+    QInputMethodEvent preedit(QStringLiteral("pinyin"), {});
+    QApplication::sendEvent(&canvas, &preedit);
+    using snow_canvas_text_render::PaintCache;
+    renderCanvasWidget(canvas);
+    const auto editing = PaintCache::viewportStatistics(canvas);
+    require(editing.previewTiles > 0, "IME composition updates the live preview");
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (PaintCache::viewportStatistics(canvas).outlineTiles == editing.outlineTiles &&
+           elapsed.elapsed() < 4000) {
+        QApplication::processEvents(QEventLoop::AllEvents, 25);
+        QThread::msleep(2);
+    }
+    require(PaintCache::viewportStatistics(canvas).outlineTiles > editing.outlineTiles,
+            "a pause refines the current draft while the editor is still active");
+    const auto before = runtime.documentCheckpoint();
+    const auto snapshot = canvas.renderContentToImage(QSize(960, 640));
+    require(!snapshot.isNull() && before == runtime.documentCheckpoint() &&
+                !before.contains(accepted.toUtf8()),
+            "a content snapshot is full size and leaves the draft open");
+    require(runtime.prepareForImageExport(), "export should request an input-method commit");
+    const auto checkpoint = runtime.documentCheckpoint();
+    require(checkpoint.contains(accepted.toUtf8()) && !checkpoint.contains("pinyin"),
+            "export uses the text accepted by the input method");
+    const auto scene = runtime.serializeDocumentSnapshot();
+    SnowCanvasRuntime exported;
+    require(exported.restoreDocumentSession(scene),
+            "the frozen export should restore independently");
+    const QRectF world(-240, -160, 480, 320);
+    const QSize target(960, 640);
+    const auto image = exported.renderToImage(world, target, {});
+    require(image.size() == target && image == runtime.renderToImage(world, target, {}),
+            "snapshot and live export should render the same committed text at target resolution");
+
+    // Select the existing text in the same way as the style toolbar.
+    require(canvas.setCanvasTool(SnowCanvasTool::Select), "select committed text");
+    const QPointF center(87, 85);
+    sendCanvasMouseEvent(canvas, QEvent::MouseButtonPress, center, Qt::LeftButton, Qt::LeftButton);
+    sendCanvasMouseEvent(canvas, QEvent::MouseButtonRelease, center, Qt::LeftButton, Qt::NoButton);
+    auto style = canvas.canvasStyleToolbarState().textStyle;
+    require(canvas.canvasStyleToolbarState().source == SnowCanvasStyleToolbarSource::SelectedText,
+            "style preview targets the committed text");
+    SnowCanvasWidget peer(runtime);
+    peer.resize(canvas.size());
+    renderCanvasWidget(peer);
+    const auto original = runtime.documentCheckpoint();
+    style.strokeWidth = 9;
+    style.stroke = QColor(218, 63, 30);
+    const SnowCanvasTextEdit edit{style, SnowCanvasTextStyleMixedStrokeWidth |
+                                             SnowCanvasTextStyleMixedStroke};
+    require(canvas.previewStyleEdit(edit), "preview the outline slider");
+    renderCanvasWidget(peer);
+    require(PaintCache::viewportStatistics(peer).previewTiles > 0,
+            "a second viewport uses the shared slider preview");
+    const auto preview = canvas.renderContentToImage(target);
+    int finished = 0;
+    QObject::connect(&canvas, &SnowCanvasWidget::textStylePreviewFinishedForExport, &canvas,
+                     [&] { ++finished; });
+    require(runtime.prepareForImageExport() && finished == 1,
+            "export should consume the displayed outline once");
+    require(canvas.renderContentToImage(target) == preview &&
+                runtime.documentCheckpoint() != original,
+            "the export should retain the exact width and color shown in the live draft");
+    require(runtime.prepareForImageExport() && finished == 1 && canvas.undo() &&
+                runtime.documentCheckpoint() == original,
+            "one undo restores the style before the exported slider gesture");
 }
 
 void textEditorDoesNotSynthesizeSelectionControlsWithoutEngineOverlay() {
@@ -5940,6 +6044,11 @@ int main(int argc, char** argv) {
         serialNumberTypesRenderExpectedSilhouettesAndSolidSemantics();
         solidSerialNumberChoosesFixedContrastLabelColors();
         textEditorConnectorBuildsSerialBoundConnector();
+        return 0;
+    }
+    if (app.arguments().contains(QStringLiteral("--text-export-only"))) {
+        imageExportFinishesTextInputAndOutlinePreview();
+        textToolInitialSelectionFrameRendersAndResizesThroughWidgetEvents(true);
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--text-render-cache-only"))) {

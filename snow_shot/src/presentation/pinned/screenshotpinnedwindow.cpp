@@ -7010,7 +7010,9 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
     const QPointer<ScreenshotPinnedWindow> lifetime(this);
     const auto generation = m_presentationGeneration;
     const auto replacement = m_contentReplacementGeneration;
-    if (!animatedImage() && m_canvas != nullptr && !m_canvas->resetEditingStatePreservingTool())
+    if (!animatedImage() && m_canvas != nullptr &&
+        (!m_runtime.prepareForImageExport() || !lifetime || !m_canvas ||
+         !m_canvas->resetEditingStatePreservingTool()))
         return fail();
     if (!lifetime || m_closing || m_presentationGeneration != generation ||
         m_contentReplacementGeneration != replacement)
