@@ -808,7 +808,7 @@ void ScreenRecordingToolbarWindow::placeForRecordingRegion(const QRect& recordin
     if (!toolbarGeometry.bottom.isValid()) {
         return;
     }
-#ifdef Q_OS_WIN
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     const QRect placementBounds = screen->availableGeometry();
 #else
     const QRect placementBounds = logicalBounds;
