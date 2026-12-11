@@ -20,7 +20,10 @@ pub(crate) fn compose_overlay_items(
 
     let draft_filter = match &presentation.creation_preview {
         Some(ElementCreationPreview::Filter(filter))
-            if filter.filter_type != CanvasFilterType::RestoreBackground =>
+            if !matches!(
+                filter.filter_type,
+                CanvasFilterType::RestoreBackground | CanvasFilterType::SmartErase
+            ) =>
         {
             Some(filter_rect_proxy(filter))
         }

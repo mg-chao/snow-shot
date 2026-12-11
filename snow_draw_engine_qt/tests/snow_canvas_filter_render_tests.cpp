@@ -3022,6 +3022,29 @@ void rectangleFilterOutlineIsVisibleOnlyDuringEditing() {
         mouse(QEvent::MouseButtonPress, {76, 60}, Qt::LeftButton, Qt::LeftButton);
         mouse(QEvent::MouseButtonRelease, {76, 60}, Qt::LeftButton, Qt::NoButton);
         requireOutline("reselecting an existing rectangle filter must restore the outline");
+
+        require(canvas.undo() && canvas.resetEditingState() &&
+                    canvas.setCanvasTool(SnowCanvasTool::RectangleFilter) &&
+                    canvas.setCanvasFilterStyle({SnowCanvasFilterType::SmartErase, 0.5, 1, 8},
+                                                SnowCanvasFilterStylePropertyType),
+                "configure rectangle Smart Erase on the same backdrop");
+        const auto requireSmartEraseBoundary = [&](const char* message) {
+            const QImage image = render();
+            const std::array edges{QPoint(48, 60), QPoint(104, 60), QPoint(76, 40), QPoint(76, 80)};
+            for (const QPoint& edge : edges) {
+                const QColor pixel = image.pixelColor(edge);
+                require(pixel.red() > pixel.green() && pixel.red() > pixel.blue(), message);
+            }
+        };
+
+        startDraft();
+        requireSmartEraseBoundary("the Smart Erase draft must show its red boundary");
+        release();
+        const auto selected = canvas.canvasStyleToolbarState();
+        require(selected.source == SnowCanvasStyleToolbarSource::SelectedRectangleFilter &&
+                    selected.filterStyle.type == SnowCanvasFilterType::SmartErase,
+                "the committed Smart Erase rectangle must be selected");
+        requireSmartEraseBoundary("the selected Smart Erase rectangle must show its red boundary");
     }
 }
 

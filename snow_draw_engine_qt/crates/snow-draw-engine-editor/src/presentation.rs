@@ -185,9 +185,12 @@ impl Editor {
         let selected_filter_rects = selection_elements
             .iter()
             .filter(|element| {
-                document
-                    .filter(element.id)
-                    .is_ok_and(|filter| filter.filter_type != CanvasFilterType::RestoreBackground)
+                document.filter(element.id).is_ok_and(|filter| {
+                    !matches!(
+                        filter.filter_type,
+                        CanvasFilterType::RestoreBackground | CanvasFilterType::SmartErase
+                    )
+                })
             })
             .map(|element| element.rect)
             .collect();
