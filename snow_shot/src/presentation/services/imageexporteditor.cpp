@@ -3,6 +3,7 @@
 #include "snow_shot/presentation/components/aspectratiolockbutton.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
+#include "snow_shot/presentation/styles/imageformscrollstyle.h"
 #include "snow_shot/presentation/styles/outputdescriptionstyle.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "screenshotsaveexportpipeline.h"
@@ -12,7 +13,6 @@
 #include "widgets/input_number.h"
 #include "widgets/select.h"
 #include "widgets/segmented.h"
-#include "widgets/scroll_area.h"
 #include "widgets/slider.h"
 #include "theme/theme_manager.h"
 
@@ -34,10 +34,12 @@
 namespace {
 using namespace adqt::widgets;
 using snow_shot::presentation::styles::applyOutputDescriptionStyle;
+using snow_shot::presentation::styles::configureImageFormScrollArea;
+using snow_shot::presentation::styles::kImageFormContentWidth;
+using snow_shot::presentation::styles::kImageFormPanelWidth;
 namespace pipeline = screenshot_save_export;
 using Format = ScreenshotImageFileFormat;
 
-constexpr int kSaveFormContentWidth = 328;
 constexpr int kAspectRatioLockButtonSize = 32;
 constexpr qint64 kLivePreviewMaximumPixels = qint64{7680} * 4320;
 constexpr qint64 kLivePreviewMaximumWorkingBytes = qint64{1} << 30;
@@ -109,19 +111,13 @@ ImageExportEditor::ImageExportEditor(ScreenshotSaveDialogState state, bool inclu
     m_outputDescription->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_outputDescription->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto* scroll = new AdScrollArea(this);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    scroll->viewport()->setAutoFillBackground(false);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setFixedWidth(340);
+    scroll->setObjectName(QStringLiteral("imageExportOptionsScroll"));
     scroll->setMinimumHeight(200);
     m_form = new AdForm;
     configureExportOptionsForm(m_form);
-    m_form->setContentsMargins(0, 0, 12, 0);
-    scroll->setContentWidget(m_form);
-    m_form->setAutoFillBackground(false);
+    configureImageFormScrollArea(*scroll, *m_form);
     m_rightPanel = new QStackedWidget(this);
-    m_rightPanel->setFixedWidth(340);
+    m_rightPanel->setFixedWidth(kImageFormPanelWidth);
     m_rightPanel->addWidget(scroll);
     layout->addWidget(m_rightPanel);
 }
@@ -133,7 +129,7 @@ void ImageExportEditor::initializeControls() {
 
     auto* dimensions = new QWidget(m_form);
     dimensions->setObjectName(QStringLiteral("saveDimensionsForm"));
-    dimensions->setFixedWidth(kSaveFormContentWidth);
+    dimensions->setFixedWidth(kImageFormContentWidth);
     auto* dimensionsLayout = new QVBoxLayout(dimensions);
     dimensionsLayout->setContentsMargins(0, 0, 0, 0);
     dimensionsLayout->setSpacing(8);

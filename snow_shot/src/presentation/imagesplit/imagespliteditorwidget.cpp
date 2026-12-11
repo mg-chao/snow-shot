@@ -7,6 +7,7 @@
 #include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
 #include "antd_icons.h"
 #include "snow_shot/presentation/screenshotwheelinput.h"
+#include "snow_shot/presentation/styles/imageformscrollstyle.h"
 #include "snow_shot/presentation/styles/outputdescriptionstyle.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/styles/sequencenumberbadgestyle.h"
@@ -16,7 +17,6 @@
 #include "widgets/button.h"
 #include "widgets/form.h"
 #include "widgets/input_number.h"
-#include "widgets/scroll_area.h"
 #include "widgets/segmented.h"
 
 #include <QApplication>
@@ -1226,21 +1226,13 @@ ImageSplitEditorWidget::ImageSplitEditorWidget(ImageSplitDocument* document, QWi
     outer->addWidget(d.emptyState, 1);
     auto* scroll = new AdScrollArea(this);
     scroll->setObjectName(QStringLiteral("imageSplitSettingsScroll"));
-    scroll->setFixedWidth(340);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->viewport()->setAutoFillBackground(false);
     d.form = new AdForm;
     d.form->setObjectName(QStringLiteral("imageSplitSettingsForm"));
     d.form->setFormLayout(AdForm::FormLayout::Vertical);
     d.form->setLabelAlign(AdForm::LabelAlign::Left);
     d.form->setColon(false);
     d.form->setRequiredMark(AdForm::RequiredMark::Hidden);
-    d.form->setContentsMargins(0, 0, 12, 0);
-    scroll->setContentWidget(d.form);
-    // QScrollArea::setWidget enables background filling on the content widget.
-    d.form->setAutoFillBackground(false);
+    styles::configureImageFormScrollArea(*scroll, *d.form);
     outer->addWidget(scroll);
     const auto segmented = [&d](const char* name, const QStringList& values) {
         auto* control = new AdSegmented(d.form);

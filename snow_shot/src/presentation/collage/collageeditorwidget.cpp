@@ -21,6 +21,7 @@
 #include "snow_shot/presentation/components/canvascheckerboard.h"
 #include "snow_shot/presentation/components/imagedropsurface.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
+#include "snow_shot/presentation/styles/imageformscrollstyle.h"
 #include "snow_shot/presentation/styles/outputdescriptionstyle.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "antd_icons.h"
@@ -31,7 +32,6 @@
 #include "widgets/divider.h"
 #include "widgets/form.h"
 #include "widgets/input_number.h"
-#include "widgets/scroll_area.h"
 #include "widgets/segmented.h"
 #include "snowimageqtcodec.h"
 #include "snow_draw_engine_qt/snow_canvas_image.h"
@@ -91,8 +91,6 @@ using adqt::widgets::AdSegmented;
 namespace icons = adqt::icons::antd::outlined;
 // Match rectangle movement in the screenshot canvas (Command on macOS, Ctrl on Windows).
 constexpr QKeyCombination kFreeSnapKey(Qt::ControlModifier, Qt::Key_Control);
-constexpr int kSettingsFormWidth = 340;
-constexpr int kSettingsFormRightMargin = 12;
 constexpr auto kDragType = "application/x-snow-shot-collage-item";
 const QSize kThumbnailSize{108, 84};
 constexpr int kThumbnailMargin = 2;
@@ -2035,20 +2033,13 @@ ImageStitchingEditorWidget::ImageStitchingEditorWidget(ImageStitchingDocument* d
 
     auto* formScroll = new AdScrollArea(this);
     formScroll->setObjectName(QStringLiteral("collageSettingsScroll"));
-    formScroll->setFixedWidth(kSettingsFormWidth);
-    formScroll->setWidgetResizable(true);
-    formScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    formScroll->setFrameShape(QFrame::NoFrame);
-    formScroll->viewport()->setAutoFillBackground(false);
     d.form = new AdForm;
     d.form->setObjectName(QStringLiteral("collageSettingsForm"));
     d.form->setFormLayout(AdForm::FormLayout::Vertical);
     d.form->setLabelAlign(AdForm::LabelAlign::Left);
     d.form->setColon(false);
     d.form->setRequiredMark(AdForm::RequiredMark::Hidden);
-    d.form->setContentsMargins(0, 0, kSettingsFormRightMargin, 0);
-    formScroll->setContentWidget(d.form);
-    d.form->setAutoFillBackground(false);
+    styles::configureImageFormScrollArea(*formScroll, *d.form);
     body->addWidget(formScroll);
     outer->addLayout(body, 1);
 

@@ -11,6 +11,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "snowimageqtcodec.h"
 #include "export_dialog_test_support.h"
+#include "image_form_scroll_test_support.h"
 #include "physical_key_test_support.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
@@ -381,6 +382,7 @@ void runImageCompressionTests() {
         auto* format = child<AdSelect>(editor, "saveFormatSelect");
         require(format->currentValue() == QStringLiteral("png") && format->options().size() == 7,
                 "PDF defaults to PNG and the compression window offers seven raster formats");
+        requireImageFormSpacing(*editor, "imageExportOptionsScroll", "saveDimensionsForm", require);
         auto* copy = child<AdButton>(modal->footerWidget(), "imageCompressionCopy");
         require(!copy->isEnabled() && copy->accentRole() == AdButton::AccentRole::Primary,
                 "Copy starts disabled and primary");
