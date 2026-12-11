@@ -1,4 +1,5 @@
 #include "export_dialog_test_support.h"
+#include "image_form_scroll_test_support.h"
 #include "physical_key_test_support.h"
 #include "snow_shot/presentation/screenshotsaveasfiledialog.h"
 #include "snow_shot/presentation/screenshotsavepreviewcanvas.h"
@@ -713,6 +714,9 @@ void rememberedManualFormat(QWidget& owner, const QTemporaryDir& temp) {
     auto* format = child<AdSelect>(content, "saveFormatSelect");
     require(format->currentValue().toString() == QStringLiteral("jpeg"),
             "reopened dialog must select the remembered JPEG format");
+    requireImageFormSpacing(*content, "imageExportOptionsScroll", "saveDirectoryPathInput",
+                            require);
+    requireImageFormSpacing(*content, "imageExportOptionsScroll", "saveDimensionsForm", require);
     format->setCurrentValue(QStringLiteral("bmp"));
     modal->reject();
     flush();

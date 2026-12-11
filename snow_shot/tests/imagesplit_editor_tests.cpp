@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/components/imagespliteditorwidget.h"
 
+#include "image_form_scroll_test_support.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"
 #include "widgets/form.h"
@@ -424,6 +425,7 @@ void defaultsConditionalControlsAndActions() {
     require(
         !form->autoFillBackground(),
         "the settings form must inherit its modal background after attaching to the scroll area");
+    requireImageFormSpacing(editor, "imageSplitSettingsScroll", "imageSplitDirection", require);
     auto* direction = child<AdSegmented>(editor, "imageSplitDirection");
     auto* type = child<AdSegmented>(editor, "imageSplitType");
     auto* count = child<AdInputNumber>(editor, "imageSplitCount");

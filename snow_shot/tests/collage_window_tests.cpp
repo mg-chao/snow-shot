@@ -28,6 +28,7 @@
 #include "widgets/segmented.h"
 #include "pinned_animation_fixtures.h"
 #include "bmp_import_fixtures.h"
+#include "image_form_scroll_test_support.h"
 
 #include <QApplication>
 #include <QColorSpace>
@@ -2032,6 +2033,8 @@ void localizedLayoutControlsUpdateAndRememberSettings() {
         window.document()->append(image({120, 60}), QStringLiteral("first"));
         window.document()->append(image({60, 120}), QStringLiteral("second"));
         flushEvents();
+        requireImageFormSpacing(*window.editor(), "collageSettingsScroll", "collageDirection",
+                                require);
         auto* direction = window.editor()->findChild<adqt::widgets::AdSegmented*>(
             QStringLiteral("collageDirection"));
         auto* sizing = window.editor()->findChild<adqt::widgets::AdSegmented*>(
