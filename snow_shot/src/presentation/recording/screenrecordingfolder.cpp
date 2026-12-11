@@ -7,9 +7,15 @@
 
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QMutex>
+#include <QHash>
+#ifdef Q_OS_MACOS
+#include <unistd.h>
+#endif
 
 namespace snow_shot::presentation::recording {
 namespace {
@@ -65,8 +71,37 @@ QString screenRecordingDirectory(const QDateTime& timestamp,
     return directories.isEmpty() ? QString() : directories.constFirst();
 }
 
-QString screenRecordingOutputPath(const QStringList& directories, const QString& baseName,
-                                  const QString& extension) {
+namespace {
+struct PathReservations {
+    QMutex mutex;
+    // Positive values count readers. A writer owns the path exclusively.
+    QHash<QString, int> counts;
+};
+const auto reservations = std::make_shared<PathReservations>();
+
+QString pathKey(const QString& path) {
+    const QFileInfo info(path);
+    auto key = info.canonicalFilePath();
+    if (key.isEmpty()) {
+        const auto directory = info.absoluteDir().canonicalPath();
+        key = directory.isEmpty() ? info.absoluteFilePath()
+                                  : QDir(directory).filePath(info.fileName());
+    }
+#ifdef Q_OS_WIN
+    key = key.toCaseFolded();
+#elif defined(Q_OS_MACOS)
+    // APFS can be either case-sensitive or case-insensitive. Use the destination
+    // directory because the file itself may still be waiting for publication.
+    if (::pathconf(QFile::encodeName(info.absolutePath()).constData(), _PC_CASE_SENSITIVE) != 1)
+        key = key.toCaseFolded();
+    key = key.normalized(QString::NormalizationForm_C);
+#endif
+    return QDir::cleanPath(key);
+}
+
+template <typename Accept>
+QString chooseOutputPath(const QStringList& directories, const QString& baseName,
+                         const QString& extension, Accept accept) {
     const QString normalizedExtension =
         extension.startsWith(QLatin1Char('.')) ? extension : QStringLiteral(".%1").arg(extension);
     for (const QString& candidate : directories) {
@@ -75,15 +110,62 @@ QString screenRecordingOutputPath(const QStringList& directories, const QString&
             !QFileInfo(directory.absolutePath()).isWritable()) {
             continue;
         }
-        QString path =
-            directory.filePath(storage::composeExportFileName(baseName, normalizedExtension));
-        for (int suffix = 1; QFileInfo::exists(path); ++suffix) {
-            path = directory.filePath(storage::composeExportFileName(
-                baseName, QStringLiteral("_%1%2").arg(suffix).arg(normalizedExtension)));
+        for (int suffix = 0;; ++suffix) {
+            const auto ending = suffix == 0
+                                    ? normalizedExtension
+                                    : QStringLiteral("_%1%2").arg(suffix).arg(normalizedExtension);
+            const auto path = directory.filePath(storage::composeExportFileName(baseName, ending));
+            if (!QFileInfo::exists(path) && accept(path))
+                return path;
         }
-        return path;
     }
     return {};
+}
+} // namespace
+
+bool recordingPathInUse(const QString& path) {
+    const auto key = pathKey(path);
+    QMutexLocker lock(&reservations->mutex);
+    return reservations->counts.contains(key);
+}
+
+RecordingPathLease reserveRecordingPath(const QString& path, bool readOnly) {
+    if (path.isEmpty())
+        return {};
+    const auto key = pathKey(path);
+    const auto state = reservations;
+    QMutexLocker lock(&state->mutex);
+    const auto count = state->counts.value(key);
+    if (count != 0 && (!readOnly || count < 0))
+        return {};
+    state->counts.insert(key, readOnly ? count + 1 : -1);
+    return RecordingPathLease(new QString(path), [state, key](const QString* value) {
+        delete value;
+        QMutexLocker release(&state->mutex);
+        auto found = state->counts.find(key);
+        if (found.value() <= 1)
+            state->counts.erase(found);
+        else
+            --found.value();
+    });
+}
+
+QString screenRecordingOutputPath(const QStringList& directories, const QString& baseName,
+                                  const QString& extension) {
+    return chooseOutputPath(directories, baseName, extension,
+                            [](const QString& path) { return !recordingPathInUse(path); });
+}
+
+RecordingPathLease reserveRecordingOutputPath(const QStringList& directories,
+                                              const QString& baseName, const QString& extension) {
+    RecordingPathLease result;
+    chooseOutputPath(directories, baseName, extension, [&](const QString& path) {
+        result = reserveRecordingPath(path);
+        if (result && QFileInfo::exists(path))
+            result.reset();
+        return bool(result);
+    });
+    return result;
 }
 
 bool openScreenRecordingFolder(const storage::ScreenshotExportContext& names) {

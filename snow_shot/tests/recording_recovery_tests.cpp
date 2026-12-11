@@ -149,7 +149,16 @@ int main(int argc, char** argv) {
     const RecoveryRecord recording{directory.filePath(QStringLiteral("retained.snowrec")),
                                    directory.filePath(QStringLiteral("output.mp4")),
                                    {}};
+    const auto markerDir = QFileInfo(marker).absoluteDir();
+    const auto a = markerDir.filePath(QStringLiteral("recording-recovery-a.json"));
+    const auto b = markerDir.filePath(QStringLiteral("recording-recovery-b.json"));
+    require(recordingRecoveryMarkers({}).isEmpty() && saveRecovery(b, recording) &&
+                saveRecovery(a, recording) &&
+                recordingRecoveryMarkers(markerDir.path()) == QStringList{a, b},
+            "discovery finds sorted background markers when no foreground marker exists");
     require(saveRecovery(marker, recording), "publish recovery pointer atomically");
+    require(recordingRecoveryMarkers(markerDir.path()) == QStringList{marker, a, b},
+            "the legacy foreground marker is offered first");
     QFile source(recording.sourcePath);
     require(source.open(QIODevice::WriteOnly), "create retained recording fixture");
     source.write("finalized recording fixture");

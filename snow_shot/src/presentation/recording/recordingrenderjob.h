@@ -2,10 +2,8 @@
 #define SNOW_SHOT_RECORDINGRENDERJOB_H
 
 #include "snow_recording.h"
-#include <QJsonObject>
-#include <QObject>
+#include "recordingexporttask.h"
 #include <QRect>
-#include <functional>
 #include <memory>
 
 class QScreen;
@@ -13,34 +11,37 @@ class QWidget;
 
 // Owns one immutable source and its serial render attempts independently of the
 // recording selection windows. All potentially blocking native disposal is off-thread.
-class RecordingRenderJob final : public QObject {
+class RecordingRenderJob final : public RecordingExportTask {
   public:
-    enum class Outcome { Succeeded, UsedOriginal, Kept, Discarded };
-    enum class FailurePolicy { AwaitDecision, KeepSource };
-    RecordingRenderJob(SnowRecordingSource* source, bool showDialog, QScreen* screen,
-                       QObject* parent, const QRect& anchorGeometry = {},
-                       QWidget* windowOwner = nullptr, bool originalAvailable = false);
+    // Acquire the file reservation as soon as native finalization returns, before GUI handoff.
+    struct DeferredSource {
+        explicit DeferredSource(SnowRecordingSource* source, bool readOnly = false);
+        snow_shot::presentation::recording::RecordingPathLease lease;
+        std::unique_ptr<SnowRecordingSource, decltype(&snow_recording_source_destroy)> handle;
+        QString path;
+    };
+    RecordingRenderJob(DeferredSource source, bool showDialog, QScreen* screen, QObject* parent,
+                       const QRect& anchorGeometry = {});
+    struct Mp4Upgrade {
+        QString path;
+        SnowRecordingClipOptions capture;
+        uint32_t preset;
+    };
+    RecordingRenderJob(Mp4Upgrade upgrade, bool showDialog, QScreen* screen, QObject* parent,
+                       const QRect& anchorGeometry);
     ~RecordingRenderJob() override;
-    void start();
-    // Detach before the recording area is hidden or destroyed, preserving the job's UI.
-    void detachWindowOwner();
-    void setFailurePolicy(FailurePolicy policy);
+    void setFailurePolicy(FailurePolicy policy) override;
     // Retain native work until process exit; terminal shutdown must not cancel or join it.
-    void prepareForSessionEnd();
-    bool cancel();
-    bool retry();
-    bool useOriginalRecording();
-    bool release(bool discard);
-    [[nodiscard]] QJsonObject state() const;
-    [[nodiscard]] QString sourcePath() const;
-    [[nodiscard]] QString error() const;
-    std::function<void()> changed;
-    std::function<void(Outcome)> finished;
-
-  protected:
-    bool eventFilter(QObject* watched, QEvent* event) override;
+    void prepareForSessionEnd() override;
+    bool cancel() override;
+    bool retry() override;
+    bool useOriginalRecording() override;
+    bool release(bool discard) override;
+    [[nodiscard]] RecordingExportState state() const override;
 
   private:
+    void showQueued() override;
+    void begin(bool wasQueued) override;
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };

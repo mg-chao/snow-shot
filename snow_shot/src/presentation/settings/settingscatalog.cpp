@@ -2558,8 +2558,7 @@ SettingsItemDefinition screenRecordingAutoExitAfterRecordingEndsItem() {
     return switchItem(
         QStringLiteral("screen-recording.auto-exit-after-recording-ends"),
         QT_TRANSLATE_NOOP("SettingsCatalog", "Auto exit after recording ends"),
-        QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Automatically exit screen recording after the recording is saved"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Close the recording controls when export starts"),
         QStringLiteral("screen_recording/auto_exit_after_recording_ends"),
         SettingsSwitchBinding::ScreenRecordingAutoExitAfterRecordingEnds);
 }

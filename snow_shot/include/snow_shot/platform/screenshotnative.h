@@ -21,6 +21,7 @@ void configureRadialMenuWindow(QWidget* widget);
 void configureGlobalCanvasWindow(QWidget* widget);
 void configureScreenRecordingAreaWindow(QWidget* widget);
 void configureScreenRecordingToolbarWindow(QWidget* widget);
+void configureScreenRecordingRenderWindow(QWidget* widget);
 void configureScreenshotRecognitionWindow(QWidget* widget);
 // Order an already-visible passive tool without activating the application or changing levels.
 [[nodiscard]] bool stackScreenshotWindowBelow(QWidget* widget, QWidget* sibling);

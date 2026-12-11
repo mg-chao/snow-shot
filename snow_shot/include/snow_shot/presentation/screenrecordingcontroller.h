@@ -38,12 +38,13 @@ class ScreenRecordingController final : public QObject {
     bool isOpen() const;
     bool isRecording() const;
     [[nodiscard]] bool blocksMemoryTrimming() const;
+    [[nodiscard]] bool hasPendingExports() const;
     void startRecording();
     void stopRecordingAndCopy();
     void openRecordingFolder();
     // Terminal session shutdown: preserve media without dialogs or an event loop.
     void prepareForSessionEnd(int timeoutMs);
-    void offerRecordingRecovery();
+    void offerRecordingRecovery(const QStringList& markers);
     // The same recording lifecycle as the UI, with per-session options that do not
     // overwrite user preferences. Errors are reported in state instead of modal dialogs.
     [[nodiscard]] QJsonObject automationState() const;
@@ -51,17 +52,20 @@ class ScreenRecordingController final : public QObject {
                                        QString* error);
     [[nodiscard]] bool controlAutomation(const QString& action, const QJsonObject& payload,
                                          QString* error);
-    void detachAutomation();
+    bool controlExportTask(const QString& taskId, const QString& action);
+    void detachAutomation(const QString& recordingId = {});
 #ifdef SNOW_SHOT_TEST_HOOKS
     void setCaptureExclusionSetterForTests(std::function<bool(QWidget*, bool)> setter);
     void setFollowClockForTests(std::function<std::chrono::steady_clock::time_point()> clock);
     void pollCaptureViewportForTests();
-    void offerRecordingRecoveryForTests(const QString& marker);
+    void setRecoveryDirectoryForTests(const QString& directory);
 #endif
 
   signals:
     void captureActivityChanged(bool active);
     void finalized();
+    void exportTaskChanged(const QJsonObject& state, bool terminal);
+    void newRecordingRequested();
     void exportNotificationRequested(const QString& path);
 
   private:

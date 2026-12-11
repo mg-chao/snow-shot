@@ -2247,6 +2247,9 @@ set(PROJECT_CXX_SOURCES
     src/presentation/recording/recordingtrimtoolbar.cpp
     src/presentation/recording/recordingexportprofile.cpp
     src/presentation/recording/recordingtrimsession.cpp
+    src/presentation/recording/recordingclipexportjob.cpp
+    src/presentation/recording/recordingexportcoordinator.cpp
+    src/presentation/recording/recordingexporttask.cpp
     src/presentation/recording/recordingrenderdialog.cpp
     src/presentation/recording/recordingrenderdialog.h
     src/presentation/recording/recordingrenderjob.cpp
@@ -9225,6 +9228,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/recording/recordingtrimtoolbar.cpp
         src/presentation/recording/recordingexportprofile.cpp
         src/presentation/recording/recordingtrimsession.cpp
+        src/presentation/recording/recordingclipexportjob.cpp
+        src/presentation/recording/recordingexportcoordinator.cpp
+        src/presentation/recording/recordingexporttask.cpp
         src/presentation/recording/recordingrenderdialog.cpp
         src/presentation/recording/recordingrenderdialog.h
         src/presentation/recording/recordingrenderjob.cpp
@@ -9416,6 +9422,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         set_tests_properties(snow-shot-macos-recording-save-panel-tests PROPERTIES
             LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 30)
     endif()
+    add_test(NAME snow-shot-recording-background-exports-tests
+        COMMAND snow-shot-screen-recording-controller-tests --background-exports-only -platform offscreen)
+    set_tests_properties(snow-shot-recording-background-exports-tests PROPERTIES LABELS "unit" TIMEOUT 60)
     add_test(NAME snow-shot-recording-export-naming-tests
         COMMAND snow-shot-screen-recording-controller-tests --export-naming-only -platform offscreen)
     set_tests_properties(snow-shot-recording-export-naming-tests PROPERTIES LABELS "unit" TIMEOUT 60)
@@ -10249,9 +10258,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     endif()
     add_test(NAME snow-shot-mcp-history-transient-tests
         COMMAND snow-shot-screenshot-history-tests --mcp-transient-only -platform offscreen)
+    add_test(NAME snow-shot-mcp-recording-artifact-tests COMMAND snow-shot-mcp-document-tests --recording-artifact-only)
     add_test(NAME snow-shot-mcp-recording-tests COMMAND snow-shot-screen-recording-controller-tests --automation-only)
     add_test(NAME snow-shot-mcp-pinned-tests COMMAND snow-shot-pinned-window-tests --automation-only)
-    set_tests_properties(snow-shot-mcp-document-tests snow-shot-mcp-application-tests snow-shot-mcp-recording-tests
+    set_tests_properties(snow-shot-mcp-document-tests snow-shot-mcp-application-tests snow-shot-mcp-recording-tests snow-shot-mcp-recording-artifact-tests
         snow-shot-mcp-pinned-tests snow-shot-mcp-history-transient-tests PROPERTIES TIMEOUT 120 LABELS unit
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
