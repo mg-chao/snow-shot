@@ -27,6 +27,20 @@ struct RecoveryRecord {
     bool operator==(const RecoveryRecord&) const = default;
 };
 
+inline QStringList recordingRecoveryMarkers(const QString& directory) {
+    if (directory.isEmpty())
+        return {};
+    const QDir dir(directory);
+    QStringList markers;
+    const auto legacy = dir.filePath(QStringLiteral("recording-recovery.json"));
+    if (QFileInfo(legacy).isFile())
+        markers.append(legacy);
+    for (const auto& name :
+         dir.entryList({QStringLiteral("recording-recovery-*.json")}, QDir::Files, QDir::Name))
+        markers.append(dir.filePath(name));
+    return markers;
+}
+
 inline QString recoveryDirectory(const RecoveryRecord& record) {
     const QString path = record.outputPath.isEmpty() ? record.sourcePath : record.outputPath;
     return path.isEmpty() ? QString() : QFileInfo(path).absolutePath();

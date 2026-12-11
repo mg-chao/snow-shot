@@ -81,6 +81,10 @@
             <translation>Keep source files</translation>
         </message>
         <message>
+            <source>Minimize</source>
+            <translation>Minimize</translation>
+        </message>
+        <message>
             <source>Original recording:
 %1</source>
             <translation>Original recording:
@@ -125,6 +129,10 @@
             <translation>The original recording changed or is no longer available</translation>
         </message>
         <message>
+            <source>This file is in use by another export</source>
+            <translation>This file is in use by another export</translation>
+        </message>
+        <message>
             <source>Unable to export the recording with the selected preset</source>
             <translation>Unable to export the recording with the selected preset</translation>
         </message>
@@ -139,6 +147,10 @@
         <message>
             <source>Use original recording</source>
             <translation>Use original recording</translation>
+        </message>
+        <message>
+            <source>Waiting to render...</source>
+            <translation>Waiting to render...</translation>
         </message>
     </context>
     <context>
@@ -199,8 +211,12 @@
             <translation>Save to file</translation>
         </message>
         <message>
-            <source>Unable to export recording: %1</source>
-            <translation>Unable to export recording: %1</translation>
+            <source>This file is in use by another export</source>
+            <translation>This file is in use by another export</translation>
+        </message>
+        <message>
+            <source>Unable to create an export file</source>
+            <translation>Unable to create an export file</translation>
         </message>
         <message>
             <source>Unable to preview recording: %1</source>

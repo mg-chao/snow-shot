@@ -8,6 +8,7 @@
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/presentation/screenshotcursorimagesource.h"
 #include "../pinned/screenshotclipboardplacementgeometry.h"
+#include "../recording/recordingrecovery.h"
 #include "snow_shot/presentation/screenshotstylebinding.h"
 #include "snow_shot/presentation/screenshotqrcontroller.h"
 #include "snow_shot/presentation/screenshotencodingsettings.h"
@@ -1824,6 +1825,9 @@ bool ScreenshotController::Impl::ensureRecordingFeature() {
     }
     const QScopedValueRollback<bool> constructingGuard(m_constructingRecordingFeature, true);
     m_screenRecordingController = std::make_unique<ScreenRecordingController>(&owner);
+    QObject::connect(m_screenRecordingController.get(),
+                     &ScreenRecordingController::newRecordingRequested, &owner,
+                     &ScreenshotController::captureAndStartScreenRecording);
     QObject::connect(m_screenRecordingController.get(),
                      &ScreenRecordingController::exportNotificationRequested, &owner,
                      &ScreenshotController::recordingExportNotificationRequested);
@@ -7705,7 +7709,8 @@ bool ScreenshotController::blocksApplicationUpdate(bool includeCaptureSuspension
            ScreenshotExportCoordinator::shared().pendingJobCount() > 0 ||
            (m_impl->m_screenRecordingController != nullptr &&
             (m_impl->m_screenRecordingController->isOpen() ||
-             m_impl->m_screenRecordingController->isRecording()));
+             m_impl->m_screenRecordingController->isRecording() ||
+             m_impl->m_screenRecordingController->hasPendingExports()));
 }
 
 bool ScreenshotController::blocksMemoryTrimming(bool includeCaptureSuspension) const {
@@ -8002,12 +8007,10 @@ void ScreenshotController::prepareForSessionEnd(int timeoutMs) {
 }
 
 void ScreenshotController::offerRecordingRecovery() {
-    const auto directory = snow_shot::app::distribution::writableDataDirectory();
-    if (directory.isEmpty() ||
-        !QFileInfo::exists(QDir(directory).filePath(QStringLiteral("recording-recovery.json"))))
-        return;
-    if (m_impl->ensureRecordingFeature())
-        m_impl->m_screenRecordingController->offerRecordingRecovery();
+    const auto markers = snow_shot::presentation::recording::recordingRecoveryMarkers(
+        snow_shot::app::distribution::writableDataDirectory());
+    if (!markers.isEmpty() && m_impl->ensureRecordingFeature())
+        m_impl->m_screenRecordingController->offerRecordingRecovery(markers);
 }
 
 void ScreenshotController::captureAndStartScreenRecording() {

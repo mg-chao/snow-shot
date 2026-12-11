@@ -723,6 +723,11 @@ void configureScreenRecordingToolbarWindow(QWidget* widget) {
     registerScreenshotLayer(widget, kToolbarLayer, CaptureFamily::Recording);
 }
 
+void configureScreenRecordingRenderWindow(QWidget* widget) {
+    // A background export has no transient owner to inherit the recording window level from.
+    registerScreenshotLayer(widget, kPopupLayer, CaptureFamily::Recording);
+}
+
 void configureScreenshotRecognitionWindow(QWidget* widget) {
     macos::configureWindowCursorUpdates(widget);
     registerScreenshotLayer(widget, kRecognitionLayer);

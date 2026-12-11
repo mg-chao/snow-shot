@@ -2507,7 +2507,10 @@ void AdModal::ensureOverlay() {
 #endif
     overlay->setWindowTitle(windowTitle_.trimmed().isEmpty() ? tr("Modal")
                                                              : windowTitle_.trimmed());
-    overlay->setWindowIcon(windowIcon_);
+    // Leave QWidget's application icon inheritance in place until a window icon is supplied.
+    if (!windowIcon_.isNull()) {
+      overlay->setWindowIcon(windowIcon_);
+    }
     overlay->setWindowManagementButtons(windowMinimizeButtonVisible_,
                                         windowMaximizeButtonVisible_ && windowResizable_);
     overlay->setWindowModeModality(windowModality_, ownerWindow_);

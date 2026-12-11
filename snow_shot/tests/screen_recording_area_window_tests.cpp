@@ -2301,10 +2301,19 @@ void trimmingFreezesSizeAndMakesThePreviewDraggable() {
     area.setTrimming(true);
     area.show();
     QCoreApplication::processEvents();
-    auto* handle = area.findChild<QWidget*>(QStringLiteral("screenRecordingRegionDragHandle"));
-    require(handle == nullptr || !handle->isVisible(),
-            "trim preview must not show the region drag handle");
-    const QSize original = area.recordingRegion().size();
+    auto* handle = area.findChild<RecordingRegionDragHandle*>(
+        QStringLiteral("screenRecordingRegionDragHandle"));
+    require(handle && handle->isVisible(), "trim preview must show the region drag handle");
+    const auto requireHandlePosition = [&] {
+        const QRectF selection = area.selectionRect();
+        const QRectF button = handle->geometry();
+        const QPointF gap = selection.bottomRight() - button.bottomRight();
+        require(selection.contains(button) && gap.x() < button.width() / 2 &&
+                    gap.y() < button.height() / 2 &&
+                    area.childAt(handle->geometry().center()) == handle,
+                "the move button must be a mouse target at the bottom-right of the preview");
+    };
+    requireHandlePosition();
     const QSize windowSize = area.size();
     area.resize(windowSize + QSize(50, 50));
     require(area.size() == windowSize && area.minimumSize() == area.maximumSize(),
@@ -2321,14 +2330,38 @@ void trimmingFreezesSizeAndMakesThePreviewDraggable() {
 #endif
     require(ScreenRecordingAreaWindowTestAccess::inputRegion(area) == QRegion(area.rect()),
             "preview owns its whole area for dragging");
+    require(!ScreenRecordingAreaWindowTestAccess::observing(area),
+            "trim preview does not need a mouse observer");
     for (auto point : {area.rect().topLeft(), area.rect().bottomRight(), area.rect().center()})
         require(!ScreenRecordingAreaWindowTestAccess::edges(area, point),
                 "trim preview has no resize hit targets");
-    const QPoint from = area.recordingRegion().center();
-    ScreenRecordingAreaWindowTestAccess::beginDrag(area, from, {});
-    ScreenRecordingAreaWindowTestAccess::drag(area, from + QPoint(30, 20));
-    ScreenRecordingAreaWindowTestAccess::finish(area);
-    require(area.recordingRegion().size() == original, "preview dragging preserves its size");
+    const auto send = [](QWidget& target, QEvent::Type type, QPoint global, Qt::MouseButton changed,
+                         Qt::MouseButtons held) {
+        const QPoint local = target.mapFromGlobal(global);
+        QMouseEvent event(type, local, local, global, changed, held, Qt::NoModifier);
+        QCoreApplication::sendEvent(&target, &event);
+    };
+    const QPoint offset(24, 16);
+#ifdef Q_OS_MACOS
+    const QPoint delta = offset;
+#else
+    const QPoint delta = (QPointF(offset) * area.devicePixelRatioF()).toPoint();
+#endif
+    for (QWidget* target : {static_cast<QWidget*>(handle), static_cast<QWidget*>(&area)}) {
+        const QRect original = area.recordingRegion();
+        const QPoint start = target->mapToGlobal(target->rect().center());
+        send(*target, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+        require(area.regionInteractionActive() && QWidget::mouseGrabber() == target,
+                "both the handle and the preview surface must capture their own drags");
+        send(*target, QEvent::MouseMove, start + offset, Qt::NoButton, Qt::LeftButton);
+        require(area.recordingRegion() == original.translated(delta),
+                "dragging must move the preview without changing its size");
+        send(*target, QEvent::MouseButtonRelease, start + offset, Qt::LeftButton, Qt::NoButton);
+        require(!area.regionInteractionActive() && QWidget::mouseGrabber() != target &&
+                    area.recordingRegion() == original.translated(delta),
+                "releasing the drag must commit the preview position and release capture");
+        requireHandlePosition();
+    }
     require(!area.canvas()->isVisible(), "drawing surface is hidden during preview");
     QImage frame(32, 24, QImage::Format_RGBA8888);
     frame.fill(Qt::red);
@@ -2337,15 +2370,17 @@ void trimmingFreezesSizeAndMakesThePreviewDraggable() {
             "preview frame paints inside the recording area");
     area.setInputMode(ScreenRecordingAreaWindow::InputMode::RegionEditing);
     area.setTrimming(false);
-    handle = area.findChild<QWidget*>(QStringLiteral("screenRecordingRegionDragHandle"));
-    require(handle != nullptr && handle->isVisible(),
-            "leaving trim preview restores the region editing drag handle");
+    require(handle->isVisible() && ScreenRecordingAreaWindowTestAccess::observing(area),
+            "leaving trim preview restores regular region input routing");
     area.setTrimming(true);
-    require(!handle->isVisible(), "entering trim preview hides an existing region drag handle");
+    require(handle->isVisible() && !ScreenRecordingAreaWindowTestAccess::observing(area),
+            "entering trim preview keeps the handle and retires the observer");
     area.hide();
     area.show();
     QCoreApplication::processEvents();
-    require(!handle->isVisible(), "showing trim preview again must keep the drag handle hidden");
+    require(handle->isVisible(), "showing the trim preview again must restore the handle");
+    area.setAudioOnly(true);
+    require(!handle->isVisible(), "audio-only trim must hide the region drag handle");
 }
 
 namespace {

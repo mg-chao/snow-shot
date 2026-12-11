@@ -2118,10 +2118,6 @@
             <translation>Автоматически отключать при наличии активного полноэкранного окна</translation>
         </message>
         <message>
-            <source>Automatically exit screen recording after the recording is saved</source>
-            <translation>Автоматически выходить из записи экрана после сохранения записи</translation>
-        </message>
-        <message>
             <source>Automatically select newly created elements</source>
             <translation>Автоматически выбирать только что созданные элементы</translation>
         </message>
@@ -2576,6 +2572,10 @@
         <message>
             <source>Close other windows</source>
             <translation>Закрыть другие окна</translation>
+        </message>
+        <message>
+            <source>Close the recording controls when export starts</source>
+            <translation>Закрывать панель управления записью при начале экспорта</translation>
         </message>
         <message>
             <source>Close window</source>

@@ -593,7 +593,7 @@ void ScreenRecordingAreaWindow::layoutRegionDragHandle() {
                              .intersected(rect());
     const bool editable =
         regionEditingEnabled() && isVisible() && m_recordingRegion.isValid() && !bounds.isEmpty();
-    if (m_trimming || !editable) {
+    if (!editable) {
         if (m_regionDragHandle)
             m_regionDragHandle->hide();
         m_regionInputRouter.reset();
@@ -624,6 +624,11 @@ void ScreenRecordingAreaWindow::layoutRegionDragHandle() {
     m_regionDragHandle->raise();
     // Webcam controls take priority where the two controls overlap in a small region.
     layoutWebcamControl();
+    // Trim previews already accept input across the whole window.
+    if (m_trimming) {
+        m_regionInputRouter.reset();
+        return;
+    }
     if (!m_regionInputRouter) {
         m_regionInputRouter = std::make_unique<RecordingRegionInputRouter>(
             [this](const QPoint& point) { updateNativeMouseRouting(point); });

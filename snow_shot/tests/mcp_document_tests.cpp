@@ -1,4 +1,5 @@
 #include "snow_shot/app/mcp/mcpdocumentservice.h"
+#include "snow_shot/presentation/screenshotexportcoordinator.h"
 #include "image_orientation_fixture.h"
 #include "legacy_thumbnail_test_support.h"
 #include "snow_shot/app/mcp/mcpjobregistry.h"
@@ -41,6 +42,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <utility>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -2969,6 +2971,50 @@ void eraserDocuments(const QString& directory) {
     service.shutdown();
 }
 
+void queuedFileArtifactRetainsPublishedFile(const QString& directory) {
+    McpDocumentService service({});
+    const auto path = QDir(directory).filePath(QStringLiteral("shared-output.mp4"));
+    const auto publish = [&](const QByteArray& bytes) {
+        QSaveFile output(path);
+        require(output.open(QIODevice::WriteOnly) && output.write(bytes) == bytes.size() &&
+                    output.commit(),
+                "an export can atomically replace a completed destination");
+    };
+    const QByteArray original("first export");
+    publish(original);
+
+    // Reserve the coordinator's worker budget so the file snapshot starts only
+    // after another export has committed to the same destination.
+    QSemaphore release;
+    auto blocker = ScreenshotExportCoordinator::shared().submit(
+        &service, ScreenshotExportCoordinator::Priority::Foreground,
+        [&](const ScreenshotExportCancellation&) {
+            release.acquire();
+            return ScreenshotExportTaskResult{};
+        },
+        [](auto) {}, std::numeric_limits<qint64>::max());
+    require(blocker.isValid(), "hold the artifact worker queue");
+    std::optional<QJsonObject> artifact;
+    service.storeFileArtifact(
+        1, path, QStringLiteral("video/mp4"), [&](auto result, QString error) {
+            require(error.isEmpty(), "snapshot the previously published file");
+            artifact = std::move(result);
+        });
+    publish("next export");
+    release.release();
+    QElapsedTimer wait;
+    wait.start();
+    while (!artifact && wait.elapsed() < 5000) {
+        QCoreApplication::processEvents();
+        QThread::msleep(1);
+    }
+    require(artifact &&
+                artifact->value(QStringLiteral("sha256")).toString() ==
+                    QString::fromLatin1(
+                        QCryptographicHash::hash(original, QCryptographicHash::Sha256).toHex()),
+            "the earlier task owns the bytes that were published at its completion");
+}
+
 void documents(const QString& directory) {
     QImage image(80, 60, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::white);
@@ -3361,6 +3407,11 @@ int main(int argc, char** argv) {
         const int result = serve(application, application.arguments().at(serveIndex + 1));
         snow_shot::storage::ApplicationStorage::instance().shutdown();
         return result;
+    }
+    if (application.arguments().contains(QStringLiteral("--recording-artifact-only"))) {
+        queuedFileArtifactRetainsPublishedFile(temporary.path());
+        snow_shot::storage::ApplicationStorage::instance().shutdown();
+        return 0;
     }
     if (application.arguments().contains(QStringLiteral("--compaction-only"))) {
         compactedDocumentsKeepEditingCoordinates(temporary.path());

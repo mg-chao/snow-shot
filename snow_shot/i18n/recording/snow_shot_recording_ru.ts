@@ -81,6 +81,10 @@
             <translation>Сохранить исходные файлы</translation>
         </message>
         <message>
+            <source>Minimize</source>
+            <translation>Свернуть</translation>
+        </message>
+        <message>
             <source>Original recording:
 %1</source>
             <translation>Исходная запись:
@@ -125,6 +129,10 @@
             <translation>Исходная запись изменилась или больше недоступна</translation>
         </message>
         <message>
+            <source>This file is in use by another export</source>
+            <translation>Этот файл занят другой задачей экспорта</translation>
+        </message>
+        <message>
             <source>Unable to export the recording with the selected preset</source>
             <translation>Не удалось экспортировать запись с выбранным пресетом</translation>
         </message>
@@ -139,6 +147,10 @@
         <message>
             <source>Use original recording</source>
             <translation>Использовать исходную запись</translation>
+        </message>
+        <message>
+            <source>Waiting to render...</source>
+            <translation>Ожидание отрисовки…</translation>
         </message>
     </context>
     <context>
@@ -199,8 +211,12 @@
             <translation>Сохранить в файл</translation>
         </message>
         <message>
-            <source>Unable to export recording: %1</source>
-            <translation>Не удалось экспортировать запись: %1</translation>
+            <source>This file is in use by another export</source>
+            <translation>Этот файл занят другой задачей экспорта</translation>
+        </message>
+        <message>
+            <source>Unable to create an export file</source>
+            <translation>Не удалось создать файл для экспорта</translation>
         </message>
         <message>
             <source>Unable to preview recording: %1</source>

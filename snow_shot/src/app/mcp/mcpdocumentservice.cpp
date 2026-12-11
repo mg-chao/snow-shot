@@ -13,6 +13,7 @@
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/image/screenshotlayoutcompaction.h"
 #include "snow_shot/presentation/screenshotexportartifact.h"
+#include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
@@ -35,6 +36,10 @@
 #include <QThread>
 #include <QTimer>
 #include <QTemporaryDir>
+#ifdef Q_OS_WIN
+#include <filesystem>
+#include "snow_shot/platform/windows/extendedfilepath.h"
+#endif
 #include <QDir>
 #include <QMutex>
 #include <QScopeGuard>
@@ -48,6 +53,35 @@
 
 namespace snow_shot::app::mcp {
 namespace {
+// The directory outlives the reader. Windows can refuse to replace a file whose
+// destination name is open, even when the handle allows delete sharing.
+struct ArtifactInput {
+    std::shared_ptr<QTemporaryDir> aliasDirectory;
+    std::shared_ptr<QFile> reader;
+};
+
+ArtifactInput openArtifactInput(const QFileInfo& source) {
+    ArtifactInput input;
+    auto path = source.absoluteFilePath();
+#ifdef Q_OS_WIN
+    auto directory = std::make_shared<QTemporaryDir>(
+        source.absoluteDir().filePath(QStringLiteral(".snow-shot-artifact-XXXXXX")));
+    if (directory->isValid()) {
+        const auto alias = directory->filePath(QStringLiteral("published"));
+        std::error_code error;
+        std::filesystem::create_hard_link(
+            snow_shot::platform::windows::extendedFilePath(path).toStdWString(),
+            snow_shot::platform::windows::extendedFilePath(alias).toStdWString(), error);
+        if (!error) {
+            input.aliasDirectory = std::move(directory);
+            path = alias;
+        }
+    }
+#endif
+    input.reader = ScreenshotImageFileService::openExportReader(path);
+    return input;
+}
+
 class NativeDocumentClipboard final : public McpDocumentService::Clipboard {
   public:
     Cancel publishImage(QObject* receiver, ScreenshotClipboardPayload payload,
@@ -2451,6 +2485,14 @@ void McpDocumentService::storeFileArtifact(quint64 owner, const QString& sourceP
         completion({}, QStringLiteral("capacity_exceeded"));
         return;
     }
+    // Open the published identity now. A later Save can atomically replace this path
+    // before the background snapshot worker gets a scheduling slot.
+    const auto input = openArtifactInput(source);
+    if (!input.reader || input.reader->size() != size) {
+        completion({}, QStringLiteral("file_unavailable"));
+        return;
+    }
+    const auto modified = input.reader->fileTime(QFileDevice::FileModificationTime);
     const auto canceled = s.token(owner);
     const auto retained = std::make_shared<std::shared_ptr<QTemporaryDir>>();
     const auto hash = std::make_shared<QString>();
@@ -2494,13 +2536,12 @@ void McpDocumentService::storeFileArtifact(quint64 owner, const QString& sourceP
     };
     const auto handle = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Background,
-        [source, size, canceled, retained, hash](const ScreenshotExportCancellation& cancellation) {
+        [input, modified, size, canceled, retained,
+         hash](const ScreenshotExportCancellation& cancellation) {
             auto temporary = std::make_shared<QTemporaryDir>(
                 QDir::tempPath() + QStringLiteral("/snow-shot-mcp-artifact-XXXXXX"));
-            QFile input(source.absoluteFilePath());
             QFile output(temporary->filePath(QStringLiteral("content")));
-            if (!temporary->isValid() || !input.open(QIODevice::ReadOnly) || input.size() != size ||
-                !output.open(QIODevice::WriteOnly))
+            if (!temporary->isValid() || !output.open(QIODevice::WriteOnly))
                 return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
                                                            QStringLiteral("file_unavailable"));
             QCryptographicHash digest(QCryptographicHash::Sha256);
@@ -2509,15 +2550,15 @@ void McpDocumentService::storeFileArtifact(quint64 owner, const QString& sourceP
                 if (canceled->load() || cancellation.isCancellationRequested())
                     return ScreenshotExportTaskResult::failure(
                         ScreenshotExportFailureStage::Cancelled, QStringLiteral("canceled"));
-                const auto bytes = input.read(std::min<qint64>(1024 * 1024, size - copied));
+                const auto bytes = input.reader->read(std::min<qint64>(1024 * 1024, size - copied));
                 if (bytes.isEmpty() || output.write(bytes) != bytes.size())
                     return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
                                                                QStringLiteral("copy_failed"));
                 digest.addData(bytes);
                 copied += bytes.size();
             }
-            if (!output.flush() ||
-                QFileInfo(source.absoluteFilePath()).lastModified() != source.lastModified())
+            if (!output.flush() || input.reader->size() != size ||
+                input.reader->fileTime(QFileDevice::FileModificationTime) != modified)
                 return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::File,
                                                            QStringLiteral("source_changed"));
             output.close();

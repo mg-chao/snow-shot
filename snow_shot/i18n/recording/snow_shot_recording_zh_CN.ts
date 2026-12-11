@@ -81,6 +81,10 @@
             <translation>保留源文件</translation>
         </message>
         <message>
+            <source>Minimize</source>
+            <translation>最小化</translation>
+        </message>
+        <message>
             <source>Original recording:
 %1</source>
             <translation>原始录制文件：
@@ -125,6 +129,10 @@
             <translation>原始录制文件已更改或无法访问</translation>
         </message>
         <message>
+            <source>This file is in use by another export</source>
+            <translation>另一个导出任务正在使用此文件</translation>
+        </message>
+        <message>
             <source>Unable to export the recording with the selected preset</source>
             <translation>无法使用所选预设导出录屏</translation>
         </message>
@@ -139,6 +147,10 @@
         <message>
             <source>Use original recording</source>
             <translation>使用原始录制文件</translation>
+        </message>
+        <message>
+            <source>Waiting to render...</source>
+            <translation>等待渲染...</translation>
         </message>
     </context>
     <context>
@@ -199,8 +211,12 @@
             <translation>保存到文件</translation>
         </message>
         <message>
-            <source>Unable to export recording: %1</source>
-            <translation>无法导出录制：%1</translation>
+            <source>This file is in use by another export</source>
+            <translation>另一个导出任务正在使用此文件</translation>
+        </message>
+        <message>
+            <source>Unable to create an export file</source>
+            <translation>无法创建导出文件</translation>
         </message>
         <message>
             <source>Unable to preview recording: %1</source>
