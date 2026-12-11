@@ -1,6 +1,4 @@
 #include "recordingrenderdialog.h"
-#include "icon_renderer.h"
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/presentation/components/modalwindow.h"
 #ifdef Q_OS_MACOS
 #include "snow_shot/platform/screenshotnative.h"
@@ -29,8 +27,6 @@ RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
     modal->setWindowAlwaysOnTop(true);
     modal->setWindowTaskbarVisible(true);
     modal->setWindowMinimizeButtonVisible(true);
-    modal->setWindowIcon(
-        adqt::icons::makeIcon(snow_shot::presentation::icons::custom::app::ApplicationIcon()));
 #ifdef Q_OS_MACOS
     connect(modal, &AdModal::openChanged, this, [this](bool open) {
         if (open)

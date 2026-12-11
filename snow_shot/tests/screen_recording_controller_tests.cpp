@@ -7236,6 +7236,12 @@ void recordingBackgroundExports(const QString& directory) {
         configureClipExport = {};
         recordingFileFixture = false;
     });
+#ifndef Q_OS_MACOS
+    const auto previousAppIcon = QApplication::windowIcon();
+    const auto restoreAppIcon = qScopeGuard([&] { QApplication::setWindowIcon(previousAppIcon); });
+    QApplication::setWindowIcon(
+        adqt::icons::makeIcon(snow_shot::presentation::icons::custom::app::ApplicationIcon()));
+#endif
     const QRect region(80, 80, 320, 240);
     ScreenRecordingController controller(testEffectsSource);
     QStringList notifications;
@@ -7265,12 +7271,10 @@ void recordingBackgroundExports(const QString& directory) {
         auto* bar = body->findChild<AdProgress*>(QStringLiteral("screenRecordingRenderProgress"));
         require(bar && bar->isVisible() && std::ranges::count_if(labels, &QWidget::isVisible) == 1,
                 "active export content shows the status line and progress bar");
-        const auto appIcon =
-            adqt::icons::makeIcon(snow_shot::presentation::icons::custom::app::ApplicationIcon());
-        const auto icon = modal->windowIcon();
-        require(!icon.isNull() && body->window()->windowIcon().cacheKey() == icon.cacheKey() &&
-                    icon.pixmap(32, 32).toImage() == appIcon.pixmap(32, 32).toImage(),
-                "the export window uses the Snow Shot application icon");
+        const auto icon = body->window()->windowIcon();
+        require(modal->windowIcon().isNull() &&
+                    icon.cacheKey() == QApplication::windowIcon().cacheKey(),
+                "the export window inherits the application icon");
     };
     requireRunningProgress(fullProgress);
     const auto requireTopmost = [](AdModal* modal) {
