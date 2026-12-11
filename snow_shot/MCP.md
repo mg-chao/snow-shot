@@ -173,11 +173,21 @@ permissions, and updates each have their own typed tools. Destructive mutations
 require the revision specified by their schema.
 
 For recording, read `snow_shot_recording_state`, start an explicit region and
-options, then retain the `recording_id` and revision for controls. Stop finalizes
-the file; a successful start does not mean a completed file exists. Recording
-supports pause/resume, annotation editing, undo/redo, copying and closing. Client
-disconnect finalizes owned recording work through the application's existing
-stop path.
+options, then retain the `recording_id` and revision for controls. Recording
+supports pause/resume, annotation editing, undo/redo, copying and closing.
+Stop finalizes the source and hands it to an export task. Once the capture state
+returns to `idle`, another recording can start while the previous export is busy.
+Disconnecting finalizes an owned capture through the application's existing stop path.
+
+An accepted export has a stable `task_id`. The recording state lists this connection's
+`export_tasks` across recordings. Pass a `task_id` to `snow_shot_recording_state`
+to read its progress, destination, error, available actions, and revision. To act on
+an older export, pass its `recording_id`, `task_id`, and task `expected_revision` to
+`snow_shot_recording_control`. When multiple exports accept the same action, the control
+call requires a task ID. Retry uses the submitted settings and destination.
+Live tasks and tasks awaiting a decision remain addressable. Terminal records are
+available for 15 minutes or until disconnect. Submitted exports continue on disconnect.
+
 Finalized recordings report `artifact_status: pending|ready|unavailable`. A ready
 descriptor provides the owned immutable file snapshot; inspect `artifact_error`
 when snapshot admission or copying fails.

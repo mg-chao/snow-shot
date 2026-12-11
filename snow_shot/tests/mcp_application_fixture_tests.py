@@ -245,26 +245,29 @@ def exercise_native_capture(client, directory):
         direct_save["result"]["finished"], direct_save
 
 
-def exercise_recording(client, directory):
+def exercise_recording(client, directory, bridge, descriptor):
     display = client.tool("snow_shot_app_displays")["result"]["displays"][0]
     bounds = display.get("physical_bounds", display["logical_bounds"])
     target = directory / "fixture-recording.mp4"
-    client.tool("snow_shot_recording_start", {
-        "region": [bounds[0] + 10, bounds[1] + 10, 160, 120],
-        "options": {"path": str(target), "format": "mp4", "frame_rate": 5,
-                    "clarity": "480p", "encoder": "h264", "encoding_preset": "ultrafast",
-                    "microphone": False, "system_audio": False, "show_cursor": False,
-                    "show_keyboard": False, "start_delay_seconds": 0}})
 
-    def state():
-        value = client.tool("snow_shot_recording_state")
+    def start(path, post_processing):
+        return client.tool("snow_shot_recording_start", {
+            "region": [bounds[0] + 10, bounds[1] + 10, 160, 120],
+            "options": {"path": str(path), "format": "mp4", "frame_rate": 5,
+                        "clarity": "480p", "encoder": "h264", "encoding_preset": "ultrafast",
+                        "microphone": False, "system_audio": False, "show_cursor": False,
+                        "show_keyboard": False, "start_delay_seconds": 0,
+                        "post_processing": post_processing}})
+
+    def state(task_id=None):
+        value = client.tool("snow_shot_recording_state", {"task_id": task_id} if task_id else {})
         assert not value["result"].get("error"), value
         return value
 
-    def wait_for(predicate):
+    def wait_for(predicate, task_id=None):
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
-            value = state()
+            value = state(task_id)
             if predicate(value["result"]):
                 return value
             time.sleep(.05)
@@ -276,6 +279,7 @@ def exercise_recording(client, directory):
             "recording_id": value["result"]["recording_id"],
             "expected_revision": value["revision"], "action": action, **arguments})
 
+    start(target, post_processing=True)
     wait_for(lambda value: value["state"] == "recording" and not value["busy"])
     # Recording, capture acquisition and background editing have distinct leases.
     captured = await_job(client, client.tool("snow_shot_document_open", {
@@ -289,12 +293,32 @@ def exercise_recording(client, directory):
         {"type": "rectangle", "bounds": [bounds[0] + 25, bounds[1] + 25, 30, 20]}]})
     control("resume")
     time.sleep(.35)
-    control("stop")
-    final = wait_for(lambda value: value["finalized"] and value.get("artifact_status") == "ready")
-    assert final["result"]["duration_ms"] > 0, final
+    stopped = control("stop")["result"]
+    task_id = stopped["task_id"]
+    recording_id = stopped["recording_id"]
+    wait_for(lambda value: value["state"] == "idle" and value.get("render_phase") != "preparing_source")
+    next_target = directory / "next-recording.mp4"
+    start(next_target, post_processing=False)
+    active = wait_for(lambda value: value["state"] == "recording" and not value["busy"])
+    assert active["result"]["recording_id"] != recording_id
+    assert task_id in {task["task_id"] for task in active["result"]["export_tasks"]}, active
+    task = wait_for(lambda value: value["finalized"] and value.get("artifact_status") == "ready", task_id)
+    assert task["result"]["recording_id"] == recording_id and task["result"]["render_duration_ms"] > 0
+    assert task["result"]["render_phase"] == "succeeded" and not task["result"]["available_actions"]
     assert target.is_file() and target.stat().st_size > 32
-    artifact = final["result"]["artifact"]
+    artifact = task["result"]["artifact"]
     assert artifact["mime_type"] == "video/mp4" and artifact["byte_count"] == target.stat().st_size
+    request = {"recording_id": recording_id, "task_id": task_id, "action": "retry",
+               "expected_revision": task["revision"]}
+    client.tool("snow_shot_recording_control", {**request, "expected_revision": 1}, error="stale_revision")
+    client.tool("snow_shot_recording_control", request, error="invalid_state")
+    other = Client(bridge, descriptor)
+    try:
+        assert other.tool("snow_shot_recording_state")["result"]["export_tasks"] == []
+        other.tool("snow_shot_recording_state", {"task_id": task_id}, error="task_not_found")
+        other.tool("snow_shot_recording_control", request, error="task_not_found")
+    finally:
+        other.close()
     expected = hashlib.sha256(target.read_bytes()).hexdigest()
     assert artifact["sha256"] == expected
     # The retained artifact must not change if the user's destination is replaced.
@@ -303,6 +327,11 @@ def exercise_recording(client, directory):
         "artifact_id": artifact["artifact_id"], "offset": 0, "max_bytes": 64}})
     assert not read.get("isError"), read
     assert read["structuredContent"]["result"]["sha256"] == expected
+    wait_for(lambda value: value["duration_ms"] > 0)
+    control("stop")
+    final = wait_for(lambda value: value["finalized"] and value.get("artifact_status") == "ready")
+    assert final["result"]["duration_ms"] > 0 and Path(final["result"]["path"]) == next_target, final
+    assert final["result"]["task_id"] != task_id and len(final["result"]["export_tasks"]) == 2
     control("close")
 
 
@@ -825,6 +854,8 @@ def main():
     parser.add_argument("bridge", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("application", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--platform", default="offscreen", choices=("offscreen", "windows", "cocoa"))
+    parser.add_argument("--recording-only", action="store_true",
+                        help="run only the native recording and export-task checks")
     parser.add_argument("--recording", action="store_true",
                         help="Also record a small native region with microphone and system audio disabled; requires a native platform")
     parser.add_argument("--native-capture", action="store_true",
@@ -837,7 +868,7 @@ def main():
     parser.add_argument("--animation-only", action="store_true",
                         help="Exercise only animated media imports, transforms, replacement and exports")
     args = parser.parse_args()
-    if (args.recording or args.native_capture) and args.platform == "offscreen":
+    if (args.recording or args.recording_only or args.native_capture) and args.platform == "offscreen":
         parser.error("native capture and recording require --platform windows or --platform cocoa")
     with LocalProvider() as provider, tempfile.TemporaryDirectory(prefix="snow-shot-mcp-app-") as temporary:
         directory = Path(temporary)
@@ -857,7 +888,9 @@ def main():
                                               (directory / "application.log").read_text(encoding="utf-8"))
                 client = Client(args.bridge, descriptor)
                 try:
-                    if args.pin_actions_only:
+                    if args.recording_only:
+                        report = {"domains": []}
+                    elif args.pin_actions_only:
                         report = exercise_pin_actions(client, directory)
                     elif args.animation_only:
                         report = exercise_animation(client, directory)
@@ -869,8 +902,8 @@ def main():
                     if args.native_capture:
                         exercise_native_capture(client, directory)
                         report["domains"].append("native_screenshot_render_save_and_direct_capture")
-                    if args.recording:
-                        exercise_recording(client, directory)
+                    if args.recording or args.recording_only:
+                        exercise_recording(client, directory, args.bridge, descriptor)
                         report["domains"].append("native_recording_finalized_immutable_artifact")
                         report["scope"] = "Isolated storage, local HTTP provider, native region recording; no audio or external providers"
                     if args.disable_mcp:

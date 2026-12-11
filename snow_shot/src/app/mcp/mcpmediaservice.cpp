@@ -2,6 +2,7 @@
 #include "snow_shot/app/mcp/mcpmediaservice.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
 #include "snow_shot/presentation/screenrecordingcontroller.h"
+#include "snow_shot/presentation/screenrecordingfolder.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
@@ -18,6 +19,8 @@
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QDir>
+#include "snow_shot/presentation/automationrevision.h"
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMimeData>
@@ -27,6 +30,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QUrl>
+#include <algorithm>
 #include <cmath>
 
 namespace snow_shot::app::mcp {
@@ -62,7 +66,10 @@ class McpMediaService::Impl {
     Impl(McpMediaService& owner, ScreenshotController& controller,
          presentation::PinnedWindowGroupManager& groups)
         : q(owner), controller(controller), groups(groups),
-          requests(owner, {8 * 1024 * 1024, false, 0}) {}
+          requests(owner, {8 * 1024 * 1024, false, 0}) {
+        exportExpiry.setInterval(30000);
+        QObject::connect(&exportExpiry, &QTimer::timeout, &owner, [this] { pruneExportTasks(); });
+    }
     McpMediaService& q;
     ScreenshotController& controller;
     presentation::PinnedWindowGroupManager& groups;
@@ -72,15 +79,13 @@ class McpMediaService::Impl {
     bool stopped = false;
     ArtifactWriter artifactWriter;
     FileArtifactWriter fileArtifactWriter;
-    struct RecordingArtifact {
-        QString recordingId;
-        QString path;
-        QString status;
-        QJsonObject descriptor;
-        QString error;
+    struct ExportTask {
+        quint64 owner = 0;
+        QJsonObject state;
+        qint64 expires = 0;
     };
-    QHash<quint64, RecordingArtifact> recordingArtifacts;
-    quint64 recordingArtifactRevision = 0;
+    QHash<QString, ExportTask> exportTasks;
+    QTimer exportExpiry;
     struct Version {
         QByteArray fingerprint;
         quint64 revision = 0;
@@ -160,17 +165,23 @@ class McpMediaService::Impl {
             cleanup.append([scope = std::move(*it)] { scope->cancelAll(); });
             it = clipboardScopes.erase(it);
         }
+        QSet<QString> recordings;
         if ((!owner || recordingOwner == *owner) && recordingOwner) {
-            cleanup.append([recorder = recording] {
-                if (recorder)
-                    recorder->detachAutomation();
-            });
+            recordings.insert(recordingId);
             recordingOwner = 0;
         }
-        if (owner ? recordingArtifacts.remove(*owner) : !recordingArtifacts.isEmpty())
-            ++recordingArtifactRevision;
-        if (!owner)
-            recordingArtifacts.clear();
+        for (auto it = exportTasks.begin(); it != exportTasks.end();) {
+            if (!owner || it->owner == *owner) {
+                recordings.insert(it->state.value(QStringLiteral("recording_id")).toString());
+                it = exportTasks.erase(it);
+            } else
+                ++it;
+        }
+        for (const auto& id : recordings)
+            cleanup.append([recorder = recording, id] {
+                if (recorder)
+                    recorder->detachAutomation(id);
+            });
         return cleanup;
     }
 
@@ -209,68 +220,138 @@ class McpMediaService::Impl {
             return;
         recording = controller.automationRecordingController();
         if (recording)
-            QObject::connect(recording, &ScreenRecordingController::finalized, &q, [this] {
-                if (!stopped && recordingOwner)
-                    static_cast<void>(recordingState(recordingOwner));
+            QObject::connect(recording, &ScreenRecordingController::exportTaskChanged, &q,
+                             [this](const auto& state) { observeExportTask(state); });
+    }
+
+    void pruneExportTasks() {
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        exportTasks.removeIf([now](const auto& entry) {
+            return entry.value().expires && entry.value().expires <= now;
+        });
+        if (std::none_of(exportTasks.cbegin(), exportTasks.cend(),
+                         [](const auto& task) { return task.expires != 0; }))
+            exportExpiry.stop();
+    }
+
+    void observeExportTask(const QJsonObject& state) {
+        const auto id = state.value(QStringLiteral("task_id")).toString();
+        auto found = exportTasks.find(id);
+        if (stopped || (found == exportTasks.end() &&
+                        (!recordingOwner ||
+                         state.value(QStringLiteral("recording_id")).toString() != recordingId)))
+            return;
+        if (found == exportTasks.end())
+            found = exportTasks.insert(id, {recordingOwner, {}, 0});
+        found->state = state;
+        const auto phase = state.value(QStringLiteral("render_phase")).toString();
+        if (phase != u"succeeded" && phase != u"failed" && phase != u"kept" &&
+            phase != u"discarded" && phase != u"canceled")
+            return;
+        found->expires = QDateTime::currentMSecsSinceEpoch() + 15 * 60 * 1000;
+        if (!exportExpiry.isActive())
+            exportExpiry.start();
+        if (!state.value(QStringLiteral("finalized")).toBool())
+            return;
+        found->state.insert(QStringLiteral("artifact_status"), fileArtifactWriter
+                                                                   ? QStringLiteral("pending")
+                                                                   : QStringLiteral("unavailable"));
+        if (!fileArtifactWriter) {
+            found->state.insert(QStringLiteral("artifact_error"), QStringLiteral("unavailable"));
+            return;
+        }
+        const auto format = state.value(QStringLiteral("format")).toString();
+        const auto mime = format == u"mp4"   ? QStringLiteral("video/mp4")
+                          : format == u"m4a" ? QStringLiteral("audio/mp4")
+                                             : QStringLiteral("image/") + format;
+        const QPointer<McpMediaService> guard(&q);
+        // The snapshot can still be reading the published path on volumes without
+        // hard links. Keep conflicting in-app Saves in their destination picker.
+        const auto path = state.value(QStringLiteral("path")).toString();
+        const auto readLease = presentation::recording::reserveRecordingPath(path, true);
+        fileArtifactWriter(
+            found->owner, path, mime,
+            [guard, id, readLease](QJsonObject descriptor, QString error) {
+                if (!guard || guard->m_impl->stopped)
+                    return;
+                auto& tasks = guard->m_impl->exportTasks;
+                auto task = tasks.find(id);
+                if (task == tasks.end())
+                    return;
+                auto& result = task->state;
+                result.insert(QStringLiteral("revision"),
+                              static_cast<qint64>(presentation::nextAutomationRevision()));
+                if (descriptor.isEmpty()) {
+                    result.insert(QStringLiteral("artifact_status"), QStringLiteral("unavailable"));
+                    result.insert(QStringLiteral("artifact_error"), std::move(error));
+                } else {
+                    result.insert(QStringLiteral("artifact_status"), QStringLiteral("ready"));
+                    result.insert(QStringLiteral("artifact"), std::move(descriptor));
+                }
             });
     }
-    QJsonObject recordingState(quint64 artifactOwner) {
+
+    QJsonObject taskState(quint64 owner, const QString& id) {
+        pruneExportTasks();
+        const auto it = exportTasks.constFind(id);
+        return it != exportTasks.cend() && it->owner == owner ? it->state : QJsonObject{};
+    }
+
+    QJsonObject recordingState(quint64 client) {
         ensureRecording();
+        pruneExportTasks();
         QJsonObject state = recording
                                 ? recording->automationState()
                                 : QJsonObject{{QStringLiteral("state"), QStringLiteral("idle")},
                                               {QStringLiteral("open"), false}};
-        if (state.value(QStringLiteral("open")).toBool() && recordingId.isEmpty())
-            recordingId = uuid();
-        if (!state.value(QStringLiteral("automated")).toBool())
+        const auto active = state.value(QStringLiteral("recording_id")).toString();
+        if (!state.value(QStringLiteral("automated")).toBool() ||
+            (!active.isEmpty() && active != recordingId))
             recordingOwner = 0;
+        if (!active.isEmpty())
+            recordingId = active;
+        else if (state.value(QStringLiteral("open")).toBool() && recordingId.isEmpty())
+            recordingId = uuid();
         state.insert(QStringLiteral("recording_id"), recordingId);
-        const auto path = state.value(QStringLiteral("path")).toString();
-        if (artifactOwner && state.value(QStringLiteral("finalized")).toBool() && !path.isEmpty()) {
-            auto& artifact = recordingArtifacts[artifactOwner];
-            if (artifact.recordingId != recordingId || artifact.path != path) {
-                artifact = {recordingId,
-                            path,
-                            fileArtifactWriter ? QStringLiteral("pending")
-                                               : QStringLiteral("unavailable"),
-                            {},
-                            fileArtifactWriter ? QString() : QStringLiteral("unavailable")};
-                ++recordingArtifactRevision;
-                if (fileArtifactWriter) {
-                    const auto format = state.value(QStringLiteral("format")).toString();
-                    const auto mime = format == QStringLiteral("mp4") ? QStringLiteral("video/mp4")
-                                      : format == QStringLiteral("m4a")
-                                          ? QStringLiteral("audio/mp4")
-                                          : QStringLiteral("image/") + format;
-                    const QPointer<McpMediaService> guard(&q);
-                    fileArtifactWriter(artifactOwner, path, mime,
-                                       [guard, artifactOwner, id = recordingId,
-                                        path](QJsonObject descriptor, QString error) {
-                                           if (!guard || guard->m_impl->stopped)
-                                               return;
-                                           auto& impl = *guard->m_impl;
-                                           auto found = impl.recordingArtifacts.find(artifactOwner);
-                                           if (found == impl.recordingArtifacts.end() ||
-                                               found->recordingId != id || found->path != path)
-                                               return;
-                                           found->status = descriptor.isEmpty()
-                                                               ? QStringLiteral("unavailable")
-                                                               : QStringLiteral("ready");
-                                           found->descriptor = std::move(descriptor);
-                                           found->error = std::move(error);
-                                           ++impl.recordingArtifactRevision;
-                                       });
-                }
+        QJsonArray list;
+        for (const auto& task : std::as_const(exportTasks)) {
+            if (task.owner != client)
+                continue;
+            const auto& value = task.state;
+            list.append(QJsonObject{
+                {QStringLiteral("task_id"), value.value(QStringLiteral("task_id"))},
+                {QStringLiteral("recording_id"), value.value(QStringLiteral("recording_id"))},
+                {QStringLiteral("render_phase"), value.value(QStringLiteral("render_phase"))}});
+            if (value.value(QStringLiteral("task_id")) == state.value(QStringLiteral("task_id"))) {
+                for (const auto& field :
+                     {QStringLiteral("artifact_status"), QStringLiteral("artifact"),
+                      QStringLiteral("artifact_error")})
+                    if (value.contains(field))
+                        state.insert(field, value.value(field));
+                state.insert(QStringLiteral("artifact_revision"),
+                             value.value(QStringLiteral("revision")));
             }
-            state.insert(QStringLiteral("artifact_status"), artifact.status);
-            if (!artifact.descriptor.isEmpty())
-                state.insert(QStringLiteral("artifact"), artifact.descriptor);
-            else if (artifact.status == QStringLiteral("unavailable"))
-                state.insert(QStringLiteral("artifact_error"), artifact.error);
         }
-        state.insert(QStringLiteral("artifact_revision"),
-                     static_cast<qint64>(recordingArtifactRevision));
-        return versioned(QStringLiteral("recording"), state);
+        const auto currentTaskId = state.value(QStringLiteral("task_id")).toString();
+        const auto currentTask = exportTasks.constFind(currentTaskId);
+        if (currentTask == exportTasks.cend() || currentTask->owner != client) {
+            state.remove(QStringLiteral("task_id"));
+            if (!currentTaskId.isEmpty()) {
+                for (const auto& field :
+                     {QStringLiteral("path"), QStringLiteral("source_path"),
+                      QStringLiteral("source_retained"), QStringLiteral("render_phase"),
+                      QStringLiteral("render_progress"), QStringLiteral("render_duration_ms"),
+                      QStringLiteral("error")})
+                    state.remove(field);
+            }
+        }
+        if (state.value(QStringLiteral("automated")).toBool() && recordingOwner != client) {
+            auto options = state.value(QStringLiteral("options")).toObject();
+            options.remove(QStringLiteral("path"));
+            state.insert(QStringLiteral("options"), options);
+        }
+        state.insert(QStringLiteral("export_tasks"), list);
+        return versioned(QStringLiteral("recording/%1").arg(client), state);
     }
     QJsonObject groupState() {
         QJsonArray list;
@@ -560,7 +641,12 @@ void McpMediaService::request(const ScreenshotMcpRequest& r,
     };
     const auto& p = r.params;
     if (r.method == QStringLiteral("snow_shot_recording_state")) {
-        reply(s.recordingState(r.connectionId), {});
+        if (p.contains(QStringLiteral("task_id"))) {
+            const auto task =
+                s.taskState(r.connectionId, p.value(QStringLiteral("task_id")).toString());
+            reply(task, task.isEmpty() ? QStringLiteral("task_not_found") : QString());
+        } else
+            reply(s.recordingState(r.connectionId), {});
         return;
     }
     if (r.method == QStringLiteral("snow_shot_recording_start")) {
@@ -578,14 +664,30 @@ void McpMediaService::request(const ScreenshotMcpRequest& r,
                   error.isEmpty() ? QStringLiteral("unavailable") : error);
             return;
         }
-        s.recordingId = uuid();
+        s.recordingId =
+            s.recording->automationState().value(QStringLiteral("recording_id")).toString();
         s.recordingOwner = r.connectionId;
-        s.recordingArtifacts.clear();
-        ++s.recordingArtifactRevision;
         reply(s.recordingState(r.connectionId), {});
         return;
     }
     if (r.method == QStringLiteral("snow_shot_recording_control")) {
+        if (p.contains(QStringLiteral("task_id"))) {
+            const auto id = p.value(QStringLiteral("task_id")).toString();
+            const auto task = s.taskState(r.connectionId, id);
+            if (task.isEmpty() || task.value(QStringLiteral("recording_id")) !=
+                                      p.value(QStringLiteral("recording_id"))) {
+                reply({}, QStringLiteral("task_not_found"));
+                return;
+            }
+            if (!current(task))
+                return;
+            const bool ok = s.recording && s.recording->controlExportTask(
+                                               id, p.value(QStringLiteral("action")).toString());
+            reply(s.taskState(r.connectionId, id),
+                  ok ? QString() : QStringLiteral("invalid_state"));
+            return;
+        }
+        const auto state = s.recordingState(r.connectionId);
         if (!s.recording || p.value(QStringLiteral("recording_id")).toString() != s.recordingId) {
             reply({}, QStringLiteral("recording_not_found"));
             return;
@@ -594,7 +696,14 @@ void McpMediaService::request(const ScreenshotMcpRequest& r,
             reply({}, QStringLiteral("not_owner"));
             return;
         }
-        if (!current(s.recordingState(r.connectionId)))
+        const auto action = p.value(QStringLiteral("action")).toString();
+        if ((action == u"cancel_render" || action == u"retry" || action == u"keep_source" ||
+             action == u"use_original_recording" || action == u"discard") &&
+            s.recordingOwner != r.connectionId) {
+            reply({}, QStringLiteral("not_owner"));
+            return;
+        }
+        if (!current(state))
             return;
         QString error;
         const bool ok =

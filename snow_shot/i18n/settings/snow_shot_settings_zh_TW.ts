@@ -2118,10 +2118,6 @@
             <translation>存在焦點全螢幕視窗時自動停用</translation>
         </message>
         <message>
-            <source>Automatically exit screen recording after the recording is saved</source>
-            <translation>儲存錄製內容後自動退出螢幕錄製</translation>
-        </message>
-        <message>
             <source>Automatically select newly created elements</source>
             <translation>自動選取新建立的元素</translation>
         </message>
@@ -2576,6 +2572,10 @@
         <message>
             <source>Close other windows</source>
             <translation>關閉其他視窗</translation>
+        </message>
+        <message>
+            <source>Close the recording controls when export starts</source>
+            <translation>開始匯出時關閉錄製控制項</translation>
         </message>
         <message>
             <source>Close window</source>

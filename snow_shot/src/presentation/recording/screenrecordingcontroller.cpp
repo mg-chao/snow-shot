@@ -16,6 +16,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "recordingcolorsampler.h"
 #include "recordingrenderjob.h"
+#include "recordingexportcoordinator.h"
 #include "recordingrecovery.h"
 #include "snow_shot/app/distribution.h"
 #include "snow_shot/app/mcp/recordingoptioncontracts.h"
@@ -148,20 +149,16 @@ QColor progressBarColorFromString(const QString& value) {
 struct RecordingOutputSettings {
     snow_shot::presentation::recording::RecordingExportProfile profile;
     RecordingInputs inputs{RecordingMedia::VideoWithAudio, false, false};
-    bool notifyAfterExport = false;
-    bool autoExitAfterExport = false;
     bool chooseAtExport = false;
 };
 
 RecordingOutputSettings directRecordingSettings(const QString& preference, RecordingInputs inputs,
                                                 const QSize& captureSize,
                                                 const QJsonObject& overrides) {
-    const snow_shot::storage::RecordingSettings settings;
     const bool choose = preference == snow_shot::presentation::chooseRecordingFormatAtExport;
     return {snow_shot::presentation::recording::RecordingExportProfile::resolve(
                 choose ? QStringLiteral("mp4") : preference, captureSize, overrides),
-            inputs, settings.notifyAfterExportCompletes(), settings.autoExitAfterRecordingEnds(),
-            choose};
+            inputs, choose};
 }
 
 // Owns the native recording session (capture pipeline, input hooks while
@@ -184,6 +181,7 @@ struct FinalizationResult {
 struct StartAttemptResult {
     RecordingSessionHandle session;
     QString outputPath;
+    snow_shot::presentation::recording::RecordingPathLease outputLease;
     snow_shot::CaptureFailure failure;
 };
 
@@ -324,6 +322,22 @@ struct ScreenRecordingController::Impl {
     explicit Impl(ScreenRecordingController& owner,
                   ScreenRecordingController::EffectsSourceFactory factory = {})
         : owner(owner), effectsSourceFactory(std::move(factory)) {
+        exports.setParent(&owner);
+        exports.startRecording = [this] {
+            if (sessionEnding || sessionStatus.busy() ||
+                sessionStatus.state() != ScreenshotToolPalette::RecordingState::Idle)
+                return false;
+            if (isOpen())
+                return invokeRecordingCommand(Command::Start);
+            emit this->owner.newRecordingRequested();
+            return true;
+        };
+        exports.changed = [this](const auto& request, const auto& state) {
+            observeExport(request, state);
+        };
+        exports.completed = [this](const auto& request, const auto& state) {
+            deliverExport(request, state);
+        };
         const snow_shot::storage::RecordingSettings settings;
         microphoneEnabled = settings.microphoneEnabled();
         systemAudioEnabled = settings.systemAudioEnabled();
@@ -507,10 +521,12 @@ struct ScreenRecordingController::Impl {
                 snow_shot::runtime::trackRuntimeWork(
                     [start = std::move(startFuture), finish = std::move(finalizationFuture),
                      discard = std::move(discardFuture), session = std::move(recordingSession),
-                     dimensions = std::move(pendingDimensions)]() mutable {
+                     dimensions = std::move(pendingDimensions),
+                     lease = std::move(pendingOutputLease)]() mutable {
                         snow_shot::platform::applyApplicationQoSToCurrentThread();
                         if (start.valid()) {
                             StartAttemptResult result = start.get();
+                            lease = std::move(result.outputLease);
                             if (result.session != nullptr && session == nullptr)
                                 session = std::move(result.session);
                         }
@@ -527,10 +543,11 @@ struct ScreenRecordingController::Impl {
                     }))
                 .detach();
         }
-        if (renderJob) {
-            delete renderJob;
-            renderJob = nullptr;
+        if (recoveryNotice) {
+            QObject::disconnect(recoveryNotice, nullptr, &owner, nullptr);
+            recoveryNotice->close();
         }
+        exports.shutdown();
         destroyUi();
     }
 
@@ -545,11 +562,13 @@ struct ScreenRecordingController::Impl {
             return;
         const QRect region =
             snow_shot::presentation::recording::screenRecordingNormalizedRegion(requestedRegion);
-        if (!region.isValid() || region.isEmpty() || (trimRequested && uiSession) ||
-            sessionStatus.busy() ||
+        if (!region.isValid() || region.isEmpty() ||
+            (trimRequested && uiSession && !canReplaceRecording()) || sessionStatus.busy() ||
             sessionStatus.state() != ScreenshotToolPalette::RecordingState::Idle) {
             return;
         }
+        if (trimRequested && trimSession)
+            resetTrim();
         setCaptureActivity(true);
         cancelPendingStart();
         finishFollowReturn();
@@ -1439,6 +1458,9 @@ struct ScreenRecordingController::Impl {
         // A new accepted recording owns the state even during its countdown.
         // Earlier retained sources remain on disk; earlier exports cease being
         // eligible for this recording's Copy action.
+        operation = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        latestExportId.clear();
+        pendingSubmission.reset();
         retainedSourcePath.clear();
         renderFailurePolicy = RecordingRenderJob::FailurePolicy::AwaitDecision;
         sessionExportContext = {};
@@ -1597,7 +1619,6 @@ struct ScreenRecordingController::Impl {
         }
         syncPreview();
         uiSession->preview->stopAndClear(true);
-        operation = QUuid::createUuid().toString(QUuid::Id128);
         operationTimer.start();
         const quint64 generation = startGeneration;
         QTimer::singleShot(0, &owner, [this, generation]() {
@@ -1751,21 +1772,23 @@ struct ScreenRecordingController::Impl {
                         StartAttemptResult result;
                         result.session.get_deleter().activity =
                             snow_shot::runtime::RuntimeActivityTracker::shared().acquire();
-                        result.outputPath = requestedPath;
-                        if (result.outputPath.isEmpty()) {
+                        if (requestedPath.isEmpty()) {
                             const auto directories =
                                 snow_shot::presentation::recording::screenRecordingDirectories(
                                     directoryTemplate, outputTimestamp, context);
                             const auto baseName =
                                 snow_shot::storage::expandScreenshotExportVariables(
                                     filenameTemplate, outputTimestamp, context);
-                            result.outputPath =
-                                snow_shot::presentation::recording::screenRecordingOutputPath(
+                            result.outputLease =
+                                snow_shot::presentation::recording::reserveRecordingOutputPath(
                                     directories, baseName, extension);
+                        } else {
+                            result.outputLease =
+                                snow_shot::presentation::recording::reserveRecordingPath(
+                                    requestedPath);
                         }
-                        // The recording exporter owns its private staging file and
-                        // publishes only after finalization. Reserving the destination
-                        // here would make that publication reject our own empty file.
+                        if (result.outputLease)
+                            result.outputPath = *result.outputLease;
                         if (result.outputPath.isEmpty()) {
                             result.failure = QCoreApplication::translate(
                                 "ScreenRecordingController",
@@ -1848,6 +1871,7 @@ struct ScreenRecordingController::Impl {
             if (result.session != nullptr && !result.failure.failed()) {
                 recordingSession = std::move(result.session);
                 pendingOutputPath = result.outputPath;
+                pendingOutputLease = std::move(result.outputLease);
                 sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::recording();
                 automationRevision = snow_shot::presentation::nextAutomationRevision();
                 stop(false);
@@ -1880,6 +1904,7 @@ struct ScreenRecordingController::Impl {
 
         recordingSession = std::move(result.session);
         pendingOutputPath = result.outputPath;
+        pendingOutputLease = std::move(result.outputLease);
         durationMilliseconds = 0;
         sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::recording();
         automationRevision = snow_shot::presentation::nextAutomationRevision();
@@ -1953,6 +1978,90 @@ struct ScreenRecordingController::Impl {
         return true;
     }
 
+    using Submission = RecordingExportCoordinator::Submission;
+
+    bool canReplaceRecording() const {
+        return !latestExportId.isEmpty() && !recordingSession && !sessionStatus.busy() &&
+               !startScheduled && (!trimSession || trimSession->ready());
+    }
+
+    Submission submission(QString path, QString format, bool copy, qint64 duration) const {
+        const snow_shot::storage::RecordingSettings settings;
+        Submission result;
+        result.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        result.recordingId = operation;
+        result.destination = std::move(path);
+        result.format = std::move(format);
+        result.recoveryOutput = pendingOutputPath;
+        result.durationMs = duration;
+        result.copy = copy;
+        result.notify = settings.notifyAfterExportCompletes();
+        result.autoExit = settings.autoExitAfterRecordingEnds();
+        result.automated = automationOwned;
+        result.showProgress = !automationOwned || !automationCommand;
+        return result;
+    }
+
+    void observeExport(const Submission& request, const QJsonObject& state) {
+        if (request.recordingId == operation && request.id == latestExportId) {
+            automationError = state.value(QStringLiteral("error")).toString();
+            automationRevision = snow_shot::presentation::nextAutomationRevision();
+        }
+        if (request.automated)
+            emit owner.exportTaskChanged(state);
+    }
+
+    void deliverExport(const Submission& request, const QJsonObject& state) {
+        const bool ok = state.value(QStringLiteral("finalized")).toBool();
+        if (operation == request.recordingId && latestExportId == request.id) {
+            retainedSourcePath = state.value(QStringLiteral("source_retained")).toBool()
+                                     ? state.value(QStringLiteral("source_path")).toString()
+                                     : QString();
+            if (ok) {
+                finalizedOutputPath = request.destination;
+                const auto duration = state.value(QStringLiteral("render_duration_ms")).toInteger();
+                finalizedDurationMilliseconds = duration > 0 ? duration : request.durationMs;
+            }
+        }
+        const QPointer<ScreenRecordingController> guard(&owner);
+        observeExport(request, state);
+        if (!guard || !ok)
+            return;
+        snow_shot::diagnostics::DiagnosticsService::instance().record(
+            QtInfoMsg, QStringLiteral("snow_shot.recording"),
+            QStringLiteral("recording.export_finished"), {},
+            {{QStringLiteral("operation"), request.recordingId},
+             {QStringLiteral("task_id"), request.id}});
+        if (request.recovered)
+            request.recovered();
+        if (request.copy)
+            copyFileToClipboard(request.destination);
+        if (guard)
+            notifyExportCompleted(request.destination, request.notify);
+        if (guard)
+            emit guard->finalized();
+    }
+
+    void acceptTrimExports(std::function<void()> recovered = {}) {
+        trimSession->reportError = [this](const QString& error) { showError(error); };
+        trimSession->presentationChanged = [this] { syncPreview(); };
+        trimSession->showRenderWindow = [this] { return !automationOwned || !automationCommand; };
+        trimSession->submitted =
+            [this, recovered = std::move(recovered)](RecordingClipExportJob* job, bool copy,
+                                                     const QString& format, qint64 duration) {
+                auto request = submission(job->destination, format, copy, duration);
+                request.recovered = recovered;
+                latestExportId = request.id;
+                finalizedOutputPath.clear();
+                const QPointer<RecordingClipExportJob> guard(job);
+                exports.announce(request, job);
+                if (guard && request.autoExit)
+                    destroyUi();
+                if (guard)
+                    guard->start();
+            };
+    }
+
     void beginTrim(bool save) {
         if (trimRequested || sessionStatus.busy() || !recordingSession || !uiSession)
             return;
@@ -1964,15 +2073,7 @@ struct ScreenRecordingController::Impl {
             areaWindow->setTrimming(true);
         trimSession = new RecordingTrimSession(areaWindow, toolbarWindow, &owner,
                                                sessionOutputSettings.chooseAtExport);
-        trimSession->presentationChanged = [this] { syncPreview(); };
-        trimSession->reportError = [this](const QString& error) { showError(error); };
-        trimSession->exported =
-            [this, session = trimSession, autoExit = sessionOutputSettings.autoExitAfterExport,
-             notify = sessionOutputSettings.notifyAfterExport](const QString& path) {
-                if (trimSession == session)
-                    autoExitAfterRecordingEnds(autoExit);
-                notifyExportCompleted(path, notify);
-            };
+        acceptTrimExports();
     }
 
     void stop(bool copyToClipboard) {
@@ -1986,6 +2087,12 @@ struct ScreenRecordingController::Impl {
 
         // Freeze the media endpoint before UI teardown or worker scheduling.
         static_cast<void>(snow_recording_session_request_stop(recordingSession.get()));
+        if (!trimRequested) {
+            pendingSubmission =
+                submission(pendingOutputPath, sessionOutputSettings.profile.extension,
+                           copyToClipboard, durationMilliseconds);
+            latestExportId = pendingSubmission->id;
+        }
         sessionStatus = sessionStatus.finishing(copyToClipboard);
         stopFollowTracking();
         setCaptureActivity(false);
@@ -1999,31 +2106,22 @@ struct ScreenRecordingController::Impl {
         // The member keeps ownership; pollFinalization destroys the session
         // only after the asynchronous stop has joined the worker.
         SnowRecordingSession* session = recordingSession.get();
-        const auto& profile = sessionOutputSettings.profile;
-        const auto exportPreset =
-            !sessionDeferred && !trimRequested && !sessionOutputSettings.chooseAtExport
-                ? profile.exportPreset
-                : 0u;
         finalizationFuture = std::async(
             std::launch::async,
-            snow_shot::runtime::trackRuntimeWork([session, deferred = sessionDeferred, exportPreset,
-                                                  capture = profile.clipOptions(),
-                                                  path = pendingOutputPath] {
+            snow_shot::runtime::trackRuntimeWork([session, deferred = sessionDeferred] {
                 snow_shot::platform::applyApplicationQoSToCurrentThread();
                 FinalizationResult result;
                 result.ok =
                     (deferred ? snow_recording_session_finalize_deferred(session, &result.source)
                               : snow_recording_session_stop(session)) == SNOW_RECORDING_RESULT_OK;
-                if (result.ok && exportPreset != 0)
-                    result.ok = snow_recording_prepare_mp4_upgrade(
-                                    path.toUtf8().constData(), &capture, exportPreset,
-                                    &result.source) == SNOW_RECORDING_RESULT_OK;
                 if (!result.ok) {
                     result.failure = recordingFailure();
                 }
                 return result;
             }));
         finalizationPollTimer.start();
+        if (pendingSubmission)
+            exports.announce(*pendingSubmission);
     }
 
     void pollFinalization() {
@@ -2035,8 +2133,7 @@ struct ScreenRecordingController::Impl {
         const FinalizationResult result = finalizationFuture.get();
         recordingSession.reset();
         const bool returningToSelection =
-            result.ok && !trimRequested &&
-            (!sessionOutputSettings.autoExitAfterExport || result.source != nullptr);
+            result.ok && !trimRequested && pendingSubmission && !pendingSubmission->autoExit;
         restoreRecordingCaptureVisibility(returningToSelection && followMouseSmoothMovement);
         if (trimRequested) {
             QString sourcePath = pendingOutputPath;
@@ -2050,9 +2147,10 @@ struct ScreenRecordingController::Impl {
                 }
                 snow_recording_source_destroy(result.source);
             }
+            pendingOutputLease.reset();
             if (!result.ok) {
                 resetTrim();
-                finishExport(false, result.failure.detail, 0, !result.failure.silent());
+                sourceFailed(result.failure);
                 return;
             }
             sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
@@ -2065,100 +2163,78 @@ struct ScreenRecordingController::Impl {
             }
             return;
         }
-        if (result.ok && result.source) {
-            QScreen* screen = recordingRegionScreen();
-            // Keep placement independent of the selection windows, which may already be closed.
-            QRect anchorGeometry;
-            if (areaWindow && !followGuideReturn) {
-                anchorGeometry = areaWindow->frameGeometry();
-            } else {
-#ifdef Q_OS_MACOS
-                anchorGeometry = recordingRegion;
-#else
-                anchorGeometry =
-                    ScreenshotGeometryMapper::logicalRectForPhysicalRect(recordingRegion, screen);
-#endif
-            }
-            renderJob = new RecordingRenderJob(result.source, !automationOwned, screen, &owner,
-                                               anchorGeometry, areaWindow, !sessionDeferred);
-            if (toolbarWindow)
-                toolbarWindow->setAutoHideBlocked(renderJob, true);
-            renderJob->changed = [this, job = renderJob] {
-                if (renderJob != job)
-                    return;
-                automationError = renderJob->error();
-                automationRevision = snow_shot::presentation::nextAutomationRevision();
-            };
-            renderJob->finished = [this, job = renderJob](RecordingRenderJob::Outcome outcome) {
-                if (renderJob != job)
-                    return;
-                auto* completed = renderJob;
-                const auto state = completed->state();
-                retainedSourcePath = outcome == RecordingRenderJob::Outcome::Kept
-                                         ? completed->sourcePath()
-                                         : QString();
-                const QString error = completed->error();
-                const qint64 renderedDuration =
-                    state.value(QStringLiteral("render_duration_ms")).toInteger();
-                renderJob = nullptr;
-                completed->deleteLater();
-                finishExport(outcome == RecordingRenderJob::Outcome::Succeeded ||
-                                 outcome == RecordingRenderJob::Outcome::UsedOriginal,
-                             error, renderedDuration, false);
-            };
-            renderJob->setFailurePolicy(renderFailurePolicy);
-            renderJob->start();
+        auto request = std::exchange(pendingSubmission, std::nullopt);
+        if (!result.ok || !request) {
+            if (result.source)
+                snow_recording_source_destroy(result.source);
+            pendingOutputLease.reset();
+            if (request)
+                exports.finish(request->id, RecordingExportTask::Outcome::Failed,
+                               result.failure.detail);
+            sourceFailed(result.failure);
             return;
         }
-        if (result.source)
-            snow_recording_source_destroy(result.source);
-        finishExport(result.ok, result.failure.detail, 0, !result.failure.silent());
+
+        auto* screen = recordingRegionScreen();
+        QRect anchor;
+        if (areaWindow && !followGuideReturn)
+            anchor = areaWindow->frameGeometry();
+#ifdef Q_OS_MACOS
+        else
+            anchor = recordingRegion;
+#else
+        else
+            anchor = ScreenshotGeometryMapper::logicalRectForPhysicalRect(recordingRegion, screen);
+#endif
+        RecordingRenderJob* job = nullptr;
+        if (result.source) {
+            job = new RecordingRenderJob(result.source, request->showProgress, screen, &exports,
+                                         anchor);
+        } else if (!sessionDeferred && sessionOutputSettings.profile.exportPreset != 0) {
+            job = new RecordingRenderJob(
+                RecordingRenderJob::Mp4Upgrade{request->destination,
+                                               sessionOutputSettings.profile.clipOptions(),
+                                               sessionOutputSettings.profile.exportPreset},
+                request->showProgress, screen, &exports, anchor);
+        }
+        auto outputLease = std::move(pendingOutputLease);
+        if (job) {
+            job->destination = request->destination;
+            job->destinationLease = std::move(outputLease);
+            job->setFailurePolicy(renderFailurePolicy);
+            exports.attach(request->id, job);
+        }
+        const auto id = request->id;
+        const QPointer<ScreenRecordingController> guard(&owner);
+        sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
+        durationMilliseconds = 0;
+        if (request->autoExit)
+            destroyUi();
+        else
+            syncUi();
+        if (!guard)
+            return;
+        if (job)
+            job->start();
+        else {
+            outputLease.reset();
+            exports.finish(id, RecordingExportTask::Outcome::Succeeded);
+        }
     }
 
-    void finishExport(bool ok, const QString& error, qint64 renderedDuration, bool notifyError) {
-        const QString completedPath = pendingOutputPath;
-        const bool shouldCopy =
-            sessionStatus.busyOperation() == ScreenshotToolPalette::RecordingBusyOperation::Copying;
-        const bool autoExit = sessionOutputSettings.autoExitAfterExport;
-        const bool notify = sessionOutputSettings.notifyAfterExport;
+    void sourceFailed(const snow_shot::CaptureFailure& failure) {
         sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
-        automationError = error;
-        automationRevision = snow_shot::presentation::nextAutomationRevision();
-        if (ok) {
-            report(QStringLiteral("recording.export_finished"));
-            finalizedDurationMilliseconds =
-                renderedDuration > 0 ? renderedDuration : durationMilliseconds;
-        }
         durationMilliseconds = 0;
-        syncUi();
-        if (!ok) {
-            if (notifyError)
-                showError(error);
-            return;
-        }
-        finalizedOutputPath = completedPath;
+        automationError = failure.detail;
         automationRevision = snow_shot::presentation::nextAutomationRevision();
-        const QPointer<ScreenRecordingController> guard(&owner);
-        if (shouldCopy)
-            copyFileToClipboard(completedPath);
-        if (!guard)
-            return;
-        autoExitAfterRecordingEnds(autoExit);
-        if (!guard)
-            return;
-        notifyExportCompleted(completedPath, notify);
-        if (guard)
-            emit guard->finalized();
+        syncUi();
+        if (!failure.silent())
+            showError(failure.detail);
     }
 
     void notifyExportCompleted(const QString& path, bool enabled) {
         if (enabled)
             emit owner.exportNotificationRequested(path);
-    }
-
-    void autoExitAfterRecordingEnds(bool enabled) {
-        if (enabled)
-            destroyUi();
     }
 
     bool pollSessionLiveness() {
@@ -2180,11 +2256,31 @@ struct ScreenRecordingController::Impl {
             snow_shot::presentation::recording::openScreenRecordingFolder(sessionExportContext));
     }
 
+    QString recoveryMarkerDirectory() const {
+#ifdef SNOW_SHOT_TEST_HOOKS
+        if (!recoveryDirectoryForTests.isEmpty())
+            return recoveryDirectoryForTests;
+#endif
+        return snow_shot::app::distribution::writableDataDirectory();
+    }
+
     void offerRecovery(const QString& marker) {
-        using namespace snow_shot::presentation::recording;
-        if (recoveryOffered || sessionEnding || marker.isEmpty())
+        if (sessionEnding || marker.isEmpty() || offeredRecoveryMarkers.contains(marker))
             return;
-        recoveryOffered = true;
+        offeredRecoveryMarkers.insert(marker);
+        recoveryMarkers.append(marker);
+        offerNextRecovery();
+    }
+
+    void offerNextRecovery() {
+        if (sessionEnding || recoveryNotice || isOpen())
+            return;
+        while (!recoveryMarkers.isEmpty() && !recoveryNotice)
+            showRecovery(recoveryMarkers.takeFirst());
+    }
+
+    void showRecovery(const QString& marker) {
+        using namespace snow_shot::presentation::recording;
         auto record = loadRecovery(marker);
         if (!record)
             return;
@@ -2203,6 +2299,11 @@ struct ScreenRecordingController::Impl {
                             tr("A recording was interrupted when Windows ended the "
                                "session. Recover the saved recording or open its folder"),
                             QMessageBox::NoButton, QApplication::activeWindow());
+        recoveryNotice = notice;
+        QObject::connect(notice, &QObject::destroyed, &owner, [this] {
+            recoveryNotice.clear();
+            QTimer::singleShot(0, &owner, [this] { offerNextRecovery(); });
+        });
         notice->setAttribute(Qt::WA_DeleteOnClose);
         QStringList details{record->sourcePath, record->outputPath, folder};
         details.append(record->stagingPaths);
@@ -2247,13 +2348,10 @@ struct ScreenRecordingController::Impl {
                         : record.outputPath;
                 uiSession->preview->stopAndClear();
                 trimSession = new RecordingTrimSession(areaWindow, toolbarWindow, &owner);
-                trimSession->reportError = [this](const QString& error) { showError(error); };
-                const bool notify =
-                    snow_shot::storage::RecordingSettings().notifyAfterExportCompletes();
-                trimSession->exported = [this, marker, record, notify](const QString& path) {
-                    static_cast<void>(clearRecovery(marker, record));
-                    notifyExportCompleted(path, notify);
-                };
+                operation = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                latestExportId.clear();
+                acceptTrimExports(
+                    [marker, record] { static_cast<void>(clearRecovery(marker, record)); });
                 trimSession->open(record.sourcePath, pendingOutputPath, {}, true, false, {});
                 syncPreview();
             });
@@ -2318,6 +2416,7 @@ struct ScreenRecordingController::Impl {
         finalizationPollTimer.stop();
         discardFuture.get();
         pendingOutputPath.clear();
+        pendingOutputLease.reset();
         durationMilliseconds = 0;
         sessionStatus = ScreenshotToolPalette::RecordingSessionStatus::idle();
         automationRevision = snow_shot::presentation::nextAutomationRevision();
@@ -2326,10 +2425,9 @@ struct ScreenRecordingController::Impl {
     }
 
     void close() {
-        if (!sessionEnding && automationOwned) {
+        if (!sessionEnding && automationOwned && automationCommand) {
             renderFailurePolicy = RecordingRenderJob::FailurePolicy::KeepSource;
-            if (renderJob)
-                renderJob->setFailurePolicy(renderFailurePolicy);
+            exports.keepSources(operation);
         }
         finishAndClose();
     }
@@ -2355,6 +2453,8 @@ struct ScreenRecordingController::Impl {
     }
 
     void destroyUi() {
+        if (!recoveryMarkers.isEmpty())
+            QTimer::singleShot(0, &owner, [this] { offerNextRecovery(); });
         stopFollowTracking();
         if (!recordingSession)
             setCaptureActivity(false);
@@ -2377,8 +2477,6 @@ struct ScreenRecordingController::Impl {
         auto* retiring = uiSession;
         if (retiring->settingsModal)
             retiring->settingsModal->close();
-        if (renderJob)
-            renderJob->detachWindowOwner();
         webcamTimer.stop();
         if (webcam)
             snow_webcam_set_active(webcam.get(), 0);
@@ -3134,7 +3232,9 @@ struct ScreenRecordingController::Impl {
 
     PermissionCheck permissionCheck;
     bool sessionEnding = false;
-    bool recoveryOffered = false;
+    QSet<QString> offeredRecoveryMarkers;
+    QStringList recoveryMarkers;
+    QPointer<QMessageBox> recoveryNotice;
     QJsonObject automationOptions;
     QString automationError;
     QString finalizedOutputPath;
@@ -3178,6 +3278,7 @@ struct ScreenRecordingController::Impl {
     std::optional<FollowGuideReturn> followGuideReturn;
 #ifdef SNOW_SHOT_TEST_HOOKS
     std::function<std::chrono::steady_clock::time_point()> followClock;
+    QString recoveryDirectoryForTests;
 #endif
     bool areaCaptureExcluded = false;
     QTimer finalizationPollTimer;
@@ -3188,7 +3289,10 @@ struct ScreenRecordingController::Impl {
     std::future<FinalizationResult> finalizationFuture;
     std::future<void> discardFuture;
     bool discardPendingStart = false;
-    RecordingRenderJob* renderJob = nullptr;
+    RecordingExportCoordinator exports;
+    QString latestExportId;
+    std::optional<Submission> pendingSubmission;
+    snow_shot::presentation::recording::RecordingPathLease pendingOutputLease;
     QPointer<RecordingTrimSession> trimSession;
     bool trimRequested = false;
     bool trimSaveWhenReady = false;
@@ -3324,6 +3428,10 @@ void ScreenRecordingController::pollCaptureViewportForTests() {
     m_impl->pollCaptureViewport();
 }
 
+void ScreenRecordingController::setRecoveryDirectoryForTests(const QString& directory) {
+    m_impl->recoveryDirectoryForTests = directory;
+}
+
 void ScreenRecordingController::offerRecordingRecoveryForTests(const QString& marker) {
     m_impl->offerRecovery(marker);
 }
@@ -3377,13 +3485,16 @@ bool ScreenRecordingController::isRecording() const {
 bool ScreenRecordingController::blocksMemoryTrimming() const {
     const auto& state = *m_impl;
     return state.isOpen() || isRecording() || state.recordingSession || state.startFuture.valid() ||
-           state.finalizationFuture.valid() || state.discardFuture.valid() || state.renderJob ||
-           state.trimSession || state.audioPreview ||
+           state.finalizationFuture.valid() || state.discardFuture.valid() ||
+           state.exports.active() || state.trimSession || state.audioPreview ||
            (state.audioPreviewRetirement.valid() &&
             state.audioPreviewRetirement.wait_for(std::chrono::milliseconds(0)) !=
                 std::future_status::ready);
 }
 
+bool ScreenRecordingController::hasPendingExports() const {
+    return m_impl->exports.active();
+}
 void ScreenRecordingController::startRecording() {
     m_impl->invokeRecordingCommand(Impl::Command::Start);
 }
@@ -3402,7 +3513,7 @@ void ScreenRecordingController::prepareForSessionEnd(int timeoutMs) {
         return;
     s.sessionEnding = true;
     const bool hasUnfinishedRecording = s.recordingSession || s.startFuture.valid() ||
-                                        s.finalizationFuture.valid() || s.renderJob ||
+                                        s.finalizationFuture.valid() || s.exports.active() ||
                                         s.trimSession;
     s.stopFollowTracking();
     s.durationTimer.stop();
@@ -3425,9 +3536,10 @@ void ScreenRecordingController::prepareForSessionEnd(int timeoutMs) {
         s.uiSession->shortcuts.reset();
         s.uiSession->preview->prepareForSessionEnd();
     }
+    auto background = s.exports.prepareForSessionEnd();
     if (!hasUnfinishedRecording)
         return;
-    const QString directory = snow_shot::app::distribution::writableDataDirectory();
+    const QString directory = m_impl->recoveryMarkerDirectory();
     const QString marker =
         directory.isEmpty() ? QString()
                             : QDir(directory).filePath(QStringLiteral("recording-recovery.json"));
@@ -3441,10 +3553,14 @@ void ScreenRecordingController::prepareForSessionEnd(int timeoutMs) {
         s.trimSession->prepareForSessionEnd();
         s.trimSession = nullptr;
     }
-    if (s.renderJob) {
-        sourcePath = s.renderJob->sourcePath();
-        s.renderJob->prepareForSessionEnd();
-        s.renderJob = nullptr;
+    const bool foreground = s.recordingSession || s.startFuture.valid() ||
+                            s.finalizationFuture.valid() || !sourcePath.isEmpty();
+    if (auto current = background.find(s.operation); current != background.end()) {
+        sourcePath = current->sourcePath;
+        outputPath = current->outputPath;
+        background.erase(current);
+    } else if (!foreground) {
+        outputPath.clear();
     }
     using namespace snow_shot::presentation::recording;
     // Publish known durable locations before waiting for native finalization. On a forced
@@ -3453,8 +3569,26 @@ void ScreenRecordingController::prepareForSessionEnd(int timeoutMs) {
     // completion state can fail; unwinding a closure that already owns futures could join here.
     auto* terminal = &s;
     static_cast<void>(runBoundedPreservation(
-        [terminal, deferred = s.sessionDeferred, marker, sourcePath, outputPath,
-         recovery = s.startupRecovery]() mutable {
+        [terminal, background = std::move(background), directory, deferred = s.sessionDeferred,
+         marker = QString(marker), sourcePath, outputPath, recovery = s.startupRecovery]() mutable {
+            if (!directory.isEmpty()) {
+                for (auto it = background.cbegin(); it != background.cend(); ++it) {
+                    const auto path = QDir(directory).filePath(
+                        QStringLiteral("recording-recovery-%1.json").arg(it.key()));
+                    static_cast<void>(saveRecovery(path, refreshRecoveryStaging(it.value())));
+                }
+            }
+            if (outputPath.isEmpty() && sourcePath.isEmpty() && !terminal->startFuture.valid() &&
+                !terminal->recordingSession && !terminal->finalizationFuture.valid())
+                return;
+            // Keep a previous launch's unanswered recovery prompt intact.
+            if (!marker.isEmpty() && QFileInfo::exists(marker)) {
+                const auto previous = loadRecovery(marker);
+                if (!previous ||
+                    (previous->sourcePath != sourcePath || previous->outputPath != outputPath))
+                    marker = QDir(directory).filePath(
+                        QStringLiteral("recording-recovery-%1.json").arg(terminal->operation));
+            }
             auto start = std::move(terminal->startFuture);
             auto finish = std::move(terminal->finalizationFuture);
             auto discard = std::move(terminal->discardFuture);
@@ -3511,10 +3645,14 @@ void ScreenRecordingController::prepareForSessionEnd(int timeoutMs) {
 
 void ScreenRecordingController::offerRecordingRecovery() {
     QTimer::singleShot(0, this, [this] {
-        const QString directory = snow_shot::app::distribution::writableDataDirectory();
-        if (!directory.isEmpty())
-            m_impl->offerRecovery(
-                QDir(directory).filePath(QStringLiteral("recording-recovery.json")));
+        const QString directory = m_impl->recoveryMarkerDirectory();
+        if (directory.isEmpty())
+            return;
+        const QDir dir(directory);
+        m_impl->offerRecovery(dir.filePath(QStringLiteral("recording-recovery.json")));
+        for (const auto& name :
+             dir.entryList({QStringLiteral("recording-recovery-*.json")}, QDir::Files, QDir::Name))
+            m_impl->offerRecovery(dir.filePath(name));
     });
 }
 
@@ -3568,10 +3706,16 @@ QJsonObject ScreenRecordingController::automationState() const {
         result.insert(QStringLiteral("maximum_output_size"),
                       QJsonArray{video.maximumSize.width(), video.maximumSize.height()});
     }
-    if (s.renderJob) {
-        const auto progress = s.renderJob->state();
-        for (auto field = progress.begin(); field != progress.end(); ++field)
-            result.insert(field.key(), field.value());
+    result.insert(QStringLiteral("recording_id"), s.operation);
+    result.insert(QStringLiteral("task_id"), s.latestExportId);
+    const auto task = s.exports.state(s.latestExportId);
+    if (!task.isEmpty()) {
+        result.insert(QStringLiteral("busy"), true);
+        for (const auto& field : {QStringLiteral("render_phase"), QStringLiteral("render_progress"),
+                                  QStringLiteral("source_path"), QStringLiteral("source_retained"),
+                                  QStringLiteral("render_duration_ms")})
+            if (task.contains(field))
+                result.insert(field, task.value(field));
     }
     return result;
 }
@@ -3584,8 +3728,8 @@ bool ScreenRecordingController::startAutomation(const QRect& region, const QJson
         return false;
     };
     auto& s = *m_impl;
-    if (s.sessionEnding || s.isOpen() || s.sessionStatus.busy() || s.recordingSession ||
-        s.startScheduled)
+    if (s.sessionEnding || (s.isOpen() && !s.canReplaceRecording()) || s.sessionStatus.busy() ||
+        s.recordingSession || s.startScheduled)
         return fail("busy");
     const auto& contracts = snow_shot::app::mcp::recordingAutomationOptionContracts();
     for (auto it = options.begin(); it != options.end(); ++it) {
@@ -3597,6 +3741,7 @@ bool ScreenRecordingController::startAutomation(const QRect& region, const QJson
         if (format == QStringLiteral("output-path")) {
             if (!it->isString() || !QFileInfo(it->toString()).isAbsolute() ||
                 QFileInfo::exists(it->toString()) ||
+                snow_shot::presentation::recording::recordingPathInUse(it->toString()) ||
                 !QFileInfo(QFileInfo(it->toString()).absolutePath()).isDir())
                 return fail("output_path_unavailable");
         }
@@ -3731,28 +3876,13 @@ bool ScreenRecordingController::controlAutomation(const QString& action, const Q
     };
     if (s.sessionEnding)
         return fail("busy");
-    if (s.renderJob) {
-        bool ok = false;
-        if (action == QStringLiteral("cancel_render"))
-            ok = s.renderJob->cancel();
-        else if (action == QStringLiteral("retry"))
-            ok = s.renderJob->retry();
-        else if (action == QStringLiteral("use_original_recording"))
-            ok = s.renderJob->useOriginalRecording();
-        else if (action == QStringLiteral("keep_source"))
-            ok = s.renderJob->release(false);
-        else if (action == QStringLiteral("discard"))
-            ok = s.renderJob->release(true);
-        else if (action == QStringLiteral("close"))
-            return s.invokeRecordingCommand(Impl::Command::Close);
-        else if (action == QStringLiteral("cancel")) {
-            s.destroyUi();
-            return true;
-        } else
-            return fail("busy");
-        return ok || fail("invalid_state");
+    if (action == u"cancel_render" || action == u"retry" || action == u"use_original_recording" ||
+        action == u"keep_source" || action == u"discard") {
+        const auto ids = s.exports.eligible(s.operation, action);
+        if (ids.size() > 1)
+            return fail("task_id_required");
+        return (ids.size() == 1 && s.exports.control(ids.front(), action)) || fail("invalid_state");
     }
-    s.automationError.clear();
     if (action == QStringLiteral("close"))
         return s.invokeRecordingCommand(Impl::Command::Close);
     if (action == QStringLiteral("cancel")) {
@@ -3778,7 +3908,10 @@ bool ScreenRecordingController::controlAutomation(const QString& action, const Q
         {QLatin1StringView("copy"), Command::Copy}};
     for (const auto& [id, command] : transports) {
         if (action == id) {
-            if (!s.recordingSession || !s.invokeRecordingCommand(command))
+            if (!s.recordingSession)
+                return fail("invalid_state");
+            s.automationError.clear();
+            if (!s.invokeRecordingCommand(command))
                 return fail("invalid_state");
             return s.automationError.isEmpty() || fail("recording_failed");
         }
@@ -3788,6 +3921,7 @@ bool ScreenRecordingController::controlAutomation(const QString& action, const Q
          action == QStringLiteral("redo") || action == QStringLiteral("reset"))) {
         if (s.followsMouse() || s.audioOnly())
             return fail("action_unavailable");
+        s.automationError.clear();
         auto& runtime = s.areaWindow->canvasRuntime();
         bool ok = false;
         if (action == QStringLiteral("annotations")) {
@@ -3811,7 +3945,17 @@ bool ScreenRecordingController::controlAutomation(const QString& action, const Q
     return s.automationError.isEmpty() || fail("recording_failed");
 }
 
-void ScreenRecordingController::detachAutomation() {
-    if (m_impl->automationOwned && !m_impl->sessionEnding)
+bool ScreenRecordingController::controlExportTask(const QString& taskId, const QString& action) {
+    return !m_impl->sessionEnding && m_impl->exports.control(taskId, action);
+}
+
+void ScreenRecordingController::detachAutomation(const QString& recordingId) {
+    if (m_impl->sessionEnding)
+        return;
+    const auto id = recordingId.isEmpty() ? m_impl->operation : recordingId;
+    m_impl->exports.keepSources(id);
+    if (m_impl->automationOwned && m_impl->operation == id) {
+        const QScopedValueRollback<bool> automationCommand(m_impl->automationCommand, true);
         m_impl->close();
+    }
 }

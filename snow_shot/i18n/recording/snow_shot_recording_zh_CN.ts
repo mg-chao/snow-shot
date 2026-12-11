@@ -81,6 +81,10 @@
             <translation>保留源文件</translation>
         </message>
         <message>
+            <source>Minimize</source>
+            <translation>最小化</translation>
+        </message>
+        <message>
             <source>Original recording:
 %1</source>
             <translation>原始录制文件：
@@ -199,8 +203,12 @@
             <translation>保存到文件</translation>
         </message>
         <message>
-            <source>Unable to export recording: %1</source>
-            <translation>无法导出录制：%1</translation>
+            <source>This file is in use by another export</source>
+            <translation>另一个导出任务正在使用此文件</translation>
+        </message>
+        <message>
+            <source>Unable to create an export file</source>
+            <translation>无法创建导出文件</translation>
         </message>
         <message>
             <source>Unable to preview recording: %1</source>

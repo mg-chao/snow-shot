@@ -1825,6 +1825,9 @@ bool ScreenshotController::Impl::ensureRecordingFeature() {
     const QScopedValueRollback<bool> constructingGuard(m_constructingRecordingFeature, true);
     m_screenRecordingController = std::make_unique<ScreenRecordingController>(&owner);
     QObject::connect(m_screenRecordingController.get(),
+                     &ScreenRecordingController::newRecordingRequested, &owner,
+                     &ScreenshotController::captureAndStartScreenRecording);
+    QObject::connect(m_screenRecordingController.get(),
                      &ScreenRecordingController::exportNotificationRequested, &owner,
                      &ScreenshotController::recordingExportNotificationRequested);
     QObject::connect(m_screenRecordingController.get(),
@@ -7705,7 +7708,8 @@ bool ScreenshotController::blocksApplicationUpdate(bool includeCaptureSuspension
            ScreenshotExportCoordinator::shared().pendingJobCount() > 0 ||
            (m_impl->m_screenRecordingController != nullptr &&
             (m_impl->m_screenRecordingController->isOpen() ||
-             m_impl->m_screenRecordingController->isRecording()));
+             m_impl->m_screenRecordingController->isRecording() ||
+             m_impl->m_screenRecordingController->hasPendingExports()));
 }
 
 bool ScreenshotController::blocksMemoryTrimming(bool includeCaptureSuspension) const {

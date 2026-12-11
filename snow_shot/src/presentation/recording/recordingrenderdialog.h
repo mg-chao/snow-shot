@@ -14,14 +14,14 @@ class AdButton;
 // Shared presentation for recording renders and trimmed clip exports.
 class RecordingRenderDialog final : public QObject {
   public:
-    RecordingRenderDialog(QObject* parent, QScreen* screen, const QRect& anchorGeometry,
-                          QWidget* windowOwner);
+    RecordingRenderDialog(QObject* parent, QScreen* screen, const QRect& anchorGeometry);
     static const char* presetExportFailedMessage();
     static const char* sourceChangedMessage();
     void refresh();
     adqt::widgets::AdModal* modal = nullptr;
     bool retained = false;
     bool originalAvailable = false;
+    bool discardAvailable = true;
     bool terminalSucceeded = false;
     bool cancelRequested = false;
     bool busy = false;
@@ -40,6 +40,7 @@ class RecordingRenderDialog final : public QObject {
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
+    adqt::widgets::AdButton* minimizeButton = nullptr;
     QLabel* status = nullptr;
     QLabel* details = nullptr;
     adqt::widgets::AdProgress* progress = nullptr;

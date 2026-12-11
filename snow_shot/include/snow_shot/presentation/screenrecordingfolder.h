@@ -3,6 +3,7 @@
 
 #include "snow_shot/storage/screenshotexportvariables.h"
 
+#include <memory>
 #include <QStringList>
 #include <QDateTime>
 
@@ -19,6 +20,14 @@ screenRecordingDirectory(const QDateTime& timestamp = QDateTime::currentDateTime
 // The caller snapshots and expands the filename format before any worker handoff.
 [[nodiscard]] QString screenRecordingOutputPath(const QStringList& directories,
                                                 const QString& baseName, const QString& extension);
+// The lease is shared across the capture worker and its export. No placeholder file
+// is created, so the native publisher can still commit with no-replace semantics.
+using RecordingPathLease = std::shared_ptr<const QString>;
+[[nodiscard]] RecordingPathLease reserveRecordingPath(const QString& path, bool readOnly = false);
+[[nodiscard]] RecordingPathLease reserveRecordingOutputPath(const QStringList& directories,
+                                                            const QString& baseName,
+                                                            const QString& extension);
+[[nodiscard]] bool recordingPathInUse(const QString& path);
 [[nodiscard]] bool openScreenRecordingFolder(const storage::ScreenshotExportContext& names = {});
 [[nodiscard]] bool revealScreenRecordingFile(const QString& path);
 } // namespace snow_shot::presentation::recording

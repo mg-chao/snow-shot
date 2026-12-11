@@ -1,5 +1,10 @@
 #include "recordingrenderdialog.h"
-#include "snow_shot/presentation/components/screenrecordingmodal.h"
+#include "icon_renderer.h"
+#include "snow_shot/presentation/components/icons/snowshoticons.h"
+#include "snow_shot/presentation/components/modalwindow.h"
+#ifdef Q_OS_MACOS
+#include "snow_shot/platform/screenshotnative.h"
+#endif
 #include "widgets/button.h"
 #include "widgets/progress.h"
 #include <QCoreApplication>
@@ -16,10 +21,23 @@ QString renderText(const char* source) {
 } // namespace
 
 RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
-                                             const QRect& anchorGeometry, QWidget* windowOwner)
+                                             const QRect& anchorGeometry)
     : QObject(parent) {
     using namespace adqt::widgets;
-    modal = snow_shot::presentation::createScreenRecordingModal(this, windowOwner);
+    modal = snow_shot::presentation::modal_window::create(this, nullptr,
+                                                          {.windowModality = Qt::NonModal});
+    modal->setWindowAlwaysOnTop(true);
+    modal->setWindowTaskbarVisible(true);
+    modal->setWindowMinimizeButtonVisible(true);
+    modal->setWindowIcon(
+        adqt::icons::makeIcon(snow_shot::presentation::icons::custom::app::ApplicationIcon()));
+#ifdef Q_OS_MACOS
+    connect(modal, &AdModal::openChanged, this, [this](bool open) {
+        if (open)
+            snow_shot::platform::configureScreenRecordingRenderWindow(
+                modal->contentWidget()->window());
+    });
+#endif
     modal->setObjectName(QStringLiteral("screenRecordingRenderModal"));
     modal->setWindowScreen(screen);
     modal->setWindowAnchorGeometry(anchorGeometry);
@@ -50,6 +68,10 @@ RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
     auto* actions = new QHBoxLayout(footer);
     actions->setContentsMargins(0, 0, 0, 0);
     actions->addStretch();
+    minimizeButton = new AdButton(footer);
+    minimizeButton->setObjectName(QStringLiteral("screenRecordingRenderMinimize"));
+    minimizeButton->setButtonStyle(AdButton::ButtonStyle::Solid);
+    minimizeButton->setAccentRole(AdButton::AccentRole::Primary);
     cancelButton = new AdButton(footer);
     retryButton = new AdButton(footer);
     keepButton = new AdButton(footer);
@@ -61,10 +83,12 @@ RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
     discardButton->setObjectName(QStringLiteral("screenRecordingRenderDiscard"));
     retryButton->setButtonStyle(AdButton::ButtonStyle::Solid);
     retryButton->setAccentRole(AdButton::AccentRole::Primary);
-    for (auto* button : {cancelButton, retryButton, keepButton, discardButton})
+    for (auto* button : {cancelButton, minimizeButton, retryButton, keepButton, discardButton})
         actions->addWidget(button);
     modal->setFooterWidget(footer);
 
+    const auto minimize = [this] { modal->contentWidget()->window()->showMinimized(); };
+    connect(minimizeButton, &AdButton::clicked, this, minimize);
     connect(cancelButton, &AdButton::clicked, this, [this] {
         if (cancel)
             cancel();
@@ -82,12 +106,13 @@ RecordingRenderDialog::RecordingRenderDialog(QObject* parent, QScreen* screen,
         if (discard)
             discard();
     });
-    connect(modal, &AdModal::closeRequested, this, [this](AdModal::CloseReason) {
+    connect(modal, &AdModal::closeRequested, this, [this, minimize](AdModal::CloseReason) {
         if (retained) {
             if (keep)
                 keep();
-        } else if (cancel)
-            cancel();
+        } else {
+            minimize();
+        }
     });
     refresh();
 }
@@ -132,6 +157,8 @@ void RecordingRenderDialog::refresh() {
                 ? QT_TRANSLATE_NOOP("RecordingRenderDialog", "Original recording:\n%1")
                 : QT_TRANSLATE_NOOP("RecordingRenderDialog", "Source files are preserved in:\n%1"))
             .arg(path));
+    minimizeButton->setText(renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Minimize")));
+    minimizeButton->setVisible(!retained);
     cancelButton->setText(renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Cancel")));
     retryButton->setText(renderText(QT_TRANSLATE_NOOP("RecordingRenderDialog", "Retry")));
     keepButton->setText(renderText(
@@ -141,17 +168,16 @@ void RecordingRenderDialog::refresh() {
     cancelButton->setVisible(!retained);
     cancelButton->setEnabled(!cancelRequested && !busy);
     for (auto* button : {retryButton, keepButton, discardButton}) {
-        button->setVisible(retained && (button != discardButton || !originalAvailable));
+        button->setVisible(retained &&
+                           (button != discardButton || (!originalAvailable && discardAvailable)));
         button->setEnabled(!busy);
     }
-    modal->setInitialFocusWidget(retained ? retryButton : cancelButton);
+    modal->setInitialFocusWidget(retained ? retryButton : minimizeButton);
 }
 
 bool RecordingRenderDialog::eventFilter(QObject* watched, QEvent* event) {
     if (event->type() == QEvent::LanguageChange) {
         refresh();
-        if (modal->isOpen())
-            modal->open();
     }
     return QObject::eventFilter(watched, event);
 }

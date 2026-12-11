@@ -81,6 +81,10 @@
             <translation>Keep source files</translation>
         </message>
         <message>
+            <source>Minimize</source>
+            <translation>Minimize</translation>
+        </message>
+        <message>
             <source>Original recording:
 %1</source>
             <translation>Original recording:
@@ -199,8 +203,12 @@
             <translation>Save to file</translation>
         </message>
         <message>
-            <source>Unable to export recording: %1</source>
-            <translation>Unable to export recording: %1</translation>
+            <source>This file is in use by another export</source>
+            <translation>This file is in use by another export</translation>
+        </message>
+        <message>
+            <source>Unable to create an export file</source>
+            <translation>Unable to create an export file</translation>
         </message>
         <message>
             <source>Unable to preview recording: %1</source>

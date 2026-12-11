@@ -2118,10 +2118,6 @@
             <translation>Automatically disable when a focused fullscreen window exists</translation>
         </message>
         <message>
-            <source>Automatically exit screen recording after the recording is saved</source>
-            <translation>Automatically exit screen recording after the recording is saved</translation>
-        </message>
-        <message>
             <source>Automatically select newly created elements</source>
             <translation>Automatically select newly created elements</translation>
         </message>
@@ -2576,6 +2572,10 @@
         <message>
             <source>Close other windows</source>
             <translation>Close other windows</translation>
+        </message>
+        <message>
+            <source>Close the recording controls when export starts</source>
+            <translation>Close the recording controls when export starts</translation>
         </message>
         <message>
             <source>Close window</source>
