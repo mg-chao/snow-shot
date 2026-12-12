@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / 'snow_shot/packaging/snow-shot-ocr-asset-manifest.json'
@@ -71,10 +70,12 @@ def fetch(expected, destination):
         partial = Path(output.name)
         try:
             print(f'Downloading {expected["name"]}', flush=True)
-            with urllib.request.urlopen(url, timeout=120) as response:
-                if not response.url.startswith('https://'):
-                    raise ValueError('OCR model redirect must use HTTPS')
-                shutil.copyfileobj(response, output)
+            # CMake may select a Python built without the optional _ssl module.
+            subprocess.run([
+                '/usr/bin/curl', '--disable', '--fail', '--silent', '--show-error', '--location',
+                '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '20',
+                '--max-time', '600', url,
+            ], stdout=output, check=True)
             output.close()
             if not valid(partial, expected):
                 raise ValueError(f'OCR model integrity check failed: {expected["name"]}')
