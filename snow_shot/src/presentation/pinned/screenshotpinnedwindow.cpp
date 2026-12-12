@@ -1531,33 +1531,13 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         binding.id = QStringLiteral("pinned.") + actionId;
         binding.priority = ShortcutManager::StandardPriority::ScreenshotShortcut;
         binding.canActivate = [this, localCommandsAllowed](const auto& context) {
-            if (!m_windowDragActive && !m_ocrMode && windowDragEligible()) {
-                return localCommandsAllowed(context);
-            }
             const bool canvasColorSampling =
                 m_editController != nullptr && m_editController->canvasColorSamplingActive();
-            return m_physicalCursor != nullptr && m_physicalCursor->isSupported() &&
-                   cursorMovementEnabled() &&
+            return cursorMovementEnabled() &&
                    (m_windowDragActive || canvasColorSampling || localCommandsAllowed(context));
         };
         binding.canActivateOutsideScope = [this](const auto&) {
             return m_editController != nullptr && m_editController->canvasColorSamplingActive();
-        };
-        binding.activate = [this, cursorActivate = std::move(binding.activate),
-                            delta = movement.delta](const auto& context) {
-            if (!m_windowDragActive && !m_ocrMode && windowDragEligible()) {
-                if (m_lockedMode) {
-                    showLockedReadout();
-                    return true;
-                }
-                if (!applyWindowGeometry(authoritativeNativeGeometry().translated(delta),
-                                         GeometryMutation::Move)) {
-                    return false;
-                }
-                schedulePersistence();
-                return true;
-            }
-            return cursorActivate(context);
         };
         m_pinnedShortcutBindings.insert(actionId,
                                         m_shortcutManager->addBinding(this, std::move(binding)));
@@ -11095,12 +11075,12 @@ std::optional<QPoint> ScreenshotPinnedWindow::physicalCursorPosition() const {
 }
 
 bool ScreenshotPinnedWindow::cursorMovementEnabled() const {
-    return !m_closing && (m_windowDragActive || (!m_ocrMode && m_editController != nullptr &&
-                                                 m_editController->editMode()));
+    return !m_closing && (m_windowDragActive || !m_ocrMode) && m_physicalCursor &&
+           m_physicalCursor->isSupported();
 }
 
 bool ScreenshotPinnedWindow::moveCursorOnePixel(const QPoint& direction) {
-    if (!cursorMovementEnabled() || m_physicalCursor == nullptr) {
+    if (!cursorMovementEnabled()) {
         return false;
     }
     int physicalStep = 1;

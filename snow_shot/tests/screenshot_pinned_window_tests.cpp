@@ -704,6 +704,13 @@ class ScreenshotPinnedWindowTestAccess {
         window.m_physicalCursor =
             std::make_unique<snow_shot::platform::PhysicalCursor>(std::move(access));
     }
+    static void trackPhysicalCursor(ScreenshotPinnedWindow& window, QPoint& position) {
+        setPhysicalCursor(window, {true, [&position] { return position; },
+                                   [&position](const QPoint& target) {
+                                       position = target;
+                                       return true;
+                                   }});
+    }
     static ScreenshotPinnedNativeGeometryController&
     nativeController(ScreenshotPinnedWindow& window) {
         return *window.m_nativeGeometryController;
@@ -1583,6 +1590,12 @@ void releaseCloseGesture(QWidget& receiver, Qt::MouseButton button) {
 void sendShortcut(QWidget& receiver, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
                   bool autoRepeat = false) {
     PhysicalKeyEvent event(QEvent::KeyPress, key, modifiers, QString(), autoRepeat);
+    QCoreApplication::sendEvent(&receiver, &event);
+}
+
+void releaseShortcut(QWidget& receiver, Qt::Key key,
+                     Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    PhysicalKeyEvent event(QEvent::KeyRelease, key, modifiers);
     QCoreApplication::sendEvent(&receiver, &event);
 }
 
@@ -8245,14 +8258,13 @@ void pinnedDestroyShortcutUsesDestructiveMenuColor() {
     require(processUntilDeleted(guardedWindow, 2000), "unconfirmed Shift+Esc must destroy the pin");
 }
 
-void pinnedMovementShortcutsMoveIdleWindow() {
+void pinnedMovementShortcutsMoveOnlyCursorWhenIdle() {
     using Access = ScreenshotPinnedWindowTestAccess;
     QScreen* screen = QGuiApplication::primaryScreen();
     require(screen != nullptr, "a primary screen is required");
     QImage background(240, 140, QImage::Format_ARGB32_Premultiplied);
     background.fill(Qt::white);
-    int cursorWrites = 0;
-    const QPoint cursorPosition(720, 480);
+    QPoint cursorPosition(720, 480);
     auto* pinnedWindow = new ScreenshotPinnedWindow();
     QPointer<ScreenshotPinnedWindow> guardedWindow(pinnedWindow);
     const auto cleanup = qScopeGuard([&] {
@@ -8261,13 +8273,8 @@ void pinnedMovementShortcutsMoveIdleWindow() {
             static_cast<void>(processUntilDeleted(guardedWindow, 2000));
         }
     });
-    Access::installObservedPlatform(*pinnedWindow);
-    Access::setPhysicalCursor(*pinnedWindow,
-                              {true, [&] { return std::optional<QPoint>(cursorPosition); },
-                               [&](const QPoint&) {
-                                   ++cursorWrites;
-                                   return true;
-                               }});
+    const auto* platform = Access::installObservedPlatform(*pinnedWindow);
+    Access::trackPhysicalCursor(*pinnedWindow, cursorPosition);
     ScreenshotPinnedWindow::Config config;
     config.nativeGeometry = physicalPinGeometry(*screen, QPoint(120, 120), background.size());
     config.canvasSourceRect = QRectF(QPointF(), QSizeF(background.size()));
@@ -8284,6 +8291,12 @@ void pinnedMovementShortcutsMoveIdleWindow() {
     auto* canvas = pinnedWindow->findChild<SnowCanvasWidget*>();
     require(canvas != nullptr, "keyboard movement pin canvas was not found");
     canvas->setFocus();
+    const QRect geometry = pinnedWindow->currentNativeGeometry();
+    const int applications = platform->applications;
+    const int step = snow_shot::presentation::kPinnedGeometryUnits ==
+                             snow_shot::presentation::PinnedGeometryUnits::LogicalPixels
+                         ? qRound(screen->devicePixelRatio())
+                         : 1;
     const struct {
         Qt::Key key;
         QPoint delta;
@@ -8294,34 +8307,43 @@ void pinnedMovementShortcutsMoveIdleWindow() {
     };
     for (const auto& movement : movements) {
         for (const bool repeat : {false, true}) {
-            const QRect before = pinnedWindow->currentNativeGeometry();
+            const QPoint before = cursorPosition;
             sendShortcut(*canvas, movement.key, Qt::NoModifier, repeat);
-            require(cursorWrites == 0,
-                    "moving an idle pin with the keyboard must not move the cursor");
-            QCoreApplication::processEvents();
-            require(pinnedWindow->currentNativeGeometry() == before.translated(movement.delta),
-                    "movement shortcuts must move an idle pin by one physical pixel, including "
-                    "repeats");
+            require(cursorPosition == before + movement.delta * step,
+                    "cursor shortcuts and repeats must move the pointer by one step");
         }
+        releaseShortcut(*canvas, movement.key);
     }
+    const QPoint beforeDiagonal = cursorPosition;
+    sendShortcut(*canvas, Qt::Key_W);
+    sendShortcut(*canvas, Qt::Key_Left);
+    require(cursorPosition == beforeDiagonal + QPoint(-1, -2) * step,
+            "held directions must combine while the pin is idle");
+    releaseShortcut(*canvas, Qt::Key_Left);
+    releaseShortcut(*canvas, Qt::Key_W);
+
     const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
     const QString actionId = QStringLiteral("move_cursor_up");
     const auto previousShortcuts = shortcuts.shortcuts(actionId);
     require(shortcuts.setShortcuts(actionId, snow_shot::shortcuts::bindingsFromPortableText(
                                                  {QStringLiteral("Ctrl+Alt+U")})),
-            "the window movement shortcut could not be configured");
-    const QRect beforeCustomShortcut = pinnedWindow->currentNativeGeometry();
+            "the cursor shortcut could not be configured");
+    const QPoint beforeCustomShortcut = cursorPosition;
     sendShortcut(*canvas, Qt::Key_W);
-    require(pinnedWindow->currentNativeGeometry() == beforeCustomShortcut,
-            "a replaced movement shortcut must stop moving the window");
+    releaseShortcut(*canvas, Qt::Key_W);
+    require(cursorPosition == beforeCustomShortcut, "the replaced cursor shortcut must be inert");
     sendShortcut(*canvas, Qt::Key_U, Qt::ControlModifier | Qt::AltModifier);
-    require(pinnedWindow->currentNativeGeometry() == beforeCustomShortcut.translated(0, -1),
-            "a configured movement shortcut must immediately move an idle pin");
+    releaseShortcut(*canvas, Qt::Key_U, Qt::ControlModifier | Qt::AltModifier);
+    require(cursorPosition == beforeCustomShortcut + QPoint(0, -step),
+            "a remapped cursor shortcut must take effect immediately");
     require(shortcuts.setShortcuts(actionId, previousShortcuts),
-            "the window movement shortcuts could not be restored");
-    require(pinnedWindow->persistenceSnapshot().nativeGeometry ==
-                snow_shot::presentation::pinnedContentRect(beforeCustomShortcut.translated(0, -1)),
-            "the persisted pin geometry must include keyboard movement");
+            "the cursor shortcuts could not be restored");
+    QCoreApplication::processEvents();
+    require(platform->applications == applications &&
+                pinnedWindow->currentNativeGeometry() == geometry &&
+                pinnedWindow->persistenceSnapshot().nativeGeometry ==
+                    snow_shot::presentation::pinnedContentRect(geometry),
+            "cursor shortcuts must leave idle window geometry and its persisted position intact");
 
     auto* textInput = new QLineEdit(pinnedWindow);
     textInput->show();
@@ -8329,10 +8351,22 @@ void pinnedMovementShortcutsMoveIdleWindow() {
     textInput->setFocus();
     waitForUi(20);
     require(textInput->hasFocus(), "movement text-input fixture must have focus");
-    const QRect beforeTextInput = pinnedWindow->currentNativeGeometry();
+    const QPoint beforeTextInput = cursorPosition;
     sendShortcut(*textInput, Qt::Key_Left);
-    require(pinnedWindow->currentNativeGeometry() == beforeTextInput,
-            "movement shortcuts must not move a pin while a text field has focus");
+    releaseShortcut(*textInput, Qt::Key_Left);
+    require(cursorPosition == beforeTextInput && pinnedWindow->currentNativeGeometry() == geometry,
+            "text input must retain its arrow keys without moving the cursor or pin");
+
+    canvas->setFocus();
+    Access::setPhysicalCursor(*pinnedWindow, {});
+    PhysicalKeyEvent unavailable(QEvent::ShortcutOverride, Qt::Key_Up, Qt::NoModifier);
+    unavailable.ignore();
+    QCoreApplication::sendEvent(canvas, &unavailable);
+    require(!unavailable.isAccepted(), "an unavailable cursor must not claim movement shortcuts");
+    sendShortcut(*canvas, Qt::Key_Up);
+    releaseShortcut(*canvas, Qt::Key_Up);
+    require(pinnedWindow->currentNativeGeometry() == geometry,
+            "an unavailable cursor must never fall back to moving the pin");
     pinnedWindow->close();
     require(processUntilDeleted(guardedWindow, 2000), "keyboard movement pin was not deleted");
 }
@@ -12497,6 +12531,7 @@ void pinnedHideToTopIntegration(bool native) {
     config.imageSource = ScreenshotImageSource::fromImage(image, config.canvasSourceRect);
     config.automaticTextRecognition = false;
     config.restorePersistentState = true;
+    QPoint cursorPosition;
     ScreenshotPinnedWindow window;
     if (native) {
         require(window.present(config), "native hide-to-top pin must present");
@@ -12628,9 +12663,18 @@ void pinnedHideToTopIntegration(bool native) {
     hoverHandle(false);
     require(!window.isVisible(), "leaving the real window must hide it after the delay");
     hoverHandle(true);
-    PhysicalKeyEvent move(QEvent::KeyPress, Qt::Key_D, Qt::NoModifier);
-    QCoreApplication::sendEvent(&window, &move);
-    require(!controller.active() && window.isVisible(), "keyboard movement must exit the mode");
+    const QRect beforeShortcut = window.currentNativeGeometry();
+    if (!native) {
+        cursorPosition = controller.handleGeometry().center();
+        ScreenshotPinnedWindowTestAccess::trackPhysicalCursor(window, cursorPosition);
+    }
+    sendShortcut(window, Qt::Key_D);
+    releaseShortcut(window, Qt::Key_D);
+    require(controller.active() && window.isVisible() &&
+                window.currentNativeGeometry() == beforeShortcut &&
+                (native || cursorPosition.x() > controller.handleGeometry().center().x()),
+            "moving the cursor must keep the revealed pin anchored in hide-to-top mode");
+    controller.exit(true);
 #ifdef Q_OS_WIN
     if (native) {
         enter();
@@ -13059,6 +13103,7 @@ void pinnedLockOffscreen() {
     QImage source(config.initialWindowSize, QImage::Format_ARGB32_Premultiplied);
     source.fill(Qt::blue);
     config.imageSource = ScreenshotImageSource::fromImage(source, config.canvasSourceRect);
+    QPoint cursorPosition = config.nativeGeometry.center();
     ScreenshotPinnedWindow window;
     Access::prepareReplacement(window, config);
     window.show();
@@ -13130,11 +13175,13 @@ void pinnedLockOffscreen() {
                             QPointF(global + delta), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
         QApplication::sendEvent(canvas, &release);
     }
-    const QPoint cursor = QCursor::pos();
+    Access::trackPhysicalCursor(window, cursorPosition);
     clearReadout();
     sendShortcut(*canvas, Qt::Key_Right);
-    assertLocked();
-    require(QCursor::pos() == cursor, "blocked keyboard movement must not move the cursor instead");
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(cursorPosition.x() > config.nativeGeometry.center().x() &&
+                window.currentNativeGeometry() == geometry && !label->isVisible(),
+            "moving the cursor must leave a locked pin in place without showing the lock hint");
     for (const char* name :
          {"screenshotPinnedIncreaseScaleAction", "screenshotPinnedDecreaseScaleAction",
           "screenshotPinnedRotateClockwiseAction",
@@ -22619,6 +22666,7 @@ void pinnedControlledResizeCursorReturnsToDrawingTool() {
 
 void pinnedControlledInteractionAndGestures() {
     QScreen* screen = QGuiApplication::primaryScreen();
+    QPoint cursorDelta;
     ScreenshotPinnedWindow window;
     window.setAttribute(Qt::WA_DeleteOnClose, false);
     QImage image(240, 120, QImage::Format_ARGB32_Premultiplied);
@@ -22641,6 +22689,19 @@ void pinnedControlledInteractionAndGestures() {
     const QPointF cursor = QPointF(window.pos()) + QPointF(30, 20);
     require(ScreenshotPinnedWindowTestAccess::beginControlled(window, cursor),
             "controlled move did not start");
+    ScreenshotPinnedWindowTestAccess::trackPhysicalCursor(window, cursorDelta);
+    sendShortcut(window, Qt::Key_Right);
+    releaseShortcut(window, Qt::Key_Right);
+    require(cursorDelta.x() > 0 && cursorDelta.y() == 0 &&
+                window.currentNativeGeometry() == original,
+            "the shortcut must move only the cursor until the drag receives pointer input");
+    // The offscreen cursor has no native event stream. Deliver its movement with the button held.
+    const QPointF moved = cursor + QPointF(cursorDelta) / screen->devicePixelRatio();
+    QMouseEvent drag(QEvent::MouseMove, window.mapFromGlobal(moved), moved, Qt::NoButton,
+                     Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(&window, &drag);
+    require(window.currentNativeGeometry() == original.translated(1, 0),
+            "a dragged pin must follow the cursor shortcut exactly once");
     ScreenshotPinnedWindowTestAccess::updateControlled(window, cursor + QPointF(30, 20));
     require(window.currentNativeGeometry().size() == original.size() &&
                 window.currentNativeGeometry() != original,
@@ -31230,7 +31291,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--movement-shortcut-only"))) {
-            pinnedMovementShortcutsMoveIdleWindow();
+            pinnedMovementShortcutsMoveOnlyCursorWhenIdle();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--history-shortcuts-only"))) {
