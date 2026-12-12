@@ -65,6 +65,43 @@ pub unsafe extern "C" fn snow_ui_selector_service_refresh_with_displays(
     unsafe { refresh_with_layout(service, epoch, backend, excluded, count, Some(displays)) }
 }
 
+#[cfg(target_os = "macos")]
+#[unsafe(no_mangle)]
+/// Collect the ordered window list and probe mouse eligibility synchronously before
+/// the capture overlay can hide popup windows. Only owned geometry goes to the queue.
+///
+/// # Safety
+/// Called on the GUI thread with a live service, valid input arrays and a non-reentrant
+/// callback. The callback and its context are borrowed for this call only.
+pub unsafe extern "C" fn snow_ui_selector_service_refresh_macos(
+    service: *mut SnowUiSelectorServiceImpl,
+    epoch: u64,
+    excluded: *const usize,
+    count: usize,
+    displays: *const SnowUiSelectorDisplay,
+    display_count: usize,
+    mouse_hit: Option<unsafe extern "C" fn(f64, f64, usize, *mut c_void) -> usize>,
+    context: *mut c_void,
+) -> u8 {
+    let (Some(service), Some(mouse_hit)) = (unsafe { service.as_ref() }, mouse_hit) else {
+        return 0;
+    };
+    let Some(excluded) = (unsafe { copy_exclusions(excluded, count) }) else {
+        return 0;
+    };
+    let Some(displays) = (unsafe { copy_displays(displays, display_count) }) else {
+        return 0;
+    };
+    let Ok(snapshot) =
+        WindowSnapshot::capture_with_mouse_hit(&excluded, Some(&displays), |x, y, above| unsafe {
+            mouse_hit(x, y, above, context)
+        })
+    else {
+        return 0;
+    };
+    submit_refresh(service, epoch, RefreshSource::Frozen(snapshot))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

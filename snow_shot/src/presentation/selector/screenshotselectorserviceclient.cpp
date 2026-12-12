@@ -16,6 +16,7 @@
 #include "../../platform/macos/selectorlocalelements_p.h"
 #endif
 
+#include <span>
 #include <utility>
 
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
@@ -24,7 +25,15 @@ struct ScreenshotSelectorServiceClient::CallbackBridge {
 };
 
 namespace {
-#ifndef Q_OS_MACOS
+#ifdef Q_OS_MACOS
+std::uintptr_t snapshotMouseHit(double x, double y, std::uintptr_t above, void* context) {
+    const auto desktopTop = *static_cast<const CGFloat*>(context);
+    const NSPoint center = NSMakePoint(x, desktopTop - y);
+    return static_cast<std::uintptr_t>([NSWindow
+                windowNumberAtPoint:center
+        belowWindowWithWindowNumber:static_cast<NSInteger>(above)]);
+}
+#else
 QByteArray configuredSelectorBackend() {
     QByteArray backend = qgetenv("SNOW_SHOT_SELECTOR_BACKEND");
     if (backend.isEmpty()) {
@@ -59,6 +68,25 @@ hitTestModeForRequestedTarget(ScreenshotSelectorHitTestMode requestedMode) {
                                          requestedMode);
 }
 
+bool refreshWithDisplays(SnowUiSelectorService* service, quint64 epoch,
+                         SnowUiSelectorBackend backend, std::span<const std::uintptr_t> excluded,
+                         std::span<const SnowUiSelectorDisplay> displays) {
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == QStringLiteral("cocoa")) {
+        if (![NSThread isMainThread] || !NSScreen.screens.firstObject)
+            return false;
+        // AppKit probes run inline before showing the overlay can dismiss a popup.
+        // Only the resulting window geometry is queued for the selector workers.
+        CGFloat desktopTop = NSMaxY(NSScreen.screens.firstObject.frame);
+        return snow_ui_selector_service_refresh_macos(
+                   service, epoch, excluded.data(), excluded.size(), displays.data(),
+                   displays.size(), snapshotMouseHit, &desktopTop) != 0;
+    }
+#endif
+    return snow_ui_selector_service_refresh_with_displays(service, epoch, backend, excluded.data(),
+                                                          excluded.size(), displays.data(),
+                                                          displays.size()) != 0;
+}
 } // namespace
 
 ScreenshotSelectorServiceClient::ScreenshotSelectorServiceClient(
@@ -95,7 +123,6 @@ bool ScreenshotSelectorServiceClient::ensureService() {
 bool ScreenshotSelectorServiceClient::releaseCache() {
 #ifdef Q_OS_MACOS
     m_snapshotEpoch.reset();
-    m_excludedWindowIds.clear();
     m_displays.clear();
 #endif
     if (m_service == nullptr) {
@@ -108,7 +135,6 @@ bool ScreenshotSelectorServiceClient::releaseCache() {
 void ScreenshotSelectorServiceClient::destroyService() {
 #ifdef Q_OS_MACOS
     m_snapshotEpoch.reset();
-    m_excludedWindowIds.clear();
     m_displays.clear();
 #endif
     SnowUiSelectorService* service = std::exchange(m_service, nullptr);
@@ -123,6 +149,11 @@ void ScreenshotSelectorServiceClient::destroyService() {
 
 bool ScreenshotSelectorServiceClient::startRefresh(quint64 requestId,
                                                    const QVector<std::uintptr_t>& excludedHwnds) {
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == QStringLiteral("cocoa"))
+        return startRefreshWithDisplays(requestId, excludedHwnds,
+                                        snow_shot::platform::detail::selectorDisplayGeometry());
+#endif
     auto activity = snow_shot::runtime::RuntimeActivityTracker::shared().acquire();
     if (!ensureService())
         return false;
@@ -138,8 +169,7 @@ bool ScreenshotSelectorServiceClient::startRefresh(quint64 requestId,
     if (started) {
 #ifdef Q_OS_MACOS
         m_snapshotEpoch = requestId;
-        m_excludedWindowIds = excludedHwnds;
-        m_displays = snow_shot::platform::detail::selectorDisplayGeometry();
+        m_displays.clear();
 #endif
         SNOW_SHOT_CAPTURE_PERF_MILESTONE("selector.refresh_dispatched");
     } else
@@ -170,15 +200,13 @@ bool ScreenshotSelectorServiceClient::startRefreshWithDisplays(
             static_cast<double>(rect.height()), static_cast<uint32_t>(display.physicalRect.width()),
             static_cast<uint32_t>(display.physicalRect.height())});
     }
-    const bool started =
-        snow_ui_selector_service_refresh_with_displays(
-            m_service, requestId, static_cast<SnowUiSelectorBackend>(m_serviceBackend), data,
-            static_cast<size_t>(excludedHwnds.size()), descriptors.constData(),
-            static_cast<size_t>(descriptors.size())) != 0;
+    const bool started = refreshWithDisplays(
+        m_service, requestId, static_cast<SnowUiSelectorBackend>(m_serviceBackend),
+        {data, static_cast<size_t>(excludedHwnds.size())},
+        {descriptors.constData(), static_cast<size_t>(descriptors.size())});
     if (started) {
 #ifdef Q_OS_MACOS
         m_snapshotEpoch = requestId;
-        m_excludedWindowIds = excludedHwnds;
         m_displays = screenshotSelectorDisplayGeometry(displays);
 #endif
         SNOW_SHOT_CAPTURE_PERF_MILESTONE("selector.refresh_dispatched");
@@ -193,17 +221,9 @@ bool ScreenshotSelectorServiceClient::startHitTest(quint64 epoch, quint64 reques
                                                    quint32 displayId) {
     if (!hasService())
         return false;
-    SnowUiSelectorQuery query{epoch,     requestId, generation,
-                              point.x(), point.y(), hitTestModeForRequestedTarget(mode),
-                              displayId, 0,         0};
-#ifdef Q_OS_MACOS
-    if (const auto window = snow_shot::platform::detail::selectorWindowAtPhysicalPoint(
-            point, displayId, m_displays,
-            {m_excludedWindowIds.constData(), static_cast<size_t>(m_excludedWindowIds.size())})) {
-        query.window_id = *window;
-        query.window_hit_tested = 1;
-    }
-#endif
+    const SnowUiSelectorQuery query{epoch,     requestId, generation,
+                                    point.x(), point.y(), hitTestModeForRequestedTarget(mode),
+                                    displayId, 0,         0};
     const bool started = snow_ui_selector_service_query(m_service, &query) != 0;
     if (started)
         SNOW_SHOT_CAPTURE_PERF_MILESTONE("selector.hit_test_dispatched");

@@ -1046,6 +1046,8 @@ void nativeWindowIdentitySurvivesClientCallbacksAndRefinement() {
                                     ScreenshotSelectorHitTestMode::WindowSubElement),
                 "native identity fixture query failed");
         Submission reply = submissions.last();
+        require(!reply.query.window_hit_tested && !reply.query.window_id,
+                "the worker must select the initial target from the frozen snapshot");
         reply.query.mode = SNOW_UI_SELECTOR_HIT_TEST_MODE_UI_ELEMENT;
         reply.query.window_id = hit.value_or(0);
         reply.query.window_hit_tested = static_cast<uint8_t>(hit.has_value());
@@ -1109,6 +1111,16 @@ uint8_t snow_ui_selector_service_refresh_with_displays(SnowUiSelectorService* se
     currentDisplays = QVector<SnowUiSelectorDisplay>(displays, displays + displayCount);
     return started;
 }
+#ifdef Q_OS_MACOS
+uint8_t snow_ui_selector_service_refresh_macos(SnowUiSelectorService* service, uint64_t epoch,
+                                               const uintptr_t* excluded, size_t count,
+                                               const SnowUiSelectorDisplay* displays,
+                                               size_t displayCount, SnowUiSelectorMouseHit, void*) {
+    return snow_ui_selector_service_refresh_with_displays(service, epoch,
+                                                          SNOW_UI_SELECTOR_BACKEND_ACCESSIBILITY,
+                                                          excluded, count, displays, displayCount);
+}
+#endif
 uint8_t snow_ui_selector_service_query(SnowUiSelectorService* service,
                                        const SnowUiSelectorQuery* query) {
     currentMode = query->mode;

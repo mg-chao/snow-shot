@@ -2,6 +2,13 @@ use super::geometry::*;
 use super::native::is_dock_surface;
 use super::traversal::{self, AxProvider, Budget, MAX_DEPTH, MAX_RECTS};
 use super::*;
+use core_foundation::{
+    array::CFArray,
+    base::{CFType, TCFType},
+    dictionary::CFDictionary,
+    number::CFNumber,
+    string::CFString,
+};
 use std::time::Duration;
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
@@ -217,6 +224,156 @@ fn filters_preserve_translucent_windows_and_exclude_desktop_invalid_and_overlays
     assert!(visible_window(1, 42, r, 1., 0, &[1]).is_none());
     assert!(visible_window(1, 42, rect(0., 0., f64::INFINITY, 1.), 1., 0, &[]).is_none());
 }
+
+fn window_entry(id: i32, layer: i32, bounds: Rect) -> CFDictionary<CFString, CFType> {
+    let rect = CFDictionary::from_CFType_pairs(&[
+        (CFString::new("X"), CFNumber::from(bounds.x)),
+        (CFString::new("Y"), CFNumber::from(bounds.y)),
+        (CFString::new("Width"), CFNumber::from(bounds.width)),
+        (CFString::new("Height"), CFNumber::from(bounds.height)),
+    ]);
+    let number = |n: i32| CFNumber::from(n).as_CFType();
+    CFDictionary::from_CFType_pairs(&[
+        (CFString::new("kCGWindowNumber"), number(id)),
+        (
+            CFString::new("kCGWindowOwnerPID"),
+            number(std::process::id() as i32),
+        ),
+        (CFString::new("kCGWindowLayer"), number(layer)),
+        (CFString::new("kCGWindowAlpha"), number(1)),
+        (CFString::new("kCGWindowBounds"), rect.as_CFType()),
+    ])
+}
+
+#[test]
+fn frozen_mouse_hits_keep_popups_and_probe_below_excluded_and_click_through_windows() {
+    let popup = rect(30., 30., 40., 40.);
+    let app = rect(10., 10., 80., 80.);
+    let list = CFArray::from_CFTypes(&[
+        window_entry(10, 100, display().bounds), // ignores mouse events
+        window_entry(9, 50, display().bounds),   // explicitly excluded overlay
+        window_entry(8, 25, popup),
+        window_entry(7, 0, app), // center covered by the popup
+        window_entry(6, 0, rect(-200., 20., 50., 40.)), // off-screen
+    ]);
+    let mut probes = Vec::new();
+    let windows = native::snapshot_windows(
+        &list.as_CFType(),
+        &[9],
+        &[display()],
+        Some(&mut |x, y, above| {
+            probes.push((x, y, above));
+            match above {
+                0 => 9,
+                9 => 8,
+                8 => 7,
+                _ => panic!("unexpected probe below {above}"),
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(probes, [(50., 50., 0), (50., 50., 9), (50., 50., 8)]);
+    assert_eq!(windows.iter().map(|w| w.id).collect::<Vec<_>>(), [8, 7]);
+    // The menu closes after capture. No live query or reference to the list survives.
+    drop(list);
+    let mut service = ElementRegionService::with_owned_snapshot(WindowSnapshot {
+        windows,
+        displays: vec![display()],
+        ..WindowSnapshot::default()
+    });
+    let mut refinement =
+        ElementRegionService::from_snapshot(&service.window_snapshot().unwrap()).unwrap();
+    for (x, expected_id, bounds) in [(100, 8, popup), (30, 7, app), (0, 0, display().bounds)] {
+        for mode in [HitTestMode::Window, HitTestMode::UiElement] {
+            let mut point = Point {
+                x,
+                y: 100,
+                display_id: 1,
+                window_id: None,
+            };
+            let result = service
+                .query_with_target(
+                    &mut point,
+                    mode,
+                    &QueryControl::foreground(),
+                    &mut |_| panic!(),
+                )
+                .unwrap();
+            assert_eq!(point.window_id, Some(expected_id));
+            let expected = vec![ElementRect::new(display().to_pixels(bounds).unwrap())];
+            assert_eq!(result.path.unwrap(), expected);
+            let refined = refinement
+                .query(
+                    point,
+                    mode,
+                    &QueryControl::refinement(&|| false),
+                    &mut |_| panic!(),
+                )
+                .unwrap();
+            assert_eq!(refined.path.unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn disappearing_predecessor_retries_only_through_known_windows_in_front_to_back_order() {
+    let cover = rect(30., 30., 40., 40.);
+    let list = CFArray::from_CFTypes(&[
+        window_entry(8, 50, cover),
+        window_entry(12, 25, cover), // excluded, but can still intercept a probe
+        window_entry(9, 10, rect(0., 0., 5., 5.)), // disappears before the next probe
+        window_entry(7, 0, display().bounds),
+    ]);
+    // A stale window number can make AppKit restart at the front. Only the first
+    // sequence actually reaches the candidate. A repeated or backward hit must stop.
+    for (replies, expected_probes, keep) in [
+        (&[8, 12, 7][..], &[9, 8, 12][..], true),
+        (&[8, 8], &[9, 8], false),
+        (&[12, 8], &[9, 12], false),
+        (&[9], &[9], false),
+        (&[0], &[9], false),
+        (&[42], &[9], false),
+    ] {
+        let mut probes = Vec::new();
+        let windows = native::snapshot_windows(
+            &list.as_CFType(),
+            &[12, 9],
+            &[display()],
+            Some(&mut |x, y, above| {
+                assert_eq!((x, y), (50., 50.));
+                if above == 0 {
+                    return 8;
+                }
+                probes.push(above);
+                replies[probes.len() - 1]
+            }),
+        )
+        .unwrap();
+        assert_eq!(probes, expected_probes);
+        assert_eq!(windows[0].id, 8);
+        assert_eq!(windows.iter().any(|w| w.id == 7), keep);
+    }
+}
+
+#[test]
+fn mouse_probe_uses_largest_visible_display_intersection_in_quartz_points() {
+    let secondary = DisplayInfo {
+        id: 2,
+        bounds: rect(-200., -50., 100., 100.),
+        ..display()
+    };
+    let mut candidate = window();
+    candidate.bounds = rect(-180., -10., 190., 50.);
+    assert_eq!(
+        candidate.sample_point(&[display(), secondary]),
+        Some((-140., 15.))
+    );
+    candidate.bounds = rect(-250., 30., 260., 120.);
+    assert_eq!(candidate.sample_point(&[display()]), Some((5., 65.)));
+    candidate.bounds = rect(-50., 0., 50., 100.);
+    assert_eq!(candidate.sample_point(&[display()]), None);
+}
+
 #[test]
 fn window_mode_uses_z_order_and_snapshot_without_accessibility() {
     let mut snapshot = WindowSnapshot {

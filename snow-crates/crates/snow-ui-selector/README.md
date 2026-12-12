@@ -26,13 +26,18 @@ its enclosing window. Native AX objects never cross worker threads.
 
 ## macOS behavior and limits
 
-- Snow Shot resolves the native mouse hit on its UI thread, stepping below its
-  explicitly excluded capture windows. AppKit hit testing bypasses click-through
-  surfaces (including the system Screenshot utility) and transparent window regions;
-  Quartz bounding rectangles alone cannot identify the input target. The same window
-  ID is passed to foreground and refinement workers, which validate its presence and
-  bounds against the frozen snapshot. A missing or stale hit selects the queried
-  display. Standalone callers can omit this hit to use rectangle-based selection.
+- Before revealing the capture overlay, Snow Shot freezes the Quartz window list
+  in front-to-back order on the GUI thread. AppKit probes the center of each
+  candidate's largest on-screen portion, starting below its immediate predecessor
+  in the original list. If that predecessor disappears and AppKit restarts at
+  the front, the probe steps below known covering windows in snapshot order,
+  at most once per cover. This skips mouse-transparent surfaces while retaining
+  windows whose centers are covered by other windows. A single sample approximates
+  whole-window input behavior and cannot represent every hole in a shaped window.
+- Pointer movement selects the first eligible snapshot rectangle containing the point.
+  The initial result carries its window ID into local control selection and refinement.
+  A menu or panel dismissed after capture retains its frozen bounds. Gaps select the
+  queried display. Standalone callers can still request an explicit window ID.
 - Queries follow the hit element’s parent chain to its first AX window, then validate
   its PID and bounds against the Quartz snapshot before publishing child frames.
   They do not depend on `AXWindow`, which can be absent or return a stale WebKit proxy
