@@ -623,6 +623,7 @@ if(ADQT_BUILD_TESTS)
     endif()
     add_test(NAME adqt-modal-window-tests COMMAND adqt-modal-window-tests)
     if(WIN32)
+        target_link_libraries(adqt-modal-window-tests PRIVATE Qt6::GuiPrivate)
         set_tests_properties(adqt-modal-window-tests PROPERTIES
             ENVIRONMENT
                 "QT_QPA_PLATFORM=windows;QT_QPA_PLATFORM_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QWindowsIntegrationPlugin>"
