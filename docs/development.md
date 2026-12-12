@@ -86,6 +86,36 @@ git add snow-crates/crates/simd-paddle-ocr-rs
 git commit -m "build(ocr): update simd paddle ocr submodule"
 ```
 
+## Maintain the updater submodule
+
+Windows builds of Snow Shot and Snow Shot Mini share the
+[Snow Updater](https://github.com/mg-chao/snow-updater) submodule at
+`snow_shot/rust/snow-shot-updater`. It has its own Cargo workspace and
+lockfile. Both builds and the release script read the public verification
+keys from `resources/update-trusted-keys.json` inside the submodule.
+The submodule includes its own copy of the `snow-diagnostics` panic hook
+so it can build independently. Review changes to the shared hook in
+`snow-crates/crates/snow-diagnostics` for any fixes the updater also needs.
+
+Start a branch from the pinned revision before editing the updater. Run
+the focused tests from the submodule directory.
+
+```sh
+cd snow_shot/rust/snow-shot-updater
+git switch -c fix/updater-change
+cargo test --locked -p snow-shot-updater
+cargo test --locked -p snow-shot-updater --features mini --lib
+```
+
+Commit and push the updater changes to its own repository first. Once the
+desired revision is available there, check it out in the submodule and
+record the new pin from the Snow Shot repository root.
+
+```sh
+git add snow_shot/rust/snow-shot-updater
+git commit -m "build(updater): update snow updater submodule"
+```
+
 ## Packaging and releases
 
 - [Release and package-manager maintenance](snow-shot-releases.md)

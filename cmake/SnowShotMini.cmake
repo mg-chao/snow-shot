@@ -146,14 +146,10 @@ function(_snow_add_mini_helpers)
     set(SNOW_RUST_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-mini")
     if(NOT APPLE)
         snow_add_rust_executable(snow-shot-mini-updater-binary
-            PACKAGE snow-shot-updater MANIFEST_DIR "${CMAKE_CURRENT_SOURCE_DIR}/rust/snow-shot-updater"
+            PACKAGE snow-shot-updater MANIFEST_DIR "${_snow_shot_updater_manifest_dir}"
             OUTPUT_NAME snow-shot-updater PRODUCTION_PROFILE release-size
             FEATURES mini ${SNOW_UPDATER_CRASH_FEATURE} REPRODUCIBLE SIZE_OPTIMIZED
-            ENVIRONMENT
-                ${SNOW_UPDATER_CRASH_ENVIRONMENT}
-                "SNOW_SHOT_UPDATE_KEYS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/update-trusted-keys.json"
-                "SNOW_SHOT_VERSION=${SNOW_SHOT_VERSION}"
-                "SNOW_SHOT_ICON_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico")
+            ENVIRONMENT ${_snow_shot_updater_environment})
         if(TARGET snow_ocr_diagnostics_bridge)
             add_dependencies(snow-shot-mini-updater-binary_build snow_ocr_diagnostics_bridge)
         endif()

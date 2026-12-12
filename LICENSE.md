@@ -9,6 +9,8 @@ that directory tree unless a file or nested directory states otherwise.
 | Scope | License |
 | --- | --- |
 | `snow_shot/` | GPL-3.0-or-later |
+| `snow_shot/rust/snow-shot-updater/` | GPL-3.0-only |
+| `snow_shot/rust/snow-shot-updater/crates/snow-diagnostics/` | GPL-3.0-or-later |
 | `snow_image/` | GPL-3.0-or-later |
 | `ant_design_qt/` | Apache-2.0 |
 | `snow-crates/` | GPL-3.0-or-later |

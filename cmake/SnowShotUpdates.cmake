@@ -1,8 +1,16 @@
 if(NOT APPLE AND NOT SNOW_SHOT_DISTRIBUTION_CHANNEL STREQUAL "store")
-    # The GPL updater is a standalone Rust package inside the Snow Shot license boundary. The main
-    # application links only the Qt process/protocol adapter below.
+    # Full and Mini build the same pinned updater with different Cargo features.
     set(_snow_shot_updater_manifest_dir
         "${CMAKE_CURRENT_SOURCE_DIR}/rust/snow-shot-updater")
+    if(NOT EXISTS "${_snow_shot_updater_manifest_dir}/Cargo.toml")
+        message(FATAL_ERROR
+            "Initialize Snow Updater with git submodule update --init --recursive -- snow_shot/rust/snow-shot-updater")
+    endif()
+    set(_snow_shot_updater_environment
+        ${SNOW_UPDATER_CRASH_ENVIRONMENT}
+        "SNOW_SHOT_UPDATE_KEYS_PATH=${_snow_shot_updater_manifest_dir}/resources/update-trusted-keys.json"
+        "SNOW_SHOT_VERSION=${SNOW_SHOT_VERSION}"
+        "SNOW_SHOT_ICON_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico")
     snow_add_rust_executable(snow-shot-updater-binary
         PACKAGE snow-shot-updater
         MANIFEST_DIR "${_snow_shot_updater_manifest_dir}"
@@ -11,11 +19,7 @@ if(NOT APPLE AND NOT SNOW_SHOT_DISTRIBUTION_CHANNEL STREQUAL "store")
         REPRODUCIBLE
         SIZE_OPTIMIZED
         FEATURES ${SNOW_UPDATER_CRASH_FEATURE}
-        ENVIRONMENT
-            ${SNOW_UPDATER_CRASH_ENVIRONMENT}
-            "SNOW_SHOT_UPDATE_KEYS_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/update-trusted-keys.json"
-            "SNOW_SHOT_VERSION=${SNOW_SHOT_VERSION}"
-            "SNOW_SHOT_ICON_PATH=${CMAKE_CURRENT_SOURCE_DIR}/resources/app-icon.ico"
+        ENVIRONMENT ${_snow_shot_updater_environment}
     )
     if(TARGET snow_ocr_diagnostics_bridge)
         add_dependencies(snow-shot-updater-binary_build snow_ocr_diagnostics_bridge)
