@@ -88,17 +88,19 @@ struct PinnedWindowSelectionController::GeometryState {
     QPointer<ScreenshotPinnedWindow> owner;
     QPointer<QWidget> grabber;
     QPointF desktopPress;
-    std::optional<QPoint> nativePress;
     std::optional<int> handle;
-    QPointF queuedPosition;
-    bool updateQueued = false;
+    struct Update {
+        QPointF desktop;
+        std::optional<QPoint> physicalDelta;
+    };
+    std::optional<Update> queued;
     bool active = false;
     bool ending = false;
 
-    static std::shared_ptr<GeometryState>
-    begin(PinnedWindowSelectionController& controller, ScreenshotPinnedWindow* owner,
-          const QPointF& desktopPress, std::optional<int> handle, std::optional<QPoint> nativePress,
-          bool pointerDriven) {
+    static std::shared_ptr<GeometryState> begin(PinnedWindowSelectionController& controller,
+                                                ScreenshotPinnedWindow* owner,
+                                                const QPointF& desktopPress,
+                                                std::optional<int> handle, bool pointerDriven) {
         auto targets = controller.selectedWindows();
         if (!owner || targets.size() < 2 || !controller.isSelected(owner) ||
             (handle && owner->m_thumbnailMode))
@@ -120,7 +122,6 @@ struct PinnedWindowSelectionController::GeometryState {
         auto state = std::make_shared<GeometryState>();
         state->owner = owner;
         state->desktopPress = desktopPress;
-        state->nativePress = nativePress;
         state->handle = handle;
         state->members.reserve(targets.size());
         state->originalScales.reserve(static_cast<std::size_t>(targets.size()));
@@ -179,6 +180,9 @@ struct PinnedWindowSelectionController::GeometryState {
             window->beginAuxiliaryWindowInteraction();
         }
         if (pointerDriven) {
+            // Let the active drag handle Escape before a pin's close shortcut.
+            // The pin's shortcut filter may have been installed after ours.
+            qApp->installEventFilter(&controller);
             if (!handle && owner->m_recognitionContent &&
                 (owner->m_ocrMode || owner->m_hiddenTextSelection))
                 owner->m_recognitionContent->clearOcrSelection();
@@ -278,19 +282,33 @@ bool PinnedWindowSelectionController::usesSharedGeometry(
 
 bool PinnedWindowSelectionController::beginGeometry(ScreenshotPinnedWindow* window,
                                                     const QPointF& desktopPress,
-                                                    std::optional<int> handle,
-                                                    std::optional<QPoint> nativePress) {
+                                                    std::optional<int> handle) {
     if (geometryActive())
         return false;
     cancelGeometry();
-    return bool(GeometryState::begin(*this, window, desktopPress, handle, nativePress, true));
+    return bool(GeometryState::begin(*this, window, desktopPress, handle, true));
 }
 
-void PinnedWindowSelectionController::updateGeometry(const QPointF& desktopPosition) {
+void PinnedWindowSelectionController::updateGeometry(const QPointF& desktopPosition,
+                                                     std::optional<QPoint> physicalDelta) {
     const auto state = m_geometryState;
     if (!state || !state->active || !state->owner || state->ending)
         return;
-    state->updateQueued = false;
+    state->queued.reset();
+    if (physicalDelta && !state->handle) {
+        for (const auto& member : state->members) {
+            auto* window = member.window.data();
+            if (!window || window->m_closing || window->m_lockedMode ||
+                !window->translatePhysicalDrag(*physicalDelta)) {
+                if (state->active)
+                    endGeometry(true);
+                return;
+            }
+            if (!state->active)
+                return;
+        }
+        return;
+    }
     state->originsBuffer.clear();
     state->originsBuffer.reserve(state->members.size());
     double factor = 1;
@@ -302,15 +320,12 @@ void PinnedWindowSelectionController::updateGeometry(const QPointF& desktopPosit
             endGeometry(true);
             return;
         }
-        QPointF delta = desktopPosition - state->desktopPress;
-        delta *= storage::pinnedGeometryScale(ownerMember->display->devicePixelRatio(),
-                                              ownerMember->placement.units);
-        if (state->nativePress && !state->owner->m_platform->usesControlledInteraction()) {
-            const auto cursor = state->owner->physicalCursorPosition();
-            if (!cursor)
-                return;
-            delta = QPointF(*cursor - *state->nativePress);
-        }
+        const QPointF delta =
+            physicalDelta
+                ? QPointF(*physicalDelta)
+                : (desktopPosition - state->desktopPress) *
+                      storage::pinnedGeometryScale(ownerMember->display->devicePixelRatio(),
+                                                   ownerMember->placement.units);
         const double requested =
             dragScaleFactor(pinnedContentRect(QRect(QPoint(), ownerMember->placement.windowSize),
                                               ownerMember->placement.units)
@@ -344,8 +359,9 @@ void PinnedWindowSelectionController::endGeometry(bool cancel) {
     const auto state = m_geometryState;
     if (!state || state->ending)
         return;
-    if (!cancel && state->updateQueued) {
-        updateGeometry(state->queuedPosition);
+    if (!cancel && state->queued) {
+        const auto pending = *state->queued;
+        updateGeometry(pending.desktop, pending.physicalDelta);
         if (m_geometryState != state)
             return;
     }
@@ -465,7 +481,7 @@ bool PinnedWindowSelectionController::scaleBy(ScreenshotPinnedWindow* window,
     }
     const double requested = requestedLeaderScale / window->m_scalePercent;
     cancelGeometry();
-    const auto state = GeometryState::begin(*this, window, {}, int(Handle::BottomRight), {}, false);
+    const auto state = GeometryState::begin(*this, window, {}, int(Handle::BottomRight), false);
     if (!state)
         return false;
     for (const auto& member : state->members)
@@ -482,7 +498,7 @@ bool PinnedWindowSelectionController::alignSelection(SnowCanvasSelectionAlignmen
     if (targets.size() < 2 || geometryActive())
         return false;
     cancelGeometry();
-    const auto state = GeometryState::begin(*this, targets.first(), {}, {}, {}, false);
+    const auto state = GeometryState::begin(*this, targets.first(), {}, {}, false);
     if (!state)
         return false;
     QList<QRectF> rectangles;
@@ -502,18 +518,21 @@ bool PinnedWindowSelectionController::alignSelection(SnowCanvasSelectionAlignmen
     return applied;
 }
 
-void PinnedWindowSelectionController::queueGeometryUpdate(const QPointF& position) {
+void PinnedWindowSelectionController::queueGeometryUpdate(const QPointF& desktopPosition,
+                                                          std::optional<QPoint> physicalDelta) {
     const auto state = m_geometryState;
     if (!state || !state->active)
         return;
-    state->queuedPosition = position;
-    if (!state->updateQueued) {
-        state->updateQueued = true;
-        QTimer::singleShot(0, this, [this, state] {
-            if (m_geometryState == state && state->active && state->updateQueued)
-                updateGeometry(state->queuedPosition);
-        });
-    }
+    const bool scheduled = state->queued.has_value();
+    state->queued = GeometryState::Update{desktopPosition, physicalDelta};
+    if (scheduled)
+        return;
+    QTimer::singleShot(0, this, [this, state] {
+        if (m_geometryState == state && state->active && state->queued) {
+            const auto pending = *state->queued;
+            updateGeometry(pending.desktop, pending.physicalDelta);
+        }
+    });
 }
 
 bool PinnedWindowSelectionController::eventFilter(QObject* watched, QEvent* event) {

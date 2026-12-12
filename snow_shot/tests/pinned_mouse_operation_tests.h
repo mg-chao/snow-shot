@@ -45,6 +45,120 @@ void defaultDoubleClickClosesPin() {
             "the first left click clears selection before the double-click closes its pin");
 }
 
+void shortcutConfirmsWindowDrag() {
+    QPoint cursor;
+    PinnedSelectionFixture fixture;
+    auto& pin = fixture.add({60, 80}, {240, 180});
+    auto* canvas = pin.findChild<SnowCanvasWidget*>();
+    require(canvas, "shortcut drag needs a pin canvas");
+    pin.activateWindow();
+    canvas->setFocus();
+    Access::trackPhysicalCursor(pin, cursor);
+    const QRect original = pin.currentNativeGeometry();
+    const QPointF center = pin.mapToGlobal(pin.rect().center());
+    const auto step = [&](const QPointF& origin) {
+        const auto before = cursor;
+        sendShortcut(*canvas, Qt::Key_Right);
+        releaseShortcut(*canvas, Qt::Key_Right);
+        require(cursor.x() > before.x(), "the configured shortcut moves the cursor");
+        // Deliver the native sample after key release, as a queued mouse move would arrive.
+        return origin + QPointF(cursor - before) / pin.devicePixelRatioF();
+    };
+    const auto press = [&](const QPointF& origin) {
+        pointer(*canvas, QEvent::MouseButtonPress, origin, Qt::LeftButton, Qt::LeftButton, {});
+    };
+    const auto move = [&](const QPointF& position) {
+        pointer(*canvas, QEvent::MouseMove, position, Qt::NoButton, Qt::LeftButton, {});
+    };
+    const auto release = [&](const QPointF& position) {
+        pointer(*canvas, QEvent::MouseButtonRelease, position, Qt::LeftButton, {}, {});
+    };
+
+    press(center);
+    const auto moved = step(center);
+    require(!Access::interactionActive(pin), "the shortcut alone does not apply a second delta");
+    move(moved);
+    require(Access::interactionActive(pin) &&
+                pin.currentNativeGeometry() == original.translated(1, 0),
+            "one shortcut step starts moving the pin at the original press anchor");
+    sendShortcut(*canvas, Qt::Key_Escape);
+    releaseShortcut(*canvas, Qt::Key_Escape);
+    release(moved);
+    require(!Access::interactionActive(pin) && pin.currentNativeGeometry() == original,
+            "Escape rolls back the shortcut drag");
+    press(center);
+    move(moved);
+    release(moved);
+    require(!Access::interactionActive(pin) && pin.currentNativeGeometry() == original,
+            "the next mouse-only press still ignores one step of jitter");
+
+    const auto viewport = Access::contentViewport(pin);
+    const auto edge = pin.mapToGlobal(QPointF(viewport.right() - 1, viewport.center().y()));
+    Access::setPhysicalCursor(pin,
+                              {true, [&] { return cursor; }, [](const QPoint&) { return true; }});
+    press(edge);
+    sendShortcut(*canvas, Qt::Key_Right);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(Access::resizePressPending(pin), "a clamped shortcut leaves the resize press pending");
+    release(edge + QPointF(1, 0));
+    require(pin.currentNativeGeometry() == original,
+            "jitter after a clamped shortcut is still a click");
+
+    Access::trackPhysicalCursor(pin, cursor);
+    press(edge);
+    const auto resized = step(edge);
+    move(resized);
+    require(Access::interactionActive(pin) &&
+                pin.currentNativeGeometry().width() == original.width() + 1,
+            "one shortcut step starts resizing the pin");
+    release(resized);
+    require(!Access::interactionActive(pin) &&
+                pin.currentNativeGeometry().width() == original.width() + 1,
+            "the first resize step commits exactly once");
+
+    const QRect beforeRelease = pin.currentNativeGeometry();
+    press(center);
+    release(step(center));
+    require(pin.currentNativeGeometry() == beforeRelease.translated(1, 0),
+            "a release carrying the first shortcut step still moves the pin");
+    pointer(*canvas, QEvent::MouseButtonDblClick, center, Qt::LeftButton, Qt::LeftButton, {});
+    release(center);
+    require(pin.isVisible(), "a confirmed drag cannot count as the first click of a double-click");
+}
+
+void shortcutConfirmsCanvasDrag() {
+    using canvas_quick_selection_test::mouse;
+    QPoint cursor;
+    PinnedSelectionFixture fixture;
+    // The stroke fixture uses fixed widget coordinates, including its rightmost point.
+    const auto scale = snow_shot::presentation::pinnedGeometryScale(
+        QGuiApplication::primaryScreen()->devicePixelRatio());
+    auto& pin = fixture.add({40, 40}, QSize(360, 220) * scale);
+    Access::editSelectionOffscreen(pin, true);
+    auto* edit = pin.findChild<ScreenshotPinnedEditController*>();
+    auto* canvas = pin.findChild<SnowCanvasWidget*>();
+    require(canvas && edit && edit->toolbarWindow(), "shortcut drag needs an editable annotation");
+    edit->toolbarWindow()->palette()->brushRequested();
+    canvas_quick_selection_test::drawStroke(*canvas);
+    pin.activateWindow();
+    canvas->setFocus();
+    Access::trackPhysicalCursor(pin, cursor);
+    auto& runtime = Access::drawingRuntime(pin);
+    const auto original = runtime.documentCheckpoint();
+    const auto frame = pin.currentNativeGeometry();
+    const QPointF start(120, 100);
+    mouse(*canvas, QEvent::MouseButtonPress, start, Qt::RightButton, Qt::RightButton);
+    sendShortcut(*canvas, Qt::Key_Down);
+    releaseShortcut(*canvas, Qt::Key_Down);
+    require(cursor.y() > 0, "the shortcut remains available during annotation selection");
+    const QPointF end = start + QPointF(cursor) / canvas->devicePixelRatioF();
+    mouse(*canvas, QEvent::MouseMove, end, Qt::NoButton, Qt::RightButton);
+    mouse(*canvas, QEvent::MouseButtonRelease, end, Qt::RightButton, {});
+    require(pin.currentNativeGeometry() == frame && runtime.documentCheckpoint() != original &&
+                canvas->undo() && runtime.documentCheckpoint() == original,
+            "one shortcut step moves the annotation in one undoable edit and leaves its pin alone");
+}
+
 void nativeMoveKeepsPressAnchor() {
     ScreenshotPinnedWindow window;
     auto* platform = Access::installObservedPlatform(window);
@@ -74,6 +188,515 @@ void nativeMoveKeepsPressAnchor() {
 }
 
 #ifdef Q_OS_WIN
+void shortcutDragWithNativeButtonHeld() {
+    const CursorPositionRestorer restore;
+    PinnedSelectionFixture fixture;
+    auto& pin = fixture.add({180, 170}, {511, 351});
+    const HWND hwnd = toNativeHwnd(pin.winId());
+    pin.activateWindow();
+    waitForUi(90);
+    const LPARAM keyData =
+        1LL | (static_cast<LPARAM>(MapVirtualKeyW(VK_RIGHT, MAPVK_VK_TO_VSC)) << 16) | (1LL << 24);
+    for (const int delay : {20, 110}) {
+        const QRect initial = pin.currentNativeGeometry();
+        const QPoint start = initial.center() + QPoint(delay == 20 ? 20 : -20, 0);
+        setSystemCursorPosition(start);
+        waitForUi(30);
+        require((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0 && systemCursorPosition() == start &&
+                    WindowFromPoint(POINT{start.x(), start.y()}) == hwnd,
+                "the left button must be free and the cursor over the test pin");
+        INPUT button{};
+        button.type = INPUT_MOUSE;
+        button.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        require(SendInput(1, &button, sizeof(button)) == 1, "hold the left button on the pin");
+        {
+            const auto release = qScopeGuard([&] {
+                PostMessageW(hwnd, WM_KEYUP, VK_RIGHT, keyData | (3LL << 30));
+                button.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                SendInput(1, &button, sizeof(button));
+            });
+            waitForUi(delay);
+            for (int step = 1; step <= 6; ++step) {
+                PostMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, keyData | (step > 1 ? (1LL << 30) : 0LL));
+                waitForUi(30);
+                pin.repaint();
+                waitForUi(10);
+                require(systemCursorPosition() == start + QPoint(step, 0) &&
+                            pin.currentNativeGeometry() == initial.translated(step, 0),
+                        "the held pin must follow each physical cursor step through repaint");
+            }
+        }
+        waitForUi(50);
+        require(Access::geometrySettled(pin) &&
+                    pin.currentNativeGeometry() == initial.translated(6, 0),
+                "button release keeps the last physical step");
+    }
+}
+
+void nativeMouse(QWindow* window, QEvent::Type type, const QPointF& global,
+                 Qt::MouseButtons buttons, Qt::MouseButton button = Qt::LeftButton) {
+    QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+        window, QHighDpi::toNativeLocalPosition(window->mapFromGlobal(global), window),
+        QHighDpi::toNativePixels(global, window), buttons,
+        type == QEvent::MouseMove ? Qt::NoButton : button, type);
+}
+
+struct PhysicalDragFixture {
+    QPoint cursor;
+    PinnedSelectionFixture fixture;
+    ScreenshotPinnedWindow& pin = fixture.add({60, 80}, {240, 180});
+    FailingPinnedPlatform* offscreen = nullptr;
+    SnowCanvasWidget* canvas = pin.findChild<SnowCanvasWidget*>();
+    Qt::MouseButton button = Qt::LeftButton;
+
+    PhysicalDragFixture() {
+        if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+            offscreen = Access::installFailingPlatform(pin);
+            offscreen->emulateSystemMove = true;
+        }
+        require(canvas, "shortcut drag needs a pin canvas");
+        pin.activateWindow();
+        canvas->setFocus();
+        QCoreApplication::processEvents();
+        Access::trackPhysicalCursor(pin, cursor);
+    }
+
+    void deliver(QEvent::Type type) {
+        // Repeated warps can share a logical position. Keep the actual cursor in pixels.
+        auto* window = pin.windowHandle();
+        const QPointF desktop = QHighDpi::fromNativePixels(QPointF(cursor), window);
+        nativeMouse(window, type, type == QEvent::MouseButtonPress ? desktop : desktop.toPoint(),
+                    type == QEvent::MouseButtonRelease ? Qt::NoButton : button, button);
+    }
+
+    void buttonUp(UINT message, const QPoint& position) {
+        MSG native{};
+        native.hwnd = toNativeHwnd(pin.winId());
+        native.message = message;
+        native.pt = {position.x(), position.y()};
+        qintptr result = 0;
+        require(!PinnedWindowWindowsEvents::handle(pin, QByteArrayLiteral("windows_generic_MSG"),
+                                                   &native, &result),
+                "Qt still owns button-up delivery");
+    }
+
+    void moveRight(int step) {
+        const QPoint target = cursor + QPoint(1, 0);
+        sendShortcut(*canvas, Qt::Key_Right, Qt::NoModifier, step > 1);
+        require(cursor == target, "each repeat moves the cursor one pixel");
+        // The initial step and the second repeat can arrive without a new Qt position.
+        if (step == 2)
+            deliver(QEvent::MouseMove);
+    }
+
+    static void simulateRoundedPublication(ScreenshotPinnedWindow& window) {
+        // Hold off reconciliation until the next UpdateRequest, even if the
+        // offscreen platform delivers a synchronous move during publication.
+        const auto shifted = window.currentNativeGeometry().translated(1, 0);
+        require(Access::applyStablePlacement(
+                    window, snow_shot::presentation::pinnedPlacement(shifted, *window.screen())),
+                "simulate a rounded layered-window update");
+    }
+
+    void publish(ScreenshotPinnedWindow& window) {
+        if (offscreen && &window == &pin)
+            simulateRoundedPublication(window);
+        window.update();
+        QCoreApplication::sendPostedEvents(&window, QEvent::UpdateRequest);
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    }
+
+    ScreenshotPinnedWindow& selectPeer() {
+        auto& peer = fixture.add({350, 85}, {160, 110});
+        fixture.selection.selectAll({&pin, &peer});
+        pin.activateWindow();
+        canvas->setFocus();
+        QCoreApplication::processEvents();
+        return peer;
+    }
+
+    void shortcutThenMouse();
+    void mixedDpiMovement();
+    void queuedMoveBeforeRelease();
+    void repaintFailure(bool shared);
+    void delayedRelease();
+    void mouseThenShortcut();
+    void sharedMovement();
+    void remappedResize();
+};
+
+void PhysicalDragFixture::mixedDpiMovement() {
+    auto* other = QGuiApplication::screenAt(QPoint(1920, 0));
+    require(pin.devicePixelRatioF() == 1 && other && other->devicePixelRatio() == 2,
+            "the pin starts on a 1x screen next to a 2x screen");
+    const QRect initial = pin.currentNativeGeometry();
+    const QPoint origin = initial.center();
+    cursor = origin;
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+
+    // The last row and column on the 2x display map to half-points that
+    // round outside its logical bounds. Feed QPA the original native pixels.
+    const auto sample = [&](QEvent::Type type) {
+        const bool move = type == QEvent::MouseMove;
+        QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+            pin.windowHandle(), cursor - pin.currentNativeGeometry().topLeft(), cursor,
+            move ? button : Qt::NoButton, move ? Qt::NoButton : button, type);
+    };
+    for (const QPoint edge : {QPoint(2000, 2399), QPoint(2000, 2398), QPoint(5759, 120)}) {
+        cursor = edge;
+        sample(QEvent::MouseMove);
+        require(pin.currentNativeGeometry() == initial.translated(cursor - origin),
+                "an edge sample must use the scale of the display under the pointer");
+    }
+    sample(QEvent::MouseButtonRelease);
+    require(Access::geometrySettled(pin) &&
+                pin.currentNativeGeometry() == initial.translated(cursor - origin),
+            "release at the last physical column retains the full displacement");
+}
+
+void PhysicalDragFixture::queuedMoveBeforeRelease() {
+    auto& peer = selectPeer();
+    const QRect initial = pin.currentNativeGeometry();
+    const QRect other = peer.currentNativeGeometry();
+    cursor = initial.center();
+    deliver(QEvent::MouseButtonPress);
+    // Windows can report button-up before Qt drains the preceding moves.
+    const auto away = cursor + QPoint(48, 0);
+    QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::AsynchronousDelivery>(
+        pin.windowHandle(), away - initial.topLeft(), away, button, Qt::NoButton,
+        QEvent::MouseMove);
+    buttonUp(WM_LBUTTONUP, cursor);
+    QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::AsynchronousDelivery>(
+        pin.windowHandle(), cursor - initial.topLeft(), cursor, Qt::NoButton, button,
+        QEvent::MouseButtonRelease);
+    QWindowSystemInterface::flushWindowSystemEvents();
+    require(fixture.selection.selectedCount() == 2 && !fixture.selection.geometryActive() &&
+                pin.currentNativeGeometry() == initial && peer.currentNativeGeometry() == other,
+            "a queued drag returning to its origin must not clear the selection as a click");
+}
+
+void PhysicalDragFixture::repaintFailure(bool shared) {
+    auto& target = shared ? selectPeer() : pin;
+    auto* platform = shared ? Access::installFailingPlatform(target) : offscreen;
+    platform->emulateSystemMove = true;
+    const QRect initial = pin.currentNativeGeometry();
+    const QRect targetStart = target.currentNativeGeometry();
+    cursor = initial.center();
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(target.currentNativeGeometry() == targetStart.translated(1, 0),
+            "the participant moves before the repaint");
+    simulateRoundedPublication(target);
+    platform->failNextGeometry = true;
+    QEvent update(QEvent::UpdateRequest);
+    QCoreApplication::sendEvent(&target, &update);
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    require(!platform->failNextGeometry && pin.isVisible() && target.isVisible() &&
+                !fixture.selection.geometryActive() && Access::geometrySettled(pin) &&
+                Access::geometrySettled(target) && pin.currentNativeGeometry() == initial &&
+                target.currentNativeGeometry() == targetStart,
+            "a failed repaint correction rolls back the drag and keeps every pin open");
+    deliver(QEvent::MouseButtonRelease);
+    require(pin.currentNativeGeometry() == initial && target.currentNativeGeometry() == targetStart,
+            "release cannot commit a canceled drag");
+}
+
+void PhysicalDragFixture::shortcutThenMouse() {
+    const QRect original = pin.currentNativeGeometry();
+    const QPoint press = original.center();
+    cursor = press;
+
+    // Use spontaneous events. Direct QWidget delivery always skips the Windows move loop.
+    deliver(QEvent::MouseButtonPress);
+    for (int step = 1; step <= 3; ++step) {
+        moveRight(step);
+        require(pin.currentNativeGeometry() == original.translated(step, 0),
+                "the pin follows each shortcut step while the mouse is held");
+        publish(pin);
+        require(pin.currentNativeGeometry() == original.translated(step, 0),
+                "repainting must not undo a physical shortcut step while held");
+    }
+    releaseShortcut(*canvas, Qt::Key_Right);
+    cursor += QPoint(4, -2);
+    deliver(QEvent::MouseMove);
+    require(pin.currentNativeGeometry() == original.translated(cursor - press),
+            "physical movement continues from the original shortcut drag anchor");
+    deliver(QEvent::MouseButtonRelease);
+    require(Access::geometrySettled(pin) && !Access::lockInteractionActive(pin) &&
+                pin.currentNativeGeometry() == original.translated(cursor - press),
+            "releasing the mouse commits the entire drag once");
+
+    const QRect moved = pin.currentNativeGeometry();
+    cursor = QPoint(snow_shot::presentation::pinnedContentRect(moved).right(), moved.center().y());
+    deliver(QEvent::MouseButtonPress);
+    for (int step = 1; step <= 3; ++step) {
+        moveRight(step);
+        publish(pin);
+        require(pin.currentNativeGeometry().width() == moved.width() + step,
+                "each shortcut step resizes by one physical pixel");
+    }
+    releaseShortcut(*canvas, Qt::Key_Right);
+    deliver(QEvent::MouseButtonRelease);
+    require(Access::geometrySettled(pin) &&
+                pin.currentNativeGeometry().width() == moved.width() + 3,
+            "releasing the mouse commits the full shortcut resize");
+
+    auto& peer = selectPeer();
+    const QRect ownerStart = pin.currentNativeGeometry();
+    const QRect peerStart = peer.currentNativeGeometry();
+    cursor = ownerStart.center();
+    deliver(QEvent::MouseButtonPress);
+    for (int step = 1; step <= 3; ++step) {
+        moveRight(step);
+        publish(pin);
+        publish(peer);
+        require(pin.currentNativeGeometry() == ownerStart.translated(step, 0) &&
+                    peer.currentNativeGeometry() == peerStart.translated(step, 0),
+                "each selected pin follows every physical pixel even between mouse events");
+    }
+    releaseShortcut(*canvas, Qt::Key_Right);
+    deliver(QEvent::MouseButtonRelease);
+    require(!fixture.selection.geometryActive() &&
+                pin.currentNativeGeometry() == ownerStart.translated(3, 0) &&
+                peer.currentNativeGeometry() == peerStart.translated(3, 0),
+            "a rounded release must preserve the physical displacement of every pin");
+
+    const auto cancel = [&] {
+        sendShortcut(*canvas, Qt::Key_Escape);
+        releaseShortcut(*canvas, Qt::Key_Escape);
+        deliver(QEvent::MouseButtonRelease);
+    };
+    cursor = pin.currentNativeGeometry().center();
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(fixture.selection.geometryActive(), "a second shared drag starts on the first step");
+    cancel();
+    require(!fixture.selection.geometryActive() && pin.isVisible() && peer.isVisible() &&
+                Access::geometrySettled(pin) && Access::geometrySettled(peer) &&
+                pin.currentNativeGeometry() == ownerStart.translated(3, 0) &&
+                peer.currentNativeGeometry() == peerStart.translated(3, 0),
+            "Escape rolls back every selected pin when the owner releases capture");
+
+    fixture.selection.clearSelection();
+    const QRect beforeCancel = pin.currentNativeGeometry();
+    cursor = beforeCancel.center();
+    deliver(QEvent::MouseButtonPress);
+    sendShortcut(*canvas, Qt::Key_Up);
+    sendShortcut(*canvas, Qt::Key_Left);
+    require(pin.currentNativeGeometry() == beforeCancel.translated(-1, -2),
+            "combined directions move one physical pixel per active axis");
+    releaseShortcut(*canvas, Qt::Key_Left);
+    releaseShortcut(*canvas, Qt::Key_Up);
+    cancel();
+    require(Access::geometrySettled(pin) && pin.currentNativeGeometry() == beforeCancel,
+            "Escape restores the exact press geometry before queued events arrive");
+
+    cursor = beforeCancel.center();
+    deliver(QEvent::MouseButtonPress);
+    if (offscreen)
+        offscreen->nextPositionDelta = QPointF(-1. / pin.devicePixelRatioF(), 0);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(pin.currentNativeGeometry() == beforeCancel.translated(1, 0),
+            "synchronous rounding must not replace the requested physical target");
+    // The user moves away after releasing, before Qt dispatches button-up.
+    auto* window = pin.windowHandle();
+    const auto released = QHighDpi::fromNativePixels(QPointF(cursor), window);
+    const int applications = offscreen ? offscreen->geometryApplications : 0;
+    cursor += QPoint(40, 10);
+    nativeMouse(window, QEvent::MouseButtonRelease, released, Qt::NoButton);
+    require(Access::geometrySettled(pin) &&
+                pin.currentNativeGeometry() == beforeCancel.translated(1, 0) &&
+                (!offscreen || offscreen->geometryApplications == applications),
+            "post-release cursor travel must not move the pin even transiently");
+
+    const auto beforeRelease = pin.currentNativeGeometry();
+    cursor = beforeRelease.center();
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    const auto finalPosition = cursor + QPoint(7, -6);
+    cursor += QPoint(35, 20);
+    nativeMouse(window, QEvent::MouseButtonRelease,
+                QHighDpi::fromNativePixels(QPointF(finalPosition), window), Qt::NoButton);
+    require(Access::geometrySettled(pin) &&
+                pin.currentNativeGeometry() == beforeRelease.translated(8, -6),
+            "a release carrying new movement supplies the last physical position");
+}
+
+void PhysicalDragFixture::delayedRelease() {
+    auto* window = pin.windowHandle();
+    const auto initial = pin.currentNativeGeometry();
+    // Start on an integral desktop point. At 200% the first and second physical
+    // pixels to its right round to the same desktop point.
+    const QPoint press =
+        QHighDpi::toNativeGlobalPosition(pin.mapToGlobal(pin.rect().center()), window);
+    cursor = press;
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    const QPoint released = cursor + QPoint(1, 0);
+    buttonUp(WM_RBUTTONUP, cursor);
+    cursor += QPoint(40, 10);
+    nativeMouse(window, QEvent::MouseButtonRelease,
+                QHighDpi::fromNativeGlobalPosition(QPointF(released), window), Qt::NoButton);
+    require(Access::geometrySettled(pin) && pin.currentNativeGeometry() == initial.translated(2, 0),
+            "a delayed release keeps the final pixel even when it rounds to the last key step");
+
+    // The same rounded Qt coordinate can represent either pixel. The native
+    // button-up is authoritative even if the pointer has returned to the key step.
+    for (int distance : {1, 2}) {
+        const auto before = pin.currentNativeGeometry();
+        cursor = press;
+        deliver(QEvent::MouseButtonPress);
+        moveRight(1);
+        releaseShortcut(*canvas, Qt::Key_Right);
+        const QPoint finalPosition = press + QPoint(distance, 0);
+        buttonUp(WM_LBUTTONUP, finalPosition);
+        const int applications = offscreen ? offscreen->geometryApplications : 0;
+        if (distance == 1)
+            cursor += QPoint(40, 10);
+        nativeMouse(window, QEvent::MouseButtonRelease,
+                    QHighDpi::fromNativeGlobalPosition(QPointF(finalPosition), window).toPoint(),
+                    Qt::NoButton);
+        require(Access::geometrySettled(pin) &&
+                    pin.currentNativeGeometry() == before.translated(distance, 0) &&
+                    (!offscreen || offscreen->geometryApplications == applications + distance - 1),
+                "a rounded release applies only the remaining physical displacement");
+    }
+}
+
+void PhysicalDragFixture::mouseThenShortcut() {
+    const auto original = pin.currentNativeGeometry();
+    cursor =
+        QPoint(snow_shot::presentation::pinnedContentRect(original).right(), original.center().y());
+    deliver(QEvent::MouseButtonPress);
+    cursor += QPoint(42, 0);
+    deliver(QEvent::MouseMove);
+    require(Access::interactionActive(pin) &&
+                pin.currentNativeGeometry().width() == original.width() + 42,
+            "mouse starts a physical resize");
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(pin.currentNativeGeometry().width() == original.width() + 43,
+            "a shortcut during a mouse resize updates immediately without a move event");
+    deliver(QEvent::MouseButtonRelease);
+    require(Access::geometrySettled(pin) &&
+                pin.currentNativeGeometry().width() == original.width() + 43,
+            "a rounded release keeps the last resize step");
+}
+
+void PhysicalDragFixture::sharedMovement() {
+    auto& peer = selectPeer();
+    const QRect initial = pin.currentNativeGeometry();
+    const QRect other = peer.currentNativeGeometry();
+    const auto translated = [&](int pixels) {
+        return pin.currentNativeGeometry() == initial.translated(pixels, 0) &&
+               peer.currentNativeGeometry() == other.translated(pixels, 0);
+    };
+    cursor = initial.center();
+    deliver(QEvent::MouseButtonPress);
+    cursor += QPoint(42, 0);
+    deliver(QEvent::MouseMove);
+    require(fixture.selection.geometryActive() && translated(42), "mouse starts a shared move");
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(translated(43), "both pins follow a key immediately after a mouse drag");
+    deliver(QEvent::MouseButtonRelease);
+    require(!fixture.selection.geometryActive() && translated(43),
+            "rounding the release must neither add nor lose a pixel");
+
+    cursor = pin.currentNativeGeometry().center();
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    const int applied = offscreen ? offscreen->geometryApplications : 0;
+    for (int i = 0; i < 8; ++i) {
+        cursor += QPoint(4, 0);
+        deliver(QEvent::MouseMove);
+    }
+    require(translated(44) && (!offscreen || offscreen->geometryApplications == applied),
+            "a mouse burst after a key queues one shared update");
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    require(translated(77), "the key immediately includes the pending mouse displacement");
+    QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    require(translated(77) && (!offscreen || offscreen->geometryApplications == applied + 1),
+            "an obsolete queued update cannot rewind or repeat a key step");
+    cursor += QPoint(4, 0);
+    deliver(QEvent::MouseMove);
+    deliver(QEvent::MouseButtonRelease);
+    require(!fixture.selection.geometryActive() && translated(81) &&
+                (!offscreen || offscreen->geometryApplications == applied + 2),
+            "release flushes the final queued physical position exactly once");
+
+    if (offscreen) {
+        auto* follower = Access::installFailingPlatform(peer);
+        cursor = pin.currentNativeGeometry().center();
+        deliver(QEvent::MouseButtonPress);
+        moveRight(1);
+        releaseShortcut(*canvas, Qt::Key_Right);
+        cursor += QPoint(8, 0);
+        deliver(QEvent::MouseMove);
+        follower->failNextGeometry = true;
+        QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        deliver(QEvent::MouseButtonRelease);
+        require(!fixture.selection.geometryActive() && translated(81) &&
+                    Access::geometrySettled(pin) && Access::geometrySettled(peer),
+                "a failed queued translation restores every member and abandons the press");
+    }
+}
+
+void PhysicalDragFixture::remappedResize() {
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto key = definition(Action::Move).key();
+    const auto original = store.snapshot().value(key);
+    button = Qt::MiddleButton;
+    require(store.setValues({{key, encode({Kind::Drag, button})}}), "remap the resize button");
+    auto& peer = selectPeer();
+    const auto ownerStart = pin.currentNativeGeometry();
+    const auto peerStart = peer.currentNativeGeometry();
+    cursor = QPoint(snow_shot::presentation::pinnedContentRect(ownerStart).right(),
+                    ownerStart.center().y());
+    deliver(QEvent::MouseButtonPress);
+    for (int step = 1; step <= 3; ++step) {
+        moveRight(step);
+        publish(pin);
+        publish(peer);
+        require(fixture.selection.geometryActive() &&
+                    pin.currentNativeGeometry().width() == ownerStart.width() + step,
+                "the idle left button cannot finish a shared middle-button resize");
+    }
+    releaseShortcut(*canvas, Qt::Key_Right);
+    buttonUp(WM_MBUTTONUP, cursor);
+    const auto released = QHighDpi::fromNativeGlobalPosition(QPointF(cursor), pin.windowHandle());
+    cursor += QPoint(40, 10);
+    nativeMouse(pin.windowHandle(), QEvent::MouseButtonRelease, released.toPoint(), Qt::NoButton,
+                button);
+    require(!fixture.selection.geometryActive() && Access::geometrySettled(pin) &&
+                Access::geometrySettled(peer) &&
+                pin.currentNativeGeometry().width() == ownerStart.width() + 3 &&
+                peer.currentNativeGeometry().width() == peerStart.width() + 2,
+            "the initiating button commits both scaled windows");
+    require(store.setValues({{key, original}}), "restore the resize button");
+}
+
+void shortcutDragKeepsReceivingInput() {
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen")) {
+        PhysicalDragFixture().repaintFailure(false);
+        PhysicalDragFixture().repaintFailure(true);
+    }
+    PhysicalDragFixture().shortcutThenMouse();
+    PhysicalDragFixture().delayedRelease();
+    PhysicalDragFixture().mouseThenShortcut();
+    PhysicalDragFixture().sharedMovement();
+    PhysicalDragFixture().remappedResize();
+}
+
 void penDragFollowsTabletPosition() {
     // Match the Windows Qt plugin. The offscreen plugin defaults to external mouse synthesis.
     const QScopedValueRollback<bool> synthesize(
@@ -123,18 +746,12 @@ void penDragFollowsTabletPosition() {
                 original.width() + qRound(delta.x() * pin.devicePixelRatioF()),
             "a pen drag on the resize band follows the pen while the mouse stays still");
 
-    const auto mouse = [&](QEvent::Type type, QPointF global, Qt::MouseButtons buttons) {
-        QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
-            window, QHighDpi::toNativeLocalPosition(window->mapFromGlobal(global), window),
-            QHighDpi::toNativePixels(global, window), buttons,
-            type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type);
-    };
     const QPointF center = pin.mapToGlobal(pin.rect().center());
-    mouse(QEvent::MouseButtonPress, center, Qt::LeftButton);
-    mouse(QEvent::MouseMove, center + delta, Qt::LeftButton);
+    nativeMouse(window, QEvent::MouseButtonPress, center, Qt::LeftButton);
+    nativeMouse(window, QEvent::MouseMove, center + delta, Qt::LeftButton);
     require(Access::previewNativeMoveActive(pin) && !Access::interactionActive(pin),
             "an ordinary mouse drag still hands off to the Windows move loop");
-    mouse(QEvent::MouseButtonRelease, center + delta, Qt::NoButton);
+    nativeMouse(window, QEvent::MouseButtonRelease, center + delta, Qt::NoButton);
 }
 #endif
 
@@ -644,6 +1261,7 @@ void windowManagementBindings() {
 
 void run() {
 #ifdef Q_OS_WIN
+    PhysicalDragFixture().queuedMoveBeforeRelease();
     penDragFollowsTabletPosition();
 #endif
     defaultDoubleClickClosesPin();

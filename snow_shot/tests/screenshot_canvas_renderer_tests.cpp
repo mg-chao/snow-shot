@@ -8873,6 +8873,19 @@ void overlayRightQuickSelection() {
     activeCanvas = canvas;
     canvas->setInteractionEnabled(true);
     canvas_quick_selection_test::drawStroke(*canvas);
+    const auto before = runtime.documentCheckpoint();
+    for (const bool confirm : {false, true}) {
+        using canvas_quick_selection_test::mouse;
+        mouse(*canvas, QEvent::MouseButtonPress, {120, 100}, Qt::RightButton, Qt::RightButton);
+        if (confirm)
+            overlay.confirmPendingCanvasDrag();
+        mouse(*canvas, QEvent::MouseMove, {120, 101}, Qt::NoButton, Qt::RightButton);
+        mouse(*canvas, QEvent::MouseButtonRelease, {120, 101}, Qt::RightButton, Qt::NoButton);
+        require((runtime.documentCheckpoint() != before) == confirm,
+                "only a confirmed one-pixel movement edits the overlay annotation");
+    }
+    require(canvas->undo() && runtime.documentCheckpoint() == before,
+            "the confirmed overlay drag creates a single undoable edit");
     canvas_quick_selection_test::selectAndDragStroke(*canvas);
     require(fallbacks == 0, "eligible right hit precedes screenshot selection fallback");
     canvas_quick_selection_test::mouse(*canvas, QEvent::MouseButtonPress, {25, 40}, Qt::RightButton,

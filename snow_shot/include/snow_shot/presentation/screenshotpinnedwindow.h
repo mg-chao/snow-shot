@@ -450,6 +450,8 @@ class ScreenshotPinnedWindow final : public QWidget {
         QPointer<QObject> receiver;
         QPointF nativeOrigin;
         std::optional<QPoint> physicalOrigin;
+        std::optional<QPoint> lastPhysicalPosition;
+        std::optional<QPoint> physicalRelease;
         std::optional<int> resizeHandle;
         std::optional<QRectF> panOrigin;
         std::optional<quint64> recognitionPressTimestamp;
@@ -465,7 +467,12 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool continueMouseOperation(QMouseEvent& event, const QPointF& local);
     bool beginMouseOperation(QObject* receiver, QMouseEvent& event, const QPointF& local,
                              bool toolFallback, bool topHandle);
-    void updateMouseDrag(const QPointF& global, const QPointF& local, bool immediate);
+    void updateMouseDrag(const QMouseEvent& event, const QPointF& local, bool immediate);
+    void updatePhysicalDrag(const QPoint& position, bool immediate);
+    void updateGeometryDrag(const QPointF& desktop, std::optional<QPoint> physicalDelta,
+                            bool immediate);
+    bool startPendingMouseDrag(const QMouseEvent* event);
+    void confirmPendingMouseDrag();
     void cancelCropInteraction();
     bool cancelMouseOperation();
     void finishMouseDrag(bool cancel);
@@ -845,6 +852,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     void commitNativeGeometry(bool adoptScale = false);
     void handleNativeGeometryObservation();
     bool finishNativeGeometryInteraction();
+    [[nodiscard]] bool controlsInteractiveGeometry() const;
+    bool shouldReconcileNativeGeometry() const;
     bool reconcilePassiveNativeGeometry();
     bool restoreCommittedNativeGeometry(bool closeOnFailure = true);
     [[nodiscard]] QList<QPointer<ScreenshotPinnedWindow>> displayedPinnedWindows() const;
@@ -925,7 +934,9 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool handlePinnedGesture(QObject* watched, QEvent* event);
     bool beginControlledInteraction(const QPointF& desktopPosition,
                                     std::optional<int> resizeHandle);
-    void updateControlledInteraction(const QPointF& desktopPosition);
+    void updateControlledInteraction(const QPointF& desktopPosition,
+                                     std::optional<QPoint> physicalDelta = {});
+    bool translatePhysicalDrag(const QPoint& delta);
     void endControlledInteraction(bool cancel);
     std::unique_ptr<snow_shot::presentation::PinnedWindowPlatform> m_platform;
     std::unique_ptr<ScreenshotPinnedClipboard> m_clipboard;
@@ -939,7 +950,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     QPointF m_interactionAnchor;
     std::optional<int> m_interactionResizeHandle;
     int m_interactionEffectiveResizeHandle = 0;
-    std::optional<QPoint> m_interactionNativePointer;
     QPointer<QWidget> m_interactionGrabber;
     snow_shot::presentation::WheelStepAccumulator m_scrollWheelSteps;
     double m_scrollOpacity = 0;

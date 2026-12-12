@@ -2635,8 +2635,12 @@ bool ScreenshotController::Impl::moveCursorOnePixel(const QPoint& direction) {
         return false;
     }
 
-    const snow_shot::platform::PhysicalCursorMoveResult result =
-        m_physicalCursor->movePixels(direction, 1);
+    const auto result = m_physicalCursor->movePixels(direction, 1, [this, canvasColorSampling] {
+        if (canvasColorSampling)
+            return;
+        if (auto* overlay = overlayForWidget(QWidget::mouseGrabber()))
+            overlay->confirmPendingCanvasDrag();
+    });
     if (!result.commandApplied()) {
         return false;
     }

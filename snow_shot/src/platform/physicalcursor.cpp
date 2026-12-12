@@ -122,6 +122,25 @@ std::optional<QPoint> targetPosition(const QPoint& current, const QPoint& offset
     return QPoint(static_cast<int>(x), static_cast<int>(y));
 }
 
+bool dispatchMouseMove(const QPointF& global) {
+    // Route through QPA to preserve mouse grabs across widgets and windows, and to
+    // update Qt's last pointer position before the next real mouse move.
+    QWindow* window = QGuiApplication::topLevelAt(
+        QPoint(static_cast<int>(std::floor(global.x())), static_cast<int>(std::floor(global.y()))));
+    if (!window && QGuiApplication::mouseButtons() != Qt::NoButton)
+        window = QGuiApplication::focusWindow();
+    if (!window)
+        return false;
+
+    const QPointF local = window->mapFromGlobal(global);
+    QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+        window, QHighDpi::toNativeLocalPosition(local, window),
+        QHighDpi::toNativePixels(global, window), QGuiApplication::mouseButtons(), Qt::NoButton,
+        QEvent::MouseMove, QGuiApplication::keyboardModifiers(),
+        Qt::MouseEventSynthesizedByApplication);
+    return true;
+}
+
 } // namespace
 
 PhysicalCursor::PhysicalCursor() : m_access(nativeAccess()) {}
@@ -157,7 +176,23 @@ PhysicalCursorMoveResult PhysicalCursor::movePixels(PhysicalCursorDirection dire
     return movePixels(offsetForDirection(direction), distance);
 }
 
-PhysicalCursorMoveResult PhysicalCursor::movePixels(const QPoint& direction, int distance) const {
+PhysicalCursorMoveResult PhysicalCursor::movePixels(const QPoint& direction, int distance,
+                                                    const std::function<void()>& onMoved) const {
+    auto result = warpPixels(direction, distance);
+    if (!result.commandApplied())
+        return result;
+
+    // Keep confirmation and synchronous delivery ordered for every caller.
+    if (result.displaced && onMoved)
+        onMoved();
+    if (!m_access.generatesMouseMoveEvents && qGuiApp) {
+        if (const auto global = logicalPosition())
+            result.mouseMoveDispatched = dispatchMouseMove(*global);
+    }
+    return result;
+}
+
+PhysicalCursorMoveResult PhysicalCursor::warpPixels(const QPoint& direction, int distance) const {
     if (!isSupported()) {
         return {PhysicalCursorMoveStatus::Unsupported, std::nullopt};
     }
@@ -180,36 +215,11 @@ PhysicalCursorMoveResult PhysicalCursor::movePixels(const QPoint& direction, int
         return {PhysicalCursorMoveStatus::WriteFailed, std::nullopt};
     }
 
-    const std::optional<QPoint> actual = m_access.readPosition();
-    bool mouseMoveDispatched = false;
-    if (!m_access.generatesMouseMoveEvents && qGuiApp) {
-        if (const auto global = logicalPosition()) {
-            // Route through the native QWidget window so Qt retains implicit/explicit
-            // mouse grabs and child hit testing. Sending directly to the widget under
-            // the cursor would lose an in-progress drag when it crosses a child/window.
-            QWindow* window =
-                QGuiApplication::topLevelAt(QPoint(static_cast<int>(std::floor(global->x())),
-                                                   static_cast<int>(std::floor(global->y()))));
-            if (!window && QGuiApplication::mouseButtons() != Qt::NoButton)
-                window = QGuiApplication::focusWindow();
-            if (window) {
-                const QPointF local = window->mapFromGlobal(*global);
-                // Enter through QPA, not sendEvent(): Qt must also update its global
-                // pointer position or it can discard the next real move back to the
-                // pre-warp position as an unchanged-position event.
-                QWindowSystemInterface::handleMouseEvent<
-                    QWindowSystemInterface::SynchronousDelivery>(
-                    window, QHighDpi::toNativeLocalPosition(local, window),
-                    QHighDpi::toNativePixels(*global, window), QGuiApplication::mouseButtons(),
-                    Qt::NoButton, QEvent::MouseMove, QGuiApplication::keyboardModifiers(),
-                    Qt::MouseEventSynthesizedByApplication);
-                mouseMoveDispatched = true;
-            }
-        }
-    }
-    return {actual ? PhysicalCursorMoveStatus::Applied
-                   : PhysicalCursorMoveStatus::AppliedPositionUnavailable,
-            actual, mouseMoveDispatched};
+    const auto actual = m_access.readPosition();
+    return {.status = actual ? PhysicalCursorMoveStatus::Applied
+                             : PhysicalCursorMoveStatus::AppliedPositionUnavailable,
+            .position = actual,
+            .displaced = actual && *actual != *current};
 }
 
 } // namespace snow_shot::platform

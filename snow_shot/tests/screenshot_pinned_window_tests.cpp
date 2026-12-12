@@ -649,7 +649,7 @@ class ScreenshotPinnedWindowTestAccess {
     }
     static bool resizePressPending(const ScreenshotPinnedWindow& window) {
         return window.m_mouseStroke && window.m_mouseStroke->resizeHandle &&
-               !window.m_mouseStroke->press.crossed;
+               !window.m_mouseStroke->press.dragConfirmed();
     }
     static bool exportGesture(const ScreenshotPinnedWindow& window) {
         return window.m_exportDragOrigin.has_value() ||
@@ -31290,8 +31290,27 @@ int main(int argc, char* argv[]) {
             pinnedDestroyShortcutUsesDestructiveMenuColor();
             return 0;
         }
+#ifdef Q_OS_WIN
+        if (app.arguments().contains(QStringLiteral("--held-shortcut-drag-only"))) {
+            pinned_mouse_operation_tests::shortcutDragWithNativeButtonHeld();
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--mixed-dpi-shortcut-drag-only"))) {
+            pinned_mouse_operation_tests::PhysicalDragFixture().mixedDpiMovement();
+            return 0;
+        }
+        if (app.arguments().contains(QStringLiteral("--physical-shortcut-drag-only"))) {
+            pinned_mouse_operation_tests::shortcutDragKeepsReceivingInput();
+            return 0;
+        }
+#endif
         if (app.arguments().contains(QStringLiteral("--movement-shortcut-only"))) {
             pinnedMovementShortcutsMoveOnlyCursorWhenIdle();
+            pinned_mouse_operation_tests::shortcutConfirmsWindowDrag();
+#ifdef Q_OS_WIN
+            pinned_mouse_operation_tests::shortcutDragKeepsReceivingInput();
+#endif
+            pinned_mouse_operation_tests::shortcutConfirmsCanvasDrag();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--history-shortcuts-only"))) {

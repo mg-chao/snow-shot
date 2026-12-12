@@ -61,6 +61,7 @@ class ScreenshotOverlayWindow final : public QWidget {
     SnowCanvasWidget* canvas() const {
         return m_canvas;
     }
+    void confirmPendingCanvasDrag();
     // Display coordinates describe the canvas, independently of native frame padding.
     void setCaptureGeometry(const QRect& displayGeometry);
     [[nodiscard]] QRect captureGeometry() const;
