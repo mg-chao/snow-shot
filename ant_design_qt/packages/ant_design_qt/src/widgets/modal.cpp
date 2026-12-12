@@ -849,6 +849,11 @@ class ModalOverlayWidget final : public QWidget {
       return true;
     }
     switch (msg->message) {
+      case WM_NCACTIVATE:
+        // Qt consumes this for frameless windows. Let Windows update the DWM shadow on
+        // blocked-owner clicks, but suppress native caption painting over our client area.
+        *result = DefWindowProcW(msg->hwnd, WM_NCACTIVATE, msg->wParam, -1);
+        return true;
       case WM_ENTERSIZEMOVE:
         setWindowInteractionActive(true);
         break;

@@ -31,6 +31,7 @@ extern "C" void NSBeep(void) { ++blockedClickBeeps; }
 #endif
 
 #ifdef Q_OS_WIN
+#include <qpa/qwindowsysteminterface.h>
 #include <qt_windows.h>
 #endif
 
@@ -628,6 +629,47 @@ class TstModalWindow : public QObject {
   }
 
 #ifdef Q_OS_WIN
+  void windowsModalForwardsNonClientActivation() {
+    QWidget owner;
+    owner.show();
+    AdModal modal(&owner, AdModal::WindowTitleBar::Platform);
+    modal.setMode(AdModal::Mode::Window);
+    modal.setOwnerWindow(&owner);
+    modal.setWindowTitle(QStringLiteral("Modal feedback"));
+    modal.open();
+    auto* surface = visibleOverlaySurface(modal.windowTitle());
+    QVERIFY(surface);
+
+    // The offscreen plugin has no HWND. Give DefWindowProc a hidden native window so we can
+    // check the caption state without relying on screen pixels, animation timing or a beep.
+    const bool native = QGuiApplication::platformName() == QStringLiteral("windows");
+    const HWND hwnd =
+        native ? reinterpret_cast<HWND>(surface->winId())
+               : CreateWindowExW(0, L"STATIC", L"", WS_POPUP | WS_CAPTION, 0, 0, 200, 100, nullptr,
+                                 nullptr, GetModuleHandleW(nullptr), nullptr);
+    QVERIFY(hwnd);
+    const auto cleanup = qScopeGuard([&] {
+      if (!native) DestroyWindow(hwnd);
+    });
+    const auto* focus = surface->focusWidget();
+    for (const bool active : {true, false, true}) {
+      MSG message{};
+      message.hwnd = hwnd;
+      message.message = WM_NCACTIVATE;
+      message.wParam = active;
+      qintptr result = 0;
+      QVERIFY(QWindowSystemInterface::handleNativeEvent(
+          surface->windowHandle(), QByteArrayLiteral("windows_generic_MSG"), &message, &result));
+      if (!active) QVERIFY(result);
+      WINDOWINFO info{};
+      info.cbSize = sizeof(info);
+      QVERIFY(GetWindowInfo(hwnd, &info));
+      QCOMPARE((info.dwWindowStatus & WS_ACTIVECAPTION) != 0, active);
+      QCOMPARE(surface->focusWidget(), focus);
+    }
+    modal.close();
+  }
+
   void windowsPlatformCaptionUsesProductLogoAndTitleSpacing() {
     QPixmap logoPixmap(16, 16);
     logoPixmap.fill(Qt::green);
