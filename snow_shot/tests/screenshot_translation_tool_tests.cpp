@@ -2,6 +2,7 @@
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
+#include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/presentation/screenshotocrcontroller.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
@@ -173,6 +174,8 @@ void copyAfterRecognitionOwnsCompletion() {
             ScreenshotCaptureState capture;
             capture.presentationSuppressed = true;
             ScreenshotInteractionState interaction;
+            interaction.beginCapture();
+            interaction.confirmSelection();
             ScreenshotSelectionModel selection;
             selection.setSelectionRect(QRectF(10, 10, 80, 60));
             ScreenshotDisplaySession displays;
@@ -196,8 +199,11 @@ void copyAfterRecognitionOwnsCompletion() {
             int ended = 0;
             int automaticActions = 0;
             ScreenshotOcrController* activeController = nullptr;
-            ScreenshotOcrControllerContext context{capture,  interaction, selection,  displays,
-                                                   geometry, coordinator, recognition};
+            ScreenshotOcrControllerContext context{
+                capture,     interaction,
+                selection,   displays,
+                geometry,    coordinator,
+                recognition, [&](ScreenshotActiveTool tool) { interaction.setCanvasTool(tool); }};
             context.commitCaptureCopy = [](std::unique_ptr<QMimeData>, auto, bool) {
                 require(false, "the explicit shortcut owns its clipboard write");
                 return false;
@@ -326,6 +332,8 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
     ScreenshotCaptureState capture;
     capture.presentationSuppressed = !moveWithSpace;
     ScreenshotInteractionState interaction;
+    interaction.beginCapture();
+    interaction.confirmSelection();
     ScreenshotSelectionModel selection;
     selection.setSelectionRect(QRectF(10, 10, 80, 60));
     ScreenshotIntelligentSelectionModel intelligent;
@@ -354,8 +362,13 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
     Recognition recognition;
     ScreenshotOverlayInputHandler* input = nullptr;
     ScreenshotOcrController controller(
-        {capture, interaction, selection, displays, geometry, coordinator, recognition, nullptr,
-         nullptr, [] {}, [] {},
+        {capture, interaction, selection, displays, geometry, coordinator, recognition,
+         [&](ScreenshotActiveTool tool) {
+             interaction.setCanvasTool(tool);
+             coordinator.toolbar()->setActiveTool(
+                 snow_shot::presentation::paletteToolForActiveTool(tool));
+         },
+         nullptr, nullptr, [] {}, [] {},
          [&](const QPointF& point) {
              return input->selectionResizeDragModeAtCanvasPosition(point);
          },
@@ -363,7 +376,7 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
          [&](const QPointF& point) { input->updateSelectionResizeAtCanvasPosition(point); },
          [&](const QPointF& point) { input->finishSelectionResizeAtCanvasPosition(point); }});
 
-    controller.activateTextTranslation();
+    controller.activate(ScreenshotActiveTool::TextTranslation);
     const auto requireTranslation = [&] {
         require(controller.active() && controller.mode() == ScreenshotOcrController::Mode::Text &&
                     interaction.activeTool() == ScreenshotActiveTool::TextTranslation,
@@ -395,10 +408,7 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
                 if (!interaction.moveToolActive() || interaction.dragging() ||
                     !selection.hasPixelSelection())
                     return;
-                if (tool == ScreenshotActiveTool::TextTranslation)
-                    controller.activateTextTranslation();
-                else
-                    controller.activate();
+                controller.activate(tool);
             });
         }
         return true;

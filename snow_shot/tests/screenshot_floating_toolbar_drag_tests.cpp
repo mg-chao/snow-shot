@@ -1639,6 +1639,8 @@ void toolChangesRepositionOnlyBeforeManualDrag() {
     window.setActiveTool(ScreenshotToolPalette::Tool::Shape);
     require(commands.repositionCount == 1,
             "an automatically placed toolbar should reposition after a tool change");
+    window.setActiveTool(ScreenshotToolPalette::Tool::Shape);
+    require(commands.repositionCount == 1, "an unchanged tool should not trigger placement");
 
     window.paletteHost()->dragStarted(QPoint(10, 10));
     window.setActiveTool(ScreenshotToolPalette::Tool::Text);
@@ -2339,9 +2341,9 @@ void mainTextTranslationButtonUsesTranslationPresentation() {
 
     translation->click();
     require(commands.textTranslationToolCount == 1 &&
-                window.palette()->activeToolForTests() ==
-                    ScreenshotToolPalette::Tool::TextTranslation,
-            "the main Text translation control should activate the translation presentation");
+                window.palette()->activeToolForTests() == ScreenshotToolPalette::Tool::Move,
+            "the translation request must wait for the controller to select the tool");
+    window.setActiveTool(ScreenshotToolPalette::Tool::TextTranslation);
     window.setOcrBusy(true);
     require(translation->busy() && (recognition == nullptr || !recognition->busy()),
             "recognition for Text translation should load on the translation control");
@@ -3200,6 +3202,7 @@ int main(int argc, char* argv[]) {
         }
         if (app.arguments().contains(QStringLiteral("--stable-tool-frame-only"))) {
             toolSwitchPreservesNativeFrame();
+            toolChangesRepositionOnlyBeforeManualDrag();
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--border-cursor-only"))) {

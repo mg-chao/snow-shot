@@ -1,3 +1,4 @@
+#include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/presentation/screenshottoolbarcommands.h"
 #include "snow_shot/presentation/screenshottoolbarwindow.h"
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
@@ -40,18 +41,20 @@ HWND toNativeHwnd(WId windowId) {
 }
 #endif
 
-class NoOpToolbarCommands final : public ScreenshotToolbarCommandSink {
+class ToolbarCommands final : public ScreenshotToolbarCommandSink {
   public:
-    int selectToolRequests = 0;
+    ScreenshotToolbarWindow* window = nullptr;
+    int moveToolRequests = 0;
     int arrowToolRequests = 0;
     int lineToolRequests = 0;
 
-    void setMoveTool() override {}
+    void setMoveTool() override {
+        ++moveToolRequests;
+        window->setActiveTool(ScreenshotToolPalette::Tool::Move);
+    }
     void setCanvasTool(SnowCanvasTool tool) override {
+        window->setActiveTool(*snow_shot::presentation::paletteToolForCanvasTool(tool));
         switch (tool) {
-        case SnowCanvasTool::Select:
-            ++selectToolRequests;
-            break;
         case SnowCanvasTool::Arrow:
             ++arrowToolRequests;
             break;
@@ -367,12 +370,13 @@ void hoveringFillColorTriggerShowsPicker() {
             "this test requires the real Windows Qt platform plugin");
 
     const QPoint originalCursorPosition = QCursor::pos();
-    NoOpToolbarCommands commands;
+    ToolbarCommands commands;
     QWidget overlay(nullptr, Qt::FramelessWindowHint | Qt::Tool | Qt::WindowStaysOnTopHint);
     overlay.setObjectName(QStringLiteral("productionOverlaySurrogate"));
     overlay.setAttribute(Qt::WA_TranslucentBackground, true);
 
     ScreenshotToolbarWindow toolbar(commands);
+    commands.window = &toolbar;
     toolbar.setOwnerWindow(&overlay);
     require(toolbar.paletteHost() != nullptr,
             "screenshot toolbar should have its production palette host");
@@ -629,11 +633,11 @@ void hoveringFillColorTriggerShowsPicker() {
     moveSystemMouseTo(outsidePosition);
     waitFor(arrowLinePopover->hoverCloseDelayMs() + 50);
     const int lineToolRequestsBeforeTrigger = commands.lineToolRequests;
-    const int selectToolRequestsBeforeTrigger = commands.selectToolRequests;
+    const int moveToolRequestsBeforeTrigger = commands.moveToolRequests;
     clickSystemMouseAt(arrowLinePosition());
     waitFor(50);
     require(commands.lineToolRequests == lineToolRequestsBeforeTrigger &&
-                commands.selectToolRequests == selectToolRequestsBeforeTrigger + 1,
+                commands.moveToolRequests == moveToolRequestsBeforeTrigger + 1,
             "clicking the active replaced trigger should return to selection mode");
 
     moveSystemMouseTo(outsidePosition);
