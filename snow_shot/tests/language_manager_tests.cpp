@@ -122,6 +122,27 @@ int main(int argc, char** argv) {
     require(manager.setLanguage(QStringLiteral("zh_CN")), "Simplified Chinese should load");
     requireSequenceNumberToolTips(canvas, {QStringLiteral("减小序号"), QStringLiteral("增大序号"),
                                            QStringLiteral("创建文本")});
+    require(QCoreApplication::translate("MouseOperations", "Close window") ==
+                    QStringLiteral("关闭窗口") &&
+                QCoreApplication::translate("SettingsCatalog", "Close window") ==
+                    QStringLiteral("关闭窗口") &&
+                QCoreApplication::translate("MouseOperations", "Open window menu") ==
+                    QStringLiteral("打开窗口菜单"),
+            "pinned mouse and keyboard actions should use consistent window terminology");
+    require(QCoreApplication::translate("SettingsCatalog", "Disable/enable global mouse") ==
+                    QStringLiteral("禁用/启用全局鼠标") &&
+                QCoreApplication::translate("SettingsCatalog", "Toggle cursor visibility") ==
+                    QStringLiteral("切换鼠标指针显示") &&
+                QCoreApplication::translate("SettingsCatalog", "Move cursor up") ==
+                    QStringLiteral("向上移动光标"),
+            "global mouse and pointer labels must preserve the directional action titles");
+    require(QCoreApplication::translate("SettingsCatalog", "Image stitching") ==
+                    QStringLiteral("图像拼接") &&
+                QCoreApplication::translate("SettingsCatalog", "Stitch selected images") ==
+                    QStringLiteral("拼接选中的图像") &&
+                QCoreApplication::translate("SettingsCatalog", "Stitch images") ==
+                    QStringLiteral("进行图像拼接"),
+            "tray, global shortcut and context menu labels should retain their own scope");
     require(QCoreApplication::translate("SettingsCatalog",
                                         "Keep selection width and height consistent") ==
                 QString::fromUtf8("保持选区宽高一致"),

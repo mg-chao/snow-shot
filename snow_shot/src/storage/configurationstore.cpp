@@ -686,11 +686,11 @@ bool ConfigurationStore::setValuesImpl(const QMap<QString, QJsonValue>& values,
         menuShortcuts.insert(it.key(), it.value());
     if (!menuShortcuts.isEmpty() && !localShortcutChangesValid(snapshot(), menuShortcuts)) {
         rejectMutation(menuShortcuts.firstKey(),
-                       tr("This context menu shortcut is already assigned"));
+                       tr("This context menu access key is already assigned"));
         return false;
     }
     if (mouseChanged && !mouse::changesValid(snapshot(), normalizedValues)) {
-        rejectMutation(normalizedValues.firstKey(), tr("The mouse operation is already assigned"));
+        rejectMutation(normalizedValues.firstKey(), tr("This mouse operation is already assigned"));
         return false;
     }
     QVector<QPair<QString, QJsonValue>> changed;

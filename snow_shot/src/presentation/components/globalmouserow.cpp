@@ -70,12 +70,18 @@ const GlobalMouseChoice mouseChoices[] = {
     {QStringLiteral("none"), {}},
 };
 
-QString mouseButtonLabel(const QString& id) {
+QString combinationLabel(const settings::SettingsGlobalMouseCombination& combination) {
+    if (combination.isUnset())
+        return mouse::bindingLabel({});
     for (const auto& choice : mouseChoices) {
-        if (id == choice.id)
-            return mouse::operationLabel(choice.binding);
+        if (combination.mouseButton == choice.id) {
+            auto binding = choice.binding;
+            for (const auto& key : combination.activationKeys)
+                binding.modifiers |= mouse::modifierFlag(key);
+            return mouse::bindingLabel(binding);
+        }
     }
-    return id;
+    return combination.mouseButton;
 }
 
 adqt::widgets::AdSelect::Option option(const QString& value, const QString& label) {
@@ -151,7 +157,7 @@ void GlobalMouseRow::retranslateUi() {
         m_titleLabel->setText(m_title);
     }
     if (m_button != nullptr) {
-        const QString accessibleName = tr("Configure mouse combination for %1").arg(m_title);
+        const QString accessibleName = tr("Set mouse operation for \"%1\"").arg(m_title);
         m_button->setAccessibleName(accessibleName);
         m_button->setToolTip(accessibleName);
     }
@@ -216,7 +222,8 @@ void GlobalMouseRow::openConfigurationDialog() {
     m_activationController = activationField.field;
     fields::Metadata mouseMetadata;
     mouseMetadata.id = QStringLiteral("mouseButton");
-    mouseMetadata.label = {"GlobalMouseRow", QT_TRANSLATE_NOOP("GlobalMouseRow", "Mouse button")};
+    mouseMetadata.label = {"GlobalMouseRow",
+                           QT_TRANSLATE_NOOP("GlobalMouseRow", "Mouse operation")};
     const auto mouseField = fields::select(mouseMetadata, {}, fieldOptions);
     m_mouseButtonSelect = mouseField.editor;
     m_mouseButtonSelect->setObjectName(QStringLiteral("globalMouseButtonSelect"));
@@ -305,13 +312,7 @@ void GlobalMouseRow::syncButton() {
         return;
     }
     const bool unset = m_combination.isUnset();
-    QStringList keys;
-    for (const QString& key : m_combination.sortedActivationKeys()) {
-        keys.push_back(mouse::modifierLabel(key));
-    }
-    m_button->setText(unset ? mouse::bindingLabel({})
-                            : tr("%1 + %2").arg(keys.join(QStringLiteral(" + ")),
-                                                mouseButtonLabel(m_combination.mouseButton)));
+    m_button->setText(combinationLabel(m_combination));
     m_button->setRegistrationStatus(
         unset ? snow_shot::presentation::GlobalShortcutStatus::Unset
         : m_runtimeSession.globalMousePermissionState().status ==
@@ -324,7 +325,7 @@ void GlobalMouseRow::syncModalText() {
     if (m_modal == nullptr || m_activationSelect == nullptr || m_mouseButtonSelect == nullptr) {
         return;
     }
-    m_modal->setWindowTitle(tr("Mouse configuration for \"%1\"").arg(m_title));
+    m_modal->setWindowTitle(tr("Set mouse operation for \"%1\"").arg(m_title));
     m_modal->setAcceptText(tr("OK"));
     m_modal->setRejectText(tr("Cancel"));
     if (m_activationField != nullptr) {
@@ -332,7 +333,7 @@ void GlobalMouseRow::syncModalText() {
         m_activationSelect->setAccessibleName(m_activationField->label());
     }
     if (m_mouseButtonField != nullptr) {
-        m_mouseButtonField->setLabel(tr("Mouse button"));
+        m_mouseButtonField->setLabel(tr("Mouse operation"));
         m_mouseButtonSelect->setAccessibleName(m_mouseButtonField->label());
     }
     const QVariantList activation = m_activationSelect->currentValues();
@@ -340,7 +341,7 @@ void GlobalMouseRow::syncModalText() {
     m_activationController->synchronize([this, &activation] {
         QList<adqt::widgets::AdSelect::Option> options;
         for (const QString& key : snow_shot::globalMouseActivationKeys())
-            options.append(option(key, mouse::modifierLabel(key)));
+            options.append(option(key, mouse::modifierLabel(mouse::modifierFlag(key))));
         m_activationSelect->setOptions(options);
         m_activationSelect->setCurrentValues(activation);
     });
@@ -363,13 +364,13 @@ void GlobalMouseRow::syncModalText() {
             metrics.boundingRect(QRect(0, 0, messageWidth, 0), Qt::TextWordWrap, message).height());
     };
     reserveMessage(tr("Select at least one activation key"));
-    reserveMessage(tr("Select a mouse button"));
+    reserveMessage(tr("Select a mouse operation"));
     for (const auto& field : m_runtimeSession.registry().fields()) {
         if (field.definition &&
             std::holds_alternative<settings::SettingsGlobalMouseActionDefinition>(
                 field.definition->payload)) {
             reserveMessage(fields::unregisterFailureText() + QLatin1Char('\n') +
-                           tr("This mouse combination is assigned to %1")
+                           tr("This mouse operation is assigned to %1")
                                .arg(field.definition->title.translated()) +
                            QLatin1Char(' ') + fields::unregisterActionText());
         }
@@ -393,10 +394,11 @@ void GlobalMouseRow::syncModalValidation(bool unregisterFailed) {
                            m_runtimeSession.globalMouseCombinationAvailable(m_action, combination);
     QString message;
     if (m_conflictOwner != nullptr) {
-        message = tr("This mouse combination is assigned to %1")
+        message = tr("This mouse operation is assigned to %1")
                       .arg(m_conflictOwner->definition->title.translated());
     } else if (!available) {
-        message = !hasKeys ? tr("Select at least one activation key") : tr("Select a mouse button");
+        message =
+            !hasKeys ? tr("Select at least one activation key") : tr("Select a mouse operation");
     }
     QStringList errors;
     if (unregisterFailed) {
