@@ -4,7 +4,7 @@
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
 #include "snow_shot/presentation/screenshotselectionaspectratio.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
-#include "snow_draw_engine_qt/snow_canvas_style_edit.h"
+#include "snow_draw_qt/snow_canvas_style_edit.h"
 #include "snow_shot/presentation/screenshotscrollingtypes.h"
 
 #include <QString>

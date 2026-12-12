@@ -226,7 +226,7 @@ if(ADQT_BUILD_TESTS)
     # exit code instead of blocking on modal dialogs.
     snow_link_test_cli_guard(qt)
     set(_adqt_subset_test_roots "${CMAKE_CURRENT_SOURCE_DIR}/packages/ant_design_qt/src")
-    foreach(_adqt_subset_consumer IN ITEMS snow_shot snow_draw_engine_qt)
+    foreach(_adqt_subset_consumer IN ITEMS snow_shot snow_draw_qt)
         foreach(_adqt_subset_tree IN ITEMS src include)
             if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../${_adqt_subset_consumer}/${_adqt_subset_tree}")
                 list(APPEND _adqt_subset_test_roots

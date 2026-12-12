@@ -3,7 +3,7 @@
 #include "snow_shot/presentation/screenshotpinnedrenderpreparation.h"
 #include "../services/screenshotpinnedrenderbytes_p.h"
 #include "screenshotpinnedcropgeometry.h"
-#include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
+#include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include "screenshotpinnednativegeometrycontroller.h"
 #include "pinnedwindowplatform.h"
 #include "snow_shot/presentation/pinnedgeometry.h"
@@ -14,8 +14,8 @@
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotanimationplayback.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QApplication>
 #include <QPainter>
 #include <QScopedValueRollback>
@@ -128,7 +128,8 @@ bool ScreenshotPinnedWindow::beginCropSelection(const QPointF& position) {
         MouseStroke stroke;
         stroke.press.drag = snow_shot::mouse::Action::Crop;
         stroke.press.button = stroke.press.reportedButton = Qt::RightButton;
-        stroke.press.crossed = stroke.started = true;
+        stroke.press.confirmDrag();
+        stroke.started = true;
         stroke.receiver = this;
         stroke.nativeOrigin = position;
         m_mouseStroke = stroke;

@@ -8,7 +8,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "pinnedwindowstorageconstants_p.h"
 #include "legacypinnedstyle_p.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QBuffer>
 #include <QCache>

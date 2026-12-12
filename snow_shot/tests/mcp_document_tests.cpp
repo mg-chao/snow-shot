@@ -21,7 +21,7 @@
 #include "snow_shot/image/screenshotlayoutcompaction.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 #include "snowimageqtcodec.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QDir>

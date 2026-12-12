@@ -5,7 +5,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "../../snow_draw_engine_qt/src/core/snow_canvas_runtime_access.h"
+#include "../../snow_draw_qt/src/core/snow_canvas_runtime_access.h"
 
 #include <QApplication>
 #include <QAction>

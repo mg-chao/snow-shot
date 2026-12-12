@@ -4,7 +4,7 @@
 #include "collageresourcebudget_p.h"
 #include "collagefreelayout_p.h"
 #include "collagetransformedrows_p.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snowimageqtcodec.h"
 
 #include <QColorSpace>

@@ -7,7 +7,7 @@
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/screenshotmessageservice.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/presentation/screenshotcontentdrop.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
@@ -95,7 +95,7 @@
 #include "snow_shot/presentation/screenshotanimationplayback.h"
 #include "snow_shot/storage/settingsadapters.h"
 
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 
 #include "antd_icons.h"
 #include "theme/theme_manager.h"
@@ -2299,7 +2299,7 @@ bool ScreenshotPinnedWindow::event(QEvent* event) {
     if (nativeGeometryMayHaveSettled) {
         if (m_nativeGeometryController != nullptr &&
             m_nativeGeometryController->hasInteractiveTransaction() && !m_windowDragActive &&
-            !m_interactionPlacement && m_platform->systemInteractionReleased()) {
+            !controlsInteractiveGeometry() && m_platform->systemInteractionReleased()) {
             static_cast<void>(finishNativeGeometryInteraction());
         }
 
@@ -2999,11 +2999,12 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
     if (m_presented && !m_closing && watched == windowHandle() && event != nullptr &&
         event->type() == QEvent::Expose &&
         ScreenshotOriginalImagePreviewWindow::usesPhysicalGeometry() &&
-        !m_platform->usesControlledInteraction() && !m_auxiliaryWindowInteractionActive &&
+        !m_platform->usesControlledInteraction() &&
+        (!m_auxiliaryWindowInteractionActive || controlsInteractiveGeometry()) &&
         !m_forwardingNativeExposeEvent) {
         // QWidgetWindow flushes its layered backing store directly on exposure, bypassing
-        // UpdateRequest. After a hide/show, restore the pin's exact physical client extent
-        // once that dispatch finishes, before the preview samples the restored result area.
+        // UpdateRequest. Restore the physical rectangle after that dispatch, including
+        // during a drag whose geometry is controlled by the application.
         const QPointer<ScreenshotPinnedWindow> alive(this);
         m_forwardingNativeExposeEvent = true;
         QCoreApplication::sendEvent(watched, event);
@@ -3011,7 +3012,8 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
             static_cast<void>(reconcilePassiveNativeGeometry());
         }
         if (alive) {
-            if (!m_closing && m_recognitionContent != nullptr) {
+            if (!m_closing && !m_auxiliaryWindowInteractionActive &&
+                m_recognitionContent != nullptr) {
                 m_recognitionContent->refreshOriginalImagePreview();
             }
             m_forwardingNativeExposeEvent = false;
@@ -3304,17 +3306,9 @@ void ScreenshotPinnedWindow::moveEvent(QMoveEvent* event) {
     const QPoint logicalDelta = event != nullptr ? event->pos() - event->oldPos() : QPoint();
 
     QWidget::moveEvent(event);
-    bool passiveMismatch = false;
-    if (m_nativeGeometryController != nullptr) {
-        const auto phase = m_nativeGeometryController->phase();
-        const bool passive =
-            phase == ScreenshotPinnedNativeGeometryController::Phase::Stable ||
-            ((phase == ScreenshotPinnedNativeGeometryController::Phase::MovePending ||
-              phase == ScreenshotPinnedNativeGeometryController::Phase::ResizePending) &&
-             !m_nativeGeometryController->hasAcceptedInteractiveGeometry());
-        passiveMismatch =
-            passive && currentNativeGeometry() != m_nativeGeometryController->targetGeometry();
-    }
+    const bool passiveMismatch =
+        shouldReconcileNativeGeometry() &&
+        currentNativeGeometry() != m_nativeGeometryController->targetGeometry();
     if (m_editController != nullptr && !m_passiveGeometryReconciliationActive && !passiveMismatch) {
         m_editController->updateAfterPinnedWindowMove(logicalDelta);
     }
@@ -3352,14 +3346,14 @@ void ScreenshotPinnedWindow::showEvent(QShowEvent* event) {
 }
 
 void ScreenshotPinnedWindow::mouseReleaseEvent(QMouseEvent* event) {
-    if (event != nullptr && event->button() == Qt::LeftButton) {
+    if (event != nullptr && event->button() == Qt::LeftButton && !controlsInteractiveGeometry()) {
         static_cast<void>(finishNativeGeometryInteraction());
-    }
-    if (event != nullptr && event->button() == Qt::LeftButton && m_windowDragActive) {
-        finishWindowMove();
-        endAuxiliaryWindowInteraction();
-        event->accept();
-        return;
+        if (m_windowDragActive) {
+            finishWindowMove();
+            endAuxiliaryWindowInteraction();
+            event->accept();
+            return;
+        }
     }
     QWidget::mouseReleaseEvent(event);
 }
@@ -10127,8 +10121,12 @@ void ScreenshotPinnedWindow::handleNativeGeometryObservation() {
     }
 }
 
+bool ScreenshotPinnedWindow::controlsInteractiveGeometry() const {
+    return m_interactionPlacement.has_value() || m_selectionGeometryActive;
+}
+
 bool ScreenshotPinnedWindow::finishNativeGeometryInteraction() {
-    if (m_nativeGeometryController == nullptr ||
+    if (controlsInteractiveGeometry() || m_nativeGeometryController == nullptr ||
         !m_nativeGeometryController->hasInteractiveTransaction()) {
         return false;
     }
@@ -10145,6 +10143,23 @@ bool ScreenshotPinnedWindow::finishNativeGeometryInteraction() {
     }
     commitNativeGeometry(true);
     return true;
+}
+
+bool ScreenshotPinnedWindow::shouldReconcileNativeGeometry() const {
+    if (!m_nativeGeometryController)
+        return false;
+    using Phase = ScreenshotPinnedNativeGeometryController::Phase;
+    const auto phase = m_nativeGeometryController->phase();
+    if (phase == Phase::Stable)
+        return true;
+    if (!m_nativeGeometryController->hasInteractiveTransaction())
+        return false;
+    // A layered repaint can round the position between two key presses. The
+    // accepted target remains authoritative for application-driven drags.
+    // A system drag owns its own updates once USER32 starts moving the window.
+    return controlsInteractiveGeometry() ||
+           ((phase == Phase::MovePending || phase == Phase::ResizePending) &&
+            !m_nativeGeometryController->hasAcceptedInteractiveGeometry());
 }
 
 bool ScreenshotPinnedWindow::reconcilePassiveNativeGeometry() {
@@ -10172,32 +10187,33 @@ bool ScreenshotPinnedWindow::reconcilePassiveNativeGeometry() {
         }
         return restored;
     }
-    if (!m_presented || m_closing || m_nativeGeometryController == nullptr ||
-        internalWinId() == 0 || m_platformApplying || m_nativeRestoreInFlight)
+    if (!m_presented || m_closing || internalWinId() == 0 || m_platformApplying ||
+        m_nativeRestoreInFlight || !shouldReconcileNativeGeometry())
         return false;
-    const auto phase = m_nativeGeometryController->phase();
-    const bool passive =
-        phase == ScreenshotPinnedNativeGeometryController::Phase::Stable ||
-        ((phase == ScreenshotPinnedNativeGeometryController::Phase::MovePending ||
-          phase == ScreenshotPinnedNativeGeometryController::Phase::ResizePending) &&
-         !m_nativeGeometryController->hasAcceptedInteractiveGeometry());
     const QRect target = m_nativeGeometryController->targetGeometry();
-    if (!passive || !target.isValid() || target.isEmpty() ||
-        m_platform->windowGeometry() == target) {
+    if (!target.isValid() || target.isEmpty() || m_platform->windowGeometry() == target) {
         return false;
     }
 
-    const QScopedValueRollback<bool> guard(m_passiveGeometryReconciliationActive, true);
     // Layered-window publication rounds Qt's integer-DIP geometry. Restoring the
     // physical rectangle must preserve that freshly painted surface: discarding
     // it queues another expose, whose publication repeats the same rounding.
-    const bool reconciled = applyAndVerifyNativeGeometry(target);
-    if (reconciled) {
-        return true;
+    {
+        const QScopedValueRollback<bool> guard(m_passiveGeometryReconciliationActive, true);
+        if (applyAndVerifyNativeGeometry(target))
+            return true;
     }
-    qCritical("Pinned window passive native geometry could not be reconciled");
-    QTimer::singleShot(0, this, &QWidget::close);
 
+    // An active drag can still restore its press-time geometry. A failure on
+    // any selected pin must roll back the entire selection.
+    if (m_selectionGeometryActive && m_selectionController) {
+        m_selectionController->cancelGeometry();
+    } else if (m_interactionPlacement) {
+        endControlledInteraction(true);
+    } else {
+        qCritical("Pinned window passive native geometry could not be reconciled");
+        QTimer::singleShot(0, this, &QWidget::close);
+    }
     return false;
 }
 
@@ -11024,24 +11040,31 @@ bool ScreenshotPinnedWindow::moveCursorOnePixel(const QPoint& direction) {
             physicalStep = std::max(1, qRound(pointerScreen->devicePixelRatio()));
     }
     endWindowShake(true);
-    auto result = m_physicalCursor->movePixels(direction, physicalStep);
-    if (logical && result.commandApplied())
-        result.position = physicalCursorPosition();
+    const auto result = m_physicalCursor->movePixels(direction, physicalStep,
+                                                     [this] { confirmPendingMouseDrag(); });
     if (!result.commandApplied()) {
         return false;
     }
-    if (!result.position.has_value()) {
+    const auto position = logical ? physicalCursorPosition() : result.position;
+    if (!position) {
         return true;
     }
 
-    if (!result.mouseMoveDispatched && m_interactionPlacement) {
+    // A system move already owns its press. For an application-owned drag the
+    // verified position supersedes any queued mouse sample, however the drag began.
+    if (m_mouseStroke && m_mouseStroke->physicalOrigin && m_mouseStroke->press.dragConfirmed() &&
+        m_mouseStroke->press.drag) {
+        if (m_mouseStroke->started || startPendingMouseDrag(nullptr))
+            updatePhysicalDrag(*position, true);
+    } else if (m_interactionPlacement && m_platform->usesControlledInteraction() &&
+               !result.mouseMoveDispatched) {
         if (const auto desktop = m_platform->pointerPosition())
             updateControlledInteraction(*desktop);
     }
     // During a native drag, USER32 moves the window in response to the cursor.
     if (!m_windowDragActive && m_editController != nullptr &&
         m_editController->canvasColorSamplingActive()) {
-        m_editController->updateCanvasColorSamplingAfterCursorMove(result.position.value());
+        m_editController->updateCanvasColorSamplingAfterCursorMove(*position);
     }
     return true;
 }

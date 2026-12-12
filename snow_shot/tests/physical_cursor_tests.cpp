@@ -102,9 +102,10 @@ void silentWarpsDeliverMovementThroughQt() {
     QCoreApplication::sendEvent(window.windowHandle(), &press);
     require(QGuiApplication::mouseButtons().testFlag(Qt::LeftButton),
             "the drag fixture must retain Qt's pressed mouse button");
-    const auto drag = cursor.moveOnePixel(PhysicalCursorDirection::Down);
-    require(drag.mouseMoveDispatched && surface.moves == 2 &&
-                surface.lastButtons.testFlag(Qt::LeftButton) &&
+    int movesAtConfirmation = -1;
+    const auto drag = cursor.movePixels({0, 1}, 1, [&] { movesAtConfirmation = surface.moves; });
+    require(movesAtConfirmation == 1 && drag.displaced && drag.mouseMoveDispatched &&
+                surface.moves == 2 && surface.lastButtons.testFlag(Qt::LeftButton) &&
                 surface.lastModifiers == Qt::ShiftModifier &&
                 surface.selection == QRectF(QPointF(20.5, 30), QPointF(20.5, 30.5)),
             "keyboard cursor movement must update the pressed child's selection drag");
@@ -131,15 +132,19 @@ void silentWarpsDeliverMovementThroughQt() {
                         Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(window.windowHandle(), &release);
     writeSucceeds = false;
-    require(!cursor.moveOnePixel(PhysicalCursorDirection::Left).mouseMoveDispatched &&
+    int confirmations = 0;
+    const auto moveLeft = [&] { return cursor.movePixels({-1, 0}, 1, [&] { ++confirmations; }); };
+    const auto failed = moveLeft();
+    require(!failed.displaced && !failed.mouseMoveDispatched && confirmations == 0 &&
                 surface.moves == 4 && sibling.moves == 0 && otherSurface.moves == 0,
             "failed cursor writes must not fabricate movement");
     writeSucceeds = true;
     generatesEvents = true;
     cursor = makeCursor();
-    require(!cursor.moveOnePixel(PhysicalCursorDirection::Left).mouseMoveDispatched &&
+    const auto native = moveLeft();
+    require(native.displaced && !native.mouseMoveDispatched && confirmations == 1 &&
                 surface.moves == 4 && sibling.moves == 0 && otherSurface.moves == 0,
-            "backends producing native movement must not receive duplicate events");
+            "native movement confirms once without dispatching a duplicate event");
 }
 
 void warpsKeepNativePointerStateSynchronized() {
@@ -327,7 +332,10 @@ void operatingSystemResolutionIsReadBack() {
         },
     });
 
-    const auto result = cursor.moveOnePixel(PhysicalCursorDirection::Right);
+    bool confirmed = false;
+    const auto result = cursor.movePixels({1, 0}, 1, [&] { confirmed = true; });
+    require(!result.displaced && !confirmed,
+            "a cursor clamped to its original position cannot confirm a drag");
     require(requested == QPoint(200, 230),
             "the cursor service clamped a target before submitting it to the operating system");
     require(result.status == PhysicalCursorMoveStatus::Applied && result.position == livePosition &&
@@ -393,7 +401,10 @@ void failuresHaveDistinctOutcomes() {
         },
         [](const QPoint&) { return true; },
     });
-    const auto finalReadResult = finalReadFailure.moveOnePixel(PhysicalCursorDirection::Left);
+    bool confirmed = false;
+    const auto finalReadResult = finalReadFailure.movePixels({-1, 0}, 1, [&] { confirmed = true; });
+    require(!finalReadResult.displaced && !confirmed,
+            "an unreadable final position cannot confirm a drag");
     require(finalReadResult.status == PhysicalCursorMoveStatus::AppliedPositionUnavailable &&
                 finalReadResult.commandApplied() && !finalReadResult.position.has_value(),
             "a successful write followed by a failed read was not consumed safely");
@@ -475,6 +486,12 @@ int main(int argc, char** argv) {
             "fractional desktop position must retain display ownership at a Retina boundary");
 
     try {
+#if defined(Q_OS_WIN) || defined(_WIN32)
+        if (app.arguments().contains(QStringLiteral("--native-only"))) {
+            windowsBackendMovesOnePhysicalPixelOnEveryMonitor();
+            return EXIT_SUCCESS;
+        }
+#endif
         silentWarpsDeliverMovementThroughQt();
         warpsKeepNativePointerStateSynchronized();
         everyDirectionRequestsOnePhysicalPixel();
@@ -483,9 +500,6 @@ int main(int argc, char** argv) {
         everyMoveStartsFromTheLivePosition();
         operatingSystemResolutionIsReadBack();
         failuresHaveDistinctOutcomes();
-#if defined(Q_OS_WIN) || defined(_WIN32)
-        windowsBackendMovesOnePhysicalPixelOnEveryMonitor();
-#endif
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return EXIT_FAILURE;

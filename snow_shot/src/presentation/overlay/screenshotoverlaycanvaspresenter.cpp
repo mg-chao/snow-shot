@@ -4,11 +4,11 @@
 #include "snow_shot/platform/screenshotnative.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
-#include "snow_draw_engine_qt/snow_canvas_cursor.h"
+#include "snow_draw_qt/snow_canvas_cursor.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "icon_renderer.h"
 

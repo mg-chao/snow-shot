@@ -61,7 +61,7 @@
 #include "snow_recording.h"
 #ifdef SNOW_SHOT_MCP_TEST_FIXTURE
 #include "snow_shot/storage/capturehistoryrepository.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 int runMcpApplicationLifecycleTests(int argc, char** argv);
 int runMcpSourceResolverTests(int argc, char** argv);
 #endif

@@ -1,8 +1,8 @@
 #ifndef SNOW_SHOT_TESTS_SCREENSHOT_GUIDE_TARGETS_TEST_SUPPORT_H
 #define SNOW_SHOT_TESTS_SCREENSHOT_GUIDE_TARGETS_TEST_SUPPORT_H
 
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotoverlaycanvaspresenter.h"
 #include "snow_shot/presentation/screenshotoverlaywindow.h"

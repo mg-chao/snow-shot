@@ -412,7 +412,7 @@ when reporting that the application is unavailable.
 ```powershell
 cd snow_shot/rust/snow-shot-mcp
 cargo test -p snow-shot-mcp
-cd ../../../snow_draw_engine_qt
+cd ../../../snow-draw-engine
 cargo test -p snow-draw-engine annotation_
 cargo test -p snow-draw-engine-c annotation_ffi
 cd ..

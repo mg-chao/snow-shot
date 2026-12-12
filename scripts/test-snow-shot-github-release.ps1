@@ -96,7 +96,7 @@ try {
     # packaging audit/network/CLI boundaries. No production settings or server are used.
     $fixture = Join-Path $root 'repository'
     $fixtureScripts = Join-Path $fixture 'scripts'
-    $resources = Join-Path $fixture 'snow_shot/resources'
+    $resources = Join-Path $fixture 'snow_shot/rust/snow-shot-updater/resources'
     $packaging = Join-Path $fixture 'snow_shot/packaging'
     $build = Join-Path $fixture 'build'
     foreach ($directory in @($fixtureScripts, $resources, $packaging, $build)) { $null = New-Item -ItemType Directory -Force -Path $directory }

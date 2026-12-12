@@ -9,8 +9,8 @@
 #include <algorithm>
 #include <cmath>
 #include <type_traits>
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
-#include "snow_draw_engine_qt/snow_canvas_export_types.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_export_types.h"
 
 namespace snow_shot::app::mcp {
 // Capture image geometry once per annotation. Rendering scale and monitor DPI are independent.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/app/mcp/mcpsourceresolver.h"
 #include "mcpasyncwork_p.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/screenshotpinnedrecognition.h"
 #include "snow_shot/presentation/screenshotselectionpersistence.h"
 #include "snow_shot/storage/capturehistoryrepository.h"

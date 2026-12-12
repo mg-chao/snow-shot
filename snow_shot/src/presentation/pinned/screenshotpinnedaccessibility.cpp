@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "screenshotpinnedaccessibility.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 
 #include <QAccessible>
 #include <QAccessibleObject>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "snow_shot/presentation/screenshottoolpalette.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 namespace snow_shot::presentation {
 inline void bindScreenshotCanvasOperations(ScreenshotToolPalette* toolbar, SnowCanvasWidget& canvas,
                                            QObject* owner) {

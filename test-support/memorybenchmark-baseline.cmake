@@ -45,7 +45,7 @@ elseif(PROJECT_NAME STREQUAL "snow_image")
     endif()
     set(_snow_memory_comparison_target snow-image-memory-performance-benchmark-baseline)
     set(_snow_memory_comparison_standard 20)
-elseif(PROJECT_NAME STREQUAL "snow_draw_engine_qt")
+elseif(PROJECT_NAME STREQUAL "snow_draw_qt")
     function(snow_use_current_render_memory_benchmark_sources)
         # Keep workload lifetimes, output checksums, and timing code identical
         # on both revisions under strict warnings.
@@ -56,7 +56,7 @@ elseif(PROJECT_NAME STREQUAL "snow_draw_engine_qt")
                 get_target_property(_sources "${_target}" SOURCES)
                 list(REMOVE_ITEM _sources "tests/snow_canvas_${_kind}_benchmark.cpp")
                 list(APPEND _sources
-                    "${SNOW_MEMORY_BENCHMARK_SOURCE_ROOT}/snow_draw_engine_qt/tests/snow_canvas_${_kind}_benchmark.cpp")
+                    "${SNOW_MEMORY_BENCHMARK_SOURCE_ROOT}/snow_draw_qt/tests/snow_canvas_${_kind}_benchmark.cpp")
                 set_property(TARGET "${_target}" PROPERTY SOURCES "${_sources}")
             endif()
         endforeach()
@@ -69,7 +69,7 @@ elseif(PROJECT_NAME STREQUAL "snow_draw_engine_qt")
     endfunction()
     cmake_language(DEFER CALL snow_use_current_render_memory_benchmark_sources)
     add_executable(snow-canvas-image-memory-benchmark-baseline
-        "${SNOW_MEMORY_BENCHMARK_SOURCE_ROOT}/snow_draw_engine_qt/tests/snow_canvas_image_memory_benchmark.cpp")
+        "${SNOW_MEMORY_BENCHMARK_SOURCE_ROOT}/snow_draw_qt/tests/snow_canvas_image_memory_benchmark.cpp")
     target_compile_definitions(snow-canvas-image-memory-benchmark-baseline
         PRIVATE SNOW_MEMORY_BENCHMARK_BASELINE=1)
     target_link_libraries(snow-canvas-image-memory-benchmark-baseline PRIVATE Qt6::Gui)
@@ -77,7 +77,7 @@ elseif(PROJECT_NAME STREQUAL "snow_draw_engine_qt")
     set(_snow_memory_comparison_standard 17)
 else()
     message(FATAL_ERROR
-        "Include this hook only for snow_image, snow_draw_engine_qt and snow_shot.")
+        "Include this hook only for snow_image, snow_draw_qt and snow_shot.")
 endif()
 
 set_target_properties(${_snow_memory_comparison_target} PROPERTIES

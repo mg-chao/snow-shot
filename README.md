@@ -115,12 +115,12 @@ See [edition details](docs/snow-shot-releases.md#snow-shot-mini-paired-releases)
 Snow Shot is built with **C++ / Qt and Rust**.
 
 ```sh
-git clone --recurse-submodules https://github.com/mg-chao/snow-shot.git
-cd snow-shot
+git clone --recurse-submodules https://github.com/mg-chao/snow-apps.git
+cd snow-apps
 ```
 
 The [development guide](docs/development.md) covers platform setup, build commands,
-focused validation, and the OCR submodule. See also the [macOS](docs-macos-build.md)
+focused validation, and the drawing, OCR and updater submodules. See also the [macOS](docs-macos-build.md)
 and [Windows ARM64](docs-windows-arm64-build.md) guides.
 
 ## 🤝 Contributing

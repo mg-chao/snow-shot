@@ -9,7 +9,7 @@
 #include "snow_shot/presentation/canvasstatusreadout.h"
 #include "snow_shot/presentation/screenshotoverlayeventsink.h"
 #include "snow_shot/presentation/screenshotscrollingthumbnailwidget.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QEvent>
 #include <QBackingStore>
 #include <QCoreApplication>
@@ -1348,6 +1348,11 @@ bool ScreenshotOverlayWindow::handleCompletionPointer(QMouseEvent* event, bool d
         m_eventSink.handleMouseCompletion(action, this, event->position());
     }
     return true;
+}
+
+void ScreenshotOverlayWindow::confirmPendingCanvasDrag() {
+    if (m_canvas && m_canvas->confirmPendingMouseDrag())
+        m_clickSequence.cancelPress();
 }
 
 bool ScreenshotOverlayWindow::handleCanvasMouseEvent(QMouseEvent* event) {

@@ -65,7 +65,7 @@ def main():
 
     image = {"before": "snow_image/snow-image-memory-performance-benchmark-baseline",
              "after": "snow_image/tools/snow_image_memory_performance_benchmark"}
-    canvas = {label: "snow_draw_engine_qt/snow-canvas-image-memory-benchmark" +
+    canvas = {label: "snow_draw_qt/snow-canvas-image-memory-benchmark" +
               ("-baseline" if label == "before" else "") for label in builds}
     shot = {label: "snow_shot/snow-shot-memory-performance-benchmark" +
             ("-baseline" if label == "before" else "") for label in builds}
@@ -101,13 +101,13 @@ def main():
         ("filter", ("kernel_gaussian_very_low_1920x1080", "renderer_full_gaussian_1080p")),
         ("watermark", ("renderer_dense_1920x1080", "workflow_export_watermark_3840x2160")),
     ):
-        paths = {label: f"snow_draw_engine_qt/snow-canvas-{kind}-benchmark" for label in builds}
+        paths = {label: f"snow_draw_qt/snow-canvas-{kind}-benchmark" for label in builds}
         for scenario in scenarios:
             add(f"{kind}-{scenario}", paths,
                 ["--scenario", scenario, "--warmup", 3, "--iterations", args.samples,
                  "--csv", "{run_dir}/" + kind + ".csv", "-platform", "offscreen"])
     for scenario in ("4k-text", "nonrepeat-medium"):
-        paths = {label: "snow_draw_engine_qt/snow-canvas-smart-erase-benchmark" for label in builds}
+        paths = {label: "snow_draw_qt/snow-canvas-smart-erase-benchmark" for label in builds}
         add("erase-" + scenario, paths,
             ["--scenario", scenario, "--warmup", 1, "--repeat", 7, "--jobs", 1])
     paths = {label: "snow_shot/snow-shot-main-window-skin-performance-benchmark" for label in builds}

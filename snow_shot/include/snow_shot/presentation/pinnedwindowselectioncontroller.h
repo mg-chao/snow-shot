@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_PINNEDWINDOWSELECTIONCONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_PINNEDWINDOWSELECTIONCONTROLLER_H
 
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include "snow_shot/storage/storageresult.h"
 #include "snow_shot/presentation/screenshotpinnedimagesnapshot.h"
 
@@ -61,10 +61,11 @@ class PinnedWindowSelectionController final : public QObject {
     // Returns true when selection routing owns this context menu event.
     bool showContextMenu(ScreenshotPinnedWindow* window, const QPoint& globalPosition);
 
-    void queueGeometryUpdate(const QPointF& position);
+    void queueGeometryUpdate(const QPointF& desktopPosition,
+                             std::optional<QPoint> physicalDelta = {});
     bool beginGeometry(ScreenshotPinnedWindow* window, const QPointF& desktopPress,
-                       std::optional<int> handle = {}, std::optional<QPoint> nativePress = {});
-    void updateGeometry(const QPointF& desktopPosition);
+                       std::optional<int> handle = {});
+    void updateGeometry(const QPointF& desktopPosition, std::optional<QPoint> physicalDelta = {});
     void endGeometry(bool cancel);
     void cancelGeometry();
     // Native capture loss can precede the drag threshold or interrupt shared geometry.

@@ -4,6 +4,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include <QApplication>
 #include <QMouseEvent>
+#include <utility>
 
 class QWidget;
 
@@ -29,17 +30,32 @@ inline Qt::MouseButton physicalButton(const QMouseEvent& event, const QWidget&) 
 
 // A press owns its initiating button until release, including after modifier changes.
 struct Press {
+    Press() = default;
+    Press(const QMouseEvent& event, const QWidget& surface)
+        : button(physicalButton(event, surface)), reportedButton(event.button()),
+          keys(modifiers(event.modifiers())), origin(event.globalPosition()) {}
+
     Qt::MouseButton button = Qt::NoButton;
     Qt::MouseButton reportedButton = Qt::NoButton;
     Qt::KeyboardModifiers keys{};
     QPointF origin;
     std::optional<Action> click, drag;
-    bool crossed = false;
-    bool updateThreshold(const QPointF& point) {
-        if (!crossed && (point - origin).manhattanLength() >= QApplication::startDragDistance())
-            crossed = true;
-        return crossed;
+    // Confirmation suppresses click handling even if starting the drag later fails.
+    bool confirmDrag() {
+        return !std::exchange(m_dragConfirmed, true);
     }
+    [[nodiscard]] bool dragConfirmed() const {
+        return m_dragConfirmed;
+    }
+    bool updateThreshold(const QPointF& point) {
+        if (!m_dragConfirmed &&
+            (point - origin).manhattanLength() >= QApplication::startDragDistance())
+            confirmDrag();
+        return m_dragConfirmed;
+    }
+
+  private:
+    bool m_dragConfirmed = false;
 };
 // Qt detects double-clicks by button and timing. A binding also requires both
 // presses to use the same modifiers, and the first press to have completed a click.
@@ -48,8 +64,8 @@ class ClickSequence {
     void observe(const QMouseEvent& event, const QWidget& surface) {
         const auto type = event.type();
         if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonDblClick) {
-            const Binding click{Kind::Click, physicalButton(event, surface),
-                                modifiers(event.modifiers())};
+            const Press press(event, surface);
+            const Binding click{Kind::Click, press.button, press.keys};
             // A canvas fallback or QWidget propagation can see the same press again.
             if (m_pressed && m_pressType == type && m_timestamp == event.timestamp() &&
                 m_pressed->origin == event.globalPosition() && m_pressed->button == click.button &&
@@ -58,12 +74,7 @@ class ClickSequence {
             m_kind = type == QEvent::MouseButtonDblClick && m_lastClick == click ? Kind::DoubleClick
                                                                                  : Kind::Click;
             m_lastClick.reset();
-            m_pressed = Press{.button = click.button,
-                              .reportedButton = event.button(),
-                              .keys = click.modifiers,
-                              .origin = event.globalPosition(),
-                              .click = {},
-                              .drag = {}};
+            m_pressed = press;
             m_pressType = type;
             m_timestamp = event.timestamp();
         } else if (m_pressed && type == QEvent::MouseMove) {
@@ -101,11 +112,7 @@ class ClickSequence {
 
 inline Press resolvePress(Category category, const QMouseEvent& event, Kind kind,
                           const QWidget& surface) {
-    Press p;
-    p.button = physicalButton(event, surface);
-    p.reportedButton = event.button();
-    p.keys = modifiers(event.modifiers());
-    p.origin = event.globalPosition();
+    Press p(event, surface);
     // Both candidates must come from the same configuration revision.
     auto& storage = storage::ApplicationStorage::instance();
     const auto bindings =
