@@ -635,9 +635,8 @@ bool ScreenshotPinnedWindow::startMouseDrag(const MouseStroke& stroke, bool rele
         if (m_selectionController && !m_selectionController->isSelected(this))
             m_selectionController->clearSelection();
         // Keep the native cross-display move and DPI anchoring on Windows.
-        if (spontaneous && !released && !m_platform->usesControlledInteraction() &&
-            !stroke.resizeHandle && stroke.press.reportedButton == Qt::LeftButton &&
-            startWindowMove(stroke.physicalOrigin))
+        if (spontaneous && !released && stroke.physicalOrigin && !stroke.resizeHandle &&
+            stroke.press.reportedButton == Qt::LeftButton && startWindowMove(stroke.physicalOrigin))
             return true;
         if (!beginControlledInteraction(stroke.press.origin, stroke.resizeHandle))
             return false;
@@ -933,7 +932,10 @@ bool ScreenshotPinnedWindow::beginMouseOperation(QObject* receiver, QMouseEvent&
     if (!stroke.press.click && !stroke.press.drag && !stroke.clearSelection)
         return false;
     stroke.nativeOrigin = nativePositionForWindowPosition(local);
-    if (geometry && event.spontaneous() && !m_platform->usesControlledInteraction())
+    // Qt's mouse fallback for Windows Ink retains the stylus device. Keep those drags
+    // on event coordinates because the system mouse cursor can lag behind the pen.
+    if (geometry && event.spontaneous() && !m_platform->usesControlledInteraction() &&
+        event.deviceType() != QInputDevice::DeviceType::Stylus)
         stroke.physicalOrigin = stroke.nativeOrigin.toPoint();
     stroke.receiver = receiver;
     m_mouseStroke = stroke;

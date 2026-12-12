@@ -224,6 +224,8 @@ int macPinnedContentDragTests(
 
 #if defined(Q_OS_WIN) || defined(_WIN32)
 #include <private/qevent_p.h>
+#include <private/qhighdpiscaling_p.h>
+#include <qpa/qwindowsysteminterface_p.h>
 #include <qt_windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
@@ -277,6 +279,7 @@ class FailingPinnedPlatform final : public snow_shot::presentation::PinnedWindow
     bool failTransparency = false;
     bool failNextTransparency = false;
     bool transparent = false;
+    bool emulateSystemMove = false;
     QSize nextPixelDelta{0, 0};
     QPointF nextPositionDelta;
     int geometryApplications = 0;
@@ -310,8 +313,11 @@ class FailingPinnedPlatform final : public snow_shot::presentation::PinnedWindow
     bool activate() override {
         return m_backend->activate();
     }
+    bool startSystemMove() override {
+        return emulateSystemMove;
+    }
     bool usesControlledInteraction() const override {
-        return true;
+        return !emulateSystemMove;
     }
     std::optional<QPointF> pointerPosition() const override {
         return std::nullopt;
