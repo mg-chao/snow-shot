@@ -556,28 +556,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>%1 нельзя использовать как горячую клавишу разметки, попробуйте другое сочетание</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another annotation tool, try another key</source>
-            <translation>Клавиша %1 уже занята другим инструментом разметки, попробуйте другую</translation>
-        </message>
-        <message>
-            <source>%1 is already assigned to another pinned window action, try another key</source>
-            <translation>Клавиша %1 уже занята другим действием с закреплённым окном, попробуйте другую</translation>
-        </message>
-        <message>
-            <source>%1 is already assigned to another recording action, try another key</source>
-            <translation>Клавиша %1 уже занята другим действием записи, попробуйте другую</translation>
-        </message>
-        <message>
-            <source>%1 is already assigned to another shortcut, try another key</source>
-            <translation>Клавиша %1 уже занята другим сочетанием, попробуйте другую</translation>
+            <source>%1 is already assigned</source>
+            <translation>%1 уже используется</translation>
         </message>
         <message>
             <source>%1 is assigned to %2</source>
             <translation>%1 уже используется действием «%2»</translation>
         </message>
         <message>
-            <source>Add key configuration</source>
-            <translation>Добавить конфигурацию клавиш</translation>
+            <source>Add shortcut</source>
+            <translation>Добавить сочетание клавиш</translation>
+        </message>
+        <message>
+            <source>Could not remove this binding</source>
+            <translation>Не удалось удалить привязку</translation>
         </message>
         <message>
             <source>Global shortcuts are not supported on this platform</source>
@@ -608,12 +600,16 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Недопустимая горячая клавиша скриншота</translation>
         </message>
         <message>
-            <source>Please press a key</source>
-            <translation>Нажмите клавишу</translation>
+            <source>Press a letter or digit</source>
+            <translation>Нажмите букву или цифру</translation>
         </message>
         <message>
-            <source>The conflicting binding could not be cleared</source>
-            <translation>Не удалось отменить конфликтующее назначение</translation>
+            <source>Press a shortcut</source>
+            <translation>Нажмите сочетание клавиш</translation>
+        </message>
+        <message>
+            <source>This context menu access key is already assigned</source>
+            <translation>Эта клавиша доступа к контекстному меню уже используется</translation>
         </message>
         <message>
             <source>This key cannot be registered as a global shortcut, try another key</source>
@@ -636,24 +632,12 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Эту клавишу нельзя использовать как горячую клавишу разметки, попробуйте другую</translation>
         </message>
         <message>
-            <source>This key is already assigned to another annotation tool, try another key</source>
-            <translation>Эта клавиша уже занята другим инструментом разметки, попробуйте другую</translation>
+            <source>This shortcut is already assigned</source>
+            <translation>Это сочетание клавиш уже используется</translation>
         </message>
         <message>
-            <source>This key is already assigned to another pinned window action, try another key</source>
-            <translation>Эта клавиша уже занята другим действием с закреплённым окном, попробуйте другую</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another recording action, try another key</source>
-            <translation>Эта клавиша уже занята другим действием записи, попробуйте другую</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another shortcut, try another key</source>
-            <translation>Эта клавиша уже занята другим сочетанием, попробуйте другую</translation>
-        </message>
-        <message>
-            <source>Unregister</source>
-            <translation>Отменить назначение</translation>
+            <source>Unbind</source>
+            <translation>Отвязать</translation>
         </message>
         <message>
             <source>Unsupported key</source>

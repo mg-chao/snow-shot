@@ -290,7 +290,7 @@ class GlobalMouseTranslator final : public QTranslator {
             QString::fromUtf8(sourceText) == QStringLiteral("Global mouse gestures are ready")) {
             return QStringLiteral("Globale Mausgesten sind bereit.");
         }
-        if (qstrcmp(context, "QObject") == 0 && qstrcmp(sourceText, "Unregister") == 0) {
+        if (qstrcmp(context, "QObject") == 0 && qstrcmp(sourceText, "Unbind") == 0) {
             return QStringLiteral("Zuordnung aufheben");
         }
         if (QString::fromLatin1(context) != QStringLiteral("GlobalMouseRow") &&
@@ -298,14 +298,14 @@ class GlobalMouseTranslator final : public QTranslator {
             return {};
         }
         const QHash<QString, QString> translations{
-            {QStringLiteral("Mouse configuration for \"%1\""),
+            {QStringLiteral("Set mouse operation for \"%1\""),
              QStringLiteral("Mauskonfiguration fuer \"%1\"")},
             {QStringLiteral("Activation keys"), QStringLiteral("Aktivierungstasten")},
-            {QStringLiteral("Mouse button"), QStringLiteral("Maustaste")},
+            {QStringLiteral("Mouse operation"), QStringLiteral("Maustaste")},
             {QStringLiteral("Ctrl"), QStringLiteral("Strg")},
             {QStringLiteral("Control"), QStringLiteral("Strg")},
             {QStringLiteral("None"), QStringLiteral("Keine")},
-            {QStringLiteral("This mouse combination is assigned to %1"),
+            {QStringLiteral("This mouse operation is assigned to %1"),
              QStringLiteral("Diese Mauskombination ist %1 zugeordnet")},
             {QStringLiteral("Right-button drag"), QStringLiteral("Rechts ziehen")},
         };
@@ -433,6 +433,8 @@ void mouseOperationsPreventConflicts() {
         require(choice && mods, "mouse operation configuration has both fields");
     };
     openEditor(true);
+    require(modal->windowTitle() == QStringLiteral("Set mouse operation for \"Close window\""),
+            "the close dialog names the window action and input type");
     require(mods->accessibleName() == QStringLiteral("Keyboard modifiers") &&
                 choice->accessibleName() == QStringLiteral("Mouse operation"),
             "mouse operation selectors describe the modifiers and operation");
@@ -440,13 +442,14 @@ void mouseOperationsPreventConflicts() {
     choice->setCurrentValue(int(choices.indexOf({mouse::Kind::DoubleClick, Qt::RightButton})));
     QLabel* conflictMessage = nullptr;
     for (auto* label : modal->contentWidget()->findChildren<QLabel*>()) {
-        if (label->text().contains(QStringLiteral("This gesture is assigned to Menu "))) {
+        if (label->text().contains(
+                QStringLiteral("This mouse operation is assigned to Open window menu "))) {
             conflictMessage = label;
             break;
         }
     }
     require(!modal->acceptButton()->isEnabled() && conflictMessage &&
-                conflictMessage->text().endsWith(QStringLiteral("Unregister</a>")),
+                conflictMessage->text().endsWith(QStringLiteral("Unbind</a>")),
             "the mouse conflict must name Menu and end with the action link without a period");
     choice->setCurrentValue(int(choices.indexOf({mouse::Kind::Click, Qt::LeftButton})));
     require(!modal->acceptButton()->isEnabled(), "unmodified left single-click is reserved");
@@ -476,7 +479,7 @@ void mouseOperationsPreventConflicts() {
     require(backend.mouseBindings().get(mouse::Action::Close) ==
                     mouse::Binding{mouse::Kind::None, Qt::NoButton,
                                    Qt::ControlModifier | Qt::AltModifier} &&
-                button->text() == QStringLiteral("Unset") && button->toolTip() == button->text(),
+                button->text() == QStringLiteral("Not set") && button->toolTip() == button->text(),
             "None preserves modifiers and the row shows that the action is unbound");
     openEditor();
     require(choice->currentValue() == none && mods->isEnabled() &&
@@ -491,7 +494,7 @@ void mouseOperationsPreventConflicts() {
                                Qt::ControlModifier | Qt::AltModifier},
             "the newly selected gesture is bound with both saved modifiers");
 #ifdef Q_OS_MACOS
-    const QString expected = QStringLiteral("Command+Option+Left-button single-click");
+    const QString expected = QStringLiteral("⌥⌘Left-button single-click");
 #else
     const QString expected = QStringLiteral("Ctrl+Alt+Left-button single-click");
 #endif
@@ -568,6 +571,20 @@ void globalMousePageRendersActionButtons() {
             "Global mouse buttons must reuse the dashed trigger with a mouse icon and action name");
     }
     require(remainingTitles.isEmpty(), "Global mouse page is missing a declared action label");
+    auto* example = rows.first();
+    auto ids = snow_shot::presentation::globalMouseActivationKeys();
+    ids.sort();
+    example->setCombination({ids, QStringLiteral("left_drag")});
+    const auto local = snow_shot::mouse::bindingLabel(
+        {snow_shot::mouse::Kind::Drag, Qt::LeftButton,
+         Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier | Qt::ControlModifier});
+#ifdef Q_OS_MACOS
+    const auto expected = QStringLiteral("⌃⌥⇧⌘Left-button drag");
+#else
+    const auto expected = QStringLiteral("Win+Ctrl+Alt+Shift+Left-button drag");
+#endif
+    require(configurationButton(*example)->text() == expected && local == expected,
+            "global and local mouse summaries must use the same modifier order and separators");
 }
 
 void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
@@ -637,11 +654,11 @@ void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
     for (const auto& item : activation->options())
         labels.push_back(item.label);
 #ifdef Q_OS_MACOS
-    require(labels == QStringList{QStringLiteral("Command"), QStringLiteral("Control"),
-                                  QStringLiteral("Option"), QStringLiteral("Shift")},
+    require(labels == QStringList{QStringLiteral("⌘ Command"), QStringLiteral("⌃ Control"),
+                                  QStringLiteral("⌥ Option"), QStringLiteral("⇧ Shift")},
             "macOS must display physical native modifier names");
 #else
-    require(labels == QStringList{QStringLiteral("Windows"), QStringLiteral("Ctrl"),
+    require(labels == QStringList{QStringLiteral("Win"), QStringLiteral("Ctrl"),
                                   QStringLiteral("Alt"), QStringLiteral("Shift")},
             "Windows must display its native modifier names");
 #endif
@@ -653,7 +670,7 @@ void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
                 form->items().size() == 2 && form->items().at(0)->controlWidget() == activation &&
                 form->items().at(0)->label() == QStringLiteral("Activation keys") &&
                 form->items().at(1)->controlWidget() == mouseButton &&
-                form->items().at(1)->label() == QStringLiteral("Mouse button"),
+                form->items().at(1)->label() == QStringLiteral("Mouse operation"),
             "both mouse selectors must use labeled fields managed by the unified vertical form");
     FieldEvents cancelled;
     observeField(*modal->contentWidget(), "activationKeys", cancelled);
@@ -668,7 +685,7 @@ void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
     modal->rejectButton()->click();
     flushEvents();
     require(session.globalMouseCombination(Action::ScreenshotCopy).isUnset() &&
-                copyButton->text() == QStringLiteral("Unset"),
+                copyButton->text() == QStringLiteral("Not set"),
             "Cancel must leave an Unset global mouse field unchanged");
     require(cancelled.commits == 0, "cancelling a mouse editor never commits its field drafts");
 
@@ -697,9 +714,9 @@ void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
     require(session.globalMouseCombination(Action::ScreenshotCopy) == saved &&
                 copyButton->text() == (
 #ifdef Q_OS_MACOS
-                                          QStringLiteral("Control + Shift + Right-button drag")
+                                          QStringLiteral("⌃⇧Right-button drag")
 #else
-                                          QStringLiteral("Ctrl + Shift + Right-button drag")
+                                          QStringLiteral("Ctrl+Shift+Right-button drag")
 #endif
                                               ),
             "OK must persist the structured pair and refresh the button label");
@@ -753,8 +770,8 @@ void globalMouseModalEditsOnlyOnAcceptedUniquePairs() {
     mouseButton->setCurrentValue(saved.mouseButton);
     const auto selectedConflictKeys = activation->currentValues();
     require(validation->text().contains(QStringLiteral("assigned to Copy to clipboard")) &&
-                validation->text().endsWith(QStringLiteral("Unregister</a>")),
-            "global mouse feedback must name the owner and end with an Unregister link");
+                validation->text().endsWith(QStringLiteral("Unbind</a>")),
+            "global mouse feedback must name the owner and end with an Unbind link");
     QKeyEvent unregister(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
     QApplication::sendEvent(validation, &unregister);
     require(session.globalMouseCombination(Action::ScreenshotCopy).isUnset() &&
@@ -814,7 +831,7 @@ void noneClearsAssignedMouseBinding() {
                        : session.globalMouseCombination(Action::ScreenshotCopy) == assigned,
                 "None must clear the binding only when accepted");
     }
-    require(row->configurationButton()->text() == QStringLiteral("Unset"),
+    require(row->configurationButton()->text() == QStringLiteral("Not set"),
             "clearing a binding must refresh its row");
 }
 
@@ -990,7 +1007,7 @@ void globalMouseLanguageAndThemeChangesRefreshOpenUi() {
 
     mouseButton->setCurrentValue(QStringLiteral("left_drag"));
     auto* feedback = namedWidget<QLabel>(QStringLiteral("globalMouseValidationMessage"));
-    require(feedback && feedback->text().endsWith(QStringLiteral("Unregister</a>")),
+    require(feedback && feedback->text().endsWith(QStringLiteral("Unbind</a>")),
             "the original conflict link is visible before switching language");
     GlobalMouseTranslator translator;
     require(QApplication::installTranslator(&translator), "Global mouse translator must install");
@@ -1003,10 +1020,17 @@ void globalMouseLanguageAndThemeChangesRefreshOpenUi() {
                 activation->accessibleName() == QStringLiteral("Aktivierungstasten") &&
                 mouseButton->accessibleName() == QStringLiteral("Maustaste"),
             "language changes must refresh unified form labels and selector accessible names");
-    require(button->text() == QStringLiteral("Strg + Rechts ziehen") &&
+#ifdef Q_OS_MACOS
+    const auto translatedChord = QStringLiteral("⌃Rechts ziehen");
+    const auto translatedControl = QStringLiteral("⌃ Strg");
+#else
+    const auto translatedChord = QStringLiteral("Strg+Rechts ziehen");
+    const auto translatedControl = QStringLiteral("Strg");
+#endif
+    require(button->text() == translatedChord &&
                 modal->windowTitle() ==
                     QStringLiteral("Mauskonfiguration fuer \"Copy to clipboard\"") &&
-                activation->options().at(1).label == QStringLiteral("Strg") &&
+                activation->options().at(1).label == translatedControl &&
                 mouseButton->options().at(1).label == QStringLiteral("Rechts ziehen") &&
                 mouseButton->options().last().label == QStringLiteral("Keine"),
             "language changes must refresh button and open-modal text without losing selection");

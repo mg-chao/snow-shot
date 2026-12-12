@@ -1069,9 +1069,9 @@ void builtInCatalogIsCompleteAndValid() {
             recordingCaptureSection->reset ==
                 settings::SettingsSectionReset::ScreenRecordingCapture &&
             recordingCaptureSection->items.size() == (recordingApiMode != nullptr ? 2 : 1) &&
-            recordingCaptureSection->items.at(0).id == recordingToolbarCapture->id &&
+            recordingCaptureSection->items.last().id == recordingToolbarCapture->id &&
             (recordingApiMode == nullptr ||
-             recordingCaptureSection->items.at(1).id == recordingApiMode->id) &&
+             recordingCaptureSection->items.first().id == recordingApiMode->id) &&
             recordingToolbarCapture->title.translated() ==
                 QStringLiteral("Capture toolbar during recording") &&
             recordingToolbarCapture->configurationKey ==
@@ -1897,11 +1897,11 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(12).title.translated() ==
                 QStringLiteral("Next screenshot history") &&
             screenshotShortcuts->items.at(13).title.translated() ==
-                QStringLiteral("Previous selection area") &&
+                QStringLiteral("Restore previous selection") &&
             screenshotShortcuts->items.at(14).title.translated() ==
-                QStringLiteral("Next selection area") &&
+                QStringLiteral("Restore next selection") &&
             screenshotShortcuts->items.at(15).title.translated() ==
-                QStringLiteral("Duplicate latest region") &&
+                QStringLiteral("Duplicate the most recently added region at the pointer") &&
             screenshotShortcuts->items.at(16).title.translated() ==
                 QStringLiteral("Add screenshot region") &&
             screenshotShortcuts->items.at(17).title.translated() ==
@@ -1919,7 +1919,7 @@ void builtInCatalogIsCompleteAndValid() {
             screenshotShortcuts->items.at(24).title.translated() ==
                 QStringLiteral("Pin window to screen") &&
             screenshotShortcuts->items.at(25).title.translated() ==
-                QStringLiteral("Video recording") &&
+                QStringLiteral("Screen recording") &&
             screenshotShortcuts->items.at(26).title.translated() ==
                 QStringLiteral("Scrolling screenshot") &&
             screenshotShortcuts->items.at(27).title.translated() == QStringLiteral("Quick save") &&
@@ -2738,6 +2738,15 @@ void globalShortcutActionsHaveStableContracts() {
     require(actions.size() == expectations.size() &&
                 expectations.size() == 33 + WINDOW_TOPMOST_ACTION_COUNT,
             "the global-hotkeys catalog must expose all shortcut actions exactly once");
+    require(catalog.shortcutActionTitle(Action::StitchSelectedImages, 0) ==
+                    QStringLiteral("Image stitching") &&
+                catalog.shortcutActionTitle(Action::SplitSelectedImages, 0) ==
+                    QStringLiteral("Image splitting") &&
+                catalog.shortcutActionTitle(Action::EditSelectedImages, 0) ==
+                    QStringLiteral("Image editing") &&
+                catalog.shortcutActionTitle(Action::CompressSelectedImages, 0) ==
+                    QStringLiteral("Image compression"),
+            "only tray labels use feature names for selected-image commands");
     const auto* stitch = catalog.itemForShortcut(Action::StitchSelectedImages);
     const auto* stitchSchema = storage::ConfigurationSchema::entry(
         QStringLiteral("global_shortcuts/stitch_selected_images"));

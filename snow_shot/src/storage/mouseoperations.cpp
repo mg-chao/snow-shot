@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "snow_shot/mouseoperations.h"
+#include "snow_shot/shortcuts/shortcutdisplayservice.h"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QSet>
@@ -132,7 +133,7 @@ constexpr Definition actions[] = {
     {Action::Close,
      Category::Pinned,
      "close",
-     QT_TRANSLATE_NOOP("MouseOperations", "Close"),
+     QT_TRANSLATE_NOOP("MouseOperations", "Close window"),
      Kind::Click,
      {Kind::DoubleClick, Qt::LeftButton, Qt::NoModifier}},
     {Action::Destroy,
@@ -144,7 +145,7 @@ constexpr Definition actions[] = {
     {Action::Menu,
      Category::Pinned,
      "menu",
-     QT_TRANSLATE_NOOP("MouseOperations", "Menu"),
+     QT_TRANSLATE_NOOP("MouseOperations", "Open window menu"),
      Kind::Click,
      {Kind::Click, Qt::RightButton, Qt::NoModifier}},
     {Action::Annotation,
@@ -278,7 +279,7 @@ constexpr Modifier keys[] = {
     {Qt::MetaModifier, "control", QT_TRANSLATE_NOOP("MouseOperations", "Control")},
     {Qt::AltModifier, "option", QT_TRANSLATE_NOOP("MouseOperations", "Option")},
 #else
-    {Qt::MetaModifier, "windows", QT_TRANSLATE_NOOP("MouseOperations", "Windows")},
+    {Qt::MetaModifier, "windows", QT_TRANSLATE_NOOP("MouseOperations", "Win")},
     {Qt::ControlModifier, "ctrl", QT_TRANSLATE_NOOP("MouseOperations", "Ctrl")},
     {Qt::AltModifier, "alt", QT_TRANSLATE_NOOP("MouseOperations", "Alt")},
 #endif
@@ -334,26 +335,38 @@ QString operationLabel(Binding binding) {
     return translated(op(binding).label);
 }
 QString modifierLabel(Qt::KeyboardModifier modifier) {
-    for (const auto& key : keys)
-        if (key.flag == modifier)
-            return translated(key.label);
+    for (const auto& key : keys) {
+        if (key.flag != modifier)
+            continue;
+#ifdef Q_OS_MACOS
+        return shortcuts::ShortcutDisplayService::instance().modifierText(modifier) + u' ' +
+               translated(key.label);
+#else
+        return translated(key.label);
+#endif
+    }
     return {};
 }
-QString modifierLabel(const QString& id) {
+Qt::KeyboardModifier modifierFlag(const QString& id) {
     for (const auto& key : keys)
         if (id == QLatin1StringView(key.id))
-            return translated(key.label);
-    return id;
+            return key.flag;
+    return Qt::NoModifier;
 }
 QString bindingLabel(Binding binding) {
     if (binding.kind == Kind::None)
-        return QCoreApplication::translate("MouseOperations", "Unset");
+        return QCoreApplication::translate("MouseOperations", "Not set");
+#ifdef Q_OS_MACOS
+    return shortcuts::ShortcutDisplayService::instance().modifierText(binding.modifiers) +
+           operationLabel(binding);
+#else
     QStringList parts;
     for (const auto& key : keys)
         if (binding.modifiers.testFlag(key.flag))
             parts.append(translated(key.label));
     parts.append(operationLabel(binding));
     return parts.join(u'+');
+#endif
 }
 QList<Binding> choices(Kind kind) {
     QList<Binding> result;
@@ -383,12 +396,10 @@ std::optional<Binding> decode(const QJsonValue& raw) {
         return {};
     Qt::KeyboardModifiers flags;
     for (const auto& entry : mods.toArray()) {
-        const auto token = entry.toString();
-        auto found = std::find_if(std::begin(keys), std::end(keys),
-                                  [&](const auto& k) { return token == QLatin1StringView(k.id); });
-        if (found == std::end(keys) || flags.testFlag(found->flag))
+        const auto flag = modifierFlag(entry.toString());
+        if (flag == Qt::NoModifier || flags.testFlag(flag))
             return {};
-        flags |= found->flag;
+        flags |= flag;
     }
     const auto id = obj.value(QStringLiteral("operation")).toString();
     for (const auto& item : operations)
