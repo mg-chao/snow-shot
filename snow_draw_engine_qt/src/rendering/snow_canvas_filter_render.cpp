@@ -297,7 +297,7 @@ struct MosaicGrid {
 
 MosaicGrid mosaicGrid(const QSize& size, const Parameters& parameters) {
     MosaicGrid grid;
-    grid.block = qMax(1, qRound(parameters.logicalBlockSize * parameters.devicePixelRatio));
+    grid.block = mosaicBlockPixels(parameters);
     const int originX = qRound(parameters.gridOriginInImage.x());
     const int originY = qRound(parameters.gridOriginInImage.y());
     grid.firstX =
@@ -1863,7 +1863,15 @@ const char* simdBackendName(SimdBackend backend) {
     return "scalar";
 }
 
+int mosaicBlockPixels(const Parameters& parameters) {
+    return qMax(1, qRound(parameters.logicalBlockSize * parameters.devicePixelRatio));
+}
+
 int samplingRadiusPixels(const Parameters& parameters) {
+    if (parameters.type == 0) {
+        // The sample is at the center of each rounded device-pixel block.
+        return mosaicBlockPixels(parameters) / 2;
+    }
     if (parameters.type == 1) {
         return makeGaussianBlurPlan(parameters).physicalSupportRadius;
     }

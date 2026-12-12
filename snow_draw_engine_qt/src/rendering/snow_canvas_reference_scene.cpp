@@ -19,14 +19,15 @@ std::uint64_t SnowCanvasReferenceScene::viewportId() const {
     return id;
 }
 
-void SnowCanvasReferenceScene::invalidateCanvasRegion(const QRectF& bounds) {
+QRegion SnowCanvasReferenceScene::invalidateCanvasRegion(const QRectF& bounds,
+                                                         const QTransform& canvasToView) {
     if (m_image.isNull() || bounds.isEmpty())
-        return;
+        return {};
     const QRegion source(sourceTransform().mapRect(bounds).adjusted(-2, -2, 2, 2).toAlignedRect());
-    const auto damage =
-        snow_canvas_renderer::sceneDamageThroughFilters(m_displayCache.executionPlan(1.0), source);
+    const auto damage = snow_canvas_damage::backdropDamage(m_displayCache, 1.0, source);
     m_pendingDamage += damage.intersected(m_image.rect());
     snow_canvas_filter_tile_cache::invalidateRegion(this, damage, 1.0);
+    return mapSourceDamage(damage, canvasToView);
 }
 
 void SnowCanvasReferenceScene::clearRenderState() {
@@ -49,8 +50,10 @@ void SnowCanvasReferenceScene::reset() {
     m_pixelSize = {};
 }
 
-bool SnowCanvasReferenceScene::sync(SnowRuntime runtime,
-                                    const SnowCanvasFilterRenderReference& reference) {
+SnowCanvasReferenceScene::SyncResult
+SnowCanvasReferenceScene::sync(SnowRuntime runtime,
+                               const SnowCanvasFilterRenderReference& reference,
+                               const QTransform& canvasToView) {
     const QRectF bounds = reference.canvasRect;
     const qreal scale = reference.pixelsPerCanvasUnit;
     const double width = std::ceil(bounds.width() * scale);
@@ -60,7 +63,7 @@ bool SnowCanvasReferenceScene::sync(SnowRuntime runtime,
         !std::isfinite(width) || !std::isfinite(height) || width < 1 || height < 1 ||
         width >= std::numeric_limits<int>::max() || height >= std::numeric_limits<int>::max()) {
         reset();
-        return false;
+        return {};
     }
     const QSize pixelSize(static_cast<int>(width), static_cast<int>(height));
     if (!m_viewport.isValid() || m_viewport.runtime() != runtime ||
@@ -76,39 +79,45 @@ bool SnowCanvasReferenceScene::sync(SnowRuntime runtime,
             snow_viewport_set_camera(runtime, m_viewport.get(), bounds.x() + width / (2 * scale),
                                      bounds.y() + height / (2 * scale), scale) != SNOW_OK) {
             reset();
-            return false;
+            return {};
         }
         m_reference = reference;
         m_pixelSize = pixelSize;
     }
     const auto previousRevision = m_displayCache.patchCursor().scene_revision;
+    const bool hadFilters = !m_displayCache.filterIndices().empty();
     if (!m_displayCache.sync(runtime, m_viewport.get())) {
-        return false;
+        return {};
     }
-    if (m_displayCache.filterIndices().empty()) {
+    const bool active = !m_displayCache.filterIndices().empty();
+    if (!hadFilters && !active)
+        return {};
+
+    const QRect sourceRect(QPoint(), m_pixelSize);
+    QRegion damage;
+    if (hadFilters != active) {
+        // Switching between direct and resampled painting can change every source pixel,
+        // including the host backdrop and annotations far away from the edited filter.
+        damage = sourceRect;
+    } else if (previousRevision != m_displayCache.patchCursor().scene_revision) {
+        // The scene patch already accounts for filter order on both sides of the edit.
+        damage = m_displayCache.sceneDirtyRectCount() == 0
+                     ? QRegion(sourceRect)
+                     : snow_canvas_display::dirtyRectsToRegion(m_displayCache.sceneDirtyRects(),
+                                                               m_displayCache.sceneDirtyRectCount(),
+                                                               sourceRect);
+    }
+    if (active) {
+        // Consume each patch before another sync replaces its dirty rectangles and mask deltas.
+        m_penMasks.beginFrame(this, m_displayCache.sceneInfo(), 1.0, &m_displayCache);
+        if (!m_image.isNull())
+            m_pendingDamage += damage;
+        damage += snow_canvas_damage::backdropDamage(m_displayCache, 1.0,
+                                                     m_displayCache.spotlightDamage());
+    } else {
         clearRenderState();
-        return false;
     }
-    // Damage scheduling can sync again before painting, replacing the geometry deltas.
-    // Keep the source-grid masks in step with every patch while those deltas are available.
-    m_penMasks.beginFrame(this, m_displayCache.sceneInfo(), 1.0, &m_displayCache);
-    if (!m_image.isNull() && previousRevision != m_displayCache.patchCursor().scene_revision) {
-        const QRect sourceRect(QPoint(), m_pixelSize);
-        // Consume every patch before another sync replaces its dirty rectangles. Effects can
-        // read neighboring pixels, so propagate damage through the ordered filter passes.
-        QRegion damage;
-        if (m_displayCache.sceneDirtyRectCount() == 0)
-            damage = sourceRect;
-        else
-            for (std::uint32_t index = 0; index < m_displayCache.sceneDirtyRectCount(); ++index)
-                damage += snow_canvas_display::dirtyRectToUpdateRect(
-                    m_displayCache.sceneDirtyRects()[index]);
-        // Clip after expansion: a filter at the image edge may sample changed pixels outside it.
-        m_pendingDamage += snow_canvas_renderer::sceneDamageThroughFilters(
-                               m_displayCache.executionPlan(1.0), damage)
-                               .intersected(sourceRect);
-    }
-    return true;
+    return {active, mapSourceDamage(damage, canvasToView)};
 }
 
 QTransform SnowCanvasReferenceScene::sourceTransform() const {
@@ -117,15 +126,23 @@ QTransform SnowCanvasReferenceScene::sourceTransform() const {
                       -m_reference.canvasRect.y() * scale);
 }
 
+QRegion SnowCanvasReferenceScene::mapViewDamage(const QRegion& damage,
+                                                const QTransform& canvasToView) const {
+    QRegion result;
+    const auto viewToCanvas = canvasToView.inverted();
+    const auto transform = sourceTransform();
+    for (const QRect& rect : damage)
+        result += transform.mapRect(viewToCanvas.mapRect(QRectF(rect))).toAlignedRect();
+    return result;
+}
+
 QRegion SnowCanvasReferenceScene::mapSourceDamage(const QRegion& damage,
                                                   const QTransform& canvasToView) const {
     QRegion result;
     if (damage.isEmpty())
         return result;
     const auto sourceToCanvas = sourceTransform().inverted();
-    const auto affected =
-        snow_canvas_renderer::sceneDamageThroughFilters(m_displayCache.executionPlan(1.0), damage);
-    for (const QRect& rect : affected.intersected(QRect(QPoint(), m_pixelSize))) {
+    for (const QRect& rect : damage.intersected(QRect(QPoint(), m_pixelSize))) {
         // Presentation can sample a neighboring source pixel during linear resampling.
         result += canvasToView.mapRect(sourceToCanvas.mapRect(QRectF(rect).adjusted(-1, -1, 1, 1)))
                       .toAlignedRect();
@@ -133,26 +150,20 @@ QRegion SnowCanvasReferenceScene::mapSourceDamage(const QRegion& damage,
     return result;
 }
 
-QRegion SnowCanvasReferenceScene::spotlightDamage(const QTransform& canvasToView) const {
-    return mapSourceDamage(m_displayCache.spotlightDamage(), canvasToView);
-}
-
-QRegion SnowCanvasReferenceScene::backdropDamage(const QRegion& viewDamage,
-                                                 const QTransform& canvasToView) const {
-    QRegion sourceDamage;
-    const auto viewToCanvas = canvasToView.inverted();
-    const auto transform = sourceTransform();
-    for (const QRect& rect : viewDamage)
-        sourceDamage += transform.mapRect(viewToCanvas.mapRect(QRectF(rect))).toAlignedRect();
-    return viewDamage +
-           mapSourceDamage(sourceDamage.intersected(QRect(QPoint(), m_pixelSize)), canvasToView);
+QRegion SnowCanvasReferenceScene::backdropDamage(
+    const QRegion& viewDamage, const QTransform& canvasToView,
+    const snow_canvas_damage::ImageFootprints& originals) const {
+    // An offscreen change may feed an in-bounds lens or filter. Clip after propagation.
+    const auto damage = snow_canvas_damage::backdropDamage(
+        m_displayCache, 1.0, mapViewDamage(viewDamage, canvasToView), originals);
+    return viewDamage + mapSourceDamage(damage, canvasToView);
 }
 
 bool SnowCanvasReferenceScene::render(SnowRuntime runtime,
                                       const SnowCanvasFilterRenderReference& reference,
                                       const snow_canvas_renderer::SceneRenderRequest& request,
                                       const QTransform& canvasToView) {
-    if (request.painter == nullptr || !sync(runtime, reference))
+    if (request.painter == nullptr || !sync(runtime, reference, canvasToView).active)
         return false;
 
     const auto backgroundRevision =
