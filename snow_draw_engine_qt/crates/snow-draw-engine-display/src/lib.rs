@@ -254,6 +254,27 @@ impl FilterRenderSpec {
             sampling_radius,
         }
     }
+
+    /// Upper bound in logical surface pixels for a single pass, independent of device scale.
+    /// Qt checks this contract against its physical kernels in the reference scene tests.
+    pub fn damage_radius(self, zoom: f64) -> f64 {
+        let zoom = zoom.max(0.0);
+        match self.filter_type {
+            // The farthest sample is half a block. Rounding the block to device pixels
+            // adds at most half a logical pixel at any supported device scale (>= 1).
+            DisplayFilterType::Mosaic => (self.mosaic_block_size * zoom + 0.5) * 0.5,
+            // Four sigma covers the three box passes and both resampling margins,
+            // including the smallest reduced kernels where those margins dominate.
+            DisplayFilterType::GaussianBlur => 4.0 * self.blur_sigma * zoom,
+            // Emboss rounds its offset up to a whole device pixel on every pass.
+            DisplayFilterType::Emboss => self.sampling_radius * zoom + 1.0,
+            DisplayFilterType::Grayscale
+            | DisplayFilterType::Inversion
+            | DisplayFilterType::SmartErase
+            | DisplayFilterType::Brightness
+            | DisplayFilterType::RestoreBackground => 0.0,
+        }
+    }
 }
 
 impl Default for FilterRenderSpec {

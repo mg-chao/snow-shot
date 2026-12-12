@@ -52,6 +52,8 @@ set(SNOW_CANVAS_QT_SOURCES
     src/rendering/snow_canvas_background_restore.h
     src/rendering/snow_canvas_compositor.h
     src/rendering/snow_canvas_custom_renderer.cpp
+    src/rendering/snow_canvas_damage.cpp
+    src/rendering/snow_canvas_damage.h
     src/rendering/snow_canvas_reference_scene.cpp
     src/rendering/snow_canvas_reference_scene.h
     src/rendering/snow_canvas_display_cache.cpp

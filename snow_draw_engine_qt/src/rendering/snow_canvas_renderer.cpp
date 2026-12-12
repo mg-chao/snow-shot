@@ -1031,8 +1031,12 @@ void drawArrowItem(QPainter& painter, const SceneDisplayInfo& displayInfo,
         // beneath it, including transparent exports, images, and other arrows.
         QPainterPath clip;
         clip.setFillRule(Qt::OddEvenFill);
+        // A cropped filter surface translates its painter by the tile origin.
+        // Keep both clip rectangles in the same view coordinates as the arrow.
         const QRectF viewport =
-            painter.hasClipping() ? painter.clipBoundingRect() : QRectF(painter.viewport());
+            painter.hasClipping()
+                ? painter.clipBoundingRect()
+                : painter.worldTransform().inverted().mapRect(QRectF(painter.window()));
         clip.addRect(viewport.united(labelRect).adjusted(-1.0, -1.0, 1.0, 1.0));
         clip.addRect(labelRect);
         painter.setClipPath(clip, Qt::IntersectClip);
@@ -1791,16 +1795,11 @@ snow_canvas_filter_render::Parameters filterParameters(const SceneDisplayInfo& d
     parameters.strength = item.filter.strength;
     parameters.logicalBlockSize = item.filter.mosaic_block_size * projection.cameraZoom;
     parameters.logicalSigma = item.filter.blur_sigma * projection.cameraZoom;
+    parameters.logicalSamplingRadius = item.filter.sampling_radius * projection.cameraZoom;
     parameters.devicePixelRatio = devicePixelRatio;
     parameters.gridOriginInImage =
         (canvasToView(projection, 0.0, 0.0) - imageLogicalOrigin) * devicePixelRatio;
     return parameters;
-}
-
-double filterLogicalSamplingRadius(const SceneDisplayInfo& displayInfo,
-                                   const SnowCanvasSceneItem& item) {
-    return qMax(0.0, item.filter.sampling_radius) *
-           snow_canvas_render_geometry::sceneProjection(displayInfo).cameraZoom;
 }
 
 struct PhysicalSurfaceGeometry {
@@ -2316,8 +2315,8 @@ bool sameResolvedEffect(const SnowCanvasSceneItem& a, const SnowCanvasSceneItem&
         return false;
     }
     if (a.filter.filter_type == 0) {
-        return qMax(1, qRound(a.filter.mosaic_block_size * info.camera_zoom * dpr)) ==
-               qMax(1, qRound(b.filter.mosaic_block_size * info.camera_zoom * dpr));
+        return snow_canvas_filter_render::mosaicBlockPixels(filterParameters(info, a, dpr, {})) ==
+               snow_canvas_filter_render::mosaicBlockPixels(filterParameters(info, b, dpr, {}));
     }
     if (a.filter.filter_type == 1) {
         const auto left =
@@ -2423,10 +2422,6 @@ void prepareExecutionPlan(SceneExecutionPlan& plan, const SnowCanvasSceneItem* i
     plan.filterForItem.assign(count, -1);
     plan.passForItem.assign(count, -1);
     const QRectF viewport(0, 0, info.surface_width, info.surface_height);
-    const auto cachedFilter = [&](std::uint32_t index) -> const FilterFrameInfo& {
-        return plan.filter(index);
-    };
-    const double devicePixelRatio = dpr;
     for (std::uint32_t index = 0; index < count; ++index) {
         const auto& item = items[index];
         if (item.kind != SNOW_SCENE_DISPLAY_ITEM_FILTER || item.filter.filter_type != 7) {
@@ -2468,17 +2463,10 @@ void prepareExecutionPlan(SceneExecutionPlan& plan, const SnowCanvasSceneItem* i
         auto& pass = plan.passes.back();
         pass.end = run.start + run.count;
         EffectGroup group;
-        const auto& spec = items[run.start].filter;
-        group.type = spec.filter_type;
-        group.blockPixels = qMax(1, qRound(spec.mosaic_block_size * info.camera_zoom * dpr));
-        if (group.type == 1) {
-            group.gaussianPlan = snow_canvas_filter_render::gaussianBlurPlan(
-                filterParameters(info, items[run.start], dpr, {}));
-        } else if (isEmbossEffect(group.type)) {
-            group.strength = spec.strength;
-            group.samplingRadiusPixels = snow_canvas_filter_render::samplingRadiusPixels(
-                filterParameters(info, items[run.start], dpr, {}));
-        }
+        const auto kernel = filterParameters(info, items[run.start], dpr, {});
+        group.type = kernel.type;
+        const int physicalRadius = snow_canvas_filter_render::samplingRadiusPixels(kernel);
+        const int logicalRadius = qCeil(physicalRadius / dpr);
         for (std::uint32_t index = run.start; index < pass.end; ++index) {
             plan.passForItem[index] = static_cast<int>(plan.passes.size() - 1);
             plan.filterIndices.push_back(index);
@@ -2492,12 +2480,7 @@ void prepareExecutionPlan(SceneExecutionPlan& plan, const SnowCanvasSceneItem* i
             if (!valid || item.opacity <= 0) {
                 continue;
             }
-            cached.logicalSamplingRadius =
-                item.filter.filter_type == 1
-                    ? qCeil(snow_canvas_filter_render::samplingRadiusPixels(
-                                filterParameters(info, item, dpr, {})) /
-                            dpr)
-                    : qCeil(filterLogicalSamplingRadius(info, item));
+            cached.logicalSamplingRadius = logicalRadius;
             cached.clipPath = filterClipPath(info, item);
             cached.logicalBounds = cached.clipPath.boundingRect();
             cached.effective = cached.logicalBounds.intersects(viewport);
@@ -2519,65 +2502,43 @@ void prepareExecutionPlan(SceneExecutionPlan& plan, const SnowCanvasSceneItem* i
         if (group.indices.empty()) {
             continue;
         }
-        std::vector<EffectGroup> groups{std::move(group)};
-        std::vector<EffectGroup> spatialGroups;
-        for (const EffectGroup& effect : groups) {
-            std::vector<EffectGroup> pending;
-            pending.reserve(effect.indices.size());
-            EffectGroup parameters = effect;
-            parameters.indices.clear();
-            for (std::uint32_t filterIndex : effect.indices) {
-                EffectGroup subgroup = parameters;
-                subgroup.indices = {filterIndex};
-                pending.push_back(std::move(subgroup));
-            }
-            bool merged = false;
-            do {
-                merged = false;
-                for (std::size_t left = 0; left < pending.size() && !merged; ++left) {
-                    QRectF leftBounds;
-                    for (std::uint32_t filterIndex : pending[left].indices) {
-                        leftBounds =
-                            leftBounds.isNull()
-                                ? cachedFilter(filterIndex).logicalBounds
-                                : leftBounds.united(cachedFilter(filterIndex).logicalBounds);
-                    }
-                    const double physicalOutset =
-                        effect.type == 1 ? effect.gaussianPlan.physicalSupportRadius + 0.5
-                        : isEmbossEffect(effect.type) ? effect.samplingRadiusPixels + 0.5
-                                                      : 0.5;
-                    const double logicalOutset = physicalOutset / devicePixelRatio;
-                    const QRectF leftSource = leftBounds.adjusted(-logicalOutset, -logicalOutset,
-                                                                  logicalOutset, logicalOutset);
-                    for (std::size_t right = left + 1; right < pending.size(); ++right) {
-                        QRectF rightBounds;
-                        for (std::uint32_t filterIndex : pending[right].indices) {
-                            rightBounds =
-                                rightBounds.isNull()
-                                    ? cachedFilter(filterIndex).logicalBounds
-                                    : rightBounds.united(cachedFilter(filterIndex).logicalBounds);
-                        }
-                        const QRectF rightSource = rightBounds.adjusted(
-                            -logicalOutset, -logicalOutset, logicalOutset, logicalOutset);
-                        if (!leftSource.intersects(rightSource)) {
-                            continue;
-                        }
-                        pending[left].indices.insert(pending[left].indices.end(),
-                                                     pending[right].indices.begin(),
-                                                     pending[right].indices.end());
-                        pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(right));
-                        merged = true;
-                        break;
-                    }
-                }
-            } while (merged);
-            spatialGroups.insert(spatialGroups.end(), std::make_move_iterator(pending.begin()),
-                                 std::make_move_iterator(pending.end()));
+        if (group.indices.size() == 1) {
+            pass.groups.push_back(std::move(group));
+            continue;
         }
-        groups = std::move(spatialGroups);
-
-        pass.groups.insert(pass.groups.end(), std::make_move_iterator(groups.begin()),
-                           std::make_move_iterator(groups.end()));
+        // Mosaic samples a fixed grid, so only the masks of neighboring blocks need
+        // grouping. Blur and emboss also need to account for their overlapping sources.
+        const double logicalOutset = ((group.type == 0 ? 0 : physicalRadius) + 0.5) / dpr;
+        const auto sourceBounds = [&](const EffectGroup& effect) {
+            QRectF bounds;
+            for (const auto index : effect.indices)
+                bounds |= plan.filter(index).logicalBounds;
+            return bounds.adjusted(-logicalOutset, -logicalOutset, logicalOutset, logicalOutset);
+        };
+        std::vector<EffectGroup> pending;
+        pending.reserve(group.indices.size());
+        for (std::uint32_t filterIndex : group.indices)
+            pending.push_back({group.type, {filterIndex}});
+        bool merged = false;
+        do {
+            merged = false;
+            for (std::size_t left = 0; left < pending.size() && !merged; ++left) {
+                const QRectF leftSource = sourceBounds(pending[left]);
+                for (std::size_t right = left + 1; right < pending.size(); ++right) {
+                    if (!leftSource.intersects(sourceBounds(pending[right]))) {
+                        continue;
+                    }
+                    pending[left].indices.insert(pending[left].indices.end(),
+                                                 pending[right].indices.begin(),
+                                                 pending[right].indices.end());
+                    pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(right));
+                    merged = true;
+                    break;
+                }
+            }
+        } while (merged);
+        pass.groups.insert(pass.groups.end(), std::make_move_iterator(pending.begin()),
+                           std::make_move_iterator(pending.end()));
     }
 }
 
@@ -2604,32 +2565,6 @@ const SceneExecutionPlan& resolveExecutionPlan(const SceneRenderRequest& request
     return local;
 }
 } // namespace
-
-QRegion sceneDamageThroughFilters(const SceneExecutionPlan& plan, const QRegion& backdropDamage,
-                                  const std::vector<SceneItemDamage>& itemDamage) {
-    QRegion affected = backdropDamage;
-    auto nextItem = itemDamage.begin();
-    for (const auto& pass : plan.passes) {
-        while (nextItem != itemDamage.end() && nextItem->index < pass.start) {
-            affected += nextItem->region;
-            ++nextItem;
-        }
-        const QRegion entering = affected;
-        for (auto index = pass.start; index < pass.end; ++index) {
-            const auto& filter = plan.filter(index);
-            if (!filter.effective)
-                continue;
-            const QRect output =
-                snow_canvas_render_geometry::alignedRectForBounds(filter.logicalBounds);
-            const int radius = filter.logicalSamplingRadius + 1;
-            for (const QRect& rect : entering)
-                affected += rect.adjusted(-radius, -radius, radius, radius).intersected(output);
-        }
-    }
-    for (; nextItem != itemDamage.end(); ++nextItem)
-        affected += nextItem->region;
-    return affected;
-}
 
 void renderSpotlightBackdrop(QPainter& painter, const SceneRenderRequest& request,
                              const QRegion& exposedRegion) {
@@ -3397,9 +3332,6 @@ void renderSceneItemsImpl(const SceneRenderRequest& request) {
                     snow_canvas_filter_render::Parameters directParameters =
                         filterParameters(displayInfo, sceneItems[group.indices.front()],
                                          devicePixelRatio, sceneImageOrigin);
-                    directParameters.logicalSamplingRadius =
-                        sceneItems[group.indices.front()].filter.sampling_radius *
-                        snow_canvas_render_geometry::sceneProjection(displayInfo).cameraZoom;
                     if (group.type == 2 || group.type == 3) {
                         // Grayscale and inversion are full-strength effects; opacity controls
                         // coverage.

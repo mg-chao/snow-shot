@@ -49,6 +49,22 @@ and handles are painted after document content. [Scene conversion](../crates/sno
 [render plan and compositor](../src/rendering/snow_canvas_renderer.cpp),
 [pen-mask atlas](../src/rendering/snow_canvas_pen_mask_atlas.cpp).
 
+### Partial repaints
+
+Scene patches describe changed output pixels. Rust propagates removed content
+through the old render plan and added content through the new one. Filters in
+one pass read the same input, so only later passes can spread a filter edit.
+Both Qt viewports consume these rectangles directly. The engine uses a
+[conservative sampling radius](../crates/snow-draw-engine-display/src/lib.rs)
+because it does not know the device pixel ratio. The [reference scene tests](snow_canvas_reference_scene_tests.cpp)
+check that radius against the Qt kernels at multiple zoom levels and device scales.
+
+Host backdrops and Spotlight enter the scene before annotations. Qt propagates
+these changes through the [active display's filter passes](../src/rendering/snow_canvas_damage.cpp).
+Changes to original image pixels also affect magnifiers that sample them.
+The renderer works backwards from the exposed area to find the input pixels
+needed to redraw it. Those extra inputs do not enlarge the requested repaint.
+
 ### Filter semantics
 
 | ABI type | Pixel operation and coverage |
@@ -81,9 +97,11 @@ kernels. [Spotlight](../src/rendering/snow_canvas_spotlight_renderer.cpp),
 
 A materialized pinned image or Image Editing surface supplies a reference
 canvas rectangle and source pixel density. `SnowCanvasReferenceScene` owns a
-fixed-grid viewport and a composited image. It replays changed pixels, expands
-damage through filters, and uses native pixels at 1:1 or linear sampling during
-zoom. Content revisions, backdrop changes, and grid changes drive rebuilds.
+fixed-grid viewport and a composited image. Adding the first filter or removing
+the last switches between direct painting and the reference image. The entire
+displayed image can change, including distant background pixels. Between
+switches the compositor maps changed source pixels to the view with a margin
+for interpolation. Content revisions, backdrop changes, and grid changes drive rebuilds.
 Pins without a materialized reference use the regular viewport path where
 applicable. Selection, spotlight outside the image, and other live presentation
 areas still use viewport coordinates. [Pinned reference provider](../../snow_shot/src/presentation/overlay/screenshotcanvasrenderer.cpp),

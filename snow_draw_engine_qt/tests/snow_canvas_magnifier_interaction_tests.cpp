@@ -465,6 +465,7 @@ class MutableImageRenderer final : public SnowCanvasCustomRenderer {
   public:
     QImage image;
     QRectF canvasRect;
+    std::optional<SnowCanvasFilterRenderReference> reference;
     bool sourcesEnabled = true;
     std::uint64_t revision = 1;
 
@@ -476,6 +477,10 @@ class MutableImageRenderer final : public SnowCanvasCustomRenderer {
         return revision;
     }
 
+    std::optional<SnowCanvasFilterRenderReference> filterRenderReference() const override {
+        return reference;
+    }
+
     QList<SnowCanvasBaseImageSource> baseImageSources() const override {
         return sourcesEnabled ? QList<SnowCanvasBaseImageSource>{{image, canvasRect, {}}}
                               : QList<SnowCanvasBaseImageSource>{};
@@ -484,6 +489,7 @@ class MutableImageRenderer final : public SnowCanvasCustomRenderer {
     void renderBeforeCanvas(QPainter& painter, const SnowCanvasRenderContext& context) override {
         painter.save();
         painter.setWorldTransform(context.canvasToViewTransform, true);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
         painter.drawImage(canvasRect, image);
         painter.restore();
     }
@@ -711,11 +717,13 @@ void undoCreationCancelsLensPreviewAndCapture() {
             "a new lens drag works and remains undoable after the canceled interaction");
 }
 
-void originalDamageClosesThroughLaterFilterPasses() {
+void originalDamageClosesThroughLaterFilterPasses(bool retained) {
     for (bool chained : {false, true}) {
-        MutableImageRenderer renderer(QSize(400, 240));
+        MutableImageRenderer renderer(retained ? QSize(200, 120) : QSize(400, 240));
         DamageTrackingCanvas canvas;
         prepareDamageCanvas(canvas, renderer);
+        if (retained)
+            renderer.reference = SnowCanvasFilterRenderReference{renderer.canvasRect, 0.5};
         addSeparatedLens(canvas, QRectF(20, 80, 30, 30), QPointF(95, 0));
         addBlur(canvas, QRectF(90, 45, 100, 110));
         if (chained) {
@@ -728,7 +736,7 @@ void originalDamageClosesThroughLaterFilterPasses() {
         canvas.painted = {};
         {
             QPainter painter(&renderer.image);
-            painter.fillRect(QRect(20, 80, 30, 30), Qt::red);
+            painter.fillRect(retained ? QRect(10, 40, 15, 15) : QRect(20, 80, 30, 30), Qt::red);
         }
         ++renderer.revision;
         canvas.updateBaseImageContent(QRegion(QRect(20, 80, 30, 30)));
@@ -808,6 +816,9 @@ void sourcePixelSupportSurvivesZoomAndSourceReplacement() {
             QApplication::processEvents();
             const QRegion painted = canvas.painted;
             const QImage after = fullRender(canvas);
+            if (change != 2)
+                require(changedPixels(before, after, QRect(60, 80, 4, 10)) > 0,
+                        "the background also interpolates the enlarged original pixel");
             require(
                 changedPixels(before, after, QRect(234, 65, 61, 60)) > 0,
                 "an original pixel outside the source outline contributes to lens interpolation");
@@ -834,7 +845,8 @@ int main(int argc, char** argv) {
     undoCreationCancelsLensPreviewAndCapture();
     compoundDraggingAndDefaultIsolation();
     coincidentOneTimesLensGrip();
-    originalDamageClosesThroughLaterFilterPasses();
+    originalDamageClosesThroughLaterFilterPasses(false);
+    originalDamageClosesThroughLaterFilterPasses(true);
     siblingFiltersKeepTheirSharedEnteringDamage();
     sourcePixelSupportSurvivesZoomAndSourceReplacement();
     return EXIT_SUCCESS;

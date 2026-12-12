@@ -306,6 +306,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
                   const QRect& viewport);
     };
     void invalidateCachedContent(bool originalChanged = true);
+    void updateBackdrop(const QRegion& damage);
     void refreshBaseImageSources();
     void paintSelectionBackground(QPainter& painter, const SnowCanvasRenderContext& context,
                                   const QRectF& bounds);
@@ -319,9 +320,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     SelectionViewGeometry& selectionViewGeometry(const SnowCanvasRenderContext& context,
                                                  int cornerRadius, int borderCornerRadius);
     [[nodiscard]] ScreenshotOcrTextLayer* ensureOcrTextLayer();
-    // Widget-space repaint region for an image canvas rect; empty when the
-    // rect maps outside the viewport, the full viewport when the display cache is
-    // unsynchronized.
+    // Keep offscreen pixels until the canvas has accounted for sampling dependencies.
     [[nodiscard]] QRegion canvasImageDamageRegion(const QRectF& canvasRect) const;
 
     SnowCanvasWidget& m_canvas;

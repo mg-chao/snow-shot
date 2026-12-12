@@ -167,6 +167,61 @@ ImageEditingSource patternedSource() {
     return source;
 }
 
+class PaintRegions final : public QObject {
+  public:
+    QRegion painted;
+    bool eventFilter(QObject*, QEvent* event) override {
+        if (event->type() == QEvent::Paint)
+            painted += static_cast<QPaintEvent*>(event)->region();
+        return false;
+    }
+};
+
+void firstAndLastFilterRepaintTheImageNearActualSize() {
+    Fixture fixture;
+    auto source = patternedSource();
+    source.image = source.image.copy(0, 0, 448, 320);
+    source.canvasRect = source.image.rect();
+    require(fixture.document.load(source), "load the patterned image");
+    auto& canvas = fixture.canvas;
+    // At 100.1% both device dimensions still round to the native pixel counts.
+    require(canvas.setViewportCamera(224, 160, 1.001), "use a nearly pixel-aligned zoom");
+    QApplication::processEvents();
+    auto before = renderWidget(canvas, 1);
+    PaintRegions events;
+    canvas.installEventFilter(&events);
+    const auto check = [&] {
+        QApplication::processEvents();
+        const auto damage = events.painted;
+        const auto cached = renderWidget(canvas, 1);
+        canvas.SnowCanvasWidget::clearRenderState();
+        const auto fresh = renderWidget(canvas, 1);
+        events.painted = {};
+        require(cached == fresh, "the retained scene must match a fresh render");
+        require(before != fresh, "the filter transition must change the image");
+        require(!damage.contains(canvas.rect().topLeft()) &&
+                    !damage.contains(canvas.rect().bottomRight()),
+                "changing the image sampling grid must leave the editor margins alone");
+        for (int y = 0; y < fresh.height(); ++y)
+            for (int x = 0; x < fresh.width(); ++x)
+                if (before.pixel(x, y) != fresh.pixel(x, y))
+                    require(damage.contains(QPoint(x, y)),
+                            "a presentation change must repaint the resampled background");
+        before = fresh;
+    };
+    require(
+        !fixture.document.runtime()
+             .applyAnnotationTransaction(QByteArrayLiteral(
+                 R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[210,120,30,20],"style":{"filter":"inversion"}}]})"))
+             .isEmpty(),
+        "create the first filter");
+    check();
+    require(canvas.undo(), "remove the last filter");
+    check();
+    require(canvas.redo(), "restore the first filter");
+    check();
+}
+
 void backgroundCallbacksPreserveTileProjection() {
     Fixture fixture;
     auto source = patternedSource();
@@ -700,15 +755,7 @@ void cropPreviewsRepaintOnlyTheirDamageAndCancelCleanly() {
         mouse(fixture.canvas, QEvent::MouseMove, fixture.view({26, 26}));
         QApplication::processEvents();
         const auto before = fixture.canvas.grab().toImage();
-        class PaintRegions final : public QObject {
-          public:
-            QRegion painted;
-            bool eventFilter(QObject*, QEvent* event) override {
-                if (event->type() == QEvent::Paint)
-                    painted += static_cast<QPaintEvent*>(event)->region();
-                return false;
-            }
-        } events;
+        PaintRegions events;
         fixture.canvas.installEventFilter(&events);
         mouse(fixture.canvas, QEvent::MouseButtonPress, fixture.view({20, 20}), Qt::LeftButton,
               Qt::LeftButton);
@@ -850,6 +897,7 @@ void expansionPreviewFollowsTheDrag() {
 } // namespace
 
 void runImageEditingCanvasTests() {
+    firstAndLastFilterRepaintTheImageNearActualSize();
     effectsCompositeOverTheHostBackground();
     filtersAndErasersMatchExportedImage();
     backgroundCallbacksPreserveTileProjection();

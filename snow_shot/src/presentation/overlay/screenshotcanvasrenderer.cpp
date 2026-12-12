@@ -59,6 +59,14 @@
 #include <utility>
 #include <vector>
 
+namespace {
+bool fitsOcrRasterCoordinates(const QRectF& bounds) {
+    constexpr qreal limit = std::numeric_limits<int>::max() / 4.0;
+    return std::abs(bounds.left()) <= limit && std::abs(bounds.top()) <= limit &&
+           std::abs(bounds.right()) <= limit && std::abs(bounds.bottom()) <= limit;
+}
+} // namespace
+
 // Keep glyph rasters local to the recognition surface. Qt's graphics-item device cache shares
 // QPixmapCache with the rest of the application and evicts dense pages while they are being drawn.
 class ScreenshotOcrGlyphRasterCache final {
@@ -498,13 +506,7 @@ class ScreenshotOcrSelectionPreviewItem final : public QGraphicsItem {
                 ++m_cache.previewHits;
             } else {
                 const QRectF physical = device.mapRect(quad.rasterBounds);
-                constexpr qreal coordinateLimit = std::numeric_limits<int>::max() / 4.0;
-                if (!std::isfinite(physical.left()) || !std::isfinite(physical.top()) ||
-                    !std::isfinite(physical.right()) || !std::isfinite(physical.bottom()) ||
-                    std::abs(physical.left()) > coordinateLimit ||
-                    std::abs(physical.top()) > coordinateLimit ||
-                    std::abs(physical.right()) > coordinateLimit ||
-                    std::abs(physical.bottom()) > coordinateLimit) {
+                if (!fitsOcrRasterCoordinates(physical)) {
                     m_uncached.push_back(index);
                     continue;
                 }
@@ -1000,13 +1002,7 @@ class ScreenshotOcrGraphicsTextItem final : public QGraphicsItem {
         }
         const QRectF bounds =
             device.mapRect(selectionOnly ? layout.boundingRect() : layout.glyphRasterBounds());
-        constexpr qreal coordinateLimit = std::numeric_limits<int>::max() / 4.0;
-        if (!device.isInvertible() || !std::isfinite(bounds.left()) ||
-            !std::isfinite(bounds.top()) || !std::isfinite(bounds.right()) ||
-            !std::isfinite(bounds.bottom()) || std::abs(bounds.left()) > coordinateLimit ||
-            std::abs(bounds.top()) > coordinateLimit ||
-            std::abs(bounds.right()) > coordinateLimit ||
-            std::abs(bounds.bottom()) > coordinateLimit) {
+        if (!device.isInvertible() || !fitsOcrRasterCoordinates(bounds)) {
             return false;
         }
         // QFixed truncates towards zero. Keep negative device baselines on the original
@@ -2340,7 +2336,7 @@ void ScreenshotOcrTextLayer::updateSelectionItem(TextItem& item) {
     const auto preview = m_presentation->lineSelectionPreview(item.lineIndex);
     const bool previewChanged = m_selectionPreview->setPreview(
         item.lineIndex,
-        item.graphicsText->isVisible() ? preview : ScreenshotOcrLineSelectionPreview::None);
+        item.viewQuad.isEmpty() ? ScreenshotOcrLineSelectionPreview::None : preview);
     // Preview transitions already invalidate the whole quad, including its fitted glyphs.
     // Avoid scheduling a second scene dirty update for the same pixels. Ordinary character
     // selection still schedules the glyph item because no preview damage covers that change.
@@ -2451,15 +2447,21 @@ void ScreenshotOcrTextLayer::synchronizeTextItem(TextItem& item,
     const QString& text = line.text;
     item.viewQuad = canvasToViewTransform.map(line.quad);
     item.selectionRevision = std::numeric_limits<quint64>::max();
-    m_selectionPreview->setQuad(item.lineIndex, item.viewQuad);
     if (text.isEmpty() || item.viewQuad.size() != 4 ||
         std::any_of(item.viewQuad.begin(), item.viewQuad.end(),
                     [](const QPointF& point) {
                         return !std::isfinite(point.x()) || !std::isfinite(point.y());
                     }) ||
         !item.viewQuad.boundingRect().intersects(sceneRect())) {
+        item.viewQuad.clear();
+    }
+    m_selectionPreview->setQuad(item.lineIndex, item.viewQuad);
+    // QGraphicsScene converts item bounds to integers before calling paint(). A huge
+    // line can still have a visible preview, whose damage is clipped to the viewport.
+    if (item.viewQuad.isEmpty() || !fitsOcrRasterCoordinates(item.viewQuad.boundingRect()) ||
+        !fitsOcrRasterCoordinates(line.quad.boundingRect())) {
         item.graphicsText->hide();
-        m_selectionPreview->setPreview(item.lineIndex, ScreenshotOcrLineSelectionPreview::None);
+        updateSelectionItem(item);
         return;
     }
 
@@ -2473,6 +2475,7 @@ void ScreenshotOcrTextLayer::synchronizeTextItem(TextItem& item,
                                           ? m_presentation->textSelectionForLine(item.lineIndex)
                                           : ScreenshotOcrTextRange{},
                                       &transform)) {
+        item.viewQuad.clear();
         item.graphicsText->hide();
         m_selectionPreview->setPreview(item.lineIndex, ScreenshotOcrLineSelectionPreview::None);
         return;
@@ -2631,11 +2634,12 @@ void ScreenshotCanvasRenderer::setScrollingResultPreview(
         refreshBaseImageSources();
     }
     m_scrollingCropGuides = cropGuides;
-    invalidateCachedContent(originalChanged);
-    if (originalChanged)
+    if (originalChanged) {
+        invalidateCachedContent();
         m_canvas.updateBaseImageContent(damage);
-    else if (!damage.isEmpty())
-        m_canvas.update(damage);
+    } else {
+        updateBackdrop(damage);
+    }
 }
 
 void ScreenshotCanvasRenderer::clearScrollingResultPreview() {
@@ -2724,9 +2728,12 @@ void ScreenshotCanvasRenderer::setImageSource(ScreenshotImageSource source, cons
                                                             viewScale(transform) * dpr);
         const int padding = qCeil(snowCanvasRegionFilterSupportPixels(blur) / dpr);
         const auto preview = selectionPreviewBounds(m_selectionState, transform).toAlignedRect();
-        repaint += sourceDamage.boundingRect()
-                       .adjusted(-padding, -padding, padding, padding)
-                       .intersected(preview);
+        const auto blurred = sourceDamage.boundingRect()
+                                 .adjusted(-padding, -padding, padding, padding)
+                                 .intersected(preview);
+        // Compound selection previews are part of the input to annotation filters.
+        repaint += m_selectionState.region ? m_canvas.repaintRegionForBackdropChange(blurred)
+                                           : QRegion(blurred);
     }
     m_canvas.update(repaint);
 }
@@ -3142,28 +3149,16 @@ void ScreenshotCanvasRenderer::setTextAnnotations(ScreenshotTextAnnotationRender
     m_textAnnotations = std::move(snapshot);
     if (m_textAnnotations.empty())
         m_textAnnotationPaintCache.clear();
-    if (damage.isEmpty())
-        return;
-    invalidateCachedContent(false);
     if (!damage.isEmpty())
-        m_canvas.update(m_canvas.canvasToViewTransform()
-                            .mapRect(damage)
-                            .adjusted(-2, -2, 2, 2)
-                            .toAlignedRect());
+        updateBackdrop(m_canvas.viewRectForCanvasRect(damage, 2));
 }
 
 void ScreenshotCanvasRenderer::setTextAnnotationsVisible(bool visible) {
     if (m_textAnnotationsVisible == visible)
         return;
     m_textAnnotationsVisible = visible;
-    if (m_textAnnotations.empty())
-        return;
-    invalidateCachedContent(false);
     if (!m_textAnnotations.bounds.isEmpty())
-        m_canvas.update(m_canvas.canvasToViewTransform()
-                            .mapRect(m_textAnnotations.bounds)
-                            .adjusted(-2, -2, 2, 2)
-                            .toAlignedRect());
+        updateBackdrop(m_canvas.viewRectForCanvasRect(m_textAnnotations.bounds, 2));
 }
 
 void ScreenshotCanvasRenderer::setOcrPresentation(
@@ -3171,8 +3166,6 @@ void ScreenshotCanvasRenderer::setOcrPresentation(
     const bool presentationChanged = m_ocrPresentation != presentation;
     const bool hadPresentation = m_ocrPresentation != nullptr;
     const bool modeChanged = m_ocrPresentationMode != mode;
-    const QRectF clearedFilteredCanvasRect = m_ocrFilteredCanvasRect;
-    const bool hadFilteredImage = !m_ocrFilteredImage.isNull();
     m_ocrPresentation = std::move(presentation);
     if (presentationChanged) {
         clearOcrFilteredImage();
@@ -3198,11 +3191,6 @@ void ScreenshotCanvasRenderer::setOcrPresentation(
     if (m_ocrPresentationMode == OcrPresentationMode::BackgroundAndText || modeChanged ||
         hadPresentation != (m_ocrPresentation != nullptr)) {
         m_canvas.update();
-    } else if (hadFilteredImage) {
-        const QRegion dirtyRegion = canvasImageDamageRegion(clearedFilteredCanvasRect);
-        if (!dirtyRegion.isEmpty()) {
-            m_canvas.update(dirtyRegion);
-        }
     }
 }
 
@@ -3241,19 +3229,14 @@ void ScreenshotCanvasRenderer::setOcrFilteredImage(QImage image, const QRectF& c
         m_ocrFilteredImage = {};
         m_ocrFilteredCanvasRect = {};
     }
-    invalidateCachedContent(false);
-    if (!dirtyRegion.isEmpty()) {
-        m_canvas.update(dirtyRegion);
-    }
+    updateBackdrop(dirtyRegion);
 }
 
 void ScreenshotCanvasRenderer::clearOcrFilteredImage() {
     if (m_ocrFilteredImage.isNull() && !m_ocrFilteredCanvasRect.isValid()) {
         return;
     }
-    m_ocrFilteredImage = {};
-    m_ocrFilteredCanvasRect = {};
-    invalidateCachedContent(false);
+    setOcrFilteredImage({}, {});
 }
 
 void ScreenshotCanvasRenderer::updateOcrSelection() {
@@ -3530,6 +3513,14 @@ void ScreenshotCanvasRenderer::invalidateCachedContent(bool originalChanged) {
         m_selectionBackgroundTiles.clear();
         ++m_originalBackgroundRevision;
     }
+}
+
+void ScreenshotCanvasRenderer::updateBackdrop(const QRegion& damage) {
+    // These layers are painted before the scene. Refresh their filtered output while
+    // retaining the pristine background used by erasers and magnifiers.
+    invalidateCachedContent(false);
+    if (!damage.isEmpty())
+        m_canvas.update(m_canvas.repaintRegionForBackdropChange(damage));
 }
 
 ScreenshotOcrTextLayer* ScreenshotCanvasRenderer::ensureOcrTextLayer() {

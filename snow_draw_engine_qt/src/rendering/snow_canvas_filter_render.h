@@ -149,6 +149,7 @@ ImageView view(QImage& image);
 AlphaView alphaView(const QImage& image);
 SimdBackend selectedSimdBackend();
 const char* simdBackendName(SimdBackend backend);
+int mosaicBlockPixels(const Parameters& parameters);
 int samplingRadiusPixels(const Parameters& parameters);
 GaussianBlurPlan gaussianBlurPlan(const Parameters& parameters);
 void apply(QImage& image, const Parameters& parameters, RenderWorkspace* workspace = nullptr,

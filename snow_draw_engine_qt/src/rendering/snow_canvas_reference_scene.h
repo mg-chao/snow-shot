@@ -1,5 +1,6 @@
 #pragma once
 
+#include "snow_canvas_damage.h"
 #include "snow_canvas_display_cache.h"
 #include "snow_canvas_renderer.h"
 #include "snow_canvas_pen_mask_atlas.h"
@@ -15,19 +16,24 @@ class SnowCanvasReferenceScene final {
   public:
     ~SnowCanvasReferenceScene();
     std::uint64_t viewportId() const;
-    // Synchronize the fixed source grid before scheduling damage or rendering.
-    bool sync(SnowRuntime runtime, const SnowCanvasFilterRenderReference& reference);
-    QRegion spotlightDamage(const QTransform& canvasToView) const;
-    QRegion backdropDamage(const QRegion& viewDamage, const QTransform& canvasToView) const;
+    struct SyncResult {
+        bool active = false;
+        QRegion viewDamage;
+    };
+    SyncResult sync(SnowRuntime runtime, const SnowCanvasFilterRenderReference& reference,
+                    const QTransform& canvasToView);
+    QRegion backdropDamage(const QRegion& viewDamage, const QTransform& canvasToView,
+                           const snow_canvas_damage::ImageFootprints& originals) const;
     bool render(SnowRuntime runtime, const SnowCanvasFilterRenderReference& reference,
                 const snow_canvas_renderer::SceneRenderRequest& request,
                 const QTransform& canvasToView);
-    void invalidateCanvasRegion(const QRectF& bounds);
+    QRegion invalidateCanvasRegion(const QRectF& bounds, const QTransform& canvasToView);
     void clearRenderState();
     void reset();
 
   private:
     QTransform sourceTransform() const;
+    QRegion mapViewDamage(const QRegion& damage, const QTransform& canvasToView) const;
     QRegion mapSourceDamage(const QRegion& damage, const QTransform& canvasToView) const;
     SnowCanvasViewport m_viewport;
     SnowCanvasDisplayCache m_displayCache;

@@ -5240,7 +5240,8 @@ void ocrLineBoxDamageClampsHugeGeometryAndRejectsNonfiniteQuads() {
     layer.updateSelection();
     QApplication::processEvents();
     QApplication::processEvents();
-    require(observer.region().contains(QRect(0, 38, 300, 44)) &&
+    const QRegion visibleStrip(QRect(0, 38, 300, 44));
+    require(visibleStrip.subtracted(observer.region()).isEmpty() &&
                 !observer.region().contains(QPoint(150, 180)),
             "giant quad damage must clamp to the viewport before integer conversion");
     const QPainterPath path =
@@ -5251,6 +5252,15 @@ void ocrLineBoxDamageClampsHugeGeometryAndRejectsNonfiniteQuads() {
         require(std::isfinite(element.x) && std::isfinite(element.y),
                 "nonfinite OCR geometry must never enter prepared preview paths");
     }
+    observer.begin();
+    presentation->cancelLineBoxSelection();
+    layer.updateSelection();
+    QApplication::processEvents();
+    QApplication::processEvents();
+    require(visibleStrip.subtracted(observer.region()).isEmpty() &&
+                layer.selectionPreviewPathForTesting(ScreenshotOcrLineSelectionPreview::Select)
+                    .isEmpty(),
+            "cancelling a giant preview repaints the entire visible strip");
     layer.viewport()->removeEventFilter(&observer);
 }
 
@@ -9788,6 +9798,112 @@ void blurRepaintsBeyondLocalCaptureChange() {
     canvas.setCustomRenderer(nullptr);
 }
 
+void backdropEditsRepaintFilteredPixels() {
+    for (bool pinned : {false, true}) {
+        SnowCanvasRuntime runtime;
+        SnowCanvasWidget canvas(runtime);
+        const QRect bounds(0, 0, 180, 120);
+        const int zoom = pinned ? 3 : 1;
+        canvas.resize(bounds.size() * zoom);
+        canvas.setClearBackgroundEnabled(false);
+        canvas.show();
+        QApplication::processEvents();
+        require(canvas.setViewportCamera(90, 60, zoom), "configure the backdrop edit viewport");
+        ScreenshotCanvasRenderer renderer(canvas);
+        canvas.setCustomRenderer(&renderer);
+        QImage original(bounds.size(), QImage::Format_ARGB32_Premultiplied);
+        original.fill(Qt::white);
+        renderer.setImage(original, bounds);
+        if (pinned)
+            renderer.setPinnedResultSurface(bounds, bounds, {});
+        auto presentation = std::make_shared<ScreenshotOcrPresentation>();
+        presentation->selection = bounds;
+        renderer.setOcrPresentation(presentation,
+                                    ScreenshotCanvasRenderer::OcrPresentationMode::BackgroundOnly);
+        require(
+            !runtime
+                 .applyAnnotationTransaction(QByteArrayLiteral(
+                     R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[30,20,120,80],"style":{"filter":"gaussian_blur","strength":0.35}}]})"))
+                 .isEmpty(),
+            "blur the middle of the screenshot");
+        QApplication::processEvents();
+        const auto baseline = renderCanvas(canvas);
+        auto before = baseline;
+        CanvasPaintRegionObserver observer;
+        canvas.installEventFilter(&observer);
+        const auto checkEdit = [&](auto edit, const char* message) {
+            observer.begin();
+            edit();
+            QApplication::processEvents();
+            const auto damage = observer.region();
+            const auto after = renderCanvas(canvas);
+            require(after != before && !damage.contains(QPoint(5, 5)), message);
+            requireChangedPixelsCoveredByDirtyRegion(before, after, damage, message);
+            before = after;
+        };
+        const QRect patch(80, 50, 20, 20);
+        QPainterPath path;
+        path.addRect(patch);
+        ScreenshotTextAnnotationRenderSnapshot marks;
+        marks.items.append({path, Qt::black, true});
+        marks.bounds = patch;
+        checkEdit([&] { renderer.setTextAnnotations(marks); }, "a highlight affects nearby blur");
+        checkEdit([&] { renderer.setTextAnnotationsVisible(false); },
+                  "hiding highlights clears their blur");
+        QImage replacement(patch.size(), original.format());
+        replacement.fill(Qt::black);
+        checkEdit([&] { renderer.setOcrFilteredImage(replacement, patch); },
+                  "OCR replacement pixels affect nearby blur");
+        checkEdit([&] { renderer.clearOcrFilteredImage(); }, "clearing OCR clears its blur");
+        require(before == baseline, "clearing backdrop edits restores the original screenshot");
+        if (pinned) {
+            // The host renders these layers before annotations on whichever grid is active.
+            const QRect distant(5, 5, 12, 10);
+            QPainterPath highlight;
+            highlight.addRect(distant);
+            ScreenshotTextAnnotationRenderSnapshot snapshot;
+            snapshot.items.append({highlight, Qt::black, true});
+            snapshot.bounds = distant;
+            renderer.setTextAnnotations(snapshot);
+            for (const bool ocr : {false, true}) {
+                renderer.setTextAnnotationsVisible(!ocr);
+                if (ocr) {
+                    QImage tile(distant.size(), original.format());
+                    tile.fill(Qt::black);
+                    renderer.setOcrFilteredImage(tile, distant);
+                }
+                QApplication::processEvents();
+                auto previous = renderCanvas(canvas);
+                for (const bool undo : {true, false}) {
+                    observer.begin();
+                    require(undo ? canvas.undo() : canvas.redo(), "toggle the only filter");
+                    QApplication::processEvents();
+                    const auto damage = observer.region();
+                    const auto current = renderCanvas(canvas);
+                    require(previous != current, "the backdrop switches raster grids");
+                    requireChangedPixelsCoveredByDirtyRegion(
+                        previous, current, damage, "filter transitions must repaint host layers");
+                    previous = current;
+                }
+            }
+        } else {
+            renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::ScrollingCapture);
+            // Keep the image identity stable so only the guide changes.
+            const auto preview = original.copy(patch);
+            renderer.setScrollingResultPreview(preview, patch, {});
+            QApplication::processEvents();
+            before = renderCanvas(canvas);
+            // Cross a sampled row of the reduced blur kernel.
+            checkEdit(
+                [&] {
+                    renderer.setScrollingResultPreview(preview, patch, {Qt::Horizontal, {0.55}});
+                },
+                "scrolling crop guides affect nearby blur");
+        }
+        canvas.setCustomRenderer(nullptr);
+    }
+}
+
 void compoundBackgroundBlurRepaintsAnnotationFilters() {
     SnowCanvasRuntime runtime;
     SnowCanvasWidget canvas(runtime);
@@ -9850,6 +9966,22 @@ void compoundBackgroundBlurRepaintsAnnotationFilters() {
             "background blur updates the annotation without repainting unrelated pixels");
     requireChangedPixelsCoveredByDirtyRegion(before, after, damage,
                                              "background blur damage reaches annotation filters");
+    const QRect patch(164, 100, 32, 40);
+    QImage edited = capture.copy();
+    QPainter painter(&edited);
+    painter.fillRect(patch, Qt::white);
+    painter.end();
+    observer.begin();
+    canvas.installEventFilter(&observer);
+    renderer.setImageSource(ScreenshotImageSource::fromImage(edited, canvas.rect()), patch);
+    QApplication::processEvents();
+    const auto captureDamage = observer.region();
+    canvas.removeEventFilter(&observer);
+    const auto changed = renderCanvas(canvas);
+    require(changed != after && !captureDamage.contains(QPoint(10, 10)),
+            "a capture edit beneath both blurs stays local");
+    requireChangedPixelsCoveredByDirtyRegion(after, changed, captureDamage,
+                                             "capture edits propagate through both blurs");
     canvas.setCustomRenderer(nullptr);
 }
 
@@ -10827,6 +10959,7 @@ int main(int argc, char** argv) {
     }
     if (application.arguments().contains(QStringLiteral("--pinned-filter-reference-only"))) {
         pinnedFiltersUseTheSourceResolution();
+        backdropEditsRepaintFilteredPixels();
         pinnedResultDownscaleUsesLinearFiltering();
         pinnedCheckerboardStaysBehindTransparentPixels();
         return 0;
@@ -11062,6 +11195,7 @@ int main(int argc, char** argv) {
     pointerPresentationRespectsOverlayInputGate();
     nativeTabletBarrelButtonsPreserveOverlayBrushOwnership();
     pinnedFiltersUseTheSourceResolution();
+    backdropEditsRepaintFilteredPixels();
     ocrBackgroundFillSamplesRobustlyAndChoosesContrastingText();
     ocrSolidFillRendersAdaptiveTextPerBlock();
     sessionTeardownClearsThreadCachesWithoutOverlays();

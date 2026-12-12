@@ -1,4 +1,6 @@
 #include "snow_canvas_reference_scene_fixture.h"
+#include "snow_canvas_display_cache.h"
+#include "snow_canvas_filter_render.h"
 #include "snow_canvas_filter_tile_cache.h"
 #include "snow_canvas_text_paint_cache.h"
 #include <QKeyEvent>
@@ -9,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPaintEvent>
 
 namespace {
 QImage scaledReference(const Fixture& fixture, const QImage& reference, double dpr = 1.0,
@@ -196,6 +199,164 @@ void partialPaintsPreserveAlphaAndUnexposedPixels() {
     }
 }
 
+struct PaintObserver final : QObject {
+    QRegion painted;
+    bool eventFilter(QObject*, QEvent* event) override {
+        if (event->type() == QEvent::Paint)
+            painted += static_cast<QPaintEvent*>(event)->region();
+        return false;
+    }
+
+    QImage checkRepaint(Fixture& fixture, const QImage& before, bool expectLocal = true) {
+        QApplication::processEvents();
+        const auto damage = painted;
+        const auto after = fixture.render();
+        fixture.canvas.clearRenderState();
+        require(fixture.render() == after, "partial updates must match freshly rendered pixels");
+        painted = {};
+        require(after != before, "the edit must change visible pixels");
+        if (expectLocal)
+            require(!QRegion(fixture.canvas.rect()).subtracted(damage).isEmpty(),
+                    "a local edit must not repaint the entire canvas");
+        // A full widget render alone would hide pixels left behind in the backing store.
+        for (int y = 0; y < after.height(); ++y)
+            for (int x = 0; x < after.width(); ++x)
+                if (before.pixel(x, y) != after.pixel(x, y))
+                    require(damage.contains(QPoint(x, y)),
+                            "the repaint must cover every changed canvas pixel");
+        return after;
+    }
+};
+
+void smartEraseDragRepaintsScaledOutline(double zoom, bool existingFilter) {
+    Fixture fixture;
+    fixture.renderer.reference.presentation =
+        SnowCanvasFilterRenderReference::Presentation::Composite;
+    fixture.renderer.image.fill(Qt::black);
+    fixture.zoom(zoom);
+    if (existingFilter)
+        fixture.filter(SnowCanvasFilterType::Inversion);
+    auto& canvas = fixture.canvas;
+    require(canvas.setCanvasTool(SnowCanvasTool::RectangleFilter) &&
+                canvas.setCanvasFilterStyle({SnowCanvasFilterType::SmartErase, 0.5, 1, 8},
+                                            SnowCanvasFilterStylePropertyType),
+            "activate rectangle Smart Erase");
+    QApplication::processEvents();
+    const auto baseline = fixture.render();
+    auto before = baseline;
+    PaintObserver observer;
+    canvas.installEventFilter(&observer);
+    const QPointF start = QPointF(60, 50) * zoom;
+    QMouseEvent press(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &press);
+    bool referenceActive = existingFilter;
+    // Shrink the rectangle, then drag back across its anchor to expose all four old edges.
+    for (const QPointF end : {QPointF(122, 90), QPointF(94, 72), QPointF(32, 25)}) {
+        const QPointF point = end * zoom;
+        QMouseEvent move(QEvent::MouseMove, point, point, Qt::NoButton, Qt::LeftButton,
+                         Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &move);
+        before = observer.checkRepaint(fixture, before, referenceActive);
+        referenceActive = true;
+    }
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &escape);
+    require(observer.checkRepaint(fixture, before, existingFilter) == baseline,
+            "cancelling Smart Erase must restore the whole image");
+}
+
+void filterTransitionsRepaintExistingContent() {
+    for (const bool spotlight : {false, true}) {
+        Fixture fixture;
+        fixture.renderer.image.fill(Qt::white);
+        constexpr double zoom = 1.75;
+        fixture.zoom(zoom);
+        if (spotlight) {
+            require(
+                !fixture.runtime
+                     .applyAnnotationTransaction(QByteArrayLiteral(
+                         R"({"version":1,"operations":[{"type":"spotlight","bounds":[31,1,15,12],"style":{"opacity":0.64,"corner_radius":0}}]})"))
+                     .isEmpty(),
+                "create a distant Spotlight cutout");
+        } else {
+            fixture.draw(SnowCanvasTool::Shape, QPointF(9, 7) * zoom, QPointF(26, 17) * zoom);
+        }
+        QApplication::processEvents();
+        const auto baseline = fixture.render();
+        PaintObserver observer;
+        fixture.canvas.installEventFilter(&observer);
+        require(
+            !fixture.runtime
+                 .applyAnnotationTransaction(QByteArrayLiteral(
+                     R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[100,55,30,20],"style":{"filter":"inversion"}}]})"))
+                 .isEmpty(),
+            "create the first filter away from the existing content");
+        const auto filtered = observer.checkRepaint(fixture, baseline, false);
+        const QRect distant(0, 0, 60, 60);
+        require(filtered.copy(distant) != baseline.copy(distant),
+                "switching grids must change the distant rasterized edges");
+        require(fixture.canvas.undo(), "remove the last filter");
+        require(observer.checkRepaint(fixture, filtered, false) == baseline,
+                "returning to direct painting restores the original edges");
+        require(fixture.canvas.redo(), "restore the first filter");
+        require(observer.checkRepaint(fixture, baseline, false) == filtered,
+                "redo restores the resampled edges");
+    }
+}
+
+void baseImageEditsRepaintResampledPixels() {
+    Fixture fixture;
+    fixture.renderer.reference.presentation =
+        SnowCanvasFilterRenderReference::Presentation::Composite;
+    fixture.renderer.image.fill(Qt::black);
+    fixture.filter(SnowCanvasFilterType::Inversion);
+    fixture.zoom(5.0);
+    QApplication::processEvents();
+    auto before = fixture.render();
+    PaintObserver observer;
+    fixture.canvas.installEventFilter(&observer);
+    // Update original pixels both inside and outside the filter. One view pixel of
+    // rounding allowance cannot cover interpolation of an enlarged source pixel.
+    for (const QRect patch : {QRect(50, 42, 4, 4), QRect(135, 42, 4, 4)}) {
+        QPainter painter(&fixture.renderer.image);
+        painter.fillRect(patch, Qt::white);
+        painter.end();
+        ++fixture.renderer.revision;
+        const QRectF bounds =
+            QRectF(patch).translated(fixture.renderer.reference.canvasRect.topLeft());
+        fixture.canvas.updateBaseImageContent(fixture.canvas.viewRectForCanvasRect(bounds, 1));
+        before = observer.checkRepaint(fixture, before);
+    }
+}
+
+void distancePreviewKeepsBothEndsOnCroppedSurfaces() {
+    Fixture fixture;
+    fixture.filter(SnowCanvasFilterType::Inversion);
+    auto& canvas = fixture.canvas;
+    require(canvas.setCanvasTool(SnowCanvasTool::Distance), "activate Distance");
+    QApplication::processEvents();
+    const auto baseline = fixture.render();
+    auto before = baseline;
+    PaintObserver observer;
+    canvas.installEventFilter(&observer);
+    const QPointF start(60, 50);
+    QMouseEvent press(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton,
+                      Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &press);
+    // The label cuts a hole in the line. Its outer clip must include the far end
+    // even when a partial filter replay starts well away from the viewport origin.
+    for (const QPointF end : {QPointF(122, 90), QPointF(94, 72)}) {
+        QMouseEvent move(QEvent::MouseMove, end, end, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&canvas, &move);
+        before = observer.checkRepaint(fixture, before);
+    }
+    QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(&canvas, &escape);
+    require(observer.checkRepaint(fixture, before) == baseline,
+            "cancelling Distance must clear both endpoints");
+}
+
 void changingTheReferenceGridRebuildsOnce() {
     Fixture fixture;
     fixture.filter(SnowCanvasFilterType::GaussianBlur);
@@ -327,36 +488,166 @@ void accumulatedEditsMatchFreshReferencePixels() {
     }
 }
 
-void editsBeneathFiltersPreserveSamplingAtImageEdges() {
-    Fixture fixture;
-    const auto created = fixture.runtime.applyAnnotationTransaction(QByteArrayLiteral(
-        R"({"version":1,"operations":[{"type":"rectangle","bounds":[14,10,5,20],"style":{"fill":[255,0,0,255]}},{"type":"rectangle","bounds":[30,25,10,10],"style":{"fill":[0,0,255,255]}}]})"));
-    require(!created.isEmpty(), "create underlying annotations inside and beyond the source grid");
+QByteArray deleteCreatedElements(const QByteArray& created) {
     const auto ids = QJsonDocument::fromJson(created)
                          .object()
                          .value(QStringLiteral("created_element_ids"))
                          .toArray();
+    require(!ids.isEmpty(), "create underlying annotations");
+    return QJsonDocument(QJsonObject{{QStringLiteral("version"), 1},
+                                     {QStringLiteral("operations"),
+                                      QJsonArray{QJsonObject{
+                                          {QStringLiteral("type"), QStringLiteral("delete")},
+                                          {QStringLiteral("ids"), ids}}}}})
+        .toJson(QJsonDocument::Compact);
+}
+
+void scenePatchesCoverPhysicalFilterSupport() {
+    // Exercise the real engine patch and Qt kernels on a virtual surface without allocating it.
+    for (const auto* style :
+         {R"({"filter":"mosaic","strength":0})", R"({"filter":"mosaic","strength":0.936})",
+          R"({"filter":"emboss","strength":0.936})", R"({"filter":"gaussian_blur","strength":0})",
+          R"({"filter":"gaussian_blur","strength":0.936})"}) {
+        SnowCanvasRuntime runtime;
+        const auto handle = snow_canvas_runtime::Access::handle(runtime);
+        SnowCanvasViewport viewport;
+        SnowCanvasDisplayCache cache;
+        require(viewport.create(handle, snow_canvas_viewport::defaultEngineConfig()) &&
+                    snow_viewport_set_surface_size(handle, viewport.get(), 4096, 4096) == SNOW_OK,
+                "create filter support viewport");
+        const auto deletion = deleteCreatedElements(runtime.applyAnnotationTransaction(QByteArrayLiteral(
+            R"({"version":1,"operations":[{"type":"rectangle","bounds":[-4,-4,8,8],"style":{"fill":[255,255,255,255],"stroke_width":0}}]})")));
+        const auto filter =
+            QByteArrayLiteral(
+                R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[-2048,-2048,4096,4096],"style":STYLE}]})")
+                .replace("STYLE", style);
+        require(!runtime.applyAnnotationTransaction(filter).isEmpty(), "create sampling filter");
+        for (double zoom : {0.125, 0.25, 0.5, 0.75, 1.0, 1.25, 2.0, 4.0}) {
+            require(snow_viewport_set_camera(handle, viewport.get(), 0, 0, zoom) == SNOW_OK &&
+                        cache.sync(handle, viewport.get()),
+                    "prepare sampling grid");
+            require(!runtime.applyAnnotationTransaction(deletion).isEmpty() &&
+                        cache.sync(handle, viewport.get()) && cache.sceneDirtyRectCount() == 1 &&
+                        cache.sceneItemCount() == 1,
+                    "obtain a single filtered deletion patch");
+            const auto& dirty = cache.sceneDirtyRects()[0];
+            const auto& filterSpec = cache.sceneItems()[0].filter;
+            const double margin = std::min({2048.0 - dirty.min_x, 2048.0 - dirty.min_y,
+                                            dirty.max_x - 2048.0, dirty.max_y - 2048.0}) -
+                                  4.0 * zoom;
+            require(dirty.max_x - dirty.min_x < 2048 && dirty.max_y - dirty.min_y < 2048,
+                    "a small deletion must not dirty the whole surface");
+            for (double dpr : {1.0, 1.25, 1.5, 2.0, 3.0}) {
+                snow_canvas_filter_render::Parameters parameters;
+                parameters.type = filterSpec.filter_type;
+                parameters.logicalBlockSize = filterSpec.mosaic_block_size * zoom;
+                parameters.logicalSigma = filterSpec.blur_sigma * zoom;
+                parameters.logicalSamplingRadius = filterSpec.sampling_radius * zoom;
+                parameters.devicePixelRatio = dpr;
+                const double support =
+                    snow_canvas_filter_render::samplingRadiusPixels(parameters) / dpr;
+                require(margin + 1e-6 >= support, "scene damage must cover physical filter taps");
+                require(cache.executionPlan(dpr).filter(0).logicalSamplingRadius == qCeil(support),
+                        "the render plan must round physical support outwards");
+            }
+            require(runtime.undo(), "restore the original for the next zoom");
+        }
+    }
+}
+
+void checkDeletionUnderFilters(Fixture& fixture, const QByteArray& annotations,
+                               const QByteArray& filters, bool expectLocal) {
+    const auto deletion =
+        deleteCreatedElements(fixture.runtime.applyAnnotationTransaction(annotations));
+    require(!fixture.runtime.applyAnnotationTransaction(filters).isEmpty(),
+            "create an edge-to-edge filter above the annotations");
+    QApplication::processEvents();
+    const auto before = fixture.render();
+    PaintObserver observer;
+    fixture.canvas.installEventFilter(&observer);
+    require(!fixture.runtime.applyAnnotationTransaction(deletion).isEmpty(),
+            "remove underlying annotations without resetting the reference cache");
+    const auto edited = observer.checkRepaint(fixture, before, expectLocal);
+    require(fixture.canvas.undo(), "restore annotations beneath the filters");
+    require(observer.checkRepaint(fixture, edited, expectLocal) == before,
+            "undoing a deletion restores the original filtered pixels");
+    require(fixture.canvas.redo(), "delete the restored annotations");
+    require(observer.checkRepaint(fixture, before, expectLocal) == edited,
+            "redo clears the restored filtered pixels");
+}
+
+void editsBeneathFiltersPreserveSamplingAtImageEdges() {
+    Fixture fixture;
+    checkDeletionUnderFilters(
+        fixture,
+        QByteArrayLiteral(
+            R"({"version":1,"operations":[{"type":"rectangle","bounds":[14,10,5,20],"style":{"fill":[255,0,0,255]}},{"type":"rectangle","bounds":[30,25,10,10],"style":{"fill":[0,0,255,255]}}]})"),
+        QByteArrayLiteral(
+            R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[20.25,-10.5,160,120],"style":{"filter":"gaussian_blur","strength":0.7}}]})"),
+        false);
+}
+
+void reducedBlurRepaintsItsSamplingMargins() {
+    Fixture fixture({448, 320}, {0, 0, 448, 320});
+    fixture.renderer.enabled = false;
+    fixture.renderer.image.fill(Qt::black);
+    // The right edge includes the first downsample tap in a 32-pixel blur block.
+    checkDeletionUnderFilters(
+        fixture,
+        QByteArrayLiteral(
+            R"({"version":1,"operations":[{"type":"rectangle","bounds":[140,78,61,156],"style":{"fill":[255,255,255,255],"stroke_width":0}}]})"),
+        QByteArrayLiteral(
+            R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[0,0,448,320],"style":{"filter":"gaussian_blur","strength":0.936}}]})"),
+        true);
+}
+
+void editsAboveBlurStayLocal() {
+    Fixture fixture({448, 320}, {0, 0, 448, 320});
+    fixture.renderer.image.fill(Qt::black);
     require(
         !fixture.runtime
              .applyAnnotationTransaction(QByteArrayLiteral(
-                 R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[20.25,-10.5,160,120],"style":{"filter":"gaussian_blur","strength":0.7}}]})"))
+                 R"({"version":1,"operations":[{"type":"rectangle_filter","bounds":[0,0,448,320],"style":{"filter":"gaussian_blur","strength":0.936}}]})"))
              .isEmpty(),
-        "create an edge-to-edge filter above the annotations");
+        "create a wide blur below the edit");
+    QApplication::processEvents();
     const auto before = fixture.render();
-    const auto deletion =
-        QJsonDocument(
-            QJsonObject{{QStringLiteral("version"), 1},
-                        {QStringLiteral("operations"),
-                         QJsonArray{QJsonObject{{QStringLiteral("type"), QStringLiteral("delete")},
-                                                {QStringLiteral("ids"), ids}}}}})
-            .toJson(QJsonDocument::Compact);
-    require(!fixture.runtime.applyAnnotationTransaction(deletion).isEmpty(),
-            "remove underlying annotations without resetting the reference cache");
-    const auto edited = fixture.render();
-    require(edited != before, "removing underlying annotations changes the filtered pixels");
-    fixture.canvas.clearRenderState();
-    require(fixture.render() == edited,
-            "partial updates include sampling dependencies from underneath edge filters");
+    PaintObserver observer;
+    fixture.canvas.installEventFilter(&observer);
+    require(
+        !fixture.runtime
+             .applyAnnotationTransaction(QByteArrayLiteral(
+                 R"({"version":1,"operations":[{"type":"rectangle","bounds":[200,145,8,8],"style":{"fill":[255,255,255,255],"stroke_width":0}}]})"))
+             .isEmpty(),
+        "draw a small rectangle on top of the blur");
+    QApplication::processEvents();
+    const auto updated =
+        snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread().referenceSceneUpdatedPixels;
+    require(updated > 0 && updated <= 12 * 12,
+            "a filter below the edit must not expand retained image damage");
+    require(QRect(196, 141, 16, 16).contains(observer.painted.boundingRect()),
+            "only the edit and its rasterization margins should repaint");
+    observer.checkRepaint(fixture, before);
+}
+
+void successiveEmbossPassesRepaintAtReducedZoom(bool retained) {
+    Fixture fixture({224, 160}, {0, 0, 896, 640});
+    fixture.renderer.enabled = retained;
+    fixture.renderer.image.fill(Qt::black);
+    // At 25% zoom each pass still samples a full device pixel. Distant shapes
+    // separate the source passes without contributing to the changed pixels.
+    checkDeletionUnderFilters(
+        fixture,
+        QByteArrayLiteral(
+            R"({"version":1,"operations":[{"type":"rectangle","bounds":[400,280,32,32],"style":{"fill":[255,255,255,255],"stroke_width":0}}]})"),
+        QByteArrayLiteral(R"({"version":1,"operations":[
+            {"type":"rectangle_filter","bounds":[0,0,896,640],"style":{"filter":"emboss","strength":0.936}},
+            {"type":"rectangle","bounds":[40,40,8,8]},
+            {"type":"rectangle_filter","bounds":[0,0,896,640],"style":{"filter":"emboss","strength":0.936}},
+            {"type":"rectangle","bounds":[40,40,8,8]},
+            {"type":"rectangle_filter","bounds":[0,0,896,640],"style":{"filter":"emboss","strength":0.936}}
+        ]})"),
+        true);
 }
 
 void growingPenStrokesMatchFreshReferencePixels(
@@ -449,12 +740,22 @@ int main(int argc, char** argv) {
     sourceOrderingAndRetinaReferenceStayStable();
     contentChangesReplaceTheSurface();
     partialPaintsPreserveAlphaAndUnexposedPixels();
+    smartEraseDragRepaintsScaledOutline(1.75, false);
+    smartEraseDragRepaintsScaledOutline(3.0, true);
+    filterTransitionsRepaintExistingContent();
+    baseImageEditsRepaintResampledPixels();
+    distancePreviewKeepsBothEndsOnCroppedSurfaces();
     changingTheReferenceGridRebuildsOnce();
     erasersRetainOriginalReferencePixelsAndExportThem();
     referenceSceneEditsReuseImmutableEraserMasks();
     replacingPristineBackgroundReleasesPreviousGenerations();
     accumulatedEditsMatchFreshReferencePixels();
+    scenePatchesCoverPhysicalFilterSupport();
     editsBeneathFiltersPreserveSamplingAtImageEdges();
+    reducedBlurRepaintsItsSamplingMargins();
+    editsAboveBlurStayLocal();
+    successiveEmbossPassesRepaintAtReducedZoom(false);
+    successiveEmbossPassesRepaintAtReducedZoom(true);
     growingPenStrokesMatchFreshReferencePixels(
         SnowCanvasFilterRenderReference::Presentation::Replace, 0.75, 1.25);
     growingPenStrokesMatchFreshReferencePixels(

@@ -40,8 +40,8 @@ use snow_draw_engine_display::{
     DecorationView, DirtyRegion, DisplayFillStyle, DisplayItemId, DisplaySpotlightCutout,
     DisplayTextHorizontalAlign, DisplayTextVerticalAlign, FrameView, LayerPatch,
     OverlayDisplayItem, OverlayRevision, PatchCursor, PathChunkReplacement, PathGeometryPatch,
-    PenFilterGeometryPatch, RectangleDisplayItem, ReplaceRangeOp, SceneDisplayItem, SceneRevision,
-    SerialNumberConnectorDisplayItem, SerialNumberDisplayItem, SnapGuideDisplayItem,
+    PenFilterGeometryPatch, RectangleDisplayItem, ReplaceRangeOp, SceneDisplayItem, SceneRenderRun,
+    SceneRevision, SerialNumberConnectorDisplayItem, SerialNumberDisplayItem, SnapGuideDisplayItem,
     TextDisplayItem, UiFocusConnectionDisplayItem, UiRectangleDisplayItem, UiShapeKind,
     ViewportPatch, full_surface_dirty_region,
 };
@@ -79,7 +79,7 @@ pub struct ViewportComposer {
     decoration_view: DecorationView,
     spotlight_cutouts: Vec<DisplaySpotlightCutout>,
     scene_items: Vec<SceneDisplayItem>,
-    scene_render_plan: Vec<snow_draw_engine_display::SceneRenderRun>,
+    scene_render_plan: Vec<SceneRenderRun>,
     overlay_items: Vec<OverlayDisplayItem>,
     scene_revision: SceneRevision,
     decoration_revision: DecorationRevision,
@@ -195,14 +195,13 @@ impl ViewportComposer {
             scene_revision = scene_revision.wrapping_add(1);
             scene_patch.revision = scene_revision;
         }
-        let (overlay_patch, overlay_revision) = build_layer_patch(
+        let (overlay_patch, overlay_revision) = build_overlay_layer_patch(
             &self.overlay_items,
             self.overlay_revision.0,
             &next_overlay_items,
             frame_view,
             force_reset,
             surface_or_camera_changed,
-            overlay_display_item_bounds,
         );
         let (decoration_patch, decoration_revision) = build_decoration_patch(
             &self.decoration_view,
@@ -1032,13 +1031,6 @@ fn intersect_dirty_regions(left: DirtyRegion, right: DirtyRegion) -> Option<Dirt
     (!intersection.is_empty()).then_some(intersection)
 }
 
-fn filter_sampling_radius(
-    item: &snow_draw_engine_display::FilterDisplayItem,
-    frame: FrameView,
-) -> f64 {
-    item.filter.sampling_radius * frame.camera.zoom.max(0.0)
-}
-
 #[cfg(test)]
 fn dirty_region_through_filters(
     items: &[SceneDisplayItem],
@@ -1060,32 +1052,29 @@ fn dirty_region_through_plan(
     changed_index: usize,
     base: DirtyRegion,
     frame: FrameView,
-    plan: &[snow_draw_engine_display::SceneRenderRun],
+    plan: &[SceneRenderRun],
 ) -> DirtyRegion {
     let mut affected = base;
-    let mut source = None;
-    let mut entering = base;
-    for run in plan {
-        if source != Some(run.source_pass) {
-            source = Some(run.source_pass);
-            entering = affected;
+    // Each pass reads one immutable source. Editing a filter's output cannot change
+    // any sibling's input, even when that sibling belongs to a different effect run.
+    for pass in plan.chunk_by(|a, b| a.source_pass == b.source_pass) {
+        if pass[0].start as usize <= changed_index {
+            continue;
         }
-        for (index, item) in items
-            .iter()
-            .enumerate()
-            .skip(run.start as usize)
-            .take(run.count as usize)
-        {
-            if index <= changed_index {
-                continue;
-            }
-            let SceneDisplayItem::Filter(filter) = item else {
-                continue;
-            };
-            if filter.opacity > 0.0
-                && let Some(bounds) = scene_display_item_bounds(item, frame)
-            {
-                let radius = filter_sampling_radius(filter, frame);
+        let entering = affected;
+        for run in pass {
+            let start = run.start as usize;
+            for item in &items[start..start + run.count as usize] {
+                let SceneDisplayItem::Filter(filter) = item else {
+                    continue;
+                };
+                let radius = filter.filter.damage_radius(frame.camera.zoom);
+                if radius <= 0.0 || filter.opacity <= 0.0 {
+                    continue;
+                }
+                let Some(bounds) = scene_display_item_bounds(item, frame) else {
+                    continue;
+                };
                 let expanded = DirtyRegion::new(
                     entering.min_x - radius,
                     entering.min_y - radius,
@@ -1346,44 +1335,44 @@ fn build_scene_layer_patch_with_plan(
     frame_view: FrameView,
     force_reset: bool,
     force_full_dirty: bool,
-    plans: (
-        &[snow_draw_engine_display::SceneRenderRun],
-        &[snow_draw_engine_display::SceneRenderRun],
-    ),
+    plans: (&[SceneRenderRun], &[SceneRenderRun]),
 ) -> (LayerPatch<SceneDisplayItem>, u64) {
     let (current_plan, next_plan) = plans;
-    let (mut patch, revision) = build_layer_patch(
+    let mut patch = diff_layer(
         current_items,
         current_revision,
         next_items,
         frame_view,
         force_reset,
         force_full_dirty,
-        scene_display_item_bounds,
     );
-    if current_plan != next_plan && !force_reset && !force_full_dirty {
+    let revision = patch.revision;
+    if force_reset || force_full_dirty {
+        return (patch, revision);
+    }
+    let mut dirty = Vec::new();
+    let plan_changed = current_plan != next_plan;
+    if plan_changed {
         // Positional offsets can change without changing a pass. Compare ordered
         // membership, then invalidate only changed passes and downstream dependents.
-        let memberships =
-            |items: &[SceneDisplayItem], plan: &[snow_draw_engine_display::SceneRenderRun]| {
-                let mut result = std::collections::HashMap::<_, Vec<_>>::new();
-                for run in plan {
-                    let members = result.entry(run.source_pass).or_default();
-                    for item in items
-                        .iter()
-                        .skip(run.start as usize)
-                        .take(run.count as usize)
-                    {
-                        if let SceneDisplayItem::Filter(filter) = item {
-                            members.push((run.effect_run, filter.id, filter.filter));
-                        }
+        let memberships = |items: &[SceneDisplayItem], plan: &[SceneRenderRun]| {
+            let mut result = std::collections::HashMap::<_, Vec<_>>::new();
+            for run in plan {
+                let members = result.entry(run.source_pass).or_default();
+                for item in items
+                    .iter()
+                    .skip(run.start as usize)
+                    .take(run.count as usize)
+                {
+                    if let SceneDisplayItem::Filter(filter) = item {
+                        members.push((run.effect_run, filter.id, filter.filter));
                     }
                 }
-                result
-            };
+            }
+            result
+        };
         let old_members = memberships(current_items, current_plan);
         let new_members = memberships(next_items, next_plan);
-        let mut dirty = patch.dirty_regions;
         for (items, plan) in [(current_items, current_plan), (next_items, next_plan)] {
             let mut affected: Option<(usize, DirtyRegion)> = None;
             for run in plan {
@@ -1410,178 +1399,133 @@ fn build_scene_layer_patch_with_plan(
                 ));
             }
         }
+    }
+    // A pass can move in the item list without changing members. Its inputs can still
+    // change, so propagate removed and inserted pixels through their respective plans.
+    let [operation] = patch.ops.as_slice() else {
         patch.dirty_regions = finalize_dirty_regions(dirty, frame_view.surface);
         return (patch, revision);
-    }
-    if force_reset || force_full_dirty || patch.ops.len() != 1 {
-        return (patch, revision);
-    }
-    let operation = &patch.ops[0];
+    };
     let start = operation.start as usize;
-    let old_end = start
-        .saturating_add(operation.delete_count as usize)
-        .min(current_items.len());
-    let new_end = start
-        .saturating_add(operation.insert_items.len())
-        .min(next_items.len());
-    if operation.delete_count == 1
-        && operation.insert_items.len() == 1
-        && let Some(deltas) =
-            pressure_geometry_dirty_regions(&current_items[start], &next_items[start], frame_view)
-    {
-        patch.dirty_regions = finalize_sparse_dirty_regions(
-            deltas
-                .into_iter()
-                .map(|delta| {
-                    dirty_region_through_plan(next_items, start, delta, frame_view, next_plan)
-                })
-                .collect(),
-            frame_view.surface,
-        );
-        return (patch, revision);
-    }
-    if operation.delete_count == 1
-        && operation.insert_items.len() == 1
-        && let Some(delta) =
-            path_geometry_dirty_region(&current_items[start], &next_items[start], frame_view)
-    {
-        patch.dirty_regions = finalize_dirty_regions(
-            vec![dirty_region_through_plan(
-                next_items, start, delta, frame_view, next_plan,
-            )],
-            frame_view.surface,
-        );
-        return (patch, revision);
-    }
-    if operation.delete_count == 1
-        && operation.insert_items.len() == 1
-        && let Some(delta) =
-            pen_filter_tail_dirty_region(&current_items[start], &next_items[start], frame_view)
-    {
-        patch.dirty_regions = finalize_dirty_regions(
-            vec![dirty_region_through_plan(
-                next_items, start, delta, frame_view, next_plan,
-            )],
-            frame_view.surface,
-        );
-        return (patch, revision);
-    }
-    let mut dirty = Vec::new();
-    for (index, item) in current_items.iter().enumerate().take(old_end).skip(start) {
-        if let Some(bounds) = scene_display_item_bounds(item, frame_view) {
-            dirty.push(dirty_region_through_plan(
-                current_items,
-                index,
-                bounds,
-                frame_view,
-                current_plan,
-            ));
+    if !plan_changed && operation.delete_count == 1 && operation.insert_items.len() == 1 {
+        let old = &current_items[start];
+        let new = &next_items[start];
+        let propagate =
+            |delta| dirty_region_through_plan(next_items, start, delta, frame_view, next_plan);
+        if let Some(deltas) = pressure_geometry_dirty_regions(old, new, frame_view) {
+            patch.dirty_regions = finalize_sparse_dirty_regions(
+                deltas.into_iter().map(propagate).collect(),
+                frame_view.surface,
+            );
+            return (patch, revision);
+        }
+        if let Some(delta) = path_geometry_dirty_region(old, new, frame_view)
+            .or_else(|| pen_filter_tail_dirty_region(old, new, frame_view))
+        {
+            patch.dirty_regions =
+                finalize_dirty_regions(vec![propagate(delta)], frame_view.surface);
+            return (patch, revision);
         }
     }
-    for (index, item) in next_items.iter().enumerate().take(new_end).skip(start) {
-        if let Some(bounds) = scene_display_item_bounds(item, frame_view) {
-            dirty.push(dirty_region_through_plan(
-                next_items, index, bounds, frame_view, next_plan,
-            ));
+    for (items, plan, count) in [
+        (current_items, current_plan, operation.delete_count as usize),
+        (next_items, next_plan, operation.insert_items.len()),
+    ] {
+        for (offset, item) in items[start..start + count].iter().enumerate() {
+            if let Some(bounds) = scene_display_item_bounds(item, frame_view) {
+                dirty.push(dirty_region_through_plan(
+                    items,
+                    start + offset,
+                    bounds,
+                    frame_view,
+                    plan,
+                ));
+            }
         }
     }
     patch.dirty_regions = finalize_dirty_regions(dirty, frame_view.surface);
     (patch, revision)
 }
 
-fn build_layer_patch<T: Clone + PartialEq>(
+fn build_overlay_layer_patch(
+    current_items: &[OverlayDisplayItem],
+    current_revision: u64,
+    next_items: &[OverlayDisplayItem],
+    frame_view: FrameView,
+    force_reset: bool,
+    force_full_dirty: bool,
+) -> (LayerPatch<OverlayDisplayItem>, u64) {
+    let mut patch = diff_layer(
+        current_items,
+        current_revision,
+        next_items,
+        frame_view,
+        force_reset,
+        force_full_dirty,
+    );
+    if !force_reset
+        && !force_full_dirty
+        && let [op] = patch.ops.as_slice()
+    {
+        let start = op.start as usize;
+        let removed = &current_items[start..start + op.delete_count as usize];
+        let dirty = removed
+            .iter()
+            .chain(&op.insert_items)
+            .filter_map(|item| overlay_display_item_bounds(item, frame_view))
+            .collect();
+        patch.dirty_regions = finalize_dirty_regions(dirty, frame_view.surface);
+    }
+    let revision = patch.revision;
+    (patch, revision)
+}
+
+/// Compute the single replacement range shared by scene and overlay patches. Only
+/// resets and frame changes have uniform damage. Each layer computes its own incremental
+/// damage once, while it still has access to both sides of the edit.
+fn diff_layer<T: Clone + PartialEq>(
     current_items: &[T],
     current_revision: u64,
     next_items: &[T],
     frame_view: FrameView,
     force_reset: bool,
     force_full_dirty: bool,
-    bounds_fn: impl Fn(&T, FrameView) -> Option<DirtyRegion>,
-) -> (LayerPatch<T>, u64) {
-    if force_reset {
-        let revision = current_revision.wrapping_add(1);
-        return (
-            LayerPatch {
-                base_revision: current_revision,
-                revision,
-                reset: true,
-                ops: vec![ReplaceRangeOp {
-                    start: 0,
-                    delete_count: current_items.len() as u32,
-                    insert_items: next_items.to_vec(),
-                }],
-                dirty_regions: full_surface_dirty_region(frame_view.surface),
-            },
-            revision,
-        );
+) -> LayerPatch<T> {
+    let mut patch = noop_layer(current_revision);
+    let prefix = if force_reset {
+        0
+    } else {
+        current_items
+            .iter()
+            .zip(next_items)
+            .take_while(|(left, right)| left == right)
+            .count()
+    };
+    if force_reset || prefix != current_items.len() || prefix != next_items.len() {
+        let suffix = if force_reset {
+            0
+        } else {
+            current_items[prefix..]
+                .iter()
+                .rev()
+                .zip(next_items[prefix..].iter().rev())
+                .take_while(|(left, right)| left == right)
+                .count()
+        };
+        patch.reset = force_reset;
+        patch.ops.push(ReplaceRangeOp {
+            start: prefix as u32,
+            delete_count: (current_items.len() - prefix - suffix) as u32,
+            insert_items: next_items[prefix..next_items.len() - suffix].to_vec(),
+        });
     }
-
-    if current_items == next_items && !force_full_dirty {
-        return (noop_layer(current_revision), current_revision);
+    if force_reset || force_full_dirty {
+        patch.dirty_regions = full_surface_dirty_region(frame_view.surface);
     }
-
-    let revision = current_revision.wrapping_add(1);
-    if current_items == next_items {
-        return (
-            LayerPatch {
-                base_revision: current_revision,
-                revision,
-                reset: false,
-                ops: Vec::new(),
-                dirty_regions: full_surface_dirty_region(frame_view.surface),
-            },
-            revision,
-        );
+    if force_full_dirty || !patch.ops.is_empty() {
+        patch.revision = current_revision.wrapping_add(1);
     }
-    let prefix = current_items
-        .iter()
-        .zip(next_items.iter())
-        .take_while(|(left, right)| left == right)
-        .count();
-    let max_suffix = current_items
-        .len()
-        .min(next_items.len())
-        .saturating_sub(prefix);
-    let suffix = current_items[prefix..]
-        .iter()
-        .rev()
-        .zip(next_items[prefix..].iter().rev())
-        .take(max_suffix)
-        .take_while(|(left, right)| left == right)
-        .count();
-
-    let current_end = current_items.len().saturating_sub(suffix);
-    let next_end = next_items.len().saturating_sub(suffix);
-    let mut dirty = Vec::new();
-    for item in &current_items[prefix..current_end] {
-        if let Some(bounds) = bounds_fn(item, frame_view) {
-            dirty.push(bounds);
-        }
-    }
-    for item in &next_items[prefix..next_end] {
-        if let Some(bounds) = bounds_fn(item, frame_view) {
-            dirty.push(bounds);
-        }
-    }
-
-    (
-        LayerPatch {
-            base_revision: current_revision,
-            revision,
-            reset: false,
-            ops: vec![ReplaceRangeOp {
-                start: prefix as u32,
-                delete_count: (current_end - prefix) as u32,
-                insert_items: next_items[prefix..next_end].to_vec(),
-            }],
-            dirty_regions: if force_full_dirty {
-                full_surface_dirty_region(frame_view.surface)
-            } else {
-                finalize_dirty_regions(dirty, frame_view.surface)
-            },
-        },
-        revision,
-    )
+    patch
 }
 
 /// Uncropped Smart Erase presentation for asynchronous computation and export snapshots.
@@ -2286,7 +2230,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_above_pen_append_expands_the_tail_delta_without_touching_prefix() {
+    fn only_later_source_passes_expand_the_pen_tail_delta() {
         let old_pen = pen_filter_display(vec![[-400.0, 0.0], [0.0, 0.0]], 1.0);
         let new_pen = pen_filter_display(vec![[-400.0, 0.0], [0.0, 0.0], [20.0, 0.0]], 1.0);
         let above = SceneDisplayItem::Filter(snow_draw_engine_display::FilterDisplayItem {
@@ -2305,10 +2249,22 @@ mod tests {
             opacity: 1.0,
             ..snow_draw_engine_display::FilterDisplayItem::default()
         });
-        let (patch, _) = build_scene_layer_patch(
-            &[old_pen, above.clone()],
+        let delta = pen_filter_tail_dirty_region(&old_pen, &new_pen, frame_view()).unwrap();
+        let (siblings, _) = build_scene_layer_patch(
+            &[old_pen.clone(), above.clone()],
             4,
-            &[new_pen, above],
+            &[new_pen.clone(), above.clone()],
+            frame_view(),
+            false,
+            false,
+        );
+        assert_eq!(siblings.dirty_regions, [delta]);
+
+        let separator = SceneDisplayItem::Rectangle(RectangleDisplayItem::default());
+        let (patch, _) = build_scene_layer_patch(
+            &[old_pen, separator.clone(), above.clone()],
+            4,
+            &[new_pen, separator, above],
             frame_view(),
             false,
             false,
@@ -3189,27 +3145,43 @@ mod tests {
         let filter = SceneDisplayItem::Filter(snow_draw_engine_display::FilterDisplayItem {
             center_x: 0.0,
             center_y: 0.0,
-            width: 100.0,
-            height: 100.0,
+            width: 500.0,
+            height: 500.0,
             filter: snow_draw_engine_display::FilterRenderSpec::resolve(
                 snow_draw_engine_display::DisplayFilterType::GaussianBlur,
-                1.0,
+                0.936,
             ),
             opacity: 1.0,
             ..snow_draw_engine_display::FilterDisplayItem::default()
         });
         let base = scene_display_item_bounds(&rectangle, frame).unwrap();
-        let affected = dirty_region_through_filters(&[rectangle, filter], 0, base, frame);
+        let with_rectangle = [rectangle, filter];
+        let affected = dirty_region_through_filters(&with_rectangle, 0, base, frame);
 
-        assert!(affected.min_x < base.min_x);
-        assert!(affected.min_y < base.min_y);
-        assert!(affected.max_x > base.max_x);
-        assert!(affected.max_y > base.max_y);
+        // At unit DPR this kernel uses two box radii and two sampling margins
+        // on a 32-pixel grid. Its full support exceeds the nominal three sigma.
+        let support = 4.0 * 32.0;
+        assert!(affected.min_x <= base.min_x - support);
+        assert!(affected.min_y <= base.min_y - support);
+        assert!(affected.max_x >= base.max_x + support);
+        assert!(affected.max_y >= base.max_y + support);
+        assert!(affected.max_x < 750.0);
+
+        // Insertion and removal shift the run's start without changing its membership.
+        let without_rectangle = &with_rectangle[1..];
+        for (old, new) in [
+            (&with_rectangle[..], without_rectangle),
+            (without_rectangle, &with_rectangle[..]),
+        ] {
+            let (patch, _) = build_scene_layer_patch(old, 1, new, frame, false, false);
+            assert_eq!(patch.dirty_regions, [affected]);
+        }
     }
 
     #[test]
-    fn emboss_above_changed_content_expands_its_dirty_region_by_one_pixel() {
-        let frame = frame_view();
+    fn emboss_damage_includes_device_pixel_rounding_at_reduced_zoom() {
+        let mut frame = frame_view();
+        frame.camera.zoom = 0.25;
         let rectangle = SceneDisplayItem::Rectangle(RectangleDisplayItem {
             center_x: 0.0,
             center_y: 0.0,
@@ -3232,7 +3204,7 @@ mod tests {
         });
         let base = scene_display_item_bounds(&rectangle, frame).unwrap();
         let affected = dirty_region_through_filters(&[rectangle, filter], 0, base, frame);
-        let radius = frame.camera.zoom;
+        let radius = frame.camera.zoom + 1.0;
 
         assert_eq!(affected.min_x, base.min_x - radius);
         assert_eq!(affected.min_y, base.min_y - radius);

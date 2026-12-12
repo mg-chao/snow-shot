@@ -7,6 +7,7 @@
 #include "snow_canvas_cursor_controller.h"
 #include "snow_canvas_changed_viewports.h"
 #include "snow_canvas_compositor.h"
+#include "snow_canvas_damage.h"
 #include "snow_canvas_display_cache.h"
 #include "snow_canvas_event_flow.h"
 #include "snow_canvas_input_adapter.h"
@@ -128,63 +129,6 @@ bool hasFilter(const SnowCanvasSceneItem* sceneItems, std::uint32_t sceneItemCou
         if (sceneItems[index].kind == SNOW_SCENE_DISPLAY_ITEM_FILTER) {
             return true;
         }
-    }
-    return false;
-}
-
-struct BaseImageSamplingFootprint {
-    QRectF canvasRect;
-    QRectF coverage;
-    QSize pixelSize;
-};
-
-std::vector<BaseImageSamplingFootprint>
-baseImageSamplingFootprints(const QList<SnowCanvasBaseImageSource>& sources) {
-    std::vector<BaseImageSamplingFootprint> footprints;
-    footprints.reserve(static_cast<std::size_t>(sources.size()));
-    for (const auto& source : sources) {
-        if (!source.image.isNull())
-            footprints.push_back({source.canvasRect, source.coverage, source.image.size()});
-    }
-    return footprints;
-}
-
-bool magnifierSamplesDamage(const SnowCanvasSceneItem& item,
-                            const snow_canvas_render_geometry::ViewProjection& projection,
-                            const std::vector<BaseImageSamplingFootprint>& footprints,
-                            const QRegion& damage) {
-    const auto& geometry = item.magnifier;
-    const QRectF sourceBounds = snow_canvas_render_geometry::rotatedRectBounds(
-        snow_canvas_render_geometry::canvasToView(projection, geometry.source_center_x,
-                                                  geometry.source_center_y),
-        geometry.source_width * projection.cameraZoom,
-        geometry.source_height * projection.cameraZoom, item.rotation, 0.0);
-    for (const auto& footprint : footprints) {
-        const QRectF& source = footprint.canvasRect;
-        if (!source.isValid() || !std::isfinite(source.x()) || !std::isfinite(source.y()) ||
-            !std::isfinite(source.width()) || !std::isfinite(source.height()) ||
-            !std::isfinite(footprint.coverage.x()) || !std::isfinite(footprint.coverage.y()) ||
-            !std::isfinite(footprint.coverage.width()) ||
-            !std::isfinite(footprint.coverage.height()) || footprint.pixelSize.isEmpty())
-            continue;
-        const QRectF coverage =
-            footprint.coverage.isEmpty() ? source : source.intersected(footprint.coverage);
-        const QRectF coverageBounds(
-            snow_canvas_render_geometry::canvasToView(projection, coverage.left(), coverage.top()),
-            snow_canvas_render_geometry::canvasToView(projection, coverage.right(),
-                                                      coverage.bottom()));
-        const QRectF sampledBounds = sourceBounds.intersected(coverageBounds);
-        if (sampledBounds.isEmpty())
-            continue;
-        // Bilinear enlargement can read a neighboring original pixel outside the outline.
-        // Its support scales with source density and camera zoom, independently of the lens.
-        const double pixelWidth =
-            source.width() * projection.cameraZoom / footprint.pixelSize.width();
-        const double pixelHeight =
-            source.height() * projection.cameraZoom / footprint.pixelSize.height();
-        if (damage.intersects(snow_canvas_render_geometry::alignedRectForBounds(
-                sampledBounds.adjusted(-pixelWidth, -pixelHeight, pixelWidth, pixelHeight))))
-            return true;
     }
     return false;
 }
@@ -626,7 +570,10 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     QRegion spotlightViewRenderRegion() const;
     bool watermarkEffectivelyVisible() const;
     bool spotlightEffectivelyVisible() const;
-    QRegion repaintRegionForBackdropChange(const QRegion& damage);
+    SnowCanvasReferenceScene::SyncResult syncReferenceScene();
+    QRegion
+    repaintRegionForBackdropChange(const QRegion& damage,
+                                   const snow_canvas_damage::ImageFootprints& originals = {});
     SnowCanvasCustomRenderer* customRenderer() const;
     void setCustomRenderer(SnowCanvasCustomRenderer* renderer);
     QTransform canvasToViewTransform() const;
@@ -778,7 +725,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     QElapsedTimer tabletMouseSuppressionClock;
     SnowCanvasTool requestedCanvasTool = SnowCanvasTool::Select;
     SnowCanvasCustomRenderer* installedCustomRenderer = nullptr;
-    std::vector<BaseImageSamplingFootprint> paintedBaseImageSamplingFootprints;
+    snow_canvas_damage::ImageFootprints paintedBaseImageSamplingFootprints;
     std::optional<SnowCanvasSnapGuideTargets> snapGuideTargets;
     std::optional<QRectF> configuredWatermarkRenderArea;
     std::optional<QRectF> configuredSpotlightRenderArea;
@@ -997,11 +944,8 @@ void SnowCanvasWidget::Impl::refineText() {
     const QRegion area(view.mapRect(bounds).adjusted(-2, -2, 2, 2).toAlignedRect());
     const auto dpr = widget.devicePixelRatioF();
     const auto& cache = displayState.displayCache();
-    auto damage = snow_canvas_renderer::sceneDamageThroughFilters(cache.executionPlan(dpr), area);
-    if (referenceScene.viewportId()) {
-        referenceScene.invalidateCanvasRegion(bounds);
-        damage += referenceScene.backdropDamage(area, view);
-    }
+    auto damage = snow_canvas_damage::backdropDamage(cache, dpr, area);
+    damage += referenceScene.invalidateCanvasRegion(bounds, view);
     damage &= widget.rect();
     snow_canvas_filter_tile_cache::invalidateRegion(&widget, damage, dpr);
     widget.update(damage);
@@ -2127,19 +2071,26 @@ QRegion SnowCanvasWidget::repaintRegionForBackdropChange(const QRegion& damage) 
     return m_impl->repaintRegionForBackdropChange(damage);
 }
 
-QRegion SnowCanvasWidget::Impl::repaintRegionForBackdropChange(const QRegion& damage) {
+SnowCanvasReferenceScene::SyncResult SnowCanvasWidget::Impl::syncReferenceScene() {
+    if (installedCustomRenderer != nullptr) {
+        if (const auto reference = installedCustomRenderer->filterRenderReference())
+            return referenceScene.sync(runtimeBinding.engine(), *reference,
+                                       canvasToViewTransform());
+    }
+    return {};
+}
+
+QRegion SnowCanvasWidget::Impl::repaintRegionForBackdropChange(
+    const QRegion& damage, const snow_canvas_damage::ImageFootprints& originals) {
     if (damage.isEmpty())
         return {};
-    const auto& cache = displayState.displayCache();
-    const auto reference = installedCustomRenderer != nullptr
-                               ? installedCustomRenderer->filterRenderReference()
-                               : std::nullopt;
-    const auto affected =
-        reference.has_value() && referenceScene.sync(runtimeBinding.engine(), *reference)
-            ? referenceScene.backdropDamage(damage, ::canvasToViewTransform(cache.sceneInfo()))
-            : snow_canvas_renderer::sceneDamageThroughFilters(
-                  cache.executionPlan(widget.devicePixelRatioF()), damage);
-    return affected.intersected(widget.rect());
+    auto sync = syncReferenceScene();
+    sync.viewDamage +=
+        sync.active
+            ? referenceScene.backdropDamage(damage, canvasToViewTransform(), originals)
+            : snow_canvas_damage::backdropDamage(displayState.displayCache(),
+                                                 widget.devicePixelRatioF(), damage, originals);
+    return sync.viewDamage.intersected(widget.rect());
 }
 
 void SnowCanvasWidget::Impl::setDecorationRenderAreas(
@@ -3101,17 +3052,12 @@ void SnowCanvasWidget::Impl::syncAfterEngineMutation(bool emitSignals) {
                                                     cache.sceneDirtyRectCount(), widget.rect()),
             widget.devicePixelRatioF());
     }
-    QRegion repaint = result.repaintRegion;
-    const auto reference = installedCustomRenderer != nullptr
-                               ? installedCustomRenderer->filterRenderReference()
-                               : std::nullopt;
-    if (reference.has_value() && referenceScene.sync(runtimeBinding.engine(), *reference)) {
-        // The fixed grid may contain changed cutouts culled from the live viewport.
-        repaint += referenceScene.spotlightDamage(::canvasToViewTransform(cache.sceneInfo()))
-                       .intersected(widget.rect());
-    } else if (!cache.spotlightDamage().isEmpty()) {
-        repaint += snow_canvas_renderer::sceneDamageThroughFilters(
-                       cache.executionPlan(widget.devicePixelRatioF()), cache.spotlightDamage())
+    // The live viewport owns overlays even when the reference image supplies the scene.
+    const auto reference = syncReferenceScene();
+    QRegion repaint = result.repaintRegion + reference.viewDamage;
+    if (!reference.active && !cache.spotlightDamage().isEmpty()) {
+        repaint += snow_canvas_damage::backdropDamage(cache, widget.devicePixelRatioF(),
+                                                      cache.spotlightDamage())
                        .intersected(widget.rect());
     }
     if (result.shouldEmitStateSignals && !publishPendingStateChanges()) {
@@ -3546,7 +3492,8 @@ bool SnowCanvasWidget::Impl::paint(QPainter& painter, const QRegion& exposedRegi
         const QList<SnowCanvasBaseImageSource> baseImageSources =
             installedCustomRenderer != nullptr ? installedCustomRenderer->baseImageSources()
                                                : QList<SnowCanvasBaseImageSource>{};
-        paintedBaseImageSamplingFootprints = baseImageSamplingFootprints(baseImageSources);
+        paintedBaseImageSamplingFootprints =
+            snow_canvas_damage::baseImageSamplingFootprints(baseImageSources);
         const auto reference = installedCustomRenderer != nullptr
                                    ? installedCustomRenderer->filterRenderReference()
                                    : std::nullopt;
@@ -5191,29 +5138,14 @@ void SnowCanvasWidget::Impl::updateBaseImageContent(const QRegion& damage) {
         widget.update();
         return;
     }
-    std::vector<snow_canvas_renderer::SceneItemDamage> itemDamage;
-    const auto& cache = displayState.displayCache();
-    const auto& info = cache.sceneInfo();
-    const auto projection = snow_canvas_render_geometry::sceneProjection(info);
-    const auto currentFootprints = baseImageSamplingFootprints(
-        installedCustomRenderer != nullptr ? installedCustomRenderer->baseImageSources()
-                                           : QList<SnowCanvasBaseImageSource>{});
-    const auto& plan = cache.executionPlan(widget.devicePixelRatioF());
-    for (std::uint32_t index = 0; index < cache.sceneItemCount(); ++index) {
-        const auto& item = cache.sceneItems()[index];
-        if (item.kind == SNOW_SCENE_DISPLAY_ITEM_MAGNIFIER) {
-            // Lenses sample pristine originals, never another lens or an earlier filter.
-            // Keep the previous footprint for removal/replacement until the next paint.
-            if (magnifierSamplesDamage(item, projection, currentFootprints, damage) ||
-                magnifierSamplesDamage(item, projection, paintedBaseImageSamplingFootprints,
-                                       damage))
-                itemDamage.push_back(
-                    {index,
-                     QRegion(snow_canvas_render_geometry::alignedRectForBounds(item.viewBounds))});
-        }
+    // A removed or replaced layer can have a different sampling footprint.
+    auto originals = paintedBaseImageSamplingFootprints;
+    if (installedCustomRenderer != nullptr) {
+        const auto current = snow_canvas_damage::baseImageSamplingFootprints(
+            installedCustomRenderer->baseImageSources());
+        originals.insert(originals.end(), current.begin(), current.end());
     }
-    const auto repaint = snow_canvas_renderer::sceneDamageThroughFilters(plan, damage, itemDamage);
-    widget.update(repaint.intersected(widget.rect()));
+    widget.update(repaintRegionForBackdropChange(damage, originals));
 }
 
 void SnowCanvasWidget::setContentClip(std::optional<QRectF> canvasRect) {
