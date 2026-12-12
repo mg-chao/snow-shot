@@ -15,7 +15,7 @@
 #include "snow_shot/presentation/windowcloseshortcut.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "../services/imageimportsourcereader_p.h"
 #include "icon_renderer.h"
 #include "widgets/button.h"

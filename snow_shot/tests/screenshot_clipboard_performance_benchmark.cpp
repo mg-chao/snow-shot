@@ -4,7 +4,7 @@
 #include "snow_shot/presentation/screenshotexportservice.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include "../src/presentation/services/screenshotclipboardperfinstrumentation.h"
 
 #include <QApplication>

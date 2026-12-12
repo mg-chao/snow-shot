@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTTEXTANNOTATION_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTEXTANNOTATION_H
 
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include <QByteArray>
 #include <QColor>
 #include <QVector>

@@ -7,7 +7,7 @@
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/screenshotmessageservice.h"
 #include "snow_shot/presentation/components/windowconfirmation.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "snow_shot/presentation/screenshotcontentdrop.h"
 #include "snow_shot/shortcuts/shortcutbinding.h"
@@ -96,7 +96,7 @@
 #include "snow_shot/presentation/screenshotanimationplayback.h"
 #include "snow_shot/storage/settingsadapters.h"
 
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 
 #include "antd_icons.h"
 #include "theme/theme_manager.h"

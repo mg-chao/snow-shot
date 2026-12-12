@@ -2,8 +2,8 @@
 #pragma once
 #include "snow_shot/presentation/imageeditingdocument.h"
 #include "snow_shot/presentation/imageeditingmode.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
-#include "snow_draw_engine_qt/snow_canvas_custom_renderer.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_custom_renderer.h"
 #include <optional>
 
 class CanvasStatusReadout;

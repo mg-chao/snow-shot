@@ -1,7 +1,7 @@
 # Pixel buffer storage
 
 This Apache-2.0, header-only implementation supplies private storage to Snow Image,
-Snow Draw Engine Qt, and the Snow Shot codec bridge. It has no third-party or
+Snow Draw Qt, and the Snow Shot codec bridge. It has no third-party or
 runtime library dependency. Include `cmake/SnowPixelBuffer.cmake` and use the
 `snow_pixel_buffer` build-interface target; installed library APIs do not expose it.
 

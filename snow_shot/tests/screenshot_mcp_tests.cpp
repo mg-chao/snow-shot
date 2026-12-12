@@ -9,8 +9,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QMimeData>
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QCryptographicHash>

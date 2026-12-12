@@ -5,8 +5,8 @@
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
-#include "snow_draw_engine_qt/snow_canvas_export_types.h"
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_export_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include <QImage>
 #include <memory>
 

@@ -10,7 +10,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECTS = ('snow_image', 'ant_design_qt', 'snow-crates',
-            'snow_draw_engine_qt', 'snow_rust_ffi')
+            'snow-draw-engine', 'snow_draw_qt', 'snow_rust_ffi')
 
 
 class LicenseBundle(unittest.TestCase):

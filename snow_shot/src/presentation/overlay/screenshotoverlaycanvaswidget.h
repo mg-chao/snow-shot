@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTOVERLAYCANVASWIDGET_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTOVERLAYCANVASWIDGET_H
 
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 
 class QPaintEvent;
 class SnowCanvasRuntime;

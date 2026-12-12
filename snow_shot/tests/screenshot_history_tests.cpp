@@ -29,9 +29,9 @@
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/settingsadapters.h"
 
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_path_geometry.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_path_geometry.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "widgets/modal.h"
 
 #include <QApplication>

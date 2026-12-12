@@ -1,10 +1,10 @@
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/mainwindowskincontroller.h"
 #include "snow_shot/runtime/runtimeactivitytracker.h"
 
 #include "snow_shot/storage/applicationstorage.h"
 #include "snowimageqtcodec.h"
-#include "snow_draw_engine_qt/snow_canvas_region_filter.h"
+#include "snow_draw_qt/snow_canvas_region_filter.h"
 
 #include <QCoreApplication>
 #include <QDir>

@@ -96,7 +96,7 @@ function(snow_shot_add_translations target)
     )
     qt_add_lupdate(
         SOURCE_TARGETS
-            snow_draw_engine_qt_canvas
+            snow_draw_qt
             snow_shot_canvas_status_readout
             snow_shot_login_item
             snow_shot_administrator

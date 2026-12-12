@@ -1,9 +1,9 @@
 #pragma once
 
 #include "snow_shot/presentation/screenshotresultcompositor.h"
-#include "snow_draw_engine_qt/snow_canvas_export_types.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
-#include "snow_draw_engine_qt/snow_canvas_region_filter.h"
+#include "snow_draw_qt/snow_canvas_export_types.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_region_filter.h"
 
 #include <QColorSpace>
 #include <QPainter>

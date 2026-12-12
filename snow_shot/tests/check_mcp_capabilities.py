@@ -55,8 +55,8 @@ def check_surface_contracts(matrix):
         "settings_action_bindings": ("include/snow_shot/presentation/settings/settingscatalog.h", "SettingsActionBinding"),
         "settings_custom_renderers": ("include/snow_shot/presentation/settings/settingscatalog.h", "SettingsCustomRenderer"),
         "settings_shortcut_adjustments": ("include/snow_shot/presentation/settings/settingscatalog.h", "SettingsShortcutAdjustment"),
-        "canvas_tools": ("../snow_draw_engine_qt/include/snow_draw_engine_qt/snow_canvas_types.h", "SnowCanvasTool"),
-        "canvas_style_sources": ("../snow_draw_engine_qt/include/snow_draw_engine_qt/snow_canvas_types.h", "SnowCanvasStyleToolbarSource"),
+        "canvas_tools": ("../snow_draw_qt/include/snow_draw_qt/snow_canvas_types.h", "SnowCanvasTool"),
+        "canvas_style_sources": ("../snow_draw_qt/include/snow_draw_qt/snow_canvas_types.h", "SnowCanvasStyleToolbarSource"),
     }
     coverage = matrix["surface_contracts"]
     for name, (path, enum) in sources.items():
@@ -92,7 +92,7 @@ def check_surface_contracts(matrix):
 def check_angle_contracts(matrix):
     """Check angle coverage without accepting or changing other catalog snapshots."""
     coverage = matrix["surface_contracts"]
-    qt_types = read("../snow_draw_engine_qt/include/snow_draw_engine_qt/snow_canvas_types.h")
+    qt_types = read("../snow_draw_qt/include/snow_draw_qt/snow_canvas_types.h")
     schemas = read("rust/snow-shot-mcp/src/schemas.rs")
     domains = read("rust/snow-shot-mcp/src/domain_schemas.rs")
     assert "Angle" in enum_members(qt_types, "SnowCanvasTool"), "Qt has no Angle tool"
@@ -152,7 +152,7 @@ def check_angle_contracts(matrix):
 
 
 def check_magnifier_contracts(matrix):
-    qt_types = read("../snow_draw_engine_qt/include/snow_draw_engine_qt/snow_canvas_types.h")
+    qt_types = read("../snow_draw_qt/include/snow_draw_qt/snow_canvas_types.h")
     schemas = read("rust/snow-shot-mcp/src/schemas.rs")
     domains = read("rust/snow-shot-mcp/src/domain_schemas.rs")
     assert "Magnifier" in enum_members(qt_types, "SnowCanvasTool")
@@ -192,7 +192,7 @@ def check_magnifier_contracts(matrix):
 
 
 def check_speech_bubble_contracts(matrix):
-    qt_types = read("../snow_draw_engine_qt/include/snow_draw_engine_qt/snow_canvas_types.h")
+    qt_types = read("../snow_draw_qt/include/snow_draw_qt/snow_canvas_types.h")
     schemas = read("rust/snow-shot-mcp/src/schemas.rs")
     domains = read("rust/snow-shot-mcp/src/domain_schemas.rs")
     assert "SpeechBubble" in enum_members(qt_types, "SnowCanvasTool")

@@ -26,7 +26,7 @@ function(snow_write_license_bundle)
     foreach(_name IN ITEMS LICENSE COPYRIGHT THIRD_PARTY_NOTICES.md)
         _snow_append_license_notice("${NOTICES_SOURCE_DIRECTORY}/${_name}" "${_name}")
     endforeach()
-    foreach(_project IN ITEMS snow_image ant_design_qt snow-crates snow_draw_engine_qt snow_rust_ffi)
+    foreach(_project IN ITEMS snow_image ant_design_qt snow-crates snow-draw-engine snow_draw_qt snow_rust_ffi)
         string(REPLACE "_" "-" _label "${_project}")
         foreach(_name IN ITEMS LICENSE COPYRIGHT)
             _snow_append_license_notice("${NOTICES_SOURCE_DIRECTORY}/../${_project}/${_name}"

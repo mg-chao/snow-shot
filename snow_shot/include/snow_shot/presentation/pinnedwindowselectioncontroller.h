@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_PINNEDWINDOWSELECTIONCONTROLLER_H
 #define SNOW_SHOT_PRESENTATION_PINNEDWINDOWSELECTIONCONTROLLER_H
 
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include "snow_shot/storage/storageresult.h"
 #include "snow_shot/presentation/screenshotpinnedimagesnapshot.h"
 

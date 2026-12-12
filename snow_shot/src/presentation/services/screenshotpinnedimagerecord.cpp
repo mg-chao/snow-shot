@@ -8,8 +8,8 @@
 #include "snow_shot/presentation/screenshotocrlayout.h"
 #include "snow_shot/presentation/screenshotrecognitionimage.h"
 #include "snow_shot/presentation/screenshottextannotationgeometry.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 #include <QCoreApplication>
 #include <QTextDocument>
 #include <limits>
