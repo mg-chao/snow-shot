@@ -470,7 +470,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void confirmPendingMouseDrag();
     void cancelCropInteraction();
     bool cancelMouseOperation();
-    void finishMouseDrag(bool cancel);
+    void finishMouseDrag(const QMouseEvent* release);
     bool startMouseDrag(const MouseStroke& stroke, bool released, bool spontaneous);
     void updateCropPan(const QRectF& original, const QPointF& nativeDelta);
     void executeMouseClick(snow_shot::mouse::Action action, const QPoint& global);
@@ -879,7 +879,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool cursorMovementEnabled() const;
     bool moveCursorOnePixel(const QPoint& direction);
     bool startWindowMove(std::optional<QPoint> nativePress = {});
-    void finishWindowMove(bool cancel = false);
+    void finishWindowMove(bool cancel = false,
+                          Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers());
     void beginWindowShake(const QPointF& pointer, bool physical);
     void sampleWindowShake(const QPointF& pointer);
     void updateWindowShake(const QPointF& pointer, qint64 timeMs);
@@ -900,7 +901,8 @@ class ScreenshotPinnedWindow final : public QWidget {
     updateWindowDragCursor(const QPointF& position,
                            Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers());
     void setWindowDragCursor(Qt::CursorShape shape);
-    void clearWindowDragCursor();
+    void clearWindowDragCursor(std::optional<QPointF> hover = {});
+    [[nodiscard]] QPointF localCursorPosition() const;
     bool nativeTrackSizeConstraintsEnabled() const;
     bool interactiveResizingEnabled() const;
     QPointF windowPositionForEvent(QObject* watched, const QPointF& position) const;
@@ -913,8 +915,7 @@ class ScreenshotPinnedWindow final : public QWidget {
 
     void reconcilePlatformEnvironment(bool layoutChanged = false);
     bool handleExportDrag(QObject* watched, QEvent* event);
-    bool exportDragEnabledAt(const QPointF& position,
-                             Qt::KeyboardModifiers modifiers = Qt::NoModifier) const;
+    bool exportDragEnabledAt(const QPointF& position, Qt::MouseButton button) const;
     void beginExportDrag(ExportOptions options);
     void cancelExportDrag();
     std::unique_ptr<ScreenshotPinnedDragExport> m_dragExport;
@@ -1214,6 +1215,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     bool m_windowDragActive = false;
     bool m_auxiliaryWindowInteractionActive = false;
     bool m_windowDragCursorSet = false;
+    bool m_deferCursorUpdate = false;
     QPointer<QScreen> m_clickThroughScreen;
     QMetaObject::Connection m_clickThroughScreenGeometryConnection;
     QMetaObject::Connection m_clickThroughScreenDpiConnection;

@@ -147,12 +147,17 @@ void ScreenshotPinnedWindow::endWindowShake(bool cancel) {
 }
 
 bool ScreenshotPinnedWindow::exportDragEnabledAt(const QPointF& position,
-                                                 Qt::KeyboardModifiers modifiers) const {
+                                                 Qt::MouseButton button) const {
     if (isLiveWindow())
         return false;
+    // The formatted text item accepts only left-button presses for selection.
+    if (button == Qt::LeftButton && m_hiddenTextSelection && m_hiddenTextSelectionFormatted &&
+        m_recognitionContent &&
+        m_recognitionContent->textHitAt(m_recognitionContent->mapFrom(this, position)) ==
+            ScreenshotRecognitionWindow::TextHit::Text)
+        return false;
     return m_presented && !m_closing && !m_clickThroughActive && !m_geometryAnimating &&
-           !m_interactionPlacement && !m_windowDragActive && !m_ocrMode &&
-           !(m_hiddenTextSelection && modifiers.testFlag(Qt::AltModifier)) && m_canvas &&
+           !m_interactionPlacement && !m_windowDragActive && !m_ocrMode && m_canvas &&
            containsContentPosition(position) && !isControlsPanelPosition(position.toPoint()) &&
            (!interactiveResizingEnabled() || !resizeHandleAt(position));
 }
@@ -620,7 +625,8 @@ void ScreenshotPinnedWindow::executeMouseClick(snow_shot::mouse::Action action,
 void ScreenshotPinnedWindow::updateWindowDragCursor(const QPointF& local,
                                                     Qt::KeyboardModifiers keys) {
     using namespace snow_shot::mouse;
-    if (!m_presented || m_closing || m_selectionGeometryActive || m_interactionPlacement)
+    if (!m_presented || m_closing || m_deferCursorUpdate || m_selectionGeometryActive ||
+        m_interactionPlacement)
         return;
     if (m_windowDragActive) {
         setWindowDragCursor(Qt::ClosedHandCursor);
@@ -641,7 +647,7 @@ void ScreenshotPinnedWindow::updateWindowDragCursor(const QPointF& local,
             return;
         }
     }
-    clearWindowDragCursor();
+    clearWindowDragCursor(local);
 }
 
 bool ScreenshotPinnedWindow::startMouseDrag(const MouseStroke& stroke, bool released,
@@ -688,10 +694,11 @@ bool ScreenshotPinnedWindow::startMouseDrag(const MouseStroke& stroke, bool rele
     }
 }
 
-void ScreenshotPinnedWindow::finishMouseDrag(bool cancel) {
+void ScreenshotPinnedWindow::finishMouseDrag(const QMouseEvent* release) {
     auto stroke = std::exchange(m_mouseStroke, std::nullopt);
     if (!stroke || !stroke->started)
         return;
+    const bool cancel = !release;
     using enum snow_shot::mouse::Action;
     if (stroke->press.drag == PanCrop) {
         if (cancel)
@@ -701,17 +708,26 @@ void ScreenshotPinnedWindow::finishMouseDrag(bool cancel) {
             schedulePersistence();
     } else if (stroke->press.drag == Crop) {
         endCropSelection(cancel);
-    } else if (m_selectionGeometryActive && m_selectionController) {
-        m_selectionController->endGeometry(cancel);
-    } else if (m_interactionPlacement) {
-        endControlledInteraction(cancel);
+    } else {
+        // Only the owner of a released move keeps the closed hand while geometry
+        // settles. Releasing the grab can synchronously deliver leave and hit-test events.
+        const bool moved = release && m_windowDragActive && !m_clickThroughActive && !m_closing;
+        {
+            const QScopedValueRollback<bool> defer(m_deferCursorUpdate, moved);
+            if (m_selectionGeometryActive && m_selectionController)
+                m_selectionController->endGeometry(cancel);
+            else if (m_interactionPlacement)
+                endControlledInteraction(cancel);
+        }
+        if (moved)
+            updateWindowDragCursor(mapFromGlobal(release->globalPosition()), release->modifiers());
     }
 }
 
 bool ScreenshotPinnedWindow::cancelMouseOperation() {
     if (!m_mouseStroke || m_startingMouseDrag)
         return false;
-    finishMouseDrag(true);
+    finishMouseDrag(nullptr);
     return true;
 }
 
@@ -783,9 +799,10 @@ bool ScreenshotPinnedWindow::handleMouseOperation(QObject* watched, QEvent* even
         return false;
     auto* mouse = static_cast<QMouseEvent*>(event);
     const auto widget = qobject_cast<QWidget*>(watched);
-    const bool surface =
-        topHandle || watched == this || watched == m_canvas || watched == m_recognitionContent ||
-        (widget && m_recognitionContent && m_recognitionContent->isAncestorOf(widget));
+    const bool recognitionSurface =
+        widget && m_recognitionContent &&
+        (widget == m_recognitionContent || m_recognitionContent->isAncestorOf(widget));
+    const bool surface = topHandle || watched == this || watched == m_canvas || recognitionSurface;
     if (!surface && !m_mouseStroke)
         return false;
     clickSequence.observe(*mouse, topHandle ? *widget : *this);
@@ -798,15 +815,12 @@ bool ScreenshotPinnedWindow::handleMouseOperation(QObject* watched, QEvent* even
     if (m_mouseStroke && (type == QEvent::MouseMove || type == QEvent::MouseButtonRelease))
         return continueMouseOperation(*mouse, local);
     if (type == QEvent::MouseMove) {
-        if (surface && !topHandle && mouse->buttons() == Qt::NoButton) {
-            updateWindowDragCursor(local, mouse->modifiers());
-            // Recognition supplies its own text cursor on glyphs. On movable background the
-            // host owns the hover, including events delivered to a formatted text viewport.
-            if (m_windowDragCursorSet && widget && m_recognitionContent &&
-                (widget == m_recognitionContent || m_recognitionContent->isAncestorOf(widget))) {
-                mouse->accept();
-                return true;
-            }
+        if (topHandle || mouse->buttons() != Qt::NoButton)
+            return false;
+        updateWindowDragCursor(local, mouse->modifiers());
+        if (recognitionSurface && m_windowDragCursorSet) {
+            mouse->accept();
+            return true;
         }
         return false;
     }
@@ -878,7 +892,7 @@ bool ScreenshotPinnedWindow::continueMouseOperation(QMouseEvent& event, const QP
     if (m_mouseStroke && m_mouseStroke->started)
         updateMouseDrag(event, local, release || !wasDrag);
     if (release)
-        finishMouseDrag(false);
+        finishMouseDrag(&event);
     event.accept();
     return true;
 }
@@ -1006,7 +1020,7 @@ bool ScreenshotPinnedWindow::beginMouseOperation(QObject* receiver, QMouseEvent&
     if (topHandle ||
         (geometry && !stroke.resizeHandle &&
          !windowMoveEligibleForPointer(local.toPoint(), semanticKeys)) ||
-        (stroke.press.drag == Action::Export && !exportDragEnabledAt(local, Qt::NoModifier)) ||
+        (stroke.press.drag == Action::Export && !exportDragEnabledAt(local, event.button())) ||
         (stroke.press.drag == Action::Crop && !cropSelectionAllowed()) ||
         (stroke.press.drag == Action::PanCrop && (!m_cropRect || !cropSelectionAllowed())))
         stroke.press.drag.reset();

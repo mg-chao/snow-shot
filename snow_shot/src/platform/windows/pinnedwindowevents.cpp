@@ -123,9 +123,14 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
     Qt::KeyboardModifiers modifiers = Qt::NoModifier;
     const bool isWindowsMessage = eventType == QByteArrayLiteral("windows_generic_MSG") ||
                                   eventType == QByteArrayLiteral("windows_dispatcher_MSG");
-    if (isWindowsMessage && message && static_cast<const MSG*>(message)->message == WM_NCHITTEST) {
-        // Hit testing can precede any key event delivered to this nonactivating
-        // window. Sample the live device state once for every routing policy.
+    const UINT type = isWindowsMessage && message ? static_cast<const MSG*>(message)->message : 0;
+    const bool endingMove =
+        window.m_windowDragActive &&
+        (type == WM_EXITSIZEMOVE || type == WM_CAPTURECHANGED || type == WM_CANCELMODE ||
+         type == WM_LBUTTONUP || type == WM_NCLBUTTONUP);
+    if (type == WM_NCHITTEST || endingMove) {
+        // USER32 can consume key changes during a system move. Resolve release
+        // and hit testing against the same live modifier state.
         if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
             modifiers |= Qt::ControlModifier;
         if (GetAsyncKeyState(VK_MENU) & 0x8000)
@@ -342,7 +347,7 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
             static_cast<void>(window.finishNativeGeometryInteraction());
             window.m_systemSizingActive = false;
             if (window.m_windowDragActive) {
-                window.finishWindowMove(!automaticButtonRelease);
+                window.finishWindowMove(!automaticButtonRelease, modifiers);
             }
             if (window.m_editController != nullptr) {
                 window.m_editController->endTemporaryResizeWindowTool();
@@ -519,7 +524,7 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
             (nativeMessage->message == WM_NCLBUTTONUP || nativeMessage->message == WM_LBUTTONUP)) {
             static_cast<void>(window.finishNativeGeometryInteraction());
             if (nativeMessage->wParam == HTCAPTION || window.m_windowDragActive) {
-                window.finishWindowMove();
+                window.finishWindowMove(false, modifiers);
             }
             if (window.m_editController != nullptr) {
                 window.m_editController->endTemporaryResizeWindowTool();
@@ -603,7 +608,7 @@ bool PinnedWindowWindowsEvents::handle(ScreenshotPinnedWindow& window, const QBy
             static_cast<void>(window.finishNativeGeometryInteraction());
             window.m_systemSizingActive = false;
             if (window.m_windowDragActive) {
-                window.finishWindowMove();
+                window.finishWindowMove(false, modifiers);
             }
             if (window.m_editController != nullptr) {
                 window.m_editController->endTemporaryResizeWindowTool();

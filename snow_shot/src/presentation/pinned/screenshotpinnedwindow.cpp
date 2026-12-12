@@ -2231,6 +2231,10 @@ bool ScreenshotPinnedWindow::event(QEvent* event) {
     if (pointerPresenceChanged && !(event->type() == QEvent::Leave && m_nonClientPointerInside))
         setControlsPointerInside(event->type() != QEvent::Leave &&
                                  event->type() != QEvent::DragLeave);
+    // Qt can send a child leave against the old frame after a move. Only the
+    // top-level leave means the pointer has left the pin.
+    if (event && event->type() == QEvent::Leave && !m_windowDragActive && !m_systemSizingActive)
+        clearWindowDragCursor();
     if (m_platform && m_platform->usesControlledInteraction() && m_presented && !m_closing) {
         if (handlePinnedGesture(this, event))
             return true;
@@ -3106,12 +3110,14 @@ bool ScreenshotPinnedWindow::eventFilter(QObject* watched, QEvent* event) {
         }
         return QWidget::eventFilter(watched, event);
     }
-    if (watched != m_canvas && watched != m_recognitionContent) {
+    if (watched != m_canvas) {
         return QWidget::eventFilter(watched, event);
     }
-    if (event->type() == QEvent::Leave && !m_windowDragActive)
+    // A drawing tool owns its own hover cursor when the canvas is interactive.
+    if (event->type() == QEvent::Leave && !m_windowDragActive && !m_systemSizingActive &&
+        editModeActive() && m_canvas->interactionEnabled())
         clearWindowDragCursor();
-    if (watched != m_canvas || !m_ocrMode || m_displayOcrPresentation == nullptr) {
+    if (!m_ocrMode || m_displayOcrPresentation == nullptr) {
         return QWidget::eventFilter(watched, event);
     }
 
@@ -3349,8 +3355,7 @@ void ScreenshotPinnedWindow::mouseReleaseEvent(QMouseEvent* event) {
     if (event != nullptr && event->button() == Qt::LeftButton && !controlsInteractiveGeometry()) {
         static_cast<void>(finishNativeGeometryInteraction());
         if (m_windowDragActive) {
-            finishWindowMove();
-            endAuxiliaryWindowInteraction();
+            finishWindowMove(false, event->modifiers());
             event->accept();
             return;
         }
@@ -7225,7 +7230,17 @@ void ScreenshotPinnedWindow::beginExportDrag(ExportOptions options) {
     // Committing a pending edit can invalidate exports. Establish the new gesture
     // only after viewportArtifact has committed and captured that edit.
     const auto origin = m_exportDragOrigin;
+    const QPointer<ScreenshotPinnedWindow> lifetime(this);
+    const QPointer<QWidget> previousFocus(QApplication::focusWidget());
     auto artifact = viewportArtifact(ViewportExportMode::Complete, options);
+    // Resetting the canvas for export can take focus from the selectable document.
+    // Keep its keyboard shortcuts working if the drag is cancelled.
+    if (lifetime && m_hiddenTextSelection && m_hiddenTextSelectionFormatted && previousFocus &&
+        m_recognitionContent && m_recognitionContent->isAncestorOf(previousFocus) && m_canvas &&
+        m_canvas->hasFocus())
+        previousFocus->setFocus(Qt::OtherFocusReason);
+    if (!lifetime)
+        return;
     if (!artifact) {
         cancelExportDrag();
         return;
@@ -11137,7 +11152,18 @@ bool ScreenshotPinnedWindow::startWindowMove(std::optional<QPoint> nativePress) 
     return false;
 }
 
-void ScreenshotPinnedWindow::finishWindowMove(bool cancel) {
+QPointF ScreenshotPinnedWindow::localCursorPosition() const {
+    // Use the same physical client coordinates as native hit testing.
+    if (const auto pointer = physicalCursorPosition()) {
+        const ScreenshotPinnedGeometryMapping mapping(currentNativeGeometry(), size(),
+                                                      devicePixelRatioF());
+        if (mapping.isValid())
+            return mapping.localPosition(*pointer);
+    }
+    return mapFromGlobal(QCursor::pos());
+}
+
+void ScreenshotPinnedWindow::finishWindowMove(bool cancel, Qt::KeyboardModifiers modifiers) {
     if (m_interactionPlacement)
         endControlledInteraction(cancel);
     endWindowShake(cancel);
@@ -11150,8 +11176,8 @@ void ScreenshotPinnedWindow::finishWindowMove(bool cancel) {
             m_hideToTop->animation().state() == QAbstractAnimation::Paused) {
             m_hideToTop->animation().resume();
         }
-        updateWindowDragCursor(mapFromGlobal(QCursor::pos()));
         endAuxiliaryWindowInteraction();
+        updateWindowDragCursor(localCursorPosition(), modifiers);
     }
 }
 
@@ -11211,35 +11237,45 @@ bool ScreenshotPinnedWindow::windowMoveEnabledForPointer(const QPoint& position,
 }
 
 void ScreenshotPinnedWindow::setWindowDragCursor(Qt::CursorShape shape) {
-    if (m_windowDragCursorSet && cursor().shape() == shape)
-        return;
-    const QCursor cursor(shape);
-    if (m_canvas != nullptr) {
-        m_canvas->setCursorForLayer(SnowCanvasCursorLayer::Host, cursor);
-    }
-    setCursor(cursor);
-    if (m_recognitionContent != nullptr) {
-        m_recognitionContent->setCursor(cursor);
-    }
-    if (QWindow* handle = windowHandle()) {
-        handle->setCursor(cursor);
-    }
+    // An embedded widget can change the effective cursor independently. Repair
+    // only the affected surfaces so ordinary hover does not republish the cursor.
+    if (m_canvas && (!m_windowDragCursorSet || m_canvas->cursor().shape() != shape))
+        m_canvas->setCursorForLayer(SnowCanvasCursorLayer::Host, QCursor(shape));
+    if (!m_windowDragCursorSet || cursor().shape() != shape)
+        setCursor(shape);
+    if (m_recognitionContent && m_recognitionContent->cursor().shape() != shape)
+        m_recognitionContent->setCursor(shape);
+    if (auto* handle = windowHandle(); handle && handle->cursor().shape() != shape)
+        handle->setCursor(QCursor(shape));
     m_windowDragCursorSet = true;
 }
 
-void ScreenshotPinnedWindow::clearWindowDragCursor() {
-    if (!m_windowDragCursorSet) {
+void ScreenshotPinnedWindow::clearWindowDragCursor(std::optional<QPointF> hover) {
+    if (!m_windowDragCursorSet || m_deferCursorUpdate) {
         return;
     }
+    // The pin consumed the release. Text must get its cursor back even when the
+    // pointer remains stationary and no hover is delivered to the child.
+    const bool overText =
+        hover && m_recognitionContent && m_recognitionContent->isVisible() &&
+        !isControlsPanelPosition(hover->toPoint()) &&
+        m_recognitionContent->textHitAt(m_recognitionContent->mapFrom(this, *hover)) ==
+            ScreenshotRecognitionWindow::TextHit::Text;
     if (m_canvas != nullptr) {
         m_canvas->clearCursorForLayer(SnowCanvasCursorLayer::Host);
     }
     unsetCursor();
     if (m_recognitionContent != nullptr) {
-        m_recognitionContent->unsetCursor();
+        if (overText)
+            m_recognitionContent->setCursor(Qt::IBeamCursor);
+        else
+            m_recognitionContent->unsetCursor();
     }
     if (QWindow* handle = windowHandle()) {
-        handle->unsetCursor();
+        if (overText)
+            handle->setCursor(Qt::IBeamCursor);
+        else
+            handle->unsetCursor();
     }
     m_windowDragCursorSet = false;
 }

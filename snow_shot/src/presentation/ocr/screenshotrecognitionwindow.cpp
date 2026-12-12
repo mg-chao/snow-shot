@@ -2747,21 +2747,11 @@ void ScreenshotRecognitionWindow::updateSelectionResizeCursor(const QPointF& loc
         setCursor(cursorForSelectionResize(dragMode));
         return;
     }
-    if (m_ocrPresentation != nullptr) {
-        const ScreenshotOcrTextPosition position =
-            m_textLayer->textPositionAt(canvasPositionForLocalPoint(localPosition), false);
-        setCursor(position.valid() ? Qt::IBeamCursor : Qt::ArrowCursor);
-        return;
-    }
-    if (m_formattedTextLayer != nullptr) {
-        // QGraphicsTextItem enables selection but does not provide a hover cursor.
-        // Use the same document hit test that reserves text presses for selection.
-        setCursor(m_formattedTextLayer->textAt(canvasPositionForLocalPoint(localPosition))
-                      ? Qt::IBeamCursor
-                      : Qt::ArrowCursor);
-        return;
-    }
-    unsetCursor();
+    const auto hit = textHitAt(localPosition);
+    if (hit != TextHit::None)
+        setCursor(hit == TextHit::Text ? Qt::IBeamCursor : Qt::ArrowCursor);
+    else
+        unsetCursor();
 }
 
 bool ScreenshotRecognitionWindow::handleSelectionResizeEvent(QObject* watched, QEvent* event) {
@@ -2820,6 +2810,13 @@ bool ScreenshotRecognitionWindow::handleSelectionResizeEvent(QObject* watched, Q
             callback(globalPosition);
             return true;
         }
+        // A held-button move can belong to the pin or one of the embedded controls.
+        // Leave it to the receiver without replacing the host's cursor with hover feedback.
+        if (m_presentationMode == PresentationMode::EmbeddedChild &&
+            mouseEvent->buttons() != Qt::NoButton && !textSelectionActive()) {
+            mouseEvent->setAccepted(wasAccepted);
+            return false;
+        }
         updateSelectionResizeCursor(localPosition);
         if (!survived())
             return true;
@@ -2868,12 +2865,11 @@ bool ScreenshotRecognitionWindow::forwardFormattedTextPointerEvent(QObject* watc
     }
     auto* mouse = static_cast<QMouseEvent*>(event);
     const QPointF local = m_formattedTextLayer->viewport()->mapTo(this, mouse->position());
-    if (!isOcrBackgroundAt(local) &&
-        !mouse->modifiers().testAnyFlags(Qt::ControlModifier | Qt::AltModifier)) {
+    // The host already checked its bindings. Forward only blank space so a replayed
+    // modified press on text reaches the document when the drag threshold is crossed.
+    if (!isOcrBackgroundAt(local)) {
         return false;
     }
-    // Blank document space belongs to the host's pin gestures, including double-clicks.
-    // An active native text selection retains every phase of its mouse gesture.
     QMouseEvent forwarded(mouse->type(), local, mapTo(window(), local), mouse->globalPosition(),
                           mouse->button(), mouse->buttons(), mouse->modifiers(), mouse->source(),
                           mouse->pointingDevice());
@@ -3071,16 +3067,24 @@ void ScreenshotRecognitionWindow::mouseDoubleClickEvent(QMouseEvent* event) {
     static_cast<void>(copyVisibleContentToClipboard());
 }
 
+ScreenshotRecognitionWindow::TextHit
+ScreenshotRecognitionWindow::textHitAt(const QPointF& localPosition) const {
+    if (m_showOriginalImage || !rect().contains(localPosition.toPoint()))
+        return TextHit::None;
+    if (m_formattedTextLayer && m_stack->currentWidget() == m_formattedTextLayer)
+        return m_formattedTextLayer->textAt(canvasPositionForLocalPoint(localPosition))
+                   ? TextHit::Text
+                   : TextHit::Background;
+    if (m_ocrPresentation && m_stack->currentWidget() == m_textLayer)
+        return m_textLayer->textPositionAt(canvasPositionForLocalPoint(localPosition), false)
+                       .valid()
+                   ? TextHit::Text
+                   : TextHit::Background;
+    return TextHit::None;
+}
+
 bool ScreenshotRecognitionWindow::isOcrBackgroundAt(const QPointF& localPosition) const {
-    if (m_formattedTextLayer && m_stack->currentWidget() == m_formattedTextLayer) {
-        return !m_showOriginalImage && !textSelectionActive() &&
-               rect().contains(localPosition.toPoint()) &&
-               !m_formattedTextLayer->textAt(canvasPositionForLocalPoint(localPosition));
-    }
-    return !m_showOriginalImage && m_ocrPresentation != nullptr &&
-           m_stack->currentWidget() == m_textLayer && !m_ocrPresentation->textSelectionActive() &&
-           rect().contains(localPosition.toPoint()) &&
-           !m_textLayer->textPositionAt(canvasPositionForLocalPoint(localPosition), false).valid();
+    return !textSelectionActive() && textHitAt(localPosition) == TextHit::Background;
 }
 
 bool ScreenshotRecognitionWindow::boxSelectionEnabled() const {
@@ -3142,10 +3146,10 @@ void ScreenshotRecognitionWindow::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     if (event != nullptr && !m_showOriginalImage && m_ocrPresentation != nullptr) {
-        const QPointF canvasPosition = canvasPositionForLocalPoint(event->position());
-        const ScreenshotOcrTextPosition exactPosition =
-            m_textLayer->textPositionAt(canvasPosition, false);
         if (m_ocrPresentation->textSelectionActive()) {
+            const QPointF canvasPosition = canvasPositionForLocalPoint(event->position());
+            const ScreenshotOcrTextPosition exactPosition =
+                m_textLayer->textPositionAt(canvasPosition, false);
             const quint64 previousRevision = m_ocrPresentation->selectionRevision();
             m_ocrPresentation->updateTextSelection(
                 exactPosition.valid() ? exactPosition
@@ -3154,7 +3158,6 @@ void ScreenshotRecognitionWindow::mouseMoveEvent(QMouseEvent* event) {
                 updateOcrSelection();
             }
         }
-        setCursor(exactPosition.valid() ? Qt::IBeamCursor : Qt::ArrowCursor);
         event->accept();
         return;
     }

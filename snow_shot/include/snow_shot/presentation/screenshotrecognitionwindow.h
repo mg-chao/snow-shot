@@ -247,6 +247,8 @@ class ScreenshotRecognitionWindow final : public QWidget {
     [[nodiscard]] std::unique_ptr<QMimeData> previewClipboardMimeData() const;
     [[nodiscard]] std::unique_ptr<QMimeData> tableSelectionClipboardMimeData() const;
     [[nodiscard]] bool isOcrBackgroundAt(const QPointF& localPosition) const;
+    enum class TextHit { None, Background, Text };
+    [[nodiscard]] TextHit textHitAt(const QPointF& localPosition) const;
     [[nodiscard]] bool boxSelectionEnabled() const;
     [[nodiscard]] bool lineBoxSelectionActive() const;
     void cancelLineBoxSelection();

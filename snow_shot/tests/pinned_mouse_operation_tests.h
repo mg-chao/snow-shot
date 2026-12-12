@@ -182,9 +182,13 @@ void nativeMoveKeepsPressAnchor() {
     require(Access::startNativeMove(window, press) &&
                 platform->systemMoveStart == original.translated(delta),
             "the system takes over with the grabbed pixel still under the cursor");
-    require(Access::finishNativeInteraction(window) &&
+    pointer(window, QEvent::MouseButtonRelease, window.mapToGlobal(window.rect().center()),
+            Qt::LeftButton, {}, Qt::ControlModifier);
+    require(!Access::nativeController(window).hasInteractiveTransaction() &&
                 Access::authority(window) == original.translated(delta),
             "releasing without another move keeps the initial displacement");
+    require(window.cursor().shape() == Qt::ArrowCursor,
+            "a Qt release during a system move honors Ctrl without a separate key event");
 }
 
 #ifdef Q_OS_WIN
@@ -322,7 +326,7 @@ struct PhysicalDragFixture {
     void delayedRelease();
     void mouseThenShortcut();
     void sharedMovement();
-    void remappedResize();
+    void remappedDrag();
 };
 
 void PhysicalDragFixture::mixedDpiMovement() {
@@ -651,12 +655,25 @@ void PhysicalDragFixture::sharedMovement() {
     }
 }
 
-void PhysicalDragFixture::remappedResize() {
+void PhysicalDragFixture::remappedDrag() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const auto key = definition(Action::Move).key();
     const auto original = store.snapshot().value(key);
     button = Qt::MiddleButton;
-    require(store.setValues({{key, encode({Kind::Drag, button})}}), "remap the resize button");
+    require(store.setValues({{key, encode({Kind::Drag, button})}}), "remap the drag button");
+    const auto initial = pin.currentNativeGeometry();
+    cursor = initial.center();
+    deliver(QEvent::MouseButtonPress);
+    moveRight(1);
+    releaseShortcut(*canvas, Qt::Key_Right);
+    pointer(pin, QEvent::MouseButtonRelease, pin.mapToGlobal(pin.rect().center()), Qt::LeftButton,
+            button, Qt::ControlModifier);
+    require(Access::interactionActive(pin) && pin.cursor().shape() == Qt::ClosedHandCursor,
+            "a left release cannot end a middle-button move or replace its closed hand");
+    deliver(QEvent::MouseButtonRelease);
+    require(Access::geometrySettled(pin) && pin.currentNativeGeometry() == initial.translated(1, 0),
+            "the middle release commits the one-pixel move");
+
     auto& peer = selectPeer();
     const auto ownerStart = pin.currentNativeGeometry();
     const auto peerStart = peer.currentNativeGeometry();
@@ -682,7 +699,7 @@ void PhysicalDragFixture::remappedResize() {
                 pin.currentNativeGeometry().width() == ownerStart.width() + 3 &&
                 peer.currentNativeGeometry().width() == peerStart.width() + 2,
             "the initiating button commits both scaled windows");
-    require(store.setValues({{key, original}}), "restore the resize button");
+    require(store.setValues({{key, original}}), "restore the drag button");
 }
 
 void shortcutDragKeepsReceivingInput() {
@@ -694,7 +711,7 @@ void shortcutDragKeepsReceivingInput() {
     PhysicalDragFixture().delayedRelease();
     PhysicalDragFixture().mouseThenShortcut();
     PhysicalDragFixture().sharedMovement();
-    PhysicalDragFixture().remappedResize();
+    PhysicalDragFixture().remappedDrag();
 }
 
 void penDragFollowsTabletPosition() {
