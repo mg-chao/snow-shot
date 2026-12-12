@@ -263,6 +263,8 @@ class ScreenshotToolPalette final : public QWidget,
         bool preserveParentBackground = false;
         bool showDragHandle = false;
         bool showHistoryActions = false;
+        // The host confirms tool requests through setActiveTool() after dispatch.
+        bool hostSelectsTool = false;
         bool showMoveTool = false;
         bool enableMoveOptionsToolbar = false;
         MoveToolPresentation moveToolPresentation = MoveToolPresentation::EditSelection;
@@ -804,7 +806,7 @@ class ScreenshotToolPalette final : public QWidget,
     void releaseDrawingToolGroupPopover(adqt::widgets::AdButton* trigger);
     bool activateToolFromToolbar(Tool tool, bool toggleVisibleButton = true);
     void activateDefaultToolbarTool();
-    void activateDrawingTool(Tool tool);
+    void requestToolActivation(Tool tool);
     void selectDrawingToolGroupEntry(Tool tool);
     void selectDrawingItemGroupEntry(const QString& itemId);
     bool activateDrawingItem(const QString& itemId, bool toggleVisibleButton = true);
@@ -835,7 +837,6 @@ class ScreenshotToolPalette final : public QWidget,
     void refreshRecordingPostProcessingOptions();
     void refreshRecordingOptionRadio(adqt::widgets::AdRadio* radio, const QString& label);
     void refreshRecordingHighlightSwatch();
-    bool activateTableQrTool(Tool tool, bool toggleVisibleButton = true);
     void setTableQrEntryTool(Tool tool);
     void refreshTableQrTrigger();
     void selectDynamicEntryTool(Tool tool);

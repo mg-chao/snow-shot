@@ -347,32 +347,6 @@ template <typename Function> ScopeExit<Function> makeScopeExit(Function function
     return ScopeExit<Function>(std::move(function));
 }
 
-ScreenshotToolPalette::Tool paletteToolForActiveTool(ScreenshotActiveTool tool) {
-    for (const auto& descriptor : snow_shot::presentation::screenshotCanvasTools) {
-        if (descriptor.activeTool == tool)
-            return descriptor.paletteTool;
-    }
-    switch (tool) {
-    case ScreenshotActiveTool::Ocr:
-        return ScreenshotToolPalette::Tool::Ocr;
-    case ScreenshotActiveTool::TextTranslation:
-        return ScreenshotToolPalette::Tool::TextTranslation;
-    case ScreenshotActiveTool::Document:
-        return ScreenshotToolPalette::Tool::Document;
-    case ScreenshotActiveTool::Table:
-        return ScreenshotToolPalette::Tool::Table;
-    case ScreenshotActiveTool::Qr:
-        return ScreenshotToolPalette::Tool::Qr;
-    case ScreenshotActiveTool::Latex:
-        return ScreenshotToolPalette::Tool::Latex;
-    case ScreenshotActiveTool::Markdown:
-        return ScreenshotToolPalette::Tool::Markdown;
-    case ScreenshotActiveTool::Html:
-        return ScreenshotToolPalette::Tool::Html;
-    default:
-        return ScreenshotToolPalette::Tool::Move;
-    }
-}
 } // namespace
 
 struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
@@ -399,7 +373,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     [[nodiscard]] bool ensureExportFeature();
     void restoreSelectionPreferences();
     [[nodiscard]] bool ensureCanvasSamplingUi();
-    void deactivateRecognition(
+    auto deactivateRecognition(
         ScreenshotToolActivationReason reason = ScreenshotToolActivationReason::Command);
     void invalidateRecognitionSession();
     void createSelectorWorkflow();
@@ -486,9 +460,18 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     [[nodiscard]] bool stopScrollingCapture(bool restoreScreenshotPresentation);
     void pauseScrollingCaptureForSelectionResize();
     void resumeScrollingCaptureAfterSelectionResize();
-    void setMoveTool(ScreenshotToolActivationReason reason);
+    void activateEditingTool(std::optional<SnowCanvasTool> canvasTool,
+                             ScreenshotToolActivationReason reason);
     [[nodiscard]] bool activateTool(ScreenshotActiveTool tool,
                                     ScreenshotToolActivationReason reason);
+    [[nodiscard]] auto toolActivationGuard() const;
+    [[nodiscard]] auto beginToolActivation();
+    void syncActiveTool();
+    void commitRecognitionTool(ScreenshotActiveTool tool);
+    enum class RecognitionIntent { Activate, Restore, CopyAndEnd };
+    void activateRecognitionTool(ScreenshotActiveTool tool,
+                                 RecognitionIntent intent = RecognitionIntent::Activate,
+                                 bool quickOcr = false);
     void activateRecognitionToolForSelection(ScreenshotActiveTool tool);
     [[nodiscard]] std::optional<quint64> beginImageExport();
     enum class ShutterSoundTiming { CaptureStart, ExportStart };
@@ -502,7 +485,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
         ScreenshotCaptureFocusDisposition focus = ScreenshotCaptureFocusDisposition::KeepCurrent);
     void scheduleDeferredExportCleanup();
     void completeScrollingResultExport(quint64 generation);
-    void restoreToolUiAfterScrollingCapture(bool scrollingCaptureStopped);
+    void restoreToolUiAfterScrollingCapture();
     [[nodiscard]] bool resetCanvasEditingState(bool preserveTool = false);
     [[nodiscard]] bool prepareCanvasForImageExport(bool preserveTool = false);
     [[nodiscard]] bool prepareHistoryCandidate(std::optional<ScreenshotHistoryEntry>* candidate);
@@ -613,7 +596,6 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void setFilterStyleFromToolbar(const SnowCanvasFilterStyle& style, quint32 properties) override;
     void setOcrTool() override;
     void recognizeTextAndCopy() override;
-    void activateOcrTool(bool copyAndEnd, bool quickOcr = false);
     void setTextTranslationTool() override;
     void setTableTool() override;
     void setDocumentTool() override;
@@ -827,7 +809,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     ScreenshotCanvasColorSampler m_canvasColorSampler;
     std::unique_ptr<ScreenshotToolbarPresenter> m_toolbarPresenter;
     std::unique_ptr<ScreenshotToolCommandWorkflow> m_toolCommandWorkflow;
-    quint64 m_selectionToolActivationGeneration = 0;
+    quint64 m_toolActivationGeneration = 0;
+    quint64 m_queuedRecognitionRequestId = 0;
     ScreenshotOcrRecognitionPort* m_ocrRecognition = nullptr;
     std::unique_ptr<ScreenshotOcrRecognitionService> m_ownedOcrRecognition;
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
@@ -1193,17 +1176,8 @@ void ScreenshotController::Impl::createHistoryService() {
             m_interaction,
             m_intelligentSelection,
             [this]() {
-#if SNOW_SHOT_ENABLE_QR_RECOGNITION
-                cancelScheduledAutomaticQrRecognition();
-                if (m_qrController)
-                    m_qrController->invalidate();
-#endif
-                if (m_ocrController != nullptr) {
-                    m_ocrController->invalidateSession();
-                }
-                if (m_overlayCoordinator != nullptr) {
-                    m_overlayCoordinator->applyDisplayModels(m_displaySession);
-                }
+                invalidateRecognitionSession();
+                m_overlayCoordinator->applyDisplayModels(m_displaySession);
                 const bool smartSelecting = m_interaction.intelligentSelecting();
                 const bool hasConfirmedSelection =
                     !smartSelecting && m_selection.hasPixelSelection();
@@ -1212,18 +1186,14 @@ void ScreenshotController::Impl::createHistoryService() {
                                                   : ScreenshotSessionState::OverlayVisible;
                 if (m_overlayInputHandler != nullptr)
                     m_overlayInputHandler->discardReselectionTool();
-                if (smartSelecting && m_overlayCoordinator != nullptr) {
+                if (smartSelecting) {
                     m_overlayCoordinator->setCanvasInteractionEnabled(m_displaySession, false);
-                }
-                if (!smartSelecting) {
+                    syncActiveTool();
+                } else {
                     setMoveTool();
                 }
-                if (m_overlayCoordinator != nullptr) {
-                    if (ScreenshotToolbarWindow* toolbar = m_overlayCoordinator->toolbar()) {
-                        toolbar->setActiveTool(ScreenshotToolPalette::Tool::Move);
-                        toolbar->synchronizeCursorState();
-                    }
-                }
+                if (auto* toolbar = m_overlayCoordinator->toolbar())
+                    toolbar->synchronizeCursorState();
                 if (m_presentationServices != nullptr) {
                     if (smartSelecting) {
                         m_presentationServices->hideToolbar();
@@ -1453,7 +1423,10 @@ bool ScreenshotController::Impl::invokeCaptureCommand(const ScreenshotCaptureCom
     case CaptureAction::RecognizeText:
     case CaptureAction::RecognizeTextAndCopy:
         if (!silent) {
-            activateOcrTool(action == CaptureAction::RecognizeTextAndCopy, invocation.quickOcr);
+            const auto intent = action == CaptureAction::RecognizeTextAndCopy
+                                    ? RecognitionIntent::CopyAndEnd
+                                    : RecognitionIntent::Activate;
+            activateRecognitionTool(ScreenshotActiveTool::Ocr, intent, invocation.quickOcr);
             return true;
         }
         start = copyRecognitionInBackground(action);
@@ -1707,6 +1680,7 @@ bool ScreenshotController::Impl::ensureRecognitionFeature() {
             m_geometry,
             *m_overlayCoordinator,
             *m_ocrRecognition,
+            [this](ScreenshotActiveTool tool) { commitRecognitionTool(tool); },
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
             m_qrRecognition.get(),
 #else
@@ -1856,23 +1830,37 @@ bool ScreenshotController::Impl::ensureCanvasSamplingUi() {
     return m_canvasColorSampling != nullptr;
 }
 
-void ScreenshotController::Impl::deactivateRecognition(ScreenshotToolActivationReason reason) {
-    ++m_selectionToolActivationGeneration;
-    if (m_ocrController == nullptr) {
-        return;
-    }
+// Check that no other tool activation or capture took over during a Qt callback.
+auto ScreenshotController::Impl::toolActivationGuard() const {
+    return [this, lifetime = QPointer(&owner), session = m_captureState.sessionId,
+            generation = m_toolActivationGeneration] {
+        return lifetime && generation == m_toolActivationGeneration &&
+               session == m_captureState.sessionId && !m_interaction.inactive();
+    };
+}
+
+auto ScreenshotController::Impl::beginToolActivation() {
+    ++m_toolActivationGeneration;
+    return toolActivationGuard();
+}
+
+auto ScreenshotController::Impl::deactivateRecognition(ScreenshotToolActivationReason reason) {
+    const auto current = beginToolActivation();
+    if (!m_ocrController)
+        return current;
     const bool wasActive = m_ocrController->active();
     if (reason == ScreenshotToolActivationReason::SelectionResize) {
         m_ocrController->deactivateForSelectionResize();
     } else {
         m_ocrController->deactivate();
     }
-    if (wasActive) {
+    if (wasActive && current())
         restoreKeyboardOwnerQueued(nullptr);
-    }
+    return current;
 }
 
 void ScreenshotController::Impl::invalidateRecognitionSession() {
+    ++m_toolActivationGeneration;
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
     cancelScheduledAutomaticQrRecognition();
     if (m_qrController)
@@ -3068,60 +3056,103 @@ void ScreenshotController::Impl::connectSelectorSignals() {
                      [this]() { m_selectorWorkflow->handleTargetChanged(); });
 }
 
+void ScreenshotController::Impl::syncActiveTool() {
+    // Scrolling has its own toolbar presentation even though its interaction tool is Move.
+    if (m_interaction.inactive() || m_interaction.scrollingCapture())
+        return;
+    if (auto* toolbar = m_overlayCoordinator->toolbar())
+        toolbar->setActiveTool(
+            snow_shot::presentation::paletteToolForActiveTool(m_interaction.activeTool()));
+}
+
+void ScreenshotController::Impl::commitRecognitionTool(ScreenshotActiveTool tool) {
+    if (m_interaction.inactive())
+        return;
+    const bool wasFiltering = m_interaction.activeTool() == ScreenshotActiveTool::AutoFilter;
+    if (tool == ScreenshotActiveTool::Move)
+        m_interaction.setMoveTool(m_selection.hasPixelSelection(), false);
+    else
+        m_interaction.setCanvasTool(tool);
+    // Auto Filter draws a separate overlay even when recognition hides canvas content.
+    // Switch it off only on commit, and restore it if a later recognition switch fails.
+    const bool filtering = tool == ScreenshotActiveTool::AutoFilter;
+    if (wasFiltering != filtering) {
+        const auto current = toolActivationGuard();
+        const auto canvasTool = filtering ? SnowCanvasTool::AutoFilter : SnowCanvasTool::Select;
+        m_overlayCoordinator->setCanvasTool(m_displaySession, canvasTool);
+        if (!current())
+            return;
+    }
+    syncActiveTool();
+}
+
 void ScreenshotController::Impl::setCanvasTool(SnowCanvasTool tool) {
-    deactivateRecognition();
-    const bool stopped = stopScrollingCapture(true);
-    if (tool == SnowCanvasTool::AutoFilter)
-        prepareAutoFilter();
-    m_toolCommandWorkflow->setCanvasTool(tool);
-    if (tool == SnowCanvasTool::AutoFilter)
-        m_autoFilterController->validate();
-    restoreToolUiAfterScrollingCapture(stopped);
+    activateEditingTool(tool, ScreenshotToolActivationReason::Command);
 }
 
 void ScreenshotController::Impl::setMoveTool() {
-    setMoveTool(ScreenshotToolActivationReason::Command);
+    activateEditingTool(std::nullopt, ScreenshotToolActivationReason::Command);
 }
 
-void ScreenshotController::Impl::setMoveTool(ScreenshotToolActivationReason reason) {
-    deactivateRecognition(reason);
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    static_cast<void>(resetCanvasEditingState());
-    m_toolCommandWorkflow->setMoveTool();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
+void ScreenshotController::Impl::activateEditingTool(std::optional<SnowCanvasTool> canvasTool,
+                                                     ScreenshotToolActivationReason reason) {
+    if (m_interaction.inactive())
+        return;
+    const auto current = deactivateRecognition(reason);
+    if (!current())
+        return;
+    const bool stopped = stopScrollingCapture(true);
+    if (!current())
+        return;
+    if (!canvasTool)
+        static_cast<void>(resetCanvasEditingState());
+    else if (*canvasTool == SnowCanvasTool::AutoFilter)
+        prepareAutoFilter();
+    if (!current())
+        return;
+
+    if (canvasTool)
+        m_toolCommandWorkflow->setCanvasTool(*canvasTool);
+    else
+        m_toolCommandWorkflow->setMoveTool();
+    if (!current())
+        return;
+    syncActiveTool();
+    if (current() && canvasTool == SnowCanvasTool::AutoFilter)
+        m_autoFilterController->validate();
+    if (current() && stopped)
+        restoreToolUiAfterScrollingCapture();
 }
 
 bool ScreenshotController::Impl::activateTool(ScreenshotActiveTool tool,
                                               ScreenshotToolActivationReason reason) {
-    ++m_selectionToolActivationGeneration;
-    if (const auto canvasTool = snow_shot::presentation::canvasToolForActiveTool(tool)) {
-        setCanvasTool(*canvasTool);
-    } else if (tool == ScreenshotActiveTool::Move) {
-        setMoveTool(reason);
-    } else if (isScreenshotRecognitionTool(tool)) {
-        if (reason != ScreenshotToolActivationReason::Command) {
-            // Resize and reselection restore through the confirmation fast path,
-            // before the committed region is presented with an intermediate tool.
-            activateRecognitionToolForSelection(tool);
-            return m_interaction.activeTool() == tool;
-        }
-        const quint64 sessionId = m_captureState.sessionId;
-        const quint64 selectionRevision = m_interaction.selectionModeRevision();
-        const quint64 activationGeneration = m_selectionToolActivationGeneration;
-        QTimer::singleShot(0, &owner,
-                           [this, tool, sessionId, selectionRevision, activationGeneration]() {
-                               if (m_captureState.sessionId == sessionId &&
-                                   m_interaction.selectionModeRevision() == selectionRevision &&
-                                   m_selectionToolActivationGeneration == activationGeneration) {
-                                   activateRecognitionToolForSelection(tool);
-                               }
-                           });
+    if (m_interaction.inactive())
+        return false;
+    if (isScreenshotRecognitionTool(tool) && reason == ScreenshotToolActivationReason::Command) {
+        // A queued request replaces older requests, but must let an in-flight switch
+        // to Move finish before checking the selection on the next event loop turn.
+        const auto current = toolActivationGuard();
+        const auto request = ++m_queuedRecognitionRequestId;
+        const auto revision = m_interaction.selectionModeRevision();
+        QTimer::singleShot(0, &owner, [this, tool, current, request, revision] {
+            if (current() && request == m_queuedRecognitionRequestId &&
+                m_interaction.selectionModeRevision() == revision)
+                activateRecognitionToolForSelection(tool);
+        });
+        return true;
     }
 
-    if (ScreenshotToolbarWindow* toolbar = m_overlayCoordinator->toolbar()) {
-        toolbar->setActiveTool(paletteToolForActiveTool(tool));
+    const QPointer<ScreenshotController> lifetime(&owner);
+    if (isScreenshotRecognitionTool(tool)) {
+        // Resize and reselection restore synchronously before presenting the region.
+        activateRecognitionToolForSelection(tool);
+    } else {
+        const auto canvasTool = snow_shot::presentation::canvasToolForActiveTool(tool);
+        if (!canvasTool && tool != ScreenshotActiveTool::Move)
+            return false;
+        activateEditingTool(canvasTool, reason);
     }
-    return isScreenshotRecognitionTool(tool) || m_interaction.activeTool() == tool;
+    return lifetime && !m_interaction.inactive() && m_interaction.activeTool() == tool;
 }
 
 void ScreenshotController::Impl::activateRecognitionToolForSelection(ScreenshotActiveTool tool) {
@@ -3130,36 +3161,7 @@ void ScreenshotController::Impl::activateRecognitionToolForSelection(ScreenshotA
         return;
     }
 
-    if (tool == ScreenshotActiveTool::TextTranslation) {
-        // A new activation re-arms translation when recognition of the replacement selection
-        // finishes.
-        setTextTranslationTool();
-        return;
-    }
-
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    if (tool == ScreenshotActiveTool::Ocr) {
-        m_ocrController->activate();
-    } else if (tool == ScreenshotActiveTool::Document) {
-        m_ocrController->activateDocument();
-    } else if (tool == ScreenshotActiveTool::Table) {
-        m_ocrController->activateTable();
-    } else if (tool == ScreenshotActiveTool::Qr) {
-        m_ocrController->activateQr();
-    } else if (tool == ScreenshotActiveTool::Latex) {
-        m_ocrController->activateLatex();
-    } else if (tool == ScreenshotActiveTool::Markdown || tool == ScreenshotActiveTool::Html) {
-        m_ocrController->activateImageConversion(tool == ScreenshotActiveTool::Markdown
-                                                     ? SnowShotImageConversionFormat::Markdown
-                                                     : SnowShotImageConversionFormat::Html);
-    } else {
-        return;
-    }
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
+    activateRecognitionTool(tool, RecognitionIntent::Restore);
 }
 
 void ScreenshotController::Impl::setOcrTool() {
@@ -3167,34 +3169,54 @@ void ScreenshotController::Impl::setOcrTool() {
 }
 
 void ScreenshotController::Impl::recognizeTextAndCopy() {
-    activateOcrTool(true);
+    activateRecognitionTool(ScreenshotActiveTool::Ocr, RecognitionIntent::CopyAndEnd);
 }
 
-void ScreenshotController::Impl::activateOcrTool(bool copyAndEnd, bool quickOcr) {
-    const bool reuseTextWorkflow = copyAndEnd && m_ocrController && m_ocrController->active() &&
-                                   m_ocrController->mode() == ScreenshotOcrController::Mode::Text;
-    const bool translationAwaitingOcr =
-        reuseTextWorkflow && m_ocrTranslateAfterRecognition &&
-        m_interaction.activeTool() == ScreenshotActiveTool::TextTranslation;
-    ++m_ocrActivationId;
-    m_ocrFromQuickOcrAction = quickOcr;
-    m_ocrTranslateAfterRecognition = translationAwaitingOcr;
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    if (!reuseTextWorkflow && resetCanvasEditingState()) {
-        m_interaction.setCanvasTool(ScreenshotActiveTool::Select);
-    }
-    if (!ensureRecognitionFeature()) {
+void ScreenshotController::Impl::activateRecognitionTool(ScreenshotActiveTool tool,
+                                                         RecognitionIntent intent, bool quickOcr) {
+    if (m_interaction.inactive())
         return;
+
+    const auto current = beginToolActivation();
+    if (!ensureRecognitionFeature() || !current())
+        return;
+    const bool stopped = stopScrollingCapture(true);
+    if (!current())
+        return;
+    // The stopped capture cannot be restored if recognition fails to open.
+    if (stopped && m_interaction.scrollingCapture())
+        m_interaction.setMoveTool(m_selection.hasPixelSelection(), false);
+
+    const bool copyAndEnd = intent == RecognitionIntent::CopyAndEnd;
+    const bool translation = tool == ScreenshotActiveTool::TextTranslation;
+    // Restoring OCR preserves the previous follow-up. Translation must be rearmed
+    // for the replacement selection, even when the first translation finished.
+    if (translation ||
+        (tool == ScreenshotActiveTool::Ocr && intent != RecognitionIntent::Restore)) {
+        const bool reuseText = copyAndEnd && m_ocrController->active() &&
+                               m_ocrController->mode() == ScreenshotRecognitionMode::Text;
+        ++m_ocrActivationId;
+        m_ocrFromQuickOcrAction = quickOcr;
+        m_ocrTranslateAfterRecognition =
+            translation || (reuseText && m_ocrTranslateAfterRecognition &&
+                            m_interaction.activeTool() == ScreenshotActiveTool::TextTranslation);
+        if (!reuseText)
+            static_cast<void>(resetCanvasEditingState(/*preserveTool=*/true));
+        if (!current())
+            return;
     }
     if (copyAndEnd) {
         // This activation owns its follow-up, even when a newer clipboard write wins.
         m_ocrAutoActionHandledActivationId = m_ocrActivationId;
-        m_ocrController->activateAndCopy(translationAwaitingOcr);
+        m_ocrController->activateAndCopy(m_ocrTranslateAfterRecognition);
     } else {
-        m_ocrController->activate();
+        m_ocrController->activate(tool);
     }
+    if (!current())
+        return;
     m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
+    if (current() && stopped)
+        restoreToolUiAfterScrollingCapture();
 }
 
 void ScreenshotController::Impl::handleAutomaticTextRecognitionAction(bool available) {
@@ -3234,99 +3256,37 @@ void ScreenshotController::Impl::handleAutomaticTextRecognitionAction(bool avail
     }
 }
 
+void ScreenshotController::Impl::setTextTranslationTool() {
+    activateRecognitionTool(ScreenshotActiveTool::TextTranslation);
+}
+
 void ScreenshotController::Impl::setDocumentTool() {
-#if SNOW_SHOT_ENABLE_DOCUMENT_RECOGNITION
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateDocument();
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
-#endif
+    activateRecognitionTool(ScreenshotActiveTool::Document);
 }
 
 void ScreenshotController::Impl::setTableTool() {
-#if SNOW_SHOT_ENABLE_TABLE_RECOGNITION
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateTable();
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
-#endif
+    activateRecognitionTool(ScreenshotActiveTool::Table);
 }
 
 void ScreenshotController::Impl::setQrTool() {
-#if SNOW_SHOT_ENABLE_QR_RECOGNITION
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateQr();
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
-#endif
+    activateRecognitionTool(ScreenshotActiveTool::Qr);
 }
 
 void ScreenshotController::Impl::setMarkdownTool() {
-#if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
-    const bool stopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateImageConversion(SnowShotImageConversionFormat::Markdown);
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(stopped);
-#endif
+    activateRecognitionTool(ScreenshotActiveTool::Markdown);
 }
 
 void ScreenshotController::Impl::setLatexTool() {
-#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
-    const bool stopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateLatex();
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(stopped);
-#endif
+    activateRecognitionTool(ScreenshotActiveTool::Latex);
 }
 
 void ScreenshotController::Impl::setHtmlTool() {
-#if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
-    const bool stopped = stopScrollingCapture(true);
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateImageConversion(SnowShotImageConversionFormat::Html);
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(stopped);
-#endif
+    activateRecognitionTool(ScreenshotActiveTool::Html);
 }
 
 void ScreenshotController::Impl::setRecognitionModel(const QString& selection) {
     if (m_ocrController)
         m_ocrController->setRecognitionModel(selection);
-}
-
-void ScreenshotController::Impl::setTextTranslationTool() {
-#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-    ++m_ocrActivationId;
-    m_ocrFromQuickOcrAction = false;
-    m_ocrTranslateAfterRecognition = true;
-    const bool scrollingCaptureStopped = stopScrollingCapture(true);
-    if (resetCanvasEditingState()) {
-        m_interaction.setCanvasTool(ScreenshotActiveTool::Select);
-    }
-    if (!ensureRecognitionFeature()) {
-        return;
-    }
-    m_ocrController->activateTextTranslation();
-    m_presentationServices->updateOverlayState();
-    restoreToolUiAfterScrollingCapture(scrollingCaptureStopped);
-#endif
 }
 
 void ScreenshotController::Impl::mergeTableSelection() {
@@ -3480,7 +3440,8 @@ void ScreenshotController::Impl::resumeScrollingCaptureAfterSelectionResize() {
     if (!m_scrollingCaptureController->start(m_selection.pixelSelection(), mode)) {
         m_interaction.setMoveTool(true, false);
         m_captureState.sessionState = ScreenshotSessionState::Editing;
-        restoreToolUiAfterScrollingCapture(true);
+        m_presentationServices->updateOverlayState();
+        restoreToolUiAfterScrollingCapture();
         return;
     }
 
@@ -3583,12 +3544,7 @@ void ScreenshotController::Impl::completeScrollingResultExport(quint64 generatio
     m_exportJob = {};
 }
 
-void ScreenshotController::Impl::restoreToolUiAfterScrollingCapture(bool scrollingCaptureStopped) {
-    if (!scrollingCaptureStopped) {
-        return;
-    }
-
-    m_presentationServices->updateOverlayState();
+void ScreenshotController::Impl::restoreToolUiAfterScrollingCapture() {
     m_presentationServices->showToolbar();
     m_presentationServices->showSelectionToolbar();
 }
@@ -3636,13 +3592,24 @@ bool ScreenshotController::Impl::requestScrollingScreenshot(ScreenshotScrollingR
 bool ScreenshotController::Impl::beginScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
                                                           bool presentationJustHidden) {
     m_selection.setSelectionRect(m_selection.normalizedSelection());
-    deactivateRecognition();
+    const auto current = deactivateRecognition();
+    if (!current())
+        return false;
     hideColorPicker();
+    if (!current())
+        return false;
     if (!m_scrollingCaptureController->start(m_selection.pixelSelection(), mode,
                                              presentationJustHidden)) {
+        // A retired recognition surface can no longer be restored as the active tool.
+        if (current() && isScreenshotRecognitionTool(m_interaction.activeTool()))
+            m_toolCommandWorkflow->setMoveTool();
         return false;
     }
+    if (!current())
+        return false;
     static_cast<void>(resetCanvasEditingState());
+    if (!current())
+        return false;
     m_interaction.enterScrollingCapture();
     m_captureState.sessionState = ScreenshotSessionState::Editing;
     m_presentationServices->updateOverlayState();
@@ -3749,9 +3716,11 @@ void ScreenshotController::Impl::cancelPendingScrollingStart(bool restorePresent
 }
 
 void ScreenshotController::Impl::restoreScrollingStartPresentation() {
+    if (m_interaction.inactive() || m_interaction.scrollingCapture())
+        return;
     if (auto* toolbar = m_overlayCoordinator->toolbar()) {
         toolbar->setScrollingScreenshotMode(false);
-        toolbar->setActiveTool(paletteToolForActiveTool(m_interaction.activeTool()));
+        syncActiveTool();
     }
     m_presentationServices->showSelectionToolbar();
 }
@@ -5439,7 +5408,7 @@ void ScreenshotController::Impl::printSelection() {
                 {{QStringLiteral("request_kind"), QStringLiteral("capture")},
                  {QStringLiteral("operation"), QString::number(epoch)},
                  {QStringLiteral("stage"), !snapshotSucceeded ? QStringLiteral("export_image")
-                                           : !printer         ? QStringLiteral("service_destroyed")
+                                           : !printer ? QStringLiteral("service_destroyed")
                                                       : QStringLiteral("service_rejected")}},
                 QtWarningMsg);
             finished({ScreenshotPrintService::Status::Failed,
@@ -8688,10 +8657,20 @@ bool ScreenshotController::mcpSetSelection(const QJsonObject& params, QString* e
     if (!snow_shot::app::mcp::applySelection(m_impl->m_selection, m_impl->m_geometry.canvasBounds(),
                                              params, error))
         return false;
+    const auto current = m_impl->beginToolActivation();
     if (m_impl->m_ocrController)
         m_impl->m_ocrController->invalidateSession();
+    if (!current())
+        return true;
     m_impl->m_intelligentSelection.clearTransientState();
-    m_impl->m_interaction.confirmSelection();
+    if (isScreenshotRecognitionTool(m_impl->m_interaction.activeTool())) {
+        m_impl->m_toolCommandWorkflow->setMoveTool();
+        if (!current())
+            return true;
+        m_impl->syncActiveTool();
+    } else {
+        m_impl->m_interaction.confirmSelection();
+    }
     m_impl->m_captureState.sessionState = ScreenshotSessionState::Editing;
     m_impl->scheduleAutomaticQrRecognition();
     if (m_impl->m_mcpOptions.value(QStringLiteral("presentation")).toString() !=

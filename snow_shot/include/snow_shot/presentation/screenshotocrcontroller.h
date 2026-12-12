@@ -48,12 +48,13 @@ class WindowShortcutManager;
 
 struct ScreenshotOcrControllerContext {
     ScreenshotCaptureState& captureState;
-    ScreenshotInteractionState& interaction;
+    const ScreenshotInteractionState& interaction;
     ScreenshotSelectionModel& selection;
     ScreenshotDisplaySession& displaySession;
     ScreenshotGeometryMapper& geometry;
     ScreenshotOverlayCoordinator& overlayCoordinator;
     ScreenshotOcrRecognitionPort& recognition;
+    std::function<void(ScreenshotActiveTool)> commitTool;
     ScreenshotQrRecognitionPort* qrRecognition = nullptr;
     SnowShotApiClient* tableRecognition = nullptr;
     std::function<void()> hideColorPicker = []() {};
@@ -77,13 +78,13 @@ class ScreenshotOcrController final : public QObject {
     Q_OBJECT
 
   public:
-    enum class Mode { Text, Table, Qr, Markdown, Html, Latex, Document };
+    using Mode = ScreenshotRecognitionMode;
 
     explicit ScreenshotOcrController(ScreenshotOcrControllerContext context,
                                      QObject* parent = nullptr);
     ~ScreenshotOcrController() override;
 
-    void activate();
+    void activate(ScreenshotActiveTool tool = ScreenshotActiveTool::Ocr);
     void activateAndCopy(bool translationAwaitingOcr = false);
     // Reuse matching recognition work or admit a fresh render before retiring the capture.
     std::unique_ptr<ScreenshotRecognitionSessionController> takeTextCopySession(QString& error);
@@ -92,13 +93,7 @@ class ScreenshotOcrController final : public QObject {
     std::unique_ptr<ScreenshotRecognitionSessionController>
     takeResultCopySession(ScreenshotClipboardService::PublicationId publication,
                           CopyPrepared prepared, QString& error);
-    void activateTextTranslation();
-    void activateTable();
-    void activateDocument();
-    void activateQr();
-    void activateLatex();
     void setRecognitionModel(const QString& selection);
-    void activateImageConversion(SnowShotImageConversionFormat format);
     // Retires the recognition input surface while retaining completed results in the cache.
     void deactivate();
     // Keeps the window alive as the mouse event receiver until the resize gesture finishes.
@@ -174,8 +169,8 @@ class ScreenshotOcrController final : public QObject {
     void createSession();
     [[nodiscard]] ScreenshotRecognitionTarget composeSessionTarget(const QString& key) const;
     std::unique_ptr<ScreenshotRecognitionSessionController> releaseSession();
-    void activateMode(Mode mode, bool textTranslation = false,
-                      ScreenshotClipboardService::PublicationId copyPublication = 0);
+    void activateImpl(ScreenshotActiveTool tool,
+                      ScreenshotClipboardService::PublicationId copyPublication);
     void finishExplicitCopy(quint64 publication);
     void handleQrLinkActivated(const QUrl& url);
     void updateOverlays() const;
@@ -187,6 +182,7 @@ class ScreenshotOcrController final : public QObject {
     void restorePreviousToolAfterFailure();
     void showStatus(const QString& message, bool error) const;
     [[nodiscard]] bool ensureRecognitionWindow();
+    [[nodiscard]] std::unique_ptr<ScreenshotRecognitionWindow> createRecognitionWindow();
     void updateRecognitionWindowGeometry();
     void destroyRecognitionWindow();
     [[nodiscard]] QString currentCacheKey() const;
@@ -197,7 +193,7 @@ class ScreenshotOcrController final : public QObject {
     ScreenshotActiveTool m_previousTool = ScreenshotActiveTool::Move;
     std::unique_ptr<ScreenshotMessageService> m_messages;
     std::unique_ptr<ScreenshotRecognitionSessionController> m_session;
-    QPointer<ScreenshotRecognitionWindow> m_recognitionWindow;
+    std::unique_ptr<ScreenshotRecognitionWindow> m_recognitionWindow;
     QString m_surfaceKey;
     QString m_importedTargetKey;
     std::shared_ptr<QTextDocument> m_importedFormattedDocument;

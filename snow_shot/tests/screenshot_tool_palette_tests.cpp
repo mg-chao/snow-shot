@@ -139,10 +139,9 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
         });
         for (const auto& descriptor : screenshotCanvasTools) {
             require(paletteToolForCanvasTool(descriptor.canvasTool) == descriptor.paletteTool &&
-                        activeToolForCanvasTool(descriptor.canvasTool) == descriptor.activeTool,
+                        activeToolForCanvasTool(descriptor.canvasTool) == descriptor.activeTool &&
+                        paletteToolForActiveTool(descriptor.activeTool) == descriptor.paletteTool,
                     "drawing commands share one round-trip tool mapping");
-        }
-        for (const auto& descriptor : screenshotCanvasToolRequests) {
             const int before = requests;
             (palette.*descriptor.requested)();
             require(requested == descriptor.canvasTool && requests == before + 1,
@@ -150,7 +149,7 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
         }
     }
     const int afterOwnerDestroyed = requests;
-    for (const auto& descriptor : screenshotCanvasToolRequests)
+    for (const auto& descriptor : screenshotCanvasTools)
         (palette.*descriptor.requested)();
     require(requests == afterOwnerDestroyed, "destroyed hosts disconnect all drawing commands");
     QObject globalOwner;
@@ -159,7 +158,7 @@ void canvasToolBindingsRespectCapabilitiesAndLifetime() {
         [](SnowCanvasTool tool) {
             return tool != SnowCanvasTool::AutoFilter && tool != SnowCanvasTool::Magnifier;
         });
-    for (const auto& descriptor : screenshotCanvasToolRequests) {
+    for (const auto& descriptor : screenshotCanvasTools) {
         const int before = requests;
         (palette.*descriptor.requested)();
         const bool enabled = descriptor.canvasTool != SnowCanvasTool::AutoFilter &&

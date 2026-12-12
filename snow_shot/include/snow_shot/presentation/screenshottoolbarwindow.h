@@ -76,7 +76,6 @@ class ScreenshotToolbarWindow final : public ScreenshotFloatingToolPaletteWindow
     void connectScrollingScreenshotCommands(ScreenshotToolPalette& toolPalette);
 
     void synchronizeJumpToTranslationPageSetting();
-    void setActiveToolAndReposition(ScreenshotToolPalette::Tool tool);
 
     ScreenshotToolbarCommandSink& m_commands;
     QRect m_movementLogicalBounds;

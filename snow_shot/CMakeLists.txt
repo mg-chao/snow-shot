@@ -1915,6 +1915,7 @@ set(PROJECT_HEADERS
     include/snow_shot/presentation/screenshotocrvisuals.h
     include/snow_shot/presentation/screenshotocrtextlayer.h
     include/snow_shot/presentation/screenshotrecognitionwindow.h
+    include/snow_shot/presentation/screenshotrecognitionmode.h
     include/snow_shot/presentation/screenshotrecognitionsessioncontroller.h
     include/snow_shot/presentation/screenshotpinnededitcontroller.h
     include/snow_shot/presentation/screenshotpinnedwindow.h
@@ -12546,10 +12547,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     add_test(NAME snow-shot-screenshot-controller-lifetime-tests
         COMMAND snow_shot --controller-lifetime-tests)
+    snow_shot_offscreen_qpa_environment(_snow_controller_clipboard_qpa_environment)
     add_test(NAME snow-shot-scrolling-interface-tests COMMAND snow_shot --scrolling-interface-tests)
     set_tests_properties(snow-shot-scrolling-interface-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
-        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+        ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-recording-shortcut-launch-tests COMMAND snow_shot --recording-shortcut-launch-tests)
     set_tests_properties(snow-shot-screenshot-controller-lifetime-tests snow-shot-recording-shortcut-launch-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
@@ -12558,7 +12560,6 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-ocr-proxy-startup-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
-    snow_shot_offscreen_qpa_environment(_snow_controller_clipboard_qpa_environment)
     add_test(NAME snow-shot-screenshot-shutter-sound-export-tests
         COMMAND snow_shot --clipboard-pin-tests --shutter-sound-export-only -platform offscreen)
     set_tests_properties(snow-shot-screenshot-shutter-sound-export-tests PROPERTIES

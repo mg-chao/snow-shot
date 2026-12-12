@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTRECOGNITIONSESSIONCONTROLLER_H
 
 #include "snow_shot/presentation/screenshotrecognitioncopy.h"
+#include "snow_shot/presentation/screenshotrecognitionmode.h"
 #include "snow_shot/network/snowshotapiclient.h"
 #include "snow_shot/app/edition.h"
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
@@ -130,15 +131,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     Q_OBJECT
 
   public:
-    enum class Mode {
-        Text = 0,
-        Table = 1,
-        Qr = 2,
-        Markdown = 3,
-        Html = 4,
-        Latex = 5,
-        Document = 6
-    };
+    using Mode = ScreenshotRecognitionMode;
     enum class FullTextResult { Recognition, Translation };
 
     ScreenshotRecognitionSessionController(ScreenshotOcrRecognitionPort* recognition,

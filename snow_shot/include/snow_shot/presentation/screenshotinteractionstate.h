@@ -1,6 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTINTERACTIONSTATE_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTINTERACTIONSTATE_H
 
+#include "snow_shot/presentation/screenshotrecognitionmode.h"
 #include "snow_shot/presentation/screenshotselectiongeometry.h"
 #include "snow_shot/presentation/screenshotselectioneffectgeometry.h"
 
@@ -45,11 +46,31 @@ enum class ScreenshotActiveTool {
     Document,
 };
 
-[[nodiscard]] inline bool isScreenshotRecognitionTool(ScreenshotActiveTool tool) {
-    return tool == ScreenshotActiveTool::Ocr || tool == ScreenshotActiveTool::TextTranslation ||
-           tool == ScreenshotActiveTool::Document || tool == ScreenshotActiveTool::Table ||
-           tool == ScreenshotActiveTool::Latex || tool == ScreenshotActiveTool::Qr ||
-           tool == ScreenshotActiveTool::Markdown || tool == ScreenshotActiveTool::Html;
+[[nodiscard]] constexpr std::optional<ScreenshotRecognitionMode>
+recognitionModeForTool(ScreenshotActiveTool tool) {
+    switch (tool) {
+    case ScreenshotActiveTool::Ocr:
+    case ScreenshotActiveTool::TextTranslation:
+        return ScreenshotRecognitionMode::Text;
+    case ScreenshotActiveTool::Table:
+        return ScreenshotRecognitionMode::Table;
+    case ScreenshotActiveTool::Qr:
+        return ScreenshotRecognitionMode::Qr;
+    case ScreenshotActiveTool::Markdown:
+        return ScreenshotRecognitionMode::Markdown;
+    case ScreenshotActiveTool::Html:
+        return ScreenshotRecognitionMode::Html;
+    case ScreenshotActiveTool::Latex:
+        return ScreenshotRecognitionMode::Latex;
+    case ScreenshotActiveTool::Document:
+        return ScreenshotRecognitionMode::Document;
+    default:
+        return std::nullopt;
+    }
+}
+
+[[nodiscard]] constexpr bool isScreenshotRecognitionTool(ScreenshotActiveTool tool) {
+    return recognitionModeForTool(tool).has_value();
 }
 
 enum class ScreenshotCaptureMode {

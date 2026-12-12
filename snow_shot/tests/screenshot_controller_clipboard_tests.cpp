@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cloud_upload_test_support.h"
 #include "physical_key_test_support.h"
+#include "saturated_export_queue.h"
 #include "screenshot_clipboard_test_output.h"
 #include "translation_test_support.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
 #include "canvas_automatic_selection_test_support.h"
 #include "screenshot_controller_test_access.h"
 #include "snow_shot/app/applicationcontroller.h"
+#include "snow_shot/app/edition.h"
 #include "snow_shot/app/shellimagelaunch.h"
 #include "snow_shot/app/mcp/screenshotmcpsession.h"
 #include "snow_shot/network/snowshotapiclient.h"
@@ -581,6 +583,15 @@ class PendingRecognition final : public ScreenshotOcrRecognitionPort {
     bool reprioritize(RequestToken, ScreenshotOcrRequestPriority) override {
         return true;
     }
+    void completeText(const QRect& selection, const QString& text) {
+        auto result = std::make_shared<ScreenshotOcrPresentation>();
+        result->selection = selection;
+        result->lines.push_back(
+            {text, 1.0,
+             QPolygonF{QPointF(12, 12), QPointF(46, 12), QPointF(46, 28), QPointF(12, 28)}});
+        result->prepareForRendering();
+        complete({result});
+    }
 
     RequestToken requests = 0;
     QImage image;
@@ -616,6 +627,275 @@ void silentOcrPreservesOversizedSelection() {
                     Access::selection(controller).pixelSelection() == params.selection &&
                     !visibleRecognitionWindow() && provider.requests == 0,
                 "silent OCR obeys the pixel limit and leaves the selection editable");
+    }
+}
+
+QAbstractButton* textRecognitionButton(ScreenshotToolPalette& palette) {
+    for (auto* button : palette.findChildren<QAbstractButton*>()) {
+        if (button->isVisible() &&
+            button->property("screenshotToolbarItemId") == QStringLiteral("text-recognition"))
+            return button;
+    }
+    return nullptr;
+}
+
+void silentOcrToolbarAcrossCaptures() {
+    using Access = ScreenshotControllerTestAccess;
+    const snow_shot::storage::SilentExecutionSettings silent;
+    const snow_shot::storage::ScreenshotSettings settings;
+    require(silent.setScenarios({QStringLiteral("auto_execute_after_text_recognition")}) &&
+                settings.setAutoExecuteAfterTextRecognition(
+                    QStringLiteral("copy_text_and_end_screenshot")),
+            "enable silent copy and end after text recognition");
+
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    for (const auto& text : {QStringLiteral("First"), QStringLiteral("Second")}) {
+        Access::prepareSelection(controller, fixture(), params);
+        Access::presentSelection(controller);
+        // Reuse the toolbar reset by capture teardown. confirmCaptureSelection resets it again.
+        Access::overlayInput(controller).confirmSelection();
+        QPointer<ScreenshotToolPalette> palette = Access::toolbar(controller)->palette();
+        require(palette->activeTool() == ScreenshotToolPalette::Tool::Move,
+                "a new capture must not inherit the previous silent OCR selection");
+        auto* ocr = textRecognitionButton(*palette);
+        require(ocr && ocr->isEnabled(), "find the visible Text recognition button");
+        const auto requests = provider.requests;
+        ocr->click();
+        require(Access::interaction(controller).inactive() && !visibleRecognitionWindow() &&
+                    palette && palette->activeTool() == ScreenshotToolPalette::Tool::Move,
+                "silent OCR must leave the capture inactive and its toolbar reset");
+        waitUntil([&] { return provider.requests == requests + 1 && provider.target; },
+                  "one click must start a new recognition request");
+        provider.completeText(params.selection, text);
+        waitUntil([&] { return QApplication::clipboard()->text() == text; },
+                  "each silent toolbar request must copy its own result");
+    }
+}
+
+void rejectedSilentOcrPreservesDrawingTool() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    require(snow_shot::storage::SilentExecutionSettings().setScenarios(
+                {QStringLiteral("auto_execute_after_text_recognition")}) &&
+                snow_shot::storage::ScreenshotSettings().setAutoExecuteAfterTextRecognition(
+                    QStringLiteral("copy_text_and_end_screenshot")),
+            "enable silent OCR for the queue rejection test");
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    Access::prepareSelection(controller, fixture(), params);
+    Access::presentSelection(controller);
+    Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+    auto* palette = Access::toolbar(controller)->palette();
+    require(palette->activateToolShortcut(Tool::Shape) &&
+                Access::interaction(controller).activeTool() == ScreenshotActiveTool::Shape,
+            "start with a drawing tool selected");
+    auto* ocr = textRecognitionButton(*palette);
+    require(ocr && ocr->isEnabled(), "find Text recognition while drawing");
+
+    auto& coordinator = ScreenshotExportCoordinator::shared();
+    waitUntil([&] { return coordinator.pendingJobCount() == 0; }, "start with an empty queue");
+    {
+        SaturatedExportQueue busy(controller);
+        ocr->click();
+    }
+    waitUntil([&] { return coordinator.pendingJobCount() == 0; }, "release the export queue");
+    require(provider.requests == 0 && palette->activeTool() == Tool::Shape &&
+                Access::interaction(controller).activeTool() == ScreenshotActiveTool::Shape,
+            "rejected silent OCR must leave the drawing tool selected");
+    ocr->click();
+    require(Access::interaction(controller).inactive(), "a single retry must end the capture");
+    waitUntil([&] { return provider.requests == 1 && provider.target; },
+              "the first retry must start recognition");
+    provider.completeText(params.selection, QStringLiteral("Retry"));
+    waitUntil([] { return QApplication::clipboard()->text() == QStringLiteral("Retry"); },
+              "the retry must copy its result");
+}
+
+void recognitionWindowShowCanSupersedeActivation() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    struct OnShow final : QObject {
+        std::function<void()> action;
+        bool eventFilter(QObject* watched, QEvent* event) override {
+            if (action && event->type() == QEvent::Show &&
+                qobject_cast<ScreenshotRecognitionWindow*>(watched)) {
+                auto run = std::exchange(action, {});
+                run();
+            }
+            return false;
+        }
+    };
+
+    enum class Scenario { Cancel, SwitchTool, CancelReusedWindow };
+    for (auto scenario : {Scenario::Cancel, Scenario::SwitchTool, Scenario::CancelReusedWindow}) {
+        const bool cancel = scenario != Scenario::SwitchTool;
+        PendingRecognition provider;
+        ScreenshotController controller(nullptr, nullptr, &provider);
+        ScreenshotSelectionParams params;
+        params.selection = QRect(10, 10, 60, 40);
+        Access::prepareSelection(controller, fixture(), params);
+        Access::presentSelection(controller);
+        Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+        QPointer<ScreenshotToolPalette> palette = Access::toolbar(controller)->palette();
+        if (cancel)
+            require(palette->activateToolShortcut(Tool::Shape), "select Shape before OCR");
+        if (scenario == Scenario::CancelReusedWindow) {
+            require(palette->activateToolShortcut(Tool::Ocr) && visibleRecognitionWindow(),
+                    "open the initial recognition surface");
+            visibleRecognitionWindow()->hide();
+        }
+        const auto requests = provider.requests;
+        OnShow observer;
+        observer.action = [&] {
+            if (cancel)
+                controller.mcpCancelCapture();
+            else
+                require(palette->activateToolShortcut(Tool::Shape), "switch tools during Show");
+        };
+        qApp->installEventFilter(&observer);
+        // A direct OCR request reuses the surface instead of toggling the toolbar off.
+        if (scenario == Scenario::CancelReusedWindow)
+            controller.findChild<ScreenshotOcrController*>()->activate();
+        else
+            require(palette->activateToolShortcut(Tool::Ocr), "request interactive OCR");
+        qApp->removeEventFilter(&observer);
+        require(!observer.action && provider.requests == requests && !visibleRecognitionWindow(),
+                "superseded OCR must discard its window without starting recognition");
+        if (cancel) {
+            require(Access::interaction(controller).inactive() && controller.captureAvailable() &&
+                        (!palette || palette->activeTool() == Tool::Move),
+                    "a cancelled capture must stay inactive and ready for the next capture");
+        } else {
+            require(Access::interaction(controller).activeTool() == ScreenshotActiveTool::Shape &&
+                        palette && palette->activeTool() == Tool::Shape,
+                    "the newer tool selection must survive OCR window presentation");
+        }
+    }
+}
+
+void cancellationDuringRecognitionTeardownWins() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    Access::prepareSelection(controller, fixture(), params);
+    Access::presentSelection(controller);
+    Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+    QPointer<ScreenshotToolPalette> palette = Access::toolbar(controller)->palette();
+    require(palette->activateToolShortcut(Tool::Ocr) && visibleRecognitionWindow(),
+            "activate OCR before switching to a drawing tool");
+    QObject::connect(visibleRecognitionWindow(), &QObject::destroyed, &controller,
+                     [&] { controller.mcpCancelCapture(); });
+    require(palette->activateToolShortcut(Tool::Shape), "dispatch Shape while leaving OCR");
+    require(Access::interaction(controller).inactive() && controller.captureAvailable() &&
+                (!palette || palette->activeTool() == Tool::Move),
+            "a drawing command cannot resume a capture cancelled while leaving OCR");
+    auto* ocr = controller.findChild<ScreenshotOcrController*>();
+    require(ocr, "the capture retains the recognition controller for reuse");
+    ocr->activate();
+    require(!ocr->active() && !visibleRecognitionWindow() && provider.requests == 1,
+            "a retired capture cannot launch a new recognition surface");
+    QString error;
+    require(!controller.mcpSetTool(QStringLiteral("rectangle"), &error) &&
+                Access::interaction(controller).inactive(),
+            "a stale tool request cannot reactivate an ended capture");
+}
+
+void queuedRecognitionDuringTeardownRestartsOcr() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    Access::prepareSelection(controller, fixture(), params);
+    Access::presentSelection(controller);
+    Access::confirmCaptureSelection(controller, ScreenshotController::CaptureAction::None);
+    auto* palette = Access::toolbar(controller)->palette();
+    require(palette->activateToolShortcut(Tool::Ocr) && visibleRecognitionWindow(),
+            "activate OCR before switching to Move");
+    QObject::connect(visibleRecognitionWindow(), &QObject::destroyed, &controller, [&] {
+        QString error;
+        require(controller.mcpSetTool(QStringLiteral("text_translation"), &error) &&
+                    controller.mcpSetTool(QStringLiteral("ocr"), &error),
+                "replace a queued translation with OCR during window teardown");
+    });
+    require(palette->activateToolShortcut(Tool::Move) &&
+                Access::interaction(controller).moveToolActive() &&
+                palette->activeTool() == Tool::Move && !visibleRecognitionWindow(),
+            "the current Move transition finishes before the queued request runs");
+    waitUntil([&] { return provider.requests == 2 && visibleRecognitionWindow(); },
+              "the queued command starts a new recognition session");
+    require(Access::interaction(controller).activeTool() == ScreenshotActiveTool::Ocr &&
+                palette->activeTool() == Tool::Ocr,
+            "the replacement recognition window owns the active tool");
+}
+
+void failedRecognitionRestoresToolbar() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    using Mode = ScreenshotOcrController::Mode;
+    namespace edition = snow_shot::app::edition;
+    struct Request {
+        Tool tool;
+        Mode mode;
+        bool enabled;
+    };
+    constexpr Request requests[] = {
+        {Tool::Ocr, Mode::Text, true},
+        {Tool::TextTranslation, Mode::Text, edition::textTranslation},
+        {Tool::Document, Mode::Document, edition::documentRecognition},
+        {Tool::Table, Mode::Table, edition::tableRecognition},
+        {Tool::Qr, Mode::Qr, edition::qrRecognition},
+        {Tool::Latex, Mode::Latex, edition::latexRecognition},
+        {Tool::Markdown, Mode::Markdown, edition::imageConversion},
+        {Tool::Html, Mode::Html, edition::imageConversion},
+    };
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    const auto previousTableQrTool = settings.tableQrTool();
+    for (const auto& [tool, mode, enabled] : requests) {
+        if (!enabled)
+            continue;
+        PendingRecognition provider;
+        ScreenshotController controller(nullptr, nullptr, &provider);
+        ScreenshotSelectionParams params;
+        params.selection = QRect(10, 10, 60, 40);
+        // A valid selection without its overlay cannot present a recognition window.
+        Access::prepareSelection(controller, fixture(), params);
+        auto* toolbar = Access::toolbar(controller);
+        toolbar->setRecognitionEnabled(true);
+        auto* palette = toolbar->palette();
+        for (const auto previous : {Tool::Move, Tool::SpeechBubble}) {
+            if (previous != Tool::Move)
+                require(palette->activateToolShortcut(previous), "select a drawing tool");
+            const auto previousInteraction = Access::interaction(controller).activeTool();
+            require(palette->activateToolShortcut(tool), "dispatch the recognition request");
+            const auto* recognition = controller.findChild<ScreenshotOcrController*>();
+            require(recognition && recognition->mode() == mode && !recognition->active(),
+                    "the requested recognition mode must reach the controller and fail");
+            require(!visibleRecognitionWindow() && provider.requests == 0 &&
+                        Access::interaction(controller).activeTool() == previousInteraction &&
+                        palette->activeTool() == previous &&
+                        settings.tableQrTool() == previousTableQrTool,
+                    "failed recognition must preserve the current tool and remembered group entry");
+        }
+        if (tool == Tool::Ocr || tool == Tool::TextTranslation) {
+            Access::presentSelection(controller);
+            require(palette->activateToolShortcut(tool) && provider.requests == 1 &&
+                        visibleRecognitionWindow() && palette->activeTool() == tool,
+                    "the first retry with an overlay must activate the requested tool");
+            require(palette->activateToolShortcut(tool) && !visibleRecognitionWindow() &&
+                        Access::interaction(controller).moveToolActive() &&
+                        palette->activeTool() == Tool::Move,
+                    "repeating a committed recognition tool must still toggle it off");
+        }
     }
 }
 
@@ -1512,22 +1792,31 @@ void queuedRecognitionDoesNotOverrideReselection(const QString& directory) {
     ScreenshotSelectionParams selection;
     selection.selection = QRect(10, 10, 60, 40);
 
-    for (int scenario = 0; scenario < 5; ++scenario) {
+    enum class Scenario { Reselect, Restart, Move, ReplaceTool, ReplaceBounds };
+    for (auto scenario : {Scenario::Reselect, Scenario::Restart, Scenario::Move,
+                          Scenario::ReplaceTool, Scenario::ReplaceBounds}) {
         ScreenshotController controller(nullptr, nullptr, &recognition);
         ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
+        auto* palette = ScreenshotControllerTestAccess::toolbar(controller)->palette();
         QString error;
         require(controller.mcpSetTool(QStringLiteral("ocr"), &error),
                 "queue recognition activation after selection confirmation");
-        require(controller.mcpState().value(QStringLiteral("active_tool")).toString() ==
-                    QStringLiteral("move"),
+        require(palette->activeTool() == ScreenshotToolPalette::Tool::Move &&
+                    controller.mcpState().value(QStringLiteral("active_tool")).toString() ==
+                        QStringLiteral("move"),
                 "recognition restoration waits until the input event finishes");
-        if (scenario == 0) {
+        if (scenario == Scenario::Reselect) {
             ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
-        } else if (scenario == 1) {
+        } else if (scenario == Scenario::Restart) {
             controller.mcpCancelCapture();
             ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
+        } else if (scenario == Scenario::ReplaceBounds) {
+            ScreenshotControllerTestAccess::presentSelection(controller);
+            require(controller.mcpSetSelection(
+                        {{QStringLiteral("bounds"), QJsonArray{20, 20, 25, 20}}}, &error),
+                    "replace the queued request's region before dispatch");
         } else {
-            if (scenario == 3) {
+            if (scenario == Scenario::ReplaceTool) {
                 require(controller.mcpSetTool(QStringLiteral("table"), &error),
                         "a later recognition command replaces the queued tool");
             }
@@ -1537,8 +1826,9 @@ void queuedRecognitionDoesNotOverrideReselection(const QString& directory) {
         bool dispatched = false;
         QTimer::singleShot(0, &controller, [&] { dispatched = true; });
         waitUntil([&] { return dispatched; }, "dispatch queued recognition restoration");
-        require(controller.mcpState().value(QStringLiteral("active_tool")).toString() ==
-                    QStringLiteral("move"),
+        require(palette->activeTool() == ScreenshotToolPalette::Tool::Move &&
+                    controller.mcpState().value(QStringLiteral("active_tool")).toString() ==
+                        QStringLiteral("move"),
                 "stale recognition restoration cannot override selection or explicit tool changes");
         require(!recognition.storageBusy() && recognition.liveWorkerCount() == 0,
                 "discarded recognition restoration must not request model work");
@@ -1891,9 +2181,16 @@ void recognitionWindowsFollowSelectionTransitions(const QString& directory) {
             require(resize ? bounds.at(2).toInt() > 120 : bounds == QJsonArray{60, 60, 40, 30},
                     "the replacement selection must keep the completed gesture geometry");
             const QPointer<ScreenshotRecognitionWindow> restored = visibleRecognitionWindow();
-            require(controller.mcpSetTool(QStringLiteral("move"), &error) &&
-                        (!restored || !restored->isVisible()) && !visibleRecognitionWindow(),
-                    "an explicit Move command must retire recognition rather than suspend it");
+            const bool retired =
+                resize ? controller.mcpSetTool(QStringLiteral("move"), &error)
+                       : controller.mcpSetSelection(
+                             {{QStringLiteral("bounds"), QJsonArray{20, 20, 25, 20}}}, &error);
+            require(
+                retired && (!restored || !restored->isVisible()) && !visibleRecognitionWindow() &&
+                    activeTool() == QStringLiteral("move") &&
+                    ScreenshotControllerTestAccess::toolbar(controller)->palette()->activeTool() ==
+                        ScreenshotToolPalette::Tool::Move,
+                "Move and explicit selection replacement must both retire recognition");
             controller.mcpCancelCapture();
         }
     }
@@ -3282,6 +3579,31 @@ ScreenshotScrollingSnapshot scrollingSnapshot(
     snow_stitch_session_destroy(session);
     require(snapshot != nullptr, "create immutable scrolling fixture snapshot");
     return ScreenshotScrollingSnapshot::adoptNative(snapshot, size);
+}
+
+void failedRecognitionAfterScrollingRestoresMove() {
+    using Access = ScreenshotControllerTestAccess;
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    Access::prepareSelection(controller, fixture(), params);
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+    auto& interaction = Access::interaction(controller);
+    interaction.enterScrollingCapture();
+    auto* toolbar = Access::toolbar(controller);
+    toolbar->setScrollingScreenshotMode(true);
+    // Force source composition to fail after the scrolling controller has stopped.
+    Access::selection(controller).setSelectionRect(QRectF(200, 200, 60, 40));
+    Access::commands(controller).setOcrTool();
+    require(provider.requests == 0 && !visibleRecognitionWindow() &&
+                interaction.mode() == ScreenshotCaptureMode::MovingSelection &&
+                toolbar->palette()->activeTool() == ScreenshotToolPalette::Tool::Move,
+            "failed recognition leaves scrolling capture in normal Move mode");
+    QString error;
+    require(controller.mcpSetSelection({{QStringLiteral("bounds"), QJsonArray{20, 20, 25, 20}}},
+                                       &error),
+            "selection changes are accepted after leaving scrolling capture");
 }
 
 void largeScrollingCaptureOnlyOffersSaveAsFile() {
@@ -4727,6 +5049,52 @@ void followUpPinsUseNativeImageResolution() {
     }
 }
 
+auto blockAutoFilterDetection(QObject& receiver) {
+    const auto gate = std::make_shared<QSemaphore>();
+    const auto blocker = ScreenshotExportCoordinator::shared().submit(
+        &receiver, ScreenshotExportCoordinator::Priority::Foreground,
+        [gate](const auto&) {
+            gate->acquire();
+            return ScreenshotExportTaskResult{};
+        },
+        [](auto) {}, std::numeric_limits<qint64>::max());
+    require(blocker.isValid(), "reserve coordinator memory ahead of detection");
+    return qScopeGuard([gate] { gate->release(); });
+}
+
+void recognitionHidesPendingAutoFilter() {
+    using Access = ScreenshotControllerTestAccess;
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    ScreenshotSelectionParams params;
+    params.selection = QRect(10, 10, 60, 40);
+    Access::prepareSelection(controller, fixture(), params);
+    auto* overlay = Access::presentSelection(controller);
+    require(overlay && overlay->canvas(), "show the canvas before running Auto Filter");
+    auto* canvas = overlay->canvas();
+    auto& commands = Access::commands(controller);
+    ScreenshotAutoFilterController* filter = nullptr;
+    {
+        const auto blocker = blockAutoFilterDetection(controller);
+        commands.setCanvasTool(SnowCanvasTool::AutoFilter);
+        filter = controller.findChild<ScreenshotAutoFilterController*>();
+        require(filter && filter->detecting() && canvas->canvasTool() == SnowCanvasTool::AutoFilter,
+                "Auto Filter is scanning before recognition");
+        commands.setOcrTool();
+        require(visibleRecognitionWindow() && canvas->canvasTool() != SnowCanvasTool::AutoFilter,
+                "committing OCR switches off the Auto Filter overlay");
+    }
+    waitUntil([&] { return !filter->detecting(); }, "finish background detection during OCR");
+    require(canvas->autoFilterRegions().has_value() && !filter->flashing(),
+            "OCR retains the detection result without flashing it");
+
+    Access::selection(controller).setSelectionRect(QRectF(200, 200, 60, 40));
+    commands.setOcrTool();
+    require(!visibleRecognitionWindow() && canvas->canvasTool() == SnowCanvasTool::AutoFilter &&
+                Access::interaction(controller).activeTool() == ScreenshotActiveTool::AutoFilter,
+            "a failed replacement restores Auto Filter on the canvas and in the controller");
+}
+
 void captureExportCancelsQueuedAutoFilter() {
     using Access = ScreenshotControllerTestAccess;
     QTemporaryDir directory;
@@ -4744,31 +5112,21 @@ void captureExportCancelsQueuedAutoFilter() {
                 settings.setExportTasks(ExportTrigger::ScreenshotSave, {}),
             "isolate the Quick Save output");
 
-    QObject receiver;
-    const auto gate = std::make_shared<QSemaphore>();
-    auto unblock = qScopeGuard([&] { gate->release(); });
-    auto& coordinator = ScreenshotExportCoordinator::shared();
-    const auto blocker = coordinator.submit(
-        &receiver, ScreenshotExportCoordinator::Priority::Foreground,
-        [gate](const auto&) {
-            gate->acquire();
-            return ScreenshotExportTaskResult{};
-        },
-        [](auto) {}, std::numeric_limits<qint64>::max());
-    require(blocker.isValid(), "reserve coordinator memory ahead of detection");
     ScreenshotController controller;
     ScreenshotSelectionParams selection;
     selection.selection = QRect(10, 12, 80, 50);
     Access::prepareSelection(controller, fixture(), selection);
     require(Access::presentSelection(controller), "show the capture before running Auto Filter");
     auto& commands = Access::commands(controller);
-    commands.setCanvasTool(SnowCanvasTool::AutoFilter);
-    auto* filter = controller.findChild<ScreenshotAutoFilterController*>();
-    require(filter && filter->detecting(), "Auto Filter is queued while admission is blocked");
-    commands.quickSaveSelection();
-    require(!filter->detecting(), "capture export cancels the pending detector before teardown");
-    gate->release();
-    unblock.dismiss();
+    {
+        const auto blocker = blockAutoFilterDetection(controller);
+        commands.setCanvasTool(SnowCanvasTool::AutoFilter);
+        auto* filter = controller.findChild<ScreenshotAutoFilterController*>();
+        require(filter && filter->detecting(), "Auto Filter is queued while admission is blocked");
+        commands.quickSaveSelection();
+        require(!filter->detecting(),
+                "capture export cancels the pending detector before teardown");
+    }
     waitUntil([&] { return !Access::exportActive(controller); }, "Quick Save completes");
     require(QFileInfo::exists(directory.filePath(QStringLiteral("auto-filter-cancel.png"))),
             "detector cancellation preserves the frozen output");
@@ -5534,6 +5892,8 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 "silent execution defaults to no scenarios or exclusions and minimal mode on");
         silentExecutionPolicy();
         silentOcrPreservesOversizedSelection();
+        silentOcrToolbarAcrossCaptures();
+        rejectedSilentOcrPreservesDrawingTool();
         silentRecognition();
         excludedAndLocalRecognitionStayInteractive();
         QTemporaryDir output;
@@ -5553,6 +5913,12 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         require(snow_shot::storage::ScreenshotSettings().setAutoRecognizeQrCode(false),
                 "Quick OCR coverage isolates the text recognition command");
 #endif
+        recognitionWindowShowCanSupersedeActivation();
+        cancellationDuringRecognitionTeardownWins();
+        queuedRecognitionDuringTeardownRestartsOcr();
+        recognitionHidesPendingAutoFilter();
+        failedRecognitionAfterScrollingRestoresMove();
+        failedRecognitionRestoresToolbar();
         oversizedQuickOcrReportsPixelLimit(directory.path());
         copyAndEndWorkflowsSkipTextBackgrounds(directory.path());
         return EXIT_SUCCESS;
