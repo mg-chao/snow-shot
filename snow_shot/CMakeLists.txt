@@ -6726,10 +6726,17 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-pinned-pointer-presence-fractional-dpi-tests
         COMMAND snow-shot-pinned-window-tests --pointer-presence-only -platform offscreen)
-    set_tests_properties(snow-shot-pinned-pointer-presence-fractional-dpi-tests PROPERTIES
+    add_test(NAME snow-shot-pinned-pointer-presence-160-dpi-tests
+        COMMAND snow-shot-pinned-window-tests --pointer-presence-only -platform offscreen)
+    set_tests_properties(snow-shot-pinned-pointer-presence-fractional-dpi-tests
+        snow-shot-pinned-pointer-presence-160-dpi-tests PROPERTIES
         LABELS "unit" TIMEOUT 30
-        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT};QT_SCALE_FACTOR=1.5"
+        ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    set_property(TEST snow-shot-pinned-pointer-presence-fractional-dpi-tests
+        APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.5")
+    set_property(TEST snow-shot-pinned-pointer-presence-160-dpi-tests
+        APPEND PROPERTY ENVIRONMENT "QT_SCALE_FACTOR=1.6666666666666667")
     set_tests_properties(snow-shot-pinned-passive-geometry-tests PROPERTIES
         LABELS "unit"
         RUN_SERIAL TRUE

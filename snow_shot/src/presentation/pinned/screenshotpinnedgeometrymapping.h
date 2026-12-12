@@ -107,14 +107,25 @@ class ScreenshotPinnedGeometryMapping final {
     }
 
     [[nodiscard]] static QRect roundedDeviceRect(const QRectF& mappedExtent) {
-        const QRect rounded(
-            qRound(mappedExtent.x()), qRound(mappedExtent.y()),
-            qRound(mappedExtent.x() + mappedExtent.width()) - qRound(mappedExtent.x()),
-            qRound(mappedExtent.y() + mappedExtent.height()) - qRound(mappedExtent.y()));
-        return rounded;
+        // Preserve qRound's tie rule when a transform lands just short of a half pixel.
+        const auto nearest = [](qreal edge) { return qRound(snapToInteger(2 * edge) / 2); };
+        return QRect(QPoint(nearest(mappedExtent.left()), nearest(mappedExtent.top())),
+                     QPoint(nearest(mappedExtent.right()) - 1, nearest(mappedExtent.bottom()) - 1));
+    }
+
+    [[nodiscard]] static QRect innerWidgetRect(const QRectF& bounds) {
+        return QRect(
+            QPoint(qCeil(snapToInteger(bounds.left())), qCeil(snapToInteger(bounds.top()))),
+            QPoint(qFloor(snapToInteger(bounds.right())) - 1,
+                   qFloor(snapToInteger(bounds.bottom())) - 1));
     }
 
   private:
+    static qreal snapToInteger(qreal value) {
+        const qreal nearest = std::round(value);
+        return qFuzzyCompare(value, nearest) ? nearest : value;
+    }
+
     QRect m_client;
     QSizeF m_logicalSize;
     qreal m_dpr;

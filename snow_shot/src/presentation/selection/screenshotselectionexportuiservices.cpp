@@ -1182,8 +1182,6 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
     if (!image.isNull()) {
         config.imageSource = ScreenshotImageSource::fromImage(image, canvasRect);
     }
-    config.contentCanvasRect = canvasRect;
-    config.surfaceCanvasRect = canvasRect;
     config.initialWindowSize = initialWindowSize.isEmpty() ? imageSize : initialWindowSize;
     config.screen = screen;
     config.enableEditing = true;
@@ -1201,12 +1199,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
         config.borderAppearance =
             screenshotSelectionBorderAppearance(selection.selection.size(), config.resultStyle);
         config.checkerboardEnabled = screenshotSelectionNeedsCheckerboard(config.borderAppearance);
-        const auto layout = ScreenshotResultCompositor::layoutForContent(selection.selection.size(),
-                                                                         config.resultStyle);
-        config.surfaceCanvasRect =
-            QRectF(QPointF(selection.selection.topLeft() - layout.contentRect.topLeft()),
-                   QSizeF(layout.outputRect.size()));
-        config.initialWindowSize = layout.outputRect.size();
+        config.initialWindowSize = config.borderAppearance->sourceSize;
         config.initialCanvasSession = document->documentSession;
         config.initialCanvasHistory = document->canvasHistory;
         config.initialCanvasTool = document->tool;
@@ -1797,13 +1790,9 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     ScreenshotPinnedWindow::Config config;
     config.nativeGeometry = geometry(restored.placement);
     config.placement = restored.placement;
+    // Persisted bounds describe the transformed frame. Let presentation derive
+    // the initial surface from the original canvas and its unbaked effects.
     config.canvasSourceRect = record.canvasSourceRect;
-    // The persisted content/surface rects describe the post-transform
-    // frame. Presentation starts from the immutable source canvas and
-    // reapplies the transform below, so use the source rect for the
-    // containment contract during setup.
-    config.contentCanvasRect = record.canvasSourceRect;
-    config.surfaceCanvasRect = record.canvasSourceRect;
     config.initialWindowSize = record.initialWindowSize;
     config.screen = targetScreen;
     config.enableEditing = true;

@@ -20,10 +20,13 @@ class ScreenshotPinnedControlsPresence final : public QObject {
         bool controlsEnabled = true;
 
         [[nodiscard]] bool allowsControls() const {
-            constexpr int minimumLogicalDimension = 183;
+            const auto fits = [](qreal extent) {
+                constexpr qreal minimumLogicalDimension = 183;
+                return extent >= minimumLogicalDimension ||
+                       qFuzzyCompare(extent, minimumLogicalDimension);
+            };
             return controlsEnabled && windowVisible && !thumbnail && !editing && !clickThrough &&
-                   logicalSize.width() >= minimumLogicalDimension &&
-                   logicalSize.height() >= minimumLogicalDimension;
+                   fits(logicalSize.width()) && fits(logicalSize.height());
         }
     };
 

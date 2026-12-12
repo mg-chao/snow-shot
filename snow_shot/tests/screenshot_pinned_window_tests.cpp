@@ -653,7 +653,7 @@ class ScreenshotPinnedWindowTestAccess {
     static void invalidateExport(ScreenshotPinnedWindow& window) {
         window.invalidatePendingCopy();
     }
-    static bool exportEligible(const ScreenshotPinnedWindow& window, QPoint position) {
+    static bool exportEligible(const ScreenshotPinnedWindow& window, QPointF position) {
         return window.exportDragEnabledAt(position);
     }
     static bool acceptExportDrop(const ScreenshotPinnedWindow& window, const QDropEvent& event) {
@@ -723,6 +723,9 @@ class ScreenshotPinnedWindowTestAccess {
     }
     static QRectF contentViewport(const ScreenshotPinnedWindow& window) {
         return window.contentViewRect();
+    }
+    static QRect toolbarAnchor(const ScreenshotPinnedWindow& window) {
+        return window.toolbarAnchorNativeGeometry();
     }
     static void refreshRecognitionGeometry(ScreenshotPinnedWindow& window) {
         window.updateRecognitionContentGeometry();
@@ -9623,15 +9626,33 @@ void pinnedControlsHideBelowMinimumLogicalSize() {
     const qreal scale = snow_shot::presentation::pinnedGeometryScale(screen->devicePixelRatio());
     const int nativeMinimum = qCeil(183 * scale);
 
-    const auto verifyControls = [screen](const QSize& nativeSize, bool expectedVisible) {
-        QImage background(400, 400, QImage::Format_ARGB32_Premultiplied);
+    enum class Shadow { None, Composited, Document };
+    const auto verifyControls = [screen, scale](const QSize& imageSize, bool expectedVisible,
+                                                Shadow shadow) {
+        // Display at half size to distinguish source pixels from the on-screen margins.
+        const int margin = shadow == Shadow::None ? 0 : 24;
+        QImage background(imageSize * 2, QImage::Format_ARGB32_Premultiplied);
         background.fill(QColor(42, 84, 126));
 
         auto* pinnedWindow = new ScreenshotPinnedWindow();
         QPointer<ScreenshotPinnedWindow> guardedWindow(pinnedWindow);
         ScreenshotPinnedWindow::Config config;
-        config.nativeGeometry = physicalPinGeometry(*screen, QPoint(40, 40), nativeSize);
-        config.canvasSourceRect = QRectF(QPointF(0.0, 0.0), QSizeF(background.size()));
+        if (shadow != Shadow::None) {
+            ScreenshotResultStyle style;
+            style.shadowWidth = 2 * margin;
+            config.borderAppearance = screenshotSelectionBorderAppearance(background.size(), style);
+            if (shadow == Shadow::Composited) {
+                background = ScreenshotResultCompositor::compose(background, style);
+            } else {
+                config.resultStyle = style;
+                config.contentCanvasRect = config.borderAppearance->contentRect;
+                config.surfaceCanvasRect = QRectF(QPointF(), config.borderAppearance->sourceSize);
+            }
+        }
+        config.nativeGeometry =
+            physicalPinGeometry(*screen, QPoint(40, 40), imageSize + QSize(2 * margin, 2 * margin));
+        config.canvasSourceRect = config.contentCanvasRect.isValid() ? config.contentCanvasRect
+                                                                     : QRectF(background.rect());
         config.imageSource = ScreenshotImageSource::fromImage(background, config.canvasSourceRect);
         config.screen = screen;
         config.enableEditing = true;
@@ -9645,15 +9666,74 @@ void pinnedControlsHideBelowMinimumLogicalSize() {
         require(controlsPanel != nullptr && controlsPanel->isVisible() == expectedVisible,
                 expectedVisible ? "pinned controls should be visible at the minimum size"
                                 : "pinned controls should be hidden below the minimum size");
+        if (expectedVisible) {
+            // Convert each native edge once so an integral edge stays exact at 160 DPI.
+            const int inset = snow_shot::presentation::pinnedShadowMargin() + margin;
+            const int right = qFloor((inset + imageSize.width()) / scale);
+            const int top = qCeil(inset / scale);
+            require(controlsPanel->geometry().topRight() == QPoint(right - 1 - 16, top + 16),
+                    "the buttons must keep their inset from the image inside the shadow");
+        }
 
         pinnedWindow->close();
         require(processUntilDeleted(guardedWindow, 2000),
                 "minimum-size controls test pin was not deleted");
     };
 
-    verifyControls(QSize(nativeMinimum, nativeMinimum), true);
-    verifyControls(QSize(nativeMinimum - 1, nativeMinimum), false);
-    verifyControls(QSize(nativeMinimum, nativeMinimum - 1), false);
+    for (const auto shadow : {Shadow::None, Shadow::Composited, Shadow::Document}) {
+        verifyControls(QSize(nativeMinimum, nativeMinimum), true, shadow);
+        verifyControls(QSize(nativeMinimum - 1, nativeMinimum), false, shadow);
+        verifyControls(QSize(nativeMinimum, nativeMinimum - 1), false, shadow);
+    }
+}
+
+void pinnedShadowPlacementIgnoresCanvasOrigin() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    auto* screen = QGuiApplication::primaryScreen();
+    require(screen, "shadow placement needs a screen");
+    // The shadow occupies one eighth of each side. At 1x, 244 * 3/4 is exactly the
+    // minimum button size and both native edges fall on half pixels.
+    const qreal scale = snow_shot::presentation::pinnedGeometryScale(screen->devicePixelRatio());
+    const int extent = qCeil(244 * scale);
+    QImage image(276, 276, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    ScreenshotResultStyle style;
+    style.shadowWidth = 46;
+    const auto appearance = screenshotSelectionBorderAppearance(image.size(), style);
+    const QImage composited = ScreenshotResultCompositor::compose(image, style);
+    for (const QPoint origin : {QPoint(), QPoint(400, 400)}) {
+        for (const bool document : {false, true}) {
+            ScreenshotPinnedWindow::Config config;
+            config.screen = screen;
+            config.nativeGeometry = physicalPinGeometry(*screen, {40, 40}, {extent, extent});
+            config.initialWindowSize = appearance.sourceSize;
+            config.surfaceCanvasRect = QRectF(origin, appearance.sourceSize);
+            config.canvasSourceRect =
+                document ? appearance.contentRect.translated(origin) : config.surfaceCanvasRect;
+            config.borderAppearance = appearance;
+            if (document)
+                config.resultStyle = style;
+            config.imageSource = ScreenshotImageSource::fromImage(document ? image : composited,
+                                                                  config.canvasSourceRect);
+            config.enableEditing = true;
+            QPointer<ScreenshotPinnedWindow> window(new ScreenshotPinnedWindow());
+            require(window->present(config), "present a scaled shadowed pin");
+            QApplication::processEvents();
+            setPinnedWindowHovered(*window, true);
+            const auto* controls =
+                window->findChild<QFrame*>(QStringLiteral("screenshotPinnedControlsPanel"));
+            require(controls && controls->isVisible(),
+                    "a translated image at the minimum logical size must retain its buttons");
+            const int start = qRound(extent / 8.);
+            const int end = qRound(7. * extent / 8.);
+            const QRect expected(start, start, end - start, end - start);
+            require(Access::toolbarAnchor(*window) ==
+                        expected.translated(Access::contentGeometry(*window).topLeft()),
+                    "the canvas origin must not affect the toolbar's native edges");
+            window->close();
+            require(processUntilDeleted(window, 2000), "scaled shadowed pin must close");
+        }
+    }
 }
 
 void pinnedPhysicalAuthoritySurvivesObservations() {
@@ -11914,6 +11994,39 @@ void closeRestoredPinnedWindow(ScreenshotPinnedWindow* window, const QString& re
     QPointer<ScreenshotPinnedWindow> guardedWindow(window);
     window->close();
     require(processUntilDeleted(guardedWindow, 2000), "restored pinned window was not deleted");
+}
+
+void restoredDocumentPreservesShadowPlacement() {
+    using Access = ScreenshotPinnedWindowTestAccess;
+    IsolatedPinnedStorage storage;
+    auto* screen = QGuiApplication::primaryScreen();
+    require(screen, "document restore needs a screen");
+    ScreenshotResultStyle style;
+    style.shadowWidth = 20;
+    const QSize imageSize(400, 300);
+    const auto appearance = screenshotSelectionBorderAppearance(imageSize, style);
+    auto record = savedPinnedRecord(*screen, 1.0, appearance.sourceSize, 100.0, {40, 40});
+    record.image = record.image.copy(QRect(QPoint(), imageSize));
+    record.surfaceCanvasRect = QRectF(QPointF(400, -80), appearance.sourceSize);
+    record.canvasSourceRect = appearance.contentRect.translated(record.surfaceCanvasRect.topLeft());
+    record.contentCanvasRect = record.canvasSourceRect;
+    record.resultStyle = encodeScreenshotResultStyle(style);
+    record.borderAppearance = appearance;
+    ScreenshotSelectionExportUiServices services;
+    auto* window = restoreSeededPinnedWindow(services, record);
+    const auto restored = window->persistenceSnapshot();
+    require(restored.surfaceCanvasRect == record.surfaceCanvasRect &&
+                restored.contentCanvasRect == record.contentCanvasRect,
+            "restoring an unrotated document must preserve the external shadow surface");
+    const QRect content = Access::contentGeometry(*window);
+    require(Access::toolbarAnchor(*window) == content.adjusted(20, 20, -20, -20),
+            "the toolbar must exclude the restored document shadow exactly once");
+    const qreal scale = snow_shot::presentation::pinnedGeometryScale(window->devicePixelRatioF());
+    const qreal inset = style.shadowWidth / scale;
+    require(Access::decoration(*window)->property("borderOutline").toRectF() ==
+                Access::contentViewport(*window).adjusted(inset, inset, -inset, -inset),
+            "the border must follow the restored image without a second inset");
+    closeRestoredPinnedWindow(window, record.id);
 }
 
 void restoredPartiallyVisiblePlacementStaysExact() {
@@ -27228,17 +27341,19 @@ void pinnedMarginProtectsContentGestures() {
     QApplication::processEvents();
     auto* canvas = window.findChild<SnowCanvasWidget*>();
     require(canvas != nullptr, "margin interaction requires the embedded canvas");
+    using canvas_quick_selection_test::mouse;
     const QPoint marginPoint(1, canvas->height() / 2);
-    const QPointF desktop = canvas->mapToGlobal(marginPoint);
-    const auto pressMargin = [&] {
-        QMouseEvent press(QEvent::MouseButtonPress, marginPoint, desktop, Qt::LeftButton,
-                          Qt::LeftButton, Qt::ControlModifier);
-        QApplication::sendEvent(canvas, &press);
-    };
-    const auto releaseMargin = [&] {
-        QMouseEvent release(QEvent::MouseButtonRelease, marginPoint, desktop, Qt::LeftButton,
-                            Qt::NoButton, Qt::ControlModifier);
-        QApplication::sendEvent(canvas, &release);
+    const QRectF viewport = Access::contentViewport(window);
+    const auto marginPoints = {QPointF(marginPoint),
+                               QPointF(viewport.right(), viewport.center().y()),
+                               QPointF(viewport.center().x(), viewport.bottom())};
+    const auto clickMargin = [&](QPointF point) {
+        mouse(*canvas, QEvent::MouseButtonPress, point, Qt::LeftButton, Qt::LeftButton,
+              Qt::ControlModifier);
+        require(!Access::exportGesture(window),
+                "a margin modifier press must not prepare an export");
+        mouse(*canvas, QEvent::MouseButtonRelease, point, Qt::LeftButton, Qt::NoButton,
+              Qt::ControlModifier);
         if (Access::interactionActive(window))
             Access::endControlled(window, true);
     };
@@ -27246,17 +27361,29 @@ void pinnedMarginProtectsContentGestures() {
     require(!Access::exportEligible(window, marginPoint) &&
                 Access::exportEligible(window, canvas->rect().center()),
             "reserved margin must reject export initiation while content remains eligible");
-    pressMargin();
-    require(!Access::exportGesture(window), "a margin modifier press must not prepare an export");
-    releaseMargin();
+    for (const auto& point : marginPoints)
+        clickMargin(point);
+
+    // Disable resize handles to exercise the content boundary independently of the resize band.
+    Access::setLock(window, true);
+    const qreal scale = snow_shot::presentation::pinnedGeometryScale(window.devicePixelRatioF());
+    const int margin = snow_shot::presentation::pinnedShadowMargin();
+    const QSize size = Access::contentGeometry(window).size();
+    const QPointF end((margin + size.width()) / scale, (margin + size.height()) / scale);
+    require(Access::exportEligible(window, viewport.topLeft()) &&
+                Access::exportEligible(window, end - QPointF(0.25, 0.25)) &&
+                !Access::exportEligible(window, QPointF(end.x(), viewport.center().y())) &&
+                !Access::exportEligible(window, QPointF(viewport.center().x(), end.y())),
+            "only presses inside the half-open content viewport may start an export");
+    Access::setLock(window, false);
 
     Access::editSelectionOffscreen(window, true);
     auto* editor = window.findChild<ScreenshotPinnedEditController*>();
     require(editor && editor->automationSetTool(SnowCanvasTool::FreeDraw),
             "margin annotation fixture must activate a drawing tool");
     const QByteArray document = Access::dragDocument(window);
-    pressMargin();
-    releaseMargin();
+    for (const auto& point : marginPoints)
+        clickMargin(point);
     require(Access::dragDocument(window) == document && !Access::exportGesture(window),
             "a margin press and release must not create annotations or export gestures");
 
@@ -27270,8 +27397,10 @@ void pinnedMarginProtectsContentGestures() {
                            Qt::NoModifier, button, buttons);
         QApplication::sendEvent(canvas, &event);
     };
-    tablet(QEvent::TabletPress, marginPoint, Qt::LeftButton);
-    tablet(QEvent::TabletRelease, marginPoint, Qt::NoButton);
+    for (const auto& point : marginPoints) {
+        tablet(QEvent::TabletPress, point, Qt::LeftButton);
+        tablet(QEvent::TabletRelease, point, Qt::NoButton);
+    }
     require(Access::dragDocument(window) == document && !Access::exportGesture(window),
             "native tablet input cannot start an annotation in the reserved pin margin");
 
@@ -27283,10 +27412,11 @@ void pinnedMarginProtectsContentGestures() {
     int colorChanges = 0;
     QObject::connect(&picker, &adqt::widgets::AdColorPicker::valueChanged, &window,
                      [&](const auto&) { ++colorChanges; });
-    pressMargin();
-    releaseMargin();
-    tablet(QEvent::TabletPress, marginPoint, Qt::LeftButton);
-    tablet(QEvent::TabletRelease, marginPoint, Qt::NoButton);
+    for (const auto& point : marginPoints) {
+        clickMargin(point);
+        tablet(QEvent::TabletPress, point, Qt::LeftButton);
+        tablet(QEvent::TabletRelease, point, Qt::NoButton);
+    }
     require(colorChanges == 0 && picker.value() == originalColor &&
                 Access::dragDocument(window) == document && !Access::exportGesture(window),
             "a margin press must not commit a sampled color or alter the annotation document");
@@ -27299,7 +27429,6 @@ void pinnedMarginProtectsContentGestures() {
     require(colorChanges == 1 && !editor->canvasColorSamplingActive() &&
                 Access::dragDocument(window) == document,
             "pinned native tablet sampling commits once and consumes its release without drawing");
-    using canvas_quick_selection_test::mouse;
     require(editor->automationSetTool(SnowCanvasTool::FreeDraw),
             "captured annotation fixture must restore its drawing tool");
     const QRect originalGeometry = window.currentNativeGeometry();
@@ -28157,15 +28286,23 @@ void pinnedToolbarAnchorsToContentOffscreen() {
     require(bounds.width() >= 1700 && bounds.height() >= 1100,
             "toolbar placement fixture must have an unclamped work area");
 
-    for (const bool above : {false, true}) {
+    const auto verifyAnchor = [&](bool above, int shadowWidth) {
         auto config = clickThroughTestConfig(*screen);
         const QRect logicalContent(bounds.right() - 800,
-                                   above ? bounds.bottom() - 240 : bounds.top() + 200, 500, 220);
+                                   above ? bounds.bottom() - 240 + shadowWidth : bounds.top() + 200,
+                                   500, 220);
         config.nativeGeometry = ScreenshotGeometryMapper::nativeRectForLogicalRect(
             logicalContent, bounds, pinnedScreenGeometry(*screen));
         config.initialWindowSize = config.nativeGeometry.size();
-        QImage image(config.initialWindowSize, QImage::Format_RGB32);
+        const int padding = 2 * shadowWidth;
+        QImage image(config.initialWindowSize - QSize(padding, padding), QImage::Format_RGB32);
         image.fill(QColor(42, 84, 126));
+        if (shadowWidth > 0) {
+            ScreenshotResultStyle style;
+            style.shadowWidth = shadowWidth;
+            config.borderAppearance = screenshotSelectionBorderAppearance(image.size(), style);
+            image = ScreenshotResultCompositor::compose(image, style);
+        }
         config.canvasSourceRect = QRectF(image.rect());
         config.imageSource = ScreenshotImageSource::fromImage(image, config.canvasSourceRect);
         config.initialBorderVisible = true;
@@ -28181,8 +28318,10 @@ void pinnedToolbarAnchorsToContentOffscreen() {
         auto* panel = toolbar && toolbar->palette() ? toolbar->palette()->mainPanel() : nullptr;
         require(toolbar && panel && toolbar->isVisible() && panel->isVisible(),
                 "toolbar placement fixture must show the real main toolbar surface");
-        const auto verifyPlacement = [&] {
-            const QRect content = pinnedLogicalRect(Access::contentGeometry(window), screen);
+        const auto verifyPlacement = [&](int margin) {
+            const QRect surface = Access::contentGeometry(window);
+            const QRect content =
+                pinnedLogicalRect(surface.adjusted(margin, margin, -margin, -margin), screen);
             const QRect visibleMain(panel->mapToGlobal(QPoint()), panel->size());
             // The shared placement API receives half-open right/bottom anchors
             // and preserves its existing gap + 1 convention.
@@ -28194,7 +28333,7 @@ void pinnedToolbarAnchorsToContentOffscreen() {
                     "pinned toolbar must preserve its content gap above and below, excluding "
                     "shadow margin");
         };
-        verifyPlacement();
+        verifyPlacement(shadowWidth);
         const QRect originalContent = Access::contentGeometry(window);
         for (const bool border : {false, true}) {
             for (const bool shadow : {false, true}) {
@@ -28202,7 +28341,7 @@ void pinnedToolbarAnchorsToContentOffscreen() {
                 waitForUi(5);
                 require(Access::contentGeometry(window) == originalContent,
                         "decoration toggles must preserve the toolbar's content anchor");
-                verifyPlacement();
+                verifyPlacement(shadowWidth);
             }
         }
         require(Access::moveWindow(window, window.currentNativeGeometry().translated(-23, -19)),
@@ -28210,7 +28349,7 @@ void pinnedToolbarAnchorsToContentOffscreen() {
         waitForUi(10);
         require(Access::contentGeometry(window) != originalContent,
                 "toolbar placement fixture must move its content");
-        verifyPlacement();
+        verifyPlacement(shadowWidth);
         const QSize originalContentSize = Access::contentGeometry(window).size();
         QString error;
         require(window.automationUpdate({{QStringLiteral("scale_percent"), 125}}, &error),
@@ -28218,9 +28357,13 @@ void pinnedToolbarAnchorsToContentOffscreen() {
         waitForUi(10);
         require(Access::contentGeometry(window).size() != originalContentSize,
                 "toolbar placement fixture must resize its content");
-        verifyPlacement();
+        verifyPlacement(qRound(shadowWidth * 1.25));
         Access::editSelectionOffscreen(window, false);
         window.hide();
+    };
+    for (const bool above : {false, true}) {
+        verifyAnchor(above, 0);
+        verifyAnchor(above, 20);
     }
 
     auto config = clickThroughTestConfig(*screen);
@@ -30938,6 +31081,7 @@ int main(int argc, char* argv[]) {
         if (app.arguments().contains(QStringLiteral("--pointer-presence-only"))) {
             pinnedControlsVisibilityPolicy();
             pinnedControlsHideBelowMinimumLogicalSize();
+            pinnedShadowPlacementIgnoresCanvasOrigin();
             pinnedWindowButtonsFollowSettings();
             pinnedPointerPresenceFollowsEvents();
             pinnedPointerPresenceIsDebounced();
@@ -31274,6 +31418,7 @@ int main(int argc, char* argv[]) {
             return 0;
         }
         if (app.arguments().contains(QStringLiteral("--restored-state-persistence-only"))) {
+            restoredDocumentPreservesShadowPlacement();
             restoredStateSavePreservesSourceRevision();
             return 0;
         }

@@ -201,7 +201,7 @@ bool ScreenshotPinnedEditController::eventFilter(QObject* watched, QEvent* event
             event->accept();
             return true;
         }
-        const bool outsideContent = !m_pinnedWindow.contentViewRect().contains(
+        const bool outsideContent = !m_pinnedWindow.containsContentPosition(
             m_pinnedWindow.windowPositionForEvent(watched, tablet->position()));
         if (m_tabletFrameGesture || (event->type() != QEvent::TabletRelease &&
                                      QWidget::mouseGrabber() != &m_canvas && outsideContent)) {
@@ -235,7 +235,7 @@ bool ScreenshotPinnedEditController::eventFilter(QObject* watched, QEvent* event
         const QPointF local = event->type() == QEvent::Wheel
                                   ? static_cast<QWheelEvent*>(event)->position()
                                   : static_cast<QMouseEvent*>(event)->position();
-        if (!m_pinnedWindow.contentViewRect().contains(
+        if (!m_pinnedWindow.containsContentPosition(
                 m_pinnedWindow.windowPositionForEvent(watched, local))) {
             // The host owns the reserved frame, including while a color picker
             // or an annotation tool is active. Starting its resize transaction
@@ -707,10 +707,9 @@ void ScreenshotPinnedEditController::updatePlacement() {
         if (!toolbarGeometry.bottom.isValid()) {
             return;
         }
-        // The outer window reserves shadow padding even when shadows are hidden.
-        // Anchor the toolbar to the visible content in the screen's logical coordinates.
+        // The toolbar can overlap both the window shadow and the screenshot's own shadow.
         const QRect pinnedContentGeometry = snow_shot::presentation::pinnedLogicalRect(
-            m_pinnedWindow.currentContentNativeGeometry(), placementScreen());
+            m_pinnedWindow.toolbarAnchorNativeGeometry(), placementScreen());
         QRect placementBounds;
         if (const QScreen* screen = placementScreen()) {
             placementBounds = screen->geometry();
@@ -912,7 +911,7 @@ void ScreenshotPinnedEditController::beginCanvasColorSampling(
         return;
     }
     const QPointF localPosition = m_canvas.mapFromGlobal(QCursor::pos());
-    if (m_pinnedWindow.contentViewRect().contains(localPosition)) {
+    if (m_pinnedWindow.containsContentPosition(m_canvas.mapTo(&m_pinnedWindow, localPosition))) {
         updateCanvasColorSamplingPreviewAtPhysicalPoint(
             canvasColorPhysicalPositionAt(localPosition), QCursor::pos());
     }

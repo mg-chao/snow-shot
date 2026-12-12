@@ -186,6 +186,9 @@ class ScreenshotPinnedWindow final : public QWidget {
         // Native platform/controller rectangles include that margin.
         QRect nativeGeometry;
         QRectF canvasSourceRect;
+        // Content defaults to the source canvas. The surface adds effects rendered by
+        // resultStyle. A composited source already includes its effects and leaves that
+        // style empty, with the original outline described by borderAppearance.
         QRectF contentCanvasRect;
         QRectF surfaceCanvasRect;
         ScreenshotResultStyle resultStyle;
@@ -595,6 +598,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void refreshControlsPointerPresence();
     void setControlsPointerInside(bool inside);
     void updateControlsVisibility();
+    void updateControlsVisibility(const QSizeF& imageSize);
     void destroyCanvas();
     void hideForClosing();
     using MaterializationCallback = std::function<void(bool)>;
@@ -804,7 +808,11 @@ class ScreenshotPinnedWindow final : public QWidget {
     [[nodiscard]] QRect currentContentNativeGeometry() const;
     [[nodiscard]] QRect authoritativeContentNativeGeometry() const;
     [[nodiscard]] QRectF contentViewRect() const;
-    [[nodiscard]] QRect contentWidgetRect() const;
+    [[nodiscard]] bool containsContentPosition(const QPointF& position) const;
+    [[nodiscard]] std::optional<QTransform> appearanceToCanvasTransform() const;
+    [[nodiscard]] std::optional<QRectF> imageCanvasRect() const;
+    [[nodiscard]] QRectF imageViewRect(const QRectF& viewport) const;
+    [[nodiscard]] QRect toolbarAnchorNativeGeometry() const;
     [[nodiscard]] bool borderResizeMarginEnabled() const;
     [[nodiscard]] std::optional<int> resizeHandleAt(const QPointF& position) const;
     [[nodiscard]] QRect observedNativeGeometry() const;
@@ -902,7 +910,7 @@ class ScreenshotPinnedWindow final : public QWidget {
 
     void reconcilePlatformEnvironment(bool layoutChanged = false);
     bool handleExportDrag(QObject* watched, QEvent* event);
-    bool exportDragEnabledAt(const QPoint& position,
+    bool exportDragEnabledAt(const QPointF& position,
                              Qt::KeyboardModifiers modifiers = Qt::NoModifier) const;
     void beginExportDrag(ExportOptions options);
     void cancelExportDrag();
