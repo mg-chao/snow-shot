@@ -1002,10 +1002,6 @@
     <context>
         <name>GlobalMouseRow</name>
         <message>
-            <source>%1 + %2</source>
-            <translation>%1 + %2</translation>
-        </message>
-        <message>
             <source>Activation keys</source>
             <translation>Activation keys</translation>
         </message>
@@ -1014,32 +1010,28 @@
             <translation>Cancel</translation>
         </message>
         <message>
-            <source>Configure mouse combination for %1</source>
-            <translation>Configure mouse combination for %1</translation>
-        </message>
-        <message>
-            <source>Mouse button</source>
-            <translation>Mouse button</translation>
-        </message>
-        <message>
-            <source>Mouse configuration for "%1"</source>
-            <translation>Mouse configuration for "%1"</translation>
+            <source>Mouse operation</source>
+            <translation>Mouse operation</translation>
         </message>
         <message>
             <source>OK</source>
             <translation>OK</translation>
         </message>
         <message>
-            <source>Select a mouse button</source>
-            <translation>Select a mouse button</translation>
+            <source>Select a mouse operation</source>
+            <translation>Select a mouse operation</translation>
         </message>
         <message>
             <source>Select at least one activation key</source>
             <translation>Select at least one activation key</translation>
         </message>
         <message>
-            <source>This mouse combination is assigned to %1</source>
-            <translation>This mouse combination is assigned to %1</translation>
+            <source>Set mouse operation for "%1"</source>
+            <translation>Set mouse operation for "%1"</translation>
+        </message>
+        <message>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>This mouse operation is assigned to %1</translation>
         </message>
     </context>
     <context>
@@ -1103,6 +1095,10 @@
             <translation>Mouse operation</translation>
         </message>
         <message>
+            <source>Set mouse operation for "%1"</source>
+            <translation>Set mouse operation for "%1"</translation>
+        </message>
+        <message>
             <source>The mouse operation could not be saved.</source>
             <translation>The mouse operation could not be saved.</translation>
         </message>
@@ -1111,12 +1107,12 @@
             <translation>The unmodified left single-click is reserved for selection</translation>
         </message>
         <message>
-            <source>This gesture is assigned to %1</source>
-            <translation>This gesture is assigned to %1</translation>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>This mouse operation is assigned to %1</translation>
         </message>
         <message>
-            <source>Unmodified right clicks are reserved for Go back one step</source>
-            <translation>Unmodified right clicks are reserved for Go back one step</translation>
+            <source>Without modifiers, right-button single-click and double-click are reserved for "Go back one step"</source>
+            <translation>Without modifiers, right-button single-click and double-click are reserved for "Go back one step"</translation>
         </message>
     </context>
     <context>
@@ -1142,16 +1138,16 @@
             <translation>Click-through</translation>
         </message>
         <message>
-            <source>Close</source>
-            <translation>Close</translation>
-        </message>
-        <message>
             <source>Close all windows</source>
             <translation>Close all windows</translation>
         </message>
         <message>
             <source>Close other windows</source>
             <translation>Close other windows</translation>
+        </message>
+        <message>
+            <source>Close window</source>
+            <translation>Close window</translation>
         </message>
         <message>
             <source>Command</source>
@@ -1230,10 +1226,6 @@
             <translation>Lock mode</translation>
         </message>
         <message>
-            <source>Menu</source>
-            <translation>Menu</translation>
-        </message>
-        <message>
             <source>Middle-button double-click</source>
             <translation>Middle-button double-click</translation>
         </message>
@@ -1260,6 +1252,14 @@
         <message>
             <source>None</source>
             <translation>None</translation>
+        </message>
+        <message>
+            <source>Not set</source>
+            <translation>Not set</translation>
+        </message>
+        <message>
+            <source>Open window menu</source>
+            <translation>Open window menu</translation>
         </message>
         <message>
             <source>Option</source>
@@ -1346,12 +1346,8 @@
             <translation>Thumbnail mode</translation>
         </message>
         <message>
-            <source>Unset</source>
-            <translation>Unset</translation>
-        </message>
-        <message>
-            <source>Windows</source>
-            <translation>Windows</translation>
+            <source>Win</source>
+            <translation>Win</translation>
         </message>
         <message>
             <source>Zoom</source>
@@ -2574,6 +2570,10 @@
             <translation>Close other windows</translation>
         </message>
         <message>
+            <source>Close recording window</source>
+            <translation>Close recording window</translation>
+        </message>
+        <message>
             <source>Close the recording controls when export starts</source>
             <translation>Close the recording controls when export starts</translation>
         </message>
@@ -2634,8 +2634,8 @@
             <translation>Configure annotation tools and the screenshot annotation toolbar</translation>
         </message>
         <message>
-            <source>Configure mouse combinations for screenshot actions</source>
-            <translation>Configure mouse combinations for screenshot actions</translation>
+            <source>Configure global mouse actions for screenshots, screen recording, and the wheel menu</source>
+            <translation>Configure global mouse actions for screenshots, screen recording, and the wheel menu</translation>
         </message>
         <message>
             <source>Configure proxy use for network requests</source>
@@ -2878,12 +2878,12 @@
             <translation>Decrease opacity by 10%</translation>
         </message>
         <message>
-            <source>Decrease scale by 10%</source>
-            <translation>Decrease scale by 10%</translation>
+            <source>Decrease playback speed</source>
+            <translation>Decrease playback speed</translation>
         </message>
         <message>
-            <source>Decrease speed</source>
-            <translation>Decrease speed</translation>
+            <source>Decrease scale by 10%</source>
+            <translation>Decrease scale by 10%</translation>
         </message>
         <message>
             <source>Default</source>
@@ -3070,8 +3070,8 @@
             <translation>Drop tools into wheel sectors to arrange them</translation>
         </message>
         <message>
-            <source>Duplicate latest region</source>
-            <translation>Duplicate latest region</translation>
+            <source>Duplicate the most recently added region at the pointer</source>
+            <translation>Duplicate the most recently added region at the pointer</translation>
         </message>
         <message>
             <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
@@ -3116,10 +3116,6 @@
         <message>
             <source>Encoding preset</source>
             <translation>Encoding preset</translation>
-        </message>
-        <message>
-            <source>End recording</source>
-            <translation>End recording</translation>
         </message>
         <message>
             <source>Enter an HTTP or HTTPS address. Changes apply immediately. Clear to use the default server</source>
@@ -3186,8 +3182,8 @@
             <translation>Export recognition result as image</translation>
         </message>
         <message>
-            <source>Export recording</source>
-            <translation>Export recording</translation>
+            <source>Export recording content</source>
+            <translation>Export recording content</translation>
         </message>
         <message>
             <source>Export settings</source>
@@ -3340,10 +3336,6 @@
         <message>
             <source>Global mouse</source>
             <translation>Global mouse</translation>
-        </message>
-        <message>
-            <source>Global mouse gestures</source>
-            <translation>Global mouse gestures</translation>
         </message>
         <message>
             <source>Global shortcuts</source>
@@ -3562,12 +3554,12 @@
             <translation>Increase opacity by 10%</translation>
         </message>
         <message>
-            <source>Increase scale by 10%</source>
-            <translation>Increase scale by 10%</translation>
+            <source>Increase playback speed</source>
+            <translation>Increase playback speed</translation>
         </message>
         <message>
-            <source>Increase speed</source>
-            <translation>Increase speed</translation>
+            <source>Increase scale by 10%</source>
+            <translation>Increase scale by 10%</translation>
         </message>
         <message>
             <source>Input Monitoring</source>
@@ -3954,10 +3946,6 @@
             <translation>Next screenshot history</translation>
         </message>
         <message>
-            <source>Next selection area</source>
-            <translation>Next selection area</translation>
-        </message>
-        <message>
             <source>Next selection type</source>
             <translation>Next selection type</translation>
         </message>
@@ -4262,16 +4250,16 @@
             <translation>Pinned-window shortcuts</translation>
         </message>
         <message>
-            <source>Play / pause</source>
-            <translation>Play / pause</translation>
-        </message>
-        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>Play saved GIF, APNG, and WebP recordings repeatedly</translation>
         </message>
         <message>
             <source>Play shutter sound on export</source>
             <translation>Play shutter sound on export</translation>
+        </message>
+        <message>
+            <source>Play/pause</source>
+            <translation>Play/pause</translation>
         </message>
         <message>
             <source>Portrait A4</source>
@@ -4312,10 +4300,6 @@
         <message>
             <source>Previous screenshot history</source>
             <translation>Previous screenshot history</translation>
-        </message>
-        <message>
-            <source>Previous selection area</source>
-            <translation>Previous selection area</translation>
         </message>
         <message>
             <source>Previous selection type</source>
@@ -4498,8 +4482,8 @@
             <translation>Reset canvas</translation>
         </message>
         <message>
-            <source>Reset speed</source>
-            <translation>Reset speed</translation>
+            <source>Reset playback speed</source>
+            <translation>Reset playback speed</translation>
         </message>
         <message>
             <source>Reset transform</source>
@@ -4550,8 +4534,16 @@
             <translation>Restore last closed window</translation>
         </message>
         <message>
+            <source>Restore next selection</source>
+            <translation>Restore next selection</translation>
+        </message>
+        <message>
             <source>Restore original screen colors</source>
             <translation>Restore original screen colors</translation>
+        </message>
+        <message>
+            <source>Restore previous selection</source>
+            <translation>Restore previous selection</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -5054,20 +5046,20 @@
             <translation>Set the zoom percentage levels used by the mouse wheel</translation>
         </message>
         <message>
-            <source>Set up to two keys for this pinned window action</source>
-            <translation>Set up to two keys for this pinned window action</translation>
+            <source>Set up to two shortcuts for this pinned window action</source>
+            <translation>Set up to two shortcuts for this pinned window action</translation>
         </message>
         <message>
-            <source>Set up to two keys for this recording action</source>
-            <translation>Set up to two keys for this recording action</translation>
+            <source>Set up to two shortcuts for this recording action</source>
+            <translation>Set up to two shortcuts for this recording action</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot action</source>
-            <translation>Set up to two keys for this screenshot action</translation>
+            <source>Set up to two shortcuts for this screenshot action</source>
+            <translation>Set up to two shortcuts for this screenshot action</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot annotation tool</source>
-            <translation>Set up to two keys for this screenshot annotation tool</translation>
+            <source>Set up to two shortcuts for this screenshot annotation tool</source>
+            <translation>Set up to two shortcuts for this screenshot annotation tool</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5574,6 +5566,10 @@
             <translation>Toggle always on top for the window under the cursor</translation>
         </message>
         <message>
+            <source>Toggle automatic disabling in fullscreen windows</source>
+            <translation>Toggle automatic disabling in fullscreen windows</translation>
+        </message>
+        <message>
             <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
             <translation>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</translation>
         </message>
@@ -5844,10 +5840,6 @@
         <message>
             <source>Video quality</source>
             <translation>Video quality</translation>
-        </message>
-        <message>
-            <source>Video recording</source>
-            <translation>Video recording</translation>
         </message>
         <message>
             <source>Video save directory</source>
@@ -6134,10 +6126,6 @@
             <translation>Already used by another application or action</translation>
         </message>
         <message>
-            <source>Assigned to %1</source>
-            <translation>Assigned to %1</translation>
-        </message>
-        <message>
             <source>Cancel</source>
             <translation>Cancel</translation>
         </message>
@@ -6154,20 +6142,12 @@
             <translation>Global shortcuts are not supported on this platform</translation>
         </message>
         <message>
-            <source>Key configuration for "%1"</source>
-            <translation>Key configuration for "%1"</translation>
-        </message>
-        <message>
             <source>No configured shortcut is available
 %1
 Change the shortcut and try again</source>
             <translation>No configured shortcut is available
 %1
 Change the shortcut and try again</translation>
-        </message>
-        <message>
-            <source>Not configured</source>
-            <translation>Not configured</translation>
         </message>
         <message>
             <source>Not set</source>
@@ -6196,6 +6176,14 @@ Change the shortcut and try again</translation>
         <message>
             <source>Registration failed</source>
             <translation>Registration failed</translation>
+        </message>
+        <message>
+            <source>Set access key for "%1"</source>
+            <translation>Set access key for "%1"</translation>
+        </message>
+        <message>
+            <source>Set shortcut for "%1"</source>
+            <translation>Set shortcut for "%1"</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable
@@ -6801,12 +6789,12 @@ Unavailable: %2</translation>
             <translation>Some custom API configurations are invalid and were ignored</translation>
         </message>
         <message>
-            <source>The mouse operation is already assigned</source>
-            <translation>The mouse operation is already assigned</translation>
+            <source>This context menu access key is already assigned</source>
+            <translation>This context menu access key is already assigned</translation>
         </message>
         <message>
-            <source>This context menu shortcut is already assigned</source>
-            <translation>This context menu shortcut is already assigned</translation>
+            <source>This mouse operation is already assigned</source>
+            <translation>This mouse operation is already assigned</translation>
         </message>
     </context>
 </TS>

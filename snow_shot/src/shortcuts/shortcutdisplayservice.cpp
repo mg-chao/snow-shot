@@ -130,20 +130,6 @@ QString nativeKeypadPrefix() {
 }
 #endif
 
-#ifndef Q_OS_MACOS
-QString portableDisplayText(const QString& portableText) {
-    if (portableText == QStringLiteral("Shift") || portableText == QStringLiteral("Alt")) {
-        return portableText;
-    }
-    const QKeySequence sequence =
-        QKeySequence::fromString(portableText, QKeySequence::PortableText);
-    if (sequence.count() != 1) {
-        return portableText;
-    }
-    return sequence.toString(QKeySequence::NativeText).trimmed();
-}
-#endif
-
 } // namespace
 
 class ShortcutDisplayService::Impl {
@@ -199,6 +185,13 @@ QString ShortcutDisplayService::modifierText(Qt::KeyboardModifiers modifiers) co
     return result;
 #else
     QStringList parts;
+    if (modifiers.testFlag(Qt::MetaModifier)) {
+#ifdef Q_OS_WIN
+        parts.push_back(QStringLiteral("Win"));
+#else
+        parts.push_back(QStringLiteral("Meta"));
+#endif
+    }
     if (modifiers.testFlag(Qt::ControlModifier)) {
         parts.push_back(QStringLiteral("Ctrl"));
     }
@@ -207,13 +200,6 @@ QString ShortcutDisplayService::modifierText(Qt::KeyboardModifiers modifiers) co
     }
     if (modifiers.testFlag(Qt::ShiftModifier)) {
         parts.push_back(QStringLiteral("Shift"));
-    }
-    if (modifiers.testFlag(Qt::MetaModifier)) {
-#ifdef Q_OS_WIN
-        parts.push_back(QStringLiteral("Win"));
-#else
-        parts.push_back(QStringLiteral("Meta"));
-#endif
     }
     return parts.join(QStringLiteral("+"));
 #endif
@@ -226,20 +212,10 @@ QString ShortcutDisplayService::text(const ShortcutBinding& binding, ShortcutPol
     }
     const ShortcutIdentity identity = effectiveIdentity(canonical, policy);
 #ifdef Q_OS_MACOS
-    const bool enter = identity.physicalKey == 36;
-#else
-    const bool enter = identity.key == Qt::Key_Enter;
-#endif
-    if (policy == ShortcutPolicy::Application && enter) {
-        const QString modifiers = modifierText(identity.modifiers);
-        const QString key = QCoreApplication::translate("ShortcutDisplayService", "Enter");
-#ifdef Q_OS_MACOS
-        return modifiers + key;
-#else
-        return modifiers.isEmpty() ? key : modifiers + QStringLiteral("+") + key;
-#endif
+    if (policy == ShortcutPolicy::Application && identity.physicalKey == 36) {
+        return modifierText(identity.modifiers) +
+               QCoreApplication::translate("ShortcutDisplayService", "Enter");
     }
-#ifdef Q_OS_MACOS
     if (canonical.portableText == QStringLiteral("Shift")) {
         return modifierText(Qt::ShiftModifier);
     }
@@ -261,7 +237,25 @@ QString ShortcutDisplayService::text(const ShortcutBinding& binding, ShortcutPol
     const QString modifiers = modifierText(identity.modifiers);
     return modifiers + keyText;
 #else
-    return portableDisplayText(canonical.portableText);
+    if (canonical.portableText == QStringLiteral("Shift") ||
+        canonical.portableText == QStringLiteral("Alt")) {
+        return canonical.portableText;
+    }
+    // Render the key separately so Qt's "Meta" legend and modifier order do not
+    // override our platform labels. A literal '+' is itself a valid main key.
+    const auto keypad = identity.modifiers & Qt::KeypadModifier;
+    QString key;
+    if (identity.key == Qt::Key_Return || identity.key == Qt::Key_Enter) {
+        key = QCoreApplication::translate("ShortcutDisplayService", "Enter");
+        if (keypad)
+            key.prepend(QStringLiteral("Num+"));
+    } else {
+        key = QKeySequence(QKeyCombination(keypad, identity.key))
+                  .toString(QKeySequence::NativeText)
+                  .trimmed();
+    }
+    const QString modifiers = modifierText(identity.modifiers);
+    return modifiers.isEmpty() ? key : modifiers + u'+' + key;
 #endif
 }
 

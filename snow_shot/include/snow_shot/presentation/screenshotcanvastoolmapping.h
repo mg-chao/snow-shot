@@ -1,6 +1,6 @@
 #pragma once
 
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include <QLatin1StringView>
 #include <array>

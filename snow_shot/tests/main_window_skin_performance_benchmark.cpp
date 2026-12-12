@@ -2,7 +2,7 @@
 #include "snow_shot/presentation/mainwindowskinwidget.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snowimageqtcodec.h"
-#include "snow_draw_engine_qt/snow_canvas_region_filter.h"
+#include "snow_draw_qt/snow_canvas_region_filter.h"
 
 #include <QApplication>
 #include <QElapsedTimer>

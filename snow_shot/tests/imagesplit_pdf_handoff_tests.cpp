@@ -7,7 +7,7 @@
 #include "snow_shot/presentation/languagemanager.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "../../test-support/virtualmemory.h"
 #include "theme/theme_manager.h"
 #include "widgets/button.h"

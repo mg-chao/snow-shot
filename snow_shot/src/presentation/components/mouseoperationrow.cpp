@@ -102,13 +102,14 @@ void MouseOperationRow::openDialog() {
         QString message;
         if (!mouse::allowed(mouse::definition(m_action), binding)) {
             message = binding.button == Qt::RightButton
-                          ? tr("Unmodified right clicks are reserved for Go back one step")
+                          ? tr("Without modifiers, right-button single-click and double-click are "
+                               "reserved for \"Go back one step\"")
                           : tr("The unmodified left single-click is reserved for selection");
         } else if (const auto owner = m_session.mouseBindings().owner(m_action, binding)) {
             if (m_session.registry().fieldForConfigurationKey(mouse::definition(*owner).key())) {
                 *displayedOwner = owner;
             }
-            message = tr("This gesture is assigned to %1").arg(mouse::title(*owner));
+            message = tr("This mouse operation is assigned to %1").arg(mouse::title(*owner));
         }
         QStringList errors;
         if (unregisterFailed) {
@@ -135,7 +136,7 @@ void MouseOperationRow::openDialog() {
     connect(&m_session, &SettingsRuntimeSession::fieldChanged, modal,
             [validate](const QString&, const auto&) { validate(); });
     m_dialogRefresh = [=, this] {
-        modal->setWindowTitle(mouse::title(m_action));
+        modal->setWindowTitle(tr("Set mouse operation for \"%1\"").arg(mouse::title(m_action)));
         const auto selectedMods = mods.editor->currentValues();
         const auto selectedOp = op.editor->currentValue();
         QList<AdSelect::Option> modOptions, opOptions;

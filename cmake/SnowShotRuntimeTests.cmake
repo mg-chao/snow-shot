@@ -54,14 +54,14 @@ function(snow_shot_add_ocr_runtime_tests)
     )
     target_include_directories(snow-shot-ocr-recognition-service-tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
-        "${SNOW_DRAW_ENGINE_SOURCE_DIR}/include"
+        "${SNOW_DRAW_QT_SOURCE_DIR}/include"
     )
     target_compile_definitions(snow-shot-ocr-recognition-service-tests PRIVATE
         SNOW_TEST_OCR_EXECUTABLE="$<TARGET_FILE:snow_ocr_process>")
     target_link_libraries(snow-shot-ocr-recognition-service-tests PRIVATE
         snow_shot_diagnostics
         snow_shot_storage
-        snow_draw_engine_qt_canvas
+        snow_draw_qt
         Qt6::Core
         Qt6::Gui
         Qt6::Network

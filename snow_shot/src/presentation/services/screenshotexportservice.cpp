@@ -17,7 +17,7 @@
 #include "screenshotclipboardperfinstrumentation.h"
 #include "../pinned/screenshotpintoperfinstrumentation.h"
 
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 
 #include <QList>
 #include <QMetaObject>

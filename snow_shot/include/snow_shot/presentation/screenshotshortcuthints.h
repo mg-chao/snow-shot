@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTSHORTCUTHINTS_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTSHORTCUTHINTS_H
 
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/presentation/shortcutdisplaytext.h"

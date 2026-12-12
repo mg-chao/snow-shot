@@ -2,7 +2,7 @@
 #include "../src/presentation/recording/recordingeffectpreview.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QLabel>
 #include <QPaintEvent>
 #include <QScreen>

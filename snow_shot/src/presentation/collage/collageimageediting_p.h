@@ -2,7 +2,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_COLLAGEIMAGEEDITING_P_H
 #define SNOW_SHOT_PRESENTATION_COLLAGEIMAGEEDITING_P_H
 
-#include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
+#include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QPainterPath>
 #include <algorithm>
 #include <cmath>

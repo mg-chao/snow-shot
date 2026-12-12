@@ -139,8 +139,8 @@
 #include "../capture/windowinputtransparency.h"
 #include "../capture/screenshotcaptureinputblockers.h"
 
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "widgets/color_picker.h"
 #include <QApplication>
 #include <QClipboard>

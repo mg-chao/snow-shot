@@ -3,7 +3,7 @@
 #include "snow_shot/presentation/canvasstatusreadout.h"
 #include "snow_shot/presentation/canvastexteditingpreferences.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
-#include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
+#include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QPainter>
 #include <QCoreApplication>
 #include <QFontMetricsF>

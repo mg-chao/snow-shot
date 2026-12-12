@@ -1,7 +1,7 @@
 #include "physical_key_test_support.h"
 #include "snow_shot/presentation/screenshotqrcontroller.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "widgets/button.h"
 #include <QApplication>
 #include <QDir>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "snow_draw_engine_qt/snow_canvas_wheel_input.h"
+#include "snow_draw_qt/snow_canvas_wheel_input.h"
 
 #include <QWheelEvent>
 

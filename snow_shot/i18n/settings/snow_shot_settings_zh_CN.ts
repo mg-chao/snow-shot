@@ -1002,10 +1002,6 @@
     <context>
         <name>GlobalMouseRow</name>
         <message>
-            <source>%1 + %2</source>
-            <translation>%1 + %2</translation>
-        </message>
-        <message>
             <source>Activation keys</source>
             <translation>激活按键</translation>
         </message>
@@ -1014,32 +1010,28 @@
             <translation>取消</translation>
         </message>
         <message>
-            <source>Configure mouse combination for %1</source>
-            <translation>为%1配置鼠标组合</translation>
-        </message>
-        <message>
-            <source>Mouse button</source>
-            <translation>鼠标按键</translation>
-        </message>
-        <message>
-            <source>Mouse configuration for "%1"</source>
-            <translation>“%1”的鼠标配置</translation>
+            <source>Mouse operation</source>
+            <translation>鼠标操作</translation>
         </message>
         <message>
             <source>OK</source>
             <translation>确定</translation>
         </message>
         <message>
-            <source>Select a mouse button</source>
-            <translation>请选择一个鼠标按键</translation>
+            <source>Select a mouse operation</source>
+            <translation>请选择鼠标操作</translation>
         </message>
         <message>
             <source>Select at least one activation key</source>
             <translation>请至少选择一个激活按键</translation>
         </message>
         <message>
-            <source>This mouse combination is assigned to %1</source>
-            <translation>此鼠标组合已被“%1”占用</translation>
+            <source>Set mouse operation for "%1"</source>
+            <translation>为“%1”设置鼠标操作</translation>
+        </message>
+        <message>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>此鼠标操作已被“%1”占用</translation>
         </message>
     </context>
     <context>
@@ -1103,6 +1095,10 @@
             <translation>鼠标操作</translation>
         </message>
         <message>
+            <source>Set mouse operation for "%1"</source>
+            <translation>为“%1”设置鼠标操作</translation>
+        </message>
+        <message>
             <source>The mouse operation could not be saved.</source>
             <translation>无法保存鼠标操作。</translation>
         </message>
@@ -1111,12 +1107,12 @@
             <translation>不带修饰键的左键单击已保留用于选择</translation>
         </message>
         <message>
-            <source>This gesture is assigned to %1</source>
-            <translation>此手势已被“%1”占用</translation>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>此鼠标操作已被“%1”占用</translation>
         </message>
         <message>
-            <source>Unmodified right clicks are reserved for Go back one step</source>
-            <translation>不带修饰键的右键点击已为“返回上一步”保留</translation>
+            <source>Without modifiers, right-button single-click and double-click are reserved for "Go back one step"</source>
+            <translation>不按修饰键时，右键单击和双击均保留给“返回上一步”</translation>
         </message>
     </context>
     <context>
@@ -1142,16 +1138,16 @@
             <translation>鼠标穿透</translation>
         </message>
         <message>
-            <source>Close</source>
-            <translation>关闭</translation>
-        </message>
-        <message>
             <source>Close all windows</source>
             <translation>关闭所有窗口</translation>
         </message>
         <message>
             <source>Close other windows</source>
             <translation>关闭其他窗口</translation>
+        </message>
+        <message>
+            <source>Close window</source>
+            <translation>关闭窗口</translation>
         </message>
         <message>
             <source>Command</source>
@@ -1230,10 +1226,6 @@
             <translation>锁定模式</translation>
         </message>
         <message>
-            <source>Menu</source>
-            <translation>菜单</translation>
-        </message>
-        <message>
             <source>Middle-button double-click</source>
             <translation>中键双击</translation>
         </message>
@@ -1260,6 +1252,14 @@
         <message>
             <source>None</source>
             <translation>无</translation>
+        </message>
+        <message>
+            <source>Not set</source>
+            <translation>未设置</translation>
+        </message>
+        <message>
+            <source>Open window menu</source>
+            <translation>打开窗口菜单</translation>
         </message>
         <message>
             <source>Option</source>
@@ -1346,12 +1346,8 @@
             <translation>缩略图模式</translation>
         </message>
         <message>
-            <source>Unset</source>
-            <translation>未设置</translation>
-        </message>
-        <message>
-            <source>Windows</source>
-            <translation>Windows</translation>
+            <source>Win</source>
+            <translation>Win</translation>
         </message>
         <message>
             <source>Zoom</source>
@@ -2115,7 +2111,7 @@
         </message>
         <message>
             <source>Automatically disable when a focused fullscreen window exists</source>
-            <translation>存在焦点全屏窗口时自动禁用</translation>
+            <translation>焦点窗口全屏时自动禁用</translation>
         </message>
         <message>
             <source>Automatically select newly created elements</source>
@@ -2271,7 +2267,7 @@
         </message>
         <message>
             <source>Capture every monitor and copy the monitor under the pointer</source>
-            <translation>截取所有显示器并复制指针所在显示器</translation>
+            <translation>截取所有显示器并复制鼠标指针所在显示器</translation>
         </message>
         <message>
             <source>Capture interface</source>
@@ -2547,7 +2543,7 @@
         </message>
         <message>
             <source>Click, wheel, and drag actions for pinned windows</source>
-            <translation>贴图窗口的点击、滚轮和拖动操作</translation>
+            <translation>固定到屏幕窗口的点击、滚轮和拖动操作</translation>
         </message>
         <message>
             <source>Click-through</source>
@@ -2572,6 +2568,10 @@
         <message>
             <source>Close other windows</source>
             <translation>关闭其他窗口</translation>
+        </message>
+        <message>
+            <source>Close recording window</source>
+            <translation>关闭录制窗口</translation>
         </message>
         <message>
             <source>Close the recording controls when export starts</source>
@@ -2634,8 +2634,8 @@
             <translation>配置标注工具和截图标注工具栏</translation>
         </message>
         <message>
-            <source>Configure mouse combinations for screenshot actions</source>
-            <translation>配置截图操作的鼠标组合</translation>
+            <source>Configure global mouse actions for screenshots, screen recording, and the wheel menu</source>
+            <translation>设置全局鼠标，用于截图、屏幕录制和打开轮盘菜单</translation>
         </message>
         <message>
             <source>Configure proxy use for network requests</source>
@@ -2743,7 +2743,7 @@
         </message>
         <message>
             <source>Copy the confirmed screenshot selection to the clipboard</source>
-            <translation>将确认的截图选区复制到剪贴板</translation>
+            <translation>将已确认的截图选区复制到剪贴板</translation>
         </message>
         <message>
             <source>Copy the full translation result as an image when no text is selected</source>
@@ -2878,12 +2878,12 @@
             <translation>不透明度减少 10%</translation>
         </message>
         <message>
-            <source>Decrease scale by 10%</source>
-            <translation>缩放比例减少 10%</translation>
+            <source>Decrease playback speed</source>
+            <translation>降低播放速度</translation>
         </message>
         <message>
-            <source>Decrease speed</source>
-            <translation>降低速度</translation>
+            <source>Decrease scale by 10%</source>
+            <translation>缩放比例减少 10%</translation>
         </message>
         <message>
             <source>Default</source>
@@ -3070,8 +3070,8 @@
             <translation>将工具拖到轮盘扇区以调整布局</translation>
         </message>
         <message>
-            <source>Duplicate latest region</source>
-            <translation>复制最新选区</translation>
+            <source>Duplicate the most recently added region at the pointer</source>
+            <translation>在鼠标指针处复制最近添加的区域</translation>
         </message>
         <message>
             <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
@@ -3116,10 +3116,6 @@
         <message>
             <source>Encoding preset</source>
             <translation>编码预设</translation>
-        </message>
-        <message>
-            <source>End recording</source>
-            <translation>结束屏幕录制</translation>
         </message>
         <message>
             <source>Enter an HTTP or HTTPS address. Changes apply immediately. Clear to use the default server</source>
@@ -3186,8 +3182,8 @@
             <translation>将识别结果导出为图像</translation>
         </message>
         <message>
-            <source>Export recording</source>
-            <translation>导出屏幕录制</translation>
+            <source>Export recording content</source>
+            <translation>导出录制内容</translation>
         </message>
         <message>
             <source>Export settings</source>
@@ -3340,10 +3336,6 @@
         <message>
             <source>Global mouse</source>
             <translation>全局鼠标</translation>
-        </message>
-        <message>
-            <source>Global mouse gestures</source>
-            <translation>全局鼠标手势</translation>
         </message>
         <message>
             <source>Global shortcuts</source>
@@ -3562,12 +3554,12 @@
             <translation>不透明度增加 10%</translation>
         </message>
         <message>
-            <source>Increase scale by 10%</source>
-            <translation>缩放比例增加 10%</translation>
+            <source>Increase playback speed</source>
+            <translation>提高播放速度</translation>
         </message>
         <message>
-            <source>Increase speed</source>
-            <translation>提高速度</translation>
+            <source>Increase scale by 10%</source>
+            <translation>缩放比例增加 10%</translation>
         </message>
         <message>
             <source>Input Monitoring</source>
@@ -3883,7 +3875,7 @@
         </message>
         <message>
             <source>Mouse gestures for screenshots and pinned windows</source>
-            <translation>截图和贴图窗口的鼠标手势</translation>
+            <translation>截图和固定到屏幕窗口的鼠标操作</translation>
         </message>
         <message>
             <source>Mouse operations</source>
@@ -3952,10 +3944,6 @@
         <message>
             <source>Next screenshot history</source>
             <translation>下一条截图历史</translation>
-        </message>
-        <message>
-            <source>Next selection area</source>
-            <translation>下一个选区</translation>
         </message>
         <message>
             <source>Next selection type</source>
@@ -4071,7 +4059,7 @@
         </message>
         <message>
             <source>Open the wheel menu at the pointer</source>
-            <translation>在指针位置打开轮盘菜单</translation>
+            <translation>在鼠标指针位置打开轮盘菜单</translation>
         </message>
         <message>
             <source>OpenAI-compatible Chat Completions</source>
@@ -4115,7 +4103,7 @@
         </message>
         <message>
             <source>Pause or resume configured global mouse gestures</source>
-            <translation>暂停或恢复已配置的全局鼠标手势</translation>
+            <translation>暂停或恢复全局鼠标</translation>
         </message>
         <message>
             <source>Pause the selected inputs while a matching focused window occupies an entire monitor</source>
@@ -4167,7 +4155,7 @@
         </message>
         <message>
             <source>Pin the confirmed screenshot selection to the screen</source>
-            <translation>将确认的截图选区固定到屏幕</translation>
+            <translation>将已确认的截图选区固定到屏幕</translation>
         </message>
         <message>
             <source>Pin to screen</source>
@@ -4262,16 +4250,16 @@
             <translation>固定到屏幕窗口快捷键</translation>
         </message>
         <message>
-            <source>Play / pause</source>
-            <translation>播放 / 暂停</translation>
-        </message>
-        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>循环播放保存的 GIF、APNG 和 WebP 录制文件</translation>
         </message>
         <message>
             <source>Play shutter sound on export</source>
             <translation>导出时播放快门声</translation>
+        </message>
+        <message>
+            <source>Play/pause</source>
+            <translation>播放/暂停</translation>
         </message>
         <message>
             <source>Portrait A4</source>
@@ -4312,10 +4300,6 @@
         <message>
             <source>Previous screenshot history</source>
             <translation>上一条截图历史</translation>
-        </message>
-        <message>
-            <source>Previous selection area</source>
-            <translation>上一个选区</translation>
         </message>
         <message>
             <source>Previous selection type</source>
@@ -4387,7 +4371,7 @@
         </message>
         <message>
             <source>Recognize global mouse gestures while you use other apps</source>
-            <translation>在使用其他应用时识别全局鼠标手势</translation>
+            <translation>在其他应用中使用全局鼠标</translation>
         </message>
         <message>
             <source>Recognize text</source>
@@ -4399,11 +4383,11 @@
         </message>
         <message>
             <source>Recognize text in the confirmed screenshot selection</source>
-            <translation>识别确认截图选区中的文本</translation>
+            <translation>识别已确认的截图选区中的文本</translation>
         </message>
         <message>
             <source>Recognize text, copy it to the clipboard, and end the screenshot session</source>
-            <translation>识别文字，将识别结果复制到剪贴板并结束截图</translation>
+            <translation>识别文本，将结果复制到剪贴板并结束截图</translation>
         </message>
         <message>
             <source>Recognized text and language tools</source>
@@ -4498,8 +4482,8 @@
             <translation>重置画布</translation>
         </message>
         <message>
-            <source>Reset speed</source>
-            <translation>重置速度</translation>
+            <source>Reset playback speed</source>
+            <translation>重置播放速度</translation>
         </message>
         <message>
             <source>Reset transform</source>
@@ -4550,8 +4534,16 @@
             <translation>恢复上次关闭的窗口</translation>
         </message>
         <message>
+            <source>Restore next selection</source>
+            <translation>恢复下一个选区</translation>
+        </message>
+        <message>
             <source>Restore original screen colors</source>
             <translation>还原屏幕原始颜色</translation>
+        </message>
+        <message>
+            <source>Restore previous selection</source>
+            <translation>恢复上一个选区</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -4691,11 +4683,11 @@
         </message>
         <message>
             <source>Save the confirmed screenshot selection to a file</source>
-            <translation>将确认的截图选区保存为文件</translation>
+            <translation>将已确认的截图选区保存为文件</translation>
         </message>
         <message>
             <source>Save the confirmed screenshot selection to the configured folder</source>
-            <translation>将确认的截图选区保存到配置的文件夹</translation>
+            <translation>将已确认的截图选区保存到配置的文件夹</translation>
         </message>
         <message>
             <source>Saved screenshots</source>
@@ -5054,20 +5046,20 @@
             <translation>设置鼠标滚轮使用的缩放百分比档位</translation>
         </message>
         <message>
-            <source>Set up to two keys for this pinned window action</source>
+            <source>Set up to two shortcuts for this pinned window action</source>
             <translation>为此固定到屏幕窗口操作设置最多两个快捷键</translation>
         </message>
         <message>
-            <source>Set up to two keys for this recording action</source>
+            <source>Set up to two shortcuts for this recording action</source>
             <translation>为此屏幕录制操作设置最多两个快捷键</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot action</source>
-            <translation>为此截图操作设置最多两个按键</translation>
+            <source>Set up to two shortcuts for this screenshot action</source>
+            <translation>为此截图操作设置最多两个快捷键</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot annotation tool</source>
-            <translation>为此截图标注工具设置最多两个按键</translation>
+            <source>Set up to two shortcuts for this screenshot annotation tool</source>
+            <translation>为此截图标注工具设置最多两个快捷键</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5131,7 +5123,7 @@
         </message>
         <message>
             <source>Shortcut keys for screenshot tools and cursor movement</source>
-            <translation>截图工具和光标移动的快捷键</translation>
+            <translation>截图工具和鼠标指针移动的快捷键</translation>
         </message>
         <message>
             <source>Show a button in the text recognition toolbar that sends recognized text to the translation page</source>
@@ -5391,7 +5383,7 @@
         </message>
         <message>
             <source>Start a screen recording from a confirmed selection</source>
-            <translation>从确认的选区开始屏幕录制</translation>
+            <translation>从已确认的截图选区开始屏幕录制</translation>
         </message>
         <message>
             <source>Start a screen recording, or stop and copy the current recording</source>
@@ -5571,7 +5563,11 @@
         </message>
         <message>
             <source>Toggle always on top for the window under the cursor</source>
-            <translation>切换鼠标所在窗口的置顶状态</translation>
+            <translation>切换鼠标指针所在窗口的置顶状态</translation>
+        </message>
+        <message>
+            <source>Toggle automatic disabling in fullscreen windows</source>
+            <translation>切换全屏自动禁用</translation>
         </message>
         <message>
             <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
@@ -5579,7 +5575,7 @@
         </message>
         <message>
             <source>Toggle cursor visibility</source>
-            <translation>切换光标显示</translation>
+            <translation>切换鼠标指针显示</translation>
         </message>
         <message>
             <source>Toggle global/relative coordinates</source>
@@ -5595,7 +5591,7 @@
         </message>
         <message>
             <source>Toggle whether the window under the cursor stays above other windows</source>
-            <translation>切换鼠标指针下的窗口是否始终显示在其他窗口之上</translation>
+            <translation>切换鼠标指针所在窗口是否始终显示在其他窗口之上</translation>
         </message>
         <message>
             <source>Tool positions</source>
@@ -5663,7 +5659,7 @@
         </message>
         <message>
             <source>Translate text in the confirmed screenshot selection</source>
-            <translation>翻译已确认截图选区中的文本</translation>
+            <translation>翻译已确认的截图选区中的文本</translation>
         </message>
         <message>
             <source>Translation</source>
@@ -5779,7 +5775,7 @@
         </message>
         <message>
             <source>Use global mouse gestures, select individual window elements, and translate selected text</source>
-            <translation>使用全局鼠标手势、选择窗口内的单个元素，以及翻译选中的文本</translation>
+            <translation>使用全局鼠标、选择窗口内的单个元素，以及翻译选中的文本</translation>
         </message>
         <message>
             <source>Use one letter (A–Z) or digit (0–9) when the classic Windows context menu is open</source>
@@ -5844,10 +5840,6 @@
         <message>
             <source>Video quality</source>
             <translation>视频画质</translation>
-        </message>
-        <message>
-            <source>Video recording</source>
-            <translation>视频录制</translation>
         </message>
         <message>
             <source>Video save directory</source>
@@ -5970,7 +5962,7 @@
         </message>
         <message>
             <source>Global mouse actions need access to: %1</source>
-            <translation>全局鼠标操作需要以下权限：%1</translation>
+            <translation>全局鼠标需要以下权限：%1</translation>
         </message>
         <message>
             <source>Go to settings</source>
@@ -6134,10 +6126,6 @@
             <translation>已被其他应用程序或操作使用</translation>
         </message>
         <message>
-            <source>Assigned to %1</source>
-            <translation>已被“%1”占用</translation>
-        </message>
-        <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
@@ -6154,20 +6142,12 @@
             <translation>此平台不支持全局快捷键</translation>
         </message>
         <message>
-            <source>Key configuration for "%1"</source>
-            <translation>“%1”的按键配置</translation>
-        </message>
-        <message>
             <source>No configured shortcut is available
 %1
 Change the shortcut and try again</source>
             <translation>没有可用的已配置快捷键
 %1
 请更改快捷键后重试</translation>
-        </message>
-        <message>
-            <source>Not configured</source>
-            <translation>未配置</translation>
         </message>
         <message>
             <source>Not set</source>
@@ -6196,6 +6176,14 @@ Change the shortcut and try again</source>
         <message>
             <source>Registration failed</source>
             <translation>注册失败</translation>
+        </message>
+        <message>
+            <source>Set access key for "%1"</source>
+            <translation>为“%1”设置访问键</translation>
+        </message>
+        <message>
+            <source>Set shortcut for "%1"</source>
+            <translation>为“%1”设置快捷键</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable
@@ -6724,11 +6712,11 @@ Unavailable: %2</source>
         <name>snow_shot::presentation::GlobalMouseManager</name>
         <message>
             <source>Allow Snow Shot in System Settings &gt; Privacy &amp; Security &gt; Accessibility to use global mouse gestures</source>
-            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 辅助功能”中允许 Snow Shot，以使用全局鼠标手势</translation>
+            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 辅助功能”中允许 Snow Shot，以使用全局鼠标</translation>
         </message>
         <message>
             <source>Allow Snow Shot in System Settings &gt; Privacy &amp; Security &gt; Input Monitoring to use global mouse gestures</source>
-            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 输入监控”中允许 Snow Shot，以使用全局鼠标手势</translation>
+            <translation>请在“系统设置 &gt; 隐私与安全性 &gt; 输入监控”中允许 Snow Shot，以使用全局鼠标</translation>
         </message>
         <message>
             <source>Checking global mouse permissions...</source>
@@ -6736,11 +6724,11 @@ Unavailable: %2</source>
         </message>
         <message>
             <source>Global mouse gestures are paused while this session is inactive</source>
-            <translation>当前会话处于非活动状态，全局鼠标手势已暂停</translation>
+            <translation>当前会话处于非活动状态，全局鼠标已暂停</translation>
         </message>
         <message>
             <source>Global mouse gestures are ready</source>
-            <translation>全局鼠标手势已就绪</translation>
+            <translation>全局鼠标已就绪</translation>
         </message>
         <message>
             <source>Global mouse input is unavailable (error %1)</source>
@@ -6800,12 +6788,12 @@ Unavailable: %2</source>
             <translation>部分自定义 API 配置无效，已被忽略</translation>
         </message>
         <message>
-            <source>The mouse operation is already assigned</source>
-            <translation>此鼠标操作已分配给其他操作</translation>
+            <source>This context menu access key is already assigned</source>
+            <translation>此右键菜单访问键已被占用</translation>
         </message>
         <message>
-            <source>This context menu shortcut is already assigned</source>
-            <translation>此右键菜单快捷键已被占用</translation>
+            <source>This mouse operation is already assigned</source>
+            <translation>此鼠标操作已被占用</translation>
         </message>
     </context>
 </TS>

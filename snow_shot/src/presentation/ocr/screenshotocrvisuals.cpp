@@ -1,7 +1,7 @@
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/screenshotocrvisuals.h"
 
-#include "snow_draw_engine_qt/snow_canvas_region_filter.h"
+#include "snow_draw_qt/snow_canvas_region_filter.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 

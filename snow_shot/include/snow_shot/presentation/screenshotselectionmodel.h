@@ -5,7 +5,7 @@
 #include "snow_shot/presentation/screenshotselectiongeometry.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
-#include "snow_draw_engine_qt/snow_canvas_snapping.h"
+#include "snow_draw_qt/snow_canvas_snapping.h"
 
 #include <QColor>
 #include <QPointF>

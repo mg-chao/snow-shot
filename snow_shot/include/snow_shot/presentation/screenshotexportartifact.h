@@ -1,5 +1,5 @@
-#include "snow_draw_engine_qt/snow_canvas_smart_erase.h"
-#include "snow_draw_engine_qt/snow_canvas_image_source_types.h"
+#include "snow_draw_qt/snow_canvas_smart_erase.h"
+#include "snow_draw_qt/snow_canvas_image_source_types.h"
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTEXPORTARTIFACT_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTEXPORTARTIFACT_H
 

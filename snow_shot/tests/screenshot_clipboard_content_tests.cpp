@@ -8,7 +8,7 @@
 #include "snowimagecodecbridge.h"
 #include "pinned_animation_fixtures.h"
 #include "pinned_animation_native_fixtures.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snow_shot/image/supportedimagefiles.h"
 #include "bmp_import_fixtures.h"
 #include "../../test-support/virtualmemory.h"

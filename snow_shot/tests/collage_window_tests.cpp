@@ -45,7 +45,7 @@
 #include <QLabel>
 #include <QLayout>
 #include <QMouseEvent>
-#include "snow_draw_engine_qt/snow_canvas_overlay_style.h"
+#include "snow_draw_qt/snow_canvas_overlay_style.h"
 #include <QMimeData>
 #include <QPointer>
 #include <QPainter>

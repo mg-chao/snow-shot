@@ -1002,10 +1002,6 @@
     <context>
         <name>GlobalMouseRow</name>
         <message>
-            <source>%1 + %2</source>
-            <translation>%1 + %2</translation>
-        </message>
-        <message>
             <source>Activation keys</source>
             <translation>Клавиши активации</translation>
         </message>
@@ -1014,32 +1010,28 @@
             <translation>Отмена</translation>
         </message>
         <message>
-            <source>Configure mouse combination for %1</source>
-            <translation>Настройка сочетания мыши для %1</translation>
-        </message>
-        <message>
-            <source>Mouse button</source>
-            <translation>Кнопка мыши</translation>
-        </message>
-        <message>
-            <source>Mouse configuration for "%1"</source>
-            <translation>Настройка мыши для «%1»</translation>
+            <source>Mouse operation</source>
+            <translation>Действие мышью</translation>
         </message>
         <message>
             <source>OK</source>
             <translation>ОК</translation>
         </message>
         <message>
-            <source>Select a mouse button</source>
-            <translation>Выберите кнопку мыши</translation>
+            <source>Select a mouse operation</source>
+            <translation>Выберите действие мышью</translation>
         </message>
         <message>
             <source>Select at least one activation key</source>
             <translation>Выберите хотя бы одну клавишу активации</translation>
         </message>
         <message>
-            <source>This mouse combination is assigned to %1</source>
-            <translation>Эта комбинация мыши уже назначена действию «%1»</translation>
+            <source>Set mouse operation for "%1"</source>
+            <translation>Назначить действие мышью для «%1»</translation>
+        </message>
+        <message>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>Это действие мышью уже назначено для «%1»</translation>
         </message>
     </context>
     <context>
@@ -1103,6 +1095,10 @@
             <translation>Действие мышью</translation>
         </message>
         <message>
+            <source>Set mouse operation for "%1"</source>
+            <translation>Назначить действие мышью для «%1»</translation>
+        </message>
+        <message>
             <source>The mouse operation could not be saved.</source>
             <translation>Не удалось сохранить действие мышью.</translation>
         </message>
@@ -1111,12 +1107,12 @@
             <translation>Одиночный щелчок левой кнопкой без модификаторов зарезервирован для выделения</translation>
         </message>
         <message>
-            <source>This gesture is assigned to %1</source>
-            <translation>Этот жест уже назначен действию «%1»</translation>
+            <source>This mouse operation is assigned to %1</source>
+            <translation>Это действие мышью уже назначено для «%1»</translation>
         </message>
         <message>
-            <source>Unmodified right clicks are reserved for Go back one step</source>
-            <translation>Щелчки правой кнопкой без модификаторов зарезервированы для действия «Вернуться на шаг назад»</translation>
+            <source>Without modifiers, right-button single-click and double-click are reserved for "Go back one step"</source>
+            <translation>Одиночный и двойной щелчки правой кнопкой без модификаторов зарезервированы для команды «Вернуться на шаг назад»</translation>
         </message>
     </context>
     <context>
@@ -1142,16 +1138,16 @@
             <translation>Пропускать клики</translation>
         </message>
         <message>
-            <source>Close</source>
-            <translation>Закрыть</translation>
-        </message>
-        <message>
             <source>Close all windows</source>
             <translation>Закрыть все окна</translation>
         </message>
         <message>
             <source>Close other windows</source>
             <translation>Закрыть другие окна</translation>
+        </message>
+        <message>
+            <source>Close window</source>
+            <translation>Закрыть окно</translation>
         </message>
         <message>
             <source>Command</source>
@@ -1230,10 +1226,6 @@
             <translation>Режим блокировки</translation>
         </message>
         <message>
-            <source>Menu</source>
-            <translation>Меню</translation>
-        </message>
-        <message>
             <source>Middle-button double-click</source>
             <translation>Двойной щелчок средней кнопкой</translation>
         </message>
@@ -1260,6 +1252,14 @@
         <message>
             <source>None</source>
             <translation>Нет</translation>
+        </message>
+        <message>
+            <source>Not set</source>
+            <translation>Не задано</translation>
+        </message>
+        <message>
+            <source>Open window menu</source>
+            <translation>Открыть меню окна</translation>
         </message>
         <message>
             <source>Option</source>
@@ -1346,12 +1346,8 @@
             <translation>Режим миниатюр</translation>
         </message>
         <message>
-            <source>Unset</source>
-            <translation>Не задано</translation>
-        </message>
-        <message>
-            <source>Windows</source>
-            <translation>Windows</translation>
+            <source>Win</source>
+            <translation>Win</translation>
         </message>
         <message>
             <source>Zoom</source>
@@ -2574,6 +2570,10 @@
             <translation>Закрыть другие окна</translation>
         </message>
         <message>
+            <source>Close recording window</source>
+            <translation>Закрыть окно записи</translation>
+        </message>
+        <message>
             <source>Close the recording controls when export starts</source>
             <translation>Закрывать панель управления записью при начале экспорта</translation>
         </message>
@@ -2634,8 +2634,8 @@
             <translation>Настройка инструментов разметки и панели разметки на скриншоте</translation>
         </message>
         <message>
-            <source>Configure mouse combinations for screenshot actions</source>
-            <translation>Настройка сочетаний мыши для действий со скриншотом</translation>
+            <source>Configure global mouse actions for screenshots, screen recording, and the wheel menu</source>
+            <translation>Настройте глобальные жесты мышью для скриншотов, записи экрана и кругового меню</translation>
         </message>
         <message>
             <source>Configure proxy use for network requests</source>
@@ -2878,12 +2878,12 @@
             <translation>Уменьшить непрозрачность на 10 %</translation>
         </message>
         <message>
-            <source>Decrease scale by 10%</source>
-            <translation>Уменьшить масштаб на 10 %</translation>
+            <source>Decrease playback speed</source>
+            <translation>Уменьшить скорость воспроизведения</translation>
         </message>
         <message>
-            <source>Decrease speed</source>
-            <translation>Уменьшить скорость</translation>
+            <source>Decrease scale by 10%</source>
+            <translation>Уменьшить масштаб на 10 %</translation>
         </message>
         <message>
             <source>Default</source>
@@ -3070,8 +3070,8 @@
             <translation>Распределите инструменты по секторам кругового меню</translation>
         </message>
         <message>
-            <source>Duplicate latest region</source>
-            <translation>Дублировать последнюю область</translation>
+            <source>Duplicate the most recently added region at the pointer</source>
+            <translation>Создать копию последней добавленной области под указателем мыши</translation>
         </message>
         <message>
             <source>Each group's main button shows the active tool's icon and tooltip. When the group has no active tool, it shows the first item in its popover.</source>
@@ -3116,10 +3116,6 @@
         <message>
             <source>Encoding preset</source>
             <translation>Пресет кодирования</translation>
-        </message>
-        <message>
-            <source>End recording</source>
-            <translation>Завершить запись экрана</translation>
         </message>
         <message>
             <source>Enter an HTTP or HTTPS address. Changes apply immediately. Clear to use the default server</source>
@@ -3186,8 +3182,8 @@
             <translation>Экспортировать результат распознавания как изображение</translation>
         </message>
         <message>
-            <source>Export recording</source>
-            <translation>Экспорт записи экрана</translation>
+            <source>Export recording content</source>
+            <translation>Экспортировать запись</translation>
         </message>
         <message>
             <source>Export settings</source>
@@ -3339,10 +3335,6 @@
         </message>
         <message>
             <source>Global mouse</source>
-            <translation>Глобальные жесты мышью</translation>
-        </message>
-        <message>
-            <source>Global mouse gestures</source>
             <translation>Глобальные жесты мышью</translation>
         </message>
         <message>
@@ -3562,12 +3554,12 @@
             <translation>Увеличить непрозрачность на 10 %</translation>
         </message>
         <message>
-            <source>Increase scale by 10%</source>
-            <translation>Увеличить масштаб на 10 %</translation>
+            <source>Increase playback speed</source>
+            <translation>Увеличить скорость воспроизведения</translation>
         </message>
         <message>
-            <source>Increase speed</source>
-            <translation>Увеличить скорость</translation>
+            <source>Increase scale by 10%</source>
+            <translation>Увеличить масштаб на 10 %</translation>
         </message>
         <message>
             <source>Input Monitoring</source>
@@ -3954,10 +3946,6 @@
             <translation>Следующая запись истории скриншотов</translation>
         </message>
         <message>
-            <source>Next selection area</source>
-            <translation>Следующая область выделения</translation>
-        </message>
-        <message>
             <source>Next selection type</source>
             <translation>Следующий тип выделения</translation>
         </message>
@@ -4262,16 +4250,16 @@
             <translation>Горячие клавиши закреплённых окон</translation>
         </message>
         <message>
-            <source>Play / pause</source>
-            <translation>Воспроизведение / пауза</translation>
-        </message>
-        <message>
             <source>Play saved GIF, APNG, and WebP recordings repeatedly</source>
             <translation>Повторно воспроизводить сохранённые записи GIF, APNG и WebP</translation>
         </message>
         <message>
             <source>Play shutter sound on export</source>
             <translation>Воспроизводить звук затвора при экспорте</translation>
+        </message>
+        <message>
+            <source>Play/pause</source>
+            <translation>Воспроизведение/пауза</translation>
         </message>
         <message>
             <source>Portrait A4</source>
@@ -4312,10 +4300,6 @@
         <message>
             <source>Previous screenshot history</source>
             <translation>Предыдущая запись истории скриншотов</translation>
-        </message>
-        <message>
-            <source>Previous selection area</source>
-            <translation>Предыдущая область выделения</translation>
         </message>
         <message>
             <source>Previous selection type</source>
@@ -4498,8 +4482,8 @@
             <translation>Сбросить холст</translation>
         </message>
         <message>
-            <source>Reset speed</source>
-            <translation>Сбросить скорость</translation>
+            <source>Reset playback speed</source>
+            <translation>Сбросить скорость воспроизведения</translation>
         </message>
         <message>
             <source>Reset transform</source>
@@ -4550,8 +4534,16 @@
             <translation>Восстановить последнее закрытое окно</translation>
         </message>
         <message>
+            <source>Restore next selection</source>
+            <translation>Восстановить следующее выделение</translation>
+        </message>
+        <message>
             <source>Restore original screen colors</source>
             <translation>Восстановить исходные цвета экрана</translation>
+        </message>
+        <message>
+            <source>Restore previous selection</source>
+            <translation>Восстановить предыдущее выделение</translation>
         </message>
         <message>
             <source>Restore settings</source>
@@ -5054,20 +5046,20 @@
             <translation>Задать уровни масштаба в процентах для колеса мыши</translation>
         </message>
         <message>
-            <source>Set up to two keys for this pinned window action</source>
-            <translation>Назначить до двух клавиш для этого действия закреплённого окна</translation>
+            <source>Set up to two shortcuts for this pinned window action</source>
+            <translation>Назначьте до двух сочетаний клавиш для этого действия с закреплённым окном</translation>
         </message>
         <message>
-            <source>Set up to two keys for this recording action</source>
-            <translation>Назначить до двух клавиш для этого действия записи</translation>
+            <source>Set up to two shortcuts for this recording action</source>
+            <translation>Назначьте до двух сочетаний клавиш для этого действия при записи экрана</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot action</source>
-            <translation>Назначить до двух клавиш для этого действия скриншота</translation>
+            <source>Set up to two shortcuts for this screenshot action</source>
+            <translation>Назначьте до двух сочетаний клавиш для этого действия со скриншотом</translation>
         </message>
         <message>
-            <source>Set up to two keys for this screenshot annotation tool</source>
-            <translation>Назначить до двух клавиш для этого инструмента разметок</translation>
+            <source>Set up to two shortcuts for this screenshot annotation tool</source>
+            <translation>Назначьте до двух сочетаний клавиш для этого инструмента разметки скриншота</translation>
         </message>
         <message>
             <source>Settings</source>
@@ -5574,6 +5566,10 @@
             <translation>Переключить режим «поверх всех окон» для окна под курсором</translation>
         </message>
         <message>
+            <source>Toggle automatic disabling in fullscreen windows</source>
+            <translation>Переключить автоотключение в полноэкранном режиме</translation>
+        </message>
+        <message>
             <source>Toggle automatic disabling of the selected inputs in fullscreen windows. This shortcut stays active while automatic disabling is enabled</source>
             <translation>Переключать автоматическое отключение выбранных функций ввода в полноэкранных окнах. Это сочетание клавиш действует и при включённом автоотключении</translation>
         </message>
@@ -5844,10 +5840,6 @@
         <message>
             <source>Video quality</source>
             <translation>Качество видео</translation>
-        </message>
-        <message>
-            <source>Video recording</source>
-            <translation>Запись видео</translation>
         </message>
         <message>
             <source>Video save directory</source>
@@ -6134,10 +6126,6 @@
             <translation>Уже используется другим приложением или действием</translation>
         </message>
         <message>
-            <source>Assigned to %1</source>
-            <translation>Назначено действию «%1»</translation>
-        </message>
-        <message>
             <source>Cancel</source>
             <translation>Отмена</translation>
         </message>
@@ -6154,20 +6142,12 @@
             <translation>Глобальные горячие клавиши не поддерживаются на этой платформе</translation>
         </message>
         <message>
-            <source>Key configuration for "%1"</source>
-            <translation>Назначение клавиш для «%1»</translation>
-        </message>
-        <message>
             <source>No configured shortcut is available
 %1
 Change the shortcut and try again</source>
             <translation>Нет доступной настроенной горячей клавиши
 %1
 Измените сочетание клавиш и повторите попытку</translation>
-        </message>
-        <message>
-            <source>Not configured</source>
-            <translation>Не настроено</translation>
         </message>
         <message>
             <source>Not set</source>
@@ -6196,6 +6176,14 @@ Change the shortcut and try again</source>
         <message>
             <source>Registration failed</source>
             <translation>Не удалось зарегистрировать</translation>
+        </message>
+        <message>
+            <source>Set access key for "%1"</source>
+            <translation>Назначить клавишу доступа для «%1»</translation>
+        </message>
+        <message>
+            <source>Set shortcut for "%1"</source>
+            <translation>Назначить сочетание клавиш для «%1»</translation>
         </message>
         <message>
             <source>Some shortcuts are unavailable
@@ -6802,12 +6790,12 @@ Unavailable: %2</source>
             <translation>Некоторые пользовательские конфигурации API недопустимы и были пропущены</translation>
         </message>
         <message>
-            <source>The mouse operation is already assigned</source>
-            <translation>Это действие мыши уже назначено</translation>
+            <source>This context menu access key is already assigned</source>
+            <translation>Эта клавиша доступа к контекстному меню уже используется</translation>
         </message>
         <message>
-            <source>This context menu shortcut is already assigned</source>
-            <translation>Эта клавиша контекстного меню уже назначена</translation>
+            <source>This mouse operation is already assigned</source>
+            <translation>Это действие мышью уже назначено</translation>
         </message>
     </context>
 </TS>

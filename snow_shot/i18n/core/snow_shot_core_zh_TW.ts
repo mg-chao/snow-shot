@@ -556,28 +556,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>%1 不能用作標註快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
-            <source>%1 is already assigned to another annotation tool, try another key</source>
-            <translation>%1 已指派給另一個標註工具，請嘗試其他按鍵</translation>
-        </message>
-        <message>
-            <source>%1 is already assigned to another pinned window action, try another key</source>
-            <translation>%1 已指派給其他固定到螢幕視窗操作，請嘗試其他快速鍵</translation>
-        </message>
-        <message>
-            <source>%1 is already assigned to another recording action, try another key</source>
-            <translation>%1 已指派給其他螢幕錄製操作，請嘗試其他按鍵</translation>
-        </message>
-        <message>
-            <source>%1 is already assigned to another shortcut, try another key</source>
-            <translation>%1 已指派給其他快速鍵，請嘗試其他按鍵</translation>
+            <source>%1 is already assigned</source>
+            <translation>%1 已被占用</translation>
         </message>
         <message>
             <source>%1 is assigned to %2</source>
             <translation>%1 已由「%2」使用</translation>
         </message>
         <message>
-            <source>Add key configuration</source>
-            <translation>新增按鍵設定</translation>
+            <source>Add shortcut</source>
+            <translation>新增快速鍵</translation>
+        </message>
+        <message>
+            <source>Could not remove this binding</source>
+            <translation>無法解除此繫結</translation>
         </message>
         <message>
             <source>Global shortcuts are not supported on this platform</source>
@@ -608,12 +600,16 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>無效的截圖快速鍵</translation>
         </message>
         <message>
-            <source>Please press a key</source>
-            <translation>請按下按鍵</translation>
+            <source>Press a letter or digit</source>
+            <translation>請按下一個字母或數字</translation>
         </message>
         <message>
-            <source>The conflicting binding could not be cleared</source>
-            <translation>無法清除占用方的綁定</translation>
+            <source>Press a shortcut</source>
+            <translation>請按下快速鍵</translation>
+        </message>
+        <message>
+            <source>This context menu access key is already assigned</source>
+            <translation>此右鍵選單存取鍵已被占用</translation>
         </message>
         <message>
             <source>This key cannot be registered as a global shortcut, try another key</source>
@@ -636,24 +632,12 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>此按鍵不能用作標註快速鍵，請嘗試其他按鍵</translation>
         </message>
         <message>
-            <source>This key is already assigned to another annotation tool, try another key</source>
-            <translation>此按鍵已指派給另一個標註工具，請嘗試其他按鍵</translation>
+            <source>This shortcut is already assigned</source>
+            <translation>此快速鍵已被占用</translation>
         </message>
         <message>
-            <source>This key is already assigned to another pinned window action, try another key</source>
-            <translation>此快速鍵已指派給其他固定到螢幕視窗操作，請嘗試其他快速鍵</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another recording action, try another key</source>
-            <translation>此按鍵已指派給其他螢幕錄製操作，請嘗試其他按鍵</translation>
-        </message>
-        <message>
-            <source>This key is already assigned to another shortcut, try another key</source>
-            <translation>此按鍵已指派給其他快速鍵，請嘗試其他按鍵</translation>
-        </message>
-        <message>
-            <source>Unregister</source>
-            <translation>取消註冊</translation>
+            <source>Unbind</source>
+            <translation>解除繫結</translation>
         </message>
         <message>
             <source>Unsupported key</source>

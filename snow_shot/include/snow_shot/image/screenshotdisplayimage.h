@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_IMAGE_SCREENSHOTDISPLAYIMAGE_H
 #define SNOW_SHOT_IMAGE_SCREENSHOTDISPLAYIMAGE_H
 
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QColorSpace>
 #include <QImage>

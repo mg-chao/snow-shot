@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "snow_shot/presentation/collagedocument.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "snowimageqtcodec.h"
 #include "../../test-support/memorysnapshot.h"
 

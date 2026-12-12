@@ -9,7 +9,7 @@
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "../src/presentation/recording/recordingcountdownoverlay.h"
 #include "../src/presentation/recording/recordingregiondraghandle.h"
 #include "../src/presentation/recording/recordingregioninputrouter.h"
@@ -48,7 +48,7 @@
 #include "safe_area_test_support.h"
 #include <stdexcept>
 #endif
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
 
 #include <cstdlib>
 #include <atomic>

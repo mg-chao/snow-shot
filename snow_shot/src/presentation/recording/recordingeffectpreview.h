@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_RECORDINGEFFECTPREVIEW_H
 #define SNOW_SHOT_RECORDINGEFFECTPREVIEW_H
 
-#include "snow_draw_engine_qt/snow_canvas_custom_renderer.h"
+#include "snow_draw_qt/snow_canvas_custom_renderer.h"
 #include "recordingeffectssource.h"
 #include <QColor>
 #include <QImage>

@@ -13,8 +13,10 @@ function(snow_workspace_configure_paths)
         "Ant Design Qt source directory.")
     set(SNOW_IMAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/snow_image" CACHE PATH
         "Snow Image source directory.")
-    set(SNOW_DRAW_ENGINE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/snow_draw_engine_qt" CACHE PATH
-        "Snow Draw Engine Qt source directory.")
+    set(SNOW_DRAW_ENGINE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/snow-draw-engine" CACHE PATH
+        "Snow Draw Engine Rust workspace.")
+    set(SNOW_DRAW_QT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/snow_draw_qt" CACHE PATH
+        "Snow Draw Qt source directory.")
     set(SNOW_CAPTURE_CRATES_DIR "${CMAKE_CURRENT_SOURCE_DIR}/snow-crates" CACHE PATH
         "Snow crates workspace directory.")
     snow_default_rust_libclang_directory(_snow_libclang_default)
@@ -48,10 +50,16 @@ function(snow_workspace_configure_paths)
     set(SNOW_FFMPEG_ROOT "${SNOW_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}" CACHE PATH
         "vcpkg installation prefix containing FFmpeg.")
 
+    if(SNOW_APPS_BUILD_DRAW_ENGINE AND
+       (NOT EXISTS "${SNOW_DRAW_ENGINE_DIR}/Cargo.toml" OR
+        NOT EXISTS "${SNOW_DRAW_QT_SOURCE_DIR}/CMakeLists.txt"))
+        message(FATAL_ERROR
+            "Initialize drawing dependencies with git submodule update --init -- snow-draw-engine snow_draw_qt")
+    endif()
+
     foreach(_required_dir IN ITEMS
         SNOW_ANT_DESIGN_SOURCE_DIR
         SNOW_IMAGE_SOURCE_DIR
-        SNOW_DRAW_ENGINE_SOURCE_DIR
         SNOW_CAPTURE_CRATES_DIR
     )
         if(NOT IS_DIRECTORY "${${_required_dir}}")

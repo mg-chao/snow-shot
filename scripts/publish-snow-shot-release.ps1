@@ -39,7 +39,7 @@ foreach ($architecture in @('x64', 'arm64')) {
     $buildDirectories[$architecture] = [IO.Path]::GetFullPath($directory)
 }
 $hostArchitecture = Get-SnowWindowsHostArchitecture
-$publicKeys = Join-Path $repo 'snow_shot/resources/update-trusted-keys.json'
+$publicKeys = Join-Path $repo 'snow_shot/rust/snow-shot-updater/resources/update-trusted-keys.json'
 $sourceVersion = [regex]::Match((Get-Content -Raw (Join-Path $repo 'CMakeLists.txt')), 'set\(SNOW_SHOT_VERSION "([^"]+)"\)').Groups[1].Value
 if (-not $Version) { $Version = $sourceVersion }
 if ($Version -cne $sourceVersion) { throw 'The requested version must match SNOW_SHOT_VERSION in CMakeLists.txt.' }

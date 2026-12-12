@@ -1,4 +1,4 @@
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "screenshotsaveexportpipeline.h"
 #include "screenshotexportmemory_p.h"
 #include "snowimagecodecbridge.h"
