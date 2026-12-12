@@ -110,7 +110,8 @@ Vulkan shaders, like Metal resources, use miniz_oxide (MIT OR Zlib OR Apache-2.0
 for build-time compression and lazy runtime decompression. Its resolved
 dependency licenses are included in the generated Rust dependency notice bundle.
 
-The GPL-3.0-only `snow-shot-updater` sidecar is implemented in Rust and is
+The GPL-3.0-only `snow-shot-updater` sidecar is maintained in the
+[Snow Updater](https://github.com/mg-chao/snow-updater) Git submodule and
 distributed as part of Snow Shot. Its resolved normal and build dependency
 graph—including Tokio, Reqwest with native platform TLS, Serde, RustCrypto RSA
 (MIT OR Apache-2.0) for RSA-PSS/SHA-256 release verification,

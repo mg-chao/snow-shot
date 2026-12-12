@@ -120,7 +120,7 @@ cd snow-shot
 ```
 
 The [development guide](docs/development.md) covers platform setup, build commands,
-focused validation, and the OCR submodule. See also the [macOS](docs-macos-build.md)
+focused validation, and the OCR and updater submodules. See also the [macOS](docs-macos-build.md)
 and [Windows ARM64](docs-windows-arm64-build.md) guides.
 
 ## 🤝 Contributing

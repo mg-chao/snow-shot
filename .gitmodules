@@ -2,3 +2,7 @@
 	path = snow-crates/crates/simd-paddle-ocr-rs
 	url = https://github.com/mg-chao/simd-paddle-ocr-rs.git
 	branch = main
+[submodule "snow-updater"]
+	path = snow_shot/rust/snow-shot-updater
+	url = https://github.com/mg-chao/snow-updater.git
+	branch = main
