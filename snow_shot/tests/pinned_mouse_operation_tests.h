@@ -73,6 +73,71 @@ void nativeMoveKeepsPressAnchor() {
             "releasing without another move keeps the initial displacement");
 }
 
+#ifdef Q_OS_WIN
+void penDragFollowsTabletPosition() {
+    // Match the Windows Qt plugin. The offscreen plugin defaults to external mouse synthesis.
+    const QScopedValueRollback<bool> synthesize(
+        QWindowSystemInterfacePrivate::TabletEvent::platformSynthesizesMouse, false);
+    PinnedSelectionFixture fixture;
+    auto& pin = fixture.add({60, 80}, {240, 180});
+    Access::installFailingPlatform(pin)->emulateSystemMove = true;
+    const QRect original = pin.currentNativeGeometry();
+    // Ink can deliver pen movement before the system mouse cursor catches up.
+    Access::setPhysicalCursor(pin,
+                              {true, [original] { return std::optional(original.center()); }, {}});
+    auto* window = pin.windowHandle();
+    QPointingDevice pen(QStringLiteral("test pen"), 93, QInputDevice::DeviceType::Stylus,
+                        QPointingDevice::PointerType::Pen,
+                        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1,
+                        3);
+    const auto tablet = [&](QPointF global, Qt::MouseButtons buttons) {
+        QWindowSystemInterface::handleTabletEvent(
+            window, &pen, QHighDpi::toNativeLocalPosition(window->mapFromGlobal(global), window),
+            QHighDpi::toNativePixels(global, window), buttons, buttons ? 0.5 : 0., 0, 0, 0, 0, 0);
+        QWindowSystemInterface::flushWindowSystemEvents();
+    };
+    const QPointF origin = pin.mapToGlobal(pin.rect().center());
+    const QPointF delta(QApplication::startDragDistance() + 4, 0);
+    tablet(origin, Qt::LeftButton);
+    tablet(origin + QPointF(1, 0), Qt::LeftButton);
+    require(!Access::interactionActive(pin) && pin.currentNativeGeometry() == original,
+            "pen jitter below the drag threshold leaves the pin in place");
+    tablet(origin + delta, Qt::LeftButton);
+    require(Access::interactionActive(pin), "the pin retains control of a pen drag");
+    require(pin.currentNativeGeometry() ==
+                original.translated((delta * pin.devicePixelRatioF()).toPoint()),
+            "the first pen drag update moves the pin from its press anchor");
+    const QPointF end = delta + QPointF(8, 12);
+    tablet(origin + end, Qt::NoButton);
+    require(!Access::lockInteractionActive(pin) &&
+                pin.currentNativeGeometry() ==
+                    original.translated((end * pin.devicePixelRatioF()).toPoint()),
+            "lifting the pen commits its final position and ends the drag");
+
+    const QRectF viewport = Access::contentViewport(pin);
+    const QPointF right = pin.mapToGlobal(QPointF(viewport.right() - 1, viewport.center().y()));
+    tablet(right, Qt::LeftButton);
+    tablet(right + delta, Qt::LeftButton);
+    tablet(right + delta, Qt::NoButton);
+    require(pin.currentNativeGeometry().width() ==
+                original.width() + qRound(delta.x() * pin.devicePixelRatioF()),
+            "a pen drag on the resize band follows the pen while the mouse stays still");
+
+    const auto mouse = [&](QEvent::Type type, QPointF global, Qt::MouseButtons buttons) {
+        QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+            window, QHighDpi::toNativeLocalPosition(window->mapFromGlobal(global), window),
+            QHighDpi::toNativePixels(global, window), buttons,
+            type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type);
+    };
+    const QPointF center = pin.mapToGlobal(pin.rect().center());
+    mouse(QEvent::MouseButtonPress, center, Qt::LeftButton);
+    mouse(QEvent::MouseMove, center + delta, Qt::LeftButton);
+    require(Access::previewNativeMoveActive(pin) && !Access::interactionActive(pin),
+            "an ordinary mouse drag still hands off to the Windows move loop");
+    mouse(QEvent::MouseButtonRelease, center + delta, Qt::NoButton);
+}
+#endif
+
 void annotationOnFreshPin() {
     auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
     const auto annotation = definition(Action::Annotation).key();
@@ -578,6 +643,9 @@ void windowManagementBindings() {
 }
 
 void run() {
+#ifdef Q_OS_WIN
+    penDragFollowsTabletPosition();
+#endif
     defaultDoubleClickClosesPin();
     selectedLifecycleBindings();
     selectedLockBindings();
@@ -750,9 +818,8 @@ void run() {
     failedCopyKeepsSource();
     textAndHandleBindings();
     doubleClickModifiers();
-    require(config.setValues(
-                {{definition(Action::MultiSelect).key(),
-                  encode(definition(Action::MultiSelect).factory)}}),
+    require(config.setValues({{definition(Action::MultiSelect).key(),
+                               encode(definition(Action::MultiSelect).factory)}}),
             "restore the default Multi-select binding before testing OCR input");
     recognitionBindings();
 }
