@@ -2,8 +2,8 @@
 // Native capture is deliberately outside scope.
 #include "snow_shot/app/mcp/screenshotmcpserver.h"
 #include "snow_shot/app/mcp/screenshotmcpsession.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include <QApplication>
 #include <QDir>
 #include <QElapsedTimer>

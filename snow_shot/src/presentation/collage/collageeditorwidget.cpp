@@ -3,7 +3,7 @@
 #include "collagepreviewrows_p.h"
 #include "collageimageediting_p.h"
 #include "collagefreelayout_p.h"
-#include "snow_draw_engine_qt/snow_canvas_snapping.h"
+#include "snow_draw_qt/snow_canvas_snapping.h"
 #include <QPaintEvent>
 #include "collagethumbnailactions_p.h"
 #include "collageoriginalpreview_p.h"
@@ -34,7 +34,7 @@
 #include "widgets/input_number.h"
 #include "widgets/segmented.h"
 #include "snowimageqtcodec.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QApplication>
 #include <QCoreApplication>

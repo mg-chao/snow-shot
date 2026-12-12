@@ -2,8 +2,8 @@
 #include "snow_shot/presentation/screenshotoverlaywindow.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/storage/applicationstorage.h"
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "../../test-support/memorysnapshot.h"
 #include "../src/presentation/capture/captureframeimage.h"
 

@@ -1,7 +1,7 @@
 #include "snowimageqtcodec.h"
 #include "snowimageanimationbridge.h"
 #include "snow_shot/image/screenshotanimationsource.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QColorSpace>
 #include <QCoreApplication>

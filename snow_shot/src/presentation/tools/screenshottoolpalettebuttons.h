@@ -2,7 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLPALETTEBUTTONS_H
 
 #include "icon_core.h"
-#include "snow_draw_engine_qt/snow_canvas_types.h"
+#include "snow_draw_qt/snow_canvas_types.h"
 #include "widgets/button.h"
 
 #include <QColor>

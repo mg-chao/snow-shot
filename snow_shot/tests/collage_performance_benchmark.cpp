@@ -6,7 +6,7 @@
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "theme/theme_manager.h"
 #include "snowimageqtcodec.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "../../test-support/memorysnapshot.h"
 
 #include <QApplication>

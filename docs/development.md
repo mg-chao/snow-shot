@@ -7,8 +7,8 @@ and the [contribution guidelines](../CONTRIBUTING.md) when preparing a change.
 ## Get the source
 
 ```sh
-git clone --recurse-submodules https://github.com/mg-chao/snow-shot.git
-cd snow-shot
+git clone --recurse-submodules https://github.com/mg-chao/snow-apps.git
+cd snow-apps
 ```
 
 For an existing checkout, initialize its submodules with:
@@ -59,6 +59,30 @@ ctest --preset test-windows-msvc-debug -R '<related-test-regex>' --output-on-fai
 For Rust changes, run `cargo test -p <crate>` inside `snow-crates/`.
 Use the platform's **performance** preset for related benchmarks.
 See [AGENTS.md](../AGENTS.md) for formatting, linting, translations, and test naming.
+
+## Maintain the drawing submodules
+
+[snow-draw-engine](https://github.com/mg-chao/snow-draw-engine) contains the Rust
+workspace and C API. [snow_draw_qt](https://github.com/mg-chao/snow_draw_qt)
+provides the Qt canvas. Keep both checkouts at the root of Snow Apps. The Qt
+target and the Snow Shot Rust bundle use the same engine checkout.
+[snow-draw-gpui](https://github.com/mg-chao/snow-draw-gpui) is maintained separately.
+
+After building the Windows dependencies, check the shared API from the repository root.
+
+```powershell
+cargo test --locked --manifest-path snow-draw-engine/Cargo.toml -p snow-draw-engine-c abi::layout_tests
+./scripts/build.ps1 -Preset windows-msvc-debug -Target snow-canvas-abi-layout-tests
+ctest --preset test-windows-msvc-debug -R '^snow-canvas-abi-layout-tests$' --output-on-failure
+```
+
+Commit and push changes in each affected repository first. When the C API changes,
+update both revisions together in Snow Apps.
+
+```sh
+git add snow-draw-engine snow_draw_qt
+git commit -m "build(canvas): update drawing submodules"
+```
 
 ## Maintain the OCR submodule
 

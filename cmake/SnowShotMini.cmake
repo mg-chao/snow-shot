@@ -273,7 +273,7 @@ else()
         COMPONENT SnowShotMini)
     install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/third-party-licenses/third-party/"
         DESTINATION "${_mini_datadir}/snow-shot-mini/licenses/third-party" OPTIONAL COMPONENT SnowShotMini)
-    foreach(_project IN ITEMS snow_image ant_design_qt snow-crates snow_draw_engine_qt snow_rust_ffi)
+    foreach(_project IN ITEMS snow_image ant_design_qt snow-crates snow-draw-engine snow_draw_qt snow_rust_ffi)
         install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../${_project}/LICENSE"
             "${CMAKE_CURRENT_SOURCE_DIR}/../${_project}/COPYRIGHT"
             DESTINATION "${_mini_datadir}/snow-shot-mini/licenses/components/${_project}"

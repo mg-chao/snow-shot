@@ -13,9 +13,9 @@
 #include <QFile>
 #include <QJsonDocument>
 
-#include "snow_draw_engine_qt/snow_canvas_runtime.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
-#include "../../snow_draw_engine_qt/src/rendering/snow_canvas_export.h"
+#include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_draw_qt/snow_canvas_image.h"
+#include "../../snow_draw_qt/src/rendering/snow_canvas_export.h"
 #include "../../test-support/virtualmemory.h"
 
 #include <QCoreApplication>

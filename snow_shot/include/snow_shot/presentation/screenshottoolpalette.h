@@ -6,7 +6,7 @@
 #include "snow_shot/presentation/screenshotrecognitionmodel.h"
 #include "icon_core.h"
 #include "widgets/control_scale.h"
-#include "snow_draw_engine_qt/snow_canvas_style_edit.h"
+#include "snow_draw_qt/snow_canvas_style_edit.h"
 #include "snow_shot/presentation/screenshotdefaultstyles.h"
 #include "snow_shot/image/screenshotregiongeometry.h"
 #include "snow_shot/image/screenshotlayoutcompaction.h"

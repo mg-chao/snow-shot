@@ -1,6 +1,6 @@
 #include "snow_shot/presentation/components/pinnedwindowmanagementpagewidget.h"
 #include "snow_shot/presentation/components/historypagecommon.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 #include "../../test-support/virtualmemory.h"
 #include "legacy_thumbnail_test_support.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"

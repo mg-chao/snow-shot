@@ -15,8 +15,8 @@
 #include "snow_shot/presentation/windowshortcutmanager.h"
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/storage/applicationstorage.h"
-#include "snow_draw_engine_qt/snow_canvas_cursor.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_cursor.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "icon_renderer.h"
 #include "physical_key_test_support.h"
 

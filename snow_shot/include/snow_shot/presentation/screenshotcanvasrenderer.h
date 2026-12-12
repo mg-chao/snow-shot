@@ -1,8 +1,8 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTCANVASRENDERER_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCANVASRENDERER_H
 
-#include "snow_draw_engine_qt/snow_canvas_custom_renderer.h"
-#include "snow_draw_engine_qt/snow_canvas_snapping.h"
+#include "snow_draw_qt/snow_canvas_custom_renderer.h"
+#include "snow_draw_qt/snow_canvas_snapping.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshotresultcompositor.h"
 #include "snow_shot/presentation/screenshotscrollingtypes.h"

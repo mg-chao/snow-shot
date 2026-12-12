@@ -11,7 +11,7 @@
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "theme/theme_manager.h"
 #include "widgets/context_menu.h"
 #include "widgets/input_text_edit.h"

@@ -1,7 +1,7 @@
 #ifndef SNOW_SHOT_PRESENTATION_SCREENSHOTCANVASTOOLSTYLES_H
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCANVASTOOLSTYLES_H
 
-#include "snow_draw_engine_qt/snow_canvas_style_edit.h"
+#include "snow_draw_qt/snow_canvas_style_edit.h"
 
 class SnowCanvasWidget;
 

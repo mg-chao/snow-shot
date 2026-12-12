@@ -1,7 +1,7 @@
 #pragma once
 
-#include "snow_draw_engine_qt/snow_canvas_style_edit.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_style_edit.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/presentation/screenshotwheelinput.h"
 #include <QObject>

@@ -1,5 +1,5 @@
 #include "snow_shot/presentation/pinnedcolorswatch.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QCoreApplication>

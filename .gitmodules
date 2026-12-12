@@ -6,3 +6,11 @@
 	path = snow_shot/rust/snow-shot-updater
 	url = https://github.com/mg-chao/snow-updater.git
 	branch = main
+[submodule "snow-draw-engine"]
+	path = snow-draw-engine
+	url = https://github.com/mg-chao/snow-draw-engine.git
+	branch = main
+[submodule "snow_draw_qt"]
+	path = snow_draw_qt
+	url = https://github.com/mg-chao/snow_draw_qt.git
+	branch = main

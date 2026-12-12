@@ -7,7 +7,7 @@
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/storage/persistedselectioncodec.h"
 
-#include "snow_draw_engine_qt/snow_canvas_path_geometry.h"
+#include "snow_draw_qt/snow_canvas_path_geometry.h"
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QPainterPathStroker>

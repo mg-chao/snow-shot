@@ -25,6 +25,10 @@ share/snow-shot/licenses/third-party/
 every collected package and source license file. The bundle includes the Ant Design
 Icons MIT notice from `ant_design_qt/THIRD_PARTY_NOTICES.md`.
 
+The [Rust drawing engine](https://github.com/mg-chao/snow-draw-engine) and
+[Qt canvas](https://github.com/mg-chao/snow_draw_qt) are Apache-2.0 components.
+Their license and copyright notices are bundled separately.
+
 Windows installers use the public-domain LZMA SDK 26.05 C decoder for their
 executable-filtered payload archives. The native extraction helper is temporary
 installer machinery and is not installed with the application. The SDK's pinned
@@ -284,9 +288,8 @@ SOFTWARE.
 
 ## PixiJS Filters emboss effect
 
-The Snow Draw Engine emboss filter is a CPU adaptation of the diagonal sampling formula in the
-PixiJS Filters emboss shader:
-https://github.com/pixijs/filters/tree/main/src/emboss.
+The Snow Draw Qt emboss filter adapts the diagonal sampling formula from the
+[PixiJS Filters emboss shader](https://github.com/pixijs/filters/tree/main/src/emboss) for CPU rendering.
 
 The MIT License
 

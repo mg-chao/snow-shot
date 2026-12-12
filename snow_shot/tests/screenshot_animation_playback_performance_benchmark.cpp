@@ -2,7 +2,7 @@
 #include "../src/image/snowimageqtcodec.h"
 #include "pinned_animation_fixtures.h"
 #include "pinned_animation_optimization_fixtures.h"
-#include "snow_draw_engine_qt/snow_canvas_image.h"
+#include "snow_draw_qt/snow_canvas_image.h"
 
 #include <QGuiApplication>
 #include <QColorSpace>

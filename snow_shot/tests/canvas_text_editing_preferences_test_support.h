@@ -2,7 +2,7 @@
 #pragma once
 
 #include "snow_shot/storage/settingsadapters.h"
-#include "snow_draw_engine_qt/snow_canvas_widget.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 
 #include <QScopeGuard>
 #include <cstdlib>

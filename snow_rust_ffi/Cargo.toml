@@ -15,7 +15,7 @@ snow-recording-effects-c = { path = "../snow-crates/crates/snow-recording-effect
 snow-diagnostics = { path = "../snow-crates/crates/snow-diagnostics" }
 snow-recording-c = { path = "../snow-crates/crates/snow-recording-c", default-features = false }
 snow-capture-c = { path = "../snow-crates/crates/snow-capture-c" }
-snow-draw-engine-c = { path = "../snow_draw_engine_qt/crates/snow-draw-engine-c" }
+snow-draw-engine-c = { path = "../snow-draw-engine/crates/snow-draw-engine-c" }
 snow-stitch-images-c = { path = "../snow-crates/crates/snow-stitch-images-c", default-features = false }
 snow-selected-text-c = { path = "../snow-crates/crates/snow-selected-text-c", optional = true }
 snow-language-detection-c = { path = "../snow-crates/crates/snow-language-detection-c", optional = true }
