@@ -922,9 +922,14 @@ void exportWorkerReleasesDocumentSnapshotsBeforeCompletion() {
 void clipboardPlacementMatchesDirectPin() {
     for (const bool points : {false, true}) {
         ExportFixture fixture(points);
-        for (const int shadow : {0, 4}) {
+        for (const auto& [type, width] : {std::pair{ScreenshotSelectionBorderType::Shadow, 0},
+                                          std::pair{ScreenshotSelectionBorderType::Shadow, 4},
+                                          std::pair{ScreenshotSelectionBorderType::Border, 4}}) {
             ScreenshotResultStyle style;
-            style.shadowWidth = shadow;
+            style.borderType = type;
+            style.shadowWidth = style.borderWidth = width;
+            style.shadowOffset = QPoint(-12, 7);
+            style.borderOffset = QPoint(11, -8);
             style.cornerRadius = 6;
             QPainterPath ellipse;
             ellipse.addEllipse(QRectF(0, 0, 20, 15));
@@ -958,6 +963,15 @@ void clipboardPlacementMatchesDirectPin() {
                     return value.image;
                 });
             require(received && !result.isNull(), "clipboard placement export must complete");
+            const auto saved = waitForResult(
+                [&](QObject* receiver, auto callback) {
+                    return fixture.service().requestSelectionResult(selection, style, receiver,
+                                                                    std::move(callback));
+                },
+                [](QImage image) { return image; });
+            const auto pinned = waitForPinnedResult(fixture.service(), *direct);
+            require(hasSamePixels(saved, result) && hasSamePixels(saved, pinned),
+                    "copy, save and pin must share a shifted effect's placement and pixels");
         }
     }
 }
@@ -967,8 +981,10 @@ QImage compactedReference(SnowCanvasRuntime& runtime, const QRect& selection, co
                           const ScreenshotResultStyle& style, qreal scale,
                           ScreenshotLayoutCompaction options) {
     const auto full = runtime.renderToImage(selection, pixels, sources);
-    const auto plan = makeScreenshotLayoutCompactionPlan(*style.region, pixels, scale, options,
-                                                         qRound(style.effectWidth() * scale));
+    auto outputStyle = ScreenshotResultCompositor::scaledStyle(style, scale);
+    const auto plan =
+        makeScreenshotLayoutCompactionPlan(*style.region, pixels, scale, options,
+                                           outputStyle.effectWidth(), outputStyle.effectOffset());
     require(plan.isValid(), "reference plan");
     QImage content(plan.outputSize, QImage::Format_ARGB32_Premultiplied);
     content.fill(Qt::transparent);
@@ -979,7 +995,6 @@ QImage compactedReference(SnowCanvasRuntime& runtime, const QRect& selection, co
         for (const auto& tile : plan.tiles)
             painter.drawImage(tile.destination, full, tile.source);
     painter.end();
-    auto outputStyle = ScreenshotResultCompositor::scaledStyle(style, scale);
     outputStyle = compactedScreenshotResultStyle(outputStyle, plan);
     const auto background =
         renderScreenshotSelectionBackground(sources, selection, pixels, outputStyle, &plan);
@@ -996,17 +1011,22 @@ void compactionOutputsAgree() {
         QRegion geometry(QRect(0, 0, 8, 20));
         geometry += QRect(20, 0, 10, 20);
         ScreenshotResultStyle style{3, 2, QColor(0, 0, 0, 160), ScreenshotRegionGeometry(geometry)};
-        for (int percent : {0, 50, 100}) {
+        for (const auto& [percent, offset] :
+             {std::pair{0, QPoint()}, std::pair{50, QPoint()}, std::pair{100, QPoint()},
+              std::pair{50, QPoint(5, -6)}}) {
             style.backgroundOpacityPercent = percent;
+            style.shadowOffset = offset;
+            // Each 2-pixel shadow adds 4x4 when centered, or 7x8 at (+5, -6).
+            const QSize logicalPadding = offset.isNull() ? QSize(4, 4) : QSize(7, 8);
             for (int spacing : {0, 4, 20}) {
                 const ScreenshotLayoutCompaction options{true, spacing};
                 const auto expected = compactedReference(
                     fixture.runtime(), selection,
                     screenshotSelectionRenderedPixelSize(selection.size(), backing), sources, style,
                     backing, options);
-                const int shadow = qRound(style.effectWidth() * backing);
-                require(expected.size() == QSize(qRound((18 + spacing) * backing) + 4 * shadow,
-                                                 qRound(20 * backing) + 2 * shadow),
+                const QSize windowSize(18 + spacing + 2 * logicalPadding.width(),
+                                       20 + logicalPadding.height());
+                require(expected.size() == windowSize * backing,
                         "export spacing must separate the full rendered shadow footprints");
                 const auto saved = waitForResult(
                     [&](QObject* receiver, auto callback) {
@@ -1019,7 +1039,7 @@ void compactionOutputsAgree() {
                 const auto request =
                     fixture.service().preparePinnedSelection(selection, style, options);
                 require(request && request->layoutPlan && request->layoutPlan->changed &&
-                            request->initialWindowSize == QSize(26 + spacing, 24) &&
+                            request->initialWindowSize == windowSize &&
                             request->contentCanvasRect.topLeft() == selection.topLeft(),
                         "pin metadata must use compacted bounds at the original selection origin");
                 const auto pinned = waitForPinnedResult(fixture.service(), *request);
@@ -1195,6 +1215,8 @@ void editablePinSnapshotsRetainCoordinatesAndHistory() {
             ScreenshotExportService service({displays, runtime, geometry});
             const QRect selection(origin + QPoint(10, 5), QSize(60, 45));
             ScreenshotResultStyle style{3, 4, Qt::black};
+            style.shadowOffset = QPoint(11, -5);
+            style.borderOffset = QPoint(-9, 6);
             style.region = ScreenshotRegionGeometry(QRegion(0, 0, 20, 45) + QRect(40, 0, 20, 45));
             if (origin.x() > 0) {
                 style.borderType = ScreenshotSelectionBorderType::Border;

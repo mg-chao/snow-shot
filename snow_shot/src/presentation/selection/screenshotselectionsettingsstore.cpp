@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotselectionsettingsstore.h"
+#include "snow_shot/presentation/screenshotselectionpersistence.h"
 
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/configurationstore.h"
@@ -6,8 +7,6 @@
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QJsonArray>
-
-#include <optional>
 
 namespace {
 namespace storage = snow_shot::storage;
@@ -17,43 +16,6 @@ snow_shot::storage::ConfigurationStore& configuration() {
         static_cast<void>(storage.initialize());
     }
     return storage.configuration();
-}
-
-storage::PersistedSelection persistedSelection(const ScreenshotSelectionParams& params) {
-    return {params.selection,
-            params.radius,
-            params.shadowWidth,
-            params.shadowColor,
-            params.lockAspectRatio,
-            params.lockDragAspectRatio,
-            params.region,
-            params.layoutCompaction,
-            params.backgroundOpacityPercent,
-            params.borderType,
-            params.borderWidth,
-            params.borderColor,
-            params.backgroundBlurPercent};
-}
-
-std::optional<ScreenshotSelectionParams> selectionFromJson(const QJsonValue& value) {
-    const auto normalized = storage::normalizePersistedSelection(value);
-    if (!normalized.valid) {
-        return std::nullopt;
-    }
-    const storage::PersistedSelection& selection = normalized.value;
-    return ScreenshotSelectionParams{selection.rectangle,
-                                     selection.cornerRadius,
-                                     selection.shadowWidth,
-                                     selection.shadowColor,
-                                     selection.lockAspectRatio,
-                                     selection.lockDragAspectRatio,
-                                     selection.region,
-                                     selection.layoutCompaction,
-                                     selection.backgroundOpacityPercent,
-                                     selection.borderType,
-                                     selection.borderWidth,
-                                     selection.borderColor,
-                                     selection.backgroundBlurPercent};
 }
 } // namespace
 
@@ -66,9 +28,10 @@ QVector<ScreenshotSelectionPreset> ScreenshotSelectionSettingsStore::presets() c
             .value(QStringLiteral("screenshot_selection/selection_rect_presets"))
             .toArray();
     for (const QJsonValue& item : array) {
-        const auto params = selectionFromJson(item);
-        if (params.has_value()) {
-            result.push_back({item.toObject().value(QStringLiteral("name")).toString(), *params});
+        const auto normalized = storage::normalizePersistedSelection(item);
+        if (normalized.valid) {
+            result.push_back({item.toObject().value(QStringLiteral("name")).toString(),
+                              snow_shot::presentation::presentationSelection(normalized.value)});
         }
     }
     return result;
@@ -80,6 +43,16 @@ int ScreenshotSelectionSettingsStore::cornerRadius() const {
 
 int ScreenshotSelectionSettingsStore::shadowWidth() const {
     return configuration().value(QStringLiteral("screenshot_selection/shadow_width")).toInt();
+}
+
+QPoint ScreenshotSelectionSettingsStore::shadowOffset() const {
+    return {configuration().value(QStringLiteral("screenshot_selection/shadow_offset_x")).toInt(),
+            configuration().value(QStringLiteral("screenshot_selection/shadow_offset_y")).toInt()};
+}
+
+QPoint ScreenshotSelectionSettingsStore::borderOffset() const {
+    return {configuration().value(QStringLiteral("screenshot_selection/border_offset_x")).toInt(),
+            configuration().value(QStringLiteral("screenshot_selection/border_offset_y")).toInt()};
 }
 
 QColor ScreenshotSelectionSettingsStore::shadowColor() const {
@@ -113,6 +86,10 @@ void ScreenshotSelectionSettingsStore::setSelectionEffects(
     const ScreenshotSelectionParams& params) {
     static_cast<void>(configuration().setValues({
         {QStringLiteral("screenshot_selection/corner_radius"), params.radius},
+        {QStringLiteral("screenshot_selection/shadow_offset_x"), params.shadowOffset.x()},
+        {QStringLiteral("screenshot_selection/shadow_offset_y"), params.shadowOffset.y()},
+        {QStringLiteral("screenshot_selection/border_offset_x"), params.borderOffset.x()},
+        {QStringLiteral("screenshot_selection/border_offset_y"), params.borderOffset.y()},
         {QStringLiteral("screenshot_selection/shadow_width"), params.shadowWidth},
         {QStringLiteral("screenshot_selection/shadow_color"),
          storage::colorToRgbaString(params.shadowColor)},
@@ -165,7 +142,8 @@ void ScreenshotSelectionSettingsStore::setPresets(
     for (const ScreenshotSelectionPreset& preset : presets) {
         auto rectangleParams = preset.params;
         rectangleParams.region.reset();
-        QJsonObject object = storage::persistedSelectionToJson(persistedSelection(rectangleParams));
+        QJsonObject object = storage::persistedSelectionToJson(
+            snow_shot::presentation::persistedSelection(rectangleParams));
         object.insert(QStringLiteral("name"), preset.name);
         array.push_back(object);
     }
@@ -222,6 +200,10 @@ void ScreenshotSelectionSettingsStore::clear() {
         {QStringLiteral("screenshot_selection/layout_compaction_enabled"), false},
         {QStringLiteral("screenshot_selection/layout_compaction_spacing"), 0},
         {QStringLiteral("screenshot_selection/corner_radius"), 0},
+        {QStringLiteral("screenshot_selection/shadow_offset_x"), 0},
+        {QStringLiteral("screenshot_selection/shadow_offset_y"), 0},
+        {QStringLiteral("screenshot_selection/border_offset_x"), 0},
+        {QStringLiteral("screenshot_selection/border_offset_y"), 0},
         {QStringLiteral("screenshot_selection/border_type"), QStringLiteral("shadow")},
         {QStringLiteral("screenshot_selection/border_width"), 0},
         {QStringLiteral("screenshot_selection/border_color"), QStringLiteral("#FFFFFFFF")},

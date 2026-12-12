@@ -57,12 +57,13 @@ QImage surface(const QSize& viewSize, qreal dpr) {
 
 QImage referenceShadow(const ScreenshotRegionGeometry& region, int cornerRadius, int shadowWidth,
                        const QColor& color, const QTransform& canvasToView, const QSize& viewSize,
-                       qreal dpr, const QRegion& exposed) {
+                       qreal dpr, const QRegion& exposed, QPoint offset = {}) {
     const QRect bounds = region.boundingRect();
     QImage empty(bounds.size(), QImage::Format_ARGB32_Premultiplied);
     empty.fill(Qt::transparent);
     ScreenshotResultStyle style{cornerRadius, shadowWidth, color,
                                 region.translated(-bounds.topLeft())};
+    style.shadowOffset = offset;
     const QImage composed = ScreenshotResultCompositor::compose(empty, style);
     require(!composed.isNull(), "reference compositor must produce a shadow");
     QImage image = surface(viewSize, dpr);
@@ -70,22 +71,22 @@ QImage referenceShadow(const ScreenshotRegionGeometry& region, int cornerRadius,
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setClipRegion(exposed);
     painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-    painter.drawImage(canvasToView.mapRect(QRectF(
-                          bounds.adjusted(-shadowWidth, -shadowWidth, shadowWidth, shadowWidth))),
-                      composed);
+    const auto margins = screenshotSelectionEffectInsets(shadowWidth, offset);
+    painter.drawImage(canvasToView.mapRect(QRectF(bounds).marginsAdded(margins)), composed);
     return image;
 }
 
 QImage previewShadow(ScreenshotRegionShadowRenderer& renderer,
                      const ScreenshotRegionGeometry& region, int cornerRadius, int shadowWidth,
                      const QColor& color, const QTransform& canvasToView, const QSize& viewSize,
-                     qreal dpr, const QRegion& exposed) {
+                     qreal dpr, const QRegion& exposed, QPoint offset = {}) {
     QImage image = surface(viewSize, dpr);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setClipRegion(exposed);
     painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-    renderer.render(painter, region, cornerRadius, shadowWidth, color, canvasToView, exposed);
+    renderer.render(painter, region, cornerRadius, shadowWidth, color, canvasToView, exposed,
+                    offset);
     return image;
 }
 
@@ -156,6 +157,62 @@ void shapedShadowsMatchExistingCompositor() {
             }
         }
     }
+}
+
+void offsetShadowsMatchExportAcrossTiles() {
+    const QSize viewSize(1360, 1050);
+    const QRegion exposed(QRect(QPoint(), viewSize));
+    const QColor color(120, 40, 110, 210);
+    QTransform transform;
+    transform.translate(32.25, 34.5);
+    transform.scale(.95, .95);
+    for (const auto& fixture : regionFixtures()) {
+        ScreenshotRegionShadowRenderer renderer;
+        for (const QPoint offset : {QPoint(64, -29), QPoint(-64, 29), QPoint(3, -4)}) {
+            const auto expected = referenceShadow(fixture.region, fixture.cornerRadius, 7, color,
+                                                  transform, viewSize, 1.25, exposed, offset);
+            const auto actual = previewShadow(renderer, fixture.region, fixture.cornerRadius, 7,
+                                              color, transform, viewSize, 1.25, exposed, offset);
+            requireMatchingPixels(actual, expected, std::string(fixture.name) + " offset change");
+        }
+    }
+}
+
+void movingOffsetsReuseOnlyMatchingBlurInputs() {
+    const QSize size(1350, 1010);
+    const QRegion exposed(QRect(QPoint(), size));
+    const auto fixture = regionFixtures()[1];
+    const QColor color(88, 93, 111, 180);
+    ScreenshotRegionShadowRenderer renderer;
+    const auto render = [&](QPoint offset) {
+        return previewShadow(renderer, fixture.region, fixture.cornerRadius, 16, color, {}, size, 1,
+                             exposed, offset);
+    };
+    render({1, 2});
+    const auto fixedBytes = renderer.retainedBytes();
+    render({1, 2});
+    require(fixedBytes != 0 && renderer.retainedBytes() == fixedBytes,
+            "fixed previews must not accumulate blur planes");
+    render({5, -3});
+    require(renderer.retainedBytes() > fixedBytes, "an offset edit can admit reusable samples");
+    for (const QPoint offset : {QPoint(-9, 6), QPoint(), QPoint(16, -16), QPoint(42, -36)}) {
+        const auto expected = referenceShadow(fixture.region, fixture.cornerRadius, 16, color, {},
+                                              size, 1, exposed, offset);
+        ScreenshotSelectionShadowRenderer::resetDiagnosticsForCurrentThread();
+        requireMatchingPixels(render(offset), expected,
+                              "offset reuse must keep the knockout fixed");
+        const auto stats = ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread();
+        if (offset.x() <= 16)
+            require(stats.regionBlurHits > 0 && stats.regionShadowBuilds == 0,
+                    "inset-compensated offsets share the blur across tiles");
+        else
+            require(stats.regionBlurHits == 0 && stats.regionShadowBuilds > 0,
+                    "moving beyond the inset changes the blur domain");
+        require(renderer.retainedBytes() <= 64u * 1024 * 1024,
+                "blur samples share the live tile budget");
+    }
+    renderer.reset();
+    require(renderer.retainedBytes() == 0, "reset must release all tile storage");
 }
 
 void clippedExposureAndStyleChangesPreservePixels() {
@@ -360,6 +417,33 @@ void fractionalStripRepaintsReuseComposition() {
             "primary assets and fractional strips must share the shadow cache byte budget");
 }
 
+void fractionalStripsStreamOverflowTiles() {
+    // Closely spaced boundaries exhaust the primary budget even though only
+    // a small, downscaled surface is visible.
+    QRegion stripes(QRect(32, 32, 4352, 36));
+    for (int x = 32; x < 4384; x += 64)
+        stripes += QRect(x, 50, 32, 2840);
+    const ScreenshotRegionGeometry region(stripes);
+    const auto transform = QTransform::fromScale(.3, .3);
+    const QSize size(1360, 910);
+    const QRegion exposed(QRect(QPoint(), size));
+    const QPoint offset(8, 6);
+    const QColor color(40, 70, 160, 170);
+    const auto expected =
+        referenceShadow(region, 10, 24, color, transform, size, 1, exposed, offset);
+    ScreenshotRegionShadowRenderer renderer;
+    for (int frame = 0; frame < 2; ++frame) {
+        ScreenshotSelectionShadowRenderer::resetDiagnosticsForCurrentThread();
+        const auto image =
+            previewShadow(renderer, region, 10, 24, color, transform, size, 1, exposed, offset);
+        requireMatchingPixels(image, expected, "fractional strips under cache pressure");
+        const auto stats = ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread();
+        require(stats.regionStripBuilds > 0 && stats.regionShadowBuilds > 0 &&
+                    renderer.retainedBytes() <= 64u * 1024 * 1024,
+                "overflow tiles must stream without increasing retained storage");
+    }
+}
+
 void oversizedOutputReusesBoundedBoundaryTiles() {
     const QSize viewSize(5720, 3100);
     const QRegion exposed(QRect(QPoint(), viewSize));
@@ -401,10 +485,13 @@ void oversizedOutputReusesBoundedBoundaryTiles() {
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     try {
+        offsetShadowsMatchExportAcrossTiles();
+        movingOffsetsReuseOnlyMatchingBlurInputs();
         shapedShadowsMatchExistingCompositor();
         clippedExposureAndStyleChangesPreservePixels();
         coverageAndBlurAreReusedAcrossRepaintColorAndTranslation();
         fractionalStripRepaintsReuseComposition();
+        fractionalStripsStreamOverflowTiles();
         oversizedOutputReusesBoundedBoundaryTiles();
         ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
         std::cout << "Screenshot region shadow renderer tests passed\n";

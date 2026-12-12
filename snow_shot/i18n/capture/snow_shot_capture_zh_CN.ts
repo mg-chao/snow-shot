@@ -345,6 +345,14 @@
             <translation>边框</translation>
         </message>
         <message>
+            <source>Border X-axis offset</source>
+            <translation>边框 X 轴偏移</translation>
+        </message>
+        <message>
+            <source>Border Y-axis offset</source>
+            <translation>边框 Y 轴偏移</translation>
+        </message>
+        <message>
             <source>Border color</source>
             <translation>边框颜色</translation>
         </message>
@@ -419,6 +427,14 @@
         <message>
             <source>Shadow</source>
             <translation>阴影</translation>
+        </message>
+        <message>
+            <source>Shadow X-axis offset</source>
+            <translation>阴影 X 轴偏移</translation>
+        </message>
+        <message>
+            <source>Shadow Y-axis offset</source>
+            <translation>阴影 Y 轴偏移</translation>
         </message>
         <message>
             <source>Shadow color</source>

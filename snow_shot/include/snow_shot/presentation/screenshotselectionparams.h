@@ -4,6 +4,7 @@
 #include "snow_shot/image/screenshotlayoutcompaction.h"
 
 #include "snow_shot/image/screenshotselectionbordertype.h"
+#include "snow_shot/image/screenshotselectioneffect.h"
 
 #include <QColor>
 #include <QRect>
@@ -29,6 +30,12 @@ struct ScreenshotSelectionParams {
     int borderWidth = 0;
     QColor borderColor = QColor(Qt::white);
     int backgroundBlurPercent = 0;
+    QPoint shadowOffset = {};
+    QPoint borderOffset = {};
+
+    [[nodiscard]] QPoint effectOffset() const {
+        return borderType == ScreenshotSelectionBorderType::Border ? borderOffset : shadowOffset;
+    }
 
     // Selection geometry is absolute; result geometry is relative to the crop origin.
     [[nodiscard]] ScreenshotResultStyle resultStyle() const;
@@ -40,21 +47,7 @@ struct ScreenshotSelectionParams {
         return borderType == ScreenshotSelectionBorderType::Border ? borderColor : shadowColor;
     }
 
-    bool operator==(const ScreenshotSelectionParams& other) const {
-        return selection == other.selection && radius == other.radius &&
-               shadowWidth == other.shadowWidth && shadowColor == other.shadowColor &&
-               lockAspectRatio == other.lockAspectRatio &&
-               lockDragAspectRatio == other.lockDragAspectRatio && region == other.region &&
-               layoutCompaction == other.layoutCompaction &&
-               backgroundOpacityPercent == other.backgroundOpacityPercent &&
-               backgroundBlurPercent == other.backgroundBlurPercent &&
-               borderType == other.borderType && borderWidth == other.borderWidth &&
-               borderColor == other.borderColor;
-    }
-
-    bool operator!=(const ScreenshotSelectionParams& other) const {
-        return !(*this == other);
-    }
+    bool operator==(const ScreenshotSelectionParams&) const = default;
 };
 
 struct ScreenshotSelectionPreset {

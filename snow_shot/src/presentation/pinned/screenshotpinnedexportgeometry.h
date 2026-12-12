@@ -46,11 +46,9 @@ struct Appearance {
     QSize pixels;
     qreal scale;
     qreal opacity;
-    ScreenshotResultStyle style;
 };
 
 inline std::optional<Appearance> appearance(QSize pixels, QRectF canvas, double zoom, int opacity,
-                                            const ScreenshotResultStyle& style,
                                             snow_shot::storage::PinnedImageExportOptions options) {
     if (pixels.isEmpty() || !screenshot_pinned_crop_geometry::valid(canvas))
         return std::nullopt;
@@ -66,7 +64,6 @@ inline std::optional<Appearance> appearance(QSize pixels, QRectF canvas, double 
             return std::nullopt;
         pixels = size.toSize().expandedTo({1, 1});
     }
-    return Appearance{pixels, scale, options.ignoreOpacity ? 1.0 : qBound(0, opacity, 100) / 100.0,
-                      ScreenshotResultCompositor::scaledStyle(style, scale)};
+    return Appearance{pixels, scale, options.ignoreOpacity ? 1.0 : qBound(0, opacity, 100) / 100.0};
 }
 } // namespace screenshot_pinned_export

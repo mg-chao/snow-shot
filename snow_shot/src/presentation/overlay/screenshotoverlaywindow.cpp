@@ -1350,6 +1350,11 @@ bool ScreenshotOverlayWindow::handleCompletionPointer(QMouseEvent* event, bool d
     return true;
 }
 
+void ScreenshotOverlayWindow::confirmPendingCanvasDrag() {
+    if (m_canvas && m_canvas->confirmPendingMouseDrag())
+        m_clickSequence.cancelPress();
+}
+
 bool ScreenshotOverlayWindow::handleCanvasMouseEvent(QMouseEvent* event) {
     if (event == nullptr) {
         return false;

@@ -8,7 +8,7 @@
 #include "snow_shot/app/mcp/mcpstylepatch.h"
 #include "snow_shot/app/mcp/mcpimageexportoptions.h"
 #include "snow_shot/presentation/screenshotdefaultstyles.h"
-#include "snow_shot/presentation/screenshotselectionbackground.h"
+#include "snow_shot/presentation/screenshotselectionpin.h"
 #include "snow_shot/presentation/screenshotselectioncomposition.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/image/screenshotlayoutcompaction.h"
@@ -281,38 +281,18 @@ LayoutPlan documentLayoutPlan(const Document& document, const QSize& size, qreal
 
 QImage renderDocumentResult(Document& document, const QSize& size, qreal scale,
                             const LayoutPlan& plan, bool includeBackground = true) {
-    const auto outputSize = plan ? plan->outputSize : size;
-    if (!validSize(outputSize))
-        return {};
     auto style = document.selection.resultStyle();
     if (!includeBackground)
         style.backgroundOpacityPercent = 0;
-    style = ScreenshotResultCompositor::scaledStyle(style, scale);
-    if (plan && plan->changed)
-        style = compactedScreenshotResultStyle(style, *plan);
-    if (style.region && document.runtime.hasDocumentContent())
-        return renderAnnotatedScreenshotSelection(document.runtime,
-                                                  document.selection.pixelSelection(), size,
-                                                  document.sources, style, plan.get());
-    QImage image;
-    if (plan && plan->changed) {
-        QList<CanvasExportTile> tiles;
-        for (const auto& tile : plan->tiles)
-            tiles.append({tile.source, tile.destination});
-        image = document.runtime.renderTilesToImage(document.selection.pixelSelection(), size,
-                                                    outputSize, tiles, document.sources);
-    } else {
-        image = document.runtime.renderToImage(document.selection.pixelSelection(), size,
-                                               document.sources);
-    }
-    return composeScreenshotSelectionWithBackground(
-        image, document.sources, document.selection.pixelSelection(), size, style, plan.get());
+    return renderScreenshotSelection(&document.runtime, document.selection.pixelSelection(), size,
+                                     scale, style, document.sources, plan.get());
 }
 
 struct WorkerResult {
     ScreenshotMcpResponse response;
     QImage image;
     std::optional<McpDocumentService::Source> source;
+    std::unique_ptr<ScreenshotPinnedSelectionRequest> pin;
     WorkerResult(ScreenshotMcpResponse response, QImage image = {},
                  std::optional<McpDocumentService::Source> source = {})
         : response(std::move(response)), image(std::move(image)), source(std::move(source)) {}
@@ -669,8 +649,35 @@ class DocumentWorker final : public QObject {
             response.errorDetails.insert(QStringLiteral("state"), document.state());
             return {response, {}};
         }
-        if (method == QStringLiteral("snow_shot_document_present") ||
-            method == QStringLiteral("snow_shot_document_pin")) {
+        if (method == QStringLiteral("snow_shot_document_pin")) {
+            if (workObserved)
+                workObserved(document.id, QStringLiteral("render"));
+            auto pin = screenshotSelectionPinLayout(document.selection.pixelSelection(),
+                                                    document.selection.resultStyle(),
+                                                    document.selection.exportLayoutCompaction());
+            if (!validSize(pin.initialWindowSize))
+                return {failure(request, QStringLiteral("output_too_large")), {}};
+
+            // A compacted layout can move different parts of one annotation independently.
+            // Only that case needs a flattened raster and fresh recognition coordinates.
+            const bool moved = pin.layoutChanged();
+            if (!moved) {
+                pin.canvasSession = document.runtime.serializeDocumentSession();
+                if (pin.canvasSession.isEmpty())
+                    return {failure(request, QStringLiteral("output_failed")), {}};
+                pin.canvasTool = document.tool;
+                pin.recognitionResults = document.recognitionResults;
+            }
+            QImage image = renderScreenshotSelection(
+                moved ? &document.runtime : nullptr, pin.selection, pin.selection.size(), 1.0,
+                pin.resultStyle, document.sources, pin.layoutPlan.get());
+            if (image.isNull() || image.size() != pin.initialWindowSize)
+                return {failure(request, QStringLiteral("output_failed")), {}};
+            WorkerResult result{success(request, document.state()), std::move(image)};
+            result.pin = std::make_unique<ScreenshotPinnedSelectionRequest>(std::move(pin));
+            return result;
+        }
+        if (method == QStringLiteral("snow_shot_document_present")) {
             McpDocumentService::Source source;
             source.presentInImageEditing = document.presentInImageEditing;
             source.images = document.sources;
@@ -681,26 +688,6 @@ class DocumentWorker final : public QObject {
             source.originalContent = document.originalContent;
             source.recognitionResults = document.recognitionResults;
             source.tool = document.tool;
-            if (method == QStringLiteral("snow_shot_document_pin")) {
-                SnowCanvasRuntime base;
-                const auto selection = document.selection.pixelSelection();
-                if (workObserved)
-                    workObserved(document.id, QStringLiteral("render"));
-                const auto plan = documentLayoutPlan(document, selection.size(), 1,
-                                                     document.selection.exportLayoutCompaction());
-                if (plan && !validSize(plan->outputSize))
-                    return {failure(request, QStringLiteral("output_too_large")), {}};
-                // A changed layout is handed off as a completed image. The original
-                // document remains available for capture editing and recognition.
-                auto background =
-                    ((plan && plan->changed) || document.selection.backgroundOpacityPercent() > 0)
-                        ? renderDocumentResult(document, selection.size(), 1, plan)
-                        : base.renderToImage(selection, selection.size(), document.sources);
-                if (background.isNull())
-                    return {failure(request, QStringLiteral("output_failed")), {}};
-                return {success(request, document.state()), std::move(background),
-                        std::move(source)};
-            }
             return {success(request, document.state()), {}, std::move(source)};
         }
         if (method == QStringLiteral("snow_shot_document_recognition_state") ||
@@ -1083,6 +1070,11 @@ class DocumentWorker final : public QObject {
             image};
         if (method == QStringLiteral("snow_shot_document_recognize")) {
             McpDocumentService::Source source;
+            // OCR maps raster pixels into this canvas, also used by editable pins.
+            // Recognition always renders the selection without layout compaction.
+            source.canvasBounds =
+                screenshotSelectionPinLayout(selection, document.selection.resultStyle())
+                    .surfaceCanvasRect;
             source.originalContent = document.originalContent;
             source.recognitionResults = document.recognitionResults;
             output.source = std::move(source);
@@ -1546,20 +1538,20 @@ struct McpDocumentService::Impl {
                             entry.session->deleteLater();
                     }
                 }
-                if (result.response.ok && result.source &&
-                    request.method == QStringLiteral("snow_shot_document_pin")) {
+                if (result.response.ok && result.pin) {
                     if (!ports.pinDocument) {
                         done(failure(request, QStringLiteral("unavailable")));
                         return;
                     }
                     auto completion =
                         std::make_shared<ScreenshotMcpServer::Completion>(std::move(done));
-                    if (const auto entry = retainedRecognition.value(documentId); entry.session)
-                        result.source->recognitionResults =
+                    if (const auto entry = retainedRecognition.value(documentId);
+                        !result.pin->layoutChanged() && entry.session)
+                        result.pin->recognitionResults =
                             entry.session->recognitionResultsSnapshot();
                     const auto response = result.response;
                     if (!ports.pinDocument(
-                            std::move(*result.source), std::move(result.image),
+                            std::move(*result.pin), std::move(result.image),
                             [guard, requestCanceled, request, response,
                              completion](bool ok) mutable {
                                 if (!guard || requestCanceled->load() || !*completion)
@@ -1736,6 +1728,10 @@ struct McpDocumentService::Impl {
     }
     void recognize(const ScreenshotMcpRequest& request, WorkerResult result,
                    ScreenshotMcpServer::Completion done) {
+        if (!result.source || !result.source->canvasBounds.isValid()) {
+            done(failure(request, QStringLiteral("output_failed")));
+            return;
+        }
         QPointer<McpDocumentService> guard(&q);
         const QString kind =
             request.params.value(QStringLiteral("kind")).toString(QStringLiteral("text"));
@@ -1751,7 +1747,7 @@ struct McpDocumentService::Impl {
         const auto retained = retainedRecognition.value(documentId);
         if (retained.session && retained.sourceRevision == sourceRevision)
             cached = retained.session->recognitionResultsSnapshot();
-        else if (result.source)
+        else
             cached = result.source->recognitionResults;
         const bool cachedModelResult =
             (index == 1 && (cached.table.has_value() || !cached.tableEntries.isEmpty())) ||
@@ -1841,7 +1837,7 @@ struct McpDocumentService::Impl {
         QObject::connect(session,
                          &ScreenshotRecognitionSessionController::recognitionResultsChanged,
                          session, settle, Qt::QueuedConnection);
-        session->setTarget({id, result.image, QRectF(QPointF(), result.image.size())});
+        session->setTarget({id, result.image, result.source->canvasBounds});
         if (!guard || !guardedSession)
             return;
         cached.key = id;
@@ -2094,30 +2090,6 @@ struct McpDocumentService::Impl {
             clipboard.remove(outputId);
             done(std::move(response));
         };
-        if (request.method == QStringLiteral("snow_shot_document_pin")) {
-            if (!ports.pin) {
-                finish(failure(request, QStringLiteral("unavailable")));
-                return;
-            }
-            if (!artifact->requestImage(&q, [this, request, canceled, response = result.response,
-                                             finish](ScreenshotExportImageResult image) mutable {
-                    if (canceled->load())
-                        return;
-                    if (!image.succeeded() ||
-                        !ports.pin(std::move(image.image),
-                                   [request, response, finish](bool pinned) mutable {
-                                       if (!pinned) {
-                                           finish(failure(request, QStringLiteral("pin_failed")));
-                                           return;
-                                       }
-                                       response.result.insert(QStringLiteral("pinned"), true);
-                                       finish(std::move(response));
-                                   }))
-                        finish(failure(request, QStringLiteral("pin_failed")));
-                }))
-                finish(failure(request, QStringLiteral("output_failed")));
-            return;
-        }
         if (request.method == QStringLiteral("snow_shot_document_copy")) {
             if (!artifact->requestClipboard(
                     &q, [this, request, documentId, artifact, canceled, response = result.response,

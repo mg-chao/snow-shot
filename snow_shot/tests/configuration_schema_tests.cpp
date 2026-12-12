@@ -74,6 +74,26 @@ QJsonArray metadata() {
     return result;
 }
 
+const QStringList& selectionOffsetKeys() {
+    static const QStringList keys{QStringLiteral("screenshot_selection/shadow_offset_x"),
+                                  QStringLiteral("screenshot_selection/shadow_offset_y"),
+                                  QStringLiteral("screenshot_selection/border_offset_x"),
+                                  QStringLiteral("screenshot_selection/border_offset_y")};
+    return keys;
+}
+
+void selectionOffsetsAreSignedIntegers() {
+    for (const auto& key : selectionOffsetKeys()) {
+        require(ConfigurationSchema::defaultValue(key) == 0 &&
+                    ConfigurationSchema::normalize(key, -64).valid &&
+                    ConfigurationSchema::normalize(key, 64).valid &&
+                    !ConfigurationSchema::normalize(key, -65).valid &&
+                    !ConfigurationSchema::normalize(key, 65).valid &&
+                    !ConfigurationSchema::normalize(key, 1.5).valid,
+                "offsets default to zero and require signed integers in range");
+    }
+}
+
 const QStringList& historyViewModeKeys() {
     static const QStringList keys{QStringLiteral("interface/screenshot_history_view_mode"),
                                   QStringLiteral("interface/pinned_window_management_view_mode")};
@@ -104,7 +124,7 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
         }
 #endif
         if (includeEntry(key) && !historyViewModeKeys().contains(key) &&
-            !key.startsWith(u"silent_execution/"))
+            !selectionOffsetKeys().contains(key) && !key.startsWith(u"silent_execution/"))
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -685,6 +705,7 @@ int main(int argc, char** argv) {
 #endif
     publicMetadataMatchesOriginal(before);
     historyViewModesAreValidatedAndPersisted();
+    selectionOffsetsAreSignedIntegers();
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
     translationTextSizeIsValidatedAndPersisted();
 #endif

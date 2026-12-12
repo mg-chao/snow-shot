@@ -205,6 +205,37 @@ class ApplicationPinnedDataSource final : public PinnedWindowManagementDataSourc
     };
 
   public:
+    void prepareFileAccess(const QString& id, std::function<void()> finished) override {
+        auto& app = storage::ApplicationStorage::instance();
+        if (!app.isInitialized() || !app.pinnedWindows().needsFileMigration(id)) {
+            finished();
+            return;
+        }
+        auto* repository = &app.pinnedWindows();
+        const auto alive = m_alive;
+        const auto generation = m_storageGeneration;
+        app.pinnedFullImagePool().start(runtime::trackRuntimeWork(
+            [this, alive, generation, repository, id, finished = std::move(finished)] {
+                platform::applyApplicationQoSToCurrentThread();
+                if (!alive->load())
+                    return;
+                // Another request may already have migrated the pin. A busy writer
+                // can also defer admission until its current queue has drained.
+                for (int attempt = 0; attempt < 2 && repository->needsFileMigration(id);
+                     ++attempt) {
+                    if (!repository->loadRecord(id) || !repository->flush().success)
+                        break;
+                }
+                QMetaObject::invokeMethod(
+                    &storage::ApplicationStorage::instance(),
+                    runtime::trackRuntimeWork([this, alive, generation, finished] {
+                        if (alive->load() && generation == m_storageGeneration)
+                            finished();
+                    }),
+                    Qt::QueuedConnection);
+            }));
+    }
+
     std::optional<QString> imagePath(const QString& id) const override {
         auto& applicationStorage = storage::ApplicationStorage::instance();
         return applicationStorage.isInitialized() ? applicationStorage.pinnedWindows().imagePath(id)
@@ -969,14 +1000,20 @@ void PinnedWindowManagementPageWidget::runEntryAction(EntryActionId action, cons
     case EntryActionId::ImageCompression:
         emit imageCompressionRequested(id);
         break;
-    case EntryActionId::CopyImagePath: {
-        const auto path = m_source ? m_source->imagePath(id) : std::nullopt;
-        history_page::copyImagePath(path.value_or(QString()), this);
-        break;
-    }
+    case EntryActionId::CopyImagePath:
     case EntryActionId::Reveal:
-        if (!m_source || !m_source->revealRecord(id))
-            history_page::showRevealFailure(this);
+        if (m_source) {
+            m_source->prepareFileAccess(id, [page = QPointer(this), action, id] {
+                if (!page || !page->m_source)
+                    return;
+                if (action == EntryActionId::CopyImagePath) {
+                    const auto path = page->m_source->imagePath(id);
+                    history_page::copyImagePath(path.value_or(QString()), page);
+                } else if (!page->m_source->revealRecord(id)) {
+                    history_page::showRevealFailure(page);
+                }
+            });
+        }
         break;
     default:
         break;

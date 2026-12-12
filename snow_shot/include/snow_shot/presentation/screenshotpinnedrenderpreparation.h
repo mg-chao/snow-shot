@@ -52,23 +52,15 @@ captureScreenshotPinnedRenderPreparation(QWidget* owner = nullptr) {
 inline QSizeF screenshotPinnedScaleReferenceSize(QSize initialWindowSize,
                                                  QSizeF exactInitialWindowSize, int quarterTurns,
                                                  const std::optional<QRectF>& cropRect,
-                                                 QSize originalPixelSize, QRectF canvasSourceRect,
-                                                 const ScreenshotResultStyle& style) {
+                                                 QSize originalPixelSize) {
     QSizeF full = exactInitialWindowSize.isValid() && !exactInitialWindowSize.isEmpty()
                       ? exactInitialWindowSize
                       : QSizeF(initialWindowSize);
-    if (quarterTurns % 2)
-        full.transpose();
-    if (!cropRect || originalPixelSize.isEmpty())
-        return full;
-    const qreal effect = style.effectWidth();
-    QSizeF fraction(cropRect->width() / originalPixelSize.width() * canvasSourceRect.width() /
-                        (canvasSourceRect.width() + 2 * effect),
-                    cropRect->height() / originalPixelSize.height() * canvasSourceRect.height() /
-                        (canvasSourceRect.height() + 2 * effect));
-    if (quarterTurns % 2)
-        fraction.transpose();
-    return {full.width() * fraction.width(), full.height() * fraction.height()};
+    if (cropRect && !originalPixelSize.isEmpty()) {
+        full.rwidth() *= cropRect->width() / originalPixelSize.width();
+        full.rheight() *= cropRect->height() / originalPixelSize.height();
+    }
+    return quarterTurns % 2 ? full.transposed() : full;
 }
 
 inline double screenshotPinnedRestoredScalePercent(QSizeF baseline, QSize encodedSize,

@@ -169,12 +169,19 @@ void resizingDoesNotReplacePreviousScreenshotSelection(
         bool applied = false;
         require(workflow.open(&owner, request,
                               [&](const ScreenshotSelectionParams& params) {
-                                  applied = params.selection == request.currentParams.selection;
+                                  applied = params.selection == request.currentParams.selection &&
+                                            params.shadowOffset == QPoint(-42, 38);
                               }),
                 "resize should open for an unexported selection");
         auto* modal = owner.findChild<adqt::widgets::AdModal*>();
         require(modal != nullptr && modal->acceptButton() != nullptr,
                 "resize should expose its confirmation action");
+        auto* form = modal->contentWidget()->findChild<adqt::widgets::AdForm*>();
+        require(form, "resize dialog has a form");
+        form->setValues(
+            {{QStringLiteral("effectOffsetX"), -42}, {QStringLiteral("effectOffsetY"), 38}});
+        require(!applied && settingsStore.shadowOffset().isNull(),
+                "editing offsets does not commit a preview or write preferences");
         modal->acceptButton()->click();
         flushEvents();
         require(applied, "confirming resize should apply the current selection");
@@ -236,14 +243,21 @@ void confirmedPresetCreationPersistsBeforeResizeCloses(
     request.currentParams.selection = QRect(20, 30, 640, 360);
     request.selectionBounds = QRect(0, 0, 1920, 1080);
     request.ownerWindow = &owner;
-    require(workflow.open(&owner, request, [](const ScreenshotSelectionParams&) {}),
-            "valid resize request should open its modal");
+    request.currentParams.borderOffset = QPoint(-17, 30);
+    bool applied = false;
+    require(
+        workflow.open(&owner, request, [&](const ScreenshotSelectionParams&) { applied = true; }),
+        "valid resize request should open its modal");
     auto* resizeModal = owner.findChild<adqt::widgets::AdModal*>();
     auto* content =
         resizeModal == nullptr
             ? nullptr
             : qobject_cast<ScreenshotSelectionResizeModalContent*>(resizeModal->contentWidget());
     require(content != nullptr, "resize modal should own its resize form content");
+    auto* form = content->findChild<adqt::widgets::AdForm*>();
+    require(form, "resize form must be available for editing offsets");
+    form->setValues(
+        {{QStringLiteral("effectOffsetX"), 12}, {QStringLiteral("effectOffsetY"), -64}});
     auto* addButton =
         content->findChild<adqt::widgets::AdButton*>(QStringLiteral("selectionPresetAddButton"));
     require(addButton != nullptr, "resize form should expose the preset Add action");
@@ -264,12 +278,14 @@ void confirmedPresetCreationPersistsBeforeResizeCloses(
 
     const QVector<ScreenshotSelectionPreset> savedPresets = settingsStore.presets();
     require(savedPresets.size() == 1 &&
-                savedPresets.constFirst().name == QStringLiteral("Persisted 640 x 360"),
+                savedPresets.constFirst().name == QStringLiteral("Persisted 640 x 360") &&
+                savedPresets.constFirst().params.shadowOffset == QPoint(12, -64) &&
+                savedPresets.constFirst().params.borderOffset == QPoint(-17, 30),
             "confirming preset creation should persist it immediately");
 
     resizeModal->reject();
     flushEvents();
-    require(settingsStore.presets() == savedPresets,
+    require(!applied && settingsStore.presets() == savedPresets,
             "canceling resize should not roll back a separately confirmed preset creation");
 }
 
@@ -382,14 +398,33 @@ void borderTypeKeepsIndependentValues() {
     auto* form = content.findChild<adqt::widgets::AdForm*>(QStringLiteral("selectionResizeForm"));
     require(type && form && type->currentValue() == QStringLiteral("shadow"),
             "legacy modal defaults to Shadow");
+    auto* dx = form->itemForName(QStringLiteral("effectOffsetX"));
+    auto* dy = form->itemForName(QStringLiteral("effectOffsetY"));
+    require(dx && dy && dx->label() == QStringLiteral("Shadow X-axis offset") &&
+                dy->label() == QStringLiteral("Shadow Y-axis offset"),
+            "shadow offsets have axis-specific labels");
+    for (auto* item : {dx, dy}) {
+        auto* input = item->findChild<adqt::widgets::AdInputNumber*>();
+        require(input && input->minimum() == -64 && input->maximum() == 64 &&
+                    input->decimals() == 0 && input->value() == 0 &&
+                    input->accessibleName() == item->label(),
+                "both offsets start at zero and accept signed integers");
+    }
+    form->setValues(
+        {{QStringLiteral("effectOffsetX"), -64}, {QStringLiteral("effectOffsetY"), 37}});
     type->setCurrentValue(QStringLiteral("border"));
     ScreenshotSelectionParams selected;
     static_cast<void>(content.commit(&selected, nullptr, nullptr));
     require(selected.borderType == ScreenshotSelectionBorderType::Border &&
                 selected.borderWidth == 0 && selected.borderColor == QColor(Qt::white) &&
-                selected.shadowWidth == 8,
+                selected.shadowWidth == 8 && selected.shadowOffset == QPoint(-64, 37) &&
+                selected.borderOffset.isNull() &&
+                dx->label() == QStringLiteral("Border X-axis offset") &&
+                dy->label() == QStringLiteral("Border Y-axis offset"),
             "first Border selection is disabled white and preserves shadow settings");
     form->setValues({{QStringLiteral("effectWidth"), 5},
+                     {QStringLiteral("effectOffsetX"), 64},
+                     {QStringLiteral("effectOffsetY"), -12},
                      {QStringLiteral("effectColor"),
                       QVariant::fromValue(adqt::widgets::AdColorValue::solid(QColor(Qt::red)))}});
     type->setCurrentValue(QStringLiteral("shadow"));
@@ -418,8 +453,11 @@ void borderTypeKeepsIndependentValues() {
     found = false;
     for (const auto* item : form->items())
         found |= item->label() == QStringLiteral("\u8fb9\u6846\u5bbd\u5ea6");
-    require(found && type->currentValue() == QStringLiteral("border"),
-            "border labels translate without changing the selected type");
+    require(found && type->currentValue() == QStringLiteral("border") &&
+                dx->label() != QStringLiteral("Border X-axis offset") &&
+                dy->label() != QStringLiteral("Border Y-axis offset") &&
+                dx->findChild<adqt::widgets::AdInputNumber*>()->accessibleName() == dx->label(),
+            "border labels and accessible names translate without changing the selected type");
     require(languages.setLanguage(QStringLiteral("en_US")),
             "restore English after border translation test");
 
@@ -428,8 +466,10 @@ void borderTypeKeepsIndependentValues() {
     require(type->currentValue() == QStringLiteral("border"),
             "retranslation preserves active effect");
     static_cast<void>(content.commit(&selected, nullptr, nullptr));
-    require(selected.borderWidth == 5 && selected.shadowWidth == 8,
-            "retranslation preserves both widths");
+    require(selected.borderWidth == 5 && selected.shadowWidth == 8 &&
+                selected.shadowOffset == QPoint(-64, 37) &&
+                selected.borderOffset == QPoint(64, -12),
+            "retranslation preserves both widths and offsets");
 }
 
 void restoredBorderTypeMatchesControl() {
@@ -440,11 +480,17 @@ void restoredBorderTypeMatchesControl() {
     current.borderColor = QColor(Qt::red);
     current.shadowWidth = 8;
     current.shadowColor = QColor(Qt::blue);
+    current.shadowOffset = {24, -13};
+    current.borderOffset = {4, -5};
     auto previous = current;
     previous.borderType = ScreenshotSelectionBorderType::Shadow;
     previous.shadowWidth = 12;
+    previous.shadowOffset = {-17, 3};
+    previous.borderOffset = {11, 0};
     auto preset = current;
     preset.borderWidth = 17;
+    preset.borderOffset = {0, 64};
+    preset.shadowOffset = {-4, 22};
     ScreenshotSelectionParams committed;
     {
         ScreenshotSelectionResizeModalContent content(current, QRect(0, 0, 800, 600), true,
@@ -471,6 +517,12 @@ void restoredBorderTypeMatchesControl() {
             }
             require(content.commit(&committed, nullptr, nullptr) ==
                             ScreenshotSelectionResizeModalContent::CommitResult::ApplySelection &&
+                        committed.shadowOffset == expected.shadowOffset &&
+                        committed.borderOffset == expected.borderOffset &&
+                        form->value(QStringLiteral("effectOffsetX")).toInt() ==
+                            expected.effectOffset().x() &&
+                        form->value(QStringLiteral("effectOffsetY")).toInt() ==
+                            expected.effectOffset().y() &&
                         committed.borderType == expected.borderType &&
                         committed.borderWidth == expected.borderWidth &&
                         committed.borderColor == expected.borderColor &&

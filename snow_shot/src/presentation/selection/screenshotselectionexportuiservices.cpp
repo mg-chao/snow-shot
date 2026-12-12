@@ -9,7 +9,6 @@
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/livewindowsource.h"
 #include "snow_shot/presentation/imageeditingdocument.h"
-#include "snow_shot/presentation/screenshothistorytypes.h"
 #include "snow_shot/presentation/screenshotselectionpin.h"
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/pinnedwindowgroupmanager.h"
@@ -798,13 +797,30 @@ bool ScreenshotSelectionExportUiServices::presentPinnedSelection(
     return presented;
 }
 
+bool ScreenshotSelectionExportUiServices::presentSelectionOnScreen(
+    ScreenshotPinnedSelectionRequest request, QImage image, QScreen* screen, bool autoResizeWindow,
+    std::function<void(bool)> completion) {
+    if (!screen || image.isNull() || image.size() != request.initialWindowSize ||
+        request.surfaceCanvasRect.size() != QSizeF(image.size()))
+        return false;
+    const auto fit = snow_shot::presentation::fitPinnedImageOnScreen(
+        *screen, request.initialWindowSize, autoResizeWindow);
+    if (!fit.valid)
+        return false;
+    request.screen = screen;
+    request.geometry = {fit.nativeGeometry, request.surfaceCanvasRect, fit.initialWindowSize};
+    auto artifact = std::make_shared<ScreenshotExportArtifact>(
+        ScreenshotExportSource::fromImage(std::move(image)));
+    return presentPinnedArtifact(request, std::move(artifact), {}, std::move(completion));
+}
+
 bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     const ScreenshotPinnedSelectionRequest& request,
     std::shared_ptr<ScreenshotExportArtifact> artifact, PinnedArtifactCompletion completion,
     std::function<void(bool)> firstFrame) {
     SNOW_SHOT_PIN_PERF_SCOPE("ui.present_pinned_artifact");
     if (!request.isPrepared() || artifact == nullptr || !artifact->isValid() ||
-        (!request.canvasSession.isEmpty() && request.layoutCompaction.enabled)) {
+        (!request.canvasSession.isEmpty() && request.layoutChanged())) {
         return false;
     }
 
@@ -817,14 +833,9 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     config.creationSource = snow_shot::storage::PinnedWindowCreationSource::Screenshot;
     config.nativeGeometry = request.geometry.nativeGeometry;
     config.canvasSourceRect = request.surfaceCanvasRect;
-    config.contentCanvasRect = request.surfaceCanvasRect;
-    config.surfaceCanvasRect = request.surfaceCanvasRect;
-    // Selection effects are already baked into the image in both modes.
-    // The pin only adds the transferred annotations, if any.
-    config.resultStyle = ScreenshotResultStyle{};
     config.initialCanvasSession = request.canvasSession;
-    config.borderAppearance = screenshotSelectionBorderAppearance(
-        request.selection.size(), request.resultStyle, request.layoutCompaction);
+    config.initialCanvasTool = request.canvasTool;
+    config.borderAppearance = screenshotSelectionBorderAppearance(request);
     config.checkerboardEnabled = screenshotSelectionNeedsCheckerboard(config.borderAppearance);
     config.initialWindowSize = request.initialWindowSize;
     config.screen = request.screen;
@@ -835,7 +846,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
     config.recognitionProvider = m_recognitionProvider;
     // The pinned image retains the source canvas coordinates, including shadow padding.
     // Cached OCR quads must stay in that same space to align with the image.
-    const bool layoutChanged = request.layoutPlan && request.layoutPlan->changed;
+    const bool layoutChanged = request.layoutChanged();
     config.recognitionResults =
         layoutChanged ? ScreenshotRecognitionResults{} : request.recognitionResults;
     config.recognitionVisible = !layoutChanged && request.recognitionVisible;
@@ -870,34 +881,34 @@ bool ScreenshotSelectionExportUiServices::presentPinnedArtifact(
         m_pendingPinCoordinator->wrapLoader(config.persistenceId, std::move(loader));
     const QPointer<ScreenshotPendingPinCoordinator> coordinator(m_pendingPinCoordinator.get());
     const QString persistenceId = config.persistenceId;
-    auto synchronizedCompletion = [coordinator, persistenceId, operation = artifact->diagnosticId(),
-                                   window = QPointer<ScreenshotPinnedWindow>(pinnedWindow),
-                                   editable = !request.canvasSession.isEmpty(), artifact,
-                                   firstFrame = std::move(firstFrame),
-                                   completion = std::move(completion)](bool success,
-                                                                       QImage) mutable {
-        snow_shot::diagnostics::logEvent(
-            QStringLiteral("snow_shot.export"), QStringLiteral("pin.finished"),
-            {{QStringLiteral("operation"), operation},
-             {QStringLiteral("stage"), QStringLiteral("first_frame")},
-             {QStringLiteral("outcome"),
-              success ? QStringLiteral("succeeded") : QStringLiteral("failed")}},
-            success ? QtInfoMsg : QtWarningMsg);
-        if (firstFrame)
-            firstFrame(success);
-        if (!coordinator.isNull()) {
-            coordinator->completePresentation(persistenceId, success);
-        }
-        // Capture the transferred annotations once. All optional outputs share the
-        // same immutable snapshot and render it only when requested.
-        success = success && !artifact->isCancelled();
-        auto output = artifact;
-        if (success && editable)
-            output = window ? window->fileSaveArtifact() : nullptr;
-        success = success && output != nullptr;
-        if (completion)
+    auto synchronizedCompletion =
+        [coordinator, persistenceId, operation = artifact->diagnosticId(),
+         window = QPointer<ScreenshotPinnedWindow>(pinnedWindow),
+         editable = !request.canvasSession.isEmpty(), artifact, firstFrame = std::move(firstFrame),
+         completion = std::move(completion)](bool success, QImage) mutable {
+            snow_shot::diagnostics::logEvent(
+                QStringLiteral("snow_shot.export"), QStringLiteral("pin.finished"),
+                {{QStringLiteral("operation"), operation},
+                 {QStringLiteral("stage"), QStringLiteral("first_frame")},
+                 {QStringLiteral("outcome"),
+                  success ? QStringLiteral("succeeded") : QStringLiteral("failed")}},
+                success ? QtInfoMsg : QtWarningMsg);
+            if (firstFrame)
+                firstFrame(success);
+            if (!coordinator.isNull()) {
+                coordinator->completePresentation(persistenceId, success);
+            }
+            if (!completion)
+                return;
+            // Capture the transferred annotations once. All optional outputs share the
+            // same immutable snapshot and render it only when requested.
+            success = success && !artifact->isCancelled();
+            auto output = artifact;
+            if (success && editable)
+                output = window ? window->fileSaveArtifact() : nullptr;
+            success = success && output != nullptr;
             completion(success, std::move(output));
-    };
+        };
     trackSourceWindow(pinnedWindow, config.sourceIdentity);
     const bool presented = presentPinnedWindowAndSynchronize(
         m_windowPool.get(), pinnedWindow, config, m_showMainWindowRequested,
@@ -937,8 +948,6 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageArtifact(
     config.creationSource = snow_shot::storage::PinnedWindowCreationSource::Screenshot;
     config.nativeGeometry = nativeGeometry;
     config.canvasSourceRect = QRectF(QPointF(0.0, 0.0), QSizeF(initialWindowSize));
-    config.contentCanvasRect = config.canvasSourceRect;
-    config.surfaceCanvasRect = config.canvasSourceRect;
     config.initialWindowSize = initialWindowSize;
     config.screen = screen;
     config.checkerboardEnabled = false;
@@ -1086,7 +1095,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImage(
         QRectF(QPointF(0.0, 0.0), QSizeF(imageSize)), std::move(formattedTextDocument),
         formattedPlainText, formattedTextDevicePixelRatio, std::move(originalContent),
         std::move(imageLoader), std::move(completion), std::move(borderAppearance),
-        checkerboardEnabled, source, nullptr, std::move(sourceIdentity), initialBorderVisible,
+        checkerboardEnabled, source, std::move(sourceIdentity), initialBorderVisible,
         initialShadowVisible, std::move(animationSource), initialAnnotationMode,
         std::move(preparedDisplayImage), pendingPinId);
 }
@@ -1099,8 +1108,7 @@ bool ScreenshotSelectionExportUiServices::presentCompositedSelectionImage(
         request.surfaceCanvasRect.size() != QSizeF(request.initialWindowSize)) {
         return false;
     }
-    const auto appearance = screenshotSelectionBorderAppearance(
-        request.selection.size(), request.resultStyle, request.layoutCompaction);
+    const auto appearance = screenshotSelectionBorderAppearance(request);
     return presentPinnedImageOnCanvas(
         image, request.screen.data(), request.geometry.nativeGeometry, request.initialWindowSize,
         request.surfaceCanvasRect, {}, {}, 1.0, {}, {}, std::move(completion), appearance,
@@ -1116,7 +1124,7 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
     ScreenshotImageLoader imageLoader, PinnedCompletion completion,
     std::optional<snow_shot::storage::PinnedBorderAppearance> borderAppearance,
     std::optional<bool> checkerboardEnabled, snow_shot::storage::PinnedWindowCreationSource source,
-    const ScreenshotHistoryEntry* document, snow_shot::storage::PinnedSourceIdentity sourceIdentity,
+    snow_shot::storage::PinnedSourceIdentity sourceIdentity,
     std::optional<bool> initialBorderVisible, std::optional<bool> initialShadowVisible,
     std::shared_ptr<const ScreenshotAnimationSource> animationSource, bool initialAnnotationMode,
     QImage preparedDisplayImage, const QString& pendingPinId) {
@@ -1193,18 +1201,6 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
     config.qrRecognition = m_qrRecognition;
     config.tableRecognition = m_tableRecognition;
     config.recognitionProvider = m_recognitionProvider;
-    if (document != nullptr) {
-        const auto& selection = document->selection;
-        config.resultStyle = selection.resultStyle();
-        config.borderAppearance =
-            screenshotSelectionBorderAppearance(selection.selection.size(), config.resultStyle);
-        config.checkerboardEnabled = screenshotSelectionNeedsCheckerboard(config.borderAppearance);
-        config.initialWindowSize = config.borderAppearance->sourceSize;
-        config.initialCanvasSession = document->documentSession;
-        config.initialCanvasHistory = document->canvasHistory;
-        config.initialCanvasTool = document->tool;
-        config.recognitionResults = document->recognitionResults;
-    }
     config.groupId = reservation ? reservation->groupId : activeGroup;
     applyPersistence(&config, pendingPinId, true);
     if (persistOnly) {
@@ -1266,20 +1262,6 @@ bool ScreenshotSelectionExportUiServices::presentPinnedImageOnCanvas(
         m_pendingPinCoordinator->updateSnapshot(config.persistenceId,
                                                 pinnedWindow->persistenceSnapshot());
     return true;
-}
-
-bool ScreenshotSelectionExportUiServices::presentPinnedDocument(const QImage& background,
-                                                                QScreen* screen,
-                                                                const QRect& nativeGeometry,
-                                                                const ScreenshotHistoryEntry& entry,
-                                                                PinnedCompletion completion) {
-    if (background.isNull() || entry.selection.selection.isEmpty() ||
-        (entry.documentSession.isEmpty() && entry.canvasHistory.isEmpty()))
-        return false;
-    return presentPinnedImageOnCanvas(
-        background, screen, nativeGeometry, background.size(), QRectF(entry.selection.selection),
-        {}, {}, 1.0, entry.originalContent, {}, std::move(completion), {}, {},
-        snow_shot::storage::PinnedWindowCreationSource::ScreenshotHistory, &entry);
 }
 
 bool ScreenshotSelectionExportUiServices::presentLiveWindow(
@@ -1790,16 +1772,11 @@ bool ScreenshotSelectionExportUiServices::presentRestoredRecord(
     ScreenshotPinnedWindow::Config config;
     config.nativeGeometry = geometry(restored.placement);
     config.placement = restored.placement;
-    // Persisted bounds describe the transformed frame. Let presentation derive
-    // the initial surface from the original canvas and its unbaked effects.
+    // Persisted bounds describe the transformed frame. Start with the source canvas.
     config.canvasSourceRect = record.canvasSourceRect;
     config.initialWindowSize = record.initialWindowSize;
     config.screen = targetScreen;
     config.enableEditing = true;
-    const auto restoredStyle = decodeScreenshotResultStyle(record.resultStyle);
-    if (!restoredStyle)
-        return false;
-    config.resultStyle = *restoredStyle;
     config.borderAppearance = record.borderAppearance;
     config.checkerboardEnabled = record.checkerboardEnabled;
     if (!config.checkerboardEnabled && config.borderAppearance) {

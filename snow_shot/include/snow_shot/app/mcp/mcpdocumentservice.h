@@ -10,6 +10,7 @@
 #include <QImage>
 #include <memory>
 
+struct ScreenshotPinnedSelectionRequest;
 class ScreenshotOcrRecognitionPort;
 class ScreenshotQrRecognitionPort;
 class SnowShotApiClient;
@@ -58,9 +59,11 @@ class McpDocumentService final : public QObject {
         std::function<void(const ScreenshotMcpRequest&, SourceCompletion, SourceBudget)>
             resolveSource;
         std::function<void(quint64, const QString&)> cancelSource;
-        std::function<bool(QImage, std::function<void(bool)>)> pin;
         std::function<bool(Source, std::function<void(bool)>)> present;
-        std::function<bool(Source, QImage, std::function<void(bool)>)> pinDocument;
+        // Pin only the rendered selection. The source document owns clipboard originals
+        // and full-resolution input layers for subsequent edits and presentation.
+        std::function<bool(ScreenshotPinnedSelectionRequest, QImage, std::function<void(bool)>)>
+            pinDocument;
         std::function<void(QImage, std::function<void(QList<SnowCanvasAutoFilterRegion>, QString)>)>
             autoFilter;
         std::function<qint64()> clock;

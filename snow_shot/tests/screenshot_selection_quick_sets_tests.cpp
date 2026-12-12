@@ -57,9 +57,9 @@ struct QuickSetFixture {
             ScreenshotSelectionEditWorkflowContext{
                 presentation.overlay, presentation.captureState, presentation.displays,
                 presentation.geometry, presentation.interaction, presentation.selection, ui,
-                [this](int radius, int shadow, const QColor& color) {
+                [this](const ScreenshotSelectionParams& params) {
                     ++effectWrites;
-                    settings.setSelectionEffects(radius, shadow, color);
+                    settings.setSelectionEffects(params);
                 }});
         presentation.commands.readSelectionQuickSets = [this] {
             ScreenshotSelectionToolbarQuickSets quickSets;
@@ -173,6 +173,8 @@ ScreenshotSelectionParams shapedParams(bool custom, const QRect& rectangle) {
     }
     params.radius = 6;
     params.shadowWidth = 8;
+    params.shadowOffset = {33, -64};
+    params.borderOffset = {-13, 42};
     params.shadowColor = QColor(12, 34, 56);
     params.lockAspectRatio = true;
     params.lockDragAspectRatio = true;
@@ -188,13 +190,17 @@ void compoundSelectionsCanSwitchBetweenPreviousAndSavedPresets() {
             saved.selection = QRect(60, 70, 320, 180);
             saved.radius = 10;
             saved.shadowWidth = 4;
+            saved.shadowOffset = {-1, 22};
+            saved.borderOffset = {4, 5};
             fixture.remember(previous);
             fixture.settings.setPresets({{QStringLiteral("Saved rectangle"), saved}});
             fixture.choose(QStringLiteral("selection:previous"), keyboard);
             require(fixture.presentation.selection.params(fixture.bounds()) == previous &&
                         !fixture.presentation.selection.rectangular(),
                     "Previous must restore full compound/custom geometry and effects");
-            require(fixture.settings.shadowColor() == previous.shadowColor,
+            require(fixture.settings.shadowColor() == previous.shadowColor &&
+                        fixture.settings.shadowOffset() == previous.shadowOffset &&
+                        fixture.settings.borderOffset() == previous.borderOffset,
                     "applying a previous selection must remember its shadow color");
             auto* dropdown = fixture.select();
             require(!dropdown->disabled(),

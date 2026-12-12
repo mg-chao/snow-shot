@@ -29,6 +29,10 @@
 #include <QUuid>
 #include <QFile>
 #include <QDir>
+#include <QDataStream>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QApplication>
 #include <QClipboard>
 #include <QMimeData>
@@ -886,6 +890,90 @@ void activatePinnedMenuAction(QMenu* menu, QAction* action) {
     QApplication::sendEvent(menu, &enter);
     QCoreApplication::processEvents();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+}
+
+void unopenedLegacyPinFileActions() {
+    QTemporaryDir directory;
+    const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QString original;
+    {
+        storage::PinnedWindowRepository seed(directory.path(), true, 30000);
+        storage::PinnedWindowRecord pin;
+        pin.id = id;
+        pin.image = QImage(64, 40, QImage::Format_RGB32);
+        pin.image.fill(Qt::green);
+        pin.nativeGeometry = pin.image.rect();
+        pin.canvasSourceRect = pin.contentCanvasRect = pin.surfaceCanvasRect =
+            QRectF(pin.image.rect());
+        pin.initialWindowSize = pin.image.size();
+        require(seed.upsert(pin).success && seed.flush().success && seed.imagePath(id),
+                "seed a pin for file actions");
+        original = *seed.imagePath(id);
+    }
+    const auto styleName = QStringLiteral("result_style.bin");
+    QFile style(QFileInfo(original).dir().filePath(styleName));
+    require(style.open(QIODevice::WriteOnly), "open the legacy style");
+    QDataStream stream(&style);
+    stream.setVersion(QDataStream::Qt_6_11);
+    stream << 12 << 0 << QColor(Qt::black);
+    require(stream.status() == QDataStream::Ok, "write a legacy rounded mask");
+    style.close();
+    QFile manifest(directory.filePath(QStringLiteral("pinned_windows_v2/index.json")));
+    require(manifest.open(QIODevice::ReadOnly), "open the legacy pin index");
+    auto index = QJsonDocument::fromJson(manifest.readAll()).object();
+    manifest.close();
+    auto item = index.value(QStringLiteral("records")).toArray().first().toObject();
+    auto payloads = item.value(QStringLiteral("payloads")).toObject();
+    payloads.insert(QStringLiteral("result_style"), styleName);
+    item.insert(QStringLiteral("payloads"), payloads);
+    index.insert(QStringLiteral("records"), QJsonArray{item});
+    const auto bytes = QJsonDocument(index).toJson();
+    require(manifest.open(QIODevice::WriteOnly | QIODevice::Truncate) &&
+                manifest.write(bytes) == bytes.size(),
+            "attach the old style descriptor");
+    manifest.close();
+
+    auto& app = storage::ApplicationStorage::instance();
+    require(app.initialize({directory.path(), directory.path(), 30000}).success,
+            "open the old pin in isolated storage");
+    const auto shutdown = qScopeGuard([&] { app.shutdown(); });
+    auto& pins = app.pinnedWindows();
+    PinnedWindowManagementPageWidget page;
+    page.resize(980, 600);
+    page.show();
+    QCoreApplication::processEvents();
+    auto* more =
+        page.findChild<adqt::widgets::AdButton*>(QStringLiteral("pinnedManagementEntryMore"));
+    require(more && pins.needsFileMigration(id) && !pins.imagePath(id) && !pins.revealPath(id),
+            "listing an unopened pin keeps its raw file private");
+    more->click();
+    QCoreApplication::processEvents();
+    auto* menu = page.findChild<adqt::widgets::AdContextMenu*>(
+        QStringLiteral("pinnedManagementEntryMoreMenu"));
+    auto* copy =
+        menu ? menu->findChild<QAction*>(QStringLiteral("pinnedManagementEntryCopyImagePath"))
+             : nullptr;
+    require(copy && copy->isEnabled(), "file actions are available for unopened legacy pins");
+    QSemaphore release;
+    auto& pool = app.pinnedFullImagePool();
+    pool.start([&] { release.acquire(); });
+    QApplication::clipboard()->setText(QStringLiteral("unchanged"));
+    activatePinnedMenuAction(menu, copy);
+    const bool deferred = QApplication::clipboard()->text() == QStringLiteral("unchanged") &&
+                          pins.needsFileMigration(id);
+    release.release();
+    require(pool.waitForDone(5000), "finish on-demand migration");
+    require(deferred, "copy waits for the background migration without exposing the original");
+    QCoreApplication::processEvents();
+    const auto path = pins.imagePath(id);
+    require(path && pins.revealPath(id) == path && *path != original &&
+                QApplication::clipboard()->text() == QDir::toNativeSeparators(*path) &&
+                !QFileInfo::exists(original) && !style.exists(),
+            "copy and reveal resolve the committed replacement without opening the pin");
+    const QImage image(*path);
+    require(!image.isNull() && image.pixelColor(0, 0).alpha() == 0 &&
+                image.pixelColor(32, 20) == Qt::green,
+            "the copied file contains the masked pixels");
 }
 
 void pinnedGridKeepsExtremeImagesSelectable() {
@@ -2323,5 +2411,6 @@ int main(int argc, char** argv) {
     }
     application.processEvents();
     storage::ApplicationStorage::instance().shutdown();
+    unopenedLegacyPinFileActions();
     return 0;
 }
