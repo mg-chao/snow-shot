@@ -517,6 +517,7 @@ set(SNOW_SHOT_IMAGE_CODEC_SOURCES
     src/image/snowimageqtcodec.h
     src/image/snowimageqtcodec.cpp
     src/image/snowimageanimationqt.cpp
+    src/image/snowimageapng.cpp
     src/image/snowimageqtsrgbrowreader.h
     src/image/screenshotimageencoding.cpp
 )
@@ -802,6 +803,22 @@ add_library(snow_shot_clipboard_files STATIC
     src/storage/clipboardfilecache.cpp)
 target_include_directories(snow_shot_clipboard_files PUBLIC include)
 target_link_libraries(snow_shot_clipboard_files PUBLIC Qt6::Core)
+
+# Legacy pins and current exports use the same Qt Gui rasterizer. The themed
+# preview stays with widget consumers and never enters the storage library.
+add_library(snow_shot_selection_raster STATIC
+    include/snow_shot/image/screenshotresultcompositor.h
+    src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+target_include_directories(snow_shot_selection_raster PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(snow_shot_selection_raster PUBLIC snow_canvas_image Qt6::Gui)
+if(SNOW_SHOT_BUILD_TESTS)
+    target_compile_definitions(snow_shot_selection_raster PRIVATE SNOW_SHOT_TEST_HOOKS=1)
+endif()
+snow_shot_register_source_capability(selection_raster
+    FULL_TARGET snow_shot_selection_raster MINI_TARGET snow_shot_selection_raster)
+snow_shot_source_requires(selection_raster SOURCES
+    src/storage/pinnedwindowrepository.cpp
+    src/presentation/overlay/screenshotselectionshadowpreview.cpp)
 
 add_library(snow_shot_storage STATIC ${SNOW_SHOT_STORAGE_SOURCES})
 snow_enable_unity_build(snow_shot_storage)
@@ -1431,7 +1448,7 @@ set(SNOW_SHOT_COLLAGE_EXPORT_TEST_SOURCES
     src/presentation/ocr/screenshotrecognitionimage.cpp
     src/presentation/ocr/screenshotocrpresentation.cpp
     src/presentation/ocr/screenshotocrtextlayout.cpp
-    src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+    src/presentation/overlay/screenshotselectionshadowpreview.cpp)
 if(SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-collage-pdf-document-tests tests/collage_pdf_document_tests.cpp)
     target_link_libraries(snow-shot-collage-pdf-document-tests PRIVATE
@@ -2120,6 +2137,7 @@ set(PROJECT_CXX_SOURCES
     src/presentation/services/screenshotbatchfileexport.cpp
     src/presentation/services/screenshotdisplayconfigurationobserver.cpp
     src/presentation/services/screenshotexportservice.cpp
+    src/presentation/services/screenshotselectioncomposition.cpp
     src/presentation/services/screenshotmanualsave.cpp
     src/presentation/services/screenshotexportartifact.cpp
     src/presentation/services/screenshotexportpinnedsource.cpp
@@ -2418,7 +2436,7 @@ set(SNOW_SHOT_RECOGNITION_IMAGE_RENDER_SOURCES
     src/presentation/ocr/screenshotrecognitionimage.cpp
     src/presentation/ocr/screenshotocrtextlayout.cpp
     src/presentation/ocr/screenshotocrpresentation.cpp
-    src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+    src/presentation/overlay/screenshotselectionshadowpreview.cpp)
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SnowShotRuntimeTests.cmake")
 
@@ -2830,6 +2848,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-pinned-window-repository-tests
         tests/pinned_window_repository_tests.cpp
     )
+    target_compile_definitions(snow-shot-pinned-window-repository-tests PRIVATE SNOW_SHOT_TEST_HOOKS=1)
     target_link_libraries(snow-shot-pinned-window-repository-tests PRIVATE
         snow_shot_storage
         Qt6::Core
@@ -3163,8 +3182,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         tests/screenshot_result_compositor_tests.cpp
         include/snow_shot/presentation/screenshotresultcompositor.h
         include/snow_shot/presentation/screenshotselectionshadowrenderer.h
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
     )
+    target_compile_definitions(snow-shot-screenshot-result-compositor-tests PRIVATE SNOW_SHOT_TEST_HOOKS=1)
     target_include_directories(snow-shot-screenshot-result-compositor-tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include"
     )
@@ -3198,9 +3218,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         include/snow_shot/presentation/screenshotselectionpin.h
         src/platform/windows/monitorgeometry.cpp
         src/presentation/core/screenshotgeometry.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotclipboardservice.cpp
         src/presentation/services/screenshotexportservice.cpp
+        src/presentation/services/screenshotselectioncomposition.cpp
         src/presentation/services/screenshotselectionpin.cpp
     )
     target_compile_definitions(snow-shot-screenshot-export-service-tests PRIVATE NOMINMAX)
@@ -4860,7 +4881,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/selection/screenshotselectiongeometry.cpp
         src/presentation/selection/screenshotselectionmodel.cpp
         src/presentation/selection/screenshotselectionparams.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/storage/persistedselectioncodec.cpp
     )
     target_include_directories(snow-shot-multi-region-tests PRIVATE include)
@@ -4917,7 +4938,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         include/snow_shot/presentation/screenshotselectionshadowrenderer.h
         src/platform/windows/monitorgeometry.cpp
         src/presentation/core/screenshotgeometry.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/selection/screenshotselectiongeometry.cpp
         src/presentation/selection/screenshotselectionmodel.cpp
         src/presentation/selection/screenshotselectionparams.cpp
@@ -5304,7 +5325,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/selection/screenshotselectionparams.cpp
         src/presentation/ocr/screenshotocrtextlayout.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/overlay/screenshotoverlaycanvaspresenter.cpp
         src/presentation/overlay/screenshotoverlayframepresenter.cpp
         src/presentation/overlay/screenshotoverlayframepresenter.h
@@ -5692,7 +5713,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/ocr/screenshottableeditor.cpp
         src/presentation/ocr/screenshotocrtextlayout.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotcanvascolorsampler.cpp
         src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         src/presentation/services/screenshotclipboardcontent.cpp
@@ -6912,7 +6933,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/screenshotsaveresult.cpp
         src/presentation/services/screenshotsaveexportpipeline.cpp
         src/presentation/services/screenshotsavepreviewcanvas.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotclipboardservice.cpp
         src/presentation/services/screenshotexportartifact.cpp
         src/presentation/services/screenshotimagefileservice.cpp
@@ -7050,7 +7071,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         include/snow_shot/presentation/screenshotexportartifact.h
         include/snow_shot/presentation/screenshotexportcoordinator.h
         include/snow_shot/presentation/screenshotresultcompositor.h
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotclipboardservice.cpp
         src/presentation/services/screenshotexportartifact.cpp
         src/presentation/services/screenshotimagefileservice.cpp
@@ -8547,11 +8568,40 @@ if(SNOW_SHOT_BUILD_TESTS)
             get_target_property(_canvas_dependencies snow_draw_qt INTERFACE_LINK_LIBRARIES)
             set_target_properties(snow-shot-selection-baseline-canvas PROPERTIES
                 INTERFACE_LINK_LIBRARIES "${_canvas_dependencies}")
+            # Both baseline targets must use the archived rasterizer. Older revisions
+            # also implement the widget preview in that same translation unit.
+            set(_selection_render_baseline_root
+                "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_shot")
+            set(_baseline_presentation "${_selection_render_baseline_root}/src/presentation")
+            if(APPLE)
+                set_source_files_properties("${_baseline_presentation}/core/screenshotgeometry.cpp"
+                    PROPERTIES LANGUAGE OBJCXX)
+            endif()
+            set(_baseline_renderer_sources
+                "${_baseline_presentation}/overlay/screenshotselectionshadowrenderer.cpp")
+            # Archived paths do not participate in the current tree's source
+            # capability lookup. Include their own annotation renderer when present.
+            foreach(_source IN ITEMS
+                overlay/screenshotselectionshadowpreview.cpp
+                pinned/screenshottextannotation.cpp
+                pinned/screenshottextannotationrenderer.cpp
+                ocr/screenshottextannotationgeometry.cpp)
+                if(EXISTS "${_baseline_presentation}/${_source}")
+                    list(APPEND _baseline_renderer_sources "${_baseline_presentation}/${_source}")
+                endif()
+            endforeach()
+            list(REMOVE_ITEM _selection_presentation_sources
+                src/presentation/overlay/screenshotselectionshadowpreview.cpp)
             snow_shot_selection_presentation_runtime(snow-shot-selection-presentation-baseline-runtime
-                "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_shot"
+                "${_selection_render_baseline_root}"
                 snow-shot-selection-baseline-canvas)
             target_sources(snow-shot-selection-presentation-baseline-runtime PRIVATE
-                "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_shot/src/presentation/overlay/screenshotimagerendering.cpp")
+                ${_baseline_renderer_sources}
+                "${_baseline_presentation}/overlay/screenshotimagerendering.cpp")
+            if(EXISTS "${_baseline_presentation}/services/screenshotpresentationframescheduler.cpp")
+                target_sources(snow-shot-selection-presentation-baseline-runtime PRIVATE
+                    "${_baseline_presentation}/services/screenshotpresentationframescheduler.cpp")
+            endif()
             # Reuse unchanged support archives, replacing the canvas throughout their
             # transitive link interfaces (storage's image codec also links the canvas).
             function(snow_shot_baseline_needs_canvas dependency output visited)
@@ -8644,8 +8694,8 @@ if(SNOW_SHOT_BUILD_TESTS)
                 "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_draw_qt/include")
             target_compile_definitions(snow-shot-selection-presentation-baseline-runtime PUBLIC
                 SNOW_SHOT_SELECTION_PRESENTATION_BASELINE=1)
-            file(READ "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_shot/include/snow_shot/presentation/screenshotpresentationservices.h"
-                _baseline_presentation_header)
+            set(_baseline_headers "${_selection_render_baseline_root}/include/snow_shot/presentation")
+            file(READ "${_baseline_headers}/screenshotpresentationservices.h" _baseline_presentation_header)
             if(_baseline_presentation_header MATCHES "flushPendingFrame" AND
                _baseline_presentation_header MATCHES "monotonicNanoseconds")
                 target_compile_definitions(snow-shot-selection-presentation-baseline-runtime PUBLIC
@@ -8653,6 +8703,21 @@ if(SNOW_SHOT_BUILD_TESTS)
             endif()
             add_executable(snow-shot-selection-presentation-baseline-benchmark
                 tests/screenshot_selection_presentation_performance_benchmark.cpp)
+            target_include_directories(snow-shot-selection-presentation-baseline-benchmark BEFORE PRIVATE
+                "${_selection_render_baseline_root}/include"
+                "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_draw_qt/include")
+            file(STRINGS "${_baseline_headers}/screenshottoolbarcommands.h"
+                _baseline_wheel REGEX "adjustSelectionEffectsFromWheel")
+            if(_baseline_wheel)
+                target_compile_definitions(snow-shot-selection-presentation-baseline-benchmark PRIVATE
+                    SNOW_SHOT_SELECTION_BASELINE_HAS_EFFECT_WHEEL=1)
+            endif()
+            file(STRINGS "${_baseline_headers}/screenshotuipreferences.h"
+                _baseline_animation REGEX "selectionTransitionAnimationEnabled")
+            if(_baseline_animation)
+                target_compile_definitions(snow-shot-selection-presentation-baseline-benchmark PRIVATE
+                    SNOW_SHOT_SELECTION_BASELINE_HAS_ANIMATION_FLAG=1)
+            endif()
             target_link_libraries(snow-shot-selection-presentation-baseline-benchmark PRIVATE
                 snow-shot-selection-presentation-baseline-runtime)
             snow_shot_import_offscreen_platform(snow-shot-selection-presentation-baseline-benchmark)
@@ -8661,9 +8726,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     if(SNOW_SHOT_BUILD_BENCHMARKS AND TARGET snow-shot-selection-baseline-canvas)
         # Keep the harness identical while freezing renderer code, inline geometry,
         # and canvas implementation at the archived comparison revision.
-        set(_selection_render_baseline_root
-            "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_shot")
-        set(_selection_render_baseline_sources)
+        set(_selection_render_baseline_sources ${_baseline_renderer_sources})
         foreach(_source IN ITEMS
             include/snow_shot/presentation/screenshotcanvasrenderer.h
             include/snow_shot/presentation/screenshotselectionshadowrenderer.h
@@ -8673,8 +8736,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             src/presentation/ocr/screenshotocrlayout.cpp
             src/presentation/ocr/screenshottabledocument.cpp
             src/presentation/overlay/screenshotcanvasrenderer.cpp
-            src/presentation/overlay/screenshotimagerendering.cpp
-            src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+            src/presentation/overlay/screenshotimagerendering.cpp)
             list(APPEND _selection_render_baseline_sources
                 "${_selection_render_baseline_root}/${_source}")
         endforeach()
@@ -8683,6 +8745,12 @@ if(SNOW_SHOT_BUILD_TESTS)
             ${_selection_render_baseline_sources})
         target_compile_definitions(snow-shot-selection-render-baseline-benchmark PRIVATE
             NOMINMAX SNOW_SHOT_BENCH_INTERNALS=1 SNOW_SHOT_SELECTION_RENDER_BASELINE=1)
+        file(STRINGS "${_baseline_headers}/screenshotcanvasrenderer.h"
+            _baseline_effect_offset REGEX "QPoint +effectOffset")
+        if(NOT _baseline_effect_offset)
+            target_compile_definitions(snow-shot-selection-render-baseline-benchmark PRIVATE
+                SNOW_SHOT_SELECTION_RENDER_NO_OFFSETS=1)
+        endif()
         target_include_directories(snow-shot-selection-render-baseline-benchmark BEFORE PRIVATE
             "${_selection_render_baseline_root}/include"
             "${SNOW_SHOT_SELECTION_PRESENTATION_BASELINE_DIR}/snow_draw_qt/include"
@@ -8695,6 +8763,12 @@ if(SNOW_SHOT_BUILD_TESTS)
             target_link_libraries(snow-shot-selection-render-baseline-benchmark PRIVATE dwmapi user32)
         endif()
         snow_shot_import_offscreen_platform(snow-shot-selection-render-baseline-benchmark)
+        unset(_baseline_effect_offset)
+        unset(_baseline_animation)
+        unset(_baseline_wheel)
+        unset(_baseline_headers)
+        unset(_baseline_presentation)
+        unset(_baseline_renderer_sources)
         unset(_selection_render_baseline_root)
         unset(_selection_render_baseline_sources)
         unset(_selection_render_baseline_antd)
@@ -9902,7 +9976,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/ocr/screenshotrecognitionwindow.cpp
         src/presentation/ocr/screenshotocrtextlayout.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/styles/buttonborder.cpp
     )
     snow_shot_link_macos_window_platform(snow-shot-recognition-window-tests)
@@ -10045,7 +10119,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/ocr/screenshottableeditor.cpp
         src/presentation/ocr/screenshotocrtextlayout.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/languagemanager.cpp
         src/presentation/styles/buttonborder.cpp
     )
@@ -10215,7 +10289,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/app/mcp/mcpapplicationservice.cpp
         include/snow_shot/app/mcp/mcpdocumentservice.h
         include/snow_shot/app/mcp/mcpjobregistry.h
-        src/app/mcp/mcpdocumentservice.cpp src/app/mcp/mcpjobregistry.cpp)
+        src/app/mcp/mcpdocumentservice.cpp src/app/mcp/mcpjobregistry.cpp
+        src/presentation/services/screenshotselectioncomposition.cpp)
     snow_shot_link_macos_window_platform(snow-shot-mcp-document-tests)
     target_include_directories(snow-shot-mcp-document-tests PRIVATE include src/image)
     target_link_libraries(snow-shot-mcp-document-tests PRIVATE snow_shot_translation
@@ -10890,7 +10965,7 @@ if(SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/ocr/screenshotocrpresentation.cpp
         src/presentation/ocr/screenshotocrtextlayout.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp)
     target_include_directories(snow-shot-ocr-selection-performance-benchmark PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_compile_definitions(snow-shot-ocr-selection-performance-benchmark PRIVATE
@@ -11053,7 +11128,7 @@ if(SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/ocr/screenshottabledocument.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
         src/presentation/overlay/screenshotimagerendering.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
     )
     target_compile_definitions(snow-shot-selection-render-benchmark PRIVATE
         NOMINMAX
@@ -11203,10 +11278,11 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         include/snow_shot/presentation/screenshotselectionpin.h
         src/platform/windows/monitorgeometry.cpp
         src/presentation/core/screenshotgeometry.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotclipboardperfinstrumentation.h
         src/presentation/services/screenshotclipboardservice.cpp
         src/presentation/services/screenshotexportservice.cpp
+        src/presentation/services/screenshotselectioncomposition.cpp
         src/presentation/services/screenshotselectionpin.cpp
     )
     target_compile_definitions(snow-shot-clipboard-performance-benchmark PRIVATE
@@ -11315,7 +11391,7 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/ocr/screenshottableeditor.cpp
         src/presentation/ocr/screenshotocrtextlayout.cpp
         src/presentation/overlay/screenshotcanvasrenderer.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp
         src/presentation/services/screenshotcanvascolorsampler.cpp
         src/presentation/services/screenshotcanvascolorsamplerwindow.cpp
         src/presentation/services/screenshotclipboardcontent.cpp
@@ -11827,6 +11903,7 @@ if(APPLE AND SNOW_APPS_BUILD_BENCHMARKS)
         src/presentation/services/screenshotclipboardcontent.cpp
         src/presentation/services/screenshotcontroller.cpp
         src/presentation/services/screenshotexportservice.cpp
+        src/presentation/services/screenshotselectioncomposition.cpp
         APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,snow_shot>:SNOW_SHOT_PIN_PERF_INSTRUMENTATION=1>"
     )
@@ -13455,7 +13532,7 @@ add_library(snow_shot_history_pin STATIC
     src/presentation/services/historypinplacement.cpp
     src/presentation/services/screenshotselectionpin.cpp
     src/presentation/core/screenshotgeometry.cpp
-    src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+    src/presentation/overlay/screenshotselectionshadowpreview.cpp)
 target_include_directories(snow_shot_history_pin PUBLIC include)
 target_link_libraries(snow_shot_history_pin PUBLIC Qt6::Widgets PRIVATE ant_design_qt snow_canvas_image)
 if(APPLE)
@@ -14589,7 +14666,7 @@ endif()
 if(SNOW_SHOT_BUILD_TESTS)
     add_executable(snow-shot-region-shadow-renderer-tests
         tests/screenshot_region_shadow_renderer_tests.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp)
     target_include_directories(snow-shot-region-shadow-renderer-tests PRIVATE include)
     target_link_libraries(snow-shot-region-shadow-renderer-tests PRIVATE
         Qt6::Widgets ant_design_qt snow_draw_qt)
@@ -14602,7 +14679,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         add_executable(snow-shot-shadow-startup-tests
             tests/screenshot_shadow_startup_tests.cpp
             ../test-support/windows_early_tls.cpp
-            src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+            src/presentation/overlay/screenshotselectionshadowpreview.cpp)
         target_include_directories(snow-shot-shadow-startup-tests PRIVATE include
             "${CMAKE_CURRENT_SOURCE_DIR}/../test-support")
         target_link_libraries(snow-shot-shadow-startup-tests PRIVATE
@@ -14614,7 +14691,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     endif()
     add_executable(snow-shot-selection-background-tests
         tests/screenshot_selection_background_tests.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp)
     target_include_directories(snow-shot-selection-background-tests PRIVATE include)
     target_link_libraries(snow-shot-selection-background-tests PRIVATE
         Qt6::Widgets ant_design_qt snow_draw_qt)
@@ -14627,7 +14704,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_executable(snow-shot-layout-compaction-tests
         tests/screenshot_layout_compaction_tests.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp)
     target_include_directories(snow-shot-layout-compaction-tests PRIVATE include)
     target_link_libraries(snow-shot-layout-compaction-tests PRIVATE
         Qt6::Widgets ant_design_qt snow_draw_qt)
@@ -14650,7 +14727,7 @@ endif()
 if(SNOW_APPS_BUILD_BENCHMARKS)
     add_executable(snow-shot-selection-background-benchmark
         tests/screenshot_selection_background_benchmark.cpp
-        src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+        src/presentation/overlay/screenshotselectionshadowpreview.cpp)
     target_include_directories(snow-shot-selection-background-benchmark PRIVATE include)
     target_link_libraries(snow-shot-selection-background-benchmark PRIVATE
         Qt6::Widgets ant_design_qt snow_draw_qt)
@@ -15138,7 +15215,7 @@ set_source_files_properties(
     src/presentation/ocr/screenshotocrvisuals.cpp
     src/presentation/ocr/screenshotocrtexttransform.cpp
     src/presentation/ocr/screenshotocrlayout.cpp
-    src/presentation/overlay/screenshotselectionshadowrenderer.cpp
+    src/presentation/overlay/screenshotselectionshadowpreview.cpp
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 get_property(_pinned_render_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_target IN LISTS _pinned_render_targets)
@@ -15156,7 +15233,7 @@ foreach(_target IN LISTS _pinned_render_targets)
             src/presentation/ocr/screenshotocrvisuals.cpp
             src/presentation/ocr/screenshotocrtexttransform.cpp
             src/presentation/ocr/screenshotocrlayout.cpp
-            src/presentation/overlay/screenshotselectionshadowrenderer.cpp)
+            src/presentation/overlay/screenshotselectionshadowpreview.cpp)
     endif()
     if(_pinned_render_sources OR
             "src/presentation/pinned/screenshotpinnedwindow.cpp" IN_LIST _sources)

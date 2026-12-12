@@ -1555,8 +1555,8 @@ void logicalPinSelectionUsesDesktopBounds() {
         const QRect selection = desktop.translated(-geometry.canvasOrigin());
         for (const int padding : {0, 7}) {
             const QSize surfaceSize = selection.size() + QSize(padding * 2, padding * 2);
-            const auto placement =
-                geometry.pinnedImagePlacement(displays, selection, surfaceSize, padding);
+            const auto placement = geometry.pinnedImagePlacement(displays, selection, surfaceSize,
+                                                                 QPoint(padding, padding));
             require(placement.valid &&
                         placement.geometry.nativeGeometry ==
                             desktop.adjusted(-padding, -padding, padding, padding) &&
@@ -1592,8 +1592,12 @@ placeHistoryPin(ScreenshotDisplaySession& displays,
                 const char* message) {
     ScreenshotGeometryMapper geometry;
     geometry.rebuild(displays);
-    const ScreenshotResultStyle style{record.selection.cornerRadius, record.selection.shadowWidth,
-                                      record.selection.shadowColor};
+    ScreenshotResultStyle style{record.selection.cornerRadius, record.selection.shadowWidth,
+                                record.selection.shadowColor};
+    style.borderType = record.selection.borderType;
+    style.borderWidth = record.selection.borderWidth;
+    style.shadowOffset = record.selection.shadowOffset;
+    style.borderOffset = record.selection.borderOffset;
     auto captured = record;
     captured.desktopGeometry = snow_shot::storage::CaptureHistoryDesktopGeometry{
         geometry.canvasOrigin(), displays.displayAt(0).canvasUsesPoints};
@@ -1602,9 +1606,8 @@ placeHistoryPin(ScreenshotDisplaySession& displays,
     const auto live = screenshotSelectionPinRequest(displays, geometry, selection, style);
     const auto layout = ScreenshotResultCompositor::layoutForContent(selection.size(), style);
     const auto expected = geometry.pinnedImagePlacement(
-        displays, selection, layout.outputRect.size(), layout.effectInsets.left());
-    const int padding = layout.effectInsets.left();
-    const QRectF expectedSurface = QRectF(selection).adjusted(-padding, -padding, padding, padding);
+        displays, selection, layout.outputRect.size(), layout.contentRect.topLeft());
+    const QRectF expectedSurface = QRectF(selection).marginsAdded(layout.effectInsets);
     require(layout.isValid() && expected.valid &&
                 actual.geometry.nativeGeometry == live.geometry.nativeGeometry &&
                 actual.geometry.canvasSourceRect == live.geometry.canvasSourceRect &&
@@ -1708,6 +1711,20 @@ void historyPinMatchesScreenshotSelectionPlacement() {
         require(shadowed.geometry.nativeGeometry == QRect(32, 42, 216, 116) &&
                     shadowed.initialWindowSize == QSize(216, 116),
                 "shadow padding must expand the history pin the same way as a screenshot pin");
+        auto shifted = historyRecord(QRect(40, 50, 200, 100), QSize(216, 111), 4);
+        shifted.selection.shadowOffset = QPoint(12, -7);
+        shifted.selection.borderOffset = QPoint(-15, 8);
+        const auto shadowPin = placeHistoryPin(displays, shifted, shifted.selection.rectangle,
+                                               "history pins retain asymmetric shadow padding");
+        require(shadowPin.geometry.nativeGeometry == QRect(40, 39, 216, 111),
+                "the pin's origin subtracts the leading insets only");
+        shifted.selection.borderType = ScreenshotSelectionBorderType::Border;
+        shifted.selection.borderWidth = 3;
+        shifted.result = snow_shot::storage::CaptureHistoryResultRecord{QSize(218, 111), 1};
+        const auto borderPin = placeHistoryPin(displays, shifted, shifted.selection.rectangle,
+                                               "a border pin ignores the stored shadow offset");
+        require(borderPin.geometry.nativeGeometry == QRect(22, 50, 218, 111),
+                "a shifted border must not move the selected desktop pixels");
     }
     {
         ScreenshotDisplaySession displays;

@@ -50,7 +50,7 @@ class ScreenshotSelectionResizeModalContent final : public QWidget {
     QWidget* createNormalPage();
     adqt::widgets::AdInputNumber* createIntegerInput(int minimum, int maximum,
                                                      QWidget* parent = nullptr);
-    void addNormalColumnSpacer();
+    void addNormalSpacer(int width);
     adqt::widgets::AdFormItem* addNormalField(const QString& label, QWidget* control,
                                               const QString& fieldName, bool fullWidth = false);
 
@@ -95,6 +95,8 @@ class ScreenshotSelectionResizeModalContent final : public QWidget {
     adqt::widgets::AdFormItem* m_borderTypeItem = nullptr;
     adqt::widgets::AdFormItem* m_effectWidthItem = nullptr;
     adqt::widgets::AdFormItem* m_effectColorItem = nullptr;
+    adqt::widgets::AdFormItem* m_effectOffsetXItem = nullptr;
+    adqt::widgets::AdFormItem* m_effectOffsetYItem = nullptr;
     adqt::widgets::AdSelect* m_quickSet = nullptr;
     adqt::widgets::AdInputNumber* m_xInput = nullptr;
     adqt::widgets::AdInputNumber* m_yInput = nullptr;
@@ -103,6 +105,8 @@ class ScreenshotSelectionResizeModalContent final : public QWidget {
     adqt::widgets::AdInputNumber* m_radiusInput = nullptr;
     adqt::widgets::AdInputNumber* m_effectWidthInput = nullptr;
     adqt::widgets::AdColorPicker* m_effectColorPicker = nullptr;
+    adqt::widgets::AdInputNumber* m_effectOffsetXInput = nullptr;
+    adqt::widgets::AdInputNumber* m_effectOffsetYInput = nullptr;
     AspectRatioLockButton* m_lockAspectRatioButton = nullptr;
 
     QPointer<adqt::widgets::AdModal> m_createPresetModal;

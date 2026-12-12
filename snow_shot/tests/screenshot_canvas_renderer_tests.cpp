@@ -861,7 +861,7 @@ QImage renderPinnedResult(const QImage& source, const QTransform& canvasToView,
     ScreenshotCanvasRenderer renderer(canvas);
     const QRectF canvasRect(QPointF(), QSizeF(source.size()));
     renderer.setImage(source, canvasRect);
-    renderer.setPinnedResultSurface(canvasRect, canvasRect, {});
+    renderer.setPinnedResultSurface(canvasRect);
     if (ocrFiltered) {
         QImage background(source.size(), source.format());
         background.fill(Qt::black);
@@ -1317,7 +1317,7 @@ void pinnedFiltersUseTheSourceResolution() {
     renderer.setImage(checkerboardFixture({160, 120}), bounds);
     require(!renderer.filterRenderReference().has_value(),
             "standard screenshots keep viewport-resolution filters");
-    renderer.setPinnedResultSurface(bounds, bounds, {});
+    renderer.setPinnedResultSurface(bounds);
     const auto reference = renderer.filterRenderReference();
     require(reference && reference->canvasRect == bounds && reference->pixelsPerCanvasUnit == 2,
             "pinned filters must use the original source density");
@@ -1366,7 +1366,8 @@ void pinnedFiltersUseTheSourceResolution() {
     const auto revision = renderer.contentRevision();
     ScreenshotResultStyle style;
     style.cornerRadius = 8;
-    renderer.setPinnedResultSurface(bounds, bounds, style);
+    renderer.setImage(ScreenshotResultCompositor::compose(checkerboardFixture({160, 120}), style),
+                      bounds);
     require(renderer.contentRevision() != revision,
             "pinned appearance changes must invalidate reference filter output");
     require(renderCanvas(canvas).pixelColor(0, 0).alpha() == 0,
@@ -1391,7 +1392,6 @@ void pinnedRegionKeepsCaptureAndAnnotationMasksSeparate() {
                 canvas.setCustomRenderer(&renderer);
                 QImage background(content.size(), QImage::Format_ARGB32_Premultiplied);
                 background.fill(Qt::blue);
-                renderer.setImage(background, content);
                 ScreenshotResultStyle style;
                 style.borderType = type;
                 style.borderWidth = 4;
@@ -1414,7 +1414,9 @@ void pinnedRegionKeepsCaptureAndAnnotationMasksSeparate() {
                 params.borderWidth = style.borderWidth;
                 params.shadowWidth = style.shadowWidth;
                 style = params.resultStyle();
-                renderer.setPinnedResultSurface(content, content.adjusted(-4, -4, 4, 4), style);
+                const auto surface = content.adjusted(-4, -4, 4, 4);
+                renderer.setImage(ScreenshotResultCompositor::compose(background, style), surface);
+                renderer.setPinnedResultSurface(surface);
                 const auto reference = renderCanvas(canvas, dpr);
                 require(
                     !runtime
@@ -1434,11 +1436,14 @@ void pinnedRegionKeepsCaptureAndAnnotationMasksSeparate() {
                             qAbs(annotation.green() - 30) <= 1 && qAbs(annotation.blue() - 70) <= 1,
                         "document pin must retain translucent annotations inside capture gaps");
                 require(pixel(actual, {60, 28}).alpha() == 0,
-                        "document pin must mask excluded capture pixels before annotations");
+                        "document pin must preserve transparent gaps in the composed bitmap");
                 require(pixel(actual, {20, 50}) == QColor(Qt::blue),
                         "offset document pins must retain selected capture pixels");
-                require(pixel(actual, {-2, 40}) == pixel(reference, {-2, 40}),
-                        "annotations must not extend into the added effect margin");
+                require(pixel(actual, {-2, 40}) != pixel(reference, {-2, 40}),
+                        "editable annotations can cover the composed border or shadow");
+                require(renderer.selectionBorderCacheBytes() == 0 &&
+                            renderer.selectionRegionHoverCacheBytes() == 0,
+                        "painting a composed pin must not allocate selection effect caches");
                 canvas.setCustomRenderer(nullptr);
             }
         }
@@ -1493,7 +1498,9 @@ void customFillRulesAgreeAcrossOverlayAndPin() {
                     ScreenshotResultStyle style;
                     style.region = region;
                     style.borderType = type;
-                    renderer.setPinnedResultSurface(background.rect(), background.rect(), style);
+                    renderer.setImage(ScreenshotResultCompositor::compose(background, style),
+                                      background.rect());
+                    renderer.setPinnedResultSurface(background.rect());
                     const auto pinned = renderCanvas(canvas, dpr);
                     require(pinned.pixelColor(center).alpha() == (selected ? 255 : 0),
                             "pin capture masking must retain winding interiors and true holes");
@@ -1548,7 +1555,7 @@ void pinnedCheckerboardStaysBehindTransparentPixels() {
     }
     const QRectF surface(source.rect());
     renderer.setImage(source, surface);
-    renderer.setPinnedResultSurface(surface, surface, {});
+    renderer.setPinnedResultSurface(surface);
     const SnowCanvasRenderContext context{source.rect(), QRegion(source.rect()), QTransform(), 1.0};
     const auto paint = [&]() {
         QImage output(source.size(), QImage::Format_ARGB32_Premultiplied);
@@ -3690,6 +3697,81 @@ void borderPreviewUsesSolidExteriorAndInvalidatesTypeChanges() {
             require(border.copy(16, 16, 48, 48).convertToFormat(expected.format()) ==
                         expected.copy(16, 16, 48, 48),
                     "selection preview must match the exported border over its transparency grid");
+        }
+    }
+    canvas.setCustomRenderer(nullptr);
+}
+
+void offsetPreviewMatchesExportAndRepaintsBothFootprints() {
+    SnowCanvasWidget canvas;
+    canvas.resize(100, 100);
+    canvas.setClearBackgroundEnabled(false);
+    require(canvas.setViewportCamera(50, 50, 1), "offset preview camera");
+    ScreenshotCanvasRenderer renderer(canvas);
+    canvas.setCustomRenderer(&renderer);
+    QImage capture(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+    capture.fill(QColor(0, 80, 240));
+    renderer.setImage(capture, capture.rect());
+    renderer.setMaskVisible(true);
+    const QRect selection(30, 30, 40, 40);
+    for (const auto type :
+         {ScreenshotSelectionBorderType::Shadow, ScreenshotSelectionBorderType::Border}) {
+        ScreenshotSelectionVisualState state;
+        state.present = true;
+        state.bounds = selection;
+        // The editor trigger can keep its selection outline and handles over the effect.
+        // Compare the underlying preview independently of those editing controls.
+        state.borderVisible = false;
+        state.handlesVisible = false;
+        state.borderType = type;
+        state.effectWidth = 4;
+        state.effectColor = Qt::red;
+        renderer.applySelectionState(state);
+        const auto idle = renderCanvas(canvas);
+        const auto hidden = state;
+        state.effectOffset = QPoint(12, -7);
+        renderer.applySelectionState(state);
+        require(planScreenshotSelectionDamage(hidden, state, canvas.rect(),
+                                              canvas.canvasToViewTransform(), true)
+                    .isEmpty(),
+                "editing an invisible effect offset requires no repaint");
+        require(renderCanvas(canvas) == idle, "an offset must not activate the preview");
+        for (bool hover : {true, false}) {
+            state.toolbarHovered = hover;
+            state.effectPreviewVisible = !hover;
+            renderer.applySelectionState(state);
+            const auto before = renderCanvas(canvas);
+            const auto previous = state;
+            state.effectOffset = -state.effectOffset;
+            renderer.applySelectionState(state);
+            const auto preview = renderCanvas(canvas);
+            const auto damage = planScreenshotSelectionDamage(previous, state, canvas.rect(),
+                                                              canvas.canvasToViewTransform(), true);
+            requireChangedPixelsCoveredByDirtyRegion(
+                before, preview, damage,
+                "changing offset must remove the previous effect and repaint the new one");
+
+            ScreenshotResultStyle style;
+            style.borderType = type;
+            style.shadowWidth = style.borderWidth = state.effectWidth;
+            style.shadowColor = style.borderColor = state.effectColor;
+            style.shadowOffset = style.borderOffset = state.effectOffset;
+            const auto exported =
+                ScreenshotResultCompositor::compose(capture.copy(selection), style);
+            const auto footprint = state.previewBounds().toRect();
+            require(footprint.size() == exported.size(), "preview and export use the same padding");
+            QImage expected(canvas.size(), exported.format());
+            expected.fill(Qt::transparent);
+            {
+                QPainter painter(&expected);
+                painter.drawImage(footprint.topLeft(), exported);
+                painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+                painter.fillRect(canvas.rect(), adqt::widgets::themedCheckerboardBrush(&canvas));
+            }
+            require(
+                preview.copy(footprint).convertToFormat(expected.format()) ==
+                    expected.copy(footprint),
+                "both preview triggers must show the shifted export over the transparency grid");
         }
     }
     canvas.setCustomRenderer(nullptr);
@@ -6185,7 +6267,7 @@ void originalImageVisibilityPreservesLatestOcrRendering() {
             original.fill(Qt::blue);
             renderer.setImage(original, rect);
             if (pinned) {
-                renderer.setPinnedResultSurface(rect, rect, {});
+                renderer.setPinnedResultSurface(rect);
             }
             const auto baseline = renderCanvas(canvas);
             auto presentation = std::make_shared<ScreenshotOcrPresentation>();
@@ -6616,7 +6698,7 @@ void ocrPresentationRendersTextInPinnedResultMode() {
     QImage screenshot(100, 60, QImage::Format_RGBA8888);
     screenshot.fill(QColor(0, 80, 240));
     renderer.setImage(std::move(screenshot), contentRect);
-    renderer.setPinnedResultSurface(contentRect, contentRect, {});
+    renderer.setPinnedResultSurface(contentRect);
 
     auto presentation = std::make_shared<ScreenshotOcrPresentation>();
     presentation->selection = contentRect.toAlignedRect();
@@ -9828,7 +9910,7 @@ void backdropEditsRepaintFilteredPixels() {
         original.fill(Qt::white);
         renderer.setImage(original, bounds);
         if (pinned)
-            renderer.setPinnedResultSurface(bounds, bounds, {});
+            renderer.setPinnedResultSurface(bounds);
         auto presentation = std::make_shared<ScreenshotOcrPresentation>();
         presentation->selection = bounds;
         renderer.setOcrPresentation(presentation,
@@ -10497,6 +10579,64 @@ void hoveredCompoundSelectionShowsCheckerboardInTransparentGaps() {
     canvas.setCustomRenderer(nullptr);
 }
 
+void offsetPreviewReleasesCachesOnStateChanges() {
+    SnowCanvasWidget canvas;
+    canvas.resize(480, 400);
+    canvas.setClearBackgroundEnabled(false);
+    require(canvas.setViewportCamera(240, 200, 1), "region effect camera");
+    ScreenshotCanvasRenderer renderer(canvas);
+    canvas.setCustomRenderer(&renderer);
+    QImage background(canvas.size(), QImage::Format_ARGB32_Premultiplied);
+    background.fill(Qt::white);
+    renderer.setImage(background, background.rect());
+    renderer.setMaskVisible(true);
+    const QRegion region = QRegion(-55, 60, 350, 260) - QRect(60, 120, 130, 120);
+    ScreenshotSelectionVisualState state;
+    state.region = region;
+    state.confirmedRegion = region;
+    state.bounds = region.boundingRect();
+    state.present = state.toolbarHovered = true;
+    state.effectWidth = 12;
+    state.cornerRadius = 24;
+    state.effectColor = QColor(35, 100, 210);
+    for (auto type :
+         {ScreenshotSelectionBorderType::Shadow, ScreenshotSelectionBorderType::Border}) {
+        state.borderType = type;
+        state.effectOffset = {64, -5};
+        renderer.applySelectionState(state);
+        const auto before = renderCanvas(canvas);
+        const auto previous = state;
+        state.effectOffset = {-7, 39};
+        renderer.applySelectionState(state);
+        const auto after = renderCanvas(canvas);
+        requireChangedPixelsCoveredByDirtyRegion(
+            before, after,
+            planScreenshotSelectionDamage(previous, state, canvas.rect(),
+                                          canvas.canvasToViewTransform(), true),
+            "directional damage must cover holes and effects entering from another screen");
+        if (type == ScreenshotSelectionBorderType::Shadow)
+            require(renderer.selectionRegionHoverCacheBytes() > 0, "shadow preview caches tiles");
+        else
+            require(renderer.selectionRegionHoverCacheBytes() == 0 &&
+                        renderer.selectionBorderCacheBytes() > 0,
+                    "border preview replaces shadow storage");
+    }
+    state.toolbarHovered = false;
+    renderer.applySelectionState(state);
+    require(renderer.selectionBorderCacheBytes() == 0, "hiding the preview releases the border");
+
+    state.toolbarHovered = true;
+    renderer.applySelectionState(state);
+    static_cast<void>(renderCanvas(canvas));
+    require(renderer.selectionBorderCacheBytes() > 0, "reopening the preview caches the border");
+    renderer.setPinnedResultSurface(background.rect());
+    static_cast<void>(renderCanvas(canvas));
+    require(renderer.selectionBorderCacheBytes() == 0 &&
+                renderer.selectionRegionHoverCacheBytes() == 0,
+            "switching to a bitmap pin releases preview caches without rebuilding them");
+    canvas.setCustomRenderer(nullptr);
+}
+
 void compoundSelectionDamageCoversChangedPixels() {
     SnowCanvasWidget canvas;
     canvas.resize(480, 400);
@@ -10945,7 +11085,9 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--selection-effect-preview-only"))) {
+        offsetPreviewReleasesCachesOnStateChanges();
         borderPreviewUsesSolidExteriorAndInvalidatesTypeChanges();
+        offsetPreviewMatchesExportAndRepaintsBothFootprints();
         hoveredSelectionToolbarHidesBorderAndRendersShadowPreview();
         roundedSelectionPreviewKeepsTheSameContentBoundsWithAndWithoutShadow();
         changingRoundedSelectionShadowRepaintsCornerPixels();

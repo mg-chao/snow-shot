@@ -1268,7 +1268,7 @@ ScreenshotGeometryMapper::pinnedImageGeometry(const QRect& nativeWindowGeometry,
 
 ScreenshotPinnedImagePlacement ScreenshotGeometryMapper::pinnedImagePlacement(
     const ScreenshotDisplaySession& displaySession, const QRect& canvasSelection,
-    const QSize& imagePixelSize, int shadowPadding) const {
+    const QSize& imagePixelSize, QPoint contentOffset) const {
     ScreenshotPinnedImagePlacement placement;
     if (canvasSelection.width() < 1 || canvasSelection.height() < 1 || imagePixelSize.isEmpty()) {
         return placement;
@@ -1285,9 +1285,13 @@ ScreenshotPinnedImagePlacement ScreenshotGeometryMapper::pinnedImagePlacement(
         return placement;
     }
 
-    const QPoint nativeContentTopLeft = canvasSelection.topLeft() + m_canvasOrigin;
-    const QRect nativeGeometry(nativeContentTopLeft - QPoint(shadowPadding, shadowPadding),
-                               imagePixelSize);
+    const qint64 left = qint64(canvasSelection.x()) + m_canvasOrigin.x() - contentOffset.x();
+    const qint64 top = qint64(canvasSelection.y()) + m_canvasOrigin.y() - contentOffset.y();
+    if (left < std::numeric_limits<int>::min() || top < std::numeric_limits<int>::min() ||
+        left + imagePixelSize.width() > std::numeric_limits<int>::max() ||
+        top + imagePixelSize.height() > std::numeric_limits<int>::max())
+        return placement;
+    const QRect nativeGeometry(QPoint(int(left), int(top)), imagePixelSize);
 
     const CapturedDisplayModel* placementDisplay =
         anchorDisplay->canvasUsesPoints

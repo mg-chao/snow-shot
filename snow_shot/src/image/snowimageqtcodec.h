@@ -67,6 +67,13 @@ openAnimationDecoder(std::shared_ptr<const ScreenshotAnimationSource> source,
                      QString* error = nullptr, AnimationAllocationCheck allocationCheck = {},
                      AnimationCancellationCheck cancelled = {});
 
+// Transform complete playback frames one at a time, preserving transparency and loop count.
+[[nodiscard]] std::shared_ptr<const ScreenshotAnimationSource>
+transformAnimationToApng(const std::shared_ptr<const ScreenshotAnimationSource>& source,
+                         QSize outputSize, const std::function<QImage(const QImage&)>& transform,
+                         qint64 byteLimit, const AnimationAllocationCheck& allocationCheck,
+                         const AnimationCancellationCheck& cancelled);
+
 enum class SkinDecodeError {
     None,
     UnsupportedFormat,

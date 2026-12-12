@@ -80,6 +80,7 @@ struct PinnedWindowRecord final {
     QString id;
     QString groupId = QStringLiteral("default");
     PinnedWindowSourceKind sourceKind = PinnedWindowSourceKind::ImageData;
+    // Selection masks and effects are baked into the image. Drawings stay in canvasSession.
     QImage image;
     std::shared_ptr<const ScreenshotAnimationSource> animationSource;
     int animationSpeedPercent = 100;
@@ -132,7 +133,6 @@ struct PinnedWindowRecord final {
     std::optional<PinnedBorderAppearance> borderAppearance;
     std::optional<bool> checkerboardEnabled;
     QRect preThumbnailNativeGeometry;
-    QByteArray resultStyle;
     QByteArray canvasSession;
     QByteArray recognitionResults;
     QByteArray textAnnotations;

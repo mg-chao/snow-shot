@@ -94,6 +94,20 @@ void opacityPreservesForegroundAndShadow() {
     }
 }
 
+void shiftedFootprintSamplesTheOriginalDesktop() {
+    const auto capture = pattern({140, 110});
+    const QRect selection(20, 30, 80, 60);
+    ScreenshotResultStyle style;
+    style.borderType = ScreenshotSelectionBorderType::Border;
+    style.borderWidth = 4;
+    style.borderOffset = QPoint(12, -7);
+    style.backgroundOpacityPercent = 100;
+    const auto background = renderScreenshotSelectionBackground({{capture, capture.rect()}},
+                                                                selection, selection.size(), style);
+    require(background == capture.copy(20, 19, 96, 71),
+            "asymmetric padding preserves the selection's original background coordinates");
+}
+
 void compressionExtendsCropsIntoSpacing() {
     const auto capture = pattern({120, 100});
     const QRect selection(10, 10, 80, 60);
@@ -230,6 +244,17 @@ void compressedDisplaySeamsAtFractionalScale() {
                                                                  selection, pixels, style, &plan);
             const auto two =
                 renderScreenshotSelectionBackground(displays, selection, pixels, style, &plan);
+            auto shifted = style;
+            shifted.shadowOffset = {7, -3};
+            const auto padded =
+                renderScreenshotSelectionBackground(displays, selection, pixels, shifted, &plan);
+            const auto content = renderScreenshotSelectionBackground(
+                displays, selection, pixels, shifted, &plan, {},
+                screenshot_selection_background::CaptureArea::Content);
+            const auto layout =
+                ScreenshotResultCompositor::layoutForContent(plan.outputSize, shifted);
+            require(!content.isNull() && content == padded.copy(layout.contentRect),
+                    "content-only annotation captures keep the padded display sampling phase");
             const auto full = renderScreenshotSelectionBackground({{capture, capture.rect()}},
                                                                   selection, pixels, style);
             const int padding = style.shadowWidth;
@@ -305,41 +330,13 @@ void selectedTransparencyIsNotFilledByTheBackground() {
     }
 }
 
-void styleCompatibility() {
-    ScreenshotResultStyle style{9, 4};
-    style.backgroundOpacityPercent = 37;
-    const auto bytes = encodeScreenshotResultStyle(style);
-    const auto decoded = decodeScreenshotResultStyle(bytes);
-    require(decoded && decoded->backgroundOpacityPercent == 37 && decoded->cornerRadius == 9 &&
-                decoded->backgroundBlurPercent == 0,
-            "version-two result styles must round trip opacity");
-    require(!decodeScreenshotResultStyle(bytes.left(bytes.size() - 1)),
-            "truncated opacity must reject the style");
+void runtimeBackgroundLimits() {
+    ScreenshotResultStyle style;
     style.backgroundOpacityPercent = 101;
-    require(!decodeScreenshotResultStyle(encodeScreenshotResultStyle(style)),
-            "persisted opacity outside its range must be rejected");
-    require(ScreenshotResultCompositor::normalizedStyle(style).backgroundOpacityPercent == 100,
-            "runtime opacity must clamp at 100 percent");
-    style.backgroundOpacityPercent = 0;
-    style.borderType = ScreenshotSelectionBorderType::Border;
-    style.borderWidth = 7;
-    style.borderColor = QColor(Qt::yellow);
-    const auto borderOnly = decodeScreenshotResultStyle(encodeScreenshotResultStyle(style));
-    require(borderOnly && borderOnly->backgroundBlurPercent == 0 && borderOnly->borderWidth == 7,
-            "version-three result styles default to zero blur");
-    style.backgroundBlurPercent = 71;
-    const auto withBlur = encodeScreenshotResultStyle(style);
-    const auto restored = decodeScreenshotResultStyle(withBlur);
-    require(restored && restored->backgroundOpacityPercent == 0 &&
-                restored->backgroundBlurPercent == 71 && restored->borderType == style.borderType &&
-                restored->borderColor == style.borderColor && restored->borderWidth == 7,
-            "version-four result styles retain blur and border fields at zero opacity");
-    require(!decodeScreenshotResultStyle(withBlur.chopped(1)),
-            "truncated blur must reject the style");
     style.backgroundBlurPercent = 101;
-    require(!decodeScreenshotResultStyle(encodeScreenshotResultStyle(style)) &&
-                ScreenshotResultCompositor::normalizedStyle(style).backgroundBlurPercent == 100,
-            "runtime blur clamps and persisted blur requires a valid strength");
+    const auto normalized = ScreenshotResultCompositor::normalizedStyle(style);
+    require(normalized.backgroundOpacityPercent == 100 && normalized.backgroundBlurPercent == 100,
+            "runtime background opacity and blur clamp at 100 percent");
 }
 
 void tiledBlurMatchesFullCapture() {
@@ -421,6 +418,7 @@ int main(int argc, char** argv) {
     try {
         plainRectangleKeepsItsRasterWithoutBackground();
         opacityPreservesForegroundAndShadow();
+        shiftedFootprintSamplesTheOriginalDesktop();
         compressionExtendsCropsIntoSpacing();
         middleCropClipsOverlappingLayers();
         sourceAlphaCoverageAndScale();
@@ -429,7 +427,7 @@ int main(int argc, char** argv) {
         selectedTransparencyIsNotFilledByTheBackground();
         tiledBlurMatchesFullCapture();
         compactedBlurUsesRemappedCapture();
-        styleCompatibility();
+        runtimeBackgroundLimits();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

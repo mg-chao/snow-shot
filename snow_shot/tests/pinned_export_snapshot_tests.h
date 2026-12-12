@@ -482,9 +482,11 @@ void pinnedDrawingExportProcessing() {
     for (const bool styled : {false, true}) {
         require(settings.setIgnoredExportImageProcessing({}), "start with the displayed rotation");
         auto& window = fixture.add({45, 65}, QSize(120, 80), [styled](auto& config) {
-            if (styled)
-                config.resultStyle.region =
-                    QRegion(0, 0, 120, 80).subtracted(QRect(30, 25, 20, 20));
+            if (styled) {
+                ScreenshotResultStyle style;
+                style.region = QRegion(0, 0, 120, 80).subtracted(QRect(30, 25, 20, 20));
+                composePinBackground(config, style);
+            }
         });
         ScreenshotLivePinnedWindowTestAccess::command(window, QStringLiteral("rotate_clockwise"));
         require(

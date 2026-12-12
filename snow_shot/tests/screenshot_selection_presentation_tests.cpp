@@ -316,11 +316,9 @@ void selectionGridGuideFollowsPreviewAndConfirmedRegionBounds() {
             "clearing the selection must erase the grid");
 }
 
-void selectionGridGuideBelongsToTheAssignedMonitor() {
-    Fixture fixture(QSize(400, 300), false);
+void attachAdjacentDisplay(Fixture& fixture, ScreenshotOverlayWindow& other) {
     fixture.displays.startup->resumeLiveInput();
     const auto& firstDisplay = fixture.displays.displayAt(0);
-    ScreenshotOverlayWindow other(fixture.events, new SnowCanvasWidget(fixture.canvasRuntime));
     CapturedDisplayModel otherDisplay;
     otherDisplay.stableId = QStringLiteral("grid-monitor");
     otherDisplay.logicalRect = QRect(firstDisplay.logicalRect.right() + 1, 0, 240, 200);
@@ -335,7 +333,38 @@ void selectionGridGuideBelongsToTheAssignedMonitor() {
     fixture.coordinator.applyDisplayModels(fixture.displays);
     other.show();
     Fixture::processEvents();
+}
 
+void offsetPreviewReachesTheAdjacentDisplay() {
+    Fixture fixture(QSize(400, 300), false);
+    ScreenshotOverlayWindow other(fixture.events, new SnowCanvasWidget(fixture.canvasRuntime));
+    attachAdjacentDisplay(fixture, other);
+    const auto second = fixture.displays.displayAt(1).canvasRect;
+    const QRect selection(second.left() - 60, second.top() + 40, 50, 80);
+    fixture.selection.setBorderType(ScreenshotSelectionBorderType::Border);
+    fixture.selection.setBorderColor(Qt::magenta);
+    fixture.selection.setBorderWidth(4);
+    fixture.selection.setEffectOffsets({}, QPoint(30, 0));
+    const auto preview = [&](bool visible) {
+        fixture.interaction.setSelectionBackgroundPreviewVisible(visible);
+        fixture.requestSelection(selection);
+        fixture.flushFrame();
+        return overlayDecorationImage(other);
+    };
+    require(!containsGuideColor(preview(false), Qt::magenta),
+            "a hidden offset effect cannot change the adjacent display");
+    require(containsGuideColor(preview(true), Qt::magenta) &&
+                fixture.displayedSelection() == selection,
+            "the shifted effect crosses the display seam without moving the selection");
+    require(!containsGuideColor(preview(false), Qt::magenta),
+            "leaving preview must clear the effect from the adjacent display");
+    fixture.displays.removeDisplayAt(1);
+}
+
+void selectionGridGuideBelongsToTheAssignedMonitor() {
+    Fixture fixture(QSize(400, 300), false);
+    ScreenshotOverlayWindow other(fixture.events, new SnowCanvasWidget(fixture.canvasRuntime));
+    attachAdjacentDisplay(fixture, other);
     const QColor gridColor = Qt::magenta;
     fixture.preferences.selectionGridGuideLineColor = gridColor;
     fixture.preferences.selectionCenterGuideLineColor = Qt::transparent;
@@ -2601,6 +2630,7 @@ int main(int argc, char* argv[]) {
     deferredToolbarRaiseEndsWithItsPresenter();
     nativeToolbarRaiseAllowsPresenterDeletion();
     independentRegionOutlineHasLocalDamage();
+    offsetPreviewReachesTheAdjacentDisplay();
     regionSnapGuidesReachPresentationFrames();
     independentDragDamageCoversMasksAndContours();
     repeatedSelectionLeavesThePresentedUiIdle();

@@ -416,7 +416,6 @@ void peerContentAndWindowModesSurviveHidingAndRestoring() {
             value.canvasSourceRect = QRectF(QPointF(), animation->canvasSize);
             value.imageSource =
                 ScreenshotImageSource::fromImage(animation->firstFrame, value.canvasSourceRect);
-            value.contentCanvasRect = value.surfaceCanvasRect = value.canvasSourceRect;
             value.initialWindowSize = animation->canvasSize;
             value.nativeGeometry =
                 physicalPinGeometry(*value.screen, {80, 80}, animation->canvasSize);

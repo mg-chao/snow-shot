@@ -164,6 +164,17 @@ class ScreenshotSelectionModel final {
     [[nodiscard]] QColor borderColor() const {
         return m_borderColor;
     }
+    [[nodiscard]] QPoint shadowOffset() const {
+        return m_shadowOffset;
+    }
+    [[nodiscard]] QPoint borderOffset() const {
+        return m_borderOffset;
+    }
+    [[nodiscard]] QPoint effectOffset() const {
+        return m_borderType == ScreenshotSelectionBorderType::Border ? m_borderOffset
+                                                                     : m_shadowOffset;
+    }
+    void setEffectOffsets(QPoint shadowOffset, QPoint borderOffset);
     [[nodiscard]] int effectWidth() const {
         return m_borderType == ScreenshotSelectionBorderType::Border ? m_borderWidth
                                                                      : m_shadowWidth;
@@ -259,6 +270,8 @@ class ScreenshotSelectionModel final {
     int m_backgroundBlurPercent = 0;
     int m_cornerRadius = 0;
     ScreenshotSelectionBorderType m_borderType = ScreenshotSelectionBorderType::Shadow;
+    QPoint m_shadowOffset;
+    QPoint m_borderOffset;
     int m_borderWidth = 0;
     QColor m_borderColor = QColor(Qt::white);
     int m_shadowWidth = 0;

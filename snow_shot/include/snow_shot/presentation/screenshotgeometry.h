@@ -222,7 +222,7 @@ class ScreenshotGeometryMapper final {
     [[nodiscard]] ScreenshotPinnedImagePlacement
     pinnedImagePlacement(const ScreenshotDisplaySession& displaySession,
                          const QRect& canvasSelection, const QSize& imagePixelSize,
-                         int shadowPadding) const;
+                         QPoint contentOffset) const;
     [[nodiscard]] static QScreen* screenForCaptureDisplay(const QString& name,
                                                           const QRect& physicalRect);
     [[nodiscard]] static QScreen* screenForPhysicalRect(const QRect& rect);

@@ -3,17 +3,24 @@
 
 #include <QColor>
 #include <QImage>
+#include <QList>
+#include <QPainterPath>
 #include <QRectF>
+#include <QTransform>
 
 #include <cstddef>
 #include <memory>
 
 class QPainter;
-class QPainterPath;
 class QRegion;
-class QTransform;
 class QWidget;
 class ScreenshotRegionGeometry;
+
+#if defined(SNOW_SHOT_TEST_HOOKS)
+namespace snow_shot::image::testing {
+void failNextRegionMaskAllocation();
+}
+#endif
 
 struct ScreenshotSelectionShadowDiagnostics {
     std::size_t cacheHits = 0;
@@ -27,12 +34,40 @@ struct ScreenshotSelectionShadowDiagnostics {
     std::size_t regionScratchPeakBytes = 0;
     std::size_t regionCacheRetainedBytes = 0;
     std::size_t regionPathCacheElements = 0;
+    std::size_t borderGeometryBuilds = 0;
+    std::size_t borderRasterBuilds = 0;
+    std::size_t borderRasterHits = 0;
+    std::size_t regionBlurHits = 0;
+};
+
+// One live canvas owns this cache. One-shot compositors never retain a border.
+class ScreenshotSelectionBorderCache final {
+  public:
+    void reset() {
+        *this = {};
+    }
+    [[nodiscard]] qsizetype retainedBytes() const;
+
+  private:
+    friend class ScreenshotSelectionShadowRenderer;
+    void prepare(const QPainterPath& path, qreal strokeWidth, QPointF displacement);
+    bool drawRaster(QPainter& painter, const QColor& opaque);
+
+    QPainterPath source;
+    qreal width = 0;
+    QPointF offset;
+    QList<QPainterPath> expanded;
+    QList<QPainterPath> exterior;
+    QColor color;
+    QTransform rasterTransform;
+    QImage raster;
 };
 
 class ScreenshotSelectionShadowRenderer final {
   public:
     static void renderBorder(QPainter& painter, const QPainterPath& selectionPath, qreal width,
-                             const QColor& color);
+                             const QColor& color, QPointF offset = {},
+                             ScreenshotSelectionBorderCache* cache = nullptr);
     static void renderPreview(QPainter& painter, const QRectF& selectionBounds, qreal cornerRadius,
                               qreal shadowWidth, const QColor& shadowColor, qreal devicePixelRatio,
                               const QWidget* widget = nullptr);
@@ -42,7 +77,7 @@ class ScreenshotSelectionShadowRenderer final {
 
     static void renderResultShadow(QPainter& painter, const QRectF& contentBounds,
                                    qreal cornerRadius, qreal shadowWidth, const QColor& shadowColor,
-                                   qreal devicePixelRatio);
+                                   qreal devicePixelRatio, QPointF offset = {});
 
     static ScreenshotSelectionShadowDiagnostics diagnosticsForCurrentThread();
     static void resetDiagnosticsForCurrentThread();
@@ -62,7 +97,7 @@ class ScreenshotRegionShadowRenderer final {
 
     void render(QPainter& painter, const ScreenshotRegionGeometry& region, int cornerRadius,
                 int shadowWidth, const QColor& shadowColor, const QTransform& canvasToView,
-                const QRegion& exposedView);
+                const QRegion& exposedView, QPoint offset = {});
     void reset();
     [[nodiscard]] std::size_t retainedBytes() const;
 

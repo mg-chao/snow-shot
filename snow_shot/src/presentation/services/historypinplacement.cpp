@@ -9,6 +9,21 @@
 
 namespace snow_shot::presentation {
 namespace {
+ScreenshotResultStyle historyStyle(const snow_shot::storage::PersistedSelection& selection) {
+    ScreenshotResultStyle style{
+        selection.cornerRadius, selection.shadowWidth, selection.shadowColor, {}, 1.0};
+    style.borderType = selection.borderType;
+    style.borderWidth = selection.borderWidth;
+    style.borderColor = selection.borderColor;
+    style.backgroundOpacityPercent = selection.backgroundOpacityPercent;
+    style.backgroundBlurPercent = selection.backgroundBlurPercent;
+    style.shadowOffset = selection.shadowOffset;
+    style.borderOffset = selection.borderOffset;
+    if (selection.region)
+        style.region = selection.region->translated(-selection.rectangle.topLeft());
+    return ScreenshotResultCompositor::normalizedStyle(style);
+}
+
 bool selectionMeetsDesktop(const ScreenshotDisplaySession& displays, const QRect& selection,
                            bool canvasUsesPoints) {
     const ScreenshotHalfOpenRect target = ScreenshotHalfOpenRect::fromRect(selection);
@@ -43,30 +58,20 @@ historySelectionBorderAppearance(const snow_shot::storage::CaptureHistoryRecord&
         !record.result || record.result->imageSize.isEmpty()) {
         return {};
     }
-    auto style = ScreenshotResultCompositor::normalizedStyle({record.selection.cornerRadius,
-                                                              record.selection.shadowWidth,
-                                                              record.selection.shadowColor,
-                                                              {},
-                                                              1.0});
-    style.borderType = record.selection.borderType;
-    style.borderWidth = record.selection.borderWidth;
-    style.borderColor = record.selection.borderColor;
-    style.backgroundOpacityPercent = record.selection.backgroundOpacityPercent;
-    style.backgroundBlurPercent = record.selection.backgroundBlurPercent;
-    if (record.selection.region)
-        style.region = record.selection.region->translated(-record.selection.rectangle.topLeft());
+    const auto style = historyStyle(record.selection);
     if (!record.selection.rectangle.size().isEmpty() && record.scrolling != true) {
         return screenshotSelectionBorderAppearance(record.selection.rectangle.size(), style,
                                                    record.selection.layoutCompaction);
     }
     // Scrolling changes the content height, but retains the selection width.
-    const qreal scale = record.selection.rectangle.width() > 0
-                            ? qreal(record.result->imageSize.width()) /
-                                  (record.selection.rectangle.width() + 2 * style.effectWidth())
-                            : 1.0;
-    const qreal padding = style.effectWidth() * scale;
+    const auto insets = screenshotSelectionEffectInsets(style.effectWidth(), style.effectOffset());
+    const qreal scale =
+        record.selection.rectangle.width() > 0
+            ? qreal(record.result->imageSize.width()) /
+                  (qreal(record.selection.rectangle.width()) + insets.left() + insets.right())
+            : 1.0;
     const QRectF content = QRectF(QPointF(), QSizeF(record.result->imageSize))
-                               .adjusted(padding, padding, -padding, -padding);
+                               .marginsRemoved(QMarginsF(insets) * scale);
     if (!content.isValid()) {
         return {};
     }
@@ -107,18 +112,7 @@ historySelectionPinPlacement(const snow_shot::storage::CaptureHistoryRecord& rec
     if (!selectionMeetsDesktop(displays, selection, desktop.canvasUsesPoints)) {
         return {};
     }
-    ScreenshotResultStyle style{record.selection.cornerRadius,
-                                record.selection.shadowWidth,
-                                record.selection.shadowColor,
-                                {},
-                                1.0};
-    style.borderType = record.selection.borderType;
-    style.borderWidth = record.selection.borderWidth;
-    style.borderColor = record.selection.borderColor;
-    style.backgroundOpacityPercent = record.selection.backgroundOpacityPercent;
-    style.backgroundBlurPercent = record.selection.backgroundBlurPercent;
-    if (record.selection.region)
-        style.region = record.selection.region->translated(-record.selection.rectangle.topLeft());
+    const auto style = historyStyle(record.selection);
     return screenshotSelectionPinRequest(displays, geometry, selection, style,
                                          record.selection.layoutCompaction);
 }

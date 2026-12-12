@@ -1,6 +1,7 @@
 #pragma once
 
 #include "snow_shot/image/screenshotregiongeometry.h"
+#include "snow_shot/image/screenshotselectioneffect.h"
 
 #include <QMap>
 #include <QSize>
@@ -172,11 +173,10 @@ struct ScreenshotLayoutCompactionPlan {
 
 // Geometry is relative to the original selection origin. Rounding outward keeps
 // every covered pixel; intervals that touch after rasterization remain joined.
-// Shadow padding is the compositor's normalized width in output pixels.
-inline ScreenshotLayoutCompactionPlan
-makeScreenshotLayoutCompactionPlan(const ScreenshotRegionGeometry& geometry,
-                                   const QSize& sourceSize, qreal scale,
-                                   ScreenshotLayoutCompaction options, int shadowPadding = 0) {
+// The active effect width and offset are in output pixels.
+inline ScreenshotLayoutCompactionPlan makeScreenshotLayoutCompactionPlan(
+    const ScreenshotRegionGeometry& geometry, const QSize& sourceSize, qreal scale,
+    ScreenshotLayoutCompaction options, int effectWidth = 0, QPoint effectOffset = {}) {
     using namespace screenshot_layout_compaction;
     ScreenshotLayoutCompactionPlan result;
     if (sourceSize.isEmpty() || !std::isfinite(scale) || scale <= 0 || scale > 256)
@@ -185,7 +185,7 @@ makeScreenshotLayoutCompactionPlan(const ScreenshotRegionGeometry& geometry,
     if (!options.enabled || geometry.isEmpty())
         return result;
     options = options.normalized();
-    shadowPadding = std::max(0, shadowPadding);
+    const auto insets = screenshotSelectionEffectInsets(effectWidth, effectOffset);
     const int spacing = qRound(options.spacing * scale);
     const auto parts = contours(QTransform::fromScale(scale, scale).map(geometry.path(scale)));
     QVector<QRect> bounds;
@@ -197,15 +197,14 @@ makeScreenshotLayoutCompactionPlan(const ScreenshotRegionGeometry& geometry,
             continue;
         const QRect pixels = rect.toAlignedRect().intersected(QRect(QPoint(), sourceSize));
         bounds.append(pixels);
-        // Shadows occupy the otherwise empty bands between content contours.
-        // Keep tiles limited to content; the compositor paints the shadow after
-        // translation and supplies the padding outside the source selection.
+        // Reserve each contour's effect footprint when removing gaps. Tiles
+        // contain only content, since the compositor adds the effect afterwards.
         const int right = pixels.x() + pixels.width();
         const int bottom = pixels.y() + pixels.height();
-        columns.append({std::max(0, pixels.x() - shadowPadding),
-                        right + std::min(shadowPadding, sourceSize.width() - right), 0});
-        rows.append({std::max(0, pixels.y() - shadowPadding),
-                     bottom + std::min(shadowPadding, sourceSize.height() - bottom), 0});
+        columns.append({std::max(0, pixels.x() - insets.left()),
+                        right + std::min(insets.right(), sourceSize.width() - right), 0});
+        rows.append({std::max(0, pixels.y() - insets.top()),
+                     bottom + std::min(insets.bottom(), sourceSize.height() - bottom), 0});
     }
     if (bounds.isEmpty())
         return {};
@@ -261,7 +260,7 @@ struct ScreenshotLayoutCompactionCache {
     QSize size;
     qreal scale = 0;
     ScreenshotLayoutCompaction options;
-    int shadowPadding = 0;
+    QMargins effectInsets;
     std::shared_ptr<const ScreenshotLayoutCompactionPlan> plan;
 };
 inline thread_local ScreenshotLayoutCompactionCache screenshotLayoutCompactionCache;
@@ -274,16 +273,17 @@ inline void resetScreenshotLayoutCompactionCache() {
 // Geometry equality deliberately excludes selection hover and toolbar state.
 inline std::shared_ptr<const ScreenshotLayoutCompactionPlan>
 screenshotLayoutCompactionPlan(const ScreenshotRegionGeometry& geometry, const QSize& size,
-                               qreal scale, ScreenshotLayoutCompaction options,
-                               int shadowPadding = 0) {
+                               qreal scale, ScreenshotLayoutCompaction options, int effectWidth = 0,
+                               QPoint effectOffset = {}) {
     auto& cache = screenshotLayoutCompactionCache;
     options = options.normalized();
-    shadowPadding = std::max(0, shadowPadding);
+    const auto insets = screenshotSelectionEffectInsets(effectWidth, effectOffset);
     if (cache.plan && cache.geometry == geometry && cache.size == size && cache.scale == scale &&
-        cache.options == options && cache.shadowPadding == shadowPadding)
+        cache.options == options && cache.effectInsets == insets)
         return cache.plan;
-    auto plan = std::make_shared<const ScreenshotLayoutCompactionPlan>(
-        makeScreenshotLayoutCompactionPlan(geometry, size, scale, options, shadowPadding));
-    cache = {geometry, size, scale, options, shadowPadding, plan};
+    auto plan =
+        std::make_shared<const ScreenshotLayoutCompactionPlan>(makeScreenshotLayoutCompactionPlan(
+            geometry, size, scale, options, effectWidth, effectOffset));
+    cache = {geometry, size, scale, options, insets, plan};
     return plan;
 }

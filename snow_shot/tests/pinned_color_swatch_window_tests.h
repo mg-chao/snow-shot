@@ -275,8 +275,6 @@ void pinnedColorSwatchWindowTests() {
         restoredConfig.nativeGeometry = persisted.nativeGeometry;
         restoredConfig.initialWindowSize = persisted.initialWindowSize;
         restoredConfig.canvasSourceRect = persisted.canvasSourceRect;
-        restoredConfig.contentCanvasRect = persisted.contentCanvasRect;
-        restoredConfig.surfaceCanvasRect = persisted.surfaceCanvasRect;
         ScreenshotPinnedWindow restored;
         require(restored.present(restoredConfig), "restore transformed color card");
         restored.setAttribute(Qt::WA_DeleteOnClose, false);

@@ -403,7 +403,6 @@ void ScreenshotPinnedWindow::installLiveFrame(QImage original) {
     if (original.isNull())
         return;
     const QRectF previousBackground = m_backgroundCanvasRect;
-    const QRectF previousSurface = m_resultSurfaceCanvasRect;
     const bool sourceResized =
         !m_originalPixelSize.isEmpty() && m_originalPixelSize != original.size();
     if (sourceResized) {
@@ -428,13 +427,10 @@ void ScreenshotPinnedWindow::installLiveFrame(QImage original) {
     m_backgroundCanvasRect =
         QRectF(m_canvasSourceRect.topLeft(),
                QSizeF(displayedPixels.width() * scaleX, displayedPixels.height() * scaleY));
-    m_resultSurfaceCanvasRect = m_backgroundCanvasRect;
     m_imageSource = ScreenshotImageSource::fromImage(m_originalImage, m_backgroundCanvasRect);
     m_screenshotRenderer->setPinnedLiveFrame(m_imageSource, m_imageTransform);
-    if (sourceResized || previousBackground != m_backgroundCanvasRect ||
-        previousSurface != m_resultSurfaceCanvasRect) {
-        m_screenshotRenderer->setPinnedResultSurface(m_backgroundCanvasRect,
-                                                     m_resultSurfaceCanvasRect, m_resultStyle);
+    if (sourceResized || previousBackground != m_backgroundCanvasRect) {
+        m_screenshotRenderer->setPinnedResultSurface(m_backgroundCanvasRect);
         updateCanvasViewport();
     }
 }
@@ -687,7 +683,6 @@ void ScreenshotPinnedWindow::finishLiveConversion(QImage image, ExportOptions op
     m_initialWindowSize = baseline.toSize();
     m_canvasSourceRect = QRectF(QPointF(), baseline);
     m_preserveScaleForSettledGeometry = false;
-    m_resultStyle = {};
     m_borderAppearance.reset();
     m_originalImage = std::move(image);
     m_originalPixelSize = m_originalImage.size();

@@ -44,9 +44,6 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
         return prepared;
     std::shared_ptr<QTextDocument> formattedDocument;
     qreal formattedDpi = 1;
-    const auto style = decodeScreenshotResultStyle(record.resultStyle);
-    if (!style)
-        return prepared;
     if (record.sourceKind == storage::PinnedWindowSourceKind::ClipboardText) {
         ScreenshotClipboardOriginalContent original;
         original.html = record.originalHtml;
@@ -98,7 +95,7 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
         const auto crop = geometry.crop ? record.cropRect : std::nullopt;
         const QSizeF baseline = screenshotPinnedScaleReferenceSize(
             record.initialWindowSize, record.exactInitialWindowSize, record.quarterTurns, crop,
-            record.image.size(), record.canvasSourceRect, *style);
+            record.image.size());
         const QSize encodedSize =
             record.thumbnailMode && record.preThumbnailPlacement.isValid()
                 ? record.preThumbnailPlacement.windowSize
@@ -114,13 +111,12 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
     using namespace screenshot_pinned_opacity;
     const int opacity = qBound(record.hideToTopMode ? kMinimumOpacityPercent : 1,
                                record.opacityPercent, kMaximumOpacityPercent);
-    const auto appearance = screenshot_pinned_export::appearance(oriented, geometry.canvas, zoom,
-                                                                 opacity, *style, options);
+    const auto appearance =
+        screenshot_pinned_export::appearance(oriented, geometry.canvas, zoom, opacity, options);
     if (!appearance)
         return prepared;
     result.contentPixelSize = appearance->pixels;
     result.outputOpacity = appearance->opacity;
-    result.resultStyle = appearance->style;
     if (!options.ignoreScale)
         result.upscalingMode = preparation.upscalingMode;
     bool needsDrawingDonor = false;

@@ -2,6 +2,7 @@
 #include "snow_shot/platform/applicationqos.h"
 #include "snow_shot/presentation/screenshothistoryservice.h"
 #include "snow_shot/presentation/screenshotdefaultstyles.h"
+#include "snow_shot/presentation/screenshotselectionpersistence.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
@@ -74,44 +75,6 @@ bool structurallyValidCanvasPayload(const QByteArray& payload) {
     return !payload.isEmpty() && payload.size() <= 16 * 1024 * 1024;
 }
 
-snow_shot::storage::PersistedSelection
-persistedSelection(const ScreenshotSelectionParams& selection) {
-    return {
-        selection.selection,
-        selection.radius,
-        selection.shadowWidth,
-        selection.shadowColor,
-        selection.lockAspectRatio,
-        selection.lockDragAspectRatio,
-        selection.region,
-        selection.layoutCompaction,
-        selection.backgroundOpacityPercent,
-        selection.borderType,
-        selection.borderWidth,
-        selection.borderColor,
-        selection.backgroundBlurPercent,
-    };
-}
-
-ScreenshotSelectionParams
-presentationSelection(const snow_shot::storage::PersistedSelection& selection) {
-    ScreenshotSelectionParams result;
-    result.selection = selection.rectangle;
-    result.region = selection.region;
-    result.layoutCompaction = selection.layoutCompaction;
-    result.backgroundOpacityPercent = selection.backgroundOpacityPercent;
-    result.backgroundBlurPercent = selection.backgroundBlurPercent;
-    result.radius = selection.cornerRadius;
-    result.borderType = selection.borderType;
-    result.borderWidth = selection.borderWidth;
-    result.borderColor = selection.borderColor;
-    result.shadowWidth = selection.shadowWidth;
-    result.shadowColor = selection.shadowColor;
-    result.lockAspectRatio = selection.lockAspectRatio;
-    result.lockDragAspectRatio = selection.lockDragAspectRatio;
-    return result;
-}
-
 std::optional<ScreenshotSelectionParams>
 selectionForRestore(const snow_shot::storage::CaptureHistoryRecord& record,
                     const ScreenshotSelectionRestoreTarget& target) {
@@ -120,7 +83,7 @@ selectionForRestore(const snow_shot::storage::CaptureHistoryRecord& record,
     if (record.contentKind == CaptureHistoryContentKind::Image || target.bounds.isEmpty()) {
         return std::nullopt;
     }
-    auto params = presentationSelection(record.selection);
+    auto params = snow_shot::presentation::presentationSelection(record.selection);
     // Pending drafts have not passed through the persisted-selection normalizer yet.
     // Their authoritative region must also supply the bounds used for overflow checks.
     if (params.region) {
@@ -170,7 +133,7 @@ snow_shot::storage::CaptureHistoryDraft storageDraft(const ScreenshotHistoryEntr
     draft.id = entry.id;
     draft.createdUtc = entry.createdUtc.toUTC();
     draft.canvasBounds = entry.recordedCanvasBounds;
-    draft.selection = persistedSelection(entry.selection);
+    draft.selection = snow_shot::presentation::persistedSelection(entry.selection);
     draft.canvasHistory = entry.canvasHistory;
     draft.cursorVisible = entry.cursorVisible;
     draft.cursorAvailable = entry.cursorAvailable;
@@ -250,7 +213,7 @@ presentationEntry(const snow_shot::storage::CaptureHistoryRecord& record,
     entry.id = record.id;
     entry.createdUtc = record.createdUtc;
     entry.recordedCanvasBounds = record.canvasBounds;
-    entry.selection = presentationSelection(record.selection);
+    entry.selection = snow_shot::presentation::presentationSelection(record.selection);
     entry.canvasHistory = payload.canvasHistory;
     entry.source = record.source;
     entry.scrolling = record.scrolling;

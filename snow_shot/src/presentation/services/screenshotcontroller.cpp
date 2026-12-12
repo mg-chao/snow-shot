@@ -7108,6 +7108,8 @@ void ScreenshotController::Impl::restoreSelectionPreferences() {
     m_selection.setBorderType(m_selectionSettings->borderType());
     m_selection.setBorderWidth(m_selectionSettings->borderWidth());
     m_selection.setBorderColor(m_selectionSettings->borderColor());
+    m_selection.setEffectOffsets(m_selectionSettings->shadowOffset(),
+                                 m_selectionSettings->borderOffset());
     static_cast<void>(
         m_selection.setAspectRatioPreset(m_selectionSettings->aspectRatioPreset(), {},
                                          snow_shot::presentation::kScreenshotSelectionMinimumSize));
@@ -8939,50 +8941,17 @@ bool ScreenshotController::mcpPinContent(ScreenshotClipboardContent content,
                std::move(content.animationSource));
 }
 
-bool ScreenshotController::mcpPinDocument(ScreenshotHistoryEntry entry, QImage background,
+bool ScreenshotController::mcpPinDocument(ScreenshotPinnedSelectionRequest pin, QImage image,
                                           std::function<void(bool)> completion) {
-    if (background.isNull() || entry.selection.selection.isEmpty() ||
-        (entry.documentSession.isEmpty() && entry.canvasHistory.isEmpty()) ||
-        !m_impl->ensureExportFeature())
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!m_impl->ensureExportFeature())
         return false;
     QScreen* screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen)
         screen = QGuiApplication::primaryScreen();
-    if (!screen)
-        return false;
-    const auto& selection = entry.selection;
-    const auto style = selection.resultStyle();
-    const auto plan = ScreenshotResultCompositor::layoutCompactionForContent(
-        selection.selection.size(), style, selection.layoutCompaction);
-    if ((plan && plan->changed) || style.backgroundOpacityPercent > 0) {
-        // The document worker has already composed this raster. Preserve its
-        // outline and start fresh recognition in the compacted image coordinates.
-        const auto appearance = screenshotSelectionBorderAppearance(
-            selection.selection.size(), style, selection.layoutCompaction);
-        const auto fit = snow_shot::presentation::fitPinnedImageOnScreen(
-            *screen, background.size(),
-            snow_shot::storage::PinToScreenSettings().autoResizeWindow());
-        return fit.valid && m_impl->m_selectionExportUiServices->presentPinnedImage(
-                                background, screen, fit.nativeGeometry, background.size(), {}, {},
-                                1.0, entry.originalContent, {},
-                                [completion = std::move(completion)](bool ok, QImage) {
-                                    if (completion)
-                                        completion(ok);
-                                },
-                                appearance, screenshotSelectionNeedsCheckerboard(appearance),
-                                snow_shot::storage::PinnedWindowCreationSource::ScreenshotHistory);
-    }
-    const auto layout =
-        ScreenshotResultCompositor::layoutForContent(selection.selection.size(), style);
-    const auto fit = snow_shot::presentation::fitPinnedImageOnScreen(
-        *screen, layout.outputRect.size(),
-        snow_shot::storage::PinToScreenSettings().autoResizeWindow());
-    return fit.valid && m_impl->m_selectionExportUiServices->presentPinnedDocument(
-                            background, screen, fit.nativeGeometry, entry,
-                            [completion = std::move(completion)](bool ok, QImage) {
-                                if (completion)
-                                    completion(ok);
-                            });
+    return m_impl->m_selectionExportUiServices->presentSelectionOnScreen(
+        std::move(pin), std::move(image), screen,
+        snow_shot::storage::PinToScreenSettings().autoResizeWindow(), std::move(completion));
 }
 
 #include "screenshotmcpcommands_p.h"

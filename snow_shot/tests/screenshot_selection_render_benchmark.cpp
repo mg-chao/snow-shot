@@ -154,6 +154,10 @@ struct FrameSample {
     std::size_t regionStripBuilds = 0;
     std::size_t regionScratchPeakBytes = 0;
     std::size_t regionCacheRetainedBytes = 0;
+    std::size_t regionBlurHits = 0;
+    std::size_t borderGeometryBuilds = 0;
+    std::size_t borderRasterBuilds = 0;
+    std::size_t borderRasterHits = 0;
     snow_canvas_renderer::FilterRenderDiagnostics filter;
 };
 
@@ -251,6 +255,17 @@ FrameSample measureFrame(BenchmarkFixture& fixture, const std::function<void()>&
 #endif
         shadowDiagnostics.regionScratchPeakBytes,
         shadowDiagnostics.regionCacheRetainedBytes,
+#if !defined(SNOW_SHOT_SELECTION_RENDER_BASELINE)
+        shadowDiagnostics.regionBlurHits,
+        shadowDiagnostics.borderGeometryBuilds,
+        shadowDiagnostics.borderRasterBuilds,
+        shadowDiagnostics.borderRasterHits,
+#else
+        0,
+        0,
+        0,
+        0,
+#endif
         snow_canvas_renderer::filterRenderDiagnosticsForCurrentThread(),
     };
 }
@@ -311,6 +326,8 @@ QJsonObject summarize(const ScenarioResult& result, const DwmSnapshot& beforeDwm
     std::size_t regionMaskBuilds = 0, regionShadowBuilds = 0, regionScratchPeakBytes = 0;
     std::size_t regionStripBuilds = 0;
     std::size_t regionCacheRetainedBytes = 0;
+    std::size_t regionBlurHits = 0, borderGeometryBuilds = 0, borderRasterBuilds = 0,
+                borderRasterHits = 0;
     snow_canvas_renderer::FilterRenderDiagnostics filterTotals;
     std::size_t peakFilterDispatchCount = 0;
     for (const FrameSample& sample : result.samples) {
@@ -320,6 +337,10 @@ QJsonObject summarize(const ScenarioResult& result, const DwmSnapshot& beforeDwm
         regionMaskBuilds += sample.regionMaskBuilds;
         regionShadowBuilds += sample.regionShadowBuilds;
         regionStripBuilds += sample.regionStripBuilds;
+        regionBlurHits += sample.regionBlurHits;
+        borderGeometryBuilds += sample.borderGeometryBuilds;
+        borderRasterBuilds += sample.borderRasterBuilds;
+        borderRasterHits += sample.borderRasterHits;
         regionScratchPeakBytes = std::max(regionScratchPeakBytes, sample.regionScratchPeakBytes);
         regionCacheRetainedBytes =
             std::max(regionCacheRetainedBytes, sample.regionCacheRetainedBytes);
@@ -373,6 +394,10 @@ QJsonObject summarize(const ScenarioResult& result, const DwmSnapshot& beforeDwm
     object.insert(QStringLiteral("regionStripBuilds"), qint64(regionStripBuilds));
     object.insert(QStringLiteral("regionScratchPeakBytes"), qint64(regionScratchPeakBytes));
     object.insert(QStringLiteral("regionCacheRetainedBytes"), qint64(regionCacheRetainedBytes));
+    object.insert(QStringLiteral("regionBlurHits"), qint64(regionBlurHits));
+    object.insert(QStringLiteral("borderGeometryBuilds"), qint64(borderGeometryBuilds));
+    object.insert(QStringLiteral("borderRasterBuilds"), qint64(borderRasterBuilds));
+    object.insert(QStringLiteral("borderRasterHits"), qint64(borderRasterHits));
     object.insert(QStringLiteral("filterEffectDispatchCount"),
                   static_cast<qint64>(filterTotals.effectDispatchCount));
     object.insert(QStringLiteral("meanFilterEffectDispatchCount"),
@@ -629,6 +654,14 @@ int main(int argc, char** argv) {
         QStringLiteral("custom-mixed-operations"),
         QStringLiteral("custom-growing-draft"),
         QStringLiteral("rounded-many-regions"),
+#if !defined(SNOW_SHOT_SELECTION_RENDER_NO_OFFSETS)
+        QStringLiteral("rounded-border-repaint"),
+        QStringLiteral("rounded-border-partial"),
+        QStringLiteral("rounded-border-export"),
+        QStringLiteral("shifted-border-8k-crop"),
+        QStringLiteral("shifted-dense-region-export"),
+        QStringLiteral("compound-shadow-offset-sweep"),
+#endif
         QStringLiteral("sparse-region-export"),
         QStringLiteral("dense-region-export"),
         QStringLiteral("custom-alternating-scale"),
@@ -648,6 +681,9 @@ int main(int argc, char** argv) {
         QStringLiteral("rounded-corners"),
         QStringLiteral("hover-entry-exit"),
         QStringLiteral("shadow-width-sweep"),
+#if !defined(SNOW_SHOT_SELECTION_RENDER_NO_OFFSETS)
+        QStringLiteral("shadow-offset-sweep"),
+#endif
         QStringLiteral("rounded-shadow-toggle"),
         QStringLiteral("background-opacity-sweep"),
         QStringLiteral("rounded-background-blur-sweep"),
@@ -740,6 +776,10 @@ int main(int argc, char** argv) {
         report.insert(QStringLiteral("outlineCacheRetainedBytes"),
                       renderer.selectionOutlineCacheBytes());
         report.insert(QStringLiteral("maskCacheRetainedBytes"), renderer.selectionMaskCacheBytes());
+#if !defined(SNOW_SHOT_SELECTION_RENDER_BASELINE)
+        report.insert(QStringLiteral("borderCacheRetainedBytes"),
+                      renderer.selectionBorderCacheBytes());
+#endif
         report.insert(QStringLiteral("backgroundCacheRetainedBytes"),
                       renderer.selectionBackgroundCacheBytes());
         report.insert(QStringLiteral("canvasWidth"), fixture.canvas->width());
@@ -935,6 +975,61 @@ int main(int argc, char** argv) {
     });
     QImage sparseContent(surfaceSize, QImage::Format_ARGB32_Premultiplied);
     sparseContent.fill(Qt::white);
+#if !defined(SNOW_SHOT_SELECTION_RENDER_NO_OFFSETS)
+    const auto previewRegion = [&](const ScreenshotRegionGeometry& region, QPoint offset,
+                                   ScreenshotSelectionBorderType type) {
+        ScreenshotSelectionVisualState state;
+        state.region = state.confirmedRegion = region;
+        state.bounds = region.boundingRect();
+        state.present = state.toolbarHovered = true;
+        state.borderType = type;
+        state.cornerRadius = type == ScreenshotSelectionBorderType::Border ? 8 : 16;
+        state.effectWidth = 16;
+        state.effectColor = shadowColor;
+        state.effectOffset = offset;
+        renderer.applySelectionState(state);
+    };
+    run(QStringLiteral("compound-shadow-offset-sweep"), [&](int index) {
+        previewRegion(compoundRegion, {1 + index % 15, 6}, ScreenshotSelectionBorderType::Shadow);
+    });
+    const ScreenshotRegionGeometry islands(manyRegions);
+    run(QStringLiteral("rounded-border-repaint"), [&](int) {
+        previewRegion(islands, {8, 6}, ScreenshotSelectionBorderType::Border);
+        canvas.update();
+    });
+    run(QStringLiteral("rounded-border-partial"), [&](int) {
+        previewRegion(islands, {8, 6}, ScreenshotSelectionBorderType::Border);
+        canvas.update(QRect(canvas.rect().center() - QPoint(12, 12), QSize(24, 24)));
+    });
+    ScreenshotResultStyle borderStyle;
+    borderStyle.borderType = ScreenshotSelectionBorderType::Border;
+    borderStyle.borderWidth = 16;
+    borderStyle.cornerRadius = 8;
+    borderStyle.borderOffset = {8, 6};
+    borderStyle.region = islands.translated(surfaceWidth / 2, surfaceHeight / 2);
+    run(QStringLiteral("rounded-border-export"), [&](int) {
+        if (ScreenshotResultCompositor::compose(sparseContent, borderStyle).isNull())
+            throw std::runtime_error("rounded border export failed");
+    });
+    run(QStringLiteral("shifted-border-8k-crop"), [&](int index) {
+        const QSize size(7680, 4320);
+        QPainterPath ellipse;
+        ellipse.addEllipse(QRectF(QPointF(), size));
+        auto style = borderStyle;
+        style.region = ScreenshotRegionGeometry::fromPath(ellipse, ScreenshotRegionType::Curve);
+        style.borderOffset = {1 + index % 15, 6};
+        const auto layout = ScreenshotResultCompositor::layoutForContent(size, style);
+        const QRect viewport(size.width() / 2 - 64, 0, 128, 128);
+        const auto tile =
+            viewport.intersected(layout.contentRect).translated(-layout.contentRect.topLeft());
+        QImage content(tile.size(), QImage::Format_ARGB32_Premultiplied);
+        content.fill(Qt::white);
+        if (ScreenshotResultCompositor::composeViewport(content, size, tile.topLeft(), style,
+                                                        viewport)
+                .isNull())
+            throw std::runtime_error("cropped border export failed");
+    });
+#endif
     ScreenshotResultStyle sparseStyle;
     sparseStyle.region =
         QRegion(QRect(40, 40, 120, 120)) +
@@ -951,6 +1046,14 @@ int main(int argc, char** argv) {
     densePath.addEllipse(QRectF(0, 0, surfaceSize.width(), surfaceSize.height()));
     denseStyle.region = ScreenshotRegionGeometry::fromPath(densePath, ScreenshotRegionType::Curve);
     denseStyle.shadowWidth = 16;
+#if !defined(SNOW_SHOT_SELECTION_RENDER_NO_OFFSETS)
+    run(QStringLiteral("shifted-dense-region-export"), [&](int index) {
+        auto style = denseStyle;
+        style.shadowOffset = {1 + index % 15, 6};
+        if (ScreenshotResultCompositor::compose(sparseContent, style).isNull())
+            throw std::runtime_error("shifted region export failed");
+    });
+#endif
     run(QStringLiteral("dense-region-export"), [&](int index) {
         denseStyle.shadowColor = (index & 1) ? QColor(0x33, 0x33, 0x33) : QColor(0x34, 0x33, 0x33);
         if (ScreenshotResultCompositor::compose(sparseContent, denseStyle).isNull())
@@ -1107,6 +1210,19 @@ int main(int argc, char** argv) {
                               widths[static_cast<std::size_t>(index) % widths.size()], shadowColor);
         renderer.setSelectionToolbarHovered(true);
     });
+#if !defined(SNOW_SHOT_SELECTION_RENDER_NO_OFFSETS)
+    run(QStringLiteral("shadow-offset-sweep"), [&](int index) {
+        ScreenshotSelectionVisualState state;
+        state.present = true;
+        state.bounds = baseSelection;
+        state.cornerRadius = 16;
+        state.effectWidth = 16;
+        state.effectColor = shadowColor;
+        state.effectOffset = QPoint((index * 13) % 129 - 64, (index * 17) % 129 - 64);
+        state.toolbarHovered = true;
+        renderer.applySelectionState(state);
+    });
+#endif
     run(QStringLiteral("rounded-shadow-toggle"), [&](int index) {
         renderer.setSelection(baseSelection, false, 18, (index & 1) ? 10 : 0, shadowColor);
         renderer.setSelectionToolbarHovered(true);

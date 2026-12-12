@@ -1,6 +1,7 @@
 #include "snowimagecodecbridge.h"
 #include "snowimageexportlimits.h"
 #include "snowimageimportoptions.h"
+#include "snowimagepngcrc_p.h"
 #include <snow/memory/pixel_buffer.h>
 
 #include <snow/image/codec.h>
@@ -910,22 +911,7 @@ std::uint32_t skinJpegOrientation(std::span<const std::byte> bytes, bool* metada
     return orientation;
 }
 
-std::uint32_t pngCrc(std::span<const std::byte> bytes) {
-    static constexpr auto table = [] {
-        std::array<std::uint32_t, 256> values{};
-        for (std::uint32_t index = 0; index < values.size(); ++index) {
-            std::uint32_t value = index;
-            for (int bit = 0; bit < 8; ++bit)
-                value = (value >> 1U) ^ ((value & 1U) != 0 ? 0xedb88320U : 0U);
-            values[index] = value;
-        }
-        return values;
-    }();
-    std::uint32_t value = 0xffffffffU;
-    for (const std::byte byte : bytes)
-        value = table[(value ^ std::to_integer<unsigned>(byte)) & 0xffU] ^ (value >> 8U);
-    return value ^ 0xffffffffU;
-}
+using snow_shot::image_codec::pngCrc;
 
 void appendBigEndian32(std::vector<std::byte>& bytes, std::uint32_t value) {
     for (const unsigned shift : {24U, 16U, 8U, 0U})

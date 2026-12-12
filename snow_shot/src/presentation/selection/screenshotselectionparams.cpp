@@ -19,6 +19,8 @@ ScreenshotResultStyle ScreenshotSelectionParams::resultStyle() const {
     style.borderType = borderType;
     style.borderWidth = borderWidth;
     style.borderColor = borderColor;
+    style.shadowOffset = shadowOffset;
+    style.borderOffset = borderOffset;
     style.backgroundOpacityPercent = backgroundOpacityPercent;
     style.backgroundBlurPercent = backgroundBlurPercent;
     if (region)
@@ -42,6 +44,8 @@ ScreenshotSelectionParams clampScreenshotSelectionParams(const ScreenshotSelecti
     result.layoutCompaction = result.layoutCompaction.normalized();
     result.backgroundOpacityPercent = std::clamp(result.backgroundOpacityPercent, 0, 100);
     result.backgroundBlurPercent = std::clamp(result.backgroundBlurPercent, 0, 100);
+    result.shadowOffset = clampedScreenshotSelectionOffset(result.shadowOffset);
+    result.borderOffset = clampedScreenshotSelectionOffset(result.borderOffset);
     result.radius = std::clamp(result.radius, 0, kScreenshotSelectionCornerRadiusMax);
     result.shadowWidth = std::clamp(result.shadowWidth, 0, kScreenshotSelectionShadowWidthMax);
     result.borderWidth = std::clamp(result.borderWidth, 0, kScreenshotSelectionShadowWidthMax);

@@ -345,6 +345,14 @@
             <translation>Border</translation>
         </message>
         <message>
+            <source>Border X-axis offset</source>
+            <translation>Border X-axis offset</translation>
+        </message>
+        <message>
+            <source>Border Y-axis offset</source>
+            <translation>Border Y-axis offset</translation>
+        </message>
+        <message>
             <source>Border color</source>
             <translation>Border color</translation>
         </message>
@@ -419,6 +427,14 @@
         <message>
             <source>Shadow</source>
             <translation>Shadow</translation>
+        </message>
+        <message>
+            <source>Shadow X-axis offset</source>
+            <translation>Shadow X-axis offset</translation>
+        </message>
+        <message>
+            <source>Shadow Y-axis offset</source>
+            <translation>Shadow Y-axis offset</translation>
         </message>
         <message>
             <source>Shadow color</source>

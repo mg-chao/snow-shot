@@ -467,12 +467,9 @@ void pinnedAppearanceSurvivesEditing() {
              .isEmpty(),
         "styled pin fixture has an annotation");
     PinnedWindowRecord record;
-    record.image = QImage(96, 64, QImage::Format_ARGB32_Premultiplied);
-    record.image.fill(QColor(20, 80, 160));
-    record.contentCanvasRect = QRectF(0, 0, 48, 32);
-    record.canvasSourceRect = record.contentCanvasRect;
-    record.initialWindowSize = QSize(48, 32);
-    record.nativeGeometry = QRect(0, 0, 96, 64);
+    QImage capture(96, 64, QImage::Format_ARGB32_Premultiplied);
+    capture.fill(QColor(20, 80, 160));
+    constexpr qreal scale = 2;
     record.canvasSession = runtime.serializeDocumentSession();
     record.originalFileName = QStringLiteral("styled-pin.png");
     const auto preparation = captureScreenshotPinnedRenderPreparation();
@@ -484,8 +481,6 @@ void pinnedAppearanceSurvivesEditing() {
             style.shadowWidth = 3;
             style.shadowColor = QColor(0, 0, 0, 180);
         } else {
-            // Persisted and live styles use canvas units, even when the image
-            // has two source pixels per canvas unit.
             style.region = QRegion(0, 0, 48, 32).subtracted(QRect(16, 10, 9, 8));
             if (variant == 3) {
                 style.borderType = ScreenshotSelectionBorderType::Border;
@@ -493,13 +488,15 @@ void pinnedAppearanceSurvivesEditing() {
                 style.shadowWidth = 11;
             }
         }
-        record.resultStyle = encodeScreenshotResultStyle(style);
-        const auto pixels = record.image.size();
-        const qreal scale = pixels.width() / record.contentCanvasRect.width();
-        const auto expectedStyle = ScreenshotResultCompositor::scaledStyle(style, scale);
-        const auto content = runtime.renderToImage(record.contentCanvasRect, pixels,
-                                                   {{record.image, record.contentCanvasRect}});
-        const auto expected = ScreenshotResultCompositor::compose(content, expectedStyle);
+        const auto scaled = ScreenshotResultCompositor::scaledStyle(style, scale);
+        const auto layout = ScreenshotResultCompositor::layoutForContent(capture.size(), scaled);
+        record.image = ScreenshotResultCompositor::compose(capture, scaled);
+        record.canvasSourceRect = record.contentCanvasRect = record.surfaceCanvasRect = QRectF(
+            QPointF(layout.outputRect.topLeft()) / scale, QSizeF(record.image.size()) / scale);
+        record.initialWindowSize = record.contentCanvasRect.size().toSize();
+        record.nativeGeometry = record.image.rect();
+        const auto expected = runtime.renderToImage(record.contentCanvasRect, record.image.size(),
+                                                    {{record.image, record.contentCanvasRect}});
         const auto flattened = readImageEditingPinned(record, preparation);
         require(flattened.error.isEmpty(), "closed styled pin renders before editing import");
         require(flattened.flattened && flattened.canvasSession.isEmpty() &&
@@ -511,22 +508,24 @@ void pinnedAppearanceSurvivesEditing() {
         requirePixels(exportSource(flattened), expected,
                       "styled pin editor export does not duplicate annotations or effects");
         if (variant >= 2) {
-            const int padding = expectedStyle.effectWidth();
+            const int padding = scaled.effectWidth();
             require(flattened.image
                             .pixelColor(qRound(20 * scale) + padding, qRound(14 * scale) + padding)
                             .alpha() == 0,
                     "excluded pin pixels remain excluded when opening the editor");
         }
     }
-    record.resultStyle.clear();
+    record.image = capture;
+    record.canvasSourceRect = record.contentCanvasRect = record.surfaceCanvasRect =
+        QRectF(0, 0, 48, 32);
     const auto plain = readImageEditingPinned(record, preparation);
     require(!plain.resultStyle && !imageEditingCompositeSource(plain).isValid() &&
                 plain.canvasSession.isEmpty() && plain.flattened,
             "plain pin annotations also become the independent editor's rendered base");
-    record.resultStyle = QByteArrayLiteral("invalid style");
+    record.image = {};
     const auto invalid = readImageEditingPinned(record, preparation);
     require(invalid.image.isNull() && !invalid.error.isEmpty(),
-            "invalid pin appearance never falls back to raw donor pixels");
+            "a missing composed pin image cannot be replaced by its drawing session");
 }
 
 void pinnedRasterPreparationUsesExpandedGeometry() {
@@ -567,9 +566,8 @@ void pinnedRasterPreparationUsesExpandedGeometry() {
     record.thumbnailMode = false;
     record.cropRect = QRectF(10.25, 11.5, 30.5, 20.25);
     record.scalePercent = 137;
-    const auto baseline =
-        screenshotPinnedScaleReferenceSize(record.initialWindowSize, {}, 0, record.cropRect,
-                                           record.image.size(), record.canvasSourceRect, {});
+    const auto baseline = screenshotPinnedScaleReferenceSize(record.initialWindowSize, {}, 0,
+                                                             record.cropRect, record.image.size());
     record.nativeGeometry.setSize(
         QSize(qRound(baseline.width() * 1.37), qRound(baseline.height() * 1.37)));
     require(screenshotPinnedRestoredScalePercent(baseline, record.nativeGeometry.size(), 137,
@@ -684,7 +682,8 @@ void pinnedHighDepthTransformsReserveNativeWorkingImages() {
                   "admitted high-depth transforms preserve their normalized rendered pixels");
 }
 
-ScreenshotResultStyle pinnedCropAppearance(int variant, QSize size) {
+QImage composedCropFixture(const QImage& image, int variant) {
+    const auto size = image.size();
     ScreenshotResultStyle style;
     if (variant == 0)
         style.cornerRadius = 6;
@@ -698,23 +697,24 @@ ScreenshotResultStyle pinnedCropAppearance(int variant, QSize size) {
     } else {
         style.region = QRegion(QRect(QPoint(), size))
                            .subtracted(QRect(size.width() / 4, size.height() / 4, size.width() / 2,
-                                             size.height() / 3));
+                                             size.height() / 2));
     }
-    return style;
+    // Keep the same final image dimensions across all four appearances.
+    const int inset = style.effectWidth();
+    return ScreenshotResultCompositor::compose(
+        image.copy(image.rect().adjusted(inset, inset, -inset, -inset)), style);
 }
 
-void setPinnedCropGeometry(PinnedWindowRecord& record, const ScreenshotResultStyle& style,
-                           double zoom) {
-    record.resultStyle = encodeScreenshotResultStyle(style);
+void setPinnedCropGeometry(PinnedWindowRecord& record, double zoom) {
     record.scalePercent = zoom;
     const auto baseline = screenshotPinnedScaleReferenceSize(
         record.initialWindowSize, record.exactInitialWindowSize, record.quarterTurns,
-        record.cropRect, record.image.size(), record.canvasSourceRect, style);
+        record.cropRect, record.image.size());
     record.nativeGeometry = QRect(QPoint(), QSize(qRound(baseline.width() * zoom / 100),
                                                   qRound(baseline.height() * zoom / 100)));
 }
 
-void pinnedStyledCropsReserveTheirFullRenderingWorkingSet() {
+void composedPinCropsUseBoundedRenderingMemory() {
     PinnedWindowRecord record;
     record.image = QImage(120, 90, QImage::Format_ARGB32_Premultiplied);
     record.image.fill(QColor(20, 80, 160));
@@ -729,7 +729,7 @@ void pinnedStyledCropsReserveTheirFullRenderingWorkingSet() {
         requested = std::max(requested, bytes);
         return bytes <= capacity;
     };
-    setPinnedCropGeometry(record, {}, 1000);
+    setPinnedCropGeometry(record, 1000);
     const auto plain = readScreenshotPinnedImageSnapshot(record, preparation, {}, allocate);
     require(plain.error.isEmpty() && plain.source.isValid() && requested <= capacity &&
                 !plain.outputSize.isEmpty() &&
@@ -741,19 +741,19 @@ void pinnedStyledCropsReserveTheirFullRenderingWorkingSet() {
     requirePixels(exportPixels(plain.source), plainPixels.image,
                   "admitted plain crop snapshots retain their exact bounded rendering");
 
+    const auto capture = record.image;
     for (int variant = 0; variant < 4; ++variant) {
-        setPinnedCropGeometry(
-            record, pinnedCropAppearance(variant, record.contentCanvasRect.size().toSize()), 1000);
+        record.image = composedCropFixture(capture, variant);
         requested = 0;
-        const auto rejected = readScreenshotPinnedImageSnapshot(record, preparation, {}, allocate);
-        require(requested > capacity && !rejected.source.isValid() && !rejected.error.isEmpty(),
-                "styled crop snapshots reject full-size intermediates before publishing a source");
-        requested = 0;
-        const auto rejectedPixels =
-            renderScreenshotPinnedImageRecord(record, preparation, {}, allocate);
-        require(requested > capacity && !rejectedPixels.succeeded() &&
-                    rejectedPixels.image.isNull() && !rejectedPixels.error.isEmpty(),
-                "stored styled crop workers reject the same oversized rendering working set");
+        const auto snapshot = readScreenshotPinnedImageSnapshot(record, preparation, {}, allocate);
+        require(snapshot.error.isEmpty() && snapshot.source.isValid() && requested <= capacity &&
+                    snapshot.outputSize == plain.outputSize,
+                "baked effects do not require a full-size intermediate for a tiny crop");
+        const auto rendered = renderScreenshotPinnedImageRecord(record, preparation, {}, allocate);
+        require(rendered.succeeded() && requested <= capacity,
+                "composed pin crops render within the same bounded budget");
+        requirePixels(exportPixels(snapshot.source), rendered.image,
+                      "both crop paths preserve the composed pixels");
     }
 
     int allocations = 0;
@@ -800,19 +800,21 @@ void pinnedStyledCropsMatchFullRenderingWithTheirOriginalCoordinates() {
     record.opacityPercent = 62;
     record.canvasSession = drawing.serializeDocumentSession();
     const auto preparation = captureScreenshotPinnedRenderPreparation();
-    const QImage oriented = ScreenshotResultCompositor::normalizeImage(
-        snowCanvasTransformImage(record.image, record.imageTransform, Qt::SmoothTransformation));
+    const auto capture = record.image;
+    const auto orientedSize = capture.size().transposed();
     QTransform pixelsToCanvas;
     pixelsToCanvas.translate(record.contentCanvasRect.left(), record.contentCanvasRect.top());
-    pixelsToCanvas.scale(record.contentCanvasRect.width() / oriented.width(),
-                         record.contentCanvasRect.height() / oriented.height());
+    pixelsToCanvas.scale(record.contentCanvasRect.width() / orientedSize.width(),
+                         record.contentCanvasRect.height() / orientedSize.height());
     const QTransform orientation =
         QImage::trueMatrix(record.imageTransform, record.image.width(), record.image.height());
     const auto visible = (orientation * pixelsToCanvas).mapRect(*record.cropRect);
     constexpr qint64 capacity = 4 * 1024 * 1024;
     for (int variant = 0; variant < 4; ++variant) {
-        const auto style = pinnedCropAppearance(variant, record.contentCanvasRect.size().toSize());
-        setPinnedCropGeometry(record, style, 175);
+        record.image = composedCropFixture(capture, variant);
+        setPinnedCropGeometry(record, 175);
+        const auto oriented = ScreenshotResultCompositor::normalizeImage(snowCanvasTransformImage(
+            record.image, record.imageTransform, Qt::SmoothTransformation));
         const qreal scale =
             screenshotPinnedRenderScale(175, oriented.size(), record.contentCanvasRect);
         const QSize pixels(qRound(record.contentCanvasRect.width() * scale),
@@ -822,16 +824,13 @@ void pinnedStyledCropsMatchFullRenderingWithTheirOriginalCoordinates() {
         full.backgroundImage = oriented;
         full.backgroundCanvasRect = record.contentCanvasRect;
         full.contentPixelSize = pixels;
-        full.resultStyle = ScreenshotResultCompositor::scaledStyle(style, scale);
         full.outputOpacity = record.opacityPercent / 100.0;
         const auto rendered = renderScreenshotPinnedViewport(full);
-        const auto layout = ScreenshotResultCompositor::layoutForContent(pixels, full.resultStyle);
         const qreal sx = pixels.width() / record.contentCanvasRect.width();
         const qreal sy = pixels.height() / record.contentCanvasRect.height();
-        const QRect crop(
-            qRound((visible.x() - record.contentCanvasRect.x()) * sx) - layout.outputRect.x(),
-            qRound((visible.y() - record.contentCanvasRect.y()) * sy) - layout.outputRect.y(),
-            qRound(visible.width() * sx), qRound(visible.height() * sy));
+        const QRect crop(qRound((visible.x() - record.contentCanvasRect.x()) * sx),
+                         qRound((visible.y() - record.contentCanvasRect.y()) * sy),
+                         qRound(visible.width() * sx), qRound(visible.height() * sy));
         require(!rendered.isNull() && rendered.rect().contains(crop),
                 "the styled crop reference remains inside its full rendered image");
         const auto expected = rendered.copy(crop);
@@ -965,7 +964,7 @@ void runImageEditingSourceTests() {
     pinnedRasterPreparationUsesExpandedGeometry();
     pinnedRenderPlansRejectOverflowAndInvalidGeometry();
     pinnedHighDepthTransformsReserveNativeWorkingImages();
-    pinnedStyledCropsReserveTheirFullRenderingWorkingSet();
+    composedPinCropsUseBoundedRenderingMemory();
     pinnedStyledCropsMatchFullRenderingWithTheirOriginalCoordinates();
     pinnedRecognitionUsesSavedImageVisibility();
     pinnedTextUsesCapturedRenderingInputs();
