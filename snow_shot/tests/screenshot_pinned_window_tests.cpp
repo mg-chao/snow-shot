@@ -3244,14 +3244,20 @@ void pinnedRecognitionCopyPreservesSelection() {
     session->activate(Mode::Table);
     auto* tableView = window.findChild<QTableView*>(QStringLiteral("snowShotRecognizedTable"));
     require(tableView && tableView->isVisible(), "cached table recognition is visible");
-    tableView->selectionModel()->select(tableView->model()->index(0, 1),
-                                        QItemSelectionModel::ClearAndSelect);
-    verifyCopy(window, *tableView, QStringLiteral("Second"), true);
-    tableView->selectionModel()->select(tableView->model()->index(0, 2),
-                                        QItemSelectionModel::ClearAndSelect);
-    verifyCopy(window, *tableView, QString(), true);
+    const auto fullTable = QStringLiteral("First\tSecond\t");
+    const auto verifyCellCopy = [&](int column, const QString& expected) {
+        tableView->selectionModel()->select(tableView->model()->index(0, column),
+                                            QItemSelectionModel::ClearAndSelect);
+        verifyCopy(window, *tableView, fullTable, true);
+        require(session->copyToClipboard(ScreenshotRecognitionCopy::TableSelection) &&
+                    QApplication::clipboard()->text() == expected &&
+                    QApplication::clipboard()->mimeData()->hasHtml(),
+                "copying the full table preserves the range for Copy selected cells");
+    };
+    verifyCellCopy(1, QStringLiteral("Second"));
+    verifyCellCopy(2, QString());
     tableView->clearSelection();
-    verifyCopy(window, *tableView, QStringLiteral("First\tSecond\t"), true);
+    verifyCopy(window, *tableView, fullTable, true);
 
     session->activate(Mode::Latex);
     auto* editor = window.findChild<QTextEdit*>(QStringLiteral("screenshotOcrEditor"));
