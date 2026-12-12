@@ -241,18 +241,20 @@ int main(int argc, char** argv) try {
          }});
     require(client.startRefreshWithDisplays(1, {}, displays), "local client refresh rejected");
     wait(clientRefreshed);
-    const auto submitLocal = [&](quint64 request, quint64 epoch = 1) {
+    quint64 clientRequest = 0;
+    const auto submit = [&](quint64 epoch, ScreenshotSelectorHitTestMode targetMode =
+                                               ScreenshotSelectorHitTestMode::WindowSubElement) {
         clientDelivered = false;
-        require(client.startHitTest(epoch, request, request, QPoint(query.x, query.y),
-                                    ScreenshotSelectorHitTestMode::WindowSubElement,
-                                    query.display_id),
-                "local client query rejected");
+        ++clientRequest;
+        require(client.startHitTest(epoch, clientRequest, clientRequest, QPoint(query.x, query.y),
+                                    targetMode, query.display_id),
+                "client query rejected");
     };
-    submitLocal(1);
+    submit(1);
     wait(clientDelivered);
     require(clientResult.rects == local.rects && !clientResult.canRefine,
             "service client must complete own-window results with local controls");
-    submitLocal(2);
+    submit(1);
     clientRefreshed = false;
     require(client.startRefreshWithDisplays(2, {}, displays),
             "local client second refresh rejected");
@@ -260,25 +262,28 @@ int main(int argc, char** argv) try {
     require(clientResult.rects.size() <= 1,
             "new refresh epochs must not enrich results from the previous snapshot");
     wait(clientRefreshed);
-    submitLocal(3, 2);
+    submit(2);
     require(client.releaseCache(), "local client cache release failed");
     wait(clientDelivered);
     require(clientResult.rects.size() <= 1,
             "released client must not enrich pending worker results with local controls");
-    client.destroyService();
 
     // Direct AppKit controls use the same local path, without a Qt widget interface.
-    NSPanel* panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(100, 100, 300, 180)
-                                                styleMask:NSWindowStyleMaskTitled
-                                                  backing:NSBackingStoreBuffered
-                                                    defer:NO];
+    const qreal desktopTop = NSMaxY(NSScreen.screens.firstObject.frame);
+    NSPanel* panel = [[NSPanel alloc]
+        initWithContentRect:NSMakeRect(logical.x() - 150, desktopTop - logical.y() - 90, 300, 180)
+                  styleMask:NSWindowStyleMaskTitled
+                    backing:NSBackingStoreBuffered
+                      defer:NO];
     panel.releasedWhenClosed = NO;
     panel.animationBehavior = NSWindowAnimationBehaviorNone;
+    panel.level = NSFloatingWindowLevel;
+    panel.hidesOnDeactivate = YES;
     NSButton* button = [NSButton buttonWithTitle:@"Local selection fixture" target:nil action:nil];
     button.frame = NSMakeRect(30, 50, 180, 32);
     [panel.contentView addSubview:button];
     [panel orderFront:nil];
-    const qreal desktopTop = NSMaxY(NSScreen.screens.firstObject.frame);
+    QApplication::processEvents();
     const QRectF buttonFrame = snow_shot::platform::detail::selectorLocalDesktopFrame(
         button.accessibilityFrame, desktopTop);
     const auto* panelDisplay = &displays.front();
@@ -300,8 +305,45 @@ int main(int argc, char** argv) try {
     snow_shot::platform::detail::resolveSelectorLocalElements(local, displays);
     require(local.rects.size() > 1 && local.rects.front() == buttonPixels,
             "GUI-thread local selection must reach native AppKit controls");
+    // #2975: the screenshot still contains the popover when focus loss dismisses it.
+    // Hide it immediately after submission, before the worker's refresh acknowledgement.
+    const auto popupId = static_cast<uintptr_t>(panel.windowNumber);
+    // WindowServer may process the orderFront/orderOut requests after AppKit returns.
+    const auto waitForTarget = [&](uintptr_t expected) {
+        exposure.restart();
+        while (exposure.elapsed() < 5000) {
+            QApplication::processEvents();
+            if (snow_shot::platform::detail::selectorWindowAtDesktopPoint(logical, {}) == expected)
+                return true;
+            QThread::msleep(1);
+        }
+        return false;
+    };
+    require(waitForTarget(popupId), "panel must cover the underlying text field before capture");
+    clientRefreshed = false;
+    require(client.startRefreshWithDisplays(3, {}, displays), "panel refresh rejected");
+    [panel orderOut:nil];
+    wait(clientRefreshed);
+    require(waitForTarget(*fixtureWindowId),
+            "the live mouse hit must now reach the underlying text field");
+    for (const auto targetMode :
+         {ScreenshotSelectorHitTestMode::Window, ScreenshotSelectorHitTestMode::WindowSubElement}) {
+        submit(3, targetMode);
+        wait(clientDelivered);
+        require(clientResult.ok && clientResult.nativeWindowId == popupId &&
+                    clientResult.rects == QVector<QRectF>{local.rects.back()} &&
+                    !clientResult.canRefine,
+                "dismissed panel must keep its frozen bounds without underlying controls");
+    }
     [panel close];
     [panel release];
+    clientRefreshed = false;
+    require(client.startRefresh(4, {}), "post-dismissal refresh rejected");
+    wait(clientRefreshed);
+    submit(4);
+    wait(clientDelivered);
+    require(clientResult.nativeWindowId == *fixtureWindowId && clientResult.rects.size() > 1,
+            "the next capture must drop the dismissed panel and restore the underlying controls");
 
     state.delivered = false;
     require(snow_ui_selector_service_refine(service.get(), &query),
@@ -382,22 +424,14 @@ int main(int argc, char** argv) try {
     QApplication::processEvents();
     const auto clickThroughId = snow_shot::platform::captureWindowId(&clickThrough);
     require(clickThroughId.has_value(), "click-through surface must expose a CGWindowID");
-    resolveWindow();
-    require(query.window_id != *clickThroughId,
-            "native mouse hit must bypass a full-screen click-through surface");
-    state.refreshed = false;
-    state.delivered = false;
-    query.epoch++;
-    query.request_id++;
-    require(snow_ui_selector_service_refresh(service.get(), query.epoch,
-                                             SNOW_UI_SELECTOR_BACKEND_ACCESSIBILITY, nullptr, 0),
-            "click-through refresh rejected");
-    wait(state.refreshed);
-    require(snow_ui_selector_service_query(service.get(), &query),
-            "click-through AX query rejected");
-    wait(state.delivered);
-    require(state.ok && state.reason == SNOW_UI_SELECTOR_COMPLETE && state.rects.size() > 1 &&
-                state.rects.front().left == child.left && state.rects.front().right == child.right,
+    clientRefreshed = false;
+    require(client.startRefreshWithDisplays(5, {}, displays), "click-through refresh rejected");
+    wait(clientRefreshed);
+    submit(5);
+    wait(clientDelivered);
+    require(clientResult.ok && clientResult.nativeWindowId == foreignWindowId &&
+                clientResult.rects.size() > 1 && clientResult.rects.front().left() == child.left &&
+                clientResult.rects.front().right() == child.right,
             "click-through surface must preserve underlying element selection");
 
     QWidget overlay(nullptr, Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
@@ -406,27 +440,21 @@ int main(int argc, char** argv) try {
     QApplication::processEvents();
     const auto overlayId = snow_shot::platform::captureWindowId(&overlay);
     require(overlayId.has_value(), "overlay must expose a CGWindowID");
-    const uintptr_t excluded = *overlayId;
-    resolveWindow({&excluded, 1});
-    state.refreshed = false;
-    state.delivered = false;
-    query.epoch++;
-    query.request_id++;
-    query.mode = SNOW_UI_SELECTOR_HIT_TEST_MODE_WINDOW;
-    require(snow_ui_selector_service_refresh(service.get(), query.epoch,
-                                             SNOW_UI_SELECTOR_BACKEND_ACCESSIBILITY, &excluded, 1),
+    clientRefreshed = false;
+    require(client.startRefreshWithDisplays(6, {*overlayId}, displays),
             "exclusion refresh rejected");
-    wait(state.refreshed);
-    require(snow_ui_selector_service_query(service.get(), &query),
-            "excluded-overlay query rejected");
-    wait(state.delivered);
-    require(query.window_id == foreignWindowId && state.ok && state.rects.size() == 1 &&
-                state.rects.front().left == windowRect.left &&
-                state.rects.front().top == windowRect.top,
+    wait(clientRefreshed);
+    submit(6, ScreenshotSelectorHitTestMode::Window);
+    wait(clientDelivered);
+    require(clientResult.ok && clientResult.nativeWindowId == foreignWindowId &&
+                clientResult.rects.size() == 1 &&
+                clientResult.rects.front().left() == windowRect.left &&
+                clientResult.rects.front().top() == windowRect.top,
             "excluded overlay must not replace the selected window");
+    client.destroyService();
     service.reset();
     std::cout << "Local Qt/AppKit selection, worker safety, foreign AX ancestry, Retina geometry, "
-                 "click-through surfaces, and overlay exclusion passed\n";
+                 "dismissed popups, click-through surfaces, and overlay exclusion passed\n";
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

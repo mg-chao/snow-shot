@@ -163,6 +163,20 @@ pub(crate) struct WindowInfo {
     pub pid: i32,
     pub bounds: Rect,
 }
+impl WindowInfo {
+    // A window center can lie outside the desktop or in a gap between displays.
+    // Probe the largest on-screen portion, retaining the original bounds for AX.
+    pub(super) fn sample_point(&self, displays: &[DisplayInfo]) -> Option<(f64, f64)> {
+        let visible = displays
+            .iter()
+            .filter_map(|display| self.bounds.intersect(display.bounds))
+            .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))?;
+        Some((
+            visible.x + visible.width / 2.,
+            visible.y + visible.height / 2.,
+        ))
+    }
+}
 pub(crate) fn visible_window(
     id: usize,
     pid: i32,

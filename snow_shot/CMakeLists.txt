@@ -4025,6 +4025,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_ui_selector_service_refine
         snow_ui_selector_service_refresh
         snow_ui_selector_service_refresh_with_displays
+        snow_ui_selector_service_refresh_macos
         snow_ui_selector_service_release_cache)
     target_include_directories(snow-shot-window-element-api-tests PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src/image"

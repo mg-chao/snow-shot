@@ -15,6 +15,19 @@ pub(crate) use geometry::{DisplayInfo, WindowInfo};
 pub use native::accessibility_permission;
 use std::marker::PhantomData;
 
+impl WindowSnapshot {
+    /// Freeze mouse eligibility on the UI thread. The callback returns the first
+    /// mouse hit at a Quartz desktop point below the given window ID (zero starts
+    /// at the front). A stale predecessor can trigger retries below known covers.
+    pub fn capture_with_mouse_hit(
+        excluded: &[usize],
+        displays: Option<&[crate::DisplayGeometry]>,
+        mut mouse_hit: impl FnMut(f64, f64, usize) -> usize,
+    ) -> SelectorResult<Self> {
+        native::snapshot_with_displays(excluded, displays, Some(&mut mouse_hit))
+    }
+}
+
 pub struct ElementRegionService {
     snapshot: WindowSnapshot,
     owns_session: bool,
@@ -38,11 +51,17 @@ impl ElementRegionService {
         excluded: &[usize],
         displays: Option<&[crate::DisplayGeometry]>,
     ) -> SelectorResult<Self> {
-        Ok(Self {
-            snapshot: native::snapshot_with_displays(excluded, displays)?,
+        Ok(Self::with_owned_snapshot(native::snapshot_with_displays(
+            excluded, displays, None,
+        )?))
+    }
+    /// Adopt a newly captured snapshot on the foreground worker, which owns the AX session.
+    pub fn with_owned_snapshot(snapshot: WindowSnapshot) -> Self {
+        Self {
+            snapshot,
             owns_session: true,
             _thread_bound: PhantomData,
-        })
+        }
     }
     pub fn backend(&self) -> AccessibilityBackend {
         AccessibilityBackend::Accessibility
@@ -58,13 +77,15 @@ impl ElementRegionService {
         excluded: &[usize],
         displays: Option<&[crate::DisplayGeometry]>,
     ) -> SelectorResult<()> {
-        let mut snapshot = native::snapshot_with_displays(excluded, displays)?;
+        self.refresh_snapshot(native::snapshot_with_displays(excluded, displays, None)?);
+        Ok(())
+    }
+    pub fn refresh_snapshot(&mut self, mut snapshot: WindowSnapshot) {
         if self.owns_session && !self.snapshot.activation.closed() {
             snapshot.activation = self.snapshot.activation.clone();
         }
         self.snapshot = snapshot;
         self.owns_session = true;
-        Ok(())
     }
     pub fn release_cache(&mut self) {
         if self.owns_session {
@@ -84,12 +105,22 @@ impl ElementRegionService {
     }
     pub fn query(
         &mut self,
-        point: Point,
+        mut point: Point,
         mode: HitTestMode,
         control: &QueryControl<'_>,
         progress: &mut dyn FnMut(&[ElementRect]),
     ) -> SelectorResult<QueryResult> {
-        let Some((display, position)) = geometry::query_position(&self.snapshot.displays, point)
+        self.query_with_target(&mut point, mode, control, progress)
+    }
+    /// Return the frozen window identity alongside the path for local AX and refinement.
+    pub fn query_with_target(
+        &mut self,
+        point: &mut Point,
+        mode: HitTestMode,
+        control: &QueryControl<'_>,
+        progress: &mut dyn FnMut(&[ElementRect]),
+    ) -> SelectorResult<QueryResult> {
+        let Some((display, position)) = geometry::query_position(&self.snapshot.displays, *point)
         else {
             return Ok(QueryResult {
                 path: None,
@@ -99,6 +130,7 @@ impl ElementRegionService {
         let Some(window) = self.snapshot.windows.iter().find(|w| {
             w.id != 0 && point.window_id.is_none_or(|id| w.id == id) && w.bounds.contains(position)
         }) else {
+            point.window_id = Some(0);
             // Desktop gaps and the excluded Dock surface still offer a selection:
             // use the queried display, not the union of a mixed-scale desktop.
             return Ok(QueryResult {
@@ -108,6 +140,7 @@ impl ElementRegionService {
                 reason: StopReason::Complete,
             });
         };
+        point.window_id = Some(window.id);
         let Some(bounds) = window
             .bounds
             .intersect(display.bounds)

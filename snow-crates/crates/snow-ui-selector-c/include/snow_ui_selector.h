@@ -40,9 +40,9 @@ typedef struct SnowUiSelectorQuery {
     SnowUiSelectorHitTestMode mode;
     /* CGDirectDisplayID on macOS; zero selects the first matching display. Ignored on Windows. */
     uint32_t display_id;
-    /* macOS UI-thread mouse hit, preserved for refinement. When window_hit_tested is 1,
-       window_id=0 means desktop. Only matching snapshot windows may be selected.
-       Set window_hit_tested=0 for rectangle-based selection. Ignored on Windows. */
+    /* On macOS leave window_hit_tested=0 to resolve in frozen front-to-back order.
+       The initial event returns the resolved ID (zero for desktop) for refinement.
+       An explicit ID must match a snapshot window at this point. Ignored on Windows. */
     uintptr_t window_id;
     uint8_t window_hit_tested;
 } SnowUiSelectorQuery;
@@ -78,6 +78,17 @@ uint8_t snow_ui_selector_service_refresh_with_displays(SnowUiSelectorService*, u
                                                        SnowUiSelectorBackend, const uintptr_t*,
                                                        size_t, const SnowUiSelectorDisplay*,
                                                        size_t);
+#ifdef __APPLE__
+/* Call on the UI thread before showing overlays. mouse_hit synchronously returns the
+   first window at a Quartz desktop point below the supplied ID (zero starts at the
+   front). A stale predecessor can trigger retries below known covering windows.
+   Neither the callback nor its context is retained. Do not re-enter the service. */
+typedef uintptr_t (*SnowUiSelectorMouseHit)(double x, double y, uintptr_t above, void* context);
+uint8_t snow_ui_selector_service_refresh_macos(SnowUiSelectorService*, uint64_t epoch,
+                                               const uintptr_t*, size_t,
+                                               const SnowUiSelectorDisplay*, size_t,
+                                               SnowUiSelectorMouseHit mouse_hit, void* context);
+#endif
 uint8_t snow_ui_selector_service_query(SnowUiSelectorService*, const SnowUiSelectorQuery*);
 uint8_t snow_ui_selector_service_refine(SnowUiSelectorService*, const SnowUiSelectorQuery*);
 /* Pass prompt=1 only for an explicit user action. This never prompts when prompt=0. */

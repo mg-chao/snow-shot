@@ -29,7 +29,7 @@ impl WorkerService for FakeService {
     fn release(&mut self) {}
     fn query(
         &mut self,
-        _: Point,
+        _: &mut Point,
         _: HitTestMode,
         _: &QueryControl<'_>,
         _: &mut dyn FnMut(&[snow_ui_selector::ElementRect]),
@@ -267,10 +267,12 @@ fn foreground_queue_coalesces_refreshes_and_queries_with_terminal_delivery() {
     };
     assert!(queue.submit(
         ForegroundCommand::Refresh {
-            displays: None,
             epoch: 1,
-            backend: SnowUiSelectorBackend::Uia,
-            excluded: vec![],
+            source: RefreshSource::Enumerate {
+                backend: SnowUiSelectorBackend::Uia,
+                excluded: vec![],
+                displays: None,
+            },
             revision: 1
         },
         &shared
@@ -290,10 +292,12 @@ fn foreground_queue_coalesces_refreshes_and_queries_with_terminal_delivery() {
     assert_eq!(queue.pending.lock().unwrap().len(), 2);
     assert!(queue.submit(
         ForegroundCommand::Refresh {
-            displays: None,
             epoch: 2,
-            backend: SnowUiSelectorBackend::Accessibility,
-            excluded: vec![],
+            source: RefreshSource::Enumerate {
+                backend: SnowUiSelectorBackend::Accessibility,
+                excluded: vec![],
+                displays: None,
+            },
             revision: 2
         },
         &shared
@@ -333,7 +337,7 @@ fn refinement_rebuilds_when_a_snapshot_is_replaced_with_the_same_epoch() {
         fn release(&mut self) {}
         fn query(
             &mut self,
-            _: Point,
+            _: &mut Point,
             _: HitTestMode,
             _: &QueryControl<'_>,
             _: &mut dyn FnMut(&[snow_ui_selector::ElementRect]),
@@ -437,7 +441,7 @@ impl WorkerService for LayoutService {
     fn release(&mut self) {}
     fn query(
         &mut self,
-        _: Point,
+        _: &mut Point,
         _: HitTestMode,
         _: &QueryControl<'_>,
         _: &mut dyn FnMut(&[snow_ui_selector::ElementRect]),
@@ -498,11 +502,21 @@ fn supplied_display_geometry_reaches_creation_and_refresh() {
 }
 
 #[test]
-fn native_window_hit_reaches_foreground_and_refinement_workers() {
-    struct HitService;
+fn native_window_hit_round_trips_through_initial_callback_and_refinement() {
+    // (submitted target, resolved target). Some(0) is a confirmed desktop hit.
+    const CASES: [(Option<usize>, Option<usize>); 5] = [
+        (None, Some(7)),
+        (None, Some(0)),
+        (None, None),
+        (Some(7), Some(7)),
+        (Some(0), Some(0)),
+    ];
+    struct HitService {
+        refinement: bool,
+    }
     impl WorkerService for HitService {
         fn create(_: AccessibilityBackend, _: &[usize]) -> SelectorResult<Self> {
-            Ok(Self)
+            Ok(Self { refinement: false })
         }
         fn backend(&self) -> AccessibilityBackend {
             AccessibilityBackend::Accessibility
@@ -514,23 +528,37 @@ fn native_window_hit_reaches_foreground_and_refinement_workers() {
             Some(WindowSnapshot::default())
         }
         fn from_snapshot(_: &WindowSnapshot) -> SelectorResult<Self> {
-            Ok(Self)
+            Ok(Self { refinement: true })
         }
         fn release(&mut self) {}
         fn query(
             &mut self,
-            point: Point,
+            point: &mut Point,
             _: HitTestMode,
             _: &QueryControl<'_>,
             _: &mut dyn FnMut(&[snow_ui_selector::ElementRect]),
         ) -> SelectorResult<QueryResult> {
-            assert_eq!(point.window_id, usize::try_from(point.x).ok());
+            let (submitted, resolved) = CASES[point.x as usize];
+            if self.refinement {
+                assert_eq!(point.window_id, resolved);
+            } else {
+                assert_eq!(point.window_id, submitted);
+                point.window_id = resolved;
+            }
             Ok(empty(StopReason::Complete))
         }
     }
-    let (sender, events) = mpsc::channel::<Delivery>();
+    type HitEvent = (SnowUiSelectorPhase, StopReason, SnowUiSelectorQuery);
+    unsafe extern "C" fn record_hit(event: *const SnowUiSelectorEvent, context: *mut c_void) {
+        let event = unsafe { &*event };
+        let sender = unsafe { &*context.cast::<mpsc::Sender<HitEvent>>() };
+        let _ = sender.send((event.phase, event.reason, event.query));
+    }
+    // The foreground queue processes the refresh before its first query.
+    extern "C" fn refreshed(_: u64, _: u8, _: *mut c_void) {}
+    let (sender, events) = mpsc::channel::<HitEvent>();
     let context = Box::into_raw(Box::new(sender));
-    let service = start_service::<HitService>(Some(event), Some(refresh), context.cast());
+    let service = start_service::<HitService>(Some(record_hit), Some(refreshed), context.cast());
     unsafe {
         assert_eq!(
             snow_ui_selector_service_refresh(
@@ -542,37 +570,33 @@ fn native_window_hit_reaches_foreground_and_refinement_workers() {
             ),
             1
         );
-        assert_eq!(receive(&events), Delivery::Refresh(1));
-        for (request_id, x) in [(1, 7), (2, 0), (3, -1)] {
+        for (index, (submitted, resolved)) in CASES.into_iter().enumerate() {
             let query = SnowUiSelectorQuery {
                 epoch: 1,
-                request_id,
+                request_id: index as u64 + 1,
                 generation: 1,
-                x,
+                x: index as i32,
                 y: 5,
                 mode: SnowUiSelectorHitTestMode::UiElement,
                 display_id: 1,
-                window_id: usize::try_from(x).unwrap_or(0),
-                window_hit_tested: u8::from(x >= 0),
+                window_id: submitted.unwrap_or(0),
+                window_hit_tested: u8::from(submitted.is_some()),
             };
             assert_eq!(snow_ui_selector_service_query(service, &query), 1);
-            assert_eq!(
-                receive(&events),
-                Delivery::Event(
-                    request_id,
-                    SnowUiSelectorPhase::Initial,
-                    StopReason::Complete
-                )
-            );
-            assert_eq!(snow_ui_selector_service_refine(service, &query), 1);
-            assert_eq!(
-                receive(&events),
-                Delivery::Event(
-                    request_id,
-                    SnowUiSelectorPhase::Finished,
-                    StopReason::Complete
-                )
-            );
+            let (phase, reason, initial) = receive(&events);
+            assert_eq!(phase, SnowUiSelectorPhase::Initial);
+            assert_eq!(reason, StopReason::Complete);
+            assert_eq!(initial.request_id, query.request_id);
+            assert_eq!(initial.window_hit_tested, u8::from(resolved.is_some()));
+            assert_eq!(initial.window_id, resolved.unwrap_or(0));
+
+            assert_eq!(snow_ui_selector_service_refine(service, &initial), 1);
+            let (phase, reason, finished) = receive(&events);
+            assert_eq!(phase, SnowUiSelectorPhase::Finished);
+            assert_eq!(reason, StopReason::Complete);
+            assert_eq!(finished.request_id, query.request_id);
+            assert_eq!(finished.window_hit_tested, initial.window_hit_tested);
+            assert_eq!(finished.window_id, initial.window_id);
         }
         snow_ui_selector_service_destroy(service);
         drop(Box::from_raw(context));

@@ -76,12 +76,11 @@ pub fn accessibility_permission(prompt: bool) -> bool {
 fn owned(value: CFTypeRef) -> Option<CFType> {
     (!value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) })
 }
-fn dictionary_value(dict: CFDictionaryRef, name: &str) -> CFTypeRef {
-    let key = CFString::new(name);
+fn dictionary_value(dict: CFDictionaryRef, key: &CFString) -> CFTypeRef {
     unsafe { CFDictionaryGetValue(dict, key.as_concrete_TypeRef().cast()) }
 }
-fn integer(dict: CFDictionaryRef, name: &str) -> Option<i64> {
-    let value = dictionary_value(dict, name);
+fn integer(dict: CFDictionaryRef, key: &CFString) -> Option<i64> {
+    let value = dictionary_value(dict, key);
     if value.is_null() || unsafe { CFGetTypeID(value) } != unsafe { CFNumberGetTypeID() } {
         return None;
     }
@@ -95,8 +94,8 @@ fn integer(dict: CFDictionaryRef, name: &str) -> Option<i64> {
     }
     .then_some(out)
 }
-fn number(dict: CFDictionaryRef, name: &str) -> Option<f64> {
-    let value = dictionary_value(dict, name);
+fn number(dict: CFDictionaryRef, key: &CFString) -> Option<f64> {
+    let value = dictionary_value(dict, key);
     if value.is_null() || unsafe { CFGetTypeID(value) } != unsafe { CFNumberGetTypeID() } {
         return None;
     }
@@ -134,6 +133,7 @@ fn process_executable(pid: i32) -> Option<String> {
 pub(super) fn snapshot_with_displays(
     excluded: &[usize],
     supplied: Option<&[crate::DisplayGeometry]>,
+    mouse_hit: Option<&mut dyn FnMut(f64, f64, usize) -> usize>,
 ) -> SelectorResult<WindowSnapshot> {
     let displays = if let Some(displays) = supplied {
         displays
@@ -153,7 +153,15 @@ pub(super) fn snapshot_with_displays(
     } else {
         enumerate_displays()?
     };
-    snapshot_windows(excluded, displays)
+    // On-screen only | exclude desktop elements. Quartz returns front-to-back order.
+    let list = owned(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) }.cast())
+        .ok_or("could not enumerate windows")?;
+    let windows = snapshot_windows(&list, excluded, &displays, mouse_hit)?;
+    Ok(WindowSnapshot {
+        windows,
+        displays,
+        ..WindowSnapshot::default()
+    })
 }
 
 fn enumerate_displays() -> SelectorResult<Vec<DisplayInfo>> {
@@ -189,13 +197,34 @@ fn enumerate_displays() -> SelectorResult<Vec<DisplayInfo>> {
     Ok(displays)
 }
 
-fn snapshot_windows(
+fn mouse_hits_window(
+    id: usize,
+    preceding: &[usize],
+    mut hit_below: impl FnMut(usize) -> usize,
+) -> bool {
+    let Some((&above, earlier)) = preceding.split_last() else {
+        return hit_below(0) == id;
+    };
+    let mut hit = hit_below(above);
+    // If the predecessor disappeared, AppKit can restart at the front. Step
+    // below each known cover at most once, always advancing in the frozen order.
+    for &cover in earlier {
+        if hit == id || hit == 0 {
+            break;
+        }
+        if hit == cover {
+            hit = hit_below(cover);
+        }
+    }
+    hit == id
+}
+
+pub(super) fn snapshot_windows(
+    list: &CFType,
     excluded: &[usize],
-    displays: Vec<DisplayInfo>,
-) -> SelectorResult<WindowSnapshot> {
-    // On-screen only | exclude desktop elements. Quartz returns front-to-back order.
-    let list = owned(unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) }.cast())
-        .ok_or("could not enumerate windows")?;
+    displays: &[DisplayInfo],
+    mut mouse_hit: Option<&mut dyn FnMut(f64, f64, usize) -> usize>,
+) -> SelectorResult<Vec<WindowInfo>> {
     if list.type_of() != unsafe { CFArrayGetTypeID() } {
         return Err("invalid window list".into());
     }
@@ -203,23 +232,35 @@ fn snapshot_windows(
     const DOCK_WINDOW_LEVEL_KEY: i32 = 7; // kCGDockWindowLevelKey
     let dock_layer = unsafe { CGWindowLevelForKey(DOCK_WINDOW_LEVEL_KEY) };
     let mut dock_owners = std::collections::HashMap::new();
-    let mut windows = Vec::new();
-    for i in 0..unsafe { CFArrayGetCount(array) } {
+    let count = unsafe { CFArrayGetCount(array) };
+    let mut windows = Vec::with_capacity(count as usize);
+    let mut z_order = Vec::new();
+    let id_key = CFString::new("kCGWindowNumber");
+    let pid_key = CFString::new("kCGWindowOwnerPID");
+    let layer_key = CFString::new("kCGWindowLayer");
+    let alpha_key = CFString::new("kCGWindowAlpha");
+    let bounds_key = CFString::new("kCGWindowBounds");
+    for i in 0..count {
         let value = unsafe { CFArrayGetValueAtIndex(array, i) };
         if value.is_null() || unsafe { CFGetTypeID(value) } != unsafe { CFDictionaryGetTypeID() } {
             continue;
         }
         let dict = value as CFDictionaryRef;
-        let Some(id) = integer(dict, "kCGWindowNumber").and_then(|n| usize::try_from(n).ok())
+        let Some(id) = integer(dict, &id_key)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&id| id != 0)
         else {
             continue;
         };
-        let Some(pid) = integer(dict, "kCGWindowOwnerPID").and_then(|n| i32::try_from(n).ok())
-        else {
+        // Excluded overlays, the Dock and other filtered windows can still intercept probes.
+        let rank = z_order.len();
+        if mouse_hit.is_some() {
+            z_order.push(id);
+        }
+        let Some(pid) = integer(dict, &pid_key).and_then(|n| i32::try_from(n).ok()) else {
             continue;
         };
-        let Some(layer) = integer(dict, "kCGWindowLayer").and_then(|n| i32::try_from(n).ok())
-        else {
+        let Some(layer) = integer(dict, &layer_key).and_then(|n| i32::try_from(n).ok()) else {
             continue;
         };
         if layer == dock_layer
@@ -229,10 +270,10 @@ fn snapshot_windows(
         {
             continue;
         }
-        let Some(alpha) = number(dict, "kCGWindowAlpha") else {
+        let Some(alpha) = number(dict, &alpha_key) else {
             continue;
         };
-        let bounds = dictionary_value(dict, "kCGWindowBounds");
+        let bounds = dictionary_value(dict, &bounds_key);
         if bounds.is_null() || unsafe { CFGetTypeID(bounds) } != unsafe { CFDictionaryGetTypeID() }
         {
             continue;
@@ -242,21 +283,16 @@ fn snapshot_windows(
         {
             continue;
         }
-        if let Some(window) =
-            visible_window(id, pid, rect.into(), alpha, layer, excluded).filter(|w| {
-                displays
-                    .iter()
-                    .any(|d| w.bounds.intersect(d.bounds).is_some())
-            })
+        if let Some(window) = visible_window(id, pid, rect.into(), alpha, layer, excluded)
+            && let Some((x, y)) = window.sample_point(displays)
+            && mouse_hit
+                .as_mut()
+                .is_none_or(|hit| mouse_hits_window(id, &z_order[..rank], |above| hit(x, y, above)))
         {
             windows.push(window);
         }
     }
-    Ok(WindowSnapshot {
-        windows,
-        displays,
-        ..WindowSnapshot::default()
-    })
+    Ok(windows)
 }
 
 #[derive(Clone, PartialEq)]

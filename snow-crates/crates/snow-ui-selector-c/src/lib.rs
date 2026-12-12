@@ -54,6 +54,16 @@ pub struct SnowUiSelectorQuery {
     pub window_id: usize,
     pub window_hit_tested: u8,
 }
+impl SnowUiSelectorQuery {
+    fn point(self) -> Point {
+        Point {
+            x: self.x,
+            y: self.y,
+            display_id: self.display_id,
+            window_id: (self.window_hit_tested != 0).then_some(self.window_id),
+        }
+    }
+}
 #[repr(C)]
 pub struct SnowUiSelectorEvent {
     pub query: SnowUiSelectorQuery,
@@ -149,12 +159,19 @@ fn mode(value: SnowUiSelectorHitTestMode) -> HitTestMode {
 mod display_layout;
 pub use display_layout::*;
 
-enum ForegroundCommand {
-    Refresh {
-        epoch: u64,
+enum RefreshSource {
+    Enumerate {
         backend: SnowUiSelectorBackend,
         excluded: Vec<usize>,
         displays: Option<Vec<snow_ui_selector::DisplayGeometry>>,
+    },
+    #[cfg(target_os = "macos")]
+    Frozen(WindowSnapshot),
+}
+enum ForegroundCommand {
+    Refresh {
+        epoch: u64,
+        source: RefreshSource,
         revision: u64,
     },
     Query(SnowUiSelectorQuery),
@@ -231,6 +248,14 @@ pub struct SnowUiSelectorServiceImpl {
 }
 
 trait WorkerService: Sized {
+    #[cfg(target_os = "macos")]
+    fn install_snapshot(
+        service: &mut Option<Self>,
+        snapshot: WindowSnapshot,
+    ) -> SelectorResult<()> {
+        *service = Some(Self::from_snapshot(&snapshot)?);
+        Ok(())
+    }
     fn create_with_displays(
         backend: AccessibilityBackend,
         excluded: &[usize],
@@ -256,13 +281,24 @@ trait WorkerService: Sized {
     fn release(&mut self);
     fn query(
         &mut self,
-        point: Point,
+        point: &mut Point,
         mode: HitTestMode,
         control: &QueryControl<'_>,
         progress: &mut dyn FnMut(&[snow_ui_selector::ElementRect]),
     ) -> SelectorResult<QueryResult>;
 }
 impl WorkerService for ElementRegionService {
+    #[cfg(target_os = "macos")]
+    fn install_snapshot(
+        service: &mut Option<Self>,
+        snapshot: WindowSnapshot,
+    ) -> SelectorResult<()> {
+        match service {
+            Some(existing) => existing.refresh_snapshot(snapshot),
+            None => *service = Some(Self::with_owned_snapshot(snapshot)),
+        }
+        Ok(())
+    }
     fn create_with_displays(
         backend: AccessibilityBackend,
         excluded: &[usize],
@@ -298,12 +334,15 @@ impl WorkerService for ElementRegionService {
     }
     fn query(
         &mut self,
-        point: Point,
+        point: &mut Point,
         mode: HitTestMode,
         control: &QueryControl<'_>,
         progress: &mut dyn FnMut(&[snow_ui_selector::ElementRect]),
     ) -> SelectorResult<QueryResult> {
-        self.query(point, mode, control, progress)
+        #[cfg(target_os = "macos")]
+        return self.query_with_target(point, mode, control, progress);
+        #[cfg(not(target_os = "macos"))]
+        self.query(*point, mode, control, progress)
     }
 }
 
@@ -329,19 +368,27 @@ fn foreground_worker<S: WorkerService>(
         match command {
             ForegroundCommand::Refresh {
                 epoch,
-                backend: selected,
-                excluded,
-                displays,
+                source,
                 revision,
             } => {
-                let selected = backend(selected);
-                let result =
-                    if let Some(service) = service.as_mut().filter(|s| s.backend() == selected) {
-                        service.refresh_with_displays(&excluded, displays.as_deref())
-                    } else {
-                        S::create_with_displays(selected, &excluded, displays.as_deref())
-                            .map(|s| service = Some(s))
-                    };
+                let result = match source {
+                    RefreshSource::Enumerate {
+                        backend: selected,
+                        excluded,
+                        displays,
+                    } => {
+                        let selected = backend(selected);
+                        if let Some(service) = service.as_mut().filter(|s| s.backend() == selected)
+                        {
+                            service.refresh_with_displays(&excluded, displays.as_deref())
+                        } else {
+                            S::create_with_displays(selected, &excluded, displays.as_deref())
+                                .map(|s| service = Some(s))
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    RefreshSource::Frozen(snapshot) => S::install_snapshot(&mut service, snapshot),
+                };
                 if result.is_err() {
                     service = None;
                 }
@@ -364,7 +411,8 @@ fn foreground_worker<S: WorkerService>(
                     };
                 }
             }
-            ForegroundCommand::Query(query) => {
+            ForegroundCommand::Query(mut query) => {
+                let mut point = query.point();
                 let started = Instant::now();
                 let revision = shared.cache_revision.load(Ordering::Acquire);
                 let cancelled = || {
@@ -376,13 +424,7 @@ fn foreground_worker<S: WorkerService>(
                     .filter(|_| current_epoch == query.epoch)
                     .map(|s| {
                         s.query(
-                            Point {
-                                x: query.x,
-                                y: query.y,
-                                display_id: query.display_id,
-                                window_id: (query.window_hit_tested != 0)
-                                    .then_some(query.window_id),
-                            },
+                            &mut point,
                             mode(query.mode),
                             &QueryControl::foreground_with_cancellation(&cancelled),
                             &mut |_| {},
@@ -392,6 +434,12 @@ fn foreground_worker<S: WorkerService>(
                     Some(Ok(r)) => (r, true),
                     _ => (empty(StopReason::ProviderFailure), false),
                 };
+                if query.window_hit_tested == 0
+                    && let Some(id) = point.window_id
+                {
+                    query.window_id = id;
+                    query.window_hit_tested = 1;
+                }
                 shared.emit(query, SnowUiSelectorPhase::Initial, result, ok, started);
             }
             ForegroundCommand::Release => {
@@ -450,12 +498,7 @@ fn refinement_worker<S: WorkerService>(
                 }
                 let result = service.as_mut().map(|s| {
                     s.query(
-                        Point {
-                            x: query.x,
-                            y: query.y,
-                            display_id: query.display_id,
-                            window_id: (query.window_hit_tested != 0).then_some(query.window_id),
-                        },
+                        &mut query.point(),
                         mode(query.mode),
                         &QueryControl::refinement(&cancelled),
                         &mut |path| {
@@ -591,18 +634,21 @@ pub unsafe extern "C" fn snow_ui_selector_service_invalidate_refinement(
     service: *mut SnowUiSelectorServiceImpl,
 ) {
     if let Some(service) = unsafe { service.as_ref() } {
-        service.shared.revision.fetch_add(1, Ordering::AcqRel);
-        let removed = {
-            let mut pending = service.refinement.pending.lock().unwrap();
-            if matches!(*pending, Some(RefinementCommand::Query(_, _))) {
-                pending.take()
-            } else {
-                None
-            }
-        };
-        if let Some(RefinementCommand::Query(query, _)) = removed {
-            service.shared.cancelled(query);
+        invalidate_refinement(service);
+    }
+}
+fn invalidate_refinement(service: &SnowUiSelectorServiceImpl) {
+    service.shared.revision.fetch_add(1, Ordering::AcqRel);
+    let removed = {
+        let mut pending = service.refinement.pending.lock().unwrap();
+        if matches!(*pending, Some(RefinementCommand::Query(_, _))) {
+            pending.take()
+        } else {
+            None
         }
+    };
+    if let Some(RefinementCommand::Query(query, _)) = removed {
+        service.shared.cancelled(query);
     }
 }
 #[unsafe(no_mangle)]
@@ -614,7 +660,7 @@ pub unsafe extern "C" fn snow_ui_selector_service_release_cache(
     let Some(s) = (unsafe { service.as_ref() }) else {
         return 0;
     };
-    unsafe { snow_ui_selector_service_invalidate_refinement(service) };
+    invalidate_refinement(s);
     s.refinement.replace(RefinementCommand::Release, &s.shared);
     s.shared.cache_revision.fetch_add(1, Ordering::AcqRel);
     *s.shared.snapshot.lock().unwrap() = None;
@@ -644,24 +690,39 @@ unsafe fn refresh_with_layout(
     let Some(s) = (unsafe { service.as_ref() }) else {
         return 0;
     };
-    if count > 4096 || (count > 0 && excluded.is_null()) {
+    let Some(excluded) = (unsafe { copy_exclusions(excluded, count) }) else {
         return 0;
-    }
-    let excluded = if count == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(excluded, count) }.to_vec()
     };
-    unsafe { snow_ui_selector_service_invalidate_refinement(service) };
+    submit_refresh(
+        s,
+        epoch,
+        RefreshSource::Enumerate {
+            backend,
+            excluded,
+            displays,
+        },
+    )
+}
+
+unsafe fn copy_exclusions(excluded: *const usize, count: usize) -> Option<Vec<usize>> {
+    if count == 0 {
+        Some(Vec::new())
+    } else if count > 4096 || excluded.is_null() {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(excluded, count) }.to_vec())
+    }
+}
+
+fn submit_refresh(s: &SnowUiSelectorServiceImpl, epoch: u64, source: RefreshSource) -> u8 {
+    invalidate_refinement(s);
     s.refinement.replace(RefinementCommand::Release, &s.shared);
     let revision = s.shared.cache_revision.fetch_add(1, Ordering::AcqRel) + 1;
     *s.shared.snapshot.lock().unwrap() = None;
     u8::from(s.foreground.submit(
         ForegroundCommand::Refresh {
             epoch,
-            backend,
-            excluded,
-            displays,
+            source,
             revision,
         },
         &s.shared,
