@@ -190,6 +190,8 @@ class SnowCanvasWidget : public QWidget {
 
     bool interactionEnabled() const;
     void setInteractionEnabled(bool enabled);
+    // Accept intentional movement for this grab. The next pointer sample supplies geometry.
+    [[nodiscard]] bool confirmPendingMouseDrag();
     // Tests element bodies using the active tool and the requested button's policy.
     [[nodiscard]] bool hasQuickSelectionTargetAt(const QPointF& viewPosition,
                                                  Qt::MouseButton button) const;

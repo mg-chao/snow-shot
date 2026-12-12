@@ -3269,6 +3269,13 @@ if(SNOW_SHOT_BUILD_TESTS)
     endif()
     add_test(NAME snow-shot-physical-cursor-tests
              COMMAND snow-shot-physical-cursor-tests)
+    if(WIN32)
+        # Moving the system cursor requires an interactive desktop even with offscreen Qt.
+        add_test(NAME snow-shot-physical-cursor-native-tests
+                 COMMAND snow-shot-physical-cursor-tests --native-only)
+        set_tests_properties(snow-shot-physical-cursor-native-tests PROPERTIES
+            LABELS "interactive;windows" RUN_SERIAL TRUE TIMEOUT 30)
+    endif()
 
     if(WIN32)
         add_executable(snow-shot-window-chrome-tests
@@ -6182,6 +6189,36 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" RUN_SERIAL TRUE TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
     if(WIN32)
+        add_test(NAME snow-shot-pinned-movement-shortcut-fractional-tests
+            COMMAND snow-shot-pinned-window-tests --physical-shortcut-drag-only -platform offscreen)
+        add_test(NAME snow-shot-pinned-movement-shortcut-2x-tests
+            COMMAND snow-shot-pinned-window-tests --physical-shortcut-drag-only -platform offscreen)
+        set_tests_properties(snow-shot-pinned-movement-shortcut-fractional-tests
+            snow-shot-pinned-movement-shortcut-2x-tests PROPERTIES
+            LABELS "unit;windows" RUN_SERIAL TRUE TIMEOUT 90
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+        set_tests_properties(snow-shot-pinned-movement-shortcut-fractional-tests PROPERTIES
+            ENVIRONMENT "QT_SCALE_FACTOR=1.75")
+        set_tests_properties(snow-shot-pinned-movement-shortcut-2x-tests PROPERTIES
+            ENVIRONMENT "QT_SCALE_FACTOR=2")
+        add_test(NAME snow-shot-pinned-movement-shortcut-mixed-dpi-tests
+            COMMAND snow-shot-pinned-window-tests --mixed-dpi-shortcut-drag-only
+                -platform offscreen:configfile=pinned_mixed_dpi_screens.json)
+        set_tests_properties(snow-shot-pinned-movement-shortcut-mixed-dpi-tests PROPERTIES
+            LABELS "unit;windows" RUN_SERIAL TRUE TIMEOUT 60
+            WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+            ENVIRONMENT_MODIFICATION
+                "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_SCREEN_SCALE_FACTORS=unset:;QT_SCALE_FACTOR=unset:")
+        # Releasing a real mouse grab synchronously delivers WM_CAPTURECHANGED.
+        add_test(NAME snow-shot-pinned-movement-shortcut-native-tests
+            COMMAND snow-shot-pinned-window-tests --physical-shortcut-drag-only -platform windows)
+        set_tests_properties(snow-shot-pinned-movement-shortcut-native-tests PROPERTIES
+            LABELS "unit;windows" RUN_SERIAL TRUE TIMEOUT 90
+            ENVIRONMENT "QT_QPA_PLATFORM=windows;QT_SCREEN_SCALE_FACTORS=2;QT_SCALE_FACTOR=0.875")
+        add_test(NAME snow-shot-pinned-held-shortcut-drag-tests
+            COMMAND snow-shot-pinned-window-tests --held-shortcut-drag-only -platform windows)
+        set_tests_properties(snow-shot-pinned-held-shortcut-drag-tests PROPERTIES
+            LABELS "interactive;windows" RUN_SERIAL TRUE TIMEOUT 45)
         add_test(
             NAME snow-shot-pinned-native-drag-shortcut-tests
             COMMAND snow-shot-pinned-window-tests --native-drag-shortcut-only

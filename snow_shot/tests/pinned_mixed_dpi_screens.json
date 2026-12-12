@@ -1,0 +1,24 @@
+{
+  "screens": [
+    {
+      "name": "primary",
+      "x": 0,
+      "y": 0,
+      "width": 1920,
+      "height": 1080,
+      "logicalDpi": 96,
+      "logicalBaseDpi": 96
+    },
+    {
+      "name": "secondary",
+      "x": 1920,
+      "y": 0,
+      "width": 3840,
+      "height": 2400,
+      "logicalDpi": 192,
+      "logicalBaseDpi": 96
+    }
+  ],
+  "windowFrameMargins": false,
+  "synchronousWindowSystemEvents": true
+}

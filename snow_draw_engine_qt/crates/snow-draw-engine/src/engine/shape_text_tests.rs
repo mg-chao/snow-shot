@@ -379,6 +379,18 @@ fn shape_text_click_previews_then_commits_one_binding_and_requests_edit_at_all_z
 }
 
 #[test]
+fn confirmed_drag_moves_shape_text_below_the_click_threshold() {
+    let (mut engine, viewport, owner) = setup(HighlightShape::Rectangle, 0.0, 2.0);
+    let handle = begin(&mut engine, viewport);
+    let end = Point::new(handle.x + 0.5, handle.y);
+    assert!(engine.confirm_pending_drag(1));
+    pointer(&mut engine, viewport, PointerEventType::Move, end);
+    pointer(&mut engine, viewport, PointerEventType::Up, end);
+    let id = engine.model.bound_text_id_for_shape(owner).unwrap();
+    assert_eq!(engine.model.text(id).unwrap().center, end);
+}
+
+#[test]
 fn shape_text_drag_uses_release_position_and_reuses_existing_text() {
     for moves in [false, true] {
         let (mut engine, viewport, owner) = setup(HighlightShape::Diamond, 0.5, 1.5);

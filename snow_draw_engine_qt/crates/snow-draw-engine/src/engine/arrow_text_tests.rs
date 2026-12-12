@@ -411,6 +411,100 @@ fn arrow_text_curve_uses_arc_length_without_changing_handles() {
 }
 
 #[test]
+fn arrow_drag_ignores_unrelated_releases_before_and_after_activation() {
+    use super::duplicate_drag_tests::pointer;
+    use snow_draw_engine_interaction::{
+        Modifiers, PointerButton, PointerButtons, PointerCaptureCommand, PointerDevice,
+        PointerEvent,
+        PointerEventType::{Down, Move, Up},
+    };
+
+    for shortcut in [false, true] {
+        let (mut engine, viewport, owner) = setup();
+        engine
+            .set_viewport_active_tool(viewport, ActiveTool::Select)
+            .unwrap();
+        let original = engine.model.arrow(owner).unwrap().clone();
+        let dx = if shortcut { 1.0 } else { 6.0 };
+        let release = |engine: &mut Engine, x, pointer_id, button, held| {
+            engine
+                .process_input(
+                    viewport,
+                    InputEvent::Pointer(PointerEvent {
+                        pointer_id,
+                        event_type: Up,
+                        device: PointerDevice::Mouse,
+                        position: Point::new(x, 300.0),
+                        button,
+                        buttons: PointerButtons(held),
+                        modifiers: Modifiers::default(),
+                        pressure: None,
+                        timestamp_ms: 0,
+                    }),
+                )
+                .unwrap()
+        };
+        let unrelated_release = |engine: &mut Engine, x| {
+            for (pointer_id, button) in [
+                (1, Some(PointerButton::Secondary)),
+                (1, Some(PointerButton::Middle)),
+                (1, None),
+                (2, Some(PointerButton::Primary)),
+            ] {
+                let output = release(engine, x, pointer_id, button, PointerButtons::PRIMARY);
+                assert!(!output.consumed);
+                assert_eq!(output.capture, PointerCaptureCommand::NoChange);
+                assert!(engine.has_pointer_capture());
+                assert_eq!(engine.model.arrow(owner).unwrap(), &original);
+            }
+        };
+
+        pointer(&mut engine, viewport, Down, 270.0, 300.0, false);
+        unrelated_release(&mut engine, 270.0);
+        if shortcut {
+            assert!(engine.confirm_pending_drag(1));
+        } else {
+            pointer(&mut engine, viewport, Move, 270.0 + dx, 300.0, false);
+        }
+        unrelated_release(&mut engine, 270.0 + dx);
+        let button = shortcut.then_some(PointerButton::Primary);
+        let output = release(&mut engine, 270.0 + dx, 1, button, 0);
+        assert_eq!(output.capture, PointerCaptureCommand::Release);
+        assert!(!engine.has_pointer_capture());
+        assert_eq!(engine.model.arrow(owner).unwrap().x, original.x + dx);
+        assert!(engine.undo().unwrap());
+        assert_eq!(engine.model.arrow(owner).unwrap(), &original);
+    }
+}
+
+#[test]
+fn confirmed_drag_moves_an_arrow_or_its_label_one_pixel() {
+    use super::duplicate_drag_tests::pointer;
+    use snow_draw_engine_interaction::PointerEventType::{Down, Move, Up};
+
+    for move_label in [false, true] {
+        let (mut engine, viewport, owner) = setup();
+        let text = label(&mut engine, viewport, owner, "move me");
+        engine
+            .set_viewport_active_tool(viewport, ActiveTool::Select)
+            .unwrap();
+        let x = if move_label { 430.0 } else { 270.0 };
+        let original = engine.model.arrow(owner).unwrap().clone();
+        pointer(&mut engine, viewport, Down, x, 300.0, false);
+        assert!(!engine.confirm_pending_drag(2));
+        assert!(engine.confirm_pending_drag(1));
+        pointer(&mut engine, viewport, Move, x + 1.0, 300.0, false);
+        pointer(&mut engine, viewport, Up, x + 1.0, 300.0, false);
+        let dx = if move_label { 0.0 } else { 1.0 };
+        assert_eq!(engine.model.arrow(owner).unwrap().x, original.x + dx);
+        assert!((engine.model.text(text).unwrap().center.x - 1.0).abs() < 1e-6);
+        assert!(engine.undo().unwrap());
+        assert_eq!(engine.model.arrow(owner).unwrap(), &original);
+        assert!(!engine.confirm_pending_drag(1));
+    }
+}
+
+#[test]
 fn dragging_bound_text_moves_only_the_label_along_the_arrow_and_round_trips() {
     use super::duplicate_drag_tests::pointer;
     use snow_draw_engine_interaction::PointerEventType;

@@ -22,6 +22,28 @@ pub unsafe extern "C" fn snow_runtime_has_pointer_capture(
     })
 }
 
+/// Confirms a pending drag for this pointer. The next move or release updates the preview.
+///
+/// # Safety
+/// `runtime` must be a live handle and `out_confirmed` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_runtime_confirm_pending_drag(
+    runtime: SnowRuntime,
+    pointer_id: u32,
+    out_confirmed: *mut u8,
+) -> SnowError {
+    ffi_error(|| {
+        if out_confirmed.is_null() {
+            return SnowError::InvalidArgument;
+        }
+        ffi_status(with_runtime_impl_mut(runtime, |state| {
+            let confirmed = state.runtime.confirm_pending_drag(pointer_id);
+            write_out(out_confirmed, u8::from(confirmed));
+            Ok(())
+        }))
+    })
+}
+
 /// Returns the topmost element eligible for body selection with the given button.
 /// Coordinates are in canvas space; tolerance comes from the queried viewport.
 ///

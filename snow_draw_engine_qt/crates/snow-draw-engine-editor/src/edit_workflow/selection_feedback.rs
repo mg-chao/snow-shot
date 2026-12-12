@@ -3,10 +3,7 @@ use super::*;
 impl Editor {
     pub(crate) fn active_cursor_for_selection_state(
         &self,
-        _document: &DocumentModel,
         state: &EditSelectionState,
-        _canvas_point: Point<f64>,
-        _modifiers: Modifiers,
     ) -> CursorStyle {
         match state.mode {
             SelectionEditMode::Move { .. } => CursorStyle::Move,

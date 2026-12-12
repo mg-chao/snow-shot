@@ -21,6 +21,16 @@ pub(crate) struct ShapeTextDrag {
     preview: ShapeBoundTextPreview,
 }
 
+impl ShapeTextDrag {
+    pub(crate) fn confirm_move(&mut self, pointer_id: u32) -> bool {
+        if self.pointer_id != pointer_id || self.moved {
+            return false;
+        }
+        self.moved = true;
+        true
+    }
+}
+
 impl Editor {
     fn selected_shape_text_owner(
         &self,

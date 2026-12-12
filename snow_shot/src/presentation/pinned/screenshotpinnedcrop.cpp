@@ -143,7 +143,8 @@ bool ScreenshotPinnedWindow::beginCropSelection(const QPointF& position) {
         MouseStroke stroke;
         stroke.press.drag = snow_shot::mouse::Action::Crop;
         stroke.press.button = stroke.press.reportedButton = Qt::RightButton;
-        stroke.press.crossed = stroke.started = true;
+        stroke.press.confirmDrag();
+        stroke.started = true;
         stroke.receiver = this;
         stroke.nativeOrigin = position;
         m_mouseStroke = stroke;

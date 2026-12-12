@@ -194,7 +194,7 @@ SnowInputEvent makePointerInput(const QPointF& position, Qt::MouseButton button,
                                 SnowPointerEventType eventType) {
     SnowInputEvent input{};
     input.kind = SNOW_INPUT_EVENT_POINTER;
-    input.pointer.pointer_id = 1;
+    input.pointer.pointer_id = kMousePointerId;
     input.pointer.event_type = eventType;
     input.pointer.device = SNOW_POINTER_DEVICE_MOUSE;
     input.pointer.position_x = position.x();

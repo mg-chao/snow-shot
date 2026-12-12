@@ -153,6 +153,10 @@ impl Engine {
         self.editor.has_pointer_capture()
     }
 
+    pub fn confirm_pending_drag(&mut self, pointer_id: u32) -> bool {
+        self.editor.confirm_pending_drag(&self.model, pointer_id)
+    }
+
     pub fn has_active_interaction(&self) -> bool {
         self.editor.has_active_interaction()
     }

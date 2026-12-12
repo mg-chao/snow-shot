@@ -7,14 +7,6 @@ impl Editor {
             && !self.auto_filter_gesture_active()
     }
 
-    pub(crate) fn selection_pointer_button(&self) -> Option<PointerButton> {
-        match &self.state.interaction {
-            InteractionState::PendingSelectionMove(state) => Some(state.button),
-            InteractionState::EditingSelection(state) => Some(state.button),
-            _ => None,
-        }
-    }
-
     pub fn hit_quick_selection_at(
         &self,
         document: &DocumentModel,
@@ -225,6 +217,48 @@ mod tests {
             editor.hit_quick_selection_at(&document, Point::new(0.0, 0.0), PointerButton::Primary),
             Some(id)
         );
+    }
+
+    #[test]
+    fn confirmed_drag_moves_on_the_first_sample_and_is_scoped_to_one_press() {
+        use PointerEventType::{Cancel, Down, Move, Up};
+        let (mut editor, mut document, id) = fixture();
+        assert!(!editor.confirm_pending_drag(&document, 1));
+        right(&mut editor, &document, Down, 100.0, 100.0);
+        assert!(!editor.confirm_pending_drag(&document, 2));
+        right(&mut editor, &document, Move, 101.0, 100.0);
+        assert!(matches!(
+            editor.state.interaction,
+            InteractionState::PendingSelectionMove(_)
+        ));
+        assert!(editor.confirm_pending_drag(&document, 1));
+        right(&mut editor, &document, Move, 101.0, 101.0);
+        let InteractionState::EditingSelection(edit) = &editor.state.interaction else {
+            panic!("expected selection preview");
+        };
+        assert_eq!(edit.preview_bounds.center, Point::new(1.0, 1.0));
+        assert!(!editor.confirm_pending_drag(&document, 1));
+        assert!(
+            right(&mut editor, &document, Cancel, 101.0, 101.0)
+                .command
+                .is_none()
+        );
+
+        right(&mut editor, &document, Down, 100.0, 100.0);
+        right(&mut editor, &document, Move, 101.0, 100.0);
+        assert!(
+            right(&mut editor, &document, Up, 101.0, 100.0)
+                .command
+                .is_none()
+        );
+        right(&mut editor, &document, Down, 100.0, 100.0);
+        assert!(editor.confirm_pending_drag(&document, 1));
+        let up = right(&mut editor, &document, Up, 100.5, 100.0);
+        let Some(EditorCommand::ApplyTransaction(command)) = up.command else {
+            panic!("a release carrying the first movement must commit the edit");
+        };
+        document.apply_transaction(command.transaction).unwrap();
+        assert_eq!(document.rectangle(id).unwrap().center, Point::new(0.5, 0.0));
     }
 
     #[test]

@@ -21,6 +21,8 @@ class SnowCanvasSceneItem;
 
 namespace snow_canvas_input {
 
+inline constexpr std::uint32_t kMousePointerId = 1;
+
 QCursor strokeCursor(double diameter, const std::optional<QColor>& color, bool crosshair,
                      qreal devicePixelRatio = 1.0);
 QCursor cursorForSnowCursor(SnowCursorStyle style, qreal devicePixelRatio = 1.0);

@@ -541,6 +541,7 @@ struct SnowCanvasWidget::Impl : public snow_canvas_runtime::Client {
     bool setCanvasGridConfig(const SnowCanvasGridConfig& config);
     bool interactionEnabled() const;
     void setInteractionEnabled(bool enabled);
+    bool confirmPendingMouseDrag();
     bool hasQuickSelectionTargetAt(const QPointF& viewPosition, Qt::MouseButton button) const;
     void updateMouseContextMenuOwnership(const QMouseEvent* event, bool handled);
     bool handleContextMenu(QContextMenuEvent* event);
@@ -1838,6 +1839,20 @@ bool SnowCanvasWidget::Impl::interactionEnabled() const {
 
 bool SnowCanvasWidget::interactionEnabled() const {
     return m_impl->interactionEnabled();
+}
+
+bool SnowCanvasWidget::confirmPendingMouseDrag() {
+    return m_impl->confirmPendingMouseDrag();
+}
+
+bool SnowCanvasWidget::Impl::confirmPendingMouseDrag() {
+    if (QWidget::mouseGrabber() != &widget || !interactionEnabled() || !hasViewport())
+        return false;
+    std::uint8_t confirmed = 0;
+    return snow_runtime_confirm_pending_drag(runtimeBinding.engine(),
+                                             snow_canvas_input::kMousePointerId,
+                                             &confirmed) == SNOW_OK &&
+           confirmed != 0;
 }
 
 bool SnowCanvasWidget::hasQuickSelectionTargetAt(const QPointF& viewPosition,

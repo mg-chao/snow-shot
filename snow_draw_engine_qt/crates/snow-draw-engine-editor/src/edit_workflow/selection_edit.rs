@@ -128,8 +128,8 @@ impl Editor {
             {
                 *scale_from_center = event.modifiers.alt;
             }
-            active.preview_elements = next_preview.elements.clone();
-            active.preview_arrows = next_preview.arrows.clone();
+            active.preview_elements = next_preview.elements;
+            active.preview_arrows = next_preview.arrows;
             active.preview_bounds = next_preview.bounds;
             active.preview_transform = next_preview.transform;
         }
@@ -204,8 +204,6 @@ impl Editor {
             .into_iter()
             .filter(|(arrow_id, _, _)| !selected_arrow_ids.contains(arrow_id))
             .collect::<Vec<_>>();
-        let preview_elements = state.preview_elements.clone();
-        let preview_arrows = state.preview_arrows.clone();
         let active_text_id = self.active_text_draft_existing_id();
         let active_text_original_rect = active_text_id.and_then(|id| {
             state
@@ -245,7 +243,7 @@ impl Editor {
             snow_draw_engine_document::validate_magnifier(&value.magnifier)?;
             transaction.update_magnifier(value.id, value.magnifier);
         }
-        for preview in state.preview_elements {
+        for &preview in &state.preview_elements {
             if state.original_magnifiers.contains_key(&preview.id)
                 || document.speech_bubble(preview.id).is_ok()
             {
@@ -270,8 +268,8 @@ impl Editor {
                 single_text_resize_measured,
             )?;
         }
-        for preview in state.preview_arrows {
-            transaction.update_arrow(preview.id, preview.arrow);
+        for preview in &state.preview_arrows {
+            transaction.update_arrow(preview.id, preview.arrow.clone());
         }
         for (arrow_id, arrow, reorder_targets) in recomputed_arrows {
             transaction.update_arrow(arrow_id, arrow);
@@ -283,8 +281,8 @@ impl Editor {
             );
         }
         self.state.selection.bounds = Some(state.preview_bounds);
-        self.state.selection.elements = preview_elements;
-        self.state.selection.arrows = preview_arrows;
+        self.state.selection.elements = state.preview_elements;
+        self.state.selection.arrows = state.preview_arrows;
         if !transaction.is_empty() {
             self.queue_command(EditorCommand::ApplyTransaction(
                 ApplyTransactionCommand::with_history_undo_snapshot(

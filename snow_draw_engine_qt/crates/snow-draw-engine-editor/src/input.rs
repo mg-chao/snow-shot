@@ -207,29 +207,6 @@ impl Editor {
         }
     }
 
-    fn process_selection_pointer_event(
-        &mut self,
-        document: &DocumentModel,
-        event: PointerEvent,
-    ) -> Result<InteractionOutput, ErrorCode> {
-        match event.event_type {
-            PointerEventType::Down => self.handle_select_pointer_down(document, event),
-            PointerEventType::DoubleClick => self.handle_line_double_click(document, event),
-            PointerEventType::Move => self.handle_select_pointer_move(document, event),
-            PointerEventType::Up => self.handle_select_pointer_up(document, event),
-            PointerEventType::Cancel => self.handle_select_pointer_cancel(document, event),
-            PointerEventType::Enter => self.handle_select_pointer_hover(document, event),
-            PointerEventType::Leave => {
-                self.set_hovered_element(None);
-                Ok(InteractionOutput {
-                    consumed: false,
-                    capture: PointerCaptureCommand::NoChange,
-                    cursor: CursorCommand::Set(CursorStyle::Default),
-                })
-            }
-        }
-    }
-
     fn process_idle_pointer_event(
         &mut self,
         document: &DocumentModel,

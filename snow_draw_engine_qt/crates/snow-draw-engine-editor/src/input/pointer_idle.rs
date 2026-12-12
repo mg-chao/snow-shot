@@ -940,6 +940,31 @@ mod empty_canvas_selection_tests {
     }
 
     #[test]
+    fn marquee_ignores_secondary_release_and_cannot_be_promoted_by_shortcuts() {
+        let (document, id) = document_with_rectangle();
+        let mut editor = editor_with_tool_and_selection(&document, id, ActiveTool::Select);
+        let start = blank_canvas_view_point();
+        editor
+            .process_input(&document, pointer(PointerEventType::Down, start))
+            .unwrap();
+        assert!(!editor.confirm_pending_drag(&document, 1));
+        let InputEvent::Pointer(mut release) = pointer(PointerEventType::Up, start) else {
+            unreachable!()
+        };
+        release.button = Some(PointerButton::Secondary);
+        let ignored = editor
+            .process_input(&document, InputEvent::Pointer(release))
+            .unwrap();
+        assert!(!ignored.interaction.consumed);
+        assert_eq!(ignored.interaction.capture, PointerCaptureCommand::NoChange);
+        let end = editor
+            .process_input(&document, pointer(PointerEventType::Up, start))
+            .unwrap();
+        assert_eq!(end.interaction.capture, PointerCaptureCommand::Release);
+        assert!(matches!(editor.state.interaction, InteractionState::Idle));
+    }
+
+    #[test]
     fn only_creation_actions_start_creation() {
         assert!(!ToolEmptyCanvasAction::Configure.starts_creation());
         assert!(!ToolEmptyCanvasAction::MarqueeSelect.starts_creation());

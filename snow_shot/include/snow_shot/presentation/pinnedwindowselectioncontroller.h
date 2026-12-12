@@ -61,10 +61,11 @@ class PinnedWindowSelectionController final : public QObject {
     // Returns true when selection routing owns this context menu event.
     bool showContextMenu(ScreenshotPinnedWindow* window, const QPoint& globalPosition);
 
-    void queueGeometryUpdate(const QPointF& position);
+    void queueGeometryUpdate(const QPointF& desktopPosition,
+                             std::optional<QPoint> physicalDelta = {});
     bool beginGeometry(ScreenshotPinnedWindow* window, const QPointF& desktopPress,
-                       std::optional<int> handle = {}, std::optional<QPoint> nativePress = {});
-    void updateGeometry(const QPointF& desktopPosition);
+                       std::optional<int> handle = {});
+    void updateGeometry(const QPointF& desktopPosition, std::optional<QPoint> physicalDelta = {});
     void endGeometry(bool cancel);
     void cancelGeometry();
     // Native capture loss can precede the drag threshold or interrupt shared geometry.

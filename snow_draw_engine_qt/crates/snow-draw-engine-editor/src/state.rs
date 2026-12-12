@@ -177,7 +177,7 @@ pub(crate) struct CreateSerialNumberState {
     pub(crate) mode: SerialNumberDragMode,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MarqueeSelectionState {
     pub(crate) pointer_id: u32,
     pub(crate) start_canvas_position: Point<f64>,

@@ -1771,6 +1771,9 @@ SnowError snow_runtime_travel_host_strip_history(SnowRuntime runtime, int32_t di
                                                  SnowChangedViewportList* out_changed_viewports);
 /* Reports current capture ownership after input, cancellation, and document mutations. */
 SnowError snow_runtime_has_pointer_capture(SnowRuntime runtime, uint8_t* out_active);
+/* Confirm a captured element move without changing its press anchor or applying a delta. */
+SnowError snow_runtime_confirm_pending_drag(SnowRuntime runtime, uint32_t pointer_id,
+                                            uint8_t* out_confirmed);
 
 /* Apply one validated versioned annotation batch as one history entry. Output bytes are
    owned by

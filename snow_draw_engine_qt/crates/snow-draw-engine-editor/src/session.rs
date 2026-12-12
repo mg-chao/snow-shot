@@ -546,6 +546,11 @@ impl EditorSession {
         self.editor.captured_pointer.is_some()
     }
 
+    pub fn confirm_pending_drag(&mut self, document: &DocumentModel, pointer_id: u32) -> bool {
+        self.editor.captured_pointer == Some(pointer_id)
+            && self.editor.confirm_pending_drag(document, pointer_id)
+    }
+
     /// Multi-click construction can remain active between native pointer grabs.
     /// Hosts must preserve that transaction before confirming or replacing input.
     pub fn has_active_interaction(&self) -> bool {

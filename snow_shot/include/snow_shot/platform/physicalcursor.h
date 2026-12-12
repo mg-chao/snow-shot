@@ -29,6 +29,8 @@ struct PhysicalCursorMoveResult {
     PhysicalCursorMoveStatus status = PhysicalCursorMoveStatus::Unsupported;
     std::optional<QPoint> position;
     bool mouseMoveDispatched = false;
+    // A successful write can be clamped or its final position unavailable.
+    bool displaced = false;
 
     [[nodiscard]] bool commandApplied() const noexcept {
         return status == PhysicalCursorMoveStatus::Applied ||
@@ -60,9 +62,13 @@ class PhysicalCursor final {
     [[nodiscard]] PhysicalCursorMoveResult moveOnePixel(PhysicalCursorDirection direction) const;
     [[nodiscard]] PhysicalCursorMoveResult movePixels(PhysicalCursorDirection direction,
                                                       int distance) const;
-    [[nodiscard]] PhysicalCursorMoveResult movePixels(const QPoint& direction, int distance) const;
+    // Called only for verified displacement, before any synchronous Qt mouse delivery.
+    [[nodiscard]] PhysicalCursorMoveResult
+    movePixels(const QPoint& direction, int distance,
+               const std::function<void()>& onMoved = {}) const;
 
   private:
+    [[nodiscard]] PhysicalCursorMoveResult warpPixels(const QPoint& direction, int distance) const;
     PhysicalCursorAccess m_access;
 };
 
