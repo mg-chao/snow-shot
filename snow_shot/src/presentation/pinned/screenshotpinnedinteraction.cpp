@@ -138,14 +138,14 @@ void ScreenshotPinnedWindow::endWindowShake(bool cancel) {
     }
 }
 
-bool ScreenshotPinnedWindow::exportDragEnabledAt(const QPoint& position,
+bool ScreenshotPinnedWindow::exportDragEnabledAt(const QPointF& position,
                                                  Qt::KeyboardModifiers modifiers) const {
     if (isLiveWindow())
         return false;
     return m_presented && !m_closing && !m_clickThroughActive && !m_geometryAnimating &&
            !m_interactionPlacement && !m_windowDragActive && !m_ocrMode &&
            !(m_hiddenTextSelection && modifiers.testFlag(Qt::AltModifier)) && m_canvas &&
-           contentViewRect().contains(position) && !isControlsPanelPosition(position) &&
+           containsContentPosition(position) && !isControlsPanelPosition(position.toPoint()) &&
            (!interactiveResizingEnabled() || !resizeHandleAt(position));
 }
 
@@ -900,8 +900,7 @@ bool ScreenshotPinnedWindow::beginMouseOperation(QObject* receiver, QMouseEvent&
     if (topHandle ||
         (geometry && !stroke.resizeHandle &&
          !windowMoveEligibleForPointer(local.toPoint(), semanticKeys)) ||
-        (stroke.press.drag == Action::Export &&
-         !exportDragEnabledAt(local.toPoint(), Qt::NoModifier)) ||
+        (stroke.press.drag == Action::Export && !exportDragEnabledAt(local, Qt::NoModifier)) ||
         (stroke.press.drag == Action::Crop && !cropSelectionAllowed()) ||
         (stroke.press.drag == Action::PanCrop && (!m_cropRect || !cropSelectionAllowed())))
         stroke.press.drag.reset();

@@ -92,6 +92,15 @@ void edgesRoundIndependently() {
             "edge rounding must not round width independently of the origin");
     require(mapping.clippedDeviceRect(QRectF(-2, -2, 325, 185)) == QRect(0, 0, 321, 181),
             "clipping must exclude every pixel outside the native client");
+
+    using Mapping = ScreenshotPinnedGeometryMapping;
+    constexpr qreal noise = 1e-12;
+    require(Mapping::roundedDeviceRect(QRectF(46.5 - noise, 46.5 + noise, 183, 183)) ==
+                QRect(47, 47, 183, 183),
+            "round-off at half pixels must preserve the same native anchor on both axes");
+    require(Mapping::innerWidgetRect(QRectF(16 + noise, 16.01, 183 - 2 * noise, 182.98)) ==
+                QRect(16, 17, 183, 181),
+            "inward alignment must ignore numerical noise and retain real fractional edges");
 }
 
 void reservedPhysicalMarginSurvivesFractionalDpi() {
