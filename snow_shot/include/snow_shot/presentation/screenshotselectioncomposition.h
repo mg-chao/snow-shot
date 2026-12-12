@@ -5,6 +5,14 @@
 
 #include <utility>
 
+// Pass a null runtime to render only the background for an editable pin.
+// The returned raster includes the selection mask, background and effects.
+[[nodiscard]] QImage renderScreenshotSelection(SnowCanvasRuntime* runtime, const QRect& selection,
+                                               const QSize& pixelSize, qreal scale,
+                                               const ScreenshotResultStyle& style,
+                                               const QList<CanvasExportSource>& sources,
+                                               const ScreenshotLayoutCompactionPlan* plan);
+
 // Draw annotations over an already composed capture. The selection mask belongs
 // only to the capture; document pixels may occupy gaps inside the content bounds.
 template <typename Draw>
@@ -13,8 +21,9 @@ inline QImage renderScreenshotSelectionAnnotations(QImage result,
                                                    Draw draw) {
     if (result.isNull() || !layout.isValid() || result.size() != layout.outputRect.size())
         return {};
-    QImage backdrop =
-        layout.contentRect == result.rect() ? result : result.copy(layout.contentRect);
+    QImage backdrop = layout.contentRect == result.rect()
+                          ? result
+                          : snowCanvasCopyImage(result, layout.contentRect);
     if (backdrop.isNull())
         return {};
     const QImage annotated = draw(backdrop);
@@ -57,21 +66,33 @@ renderAnnotatedScreenshotSelection(SnowCanvasRuntime& runtime, const QRectF& sel
     auto captureStyle = outputStyle;
     captureStyle.backgroundOpacityPercent = 100;
     captureStyle.backgroundBlurPercent = 0;
-    auto background =
-        renderScreenshotSelectionBackground(sources, selection, pixelSize, captureStyle, plan);
     const auto layout = ScreenshotResultCompositor::layoutForContent(
         plan ? plan->outputSize : pixelSize, outputStyle);
-    if (background.isNull() || !layout.isValid())
+    if (!layout.isValid())
         return {};
-    const auto capture = background.copy(layout.contentRect);
-    if (outputStyle.backgroundOpacityPercent > 0 && outputStyle.backgroundBlurPercent > 0) {
-        background = {};
+    // Only a visible, unblurred backdrop needs the padded capture twice.
+    using screenshot_selection_background::CaptureArea;
+    const bool needsBackground = outputStyle.backgroundOpacityPercent > 0;
+    const bool shareBackground = needsBackground && outputStyle.backgroundBlurPercent <= 0;
+    auto capture = renderScreenshotSelectionBackground(
+        sources, selection, pixelSize, captureStyle, plan, {},
+        shareBackground ? CaptureArea::FullResult : CaptureArea::Content);
+    if (capture.isNull())
+        return {};
+    QImage background;
+    if (shareBackground) {
+        background = capture;
+        if (layout.contentRect != capture.rect())
+            capture = snowCanvasCopyImage(background, layout.contentRect);
+    } else if (needsBackground) {
         background =
             renderScreenshotSelectionBackground(sources, selection, pixelSize, outputStyle, plan);
         if (background.isNull())
             return {};
     }
     QImage result = ScreenshotResultCompositor::compose(capture, outputStyle, 1.0, 1.0, background);
+    capture = {};
+    background = {};
     return renderScreenshotSelectionAnnotations(runtime, selection, pixelSize, sources,
                                                 std::move(result), layout, plan);
 }

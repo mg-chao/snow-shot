@@ -62,19 +62,19 @@ ScreenshotMcpRequest request(QString source, QString id, quint64 owner = 1) {
 snow_shot::storage::PinnedWindowRecord pin() {
     snow_shot::storage::PinnedWindowRecord result;
     result.id = QStringLiteral("pin");
-    result.image = QImage(4, 3, QImage::Format_RGBA8888);
-    result.image.fill(Qt::red);
-    result.canvasSourceRect = QRectF(0, 0, 4, 3);
+    QImage content(2, 1, QImage::Format_RGBA8888);
+    content.fill(Qt::red);
+    ScreenshotResultStyle style;
+    style.borderType = ScreenshotSelectionBorderType::Border;
+    style.borderWidth = 1;
+    style.borderColor = Qt::blue;
+    result.image = ScreenshotResultCompositor::compose(content, style);
+    result.canvasSourceRect = result.image.rect();
     result.contentCanvasRect = QRectF(10, 20, 3, 4);
-    result.surfaceCanvasRect = QRectF(5, 15, 20, 20);
+    result.surfaceCanvasRect = result.contentCanvasRect;
     result.imageTransform.rotate(90);
     result.canvasSession = QByteArrayLiteral("owned canvas session");
     result.originalText = QStringLiteral("original pin text");
-    ScreenshotResultStyle style;
-    style.borderType = ScreenshotSelectionBorderType::Border;
-    style.borderWidth = 2;
-    style.borderColor = Qt::blue;
-    result.resultStyle = encodeScreenshotResultStyle(style);
     return result;
 }
 void captureTransitions() {
@@ -245,9 +245,12 @@ void sourceFidelity() {
     const auto persisted = resolve(request(QStringLiteral("pinned"), QStringLiteral("pin")));
     require(pinReads == 1 && persisted.image.size() == QSize(3, 4) &&
                 persisted.documentSession == annotatedPin.canvasSession &&
-                persisted.canvasBounds == QRectF(5, 15, 20, 20) &&
+                persisted.canvasBounds == annotatedPin.contentCanvasRect &&
                 persisted.images.front().canvasRect == QRectF(10, 20, 3, 4) &&
-                persisted.selection && persisted.selection->borderWidth == 2 &&
+                persisted.selection && persisted.selection->selection == QRect(10, 20, 3, 4) &&
+                !persisted.selection->resultStyle().requiresComposition() &&
+                equalPixels(persisted.image,
+                            annotatedPin.image.transformed(annotatedPin.imageTransform)) &&
                 persisted.originalContent.text == u"original pin text",
             "pin transform, independent annotation session, bounds and selection survive import");
     useLivePin = true;

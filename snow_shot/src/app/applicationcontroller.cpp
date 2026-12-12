@@ -50,6 +50,7 @@
 #include "snow_shot/presentation/windowgroupswitchercontroller.h"
 #include "../presentation/radialmenu/radialmenucontroller.h"
 #include "snow_shot/presentation/screenshotcontroller.h"
+#include "snow_shot/presentation/screenshotselectionexportworkflowports.h"
 #include "snow_shot/presentation/screenshotautofiltercontroller.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
@@ -149,7 +150,18 @@ storage::PinnedWindowRepository* initializedPinnedWindowRepository() {
     if (!applicationStorage.isInitialized()) {
         static_cast<void>(applicationStorage.initialize());
     }
-    return applicationStorage.isInitialized() ? &applicationStorage.pinnedWindows() : nullptr;
+    if (!applicationStorage.isInitialized())
+        return nullptr;
+    auto& pins = applicationStorage.pinnedWindows();
+    pins.setLegacyTextRenderer(
+        [](const storage::PinnedWindowRecord& pin, const std::function<bool(qint64)>& allocate) {
+            const ScreenshotClipboardOriginalContent original{
+                pin.originalHtml, pin.originalText, {}, pin.textStyle, pin.textFormat};
+            const auto content = ScreenshotClipboardContentReader::renderOriginalText(
+                original, pin.firstCreationTextDpi, {}, allocate);
+            return content ? content->image : QImage{};
+        });
+    return &pins;
 }
 } // namespace
 
@@ -1335,11 +1347,6 @@ class ApplicationController::Impl {
         documentPorts.qrRecognition = controller->mcpQrRecognition();
         documentPorts.api = apiClient();
         documentPorts.autoFilter = ScreenshotAutoFilterController::detectRegions;
-        documentPorts.pin = [controller](QImage image, auto done) {
-            ScreenshotClipboardContent content;
-            content.image = std::move(image);
-            return controller->mcpPinContent(std::move(content), std::move(done));
-        };
         const auto historyEntryFromSource = [](mcp::McpDocumentService::Source source) {
             ScreenshotHistoryEntry entry;
             entry.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -1394,11 +1401,10 @@ class ApplicationController::Impl {
             return controller->mcpPresentDocument(historyEntryFromSource(std::move(source)),
                                                   std::move(done));
         };
-        documentPorts.pinDocument =
-            [controller, historyEntryFromSource](auto source, QImage background, auto done) {
-                return controller->mcpPinDocument(historyEntryFromSource(std::move(source)),
-                                                  std::move(background), std::move(done));
-            };
+        documentPorts.pinDocument = [controller](ScreenshotPinnedSelectionRequest pin, QImage image,
+                                                 auto done) {
+            return controller->mcpPinDocument(std::move(pin), std::move(image), std::move(done));
+        };
         auto& ports = graphPorts.session;
         ports.state = [controller] { return controller->mcpState(); };
         ports.command = [controller](const QString& method, const QJsonObject& params,

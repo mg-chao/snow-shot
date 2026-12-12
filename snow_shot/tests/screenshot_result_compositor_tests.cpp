@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPainterPathStroker>
 #include <QTransform>
 
 #include <cstdlib>
@@ -30,40 +31,90 @@ QImage solidContent(const QSize& size = QSize(80, 48)) {
     return image;
 }
 
-void persistedStylePreservesQt611Format() {
-    // Captured using the Qt 6.11.1 default stream format. Keep fixtures independent of the
-    // running Qt version so an upgrade cannot silently change restored pin appearance.
-    const QByteArray legacy = QByteArray::fromHex("0000000c0000000601dcdc14141e1e28280000");
-    const auto restored = decodeScreenshotResultStyle(legacy);
-    require(restored && restored->cornerRadius == 12 && restored->shadowWidth == 6 &&
-                restored->shadowColor == QColor(20, 30, 40, 220) && !restored->region &&
-                restored->regionScale == 1.0,
-            "Qt 6.11 style records must restore their original effects");
+// Compare exported pixels with the preview primitives at 1:1, including the
+// different rounding used by path coverage and exported alpha masks.
+void paintPreview(QPainter& painter, const QRectF& viewport, const QRectF& content,
+                  const ScreenshotResultStyle& style) {
+    const auto path =
+        screenshotSelectionPath(content, style.region, style.cornerRadius, style.regionScale);
+    ScreenshotResultCompositor::maskLiveSurface(painter, viewport, path);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+    if (style.borderType == ScreenshotSelectionBorderType::Border) {
+        ScreenshotSelectionShadowRenderer::renderBorder(painter, path, style.borderWidth,
+                                                        style.borderColor, style.borderOffset);
+    } else {
+        ScreenshotSelectionShadowRenderer::renderResultShadow(painter, content, style.cornerRadius,
+                                                              style.shadowWidth, style.shadowColor,
+                                                              1, style.shadowOffset);
+    }
+    painter.restore();
+}
 
-    const QByteArray extended = QByteArray::fromHex(
-        "0000000c0000000601dcdc14141e1e2828000053535247013ff4000000000000ffffffff");
-    const auto current = decodeScreenshotResultStyle(extended);
-    require(current && current->regionScale == 1.25 && !current->region,
-            "Qt 6.11 extended style records must restore their geometry scale");
-    require(encodeScreenshotResultStyle(*current) == extended,
-            "writing a restored style must preserve the existing Qt 6.11 bytes");
-    require(!decodeScreenshotResultStyle(extended.left(extended.size() - 1)),
-            "truncated persisted geometry must remain rejected after a Qt upgrade");
-    for (const auto [radius, width] :
-         {std::pair{-1, 6}, std::pair{257, 6}, std::pair{12, -1}, std::pair{12, 65}}) {
-        const ScreenshotResultStyle invalid{radius, width, Qt::black};
-        require(!decodeScreenshotResultStyle(encodeScreenshotResultStyle(invalid)),
-                "persisted styles enforce canvas-unit limits before rendering");
-        QByteArray invalidLegacy;
-        QDataStream stream(&invalidLegacy, QIODevice::WriteOnly);
-        stream.setVersion(QDataStream::Qt_6_11);
-        stream << invalid.cornerRadius << invalid.shadowWidth << invalid.shadowColor;
-        require(!decodeScreenshotResultStyle(invalidLegacy),
-                "legacy persisted styles enforce the same canvas-unit limits");
+void offsetEffectsKeepTheSelectionAnchored() {
+    QImage content(QSize(80, 48), QImage::Format_ARGB32_Premultiplied);
+    content.fill(QColor(30, 100, 210, 110));
+    ScreenshotResultStyle style;
+    style.shadowOffset = QPoint(-64, 64);
+    style.borderOffset = QPoint(12, -7);
+    for (const auto type :
+         {ScreenshotSelectionBorderType::Shadow, ScreenshotSelectionBorderType::Border}) {
+        style.borderType = type;
+        style.shadowWidth = style.borderWidth = 4;
+        auto& offset =
+            type == ScreenshotSelectionBorderType::Border ? style.borderOffset : style.shadowOffset;
+        for (const auto& [delta, expected] : {std::pair{QPoint(12, -7), QMargins(0, 11, 16, 0)},
+                                              std::pair{QPoint(-64, 64), QMargins(68, 0, 0, 68)},
+                                              std::pair{QPoint(3, -2), QMargins(1, 6, 7, 2)},
+                                              std::pair{QPoint(-4, 4), QMargins(8, 0, 0, 8)}}) {
+            offset = delta;
+            const auto layout = ScreenshotResultCompositor::layoutForContent(content.size(), style);
+            const auto output = ScreenshotResultCompositor::compose(content, style);
+            require(layout.effectInsets == expected && layout.effectWidth == 4 &&
+                        layout.contentRect == QRect(expected.left(), expected.top(), 80, 48) &&
+                        output.rect() == layout.contentRect.marginsAdded(expected) &&
+                        output.copy(layout.contentRect) == content,
+                    "only the shifted effect may extend the original translucent selection");
+            QImage live(output.size(), QImage::Format_ARGB32_Premultiplied);
+            live.fill(Qt::transparent);
+            {
+                QPainter painter(&live);
+                painter.drawImage(layout.contentRect.topLeft(), content);
+                paintPreview(painter, live.rect(), layout.contentRect, style);
+            }
+            require(live == output, "preview and export must position both effects identically");
+            const QRect crop(output.width() - 19, 0, 19, 23);
+            require(ScreenshotResultCompositor::composeViewport(content, style, crop) ==
+                        output.copy(crop),
+                    "a clipped result retains the full effect origin");
+            if (delta == QPoint(12, -7)) {
+                const auto alpha = output.pixelColor(82, 30).alpha();
+                require((type == ScreenshotSelectionBorderType::Border
+                             ? alpha == 255
+                             : alpha > 0 && alpha < 255) &&
+                            output.pixelColor(0, 0).alpha() == 0,
+                        "a displacement wider than the effect exposes its filled silhouette");
+            }
+        }
+        offset = QPoint(-62, 54);
+        const auto scaled = ScreenshotResultCompositor::scaledStyle(style, 1.25);
+        const auto layout =
+            ScreenshotResultCompositor::layoutForContent(content.size(), style, 1.25);
+        require(scaled.effectOffset() == QPoint(-78, 68) &&
+                    layout.effectInsets == QMargins(83, 0, 0, 73) &&
+                    ScreenshotResultCompositor::compose(content, scaled) ==
+                        ScreenshotResultCompositor::compose(content, style, 1.25),
+                "signed offsets round once at output scale and can exceed the editor limit");
+        style.shadowWidth = style.borderWidth = 0;
+        require(ScreenshotResultCompositor::compose(content, style) == content &&
+                    ScreenshotResultCompositor::layoutForContent(content.size(), style)
+                        .effectInsets.isNull(),
+                "a remembered offset with zero width reserves no padding");
     }
 }
 
-void borderCompositionAndStylePersistence() {
+void borderComposition() {
     QImage content(QSize(80, 48), QImage::Format_ARGB32_Premultiplied);
     content.fill(QColor(30, 100, 210, 110));
     ScreenshotResultStyle style;
@@ -78,16 +129,6 @@ void borderCompositionAndStylePersistence() {
             "border is opaque and has no shadow falloff");
     require(output.copy(4, 4, 80, 48) == content,
             "border must not fill translucent selected pixels");
-    const auto restored = decodeScreenshotResultStyle(encodeScreenshotResultStyle(style));
-    require(restored && restored->borderType == style.borderType && restored->borderWidth == 4 &&
-                restored->borderColor == style.borderColor && restored->shadowWidth == 13,
-            "result style retains inactive shadow and active border");
-    require(!decodeScreenshotResultStyle(encodeScreenshotResultStyle(style).chopped(1)),
-            "truncated border style is rejected");
-    auto invalid = style;
-    invalid.borderWidth = 65;
-    require(!decodeScreenshotResultStyle(encodeScreenshotResultStyle(invalid)),
-            "invalid saved border width is rejected");
     style.borderWidth = 0;
     require(ScreenshotResultCompositor::compose(content, style) == content,
             "zero border does not activate the stored shadow");
@@ -104,8 +145,7 @@ void borderCompositionAndStylePersistence() {
     {
         QPainter painter(&live);
         painter.drawImage(QPoint(4, 4), content);
-        ScreenshotResultCompositor::finishLiveSurface(painter, live.rect(), QRectF(4, 4, 80, 48),
-                                                      style, 1);
+        paintPreview(painter, live.rect(), QRectF(4, 4, 80, 48), style);
     }
     require(live == output, "live border and exported border must match");
     QRegion region(QRect(0, 0, 80, 48));
@@ -183,6 +223,98 @@ void scaledEffectsKeepTheirOutputPixelWidths() {
             "scaled corner radii must not be capped by the canvas-unit radius limit");
 }
 
+void cachedAndSplitBordersMatchWholePath() {
+    ScreenshotSelectionBorderCache cache;
+    QPainterPath path;
+    for (int x = 0; x < 4; ++x)
+        path.addRoundedRect(QRectF(16 + 78 * x, 24, 40, 55), 8, 8);
+    const auto paint = [&](QPoint offset, QColor color, const QTransform& transform, bool cached) {
+        QImage image(680, 220, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.fillRect(0, 0, 120, 220, QColor(90, 17, 45, 119));
+        painter.setClipRect(7, 5, 610, 190);
+        painter.setTransform(transform);
+        painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+        if (cached) {
+            ScreenshotSelectionShadowRenderer::renderBorder(painter, path, 5, color, offset,
+                                                            &cache);
+        } else {
+            QPainterPathStroker stroker;
+            stroker.setJoinStyle(Qt::RoundJoin);
+            stroker.setWidth(10);
+            auto expanded = stroker.createStroke(path);
+            if (!offset.isNull())
+                expanded = expanded.united(path);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.fillPath(expanded.translated(offset).subtracted(path), color);
+        }
+        return image;
+    };
+    const auto check = [&](QPoint offset, QColor color, QTransform transform = {}) {
+        require(paint(offset, color, transform, true) == paint(offset, color, transform, false),
+                "cached and disjoint borders must match whole-path coverage");
+    };
+    ScreenshotSelectionShadowRenderer::resetDiagnosticsForCurrentThread();
+    check({5, -3}, Qt::red);
+    check({5, -3}, Qt::red, QTransform::fromTranslate(2, 1));
+    const auto stats = ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread();
+    require(stats.borderGeometryBuilds == 1 && stats.borderRasterBuilds == 1 &&
+                stats.borderRasterHits == 1 && cache.retainedBytes() > 0,
+            "integer translations reuse both geometry and pixels");
+    check({5, -3}, QColor(80, 102, 203));
+    const auto recolored = ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread();
+    require(recolored.borderGeometryBuilds == 1 && recolored.borderRasterBuilds == 2,
+            "changing the tint reuses paths but replaces the raster");
+    check({-8, 4}, Qt::green);
+    check({}, Qt::green);
+    check({44, 7}, Qt::green);
+    check({5, -3}, Qt::green, QTransform::fromScale(1.25, 1.25));
+    check({5, -3}, QColor(33, 66, 199), QTransform::fromScale(2, 2));
+    check({5, -3}, Qt::green, QTransform::fromTranslate(.25, 1.5));
+    ScreenshotSelectionShadowRenderer::resetDiagnosticsForCurrentThread();
+    check({5, -3}, Qt::green, QTransform::fromScale(25, 25));
+    require(ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread().borderRasterBuilds ==
+                    0 &&
+                cache.retainedBytes() < 32 * 1024 * 1024,
+            "oversized border rasters fall back to bounded vector storage");
+    path.addEllipse(QRectF(20, 29, 23, 28));
+    check({5, -3}, Qt::red);
+    path.setFillRule(Qt::WindingFill);
+    check({5, -3}, Qt::red);
+    cache.reset();
+    require(cache.retainedBytes() == 0, "reset releases both border paths and pixels");
+}
+
+void shiftedViewportPreservesFullComposition() {
+    QImage content(1240, 904, QImage::Format_ARGB32_Premultiplied);
+    content.fill(QColor(60, 90, 175, 167));
+    QPainterPath path;
+    path.addEllipse(QRectF(0, 0, 1240, 904));
+    path.addEllipse(QRectF(460.25, 300.75, 300, 220));
+    for (const auto type :
+         {ScreenshotSelectionBorderType::Border, ScreenshotSelectionBorderType::Shadow}) {
+        ScreenshotResultStyle style;
+        style.borderType = type;
+        style.shadowWidth = style.borderWidth = 16;
+        style.borderOffset = style.shadowOffset = {-36, 9};
+        style.cornerRadius = 22;
+        for (bool shaped : {false, true}) {
+            if (shaped)
+                style.region =
+                    ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Curve);
+            const auto full = ScreenshotResultCompositor::compose(content, style);
+            for (auto viewport : {QRect(8, 3, 72, 64), QRect(430, 350, 132, 94),
+                                  QRect(600, 0, 128, 128), QRect(1033, 60, 191, 295)}) {
+                const auto partial =
+                    ScreenshotResultCompositor::composeViewport(content, style, viewport);
+                require(!partial.isNull() && partial == full.copy(viewport),
+                        "a shifted viewport must exactly reproduce the full composition");
+            }
+        }
+    }
+}
+
 void polygonBordersFitTheirDeclaredInsets() {
     for (qreal scale : {1.0, 1.25, 2.0}) {
         for (bool concave : {false, true}) {
@@ -232,8 +364,7 @@ void polygonBordersFitTheirDeclaredInsets() {
                 painter.drawImage(QPoint(width, width), content);
                 auto physicalStyle = style;
                 physicalStyle.borderWidth = width;
-                ScreenshotResultCompositor::finishLiveSurface(
-                    painter, live.rect(), QRectF(width, width, side, side), physicalStyle, 1);
+                paintPreview(painter, live.rect(), QRectF(width, width, side, side), physicalStyle);
             }
             int maximumDifference = 0;
             for (int y = 0; y < live.height(); ++y)
@@ -423,6 +554,21 @@ void previewAssetsAreReleasedAfterCapture() {
     require(retained.retainedEntries == 1 && retained.retainedBytes > 0,
             "an active preview must retain its shadow asset");
 
+    ScreenshotResultStyle region;
+    region.region = ScreenshotRegionGeometry(QRegion(QRect(0, 0, 80, 48)));
+    region.shadowWidth = 4;
+    const auto active = ScreenshotResultCompositor::compose(solidContent(), region);
+    auto other = region;
+    other.region = ScreenshotRegionGeometry(QRegion(QRect(10, 0, 30, 48)));
+    const auto isolated = ScreenshotResultCompositor::composeOnce(solidContent(), other);
+    const auto beforeReuse = ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread();
+    require(!active.isNull() && !isolated.isNull() && isolated != active &&
+                beforeReuse.regionCacheRetainedBytes > 0 && beforeReuse.retainedEntries == 1 &&
+                ScreenshotResultCompositor::compose(solidContent(), region) == active &&
+                ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread().regionMaskBuilds ==
+                    beforeReuse.regionMaskBuilds,
+            "a one-off composition leaves the active session's mask and shadow reusable");
+
     ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
     const auto released = ScreenshotSelectionShadowRenderer::diagnosticsForCurrentThread();
     require(released.retainedEntries == 0 && released.retainedBytes == 0 &&
@@ -498,9 +644,8 @@ void liveSurfaceClipsExistingCanvasPixelsBeforeAddingShadow() {
     {
         QPainter painter(&surface);
         painter.fillRect(QRect(6, 6, 58, 48), QColor(220, 20, 20, 255));
-        ScreenshotResultCompositor::finishLiveSurface(
-            painter, surface.rect(), QRectF(12, 12, 46, 36),
-            ScreenshotResultStyle{10, 6, QColor(0, 0, 0, 220)}, 1.0);
+        paintPreview(painter, surface.rect(), QRectF(12, 12, 46, 36),
+                     ScreenshotResultStyle{10, 6, QColor(0, 0, 0, 220)});
     }
     require(surface.pixelColor(6, 6).alpha() == 0,
             "canvas pixels leaked outside the result and shadow bounds");
@@ -526,8 +671,7 @@ void liveSurfacePreservesContentBeyondRoundedWidgetBounds() {
             const QRectF widget(0, 0, qRound(content.width()), qRound(content.height()));
             {
                 QPainter painter(&surface);
-                ScreenshotResultCompositor::finishLiveSurface(painter, widget, content, {}, dpr,
-                                                              1.0 / dpr);
+                ScreenshotResultCompositor::clearOutsideImage(painter, widget, content);
             }
             require(surface == expected,
                     "rounded widget bounds must not erase fractional strips of content");
@@ -551,7 +695,7 @@ void liveSurfaceSubtractsIntersectingContent() {
         }
         {
             QPainter painter(&surface);
-            ScreenshotResultCompositor::finishLiveSurface(painter, viewport, content, {}, 1.0);
+            ScreenshotResultCompositor::clearOutsideImage(painter, viewport, content);
         }
         require(surface == expected,
                 "live clipping must subtract content instead of XORing intersecting rectangles");
@@ -568,8 +712,7 @@ void liveSurfacePreservesTranslatedFractionalContent() {
     const QRectF content = transform.mapRect(QRectF(-391, 37, 868, 936));
     {
         QPainter painter(&surface);
-        ScreenshotResultCompositor::finishLiveSurface(painter, QRectF(0, 0, 694, 749), content, {},
-                                                      1.25, transform.m11());
+        ScreenshotResultCompositor::clearOutsideImage(painter, QRectF(0, 0, 694, 749), content);
     }
     require(surface == expected, "camera roundoff must not erase translated content");
 }
@@ -734,22 +877,18 @@ void windingLiveResultMatchesExport() {
     style.borderType = ScreenshotSelectionBorderType::Border;
     style.borderWidth = 4;
     style.region = ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Curve);
-    const auto restored = decodeScreenshotResultStyle(encodeScreenshotResultStyle(style));
-    require(restored && restored->region->path().fillRule() == Qt::WindingFill,
-            "result style round trips preserve winding selection coverage");
     QImage content(80, 80, QImage::Format_ARGB32_Premultiplied);
     content.fill(Qt::blue);
-    const auto exported = ScreenshotResultCompositor::compose(content, *restored);
+    const auto exported = ScreenshotResultCompositor::compose(content, style);
     QImage live(exported.size(), exported.format());
     live.fill(Qt::transparent);
     {
         QPainter painter(&live);
         painter.drawImage(QPoint(4, 4), content);
-        ScreenshotResultCompositor::finishLiveSurface(painter, live.rect(), QRectF(4, 4, 80, 80),
-                                                      *restored, 1);
+        paintPreview(painter, live.rect(), QRectF(4, 4, 80, 80), style);
     }
     require(live == exported && live.pixelColor(44, 44) == QColor(Qt::blue),
-            "persisted winding selections must have identical bordered live and exported pixels");
+            "winding selections must have identical bordered live and exported pixels");
 }
 
 void croppedSelfIntersectingRegionsPreserveTheirMask() {
@@ -777,27 +916,23 @@ void croppedSelfIntersectingRegionsPreserveTheirMask() {
                 style.borderWidth = effectWidth;
                 style.region =
                     ScreenshotRegionGeometry::fromPath(path, ScreenshotRegionType::Curve);
-                const auto restored =
-                    decodeScreenshotResultStyle(encodeScreenshotResultStyle(style));
-                require(restored && restored->region && restored->region->path() == path,
-                        "persisted self-intersecting regions retain their fill rule and contours");
-                const auto full = ScreenshotResultCompositor::compose(content, *restored);
+                const auto full = ScreenshotResultCompositor::compose(content, style);
                 const auto layout =
-                    ScreenshotResultCompositor::layoutForContent(content.size(), *restored);
+                    ScreenshotResultCompositor::layoutForContent(content.size(), style);
                 const auto offset = layout.contentRect.topLeft();
                 for (const QRect contentCrop : {QRect(300, 83, 8, 55), QRect(200, 50, 30, 45)}) {
                     const QRect viewport = contentCrop.translated(offset);
                     const auto expected = full.copy(viewport);
                     const auto actual =
-                        ScreenshotResultCompositor::composeViewport(content, *restored, viewport);
+                        ScreenshotResultCompositor::composeViewport(content, style, viewport);
                     require(actual == expected,
                             "cropped custom regions must preserve full-render selection coverage");
                     const QRect tile =
-                        ScreenshotResultCompositor::viewportRenderRect(size, *restored, viewport)
+                        ScreenshotResultCompositor::viewportRenderRect(size, style, viewport)
                             .intersected(layout.contentRect)
                             .translated(-offset);
                     const auto partial = ScreenshotResultCompositor::composeViewport(
-                        content.copy(tile), size, tile.topLeft(), *restored, viewport);
+                        content.copy(tile), size, tile.topLeft(), style, viewport);
                     require(partial == expected,
                             "partial content crops must preserve self-intersecting region masks");
                     if (effectWidth == 0 && contentCrop.contains(hole)) {
@@ -900,6 +1035,51 @@ void tiledLiveMasksAndBackgroundsPreserveInteriorHoles() {
             "background masking must retain the known self-intersection hole");
 }
 
+void failedRegionMasksRejectTheEntireComposition() {
+    const auto check = [](const QSize& size, const QRegion& region, int width) {
+        ScreenshotResultStyle style;
+        style.region = region;
+        style.shadowWidth = width;
+        const auto content = solidContent(size);
+        ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
+        snow_shot::image::testing::failNextRegionMaskAllocation();
+        require(ScreenshotResultCompositor::compose(content, style).isNull(),
+                "failed masking must not return a partial or unmasked image");
+        const auto retry = ScreenshotResultCompositor::compose(content, style);
+        require(!retry.isNull() && retry.pixelColor(retry.rect().center()).alpha() == 0,
+                "retrying after mask failure must preserve the transparent gap");
+    };
+    check({80, 48}, QRegion(QRect(0, 0, 80, 48)).subtracted(QRect(20, 10, 40, 28)), 0);
+    check({800, 400}, QRegion(QRect(0, 0, 30, 40)) + QRect(760, 370, 40, 30), 4);
+    check({1200, 1024}, QRegion(QRect(0, 0, 1200, 1024)).subtracted(QRect(400, 300, 400, 400)), 4);
+}
+
+void offsetEffectCanEnterAnOtherwiseEmptyTile() {
+    // This U-shaped selection stays outside the top middle tile and its blur halo.
+    // Shifting the left leg to the right exposes a filled strip inside that tile.
+    QImage content(QSize(1200, 1024), QImage::Format_ARGB32_Premultiplied);
+    content.fill(QColor(30, 100, 210, 110));
+    ScreenshotResultStyle style;
+    style.region = QRegion(content.rect()).subtracted(QRect(480, 0, 580, 800));
+    style.shadowWidth = style.borderWidth = 4;
+    style.shadowOffset = style.borderOffset = QPoint(64, 0);
+    const QRect tile(512, 0, 512, 512);
+    for (const auto type :
+         {ScreenshotSelectionBorderType::Shadow, ScreenshotSelectionBorderType::Border}) {
+        style.borderType = type;
+        const auto result = ScreenshotResultCompositor::compose(content, style);
+        const auto alpha = result.pixelColor(520, 100).alpha();
+        require((type == ScreenshotSelectionBorderType::Border ? alpha == 255
+                                                               : alpha > 0 && alpha < 255) &&
+                    result.pixelColor(600, 100).alpha() == 0 &&
+                    result.pixelColor(400, 100) == content.pixelColor(400, 96),
+                "a shifted silhouette can enter an empty tile without filling the entire gap");
+        require(ScreenshotResultCompositor::composeViewport(content, style, tile) ==
+                    result.copy(tile),
+                "rendering only the offset strip must match the full composition");
+    }
+}
+
 void tiledRegionExportsAndLiveShadowsPreserveInteriorHoles() {
     const QRect viewport(512, 512, 512, 512);
     const QRect halo = viewport.adjusted(-12, -12, 12, 12);
@@ -962,13 +1142,17 @@ void sharedMetadataAndOpacityKeepMappedOwnership() {
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     try {
+        failedRegionMasksRejectTheEntireComposition();
         croppedSelfIntersectingRegionsPreserveTheirMask();
         tiledLiveMasksAndBackgroundsPreserveInteriorHoles();
+        offsetEffectCanEnterAnOtherwiseEmptyTile();
         tiledRegionExportsAndLiveShadowsPreserveInteriorHoles();
         if (application.arguments().contains(QStringLiteral("--region-coverage-only")))
             return EXIT_SUCCESS;
-        persistedStylePreservesQt611Format();
-        borderCompositionAndStylePersistence();
+        offsetEffectsKeepTheSelectionAnchored();
+        borderComposition();
+        cachedAndSplitBordersMatchWholePath();
+        shiftedViewportPreservesFullComposition();
         scaledEffectsKeepTheirOutputPixelWidths();
         polygonBordersFitTheirDeclaredInsets();
         squareResultPreservesPhysicalPixels();

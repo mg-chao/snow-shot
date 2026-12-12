@@ -239,6 +239,44 @@ void specialPngs() {
             "worker orientation matches immutable preview");
 }
 
+void transformedAnimationPreservesTimingAndTransparency() {
+    using namespace snow_shot::image_codec;
+    const auto original = decodeAnimationSource(pinned_animation_fixtures::images().first().bytes);
+    require(original && original->isAnimated(), "decode transform fixture");
+    auto source = std::make_shared<ScreenshotAnimationSource>(*original);
+    source->frameDurationsNs = {16'666'666, 200'000'000};
+    source->totalPlayCount = 3;
+    int frames = 0;
+    const auto transform = [&](QImage image) {
+        if (++frames == 2)
+            image.fill(Qt::transparent);
+        return image;
+    };
+    constexpr qint64 limit = 1024 * 1024;
+    const auto output =
+        transformAnimationToApng(source, source->canvasSize, transform, limit, {}, {});
+    require(output && frames == 2 && output->totalPlayCount == 3 &&
+                output->frameDurationsNs == source->frameDurationsNs,
+            "preserve fractional frame rates and finite play counts");
+    auto decoder = openAnimationDecoder(output);
+    require(decoder && decoder->advance() && decoder->snapshot().pixelColor(0, 0) == Qt::red &&
+                decoder->advance() && decoder->snapshot().pixelColor(0, 0).alpha() == 0,
+            "an opaque first frame must not show through a transparent replacement frame");
+    frames = 0;
+    require(!transformAnimationToApng(source, source->canvasSize, transform, limit,
+                                      [](qint64) { return false; }, {}) &&
+                frames == 0,
+            "reject insufficient working memory before transforming frames");
+    require(!transformAnimationToApng(source, source->canvasSize, transform, limit, {},
+                                      [&] { return frames == 1; }) &&
+                frames == 1,
+            "stop on cancellation without publishing a partial animation");
+    frames = 0;
+    require(!transformAnimationToApng(source, source->canvasSize, transform,
+                                      output->encoded.size() - 1, {}, {}),
+            "reject an animation that exceeds the encoded payload limit");
+}
+
 void malformedStaticPngsFailSafely() {
     using namespace snow_shot::image_codec;
     QImage pixels(19, 13, QImage::Format_RGBA8888);
@@ -270,6 +308,7 @@ int main(int argc, char** argv) {
     for (const auto& fixture : pinned_animation_fixtures::images())
         roundTrip(fixture);
     specialPngs();
+    transformedAnimationPreservesTimingAndTransparency();
     malformedStaticPngsFailSafely();
     initialDisplayPreservesOriginalProfile();
     std::cout << "Animation Qt codec tests passed\n";

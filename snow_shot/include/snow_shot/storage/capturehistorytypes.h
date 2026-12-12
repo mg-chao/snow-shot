@@ -8,6 +8,7 @@
 
 #include <QByteArray>
 #include "snow_shot/image/screenshotselectionbordertype.h"
+#include "snow_shot/image/screenshotselectioneffect.h"
 
 #include <QColor>
 #include <QDateTime>
@@ -45,6 +46,12 @@ struct PersistedSelection {
     int borderWidth = 0;
     QColor borderColor = QColor(Qt::white);
     int backgroundBlurPercent = 0;
+    QPoint shadowOffset = {};
+    QPoint borderOffset = {};
+
+    [[nodiscard]] QPoint effectOffset() const {
+        return borderType == ScreenshotSelectionBorderType::Border ? borderOffset : shadowOffset;
+    }
 
     [[nodiscard]] int effectWidth() const {
         return borderType == ScreenshotSelectionBorderType::Border ? borderWidth : shadowWidth;
@@ -53,17 +60,7 @@ struct PersistedSelection {
         return borderType == ScreenshotSelectionBorderType::Border ? borderColor : shadowColor;
     }
 
-    friend bool operator==(const PersistedSelection& first, const PersistedSelection& second) {
-        return first.rectangle == second.rectangle && first.cornerRadius == second.cornerRadius &&
-               first.shadowWidth == second.shadowWidth && first.shadowColor == second.shadowColor &&
-               first.lockAspectRatio == second.lockAspectRatio &&
-               first.lockDragAspectRatio == second.lockDragAspectRatio &&
-               first.region == second.region && first.layoutCompaction == second.layoutCompaction &&
-               first.backgroundOpacityPercent == second.backgroundOpacityPercent &&
-               first.backgroundBlurPercent == second.backgroundBlurPercent &&
-               first.borderType == second.borderType && first.borderWidth == second.borderWidth &&
-               first.borderColor == second.borderColor;
-    }
+    bool operator==(const PersistedSelection&) const = default;
 };
 
 struct CaptureHistoryDisplayDraft {

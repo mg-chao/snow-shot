@@ -35,6 +35,7 @@ struct ScreenshotPinnedImageSnapshot;
 struct ScreenshotClipboardContent;
 struct ScreenshotClipboardContentSnapshot;
 struct ScreenshotHistoryEntry;
+struct ScreenshotPinnedSelectionRequest;
 
 class ScreenshotController : public QObject {
     Q_OBJECT
@@ -135,7 +136,7 @@ class ScreenshotController : public QObject {
     void mcpPinnedImage(const QString& id, std::function<void(QImage, QString)> completion);
     [[nodiscard]] bool mcpPinContent(ScreenshotClipboardContent content,
                                      std::function<void(bool)> completion);
-    [[nodiscard]] bool mcpPinDocument(ScreenshotHistoryEntry entry, QImage background,
+    [[nodiscard]] bool mcpPinDocument(ScreenshotPinnedSelectionRequest pin, QImage image,
                                       std::function<void(bool)> completion);
     [[nodiscard]] bool mcpPresentDocument(ScreenshotHistoryEntry entry,
                                           std::function<void(bool)> completion);

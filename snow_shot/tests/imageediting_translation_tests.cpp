@@ -288,8 +288,6 @@ void liveAndPersistedTranslationImports() {
     config.screen = QGuiApplication::primaryScreen();
     require(config.screen, "translation import fixture needs an offscreen screen");
     config.canvasSourceRect = QRectF(0, 0, 100, 60);
-    config.contentCanvasRect = config.canvasSourceRect;
-    config.surfaceCanvasRect = config.canvasSourceRect;
     config.imageSource = ScreenshotImageSource::fromImage(image, config.canvasSourceRect);
     config.initialWindowSize = image.size();
     config.nativeGeometry = QRect(QPoint(40, 40), image.size());

@@ -1065,7 +1065,7 @@ void tiledShadowsMatchIndependentLocalCompositions(bool sparse) {
     }
 }
 
-void shapeCodecAndSamplingBoundaries() {
+void shapeSamplingAndClippingBoundaries() {
     QVector<QPointF> samples;
     for (int i = 0; i <= 1000; ++i)
         samples.append(QPointF(i * 0.1, std::sin(i * 0.01) * 20));
@@ -1097,24 +1097,6 @@ void shapeCodecAndSamplingBoundaries() {
     require(model.selectionRegion().boundingRect() == QRect(25, 0, 50, 100) &&
                 !model.selectionRegion().contains({15, 5}),
             "commit clips to the available canvas");
-    ScreenshotResultStyle style{20, 8, Qt::black};
-    style.region = model.selectionRegion();
-    style.regionScale = 1.75;
-    const auto encoded = encodeScreenshotResultStyle(style);
-    const auto decoded = decodeScreenshotResultStyle(encoded);
-    require(decoded && decoded->region == style.region && decoded->regionScale == 1.75,
-            "pinned style codec retains vector geometry and scale");
-    require(!decodeScreenshotResultStyle(encoded.chopped(5)),
-            "truncated pinned geometry rejects the record");
-    QByteArray legacy;
-    QDataStream legacyStream(&legacy, QIODevice::WriteOnly);
-    legacyStream << style.cornerRadius << style.shadowWidth << style.shadowColor;
-    const auto oldStyle = decodeScreenshotResultStyle(legacy);
-    require(oldStyle && !oldStyle->region && oldStyle->cornerRadius == 20,
-            "legacy pinned result styles remain readable");
-    style.region.reset();
-    require(decodeScreenshotResultStyle(encodeScreenshotResultStyle(style)).has_value(),
-            "rectangle style extensions round trip without geometry");
 }
 } // namespace
 int main(int argc, char** argv) {
@@ -1124,7 +1106,7 @@ int main(int argc, char** argv) {
     tiledShadowsMatchIndependentLocalCompositions(true);
     translatedGeometryRetainsContoursAndPersistence();
     regionMaskMatchesPainterCoverage();
-    shapeCodecAndSamplingBoundaries();
+    shapeSamplingAndClippingBoundaries();
     customGeometryTransactionsAndPersistence();
     geometryAndTransactions();
     individualRegionSnapping();

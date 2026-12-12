@@ -127,6 +127,8 @@ class NoopToolbarCommands final : public ScreenshotToolbarCommandSink,
         adjustBackgroundOpacity(delta);
     }
     std::function<void(int)> adjustBackgroundOpacity = [](int){};
+#elif defined(SNOW_SHOT_SELECTION_BASELINE_HAS_EFFECT_WHEEL)
+    void adjustSelectionEffectsFromWheel(int, int) override {}
 #endif
     void setSelectionCornerRadiusFromToolbar(int) override {}
     void setSelectionEffectWidthFromToolbar(int) override {}
@@ -304,7 +306,7 @@ class Fixture final {
 #endif
             coordinator.hideColorPicker();
         };
-#if defined(SNOW_SHOT_SELECTION_PRESENTATION_BASELINE)
+#if defined(SNOW_SHOT_SELECTION_BASELINE_HAS_ANIMATION_FLAG)
         preferences.selectionTransitionAnimationEnabled = animation;
 #else
         preferences.selectionTransitionAnimation =

@@ -185,13 +185,9 @@ class ScreenshotPinnedWindow final : public QWidget {
         // Content rectangle in platform units, without the permanent decoration margin.
         // Native platform/controller rectangles include that margin.
         QRect nativeGeometry;
+        // The source bitmap includes selection effects. The outline is
+        // retained separately for the window decoration and toolbar.
         QRectF canvasSourceRect;
-        // Content defaults to the source canvas. The surface adds effects rendered by
-        // resultStyle. A composited source already includes its effects and leaves that
-        // style empty, with the original outline described by borderAppearance.
-        QRectF contentCanvasRect;
-        QRectF surfaceCanvasRect;
-        ScreenshotResultStyle resultStyle;
         std::optional<snow_shot::storage::PinnedBorderAppearance> borderAppearance;
         // Known from a selection's shape or rendered text. Imported images
         // with unknown opacity use their alpha capability conservatively.
@@ -276,7 +272,6 @@ class ScreenshotPinnedWindow final : public QWidget {
         QString groupId = QStringLiteral("default");
         // Editable document imports seed the model without restoring window preferences.
         QByteArray initialCanvasSession;
-        QByteArray initialCanvasHistory;
         QString initialCanvasTool;
     };
 
@@ -478,8 +473,7 @@ class ScreenshotPinnedWindow final : public QWidget {
     void cancelCropPreparation();
     bool commitPreparedCrop(const QRect& pixels, QImage original, QImage transformed,
                             const QTransform& transform,
-                            std::shared_ptr<const ScreenshotAnimationSource> animation,
-                            bool bakedStyle);
+                            std::shared_ptr<const ScreenshotAnimationSource> animation);
     ScreenshotExportJobHandle m_cropJob;
     quint64 m_cropPreparationGeneration = 0;
     [[nodiscard]] QRectF cropSelectionViewRect(const QWidget* target) const;
@@ -1052,8 +1046,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     snow_shot::storage::PinnedSourceIdentity m_sourceIdentity;
     QRectF m_canvasSourceRect;
     QRectF m_backgroundCanvasRect;
-    QRectF m_resultSurfaceCanvasRect;
-    ScreenshotResultStyle m_resultStyle;
     std::optional<snow_shot::storage::PinnedBorderAppearance> m_borderAppearance;
     ScreenshotImageSource m_imageSource;
     QImage m_originalImage;
@@ -1067,7 +1059,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     quint64 m_pendingAnimationToken = 0;
     struct AnimationTransformSnapshot {
         QRectF backgroundRect;
-        QRectF surfaceRect;
         QTransform transform;
         QRect contentGeometry;
         int quarterTurns = 0;

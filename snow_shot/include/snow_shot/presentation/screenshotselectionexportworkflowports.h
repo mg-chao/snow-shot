@@ -179,6 +179,11 @@ struct ScreenshotPinnedSelectionRequest {
     bool translationVisible = false;
     // When present, transfer annotations to the pin instead of rendering them into the image.
     QByteArray canvasSession;
+    QString canvasTool;
+
+    [[nodiscard]] bool layoutChanged() const {
+        return layoutPlan && layoutPlan->changed;
+    }
 
     [[nodiscard]] bool isPrepared() const {
         return !selection.isEmpty() && geometry.nativeGeometry.isValid() &&

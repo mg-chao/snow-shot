@@ -745,15 +745,16 @@ void textAndRecognition() {
 }
 
 void styledAndTransformedApply() {
-    for (const bool styled : {false, true}) {
+    for (const auto& [styled, offset] :
+         {std::pair{false, QPoint()}, std::pair{true, QPoint()}, std::pair{true, QPoint(4, -3)}}) {
         ScreenshotPinnedWindow window;
         auto setup = config();
         if (styled) {
-            setup.resultStyle.cornerRadius = 12;
-            setup.resultStyle.shadowWidth = 6;
-            setup.contentCanvasRect = setup.canvasSourceRect;
-            setup.surfaceCanvasRect = setup.canvasSourceRect.adjusted(-6, -6, 6, 6);
-            setup.initialWindowSize = setup.surfaceCanvasRect.size().toSize();
+            ScreenshotResultStyle style;
+            style.cornerRadius = 12;
+            style.shadowWidth = 6;
+            style.shadowOffset = offset;
+            composePinBackground(setup, style);
         }
         // Compare applying a crop at native resolution. Zoomed exports separately verify
         // the common renderer; truncating the source changes interpolation at crop edges.
@@ -1045,8 +1046,10 @@ void liveConversion() {
                         Access::visibleCrop(window) == canvas && record.scalePercent == 100,
                     "converted snapshot owns a new canvas and a one-hundred-percent baseline");
             const auto editor = pinnedRenderedEditingSource(window);
-            require(editor.image == expected && editor.canvasRect == canvas,
-                    "editing receives the complete converted snapshot");
+            // The editor opens the bitmap at source resolution. Window geometry
+            // can be in logical points on high-DPI displays.
+            require(editor.image == expected && editor.canvasRect == QRectF(expected.rect()),
+                    "editing receives the complete converted snapshot at pixel resolution");
             auto* border = Access::decoration(window);
             require(!border->property("cropped").toBool() &&
                         !border->property("showBorder").toBool() &&

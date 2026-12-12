@@ -3078,10 +3078,6 @@ void capturePinKeepsEditableAnnotations() {
                     snapshot.contentCanvasRect == snapshot.canvasSourceRect &&
                     snapshot.surfaceCanvasRect == snapshot.canvasSourceRect,
                 "editable pin uses the same styled surface coordinates as a flattened pin");
-        const auto liveStyle = decodeScreenshotResultStyle(snapshot.resultStyle);
-        require(liveStyle && liveStyle->cornerRadius == 0 && liveStyle->effectWidth() == 0 &&
-                    !liveStyle->region && liveStyle->backgroundOpacityPercent == 0,
-                "the pin does not apply baked selection effects again");
         require(composite.size() == QSize(98, 63),
                 "editable pin keeps original dimensions and applies shadow once");
         require(canvas->redo() && expected.redo(),
@@ -3319,10 +3315,12 @@ void capturePinSamplesOnlyCroppedImage() {
               QJsonObject{{QStringLiteral("flip"), QStringLiteral("vertical")}},
               QJsonObject{{QStringLiteral("rotation"), QStringLiteral("clockwise")}}}) {
             transform(properties);
-            if (magnifier)
+            if (magnifier) {
+                const auto center = pin->persistenceSnapshot().imageTransform.map(QPoint(60, 60));
                 require(canvas->undo() && canvas->redo() &&
-                            editablePinImage(*pin).pixelColor(60, 60) == QColor(Qt::blue),
+                            editablePinImage(*pin).pixelColor(center) == QColor(Qt::blue),
                         "transformed magnifiers sample the oriented background");
+            }
             resetAndVerify();
         }
         for (int turn = 0; turn < 4; ++turn)

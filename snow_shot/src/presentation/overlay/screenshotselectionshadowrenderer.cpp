@@ -3,17 +3,19 @@
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_shot/presentation/screenshotshadowprofile.h"
 
-#include "snow_shot/presentation/screenshotresultcompositor.h"
+#include "snow_shot/image/screenshotresultcompositor.h"
 #include "snow_shot/image/screenshotdisplayimage.h"
-#include "widgets/checkerboard.h"
 
 #include <QPainter>
 #include <QPainterPath>
 #include <QPainterPathStroker>
 #include <QRegion>
+#include <QScopedValueRollback>
 #include <QColorSpace>
+#include <QHash>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -34,11 +36,12 @@ struct ShadowKey {
     int physicalShadowWidth = 0;
     QRgb color = 0;
     int quantizedDpr = kDprQuantization;
+    bool filled = false;
 
     bool operator==(const ShadowKey& other) const {
         return physicalRadius == other.physicalRadius &&
                physicalShadowWidth == other.physicalShadowWidth && color == other.color &&
-               quantizedDpr == other.quantizedDpr;
+               quantizedDpr == other.quantizedDpr && filled == other.filled;
     }
 };
 
@@ -93,6 +96,7 @@ struct RegionCompositionCache {
     QPainterPath path;
     QSize size;
     int width = -1;
+    QPoint offset;
     QColor color;
     QImage mask;
     QImage shadow;
@@ -119,40 +123,40 @@ QImage buildShadowAsset(const ShadowKey& key) {
     const int cornerSpan = radius + shadow;
     const int size = std::max(3, cornerSpan * 2 + 1);
     QImage asset = snowCanvasAllocateImage(QSize(size, size), QImage::Format_ARGB32_Premultiplied);
-    asset.fill(Qt::transparent);
-
+    if (asset.isNull())
+        return {};
     QColor color = QColor::fromRgba(key.color);
     const qreal peakAlpha = peakAlphaScale * static_cast<qreal>(color.alphaF());
+    color.setAlphaF(static_cast<float>(peakAlpha));
+    const QRgb interior = key.filled ? qPremultiply(color.rgba()) : 0;
     // Pixel centers range from 0.5 to size - 0.5, so the asset's geometric
-    // center is size / 2. Keep the central texel inside the shape even for
-    // radius 0: the slice renderer omits this entirely transparent interior.
+    // center is size / 2. A displaced shadow also uses the interior texel
+    // to fill the part of the translated silhouette revealed by the shift.
     const qreal center = size / 2.0;
     const qreal halfWidth = center - shadow;
     const qreal halfHeight = center - shadow;
-    for (int y = 0; y < size; ++y) {
-        QRgb* scanLine = reinterpret_cast<QRgb*>(asset.scanLine(y));
-        for (int x = 0; x < size; ++x) {
+    // The odd-sized asset is symmetric about its middle row and column.
+    for (int y = 0; y <= cornerSpan; ++y) {
+        auto* scanLine = reinterpret_cast<QRgb*>(asset.scanLine(y));
+        for (int x = 0; x <= cornerSpan; ++x) {
             const qreal distance =
                 roundedRectangleDistance(x + 0.5 - center, y + 0.5 - center, halfWidth, halfHeight,
                                          static_cast<qreal>(radius));
-            if (distance < 0.0 || distance >= shadow || peakAlpha <= 0.0) {
-                continue;
+            QRgb pixel = distance < 0 ? interior : 0;
+            if (distance >= 0 && distance < shadow) {
+                color.setAlphaF(static_cast<float>(peakAlpha * falloff(distance, shadow)));
+                pixel = qPremultiply(color.rgba());
             }
-            color.setAlphaF(static_cast<float>(peakAlpha * falloff(distance, shadow)));
-            scanLine[x] = qPremultiply(color.rgba());
+            scanLine[x] = scanLine[size - 1 - x] = pixel;
         }
+        if (y != cornerSpan)
+            std::copy_n(scanLine, size, reinterpret_cast<QRgb*>(asset.scanLine(size - 1 - y)));
     }
     return asset;
 }
 
-QImage shadowAsset(int physicalRadius, int physicalShadowWidth, const QColor& color, qreal dpr) {
+QImage shadowAsset(const ShadowKey& key) {
     auto& cache = shadowCacheForCurrentThread();
-    const ShadowKey key{
-        std::max(0, physicalRadius),
-        std::max(1, physicalShadowWidth),
-        color.rgba(),
-        quantizedDpr(dpr),
-    };
     ++cache.use;
     for (ShadowCacheEntry& entry : cache.entries) {
         if (!(entry.key == key)) {
@@ -291,7 +295,7 @@ bool pathCoversRect(const QPainterPath& path, const QRectF& rect) {
 }
 
 void paintNineSlice(QPainter& painter, const QRectF& selectionBounds, qreal cornerRadius,
-                    qreal shadowWidth, const QImage& asset) {
+                    qreal shadowWidth, const QImage& asset, bool filled) {
     const qreal radius = std::clamp(
         cornerRadius, 0.0, std::min(selectionBounds.width(), selectionBounds.height()) / 2.0);
     const qreal shadow = std::max<qreal>(0.0, shadowWidth);
@@ -326,9 +330,9 @@ void paintNineSlice(QPainter& painter, const QRectF& selectionBounds, qreal corn
     int targetIndex = 0;
     for (int row = 0; row < 3; ++row) {
         for (int column = 0; column < 3; ++column, ++targetIndex) {
-            // The center is entirely inside the content and always transparent. Drawing it
-            // would still make Qt visit a selection-sized surface on every shadow repaint.
-            if (row == 1 && column == 1)
+            // The unshifted center is transparent. Displaced centers are clipped
+            // to the exposed area outside the original selection.
+            if (!filled && row == 1 && column == 1)
                 continue;
             const QRectF& target = targetRects[targetIndex];
             if (target.width() <= 0.0 || target.height() <= 0.0) {
@@ -342,27 +346,11 @@ void paintNineSlice(QPainter& painter, const QRectF& selectionBounds, qreal corn
     }
 }
 
-void paintCheckerboardPerimeter(QPainter& painter, const QRectF& selectionBounds,
-                                qreal cornerRadius, qreal shadowWidth, const QWidget* widget) {
-    if (shadowWidth <= 0.0) {
-        return;
-    }
-    const QRectF outer =
-        selectionBounds.adjusted(-shadowWidth, -shadowWidth, shadowWidth, shadowWidth);
-    painter.save();
-    painter.setClipRegion(QRegion(outer.toAlignedRect()), Qt::IntersectClip);
-    QPainterPath perimeter;
-    perimeter.setFillRule(Qt::OddEvenFill);
-    perimeter.addRect(outer);
-    perimeter.addPath(roundedHole(selectionBounds, cornerRadius));
-    painter.fillPath(perimeter, adqt::widgets::themedCheckerboardBrush(widget));
-    painter.restore();
-}
-
 void renderShadow(QPainter& painter, const QRectF& selectionBounds, qreal cornerRadius,
-                  qreal shadowWidth, const QColor& shadowColor, qreal dpr,
+                  qreal shadowWidth, const QColor& shadowColor, qreal dpr, QPointF offset = {},
                   bool retainAsset = true) {
-    if (selectionBounds.isEmpty() || shadowWidth <= 0.0) {
+    if (selectionBounds.isEmpty() || shadowWidth <= 0.0 ||
+        (shadowColor.isValid() && shadowColor.alpha() == 0)) {
         return;
     }
     const qreal effectiveDevicePixelRatio = std::max<qreal>(1.0, dpr);
@@ -371,40 +359,163 @@ void renderShadow(QPainter& painter, const QRectF& selectionBounds, qreal corner
     const int physicalRadius = qRound(radius * effectiveDevicePixelRatio);
     const int physicalShadowWidth = std::max(1, qRound(shadowWidth * effectiveDevicePixelRatio));
     const QColor color = shadowColor.isValid() ? shadowColor : QColor(0x33, 0x33, 0x33);
-    const QImage asset =
-        retainAsset
-            ? shadowAsset(physicalRadius, physicalShadowWidth, color, effectiveDevicePixelRatio)
-            : buildShadowAsset(ShadowKey{physicalRadius, physicalShadowWidth, color.rgba(),
-                                         quantizedDpr(effectiveDevicePixelRatio)});
-    paintNineSlice(painter, selectionBounds, cornerRadius, shadowWidth, asset);
+    const ShadowKey key{physicalRadius, physicalShadowWidth, color.rgba(),
+                        quantizedDpr(effectiveDevicePixelRatio), !offset.isNull()};
+    const QImage asset = retainAsset ? shadowAsset(key) : buildShadowAsset(key);
+    if (asset.isNull())
+        return;
+    const auto shifted = selectionBounds.translated(offset);
+    if (key.filled) {
+        // Geometric exclusion protects transparent content too. Keep this clip
+        // in view coordinates so the cached asset is independent of displacement.
+        QPainterPath outside;
+        outside.addRect(selectionBounds.united(
+            shifted.adjusted(-shadowWidth, -shadowWidth, shadowWidth, shadowWidth)));
+        outside.addPath(roundedHole(selectionBounds, radius));
+        painter.save();
+        painter.setClipPath(outside, Qt::IntersectClip);
+    }
+    paintNineSlice(painter, shifted, radius, shadowWidth, asset, key.filled);
+    if (key.filled)
+        painter.restore();
 }
 } // namespace
 
-void ScreenshotSelectionShadowRenderer::renderPreview(
-    QPainter& painter, const QRectF& selectionBounds, qreal cornerRadius, qreal shadowWidth,
-    const QColor& shadowColor, qreal devicePixelRatio, const QWidget* widget) {
-    paintCheckerboardPerimeter(painter, selectionBounds, cornerRadius, shadowWidth, widget);
-    renderShadow(painter, selectionBounds, cornerRadius, shadowWidth, shadowColor,
-                 devicePixelRatio);
+namespace {
+constexpr qsizetype kBorderCacheByteLimit = 32 * 1024 * 1024;
+
+// Boolean operations on a large collection of islands are expensive. Split only
+// when no stroke, translated interior or original knockout can touch another
+// component. Holes and intersecting contours must keep their original fill rule.
+QList<QPainterPath> independentBorderPaths(const QPainterPath& path, qreal width, QPointF offset) {
+    if (path.elementCount() <= 48)
+        return {path};
+    auto parts = screenshot_layout_compaction::contours(path);
+    if (parts.size() < 2 || parts.size() > 512)
+        return {path};
+    QList<QRectF> occupied;
+    occupied.reserve(parts.size());
+    for (const auto& part : std::as_const(parts)) {
+        const QRectF bounds = part.boundingRect();
+        const auto effect = bounds.translated(offset).adjusted(-width, -width, width, width);
+        const auto footprint = bounds.united(effect).adjusted(-2, -2, 2, 2);
+        for (const auto& previous : std::as_const(occupied))
+            if (previous.intersects(footprint))
+                return {path};
+        occupied.append(footprint);
+    }
+    return parts;
+}
+
+void fillBorder(QPainter& painter, const QList<QPainterPath>& paths, const QColor& color) {
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    for (const auto& path : paths)
+        painter.fillPath(path, color);
+}
+} // namespace
+
+qsizetype ScreenshotSelectionBorderCache::retainedBytes() const {
+    qsizetype elements = source.capacity();
+    for (const auto& path : expanded)
+        elements += path.capacity();
+    for (const auto& path : exterior)
+        elements += path.capacity();
+    return raster.sizeInBytes() + elements * qsizetype(sizeof(QPainterPath::Element));
+}
+
+void ScreenshotSelectionBorderCache::prepare(const QPainterPath& path, qreal strokeWidth,
+                                             QPointF displacement) {
+    const bool sameShape = width == strokeWidth && source == path;
+    if (sameShape && offset == displacement)
+        return;
+    ++g_diagnostics.borderGeometryBuilds;
+    raster = {};
+    exterior.clear();
+    const auto parts = independentBorderPaths(path, strokeWidth, displacement);
+    // Changing the offset can merge otherwise independent components. The
+    // decomposition is either all contours in source order or the whole path.
+    if (!sameShape || offset.isNull() != displacement.isNull() || expanded.size() != parts.size()) {
+        QPainterPathStroker stroker;
+        stroker.setWidth(2 * strokeWidth);
+        // Round joins keep acute tips inside the declared effect insets.
+        stroker.setJoinStyle(Qt::RoundJoin);
+        expanded.clear();
+        expanded.reserve(parts.size());
+        for (const auto& part : parts) {
+            auto stroke = stroker.createStroke(part);
+            if (!displacement.isNull())
+                stroke = stroke.united(part);
+            expanded.append(std::move(stroke));
+        }
+        source = path;
+        width = strokeWidth;
+    }
+    offset = displacement;
+    exterior.reserve(parts.size());
+    for (qsizetype i = 0; i < parts.size(); ++i)
+        exterior.append(expanded.at(i).translated(offset).subtracted(parts.at(i)));
+}
+
+bool ScreenshotSelectionBorderCache::drawRaster(QPainter& painter, const QColor& opaque) {
+    // Fractional sampling can round edge coverage differently on an intermediate
+    // surface. Keep those draws vector based, including fractional translations.
+    const auto device = painter.deviceTransform();
+    const auto integral = [](qreal value) { return std::floor(value) == value; };
+    if (source.elementCount() <= 32 || device.type() > QTransform::TxScale || device.m11() < 1 ||
+        device.m22() < 1 || !integral(device.m11()) || !integral(device.m22()) ||
+        !integral(device.dx()) || !integral(device.dy()) || painter.opacity() != 1 ||
+        painter.compositionMode() != QPainter::CompositionMode_DestinationOver)
+        return false;
+
+    const auto bounds =
+        source.boundingRect().translated(offset).adjusted(-width, -width, width, width);
+    const QRect pixels = device.mapRect(bounds).toAlignedRect().adjusted(-1, -1, 1, 1);
+    // The local transform excludes whole-pixel motion of the device.
+    const QTransform local(device.m11(), 0, 0, device.m22(), device.dx() - pixels.x(),
+                           device.dy() - pixels.y());
+    if (color != opaque || rasterTransform != local || raster.size() != pixels.size())
+        raster = {};
+    if (raster.isNull()) {
+        constexpr auto format = QImage::Format_ARGB32_Premultiplied;
+        const auto bytes = snowCanvasImageStorageBytes(pixels.size(), format);
+        if (bytes <= 0 || bytes > kBorderCacheByteLimit - retainedBytes())
+            return false;
+        raster = snowCanvasAllocateZeroedImage(pixels.size(), format);
+        if (raster.isNull())
+            return false;
+        QPainter target(&raster);
+        target.setTransform(local);
+        fillBorder(target, exterior, opaque);
+        color = opaque;
+        rasterTransform = local;
+        ++g_diagnostics.borderRasterBuilds;
+    } else {
+        ++g_diagnostics.borderRasterHits;
+    }
+    painter.setWorldTransform(device.inverted(), true);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.drawImage(pixels.topLeft(), raster);
+    return true;
 }
 
 void ScreenshotSelectionShadowRenderer::renderBorder(QPainter& painter,
                                                      const QPainterPath& selectionPath, qreal width,
-                                                     const QColor& color) {
+                                                     const QColor& color, QPointF offset,
+                                                     ScreenshotSelectionBorderCache* cache) {
     if (width <= 0 || selectionPath.isEmpty())
         return;
-    QPainterPathStroker stroker;
-    stroker.setWidth(2 * width);
-    // A constant-width exterior must fit the fixed effect insets used by every
-    // output and damage calculation. Miter tips can exceed those insets at acute
-    // corners; round joins stay within one width of the selection.
-    stroker.setJoinStyle(Qt::RoundJoin);
-    const QPainterPath exterior = stroker.createStroke(selectionPath).subtracted(selectionPath);
+    ScreenshotSelectionBorderCache temporary;
+    auto& data = cache ? *cache : temporary;
+    data.prepare(selectionPath, width, offset);
     QColor opaque = color.isValid() ? color : QColor(Qt::white);
     opaque.setAlpha(255);
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.fillPath(exterior, opaque);
+    if (!cache || !data.drawRaster(painter, opaque)) {
+        fillBorder(painter, data.exterior, opaque);
+        if (cache && data.retainedBytes() > kBorderCacheByteLimit)
+            data.reset();
+    }
     painter.restore();
 }
 
@@ -420,8 +531,9 @@ void ScreenshotSelectionShadowRenderer::renderResultShadow(QPainter& painter,
                                                            const QRectF& contentBounds,
                                                            qreal cornerRadius, qreal shadowWidth,
                                                            const QColor& shadowColor,
-                                                           qreal devicePixelRatio) {
-    renderShadow(painter, contentBounds, cornerRadius, shadowWidth, shadowColor, devicePixelRatio);
+                                                           qreal devicePixelRatio, QPointF offset) {
+    renderShadow(painter, contentBounds, cornerRadius, shadowWidth, shadowColor, devicePixelRatio,
+                 offset);
 }
 
 QPainterPath screenshotRegionPath(const ScreenshotRegionGeometry& geometry, qreal radius) {
@@ -554,19 +666,39 @@ QPainterPath screenshotRegionPath(const ScreenshotRegionGeometry& geometry, qrea
     return rounded;
 }
 
+#if defined(SNOW_SHOT_TEST_HOOKS)
+namespace snow_shot::image::testing {
+static thread_local bool failNextMask = false;
+
+void failNextRegionMaskAllocation() {
+    failNextMask = true;
+}
+} // namespace snow_shot::image::testing
+#endif
+
 namespace {
-QImage regionMask(const QSize& size, const QPainterPath& path) {
+QImage regionMask(const QSize& size, const QPainterPath& path, const QRect& clip = {}) {
+#if defined(SNOW_SHOT_TEST_HOOKS)
+    if (std::exchange(snow_shot::image::testing::failNextMask, false))
+        return {};
+#endif
     QImage mask = snowCanvasAllocateZeroedImage(size, QImage::Format_Alpha8);
+    if (mask.isNull())
+        return {};
     ++g_diagnostics.regionMaskBuilds;
     g_diagnostics.regionScratchPeakBytes = std::max(g_diagnostics.regionScratchPeakBytes,
                                                     static_cast<std::size_t>(mask.sizeInBytes()));
     QPainter painter(&mask);
+    if (!clip.isEmpty() && clip != mask.rect())
+        painter.setClipRect(clip);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.fillPath(path, Qt::white);
     return mask;
 }
 
-snow::memory::PixelArray<float> regionBlur(const QImage& mask, int width) {
+snow::memory::PixelArray<float> regionBlur(QImage mask, int width, QPoint shift = {}) {
+    if (mask.isNull())
+        return {};
     // Finite-support separable blur, O(pixel count) regardless of shadow width.
     const int w = mask.width(), h = mask.height();
     const auto rowWidth = static_cast<std::size_t>(w);
@@ -578,13 +710,17 @@ snow::memory::PixelArray<float> regionBlur(const QImage& mask, int width) {
                  static_cast<std::size_t>(mask.sizeInBytes()) +
                      pixelCount * (sizeof(QRgb) + 2 * sizeof(float)) + rowWidth * sizeof(float));
     snow::memory::PixelArray<float> alpha(pixelCount);
-    snow::memory::PixelArray<float> scratch(alpha.size());
-    for (int y = 0; y < h; ++y) {
-        const auto* row = mask.constScanLine(y);
-        for (int x = 0; x < w; ++x)
-            alpha[static_cast<std::size_t>(y) * rowWidth + static_cast<std::size_t>(x)] =
-                static_cast<float>(row[x]);
+    const QRect overlap = mask.rect().intersected(mask.rect().translated(shift));
+    for (int y = overlap.top(); y <= overlap.bottom(); ++y) {
+        const auto* row = mask.constScanLine(y - shift.y());
+        auto* dest = alpha.data() + static_cast<std::size_t>(y) * rowWidth;
+        for (int x = overlap.left(); x <= overlap.right(); ++x)
+            dest[x] = static_cast<float>(row[x - shift.x()]);
     }
+    // Release the temporary shifted mask before allocating the second float
+    // plane so displacement does not increase peak tile scratch memory.
+    mask = {};
+    snow::memory::PixelArray<float> scratch(alpha.size());
     snow::memory::PixelArray<float> columns(rowWidth);
     for (int pass = 0; pass < 3; ++pass) {
         const int radius = width / 3 + (pass < width % 3 ? 1 : 0);
@@ -644,20 +780,40 @@ QImage tintRegionShadow(const QImage& mask, const snow::memory::PixelArray<float
     const int w = mask.width(), h = mask.height();
     const auto rowWidth = static_cast<std::size_t>(w);
     QImage shadow = snowCanvasAllocateImage(mask.size(), QImage::Format_ARGB32_Premultiplied);
+    if (shadow.isNull())
+        return {};
     for (int y = 0; y < h; ++y) {
         auto* row = reinterpret_cast<QRgb*>(shadow.scanLine(y));
         const auto* maskRow = mask.constScanLine(y);
+        const auto* samples = alpha.data() + static_cast<std::size_t>(y) * rowWidth;
         for (int x = 0; x < w; ++x) {
-            row[x] = regionShadowPixel(
-                alpha[static_cast<std::size_t>(y) * rowWidth + static_cast<std::size_t>(x)],
-                maskRow[x], color);
+            // Full knockout and sub-half-alpha samples always round to transparent.
+            row[x] = maskRow[x] == 255 || static_cast<qreal>(samples[x]) * peakAlphaScale < 0.5
+                         ? 0
+                         : regionShadowPixel(samples[x], maskRow[x], color);
         }
     }
     return shadow;
 }
 
-QImage regionShadow(const QImage& mask, int width, const QColor& color) {
-    return tintRegionShadow(mask, regionBlur(mask, width), color);
+// The source of the blur moves, while the knockout mask stays at the original
+// selection. Rasterize the translated path inside each blur halo so a shadow
+// can cross a tile boundary even when the original contour is outside the tile.
+snow::memory::PixelArray<float> regionShadowBlur(const QImage& mask, const QPainterPath& localPath,
+                                                 int width, QPoint offset) {
+    // A complete mask can be shifted while expanding to floats. Clipped tiles
+    // still need the translated path to pick up samples from outside the halo.
+    if (offset.isNull() || QRectF(mask.rect()).contains(localPath.controlPointRect()))
+        return regionBlur(mask, width, offset);
+    return regionBlur(regionMask(mask.size(), localPath.translated(offset)), width);
+}
+
+QImage regionShadow(const QImage& mask, const QPainterPath& localPath,
+                    const ScreenshotResultLayout& layout, const QColor& color) {
+    const auto blur = regionShadowBlur(mask, localPath, layout.effectWidth, layout.effectOffset);
+    if (blur.empty())
+        return {};
+    return tintRegionShadow(mask, blur, color);
 }
 
 struct RegionTile {
@@ -666,18 +822,18 @@ struct RegionTile {
 };
 
 std::vector<RegionTile> sparseRegionTiles(const QPainterPath& path, const QRect& outputBounds,
-                                          int shadowWidth) {
+                                          const QMargins& insets) {
     std::vector<RegionTile> tiles;
     QPainterPath subpath;
     subpath.setFillRule(path.fillRule());
     const auto appendSubpath = [&] {
         if (subpath.isEmpty())
             return;
-        const QRect bounds =
-            subpath.boundingRect()
-                .toAlignedRect()
-                .adjusted(-shadowWidth - 2, -shadowWidth - 2, shadowWidth + 2, shadowWidth + 2)
-                .intersected(outputBounds);
+        const QRect bounds = subpath.boundingRect()
+                                 .toAlignedRect()
+                                 .marginsAdded(insets)
+                                 .adjusted(-2, -2, 2, 2)
+                                 .intersected(outputBounds);
         if (bounds.isEmpty())
             return;
         RegionTile tile{bounds, subpath};
@@ -721,10 +877,11 @@ std::vector<RegionTile> sparseRegionTiles(const QPainterPath& path, const QRect&
     return tiles;
 }
 
-void paintTiledRegion(QPainter& painter, const QImage& content,
-                      const ScreenshotResultLayout& layout, const ScreenshotResultStyle& style,
-                      const QPainterPath& path, const QRect& bounds,
-                      std::optional<QRect> viewport = {}, QPoint contentOffset = {});
+[[nodiscard]] bool paintTiledRegion(QPainter& painter, const QImage& content,
+                                    const ScreenshotResultLayout& layout,
+                                    const ScreenshotResultStyle& style, const QPainterPath& path,
+                                    const QRect& bounds, std::optional<QRect> viewport = {},
+                                    QPoint contentOffset = {});
 
 QImage composeSparseRegion(const QImage& content, const ScreenshotResultLayout& layout,
                            const ScreenshotResultStyle& style, const std::vector<RegionTile>& tiles,
@@ -734,6 +891,8 @@ QImage composeSparseRegion(const QImage& content, const ScreenshotResultLayout& 
     const QRect outputRect = viewport.value_or(layout.outputRect);
     QImage output =
         snowCanvasAllocateZeroedImage(outputRect.size(), QImage::Format_ARGB32_Premultiplied);
+    if (output.isNull())
+        return {};
     output.setColorSpace(content.colorSpace());
     QPainter outputPainter(&output);
     outputPainter.translate(-outputRect.topLeft());
@@ -741,16 +900,21 @@ QImage composeSparseRegion(const QImage& content, const ScreenshotResultLayout& 
     for (const auto& region : tiles) {
         if (!region.bounds.intersects(outputRect))
             continue;
-        if (layout.effectInsets.left() > 0 &&
+        if (layout.effectWidth > 0 &&
             qint64(region.bounds.width()) * region.bounds.height() > 1024 * 1024) {
-            paintTiledRegion(outputPainter, content, layout, style, region.path, region.bounds,
-                             viewport, contentOffset);
+            if (!paintTiledRegion(outputPainter, content, layout, style, region.path, region.bounds,
+                                  viewport, contentOffset))
+                return {};
             continue;
         }
         QPainterPath localPath = region.path.translated(-region.bounds.topLeft());
         const QImage mask = regionMask(region.bounds.size(), localPath);
+        if (mask.isNull())
+            return {};
         const QRect visible = region.bounds.intersected(outputRect);
         QImage tile = snowCanvasAllocateImage(visible.size(), QImage::Format_ARGB32_Premultiplied);
+        if (tile.isNull())
+            return {};
         tile.fill(Qt::transparent);
         QPainter painter(&tile);
         painter.drawImage((layout.contentRect.topLeft() + contentOffset) - visible.topLeft(),
@@ -759,8 +923,10 @@ QImage composeSparseRegion(const QImage& content, const ScreenshotResultLayout& 
         // Preserve canonical curve coverage while allocating color only for visible pixels.
         const QPoint maskOrigin = region.bounds.topLeft() - visible.topLeft();
         painter.drawImage(maskOrigin, mask);
-        if (layout.effectInsets.left() > 0) {
-            const QImage shadow = regionShadow(mask, layout.effectInsets.left(), style.shadowColor);
+        if (layout.effectWidth > 0 && style.shadowColor.alpha() > 0) {
+            const QImage shadow = regionShadow(mask, localPath, layout, style.shadowColor);
+            if (shadow.isNull())
+                return {};
             painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
             painter.drawImage(maskOrigin, shadow);
         }
@@ -771,11 +937,11 @@ QImage composeSparseRegion(const QImage& content, const ScreenshotResultLayout& 
     return applyOutputOpacity(std::move(output), opacity);
 }
 
-void paintTiledRegion(QPainter& painter, const QImage& content,
+bool paintTiledRegion(QPainter& painter, const QImage& content,
                       const ScreenshotResultLayout& layout, const ScreenshotResultStyle& style,
                       const QPainterPath& path, const QRect& bounds, std::optional<QRect> viewport,
                       QPoint contentOffset) {
-    const int width = layout.effectInsets.left();
+    const int width = layout.effectWidth;
     // Each core owns its pixels; the halo supplies the complete finite blur
     // support. Grow cores with the support so wide shadows do not multiply work.
     const int side = std::max(512, width * 8);
@@ -786,16 +952,26 @@ void paintTiledRegion(QPainter& painter, const QImage& content,
                 continue;
             const QRect halo = core.adjusted(-width - 2, -width - 2, width + 2, width + 2)
                                    .intersected(layout.outputRect);
-            if (!path.intersects(QRectF(halo)))
-                continue;
-            if (pathCoversRect(path, QRectF(halo))) {
+            const bool contentHere = path.intersects(QRectF(halo));
+            if (contentHere && pathCoversRect(path, QRectF(halo))) {
                 painter.drawImage(core, content,
                                   core.translated(-(layout.contentRect.topLeft() + contentOffset)));
                 continue;
             }
+            const bool shadowHere =
+                style.shadowColor.alpha() > 0 &&
+                (layout.effectOffset.isNull()
+                     ? contentHere
+                     : path.intersects(QRectF(halo).translated(-layout.effectOffset)));
+            if (!contentHere && !shadowHere)
+                continue;
             const auto localPath = path.translated(-halo.topLeft());
             const auto mask = regionMask(halo.size(), localPath);
+            if (mask.isNull())
+                return false;
             QImage tile = snowCanvasAllocateImage(halo.size(), QImage::Format_ARGB32_Premultiplied);
+            if (tile.isNull())
+                return false;
             tile.fill(Qt::transparent);
             {
                 QPainter tilePainter(&tile);
@@ -803,12 +979,18 @@ void paintTiledRegion(QPainter& painter, const QImage& content,
                     (layout.contentRect.topLeft() + contentOffset) - halo.topLeft(), content);
                 tilePainter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
                 tilePainter.drawImage(QPoint(), mask);
-                tilePainter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-                tilePainter.drawImage(QPoint(), regionShadow(mask, width, style.shadowColor));
+                if (shadowHere) {
+                    const auto shadow = regionShadow(mask, localPath, layout, style.shadowColor);
+                    if (shadow.isNull())
+                        return false;
+                    tilePainter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
+                    tilePainter.drawImage(QPoint(), shadow);
+                }
             }
             painter.drawImage(core, tile, core.translated(-halo.topLeft()));
         }
     }
+    return true;
 }
 
 QImage composeTiledRegion(const QImage& content, const ScreenshotResultLayout& layout,
@@ -819,12 +1001,15 @@ QImage composeTiledRegion(const QImage& content, const ScreenshotResultLayout& l
     const QRect outputRect = viewport.value_or(layout.outputRect);
     QImage output =
         snowCanvasAllocateZeroedImage(outputRect.size(), QImage::Format_ARGB32_Premultiplied);
+    if (output.isNull())
+        return {};
     output.setColorSpace(content.colorSpace());
     QPainter painter(&output);
     painter.translate(-outputRect.topLeft());
     painter.setClipRect(layout.outputRect.intersected(outputRect));
-    paintTiledRegion(painter, content, layout, style, path, layout.outputRect, viewport,
-                     contentOffset);
+    if (!paintTiledRegion(painter, content, layout, style, path, layout.outputRect, viewport,
+                          contentOffset))
+        return {};
     painter.end();
     return applyOutputOpacity(std::move(output), opacity);
 }
@@ -837,13 +1022,13 @@ QImage composeRegion(const QImage& content, const ScreenshotResultStyle& style,
     const auto path =
         screenshotSelectionPath(layout.contentRect, style.region,
                                 style.cornerRadius * layout.devicePixelRatio, style.regionScale);
-    const auto sparseTiles = sparseRegionTiles(path, layout.outputRect, layout.effectInsets.left());
+    const auto sparseTiles = sparseRegionTiles(path, layout.outputRect, layout.effectInsets);
     if (!sparseTiles.empty())
         return composeSparseRegion(content, layout, style, sparseTiles, opacity, viewport,
                                    contentOffset);
     // Bound temporary blur storage independently of export dimensions. Interior
     // and exterior tiles need no blur; only boundary tiles allocate scratch.
-    if (layout.effectInsets.left() > 0 &&
+    if (layout.effectWidth > 0 &&
         qint64(layout.outputRect.width()) * layout.outputRect.height() > 1024 * 1024)
         return composeTiledRegion(content, layout, style, path, opacity, viewport, contentOffset);
     auto& cache = g_regionCompositionCache;
@@ -857,17 +1042,24 @@ QImage composeRegion(const QImage& content, const ScreenshotResultStyle& style,
     mask = cache.mask;
     if (mask.isNull()) {
         mask = regionMask(cache.size, path);
+        // DestinationIn with a null image is a no-op and would expose the entire source.
+        if (mask.isNull())
+            return {};
         if (mask.sizeInBytes() <= qsizetype(kCacheByteLimit))
             cache.mask = mask;
     }
-    if (cache.width == layout.effectInsets.left() && cache.color == style.shadowColor)
+    if (cache.width == layout.effectWidth && cache.offset == layout.effectOffset &&
+        cache.color == style.shadowColor)
         shadow = cache.shadow;
     else
         cache.shadow = {};
-    cache.width = layout.effectInsets.left();
+    cache.width = layout.effectWidth;
+    cache.offset = layout.effectOffset;
     cache.color = style.shadowColor;
-    if (shadow.isNull() && cache.width > 0) {
-        shadow = regionShadow(mask, cache.width, cache.color);
+    if (shadow.isNull() && cache.width > 0 && cache.color.alpha() > 0) {
+        shadow = regionShadow(mask, path, layout, cache.color);
+        if (shadow.isNull())
+            return {};
         if (cache.mask.sizeInBytes() + shadow.sizeInBytes() <= qsizetype(kCacheByteLimit))
             cache.shadow = shadow;
     }
@@ -875,6 +1067,8 @@ QImage composeRegion(const QImage& content, const ScreenshotResultStyle& style,
     const QRect outputRect = viewport.value_or(layout.outputRect);
     QImage output =
         snowCanvasAllocateZeroedImage(outputRect.size(), QImage::Format_ARGB32_Premultiplied);
+    if (output.isNull())
+        return {};
     output.setColorSpace(content.colorSpace());
     QPainter painter(&output);
     painter.translate(-outputRect.topLeft());
@@ -910,52 +1104,59 @@ QImage composeShapedViewport(const QImage& content, const ScreenshotResultStyle&
     const auto path = screenshotSelectionPath(layout.contentRect, style.region, physicalRadius,
                                               style.regionScale);
     const bool interior = pathCoversRect(path, QRectF(viewport).adjusted(-1, -1, 1, 1));
+    const QRect visible = viewport.intersected(layout.outputRect);
+    QImage mask;
     if (!interior && (style.cornerRadius > 0 || style.region)) {
         // Rectangular viewports include complete corners. Arbitrary region curves retain the
         // canonical mask domain; their shadows already use fixed bounded halo tiles.
         const QRect maskRect = style.region ? layout.outputRect : viewport;
-        const auto mask = regionMask(maskRect.size(), path.translated(-maskRect.topLeft()));
+        mask = regionMask(maskRect.size(), path.translated(-maskRect.topLeft()),
+                          visible.translated(-maskRect.topLeft()));
         if (mask.isNull())
             return {};
         painter.setCompositionMode(QPainter::CompositionMode_DestinationIn);
         painter.drawImage(maskRect.topLeft(), mask);
+        if (!style.region || viewport == layout.outputRect)
+            mask = {};
     }
     if (!interior && style.effectWidth() > 0) {
         painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
         if (style.borderType == ScreenshotSelectionBorderType::Border) {
             if (style.region && viewport != layout.outputRect) {
-                // Preserve Qt's full-domain curve rasterization in one byte per pixel. Tint only
-                // the requested pixels instead of allocating a full colored border surface.
-                QImage coverage =
-                    snowCanvasAllocateZeroedImage(layout.outputRect.size(), QImage::Format_Alpha8);
-                if (coverage.isNull())
-                    return {};
+                // The content mask has been consumed. Reuse its full raster domain
+                // for identical curve coverage, touching only the visible rows.
                 {
-                    QPainter coveragePainter(&coverage);
+                    QPainter coveragePainter(&mask);
+                    coveragePainter.setClipRect(visible);
+                    coveragePainter.setCompositionMode(QPainter::CompositionMode_Source);
+                    coveragePainter.fillRect(visible, Qt::transparent);
+                    coveragePainter.setCompositionMode(QPainter::CompositionMode_SourceOver);
                     ScreenshotSelectionShadowRenderer::renderBorder(
-                        coveragePainter, path, layout.effectInsets.left(), Qt::white);
+                        coveragePainter, path, layout.effectWidth, Qt::white, layout.effectOffset);
                 }
-                const QRect visible = viewport.intersected(layout.outputRect);
                 QImage border =
                     snowCanvasAllocateImage(visible.size(), QImage::Format_ARGB32_Premultiplied);
                 if (border.isNull())
                     return {};
+                std::array<QRgb, 256> colors;
+                for (int a = 0; a <= 255; ++a)
+                    colors[static_cast<std::size_t>(a)] =
+                        qPremultiply(qRgba(style.borderColor.red(), style.borderColor.green(),
+                                           style.borderColor.blue(), a));
                 for (int y = 0; y < visible.height(); ++y) {
-                    const auto* alpha = coverage.constScanLine(visible.y() + y) + visible.x();
+                    const auto* alpha = mask.constScanLine(visible.y() + y) + visible.x();
                     auto* row = reinterpret_cast<QRgb*>(border.scanLine(y));
                     for (int x = 0; x < visible.width(); ++x)
-                        row[x] =
-                            qPremultiply(qRgba(style.borderColor.red(), style.borderColor.green(),
-                                               style.borderColor.blue(), alpha[x]));
+                        row[x] = colors[alpha[x]];
                 }
                 painter.drawImage(visible.topLeft(), border);
             } else {
                 ScreenshotSelectionShadowRenderer::renderBorder(
-                    painter, path, layout.effectInsets.left(), style.borderColor);
+                    painter, path, layout.effectWidth, style.borderColor, layout.effectOffset);
             }
         } else {
-            renderShadow(painter, layout.contentRect, physicalRadius, layout.effectInsets.left(),
-                         style.shadowColor, 1.0, false);
+            renderShadow(painter, layout.contentRect, physicalRadius, layout.effectWidth,
+                         style.shadowColor, 1.0, layout.effectOffset, false);
         }
     }
     painter.end();
@@ -1134,11 +1335,11 @@ struct ScreenshotRegionShadowRenderer::Cache {
         QRect halo;
         QPainterPath path;
         bool admitted = false;
-        bool hasCoverage = false;
         QRect rasterBounds;
         QImage shadow;
         QColor color;
         RegionShadowCoverage coverage;
+        snow::memory::PixelArray<float> sourceBlur;
     };
     struct Strip {
         QRect core;
@@ -1148,13 +1349,17 @@ struct ScreenshotRegionShadowRenderer::Cache {
     std::optional<ScreenshotRegionGeometry> region;
     int radius = -1;
     int width = -1;
+    QPoint offset;
     std::vector<Tile> tiles;
     std::vector<Strip> strips;
     std::vector<std::size_t> stripVisibleTiles;
     int stripHeight = 0;
     int stripHaloRows = 0;
     QColor stripColor;
-    std::size_t coverageBytes = 0;
+    std::size_t tileBytes = 0;
+    std::size_t stripBytes = 0;
+    std::size_t blurBytes = 0;
+    bool movingOffset = false;
     std::size_t publishedBytes = 0;
 
     ~Cache() {
@@ -1162,15 +1367,11 @@ struct ScreenshotRegionShadowRenderer::Cache {
     }
 
     std::size_t bytes() const {
-        std::size_t result = coverageBytes;
-        for (const auto& tile : tiles)
-            result += static_cast<std::size_t>(tile.shadow.sizeInBytes());
-        for (const auto& strip : strips)
-            result += static_cast<std::size_t>(strip.image.sizeInBytes());
-        return result;
+        return tileBytes + stripBytes + blurBytes;
     }
 
     void clearStrips() {
+        stripBytes = 0;
         strips.clear();
         stripVisibleTiles.clear();
         stripHeight = 0;
@@ -1184,27 +1385,59 @@ struct ScreenshotRegionShadowRenderer::Cache {
         g_liveRegionCacheBytes += publishedBytes;
     }
 
-    void prepare(const ScreenshotRegionGeometry& localRegion, int cornerRadius, int shadowWidth) {
-        if (region == localRegion && radius == cornerRadius && width == shadowWidth)
+    void prepare(const ScreenshotRegionGeometry& localRegion, int cornerRadius,
+                 const ScreenshotResultLayout& layout) {
+        const bool sameShape =
+            region == localRegion && radius == cornerRadius && width == layout.effectWidth;
+        if (sameShape && offset == layout.effectOffset)
             return;
+        // Inside the width, leading inset + displacement is constant on both
+        // axes. The blur stays fixed while the original knockout moves. Start
+        // retaining float planes only after observing an actual offset edit.
+        const auto withinWidth = [this](QPoint p) {
+            return std::abs(qint64(p.x())) <= width && std::abs(qint64(p.y())) <= width;
+        };
+        movingOffset = sameShape && withinWidth(layout.effectOffset);
+        QPoint change;
+        std::vector<Tile> previous;
+        QHash<QPoint, std::size_t> reusable;
+        if (movingOffset && blurBytes && withinWidth(offset)) {
+            change = layout.effectOffset - offset;
+            previous = std::move(tiles);
+            for (std::size_t i = 0; i < previous.size(); ++i)
+                if (!previous[i].sourceBlur.empty())
+                    reusable.insert(previous[i].core.topLeft(), i);
+        }
         tiles.clear();
         clearStrips();
-        coverageBytes = 0;
+        tileBytes = 0;
+        blurBytes = 0;
         region = localRegion;
         radius = cornerRadius;
-        width = shadowWidth;
-        const QSize contentSize = localRegion.boundingRect().size();
-        const QRect output(QPoint(), contentSize + QSize(width * 2, width * 2));
+        width = layout.effectWidth;
+        offset = layout.effectOffset;
+        const QRect output = layout.outputRect;
         const QPainterPath path =
-            screenshotRegionPath(localRegion, radius).translated(width, width);
+            screenshotRegionPath(localRegion, radius).translated(layout.contentRect.topLeft());
         const auto append = [&](const QPainterPath& tilePath, const QRect& core,
                                 const QRect& halo) {
-            if (!tilePath.intersects(QRectF(halo)) || pathCoversRect(tilePath, QRectF(halo)))
+            if (!tilePath.intersects(QRectF(halo).translated(-offset)) ||
+                pathCoversRect(tilePath, QRectF(halo)))
                 return;
             Tile tile;
             tile.core = core;
             tile.halo = halo;
             tile.path = tilePath;
+            const auto match = reusable.constFind(core.topLeft());
+            if (match != reusable.cend()) {
+                auto& old = previous[*match];
+                // Sparse groups and clipped edges can change their domain.
+                // Only an identical blur input and tile phase are reusable.
+                if (old.halo == halo && old.path == tilePath.translated(change)) {
+                    tile.sourceBlur = std::move(old.sourceBlur);
+                    blurBytes += tile.sourceBlur.capacity() * sizeof(float);
+                }
+            }
             tiles.push_back(std::move(tile));
         };
         const auto appendRegion = [&](const QPainterPath& tilePath, const QRect& bounds,
@@ -1225,7 +1458,7 @@ struct ScreenshotRegionShadowRenderer::Cache {
                 }
             }
         };
-        const auto sparse = sparseRegionTiles(path, output, width);
+        const auto sparse = sparseRegionTiles(path, output, layout.effectInsets);
         if (!sparse.empty()) {
             for (const auto& tile : sparse)
                 appendRegion(tile.path, tile.bounds,
@@ -1237,32 +1470,43 @@ struct ScreenshotRegionShadowRenderer::Cache {
     }
 };
 
-ScreenshotRegionShadowRenderer::ScreenshotRegionShadowRenderer()
-    : m_cache(std::make_unique<Cache>()) {}
+ScreenshotRegionShadowRenderer::ScreenshotRegionShadowRenderer() = default;
 
 ScreenshotRegionShadowRenderer::~ScreenshotRegionShadowRenderer() = default;
 
 void ScreenshotRegionShadowRenderer::reset() {
-    m_cache = std::make_unique<Cache>();
+    m_cache.reset();
 }
 
 std::size_t ScreenshotRegionShadowRenderer::retainedBytes() const {
-    return m_cache->bytes();
+    return m_cache ? m_cache->bytes() : 0;
 }
 
-void ScreenshotRegionShadowRenderer::render(
-    QPainter& painter, const ScreenshotRegionGeometry& region, int cornerRadius, int shadowWidth,
-    const QColor& shadowColor, const QTransform& canvasToView, const QRegion& exposedView) {
+void ScreenshotRegionShadowRenderer::render(QPainter& painter,
+                                            const ScreenshotRegionGeometry& region,
+                                            int cornerRadius, int shadowWidth,
+                                            const QColor& shadowColor,
+                                            const QTransform& canvasToView,
+                                            const QRegion& exposedView, QPoint offset) {
     const QRect bounds = region.boundingRect();
     shadowWidth = std::max(0, shadowWidth);
     if (bounds.isEmpty() || shadowWidth == 0 || exposedView.isEmpty())
         return;
     const QColor color = shadowColor.isValid() ? shadowColor : QColor(0x33, 0x33, 0x33);
     const int radius = region.custom() ? 0 : std::max(0, cornerRadius);
+    if (!color.alpha())
+        return;
+    if (!m_cache)
+        m_cache = std::make_unique<Cache>();
     auto& cache = *m_cache;
-    cache.prepare(region.translated(-bounds.topLeft()), radius, shadowWidth);
-    const QRectF outputBounds(
-        bounds.adjusted(-shadowWidth, -shadowWidth, shadowWidth, shadowWidth));
+    ScreenshotResultStyle style;
+    style.shadowWidth = shadowWidth;
+    style.shadowOffset = offset;
+    const auto layout = ScreenshotResultCompositor::layoutForContent(bounds.size(), style);
+    if (!layout.isValid())
+        return;
+    cache.prepare(region.translated(-bounds.topLeft()), radius, layout);
+    const QRectF outputBounds = QRectF(bounds).marginsAdded(layout.effectInsets);
     const QRectF fullTarget = canvasToView.mapRect(outputBounds);
     QTransform imageToView;
     imageToView.translate(fullTarget.left(), fullTarget.top());
@@ -1273,14 +1517,22 @@ void ScreenshotRegionShadowRenderer::render(
     const auto imageForTile = [&](Cache::Tile& tile) {
         QImage shadow = tile.shadow;
         if (!tile.admitted || tile.color != color) {
-            if (tile.hasCoverage) {
+            if (tile.admitted) {
                 shadow = tile.coverage.tinted(tile.rasterBounds, color);
             } else {
-                const auto mask =
-                    regionMask(tile.halo.size(), tile.path.translated(-tile.halo.topLeft()));
+                const auto localPath = tile.path.translated(-tile.halo.topLeft());
+                const auto mask = regionMask(tile.halo.size(), localPath);
                 if (mask.isNull())
                     return QImage{};
-                const auto blurred = regionBlur(mask, shadowWidth);
+                auto blurred = std::move(tile.sourceBlur);
+                if (!blurred.empty()) {
+                    ++g_diagnostics.regionBlurHits;
+                    cache.blurBytes -= blurred.capacity() * sizeof(float);
+                } else {
+                    blurred = regionShadowBlur(mask, localPath, shadowWidth, offset);
+                }
+                if (blurred.empty())
+                    return QImage{};
                 auto coverage = RegionShadowCoverage::fromBlur(mask, blurred);
                 tile.rasterBounds =
                     coverage.bounds.isEmpty()
@@ -1299,12 +1551,20 @@ void ScreenshotRegionShadowRenderer::render(
                 // Admit complete color-independent assets by their actual
                 // boundary size. No entry is evicted while scanning a frame,
                 // so a larger working set cannot cause scan-order LRU churn.
-                if (coverage.bytes() + static_cast<std::size_t>(shadow.sizeInBytes()) <=
-                    kLiveRegionCacheByteLimit - cache.bytes()) {
-                    cache.coverageBytes += coverage.bytes();
+                const auto tileBytes =
+                    coverage.bytes() + static_cast<std::size_t>(shadow.sizeInBytes());
+                if (tileBytes <= kLiveRegionCacheByteLimit - cache.bytes()) {
+                    cache.tileBytes += tileBytes;
                     tile.coverage = std::move(coverage);
-                    tile.hasCoverage = true;
                     tile.admitted = true;
+                    const auto extra = blurred.capacity() * sizeof(float);
+                    // Optional offset reuse shares the primary cache budget.
+                    // Reserve at least half for later tiles and fractional strips.
+                    if (cache.movingOffset && extra + cache.blurBytes <= kCacheByteLimit &&
+                        cache.bytes() + extra <= kLiveRegionCacheByteLimit / 2) {
+                        cache.blurBytes += extra;
+                        tile.sourceBlur = std::move(blurred);
+                    }
                 }
             }
             if (shadow.isNull() && !tile.rasterBounds.isEmpty())
@@ -1365,8 +1625,31 @@ void ScreenshotRegionShadowRenderer::render(
         // Primary boundary assets get first admission to the shared budget.
         // Otherwise the first large strips can crowd out later visible tiles,
         // causing mask rasterization and blur on every subsequent repaint.
-        for (const auto index : visibleTiles)
-            imageForTile(cache.tiles[index]);
+        // On overflow, stop the admission pass. Stream the remaining tiles as
+        // needed and keep at most one strip's worth across adjacent strips.
+        // These images never enter the persistent cache.
+        QHash<std::size_t, QImage> overflow;
+        qsizetype overflowBytes = 0;
+        const auto stripTile = [&](std::size_t index) {
+            auto& tile = cache.tiles[index];
+            if (!tile.admitted) {
+                const auto found = overflow.constFind(index);
+                if (found != overflow.cend())
+                    return *found;
+            }
+            auto image = imageForTile(tile);
+            if (!tile.admitted && !image.isNull() &&
+                image.sizeInBytes() <= kStripByteLimit - overflowBytes) {
+                overflowBytes += image.sizeInBytes();
+                overflow.insert(index, image);
+            }
+            return image;
+        };
+        for (const auto index : visibleTiles) {
+            stripTile(index);
+            if (!cache.tiles[index].admitted)
+                break;
+        }
         for (auto& cachedStrip : cache.strips) {
             const auto& core = cachedStrip.core;
             const auto& halo = cachedStrip.halo;
@@ -1374,6 +1657,12 @@ void ScreenshotRegionShadowRenderer::render(
                 continue;
             QImage strip = cachedStrip.image;
             if (strip.isNull()) {
+                overflow.removeIf([&](auto it) {
+                    if (cache.tiles[it.key()].core.bottom() >= halo.top())
+                        return false;
+                    overflowBytes -= it.value().sizeInBytes();
+                    return true;
+                });
                 const bool hasBoundary =
                     std::any_of(visibleTiles.begin(), visibleTiles.end(), [&](const auto index) {
                         return cache.tiles[index].core.intersects(halo);
@@ -1385,9 +1674,6 @@ void ScreenshotRegionShadowRenderer::render(
                 if (strip.isNull())
                     continue;
                 ++g_diagnostics.regionStripBuilds;
-                g_diagnostics.regionScratchPeakBytes =
-                    std::max(g_diagnostics.regionScratchPeakBytes,
-                             static_cast<std::size_t>(strip.sizeInBytes()));
                 bool complete = true;
                 {
                     QPainter stripPainter(&strip);
@@ -1395,7 +1681,7 @@ void ScreenshotRegionShadowRenderer::render(
                         auto& tile = cache.tiles[index];
                         if (!tile.core.intersects(halo))
                             continue;
-                        const QImage shadow = imageForTile(tile);
+                        const QImage shadow = stripTile(index);
                         if (shadow.isNull() && (!tile.admitted || !tile.rasterBounds.isEmpty())) {
                             complete = false;
                             continue;
@@ -1408,9 +1694,14 @@ void ScreenshotRegionShadowRenderer::render(
                         stripPainter.restore();
                     }
                 }
-                if (complete && static_cast<std::size_t>(strip.sizeInBytes()) <=
-                                    kLiveRegionCacheByteLimit - cache.bytes())
+                const auto bytes = static_cast<std::size_t>(strip.sizeInBytes());
+                g_diagnostics.regionScratchPeakBytes =
+                    std::max(g_diagnostics.regionScratchPeakBytes,
+                             bytes + static_cast<std::size_t>(overflowBytes));
+                if (complete && bytes <= kLiveRegionCacheByteLimit - cache.bytes()) {
                     cachedStrip.image = strip;
+                    cache.stripBytes += bytes;
+                }
             }
             QRectF clip(core);
             if (core.top() == 0)
@@ -1482,6 +1773,8 @@ ScreenshotResultStyle ScreenshotResultCompositor::scaledStyle(const ScreenshotRe
     result.cornerRadius = qRound(result.cornerRadius * scale);
     result.shadowWidth = qRound(result.shadowWidth * scale);
     result.borderWidth = qRound(result.borderWidth * scale);
+    result.shadowOffset = (QPointF(result.shadowOffset) * scale).toPoint();
+    result.borderOffset = (QPointF(result.borderOffset) * scale).toPoint();
     return result;
 }
 
@@ -1494,7 +1787,7 @@ ScreenshotResultCompositor::layoutCompactionForContent(const QSize& contentPixel
         return {};
     const auto output = scaledStyle(style, scale);
     return screenshotLayoutCompactionPlan(*output.region, contentPixelSize, output.regionScale,
-                                          options, output.effectWidth());
+                                          options, output.effectWidth(), output.effectOffset());
 }
 
 ScreenshotResultStyle
@@ -1525,19 +1818,25 @@ ScreenshotResultLayout ScreenshotResultCompositor::layoutForContent(
     }
     const ScreenshotResultStyle normalized = normalizedStyle(style);
     const qreal dpr = std::max<qreal>(1.0, devicePixelRatio);
-    const qreal physicalEffect = std::round(normalized.effectWidth() * dpr);
-    const qreal width = contentPixelSize.width() + 2 * physicalEffect;
-    const qreal height = contentPixelSize.height() + 2 * physicalEffect;
-    // Expansion must remain representable before converting the padding to int.
-    // Each export entry point retains its own existing raster allocation budget.
-    if (!std::isfinite(width) || !std::isfinite(height) ||
-        width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max())
-        return {};
-    const int effect = static_cast<int>(physicalEffect);
     ScreenshotResultLayout layout;
-    layout.effectInsets = QMargins(effect, effect, effect, effect);
-    layout.outputRect = QRect(QPoint(), contentPixelSize + QSize(effect * 2, effect * 2));
-    layout.contentRect = QRect(QPoint(effect, effect), contentPixelSize);
+    if (normalized.effectWidth() > 0) {
+        const qreal width = std::round(normalized.effectWidth() * dpr);
+        const qreal dx = std::round(normalized.effectOffset().x() * dpr);
+        const qreal dy = std::round(normalized.effectOffset().y() * dpr);
+        constexpr auto maximum = std::numeric_limits<int>::max();
+        if (width > maximum || std::abs(dx) > maximum || std::abs(dy) > maximum)
+            return {};
+        layout.effectWidth = static_cast<int>(width);
+        layout.effectOffset = QPoint(static_cast<int>(dx), static_cast<int>(dy));
+    }
+    const auto insets = screenshotSelectionEffectInsets(layout.effectWidth, layout.effectOffset);
+    const qint64 width = qint64(contentPixelSize.width()) + insets.left() + insets.right();
+    const qint64 height = qint64(contentPixelSize.height()) + insets.top() + insets.bottom();
+    if (width > std::numeric_limits<int>::max() || height > std::numeric_limits<int>::max())
+        return {};
+    layout.effectInsets = insets;
+    layout.outputRect = QRect(0, 0, static_cast<int>(width), static_cast<int>(height));
+    layout.contentRect = QRect(QPoint(insets.left(), insets.top()), contentPixelSize);
     layout.devicePixelRatio = dpr;
     return layout;
 }
@@ -1597,6 +1896,13 @@ QImage ScreenshotResultCompositor::compose(const QImage& content,
                                  outputOpacity);
 }
 
+QImage ScreenshotResultCompositor::composeOnce(const QImage& content,
+                                               const ScreenshotResultStyle& style) {
+    QScopedValueRollback paths(g_regionPathCache, RegionPathCache{});
+    QScopedValueRollback composition(g_regionCompositionCache, RegionCompositionCache{});
+    return compose(content, style);
+}
+
 QImage ScreenshotResultCompositor::composeViewport(const QImage& content,
                                                    const ScreenshotResultStyle& style,
                                                    const QRect& viewport, qreal outputOpacity) {
@@ -1649,7 +1955,7 @@ QRect ScreenshotResultCompositor::viewportRenderRect(const QSize& contentPixelSi
     const int guard =
         qCeil(std::min(qreal(normalized.cornerRadius),
                        std::min(layout.contentRect.width(), layout.contentRect.height()) / 2.0)) +
-        layout.effectInsets.left() + 2;
+        layout.effectWidth + 2;
     return QRectF(viewport)
         .adjusted(-guard, -guard, guard, guard)
         .intersected(QRectF(layout.outputRect))
@@ -1746,36 +2052,13 @@ void ScreenshotResultCompositor::maskLiveSurface(QPainter& painter, const QRectF
                            QPainter::CompositionMode_DestinationOut);
 }
 
-void ScreenshotResultCompositor::finishLiveSurface(QPainter& painter, const QRectF& viewportBounds,
-                                                   const QRectF& contentBounds,
-                                                   const ScreenshotResultStyle& style,
-                                                   qreal devicePixelRatio,
-                                                   qreal canvasToViewScale) {
-    if (viewportBounds.isEmpty() || contentBounds.isEmpty()) {
+void ScreenshotResultCompositor::clearOutsideImage(QPainter& painter, const QRectF& viewportBounds,
+                                                   const QRectF& imageBounds) {
+    if (viewportBounds.isEmpty() || imageBounds.isEmpty() || imageBounds.contains(viewportBounds))
         return;
-    }
-    const ScreenshotResultStyle normalized = normalizedStyle(style);
-    const qreal viewScale = std::max<qreal>(0.0, canvasToViewScale);
-    const qreal viewRadius = normalized.cornerRadius * viewScale;
-    const qreal viewShadow = normalized.effectWidth() * viewScale;
-    painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    const auto contentPath = screenshotSelectionPath(
-        contentBounds,
-        normalized.borderType == ScreenshotSelectionBorderType::Border ? normalized.region
-                                                                       : std::nullopt,
-        viewRadius, normalized.regionScale * viewScale);
-    maskLiveSurface(painter, viewportBounds, contentPath);
-    painter.setCompositionMode(QPainter::CompositionMode_DestinationOver);
-    if (normalized.borderType == ScreenshotSelectionBorderType::Border) {
-        ScreenshotSelectionShadowRenderer::renderBorder(painter, contentPath, viewShadow,
-                                                        normalized.borderColor);
-    } else {
-        ScreenshotSelectionShadowRenderer::renderResultShadow(painter, contentBounds, viewRadius,
-                                                              viewShadow, normalized.shadowColor,
-                                                              devicePixelRatio);
-    }
-    painter.restore();
+    QPainterPath bounds;
+    bounds.addRect(imageBounds);
+    maskLiveSurface(painter, viewportBounds, bounds);
 }
 
 ScreenshotSelectionShadowDiagnostics

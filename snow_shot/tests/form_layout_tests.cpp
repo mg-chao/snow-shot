@@ -301,6 +301,21 @@ void selectionResizeModalUsesTwoColumnGutter() {
             "selection resize modal should create both position fields");
     require(y->geometry().x() - x->geometry().right() - 1 == 16,
             "selection resize modal should preserve the 16px two-column gutter");
+    const auto field = [form](const char* name) {
+        const auto* item = form->itemForName(QString::fromLatin1(name));
+        require(item != nullptr, "the effect field must exist");
+        return item->geometry();
+    };
+    const auto radius = field("radius"), type = field("borderType");
+    const auto width = field("effectWidth"), color = field("effectColor");
+    const auto dx = field("effectOffsetX"), dy = field("effectOffsetY");
+    for (const auto& left : {radius, type, width, dx})
+        require(left.left() == x->x() && left.width() == x->width(),
+                "radius, type, width and X offset use a single left column");
+    require(radius.bottom() < type.top() && type.bottom() < width.top() &&
+                width.top() == color.top() && width.bottom() < dx.top() && dx.top() == dy.top() &&
+                color.left() == y->x() && dy.left() == y->x() && dy.width() == y->width(),
+            "radius and type each occupy their own row before the two effect pairs");
 }
 
 void selectionResizeModalAlignsColorPickerTriggerToControlStart() {
@@ -422,6 +437,14 @@ void selectionResizeModalUsesSettledFirstFrameGeometry() {
             "selection resize modal should not require native geometry correction");
     require(overlay->size() == panel->sizeHint() && panel->size() == panel->sizeHint(),
             "selection resize modal window should keep the settled content size");
+    auto* form = content->findChild<AdForm*>();
+    require(form, "the resize form is available on the first frame");
+    for (const auto& name : {QStringLiteral("effectOffsetX"), QStringLiteral("effectOffsetY")}) {
+        auto* field = form->itemForName(name);
+        auto* input = field ? field->findChild<adqt::widgets::AdInputNumber*>() : nullptr;
+        require(input && input->visibleRegion().contains(input->rect()),
+                "both offset inputs must fit in the modal on its first frame");
+    }
     require(hasFocusWithin(content->initialFocusWidget()),
             "selection resize modal should initially focus the quick-set control");
     modal.close();
@@ -481,6 +504,12 @@ void selectionResizeModalNavigatesEditorsWithTab() {
     tabTo(y, true);
     tabTo(x, true);
     tabTo(content->initialFocusWidget(), true);
+    auto* dx = editor("effectOffsetX");
+    auto* dy = editor("effectOffsetY");
+    require(dx && dy, "both offset editors are keyboard accessible");
+    dx->setFocus();
+    tabTo(dy);
+    tabTo(dx, true);
     modal.close();
     flushEvents();
 }

@@ -54,8 +54,6 @@ struct Fixture final {
             require(decoded && decoded->isFormattedText(), "decode quick-annotation formatted pin");
             config.recognitionResults = {};
             config.canvasSourceRect = QRectF(QPointF(), QSizeF(decoded->image.size()));
-            config.contentCanvasRect = config.canvasSourceRect;
-            config.surfaceCanvasRect = config.canvasSourceRect;
             config.imageSource =
                 ScreenshotImageSource::fromImage(decoded->image, config.canvasSourceRect);
             config.initialWindowSize = decoded->image.size();
@@ -68,10 +66,11 @@ struct Fixture final {
         }
         if (masked) {
             const auto size = config.canvasSourceRect.size().toSize();
-            config.resultStyle.cornerRadius = 12;
-            config.resultStyle.region =
-                QRegion(QRect(QPoint(), size))
-                    .subtracted(QRect(0, 0, size.width() / 2, size.height()));
+            ScreenshotResultStyle style;
+            style.cornerRadius = 12;
+            style.region = QRegion(QRect(QPoint(), size))
+                               .subtracted(QRect(0, 0, size.width() / 2, size.height()));
+            composePinBackground(config, style);
         }
         session = Access::hiddenSelectionOffscreen(window, config);
         content = window.findChild<ScreenshotRecognitionWindow*>(

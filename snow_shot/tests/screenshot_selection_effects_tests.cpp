@@ -37,6 +37,8 @@ void selectionResultStylesUseTheCropOrigin() {
             params.borderColor = Qt::red;
             params.shadowWidth = 11;
             params.shadowColor = Qt::blue;
+            params.shadowOffset = {12, -30};
+            params.borderOffset = {-64, 21};
             params.backgroundOpacityPercent = 35;
             ScreenshotRegionGeometry region(QRegion(0, 0, 40, 80) + QRect(80, 0, 40, 80));
             if (curved) {
@@ -53,6 +55,8 @@ void selectionResultStylesUseTheCropOrigin() {
                         style.borderColor == params.borderColor &&
                         style.shadowWidth == params.shadowWidth &&
                         style.shadowColor == params.shadowColor &&
+                        style.shadowOffset == params.shadowOffset &&
+                        style.effectOffset() == params.borderOffset &&
                         style.backgroundOpacityPercent == params.backgroundOpacityPercent,
                     "selection result styles rebase geometry once and preserve all effects");
             ScreenshotSelectionModel model;
@@ -77,6 +81,9 @@ void borderStateAndPersistence() {
     model.setBorderType(ScreenshotSelectionBorderType::Border);
     model.setEffectWidth(6);
     model.setBorderColor(QColor(Qt::red));
+    model.setEffectOffsets({-80, 64}, {45, -7});
+    require(model.shadowOffset() == QPoint(-64, 64) && model.effectOffset() == QPoint(45, -7),
+            "clamp each axis independently from width");
     require(model.shadowWidth() == 11 && model.effectWidth() == 6,
             "active width edits preserve shadow");
     const auto params = model.params(bounds);
@@ -92,9 +99,22 @@ void borderStateAndPersistence() {
     saved.borderType = params.borderType;
     saved.borderWidth = params.borderWidth;
     saved.borderColor = params.borderColor;
+    saved.shadowOffset = params.shadowOffset;
+    saved.borderOffset = params.borderOffset;
     auto json = snow_shot::storage::persistedSelectionToJson(saved);
     const auto restored = snow_shot::storage::normalizePersistedSelection(json);
     require(restored.valid && restored.value == saved, "border history JSON round trips");
+    for (const auto& key : {QStringLiteral("shadow_offset_x"), QStringLiteral("shadow_offset_y"),
+                            QStringLiteral("border_offset_x"), QStringLiteral("border_offset_y")}) {
+        for (const auto& bad :
+             {QJsonValue(-65), QJsonValue(65), QJsonValue(0.5), QJsonValue(false)}) {
+            auto invalid = json;
+            invalid[key] = bad;
+            require(!snow_shot::storage::normalizePersistedSelection(invalid).valid,
+                    "invalid stored offset must be rejected");
+        }
+        json.remove(key);
+    }
     for (const auto& key : {QStringLiteral("border_type"), QStringLiteral("border_width"),
                             QStringLiteral("border_color")}) {
         auto invalid = json;
@@ -104,7 +124,9 @@ void borderStateAndPersistence() {
         json.remove(key);
     }
     const auto legacy = snow_shot::storage::normalizePersistedSelection(json);
-    require(legacy.valid && legacy.value.borderType == ScreenshotSelectionBorderType::Shadow &&
+    require(legacy.valid && legacy.value.shadowOffset.isNull() &&
+                legacy.value.borderOffset.isNull() &&
+                legacy.value.borderType == ScreenshotSelectionBorderType::Shadow &&
                 legacy.value.borderWidth == 0 && legacy.value.borderColor == QColor(Qt::white),
             "legacy border defaults");
 }
@@ -148,6 +170,8 @@ void selectionEffectsPersistAcrossRestarts() {
     presetParams.backgroundBlurPercent = 23;
     presetParams.borderType = ScreenshotSelectionBorderType::Border;
     presetParams.borderWidth = 7;
+    presetParams.borderOffset = {64, -32};
+    presetParams.shadowOffset = {-20, 31};
     presetParams.borderColor = QColor(Qt::yellow);
     settings.setSelectionBorder(presetParams.borderType, presetParams.borderWidth,
                                 presetParams.borderColor);
@@ -241,6 +265,8 @@ void selectionEffectsPersistAcrossRestarts() {
     params.radius = 32;
     params.shadowWidth = 16;
     params.shadowColor = QColor(12, 34, 56, 78);
+    params.shadowOffset = {1, -63};
+    params.borderOffset = {32, 62};
     params.backgroundBlurPercent = 66;
     applyResize(params);
     require(selection.shadowColor() == params.shadowColor,
@@ -258,8 +284,11 @@ void selectionEffectsPersistAcrossRestarts() {
 
     storage.shutdown();
     require(storage.initialize(options).success, "custom shadow color must reload");
-    require(settings.shadowColor() == params.shadowColor,
-            "the chosen shadow color including alpha must survive a storage restart");
+    require(settings.shadowColor() == params.shadowColor &&
+                settings.shadowOffset() == params.shadowOffset &&
+                settings.borderOffset() == params.borderOffset &&
+                settings.presets().first().params == presetParams,
+            "both offsets and their independent preset values survive a restart");
 
     workflow.openSelectionResizeModalFromToolbar();
     applyResize = {};
@@ -296,8 +325,10 @@ void selectionEffectsPersistAcrossRestarts() {
     workflow.setSelectionEffectWidthFromToolbar(-1);
     storage.shutdown();
     require(storage.initialize(options).success, "disabled effects must reload");
-    require(settings.cornerRadius() == 0 && settings.shadowWidth() == 0,
-            "turning effects off must survive a restart");
+    require(settings.cornerRadius() == 0 && settings.shadowWidth() == 0 &&
+                settings.shadowOffset() == params.shadowOffset &&
+                settings.borderOffset() == params.borderOffset,
+            "turning effects off preserves offsets across a restart");
     require(settings.shadowColor() == params.shadowColor,
             "disabling the shadow must retain its color for the next time it is enabled");
     require(!settings.aspectRatioLocked(),
@@ -306,6 +337,8 @@ void selectionEffectsPersistAcrossRestarts() {
     settings.setSelectionEffects(20, 10, QColor(12, 34, 56));
     settings.setAspectRatioLocked(true);
     settings.clear();
+    require(settings.shadowOffset().isNull() && settings.borderOffset().isNull(),
+            "clearing selection preferences resets all offsets");
     require(settings.backgroundOpacityPercent() == 0,
             "clearing selection preferences resets background opacity");
     require(settings.backgroundBlurPercent() == 0,

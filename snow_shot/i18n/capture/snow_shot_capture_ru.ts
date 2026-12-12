@@ -345,6 +345,14 @@
             <translation>Граница</translation>
         </message>
         <message>
+            <source>Border X-axis offset</source>
+            <translation>Смещение границы по X</translation>
+        </message>
+        <message>
+            <source>Border Y-axis offset</source>
+            <translation>Смещение границы по Y</translation>
+        </message>
+        <message>
             <source>Border color</source>
             <translation>Цвет границы</translation>
         </message>
@@ -419,6 +427,14 @@
         <message>
             <source>Shadow</source>
             <translation>Тень</translation>
+        </message>
+        <message>
+            <source>Shadow X-axis offset</source>
+            <translation>Смещение тени по X</translation>
+        </message>
+        <message>
+            <source>Shadow Y-axis offset</source>
+            <translation>Смещение тени по Y</translation>
         </message>
         <message>
             <source>Shadow color</source>

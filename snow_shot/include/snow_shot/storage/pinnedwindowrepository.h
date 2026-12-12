@@ -67,6 +67,12 @@ class PinnedWindowRepository final {
         std::function<void(PinnedWindowOperation)> operationObserved = {});
     ~PinnedWindowRepository();
 
+    // Old document pins sometimes stored only the clipboard text and a separate
+    // mask. The application supplies its normal text rasterizer for those reads.
+    using LegacyTextRenderer = QImage (*)(const PinnedWindowRecord&,
+                                          const std::function<bool(qint64)>&);
+    void setLegacyTextRenderer(LegacyTextRenderer renderer);
+
     [[nodiscard]] static constexpr int maximumGroupCount() {
         return 128;
     }
@@ -97,6 +103,8 @@ class PinnedWindowRepository final {
     [[nodiscard]] QVector<PinnedWindowSummary> pendingSummaries() const;
     // Reads source identity without materializing any persisted image payload.
     [[nodiscard]] PinnedSourceIdentity sourceIdentity(const QString& id) const;
+    // A legacy source needs a full read and a successful commit before file actions are safe.
+    [[nodiscard]] bool needsFileMigration(const QString& id) const;
     // Resolves only persisted managed content; never flushes a pending first save.
     [[nodiscard]] std::optional<QString> revealPath(const QString& id) const;
     // Resolves a persisted image file without decoding it or falling back to a directory or text.
@@ -188,6 +196,7 @@ class PinnedWindowRepository final {
                                                bool enforceImmediately);
     mutable std::recursive_mutex m_accessMutex;
     bool m_suspended = false;
+    LegacyTextRenderer m_legacyTextRenderer = nullptr;
     struct Impl;
     // Readers retain the admitted storage generation across migration.
     std::shared_ptr<Impl> m_impl;

@@ -1,4 +1,5 @@
 #include "snow_shot/globalmouseactivationkeys.h"
+#include "snow_shot/image/screenshotselectioneffect.h"
 #include "snow_shot/mouseoperations.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/exporttasks.h"
@@ -844,6 +845,8 @@ constexpr ConfigurationIntegerRange kSchemaRange18{0, 256, 1};
 constexpr SchemaString kSchemaStrings123[] = {u"shadow", u"border"};
 constexpr SchemaAllowedValues kSchemaAllowed54 = {kSchemaStrings123, std::size(kSchemaStrings123)};
 constexpr ConfigurationIntegerRange kSchemaRange19{0, 64, 1};
+constexpr ConfigurationIntegerRange kSelectionOffsetRange{-kScreenshotSelectionOffsetMax,
+                                                          kScreenshotSelectionOffsetMax, 1};
 constexpr SchemaString kSchemaStrings124[] = {u"free", u"1:1", u"3:2", u"4:3",
                                               u"16:9", u"2:3", u"3:4", u"9:16"};
 constexpr SchemaAllowedValues kSchemaAllowed55 = {kSchemaStrings124, std::size(kSchemaStrings124)};
@@ -1784,6 +1787,14 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      &kSchemaRange19},
     {u"screenshot_selection/shadow_color", stringDefault(u"#333333FF"),
      ConfigurationValueKind::String},
+    {u"screenshot_selection/shadow_offset_x", integerDefault(0), ConfigurationValueKind::Integer,
+     &kSelectionOffsetRange},
+    {u"screenshot_selection/shadow_offset_y", integerDefault(0), ConfigurationValueKind::Integer,
+     &kSelectionOffsetRange},
+    {u"screenshot_selection/border_offset_x", integerDefault(0), ConfigurationValueKind::Integer,
+     &kSelectionOffsetRange},
+    {u"screenshot_selection/border_offset_y", integerDefault(0), ConfigurationValueKind::Integer,
+     &kSelectionOffsetRange},
     {u"screenshot_selection/aspect_ratio", stringDefault(u"free"), ConfigurationValueKind::String,
      nullptr, &kSchemaAllowed55},
     {u"screenshot_selection/lock_aspect_ratio", booleanDefault(false),

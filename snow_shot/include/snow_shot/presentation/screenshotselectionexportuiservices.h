@@ -28,7 +28,6 @@ class ScreenshotPinnedWindow;
 class ScreenshotPendingPinCoordinator;
 class QTextDocument;
 struct ScreenshotPinnedRecognitionProviders;
-struct ScreenshotHistoryEntry;
 
 namespace snow_shot::presentation {
 class LiveWindowSource;
@@ -104,10 +103,11 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
     [[nodiscard]] bool presentPinnedSelection(const ScreenshotPinnedSelectionRequest& request,
                                               ScreenshotPinnedSelectionResultHandle result,
                                               PinnedCompletion completion) override;
-    [[nodiscard]] bool presentPinnedDocument(const QImage& background, QScreen* screen,
-                                             const QRect& nativeGeometry,
-                                             const ScreenshotHistoryEntry& entry,
-                                             PinnedCompletion completion);
+    // Place a worker-rendered selection with no desktop anchor on the target screen.
+    [[nodiscard]] bool presentSelectionOnScreen(ScreenshotPinnedSelectionRequest request,
+                                                QImage image, QScreen* screen,
+                                                bool autoResizeWindow,
+                                                std::function<void(bool)> completion);
     using PinnedArtifactCompletion =
         std::function<void(bool, std::shared_ptr<ScreenshotExportArtifact>)>;
     [[nodiscard]] bool presentPinnedArtifact(const ScreenshotPinnedSelectionRequest& request,
@@ -188,7 +188,6 @@ class ScreenshotSelectionExportUiServices final : public ScreenshotSelectionExpo
         std::optional<bool> checkerboardEnabled = {},
         snow_shot::storage::PinnedWindowCreationSource source =
             snow_shot::storage::PinnedWindowCreationSource::Other,
-        const ScreenshotHistoryEntry* document = nullptr,
         snow_shot::storage::PinnedSourceIdentity sourceIdentity = {},
         std::optional<bool> initialBorderVisible = {},
         std::optional<bool> initialShadowVisible = {},

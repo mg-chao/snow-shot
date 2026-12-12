@@ -3,7 +3,7 @@
 #include "mcpasyncwork_p.h"
 #include "snow_draw_engine_qt/snow_canvas_image.h"
 #include "snow_shot/presentation/screenshotpinnedrecognition.h"
-#include "snow_shot/presentation/screenshotresultcompositor.h"
+#include "snow_shot/presentation/screenshotselectionpersistence.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
 
 #include <QApplication>
@@ -342,8 +342,7 @@ struct McpSourceResolver::Impl {
                     if (!record->imageTransform.isIdentity())
                         result.image = snowCanvasTransformImage(
                             result.image, record->imageTransform, Qt::SmoothTransformation);
-                    const auto style = decodeScreenshotResultStyle(record->resultStyle);
-                    if (result.image.isNull() || !style)
+                    if (result.image.isNull())
                         return Source{};
                     const auto contentBounds = !record->contentCanvasRect.isEmpty()
                                                    ? record->contentCanvasRect
@@ -358,16 +357,8 @@ struct McpSourceResolver::Impl {
                         originalPixels, record->imageTransform, result.image.size(),
                         selectionBounds);
                     result.images.append({result.image, selectionBounds});
-                    result.selection = ScreenshotSelectionParams{selectionBounds.toAlignedRect(),
-                                                                 style->cornerRadius,
-                                                                 style->shadowWidth,
-                                                                 style->shadowColor,
-                                                                 false,
-                                                                 false,
-                                                                 style->region};
-                    result.selection->borderType = style->borderType;
-                    result.selection->borderWidth = style->borderWidth;
-                    result.selection->borderColor = style->borderColor;
+                    // The transformed bitmap already includes the entire selection effect.
+                    result.selection.emplace().selection = selectionBounds.toAlignedRect();
                     result.documentSession = record->canvasSession;
                     if (!livePinTool.isEmpty())
                         result.tool = livePinTool;
@@ -417,18 +408,8 @@ struct McpSourceResolver::Impl {
                         return result;
                     result.documentHistory = payload->canvasHistory;
                     result.canvasBounds = record.canvasBounds;
-                    const auto& selected = record.selection;
-                    result.selection = ScreenshotSelectionParams{
-                        selected.rectangle,       selected.cornerRadius,
-                        selected.shadowWidth,     selected.shadowColor,
-                        selected.lockAspectRatio, selected.lockDragAspectRatio,
-                        selected.region};
-                    result.selection->layoutCompaction = selected.layoutCompaction;
-                    result.selection->backgroundOpacityPercent = selected.backgroundOpacityPercent;
-                    result.selection->backgroundBlurPercent = selected.backgroundBlurPercent;
-                    result.selection->borderType = selected.borderType;
-                    result.selection->borderWidth = selected.borderWidth;
-                    result.selection->borderColor = selected.borderColor;
+                    result.selection =
+                        snow_shot::presentation::presentationSelection(record.selection);
                     for (qsizetype index = 0;
                          index < payload->displayImages.size() && index < record.displays.size();
                          ++index) {

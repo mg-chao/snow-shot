@@ -83,6 +83,7 @@ selectionVisualState(const ScreenshotPresentationServicesContext& context, bool 
     visualState.borderType = context.selection.borderType();
     visualState.effectWidth = context.selection.effectWidth();
     visualState.effectColor = context.selection.effectColor();
+    visualState.effectOffset = context.selection.effectOffset();
     visualState.toolbarHovered = toolbarHovered;
     visualState.effectEditorsVisible =
         context.interaction.movingSelection() && context.interaction.moveToolActive() &&

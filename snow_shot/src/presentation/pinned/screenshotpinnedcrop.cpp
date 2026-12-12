@@ -14,12 +14,10 @@
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include "snow_shot/presentation/screenshotocrrecognitionservice.h"
 #include "snow_shot/presentation/screenshotanimationplayback.h"
-#include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snow_draw_engine_qt/snow_canvas_image.h"
 #include "snow_draw_engine_qt/snow_canvas_widget.h"
 #include <QApplication>
 #include <QPainter>
-#include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <algorithm>
 #include <cmath>
@@ -46,7 +44,6 @@ QSize transformedRasterSize(QSize size, const QTransform& transform) {
 
 std::optional<qint64> cropWorkingBytes(const QImage& image, QRect pixels,
                                        const QTransform& orientation,
-                                       const ScreenshotResultStyle* bakedStyle, qreal canvasWidth,
                                        const ScreenshotAnimationSource* animation) {
     using screenshot_pinned_render::addBytes;
     using screenshot_pinned_render::rasterBytes;
@@ -64,17 +61,6 @@ std::optional<qint64> cropWorkingBytes(const QImage& image, QRect pixels,
     const QSize transformed = transformedRasterSize(pixels.size(), orientation);
     if (!addRasters(pixels.size(), depth, 1) || !addRasters(transformed, depth, 2))
         return std::nullopt;
-    if (bakedStyle) {
-        const QSize oriented = transformedRasterSize(image.size(), orientation);
-        const auto scaled =
-            ScreenshotResultCompositor::scaledStyle(*bakedStyle, oriented.width() / canvasWidth);
-        const auto layout = ScreenshotResultCompositor::layoutForContent(oriented, scaled);
-        // The full oriented source and its normalization can coexist with composition,
-        // its shape mask and shadow scratch until the viewport has been copied.
-        if (!layout.isValid() || !addRasters(oriented, depth, 2) ||
-            !addRasters(layout.outputRect.size(), 32, 4))
-            return std::nullopt;
-    }
     if (animation) {
         if (!addBytes(bytes, animation->encoded.size()))
             return std::nullopt;
@@ -89,7 +75,7 @@ std::optional<qint64> cropWorkingBytes(const QImage& image, QRect pixels,
 
 QRectF ScreenshotPinnedWindow::visibleCanvasRect() const {
     if (!m_cropRect || m_originalPixelSize.isEmpty())
-        return m_resultSurfaceCanvasRect;
+        return m_backgroundCanvasRect;
     return crop_geometry::sourceToCanvas(m_originalPixelSize, m_imageTransform,
                                          m_backgroundCanvasRect)
         .mapRect(*m_cropRect);
@@ -97,8 +83,7 @@ QRectF ScreenshotPinnedWindow::visibleCanvasRect() const {
 
 QSizeF ScreenshotPinnedWindow::scaleReferenceSize() const {
     return screenshotPinnedScaleReferenceSize(m_initialWindowSize, m_exactInitialWindowSize,
-                                              m_quarterTurns, m_cropRect, m_originalPixelSize,
-                                              m_canvasSourceRect, m_resultStyle);
+                                              m_quarterTurns, m_cropRect, m_originalPixelSize);
 }
 
 bool ScreenshotPinnedWindow::cropSelectionAllowed() const {
@@ -251,7 +236,7 @@ void ScreenshotPinnedWindow::updateCropPan(const QRectF& original, const QPointF
 
 bool ScreenshotPinnedWindow::setCropCanvasRect(std::optional<QRectF> requested) {
     const QRectF viewport =
-        requested ? requested->intersected(m_backgroundCanvasRect) : m_resultSurfaceCanvasRect;
+        requested ? requested->intersected(m_backgroundCanvasRect) : m_backgroundCanvasRect;
     if (!crop_geometry::valid(viewport) || m_originalPixelSize.isEmpty())
         return false;
     const QRectF previous = visibleCanvasRect();
@@ -338,7 +323,7 @@ void ScreenshotPinnedWindow::applyCrop() {
     if (isLiveWindow() && m_originalImage.isNull()) {
         const QRect pixels = crop_geometry::pixelBounds(*m_cropRect, m_originalPixelSize);
         if (!pixels.isEmpty())
-            commitPreparedCrop(pixels, {}, {}, m_imageTransform, {}, false);
+            commitPreparedCrop(pixels, {}, {}, m_imageTransform, {});
         return;
     }
     if (m_originalImage.isNull()) {
@@ -356,7 +341,6 @@ void ScreenshotPinnedWindow::applyCrop() {
         QImage transformed;
         QTransform transform;
         std::shared_ptr<const ScreenshotAnimationSource> animation;
-        bool bakedStyle = false;
     };
     const auto prepared = std::make_shared<Prepared>();
     const auto crop = m_cropRect;
@@ -376,7 +360,7 @@ void ScreenshotPinnedWindow::applyCrop() {
                 !prepared->transformed.isNull() &&
                 commitPreparedCrop(pixels, std::move(prepared->original),
                                    std::move(prepared->transformed), prepared->transform,
-                                   std::move(prepared->animation), prepared->bakedStyle);
+                                   std::move(prepared->animation));
             if (!success) {
                 adqt::widgets::AdMessage::Request message;
                 message.key = QStringLiteral("screenshot-pinned-crop-status");
@@ -390,19 +374,14 @@ void ScreenshotPinnedWindow::applyCrop() {
     const QImage image = m_originalImage;
     const auto source = m_animationSource;
     const auto orientation = m_imageTransform;
-    const auto style = m_resultStyle;
-    const qreal canvasWidth = m_backgroundCanvasRect.width();
-    const bool bake = !source && !isLiveWindow() &&
-                      (style.region || style.cornerRadius > 0 || style.effectWidth() > 0);
-    const auto workingBytes = cropWorkingBytes(image, pixels, orientation, bake ? &style : nullptr,
-                                               canvasWidth, source.get());
+    const auto workingBytes = cropWorkingBytes(image, pixels, orientation, source.get());
     if (!workingBytes) {
         finish(ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Render, {}));
         return;
     }
     m_cropJob = ScreenshotExportCoordinator::shared().submit(
         this, ScreenshotExportCoordinator::Priority::Foreground,
-        [image, source, orientation, style, canvasWidth, pixels, bake,
+        [image, source, orientation, pixels,
          prepared](const ScreenshotExportCancellation& cancellation) {
             const auto cancelled = [] {
                 return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Cancelled,
@@ -411,35 +390,8 @@ void ScreenshotPinnedWindow::applyCrop() {
             if (cancellation.isCancellationRequested())
                 return cancelled();
             Prepared result;
-            result.bakedStyle = bake;
-            if (bake) {
-                const auto releaseCaches = qScopeGuard([&style] {
-                    ScreenshotSelectionShadowRenderer::resetCacheForCurrentThread();
-                    if (style.region)
-                        style.region->clearDerivedCache();
-                });
-                const auto oriented =
-                    snowCanvasTransformImage(image, orientation, Qt::SmoothTransformation);
-                if (cancellation.isCancellationRequested())
-                    return cancelled();
-                if (oriented.isNull())
-                    return ScreenshotExportTaskResult::failure(ScreenshotExportFailureStage::Render,
-                                                               {});
-                const auto scaled =
-                    ScreenshotResultCompositor::scaledStyle(style, oriented.width() / canvasWidth);
-                const auto composed = ScreenshotResultCompositor::compose(oriented, scaled);
-                if (cancellation.isCancellationRequested())
-                    return cancelled();
-                const auto mapping = QImage::trueMatrix(orientation, image.width(), image.height());
-                auto region = mapping.mapRect(QRectF(pixels)).toAlignedRect();
-                region.translate(
-                    -ScreenshotResultCompositor::layoutForContent(oriented.size(), scaled)
-                         .outputRect.topLeft());
-                result.original = snowCanvasCopyImage(composed, region);
-            } else {
-                result.original = snowCanvasCopyImage(image, pixels);
-                result.transform = QImage::trueMatrix(orientation, pixels.width(), pixels.height());
-            }
+            result.original = snowCanvasCopyImage(image, pixels);
+            result.transform = QImage::trueMatrix(orientation, pixels.width(), pixels.height());
             if (cancellation.isCancellationRequested())
                 return cancelled();
             {
@@ -483,7 +435,7 @@ void ScreenshotPinnedWindow::applyCrop() {
 
 bool ScreenshotPinnedWindow::commitPreparedCrop(
     const QRect& pixels, QImage original, QImage transformed, const QTransform& transform,
-    std::shared_ptr<const ScreenshotAnimationSource> animation, bool bakedStyle) {
+    std::shared_ptr<const ScreenshotAnimationSource> animation) {
     const qreal ux = m_canvasSourceRect.width() / m_originalPixelSize.width();
     const qreal uy = m_canvasSourceRect.height() / m_originalPixelSize.height();
     const auto mapping = crop_geometry::sourceToCanvas(m_originalPixelSize, m_imageTransform,
@@ -492,7 +444,7 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     if (!setCropCanvasRect(canvas))
         return false;
     QSizeF baseline = scaleReferenceSize();
-    if (!bakedStyle && m_quarterTurns % 2)
+    if (m_quarterTurns % 2)
         baseline.transpose();
     const bool recognitionVisible = m_ocrMode;
     const auto recognitionMode = m_recognitionSession
@@ -533,14 +485,9 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
     m_ocrSupported = screenshotOcrImageWithinPixelLimit(m_originalPixelSize);
     m_transformedImage = isLiveWindow() && !transform.isIdentity() ? QImage() : transformed;
     m_imageTransform = transform;
-    if (bakedStyle)
-        m_quarterTurns = 0;
     m_canvasSourceRect =
-        bakedStyle ? canvas
-                   : QRectF(canvas.topLeft(), QSizeF(pixels.width() * ux, pixels.height() * uy));
+        QRectF(canvas.topLeft(), QSizeF(pixels.width() * ux, pixels.height() * uy));
     m_backgroundCanvasRect = canvas;
-    m_resultSurfaceCanvasRect = canvas;
-    m_resultStyle = {};
     m_borderAppearance.reset();
     m_exactInitialWindowSize = baseline;
     m_initialWindowSize = baseline.toSize().expandedTo(QSize(1, 1));
@@ -552,7 +499,7 @@ bool ScreenshotPinnedWindow::commitPreparedCrop(
         m_screenshotRenderer->setPinnedLiveFrame(m_imageSource, m_imageTransform);
     else
         m_screenshotRenderer->setImageSource(m_imageSource);
-    m_screenshotRenderer->setPinnedResultSurface(canvas, canvas, m_resultStyle);
+    m_screenshotRenderer->setPinnedResultSurface(canvas);
     if (m_animationPlayback) {
         static_cast<void>(m_animationPlayback->adoptCroppedSource(m_animationSource, original,
                                                                   transformed, transform));

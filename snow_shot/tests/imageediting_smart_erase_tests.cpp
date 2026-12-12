@@ -101,10 +101,12 @@ void styledPinExportsCompleteReconstruction(
             auto source = pending;
             if (closed) {
                 snow_shot::storage::PinnedWindowRecord record;
-                record.image = ready.image;
-                record.contentCanvasRect = ready.canvasRect;
+                record.image = ScreenshotResultCompositor::compose(ready.image, style);
+                const auto layout =
+                    ScreenshotResultCompositor::layoutForContent(ready.image.size(), style);
+                record.canvasSourceRect = record.contentCanvasRect = record.surfaceCanvasRect =
+                    QRectF(layout.outputRect).translated(ready.canvasRect.topLeft());
                 record.canvasSession = ready.canvasSession;
-                record.resultStyle = encodeScreenshotResultStyle(style);
                 source = readImageEditingPinned(std::move(record), preparation);
             } else
                 source.resultStyle = style;

@@ -57,7 +57,8 @@ bool ScreenshotSelectionModel::hasSameSelectionState(const ScreenshotSelectionMo
            m_end == other.m_end && m_cornerRadius == other.m_cornerRadius &&
            m_shadowWidth == other.m_shadowWidth && m_shadowColor == other.m_shadowColor &&
            m_borderType == other.m_borderType && m_borderWidth == other.m_borderWidth &&
-           m_borderColor == other.m_borderColor &&
+           m_borderColor == other.m_borderColor && m_borderOffset == other.m_borderOffset &&
+           m_shadowOffset == other.m_shadowOffset &&
            m_aspectRatioLockEnabled == other.m_aspectRatioLockEnabled &&
            m_aspectRatioPreset == other.m_aspectRatioPreset &&
            m_selectionFromDrag == other.m_selectionFromDrag &&
@@ -100,6 +101,8 @@ ScreenshotSelectionModel::operator=(const ScreenshotSelectionModel& other) {
     m_borderType = other.m_borderType;
     m_borderWidth = other.m_borderWidth;
     m_borderColor = other.m_borderColor;
+    m_shadowOffset = other.m_shadowOffset;
+    m_borderOffset = other.m_borderOffset;
     m_shadowWidth = other.m_shadowWidth;
     m_shadowColor = other.m_shadowColor;
     m_aspectRatioLockEnabled = other.m_aspectRatioLockEnabled;
@@ -148,6 +151,8 @@ void ScreenshotSelectionModel::reset() {
     m_borderType = ScreenshotSelectionBorderType::Shadow;
     m_borderWidth = 0;
     m_borderColor = QColor(Qt::white);
+    m_shadowOffset = {};
+    m_borderOffset = {};
     m_shadowWidth = 0;
     m_shadowColor = QColor(0x33, 0x33, 0x33);
     m_aspectRatioLockEnabled = false;
@@ -526,6 +531,16 @@ void ScreenshotSelectionModel::setBorderColor(const QColor& color) {
     ++m_changeRevision;
 }
 
+void ScreenshotSelectionModel::setEffectOffsets(QPoint shadowOffset, QPoint borderOffset) {
+    shadowOffset = clampedScreenshotSelectionOffset(shadowOffset);
+    borderOffset = clampedScreenshotSelectionOffset(borderOffset);
+    if (m_shadowOffset == shadowOffset && m_borderOffset == borderOffset)
+        return;
+    m_shadowOffset = shadowOffset;
+    m_borderOffset = borderOffset;
+    ++m_changeRevision;
+}
+
 bool ScreenshotSelectionModel::setShadowWidth(int shadowWidth) {
     const int clampedShadowWidth = std::clamp(shadowWidth, 0, kScreenshotSelectionShadowWidthMax);
     if (m_shadowWidth == clampedShadowWidth) {
@@ -680,6 +695,8 @@ ScreenshotSelectionParams ScreenshotSelectionModel::currentParams() const {
     result.borderColor = m_borderColor;
     result.shadowWidth = m_shadowWidth;
     result.shadowColor = m_shadowColor;
+    result.shadowOffset = m_shadowOffset;
+    result.borderOffset = m_borderOffset;
     result.lockAspectRatio = aspectRatioLocked();
     result.lockDragAspectRatio = aspectRatioLocked();
     return result;
@@ -712,6 +729,8 @@ bool ScreenshotSelectionModel::applyParams(const ScreenshotSelectionParams& para
     m_borderColor = clamped.borderColor;
     m_shadowWidth = clamped.shadowWidth;
     setShadowColor(clamped.shadowColor);
+    m_shadowOffset = clamped.shadowOffset;
+    m_borderOffset = clamped.borderOffset;
     m_aspectRatioLockEnabled = clamped.lockDragAspectRatio;
     m_aspectRatioPreset = ScreenshotSelectionAspectRatioPreset::Free;
     m_lockedAspectRatio = clamped.lockDragAspectRatio

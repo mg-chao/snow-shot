@@ -11,6 +11,7 @@
 #include <QSize>
 #include <QStringList>
 #include <QWidget>
+#include <functional>
 #include <optional>
 
 class QAction;
@@ -58,6 +59,10 @@ class PinnedWindowManagementDataSource : public QObject {
     virtual void cancelPreview(quint64) {}
     virtual void showRecord(const QString& id) = 0;
     virtual void showRecords(const QStringList& ids) = 0;
+    // Resolve the path on the UI thread after any deferred file preparation finishes.
+    virtual void prepareFileAccess(const QString&, std::function<void()> finished) {
+        finished();
+    }
     [[nodiscard]] virtual bool revealRecord(const QString&) {
         return false;
     }
