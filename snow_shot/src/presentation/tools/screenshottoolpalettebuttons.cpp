@@ -945,6 +945,42 @@ void drawColorPreviewIcon(QPainter& painter, const QWidget* widget, const adqt::
     painter.drawPixmap(target, icon);
 }
 
+void drawOutlinePreview(QPainter& painter, const QWidget* widget, QColor fill,
+                        const QColor& outline, qreal scale) {
+    constexpr int glyphSize = 16;
+    const QRect target = previewIconRect(widget, glyphSize, scale);
+    if (target.isEmpty()) {
+        return;
+    }
+    if (!fill.isValid()) {
+        fill = snow_shot::presentation::styles::generateThemeColorScheme().map.colorTextSecondary;
+    }
+
+    // The 1.5-unit outline leaves a 3-unit fill in both strokes.
+    QPainterPath glyph;
+    glyph.moveTo(0.75, 0.75);
+    glyph.lineTo(15.25, 0.75);
+    glyph.lineTo(15.25, 5.25);
+    glyph.lineTo(10.25, 5.25);
+    glyph.lineTo(10.25, 15.25);
+    glyph.lineTo(5.75, 15.25);
+    glyph.lineTo(5.75, 5.25);
+    glyph.lineTo(0.75, 5.25);
+    glyph.closeSubpath();
+
+    painter.save();
+    painter.translate(target.topLeft());
+    const qreal glyphScale = static_cast<qreal>(target.width()) / glyphSize;
+    painter.scale(glyphScale, glyphScale);
+    if (!widget->isEnabled()) {
+        painter.setOpacity(0.45);
+    }
+    painter.setBrush(fill);
+    painter.setPen(QPen(outline, 1.5, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+    painter.drawPath(glyph);
+    painter.restore();
+}
+
 QString strokeWidthText(double width) {
     const double rounded = std::round(width);
     if (qFuzzyCompare(rounded + 1.0, width + 1.0)) {
@@ -1318,7 +1354,7 @@ ColorPickerTrigger::ColorPickerTrigger(Preview preview, QWidget* parent)
     : ColorSwatchButton(parent), m_preview(preview) {
     setButtonStyle(adqt::widgets::AdButton::ButtonStyle::Outline);
     setAccentRole(adqt::widgets::AdButton::AccentRole::Neutral);
-    if (preview == Preview::Width) {
+    if (preview == Preview::Outline) {
         setCursor(Qt::SplitVCursor);
     }
     updateAccessibleValue();
@@ -1336,6 +1372,12 @@ void ColorPickerTrigger::setStrokeWidth(double width) {
     if (!qFuzzyCompare(m_strokeWidth + 1.0, width + 1.0)) {
         m_strokeWidth = width;
         updateAccessibleValue();
+    }
+}
+
+void ColorPickerTrigger::setPreviewFillColor(const QColor& color) {
+    if (m_previewFillColor != color) {
+        m_previewFillColor = color;
         update();
     }
 }
@@ -1349,7 +1391,7 @@ void ColorPickerTrigger::setMixed(bool mixed) {
 }
 
 void ColorPickerTrigger::updateAccessibleValue() {
-    if (m_preview == Preview::Width) {
+    if (m_preview == Preview::Outline) {
         setAccessibleDescription(m_mixed
                                      ? QCoreApplication::translate("ScreenshotToolPalette", "Mixed")
                                      : strokeWidthText(m_strokeWidth));
@@ -1365,8 +1407,12 @@ void ColorPickerTrigger::paintEvent(QPaintEvent* event) {
     QPainter painter(this);
     const qreal scale = swatchPhysicalScale();
     painter.setRenderHint(QPainter::Antialiasing, true);
-    if (m_preview == Preview::Width) {
-        drawStrokeWidthPreview(&painter, this, m_strokeWidth, scale, true, m_mixed, true);
+    if (m_preview == Preview::Outline) {
+        if (m_mixed) {
+            drawMixedValueMark(&painter, QRectF(rect()), strokeWidthPreviewColor(true), scale);
+        } else {
+            drawOutlinePreview(painter, this, m_previewFillColor, swatchColor(), scale);
+        }
         return;
     }
     if (m_mixed) {

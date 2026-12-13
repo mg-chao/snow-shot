@@ -330,9 +330,8 @@ struct ScreenshotToolPaletteWidthColorEditorConfig {
     bool observePopup = false;
 };
 
-// Combined width and color editor: a stroke-width preview trigger whose
-// picker popup carries a width preset row and a color preset row. Shared by
-// the rectangle-highlight and text stroke editors.
+// Text, Arrow and Rectangle Highlight share an outlined T preview. The popup
+// edits the outline width and color, while the tool supplies the T's fill.
 class ScreenshotToolPaletteWidthColorEditor final
     : public ScreenshotToolPaletteStyleEditorComponent {
   public:
@@ -346,6 +345,7 @@ class ScreenshotToolPaletteWidthColorEditor final
                 const std::function<void(double)>& setWidth,
                 const std::function<void(const QColor&)>& setColor);
     void update(double width, const QColor& color, bool widthMixed, bool colorMixed);
+    void updatePreviewFill(const QColor& color, bool mixed);
     void refreshMetrics(const ScreenshotToolPaletteButtonMetrics& metrics) override;
     [[nodiscard]] bool isInteracting() const override {
         return m_handlingChange != nullptr && *m_handlingChange;
