@@ -915,6 +915,8 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
         request.requestedAt = QDateTime::currentDateTimeUtc();
         DirectCaptureFrame frame;
         frame.displays = capturedDisplays;
+        request.cursorVisible = target == DirectCaptureTarget::FocusedWindow;
+        frame.displays.front().cursor = {solidImage(QSize(2, 2), qRgb(4, 5, 6)), QRect(3, 4, 2, 2)};
         frame.image = target == DirectCaptureTarget::FocusedWindow
                           ? solidImage(QSize(80, 60), qRgb(40, 50, 160))
                           : capturedDisplays.back().image;
@@ -967,6 +969,14 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
                                          *repository);
         require(history.navigateToRecord(id), "complete direct history could not be edited");
         waitForNavigation(history, "complete direct history edit timed out");
+        require(displays.cursorAvailable && displays.cursorVisible == request.cursorVisible &&
+                    displays.displayAt(0).cursorPixelRect == QRect(3, 4, 2, 2) &&
+                    equalPixels(displays.displayAt(0).cursorPatch,
+                                frame.displays.front().cursor.image) &&
+                    displays.displayAt(1).cursorPatch.isNull(),
+                "edit must restore a direct cursor outside the selected target at its captured "
+                "location");
+        displays.cursorVisible = !displays.cursorVisible;
         require(
             selection.pixelSelection() ==
                 geometry.canvasRectForPhysicalRect(displays, frame.physicalBounds).toAlignedRect(),
@@ -980,7 +990,9 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
         selection.setSelectionRect(displays.displayAt(0).canvasRect);
         const auto expanded = takeSnapshot(history.snapshotCurrent(true),
                                            "could not expand direct history onto another display");
-        require(expanded.displays.size() == 2 &&
+        require(expanded.displays.size() == 2 && expanded.cursorAvailable &&
+                    expanded.cursorVisible != request.cursorVisible &&
+                    expanded.displays[0].cursorPixelRect == QRect(3, 4, 2, 2) &&
                     expanded.selection.selection == displays.displayAt(0).canvasRect,
                 "direct history could not be edited beyond the original capture target");
     }

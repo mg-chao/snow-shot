@@ -40,9 +40,23 @@ struct ScreenshotCapturePixel {
                                                                      const QImage& cursorPatch,
                                                                      const QRect& cursorPixelRect,
                                                                      const QPoint& imagePoint) {
-    // The validated patch already contains the cursor blended into the capture.
     if (!cursorPatch.isNull() && cursorPixelRect.contains(imagePoint)) {
-        return screenshotCapturePixelAt(cursorPatch, imagePoint - cursorPixelRect.topLeft());
+        const auto patch =
+            screenshotCapturePixelAt(cursorPatch, imagePoint - cursorPixelRect.topLeft());
+        if (patch.alpha == 255)
+            return patch;
+        // Window overlays can have transparent holes and filtered edges after scaling.
+        const auto base = screenshotCapturePixelAt(image, imagePoint);
+        if (patch.alpha == 0)
+            return base;
+        const int foreground = patch.alpha * 255;
+        const int background = base.alpha * (255 - patch.alpha);
+        const int total = foreground + background;
+        const auto blend = [=](int top, int bottom) {
+            return (top * foreground + bottom * background + total / 2) / total;
+        };
+        return {blend(patch.red, base.red), blend(patch.green, base.green),
+                blend(patch.blue, base.blue), (total + 127) / 255};
     }
     return screenshotCapturePixelAt(image, imagePoint);
 }

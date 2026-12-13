@@ -419,6 +419,18 @@ void transport() {
         QCoreApplication::processEvents();
     }
     require(receive(client).value(QStringLiteral("ok")).toBool(), "fragmented handshake accepted");
+    for (const auto& method : {QStringLiteral("snow_shot_screenshot_begin"),
+                               QStringLiteral("snow_shot_screenshot_direct_capture"),
+                               QStringLiteral("snow_shot_document_open"),
+                               QStringLiteral("snow_shot_document_recapture")}) {
+        client.write(frame(request(method, method, {{QStringLiteral("capture_cursor"), false}})));
+        const auto rejected = receive(client);
+        require(
+            !rejected.value(QStringLiteral("ok")).toBool() && requests == 0 &&
+                rejected.value(QStringLiteral("error")).toObject().value(QStringLiteral("code")) ==
+                    QStringLiteral("invalid_parameters"),
+            "a retired cursor override must be rejected before dispatch");
+    }
     client.write(frame(request(QStringLiteral("one"), QStringLiteral("pending"))));
     await([&] { return bool(pending); });
     client.write(

@@ -66,6 +66,15 @@ void cursorPatchSamplingIsReversibleAndDoesNotModifyTheDesktop() {
     picker.updatePicker(QPoint(8, 8), QPointF(8, 8), false);
     require(picker.currentColorText() == QStringLiteral("#0000FF"),
             "shown cursor pixels must be sampled by the magnifier");
+    patch.setPixelColor(1, 1, QColor(0, 0, 255, 128));
+    patch.setPixelColor(2, 1, Qt::transparent);
+    picker.setCaptureImage(clean, clean.rect(), patch, rect);
+    picker.updatePicker(QPoint(8, 8), QPointF(8, 8), false);
+    require(picker.currentColorText() == QStringLiteral("#7F0080"),
+            "filtered cursor edges must blend with the clean window");
+    picker.updatePicker(QPoint(9, 8), QPointF(9, 8), false);
+    require(picker.currentColorText() == QStringLiteral("#FF0000"),
+            "transparent parts of a window cursor must reveal the underlying pixel");
     picker.setCaptureImage(clean, clean.rect());
     picker.updatePicker(QPoint(8, 8), QPointF(8, 8), false);
     require(picker.currentColorText() == QStringLiteral("#FF0000") &&

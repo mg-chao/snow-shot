@@ -1241,7 +1241,9 @@ class ApplicationController::Impl {
             return QString();
         };
         sourcePorts.capture = [this](const auto& params, auto done, auto budget) {
-            return directCaptureController->mcpCapture(params, std::move(done), std::move(budget));
+            return directCaptureController->mcpCapture(
+                params, presentation::DirectCaptureController::McpOutput::EditableDocument,
+                std::move(done), std::move(budget));
         };
         sourcePorts.cancelCapture = [this] { directCaptureController->cancelMcpCapture(); };
         sourcePorts.history = &storage::ApplicationStorage::instance().captureHistory();
@@ -1366,8 +1368,15 @@ class ApplicationController::Impl {
             entry.originalContent = std::move(source.originalContent);
             entry.recognitionResults = std::move(source.recognitionResults);
             entry.tool = std::move(source.tool);
+            entry.cursorVisible = source.cursor.visible;
             for (const auto& image : source.images) {
                 ScreenshotHistoryDisplay display;
+                const auto patch = source.cursor.patches.value(entry.displays.size());
+                if (patch.fits(image.image)) {
+                    display.cursorPatch = patch.image;
+                    display.cursorPixelRect = patch.pixelRect;
+                    entry.cursorAvailable = true;
+                }
                 display.stableId = QStringLiteral("mcp:%1").arg(entry.displays.size());
                 display.name = display.stableId;
                 display.image = image.image;
@@ -1454,7 +1463,12 @@ class ApplicationController::Impl {
             return controller->mcpPinArtifact(std::move(artifact), std::move(completion));
         };
         ports.direct = [this](const QJsonObject& params, auto completion) {
-            return directCaptureController->mcpCapture(params, std::move(completion));
+            return directCaptureController->mcpCapture(
+                params, presentation::DirectCaptureController::McpOutput::Image,
+                [completion = std::move(completion)](ScreenshotCaptureImage result,
+                                                     QJsonObject metadata, QString error) mutable {
+                    completion(std::move(result.image), std::move(metadata), std::move(error));
+                });
         };
         auto outcome = mcpGraph.start(std::move(graphPorts));
         if (!outcome.available) {

@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/screenshotexportnaming.h"
 
 #include "directcapturenative.h"
+#include "capturecursor.h"
 #include "snow_shot/platform/screenshotnative.h"
 #include "camerashuttersound.h"
 #include "snow_shot/presentation/directcapturehistory.h"
@@ -39,6 +40,17 @@
 
 namespace snow_shot::presentation {
 namespace {
+
+void prepareCapture(DirectCaptureRequest& request, const storage::ScreenshotSettings& settings) {
+    if (request.target == DirectCaptureTarget::CurrentMonitor)
+        request.apiMode =
+            capture::screenshotApiModeFromValue(settings.apiMode().toLatin1().constData());
+    request.restoreOriginalScreenColors = settings.restoreOriginalScreenColors();
+    request.cursorVisible = settings.showCursor(request.screenshotType());
+    if (request.cursorVisible || request.editableTarget ||
+        request.historyMode == storage::CaptureHistoryMode::Full)
+        request.cursorSnapshot = capture::sampleCursor();
+}
 
 struct OutputResult {
     QString failure;
@@ -214,13 +226,10 @@ class DirectCaptureController::Impl {
 
     void enqueue(DirectCaptureRequest result) {
         const storage::ScreenshotSettings settings;
-        if (result.target == DirectCaptureTarget::CurrentMonitor) {
-            result.apiMode =
-                capture::screenshotApiModeFromValue(settings.apiMode().toLatin1().constData());
-        }
+        result.historyMode = storage::ApplicationStorage::instance().captureHistoryPolicy().mode;
+        prepareCapture(result, settings);
         result.shutterSoundNotification =
             settings.shutterSoundTargets().contains(QStringLiteral("direct_capture"));
-        result.restoreOriginalScreenColors = settings.restoreOriginalScreenColors();
         result.requestedAt = QDateTime::currentDateTime();
         auto tasks = ScreenshotExportTasks::capture(storage::ExportTrigger::ScreenshotCopy, {},
                                                     result.screenshotType());
@@ -239,7 +248,6 @@ class DirectCaptureController::Impl {
             };
         }
         result.copyFile = tasks.clipboardFile;
-        result.historyMode = storage::ApplicationStorage::instance().captureHistoryPolicy().mode;
         result.imageFormat = settings.imageFormat();
         result.encoding = screenshotEncodingOptions(settings);
         result.historyDisplayCompressionLevel = ScreenshotImageFileService::compressionLevelForKey(
@@ -341,7 +349,8 @@ void DirectCaptureController::captureCurrentMonitor() {
 }
 
 bool DirectCaptureController::mcpCapture(
-    const QJsonObject& options, std::function<void(QImage, QJsonObject, QString)> completion,
+    const QJsonObject& options, McpOutput output,
+    std::function<void(ScreenshotCaptureImage, QJsonObject, QString)> completion,
     std::function<bool(qint64)> admitRasterBytes) {
     if (blocksApplicationUpdate())
         return false;
@@ -354,13 +363,7 @@ bool DirectCaptureController::mcpCapture(
     request.target = target == QStringLiteral("focused_window")
                          ? DirectCaptureTarget::FocusedWindow
                          : DirectCaptureTarget::CurrentMonitor;
-    request.restoreOriginalScreenColors =
-        storage::ScreenshotSettings().restoreOriginalScreenColors();
-    if (request.target == DirectCaptureTarget::CurrentMonitor) {
-        request.apiMode = capture::screenshotApiModeFromValue(
-            storage::ScreenshotSettings().apiMode().toLatin1().constData());
-    }
-    request.captureCursor = options.value(QStringLiteral("capture_cursor")).toBool(false);
+    request.editableTarget = output == McpOutput::EditableDocument;
 #if defined(Q_OS_WIN)
     if (request.target == DirectCaptureTarget::FocusedWindow) {
         HWND window = GetForegroundWindow();
@@ -390,6 +393,7 @@ bool DirectCaptureController::mcpCapture(
     const double scale = options.value(QStringLiteral("scale")).toDouble(1);
     if (!std::isfinite(scale) || scale < 0.1 || scale > 4)
         return false;
+    prepareCapture(request, storage::ScreenshotSettings{});
     auto cancellation = std::make_shared<std::atomic_bool>(false);
     if (admitRasterBytes) {
         request.admitRaster = [admitRasterBytes = std::move(admitRasterBytes), scale,
@@ -405,10 +409,10 @@ bool DirectCaptureController::mcpCapture(
     m_impl->mcpActive = true;
     emit captureActivityChanged(QStringLiteral("direct-mcp"), true);
     const bool started = m_impl->submit<DirectCaptureFrame>(
-        [request, scale, cancellation] {
+        [impl = m_impl.get(), request, scale, cancellation] {
             if (cancellation->load(std::memory_order_acquire))
                 return DirectCaptureFrame{};
-            auto frame = captureDirectTarget(request);
+            auto frame = impl->acquireFrame(request);
             if (cancellation->load(std::memory_order_acquire))
                 return DirectCaptureFrame{};
             if (!frame.image.isNull() && scale != 1) {
@@ -416,13 +420,16 @@ bool DirectCaptureController::mcpCapture(
                                  qMax(1, qRound(frame.image.height() * scale)));
                 if (static_cast<qint64>(size.width()) * size.height() > 100000000) {
                     frame.image = {};
-                } else
+                } else {
+                    frame.cursor = frame.cursor.scaled(frame.image, size);
                     frame.image = snowCanvasScaleImage(frame.image, size, Qt::IgnoreAspectRatio,
                                                        Qt::SmoothTransformation);
+                }
             }
             return frame;
         },
-        [this, cancellation, completion = std::move(completion)](DirectCaptureFrame frame) {
+        [this, cancellation, visible = request.cursorVisible,
+         completion = std::move(completion)](DirectCaptureFrame frame) {
             m_impl->mcpActive = false;
             emit captureActivityChanged(QStringLiteral("direct-mcp"), false);
             if (cancellation->load(std::memory_order_acquire))
@@ -436,7 +443,8 @@ bool DirectCaptureController::mcpCapture(
                 {QStringLiteral("logical_bounds"),
                  QJsonArray{frame.logicalBounds.x(), frame.logicalBounds.y(),
                             frame.logicalBounds.width(), frame.logicalBounds.height()}}};
-            completion(std::move(frame.image), metadata, frame.failure.detail);
+            completion({std::move(frame.image), std::move(frame.cursor), visible}, metadata,
+                       frame.failure.detail);
         });
     if (!started) {
         emit captureActivityChanged(QStringLiteral("direct-mcp"), false);

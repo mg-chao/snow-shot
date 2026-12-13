@@ -1,6 +1,8 @@
 #include "snow_shot/presentation/capture/nativecapturefailure.h"
 #include "directcapturenative.h"
 #include "captureframeimage.h"
+#include "capturecursor.h"
+#include <QPainter>
 #include "captureframegeometry.h"
 
 #include <atomic>
@@ -26,8 +28,6 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
     SnowCaptureScreenshotRequest nativeRequest{};
     nativeRequest.version = SNOW_CAPTURE_SCREENSHOT_REQUEST_VERSION;
     nativeRequest.struct_size = sizeof(nativeRequest);
-    if (request.captureCursor)
-        nativeRequest.flags |= SNOW_CAPTURE_SCREENSHOT_REQUEST_INCLUDE_CURSOR;
     if (request.restoreOriginalScreenColors) {
         nativeRequest.flags |= SNOW_CAPTURE_SCREENSHOT_REQUEST_RESTORE_ORIGINAL_COLORS;
     }
@@ -80,6 +80,11 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
                 rejected ? CaptureFailure(QStringLiteral("resource_limit")) : lastCaptureFailure();
             return result;
         }
+        // A standalone output can be composited before leasing its pixels. Full desktop
+        // snapshots must stay clean so the editor can show or hide every display patch.
+        if (request.cursorVisible && !request.editableTarget && request.cursorSnapshot)
+            snow_capture_screenshot_result_composite_cursor(targetSnapshot.get(),
+                                                            request.cursorSnapshot.get());
     }
     Snapshot desktopSnapshot(nullptr, snow_capture_screenshot_result_destroy);
     if (fullHistory) {
@@ -137,8 +142,19 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
             currentMonitor ||
             request.monitorName == QStringLiteral("display:%1").arg(display.nativeDisplayId);
 #endif
+        if (fullHistory || request.editableTarget)
+            display.cursor = capture::cursorPatch(displaySnapshot, request.cursorSnapshot.get(),
+                                                  display.image, index);
         if (!focusedWindow && currentMonitor) {
             result.image = display.image;
+            if (request.editableTarget) {
+                result.cursor = display.cursor;
+            } else if (request.cursorVisible && !display.cursor.image.isNull()) {
+                // Detach only the selected output. History keeps its original native lease.
+                QPainter painter(&result.image);
+                painter.setCompositionMode(QPainter::CompositionMode_Source);
+                painter.drawImage(display.cursor.pixelRect.topLeft(), display.cursor.image);
+            }
             result.logicalBounds = display.logicalBounds;
             result.physicalBounds = display.physicalBounds;
             result.identity = display.stableId;
@@ -162,13 +178,16 @@ DirectCaptureFrame captureDirectTarget(const DirectCaptureRequest& request) {
             result.failure = lastCaptureFailure();
             return result;
         }
+        const auto alpha = info.backend_kind == SNOW_CAPTURE_BACKEND_SCREEN_CAPTURE_KIT
+                               ? capture::FrameAlphaMode::Premultiplied
+                               : capture::FrameAlphaMode::Preserve;
         result.image = capture::imageFromFrameLease(
             snow_capture_screenshot_result_focused_window_retain(targetSnapshot.get()),
             info.rgba_bytes, info.rgba_len, info.width, info.height, info.stride_bytes,
-            info.pixel_format,
-            info.backend_kind == SNOW_CAPTURE_BACKEND_SCREEN_CAPTURE_KIT
-                ? capture::FrameAlphaMode::Premultiplied
-                : capture::FrameAlphaMode::Preserve);
+            info.pixel_format, alpha);
+        if (request.editableTarget)
+            result.cursor = capture::cursorPatch(targetSnapshot.get(), request.cursorSnapshot.get(),
+                                                 result.image, std::nullopt, alpha);
         result.physicalBounds =
             QRect(info.x, info.y, static_cast<int>(info.width), static_cast<int>(info.height));
 #ifdef Q_OS_MACOS

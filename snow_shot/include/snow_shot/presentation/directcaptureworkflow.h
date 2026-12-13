@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_DIRECTCAPTUREWORKFLOW_H
 
 #include "snow_shot/capturefailure.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
 #include "snow_shot/presentation/capture/screenshotcapturepolicy.h"
 #include "snow_shot/presentation/screenshotpdfexport.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
@@ -20,6 +21,9 @@
 
 #include <deque>
 #include <functional>
+#include <memory>
+
+struct SnowCaptureCursorSnapshotImpl;
 
 namespace snow_shot::presentation {
 enum class DirectCaptureTarget { FocusedWindow, CurrentMonitor };
@@ -33,6 +37,7 @@ struct DirectCaptureDisplay {
     QString name;
     QRect logicalBounds{};
     quint32 nativeDisplayId = 0;
+    ScreenshotCursorPatch cursor{};
 };
 
 struct DirectCaptureRequest {
@@ -52,7 +57,9 @@ struct DirectCaptureRequest {
     QString filenameFormat;
     bool restoreOriginalScreenColors = false;
     bool shutterSoundNotification = true;
-    bool captureCursor = false;
+    bool cursorVisible = false;
+    bool editableTarget = false;
+    std::shared_ptr<SnowCaptureCursorSnapshotImpl> cursorSnapshot{};
     capture::ScreenshotApiMode apiMode = capture::ScreenshotApiMode::Auto;
     // Called on native capture threads with the fixed target's geometry before allocation.
     std::function<bool(QSize)> admitRaster;
@@ -74,6 +81,8 @@ struct DirectCaptureFrame {
     CaptureFailure failure;
     QVector<DirectCaptureDisplay> displays{};
     QRect logicalBounds{};
+    // Only editable document targets retain an overlay. Published images are ready to copy.
+    ScreenshotCursorPatch cursor{};
 
     [[nodiscard]] bool isValid() const {
         return !failure.failed() && !image.isNull() && physicalBounds.size() == image.size();

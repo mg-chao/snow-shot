@@ -183,6 +183,11 @@ uint8_t snow_capture_screenshot_result_cursor_patch(const SnowCaptureScreenshotR
                                                     size_t index, SnowCaptureFrameInfo* out_info,
                                                     SnowCaptureFrameLease** out_lease);
 
+/* Same ownership and clipping contract, using the focused window's own pixels and origin. */
+uint8_t snow_capture_screenshot_result_focused_window_cursor_patch(
+    const SnowCaptureScreenshotResult* result, const SnowCaptureCursorSnapshot* snapshot,
+    SnowCaptureFrameInfo* out_info, SnowCaptureFrameLease** out_lease);
+
 /* Geometry belongs to the captured frame, not a later desktop enumeration.
  * coordinate_space: 0 = desktop pixels (Windows), 1 = desktop points (macOS).
  * width/height here describe desktop geometry; FrameInfo dimensions are pixels. */

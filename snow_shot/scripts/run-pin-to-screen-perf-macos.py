@@ -171,7 +171,7 @@ def invoke(observer, client, pid, scenario, fixture, text, html, history_id=None
         rect = observer.call("fixture", show=True)["selection"]
         observer.call("hover")
         session = client.tool("snow_shot_screenshot_begin", {
-            "presentation": "silent", "target": "current_monitor", "capture_cursor": False
+            "presentation": "silent", "target": "current_monitor"
         })["result"]
         selection = client.tool("snow_shot_screenshot_set_selection", {
             "session_id": session["session_id"], "expected_revision": session["revision"],

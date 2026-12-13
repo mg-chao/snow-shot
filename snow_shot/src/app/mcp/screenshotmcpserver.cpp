@@ -738,6 +738,15 @@ void ScreenshotMcpServer::handleRequest(quint64 connection, const QJsonObject& o
     request.sessionId = object.value(QStringLiteral("session_id")).toString();
     request.idempotencyKey = object.value(QStringLiteral("idempotency_key")).toString();
     request.params = object.value(QStringLiteral("params")).toObject();
+    // Older bridges can still send the retired override over local IPC.
+    if (request.params.contains(QStringLiteral("capture_cursor")) &&
+        (request.method == u"snow_shot_screenshot_begin" ||
+         request.method == u"snow_shot_screenshot_direct_capture" ||
+         request.method == u"snow_shot_document_open" ||
+         request.method == u"snow_shot_document_recapture")) {
+        sendResponse(connection, failure(request.requestId, QStringLiteral("invalid_parameters")));
+        return;
+    }
     const auto revision = object.value(QStringLiteral("expected_revision"));
     if (!revision.isUndefined()) {
         const double number = revision.toDouble(-1);

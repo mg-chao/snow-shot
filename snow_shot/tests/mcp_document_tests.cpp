@@ -2147,6 +2147,7 @@ void documentWorkflows() {
     QImage image(80, 60, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::green);
     McpDocumentService::Ports::SourceCompletion pendingSource;
+    bool showCursor = true;
     int sourceCancellations = 0;
     ports.cancelSource = [&](quint64 owner, const QString& requestId) {
         require(owner == 8 && !requestId.isEmpty(),
@@ -2166,10 +2167,17 @@ void documentWorkflows() {
         source.presentInImageEditing =
             request.params.value(QStringLiteral("source")).toString() == u"history";
         source.image = image;
+        if (request.params.value(QStringLiteral("source")).toString() == u"capture") {
+            QImage cursor(2, 2, QImage::Format_ARGB32_Premultiplied);
+            cursor.fill(Qt::blue);
+            source.cursor.patches.insert(0, {cursor, QRect(2, 2, 2, 2)});
+            source.cursor.visible = showCursor;
+        }
         source.originalContent.text = QStringLiteral("Original text");
         source.originalContent.html = QStringLiteral("<b>Original text</b>");
         completion(std::move(source), {});
     };
+    int cursorPresentations = 0;
     int presentations = 0;
     int pins = 0;
     std::function<void(QList<SnowCanvasAutoFilterRegion>, QString)> detection;
@@ -2189,6 +2197,17 @@ void documentWorkflows() {
         return true;
     };
     ports.present = [&](McpDocumentService::Source source, auto completion) {
+        if (!source.cursor.patches.isEmpty()) {
+            const auto patch = source.cursor.patches.value(0);
+            require(source.images.size() == 1 && source.images.front().image == image &&
+                        source.cursor.visible == showCursor &&
+                        patch.pixelRect == QRect(2, 2, 2, 2) &&
+                        patch.image.pixelColor(0, 0) == QColor(Qt::blue),
+                    "presentation keeps clean pixels, a separate cursor and its visibility");
+            ++cursorPresentations;
+            completion(true);
+            return true;
+        }
         if (source.presentInImageEditing) {
             SnowCanvasRuntime restored;
             require(source.images.size() == 1 && source.images.front().image == image &&
@@ -2237,6 +2256,36 @@ void documentWorkflows() {
             revision = *result->revision;
         return *result;
     };
+    const QJsonObject capture{{QStringLiteral("source"), QStringLiteral("capture")}};
+    const auto sampled = [&] {
+        return call(QStringLiteral("document_sample_color"),
+                    {{QStringLiteral("point"), QJsonArray{2, 2}}})
+            .result.value(QStringLiteral("rgba"))
+            .toArray();
+    };
+    const auto captured = call(QStringLiteral("document_open"), capture);
+    const auto originalId = captured.result.value(QStringLiteral("document_id")).toString();
+    id = originalId;
+    require(captured.ok && !id.isEmpty() && sampled() == QJsonArray{0, 0, 255, 255},
+            "a capture-backed document renders its visible cursor");
+    const auto cloned = call(QStringLiteral("document_clone"));
+    id = cloned.result.value(QStringLiteral("document_id")).toString();
+    require(cloned.ok && !id.isEmpty() && id != originalId &&
+                sampled() == QJsonArray{0, 0, 255, 255} &&
+                call(QStringLiteral("document_present")).ok && cursorPresentations == 1,
+            "cloning keeps the cursor editable for presentation");
+    showCursor = false;
+    require(call(QStringLiteral("document_recapture"), capture).ok &&
+                sampled() == QJsonArray{0, 255, 0, 255} &&
+                call(QStringLiteral("document_present")).ok && cursorPresentations == 2,
+            "recapture can hide a cursor while preserving the patch for editing");
+    require(call(QStringLiteral("document_close")).ok, "close the recaptured document");
+    id = originalId;
+    revision = *captured.revision;
+    require(sampled() == QJsonArray{0, 0, 255, 255} && call(QStringLiteral("document_close")).ok,
+            "recapturing a clone leaves the original cursor unchanged");
+    id.clear();
+    revision = 1;
     const auto opened = call(QStringLiteral("document_open"),
                              {{QStringLiteral("source"), QStringLiteral("clipboard")}});
     require(opened.ok, "source resolver creates independent editable document");

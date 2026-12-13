@@ -119,9 +119,13 @@ struct McpSourceResolver::Impl {
             completion(std::move(data),
                        rejected->load() ? QStringLiteral("resource_limit") : std::move(error));
         };
-        auto done = [sourceDone](QImage image, QJsonObject metadata, QString error) mutable {
+        auto done = [sourceDone](ScreenshotCaptureImage capture, QJsonObject metadata,
+                                 QString error) mutable {
             Source data;
-            data.image = std::move(image);
+            data.image = std::move(capture.image);
+            data.cursor.visible = capture.cursorVisible;
+            if (!capture.cursor.image.isNull())
+                data.cursor.patches.insert(0, std::move(capture.cursor));
             data.metadata = std::move(metadata);
             sourceDone(std::move(data), std::move(error));
         };
@@ -173,7 +177,8 @@ struct McpSourceResolver::Impl {
                         capture &&
                         capture(
                             params,
-                            [this, guard, key, canceled, done](QImage image, QJsonObject metadata,
+                            [this, guard, key, canceled, done](ScreenshotCaptureImage image,
+                                                               QJsonObject metadata,
                                                                QString error) mutable {
                                 if (!guard)
                                     return;
@@ -407,6 +412,7 @@ struct McpSourceResolver::Impl {
                     if (!payload)
                         return result;
                     result.documentHistory = payload->canvasHistory;
+                    result.cursor.visible = record.cursorVisible;
                     result.canvasBounds = record.canvasBounds;
                     result.selection =
                         snow_shot::presentation::presentationSelection(record.selection);
@@ -418,6 +424,10 @@ struct McpSourceResolver::Impl {
                         const auto bounds = display.sourceCanvasRect.value_or(
                             QRect(display.sourceCanvasOrigin.value_or(QPoint()), image.size()));
                         result.images.append({image, QRectF(bounds)});
+                        if (record.cursorAvailable && display.cursor)
+                            result.cursor.patches.insert(
+                                index, ScreenshotCursorPatch{payload->cursorPatches.value(index),
+                                                             display.cursor->pixelRect});
                     }
                     return result;
                 }

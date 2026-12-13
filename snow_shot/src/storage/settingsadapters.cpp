@@ -1216,12 +1216,29 @@ bool ScreenshotSettings::setConfirmBeforeExitingViaShortcut(bool enabled) const 
                             enabled);
 }
 
-bool ScreenshotSettings::showCursor() const {
-    return cache().value(QStringLiteral("screenshot/capture_cursor")).toBool();
+QStringList ScreenshotSettings::cursorScenarios() const {
+    return cache().value(QStringLiteral("screenshot/capture_cursor")).toVariant().toStringList();
 }
 
-bool ScreenshotSettings::setShowCursor(bool enabled) const {
-    return cache().setValue(QStringLiteral("screenshot/capture_cursor"), enabled);
+bool ScreenshotSettings::setCursorScenarios(const QStringList& scenarios) const {
+    return cache().setValue(QStringLiteral("screenshot/capture_cursor"),
+                            QJsonArray::fromStringList(scenarios));
+}
+
+bool ScreenshotSettings::showCursor(ScreenshotType type) const {
+    const auto scenarios = cache().value(QStringLiteral("screenshot/capture_cursor")).toArray();
+    switch (type) {
+    case ScreenshotType::Normal:
+        return scenarios.contains(QStringLiteral("normal_screenshot"));
+    case ScreenshotType::CurrentMonitor:
+        return scenarios.contains(QStringLiteral("current_monitor"));
+    case ScreenshotType::FocusedWindow:
+        return scenarios.contains(QStringLiteral("focused_window"));
+    case ScreenshotType::All:
+    case ScreenshotType::Scrolling:
+        return false;
+    }
+    return false;
 }
 
 int ScreenshotSettings::scrollingAutoScrollIntervalMs() const {

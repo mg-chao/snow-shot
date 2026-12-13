@@ -5162,14 +5162,18 @@
       "valueKind": "Integer"
     },
     {
-      "allowedStringValues": [],
-      "defaultJsonType": 1,
+      "allowedStringValues": [
+        "normal_screenshot",
+        "current_monitor",
+        "focused_window"
+      ],
+      "defaultJsonType": 4,
       "defaultStringIsNull": false,
-      "defaultValue": false,
+      "defaultValue": [],
       "integerRange": null,
       "key": "screenshot/capture_cursor",
       "maximumListItems": -1,
-      "valueKind": "Boolean"
+      "valueKind": "StringList"
     },
     {
       "allowedStringValues": [],

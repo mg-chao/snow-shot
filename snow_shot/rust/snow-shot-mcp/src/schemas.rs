@@ -54,8 +54,6 @@ struct Begin {
     #[serde(default)]
     monitor_id: Option<String>,
     #[serde(default)]
-    capture_cursor: Option<bool>,
-    #[serde(default)]
     smart_selection: Option<bool>,
     #[serde(default)]
     idempotency_key: Option<String>,
@@ -223,8 +221,6 @@ enum DirectOutput {
 struct Direct {
     target: DirectTarget,
     output: DirectOutput,
-    #[serde(default)]
-    capture_cursor: Option<bool>,
     #[serde(default)]
     idempotency_key: Option<String>,
     #[serde(default)]
@@ -1152,6 +1148,33 @@ pub fn schema(name: &str, input: Option<Value>) -> Result<Map<String, Value>, se
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cursor_visibility_is_configured_by_scenario_only() {
+        for (name, mut input) in [
+            (
+                "snow_shot_screenshot_begin",
+                json!({"target":"focused_window"}),
+            ),
+            (
+                "snow_shot_screenshot_direct_capture",
+                json!({"target":"current_monitor","output":"render"}),
+            ),
+            ("snow_shot_document_open", json!({"source":"capture"})),
+            (
+                "snow_shot_document_recapture",
+                json!({"document_id":"d","expected_revision":1,"source":"capture"}),
+            ),
+        ] {
+            assert!(schema(name, Some(input.clone())).is_ok(), "{name}");
+            let advertised = Value::Object(schema(name, None).unwrap());
+            assert!(!advertised.to_string().contains("capture_cursor"), "{name}");
+            for value in [json!(true), json!(false), Value::Null] {
+                input["capture_cursor"] = value;
+                assert!(schema(name, Some(input.clone())).is_err(), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn tiff_exports_use_the_canonical_format_and_existing_compression_levels() {

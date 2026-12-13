@@ -2,21 +2,14 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCURSORIMAGESOURCE_H
 
 #include "snow_shot/presentation/screenshotgeometry.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotimagesource.h"
 #include "snow_shot/presentation/screenshottypes.h"
 
 [[nodiscard]] inline QRectF screenshotCursorCanvasRect(const CapturedDisplayModel& display) {
-    if (display.image.isNull() || display.cursorPatch.isNull() ||
-        display.cursorPatch.size() != display.cursorPixelRect.size() ||
-        !display.image.rect().contains(display.cursorPixelRect))
-        return {};
-    const QRectF source = ScreenshotGeometryMapper::displayImageSourceCanvasRect(display);
-    const qreal sx = source.width() / display.image.width();
-    const qreal sy = source.height() / display.image.height();
-    const QRect& rect = display.cursorPixelRect;
-    return {source.x() + rect.x() * sx, source.y() + rect.y() * sy, rect.width() * sx,
-            rect.height() * sy};
+    return ScreenshotCursorPatch{display.cursorPatch, display.cursorPixelRect}.canvasRect(
+        display.image, ScreenshotGeometryMapper::displayImageSourceCanvasRect(display));
 }
 
 [[nodiscard]] inline QList<ScreenshotImageLayer>

@@ -1005,22 +1005,21 @@ void builtInCatalogIsCompleteAndValid() {
                       QStringLiteral("screenshot.capture-cursor")});
     const auto* screenshotCaptureSection =
         catalog.section(QStringLiteral("screenshots"), QStringLiteral("screenshot-capture"));
-    require(
-        captureCursor != nullptr && screenshotCaptureSection != nullptr &&
-            screenshotCaptureSection->title.translated() == QStringLiteral("Capture content") &&
-            screenshotCaptureSection->items.size() == 2 &&
-            screenshotCaptureSection->items.at(0).id ==
-                QStringLiteral("screenshot.capture-cursor") &&
-            captureCursor->title.translated() == QStringLiteral("Show cursor") &&
-            captureCursor->description.translated() ==
-                QStringLiteral(
-                    "Show the captured mouse cursor by default in new normal screenshots") &&
-            captureCursor->configurationKey == QStringLiteral("screenshot/capture_cursor") &&
-            std::get<settings::SettingsSwitchDefinition>(captureCursor->payload).binding ==
-                settings::SettingsSwitchBinding::ScreenshotShowCursor &&
-            !storage::ConfigurationSchema::defaultValue(captureCursor->configurationKey).toBool(),
-        "cursor capture must remain an ordinary capture option in "
-        "Screenshot settings");
+    require(captureCursor != nullptr && screenshotCaptureSection != nullptr &&
+                screenshotCaptureSection->title.translated() == QStringLiteral("Capture content") &&
+                screenshotCaptureSection->items.size() == 2 &&
+                screenshotCaptureSection->items.at(0).id ==
+                    QStringLiteral("screenshot.capture-cursor") &&
+                captureCursor->title.translated() == QStringLiteral("Show cursor") &&
+                captureCursor->description.translated() ==
+                    QStringLiteral("Choose when to show the captured mouse cursor by default") &&
+                captureCursor->configurationKey == QStringLiteral("screenshot/capture_cursor") &&
+                std::get<settings::SettingsMultiSelectDefinition>(captureCursor->payload).binding ==
+                    settings::SettingsMultiSelectBinding::ScreenshotShowCursor &&
+                storage::ConfigurationSchema::defaultValue(captureCursor->configurationKey) ==
+                    QJsonArray{},
+            "cursor capture must remain an ordinary capture option in "
+            "Screenshot settings");
     const auto* scrollingUiCapture =
         catalog.item({QStringLiteral("screenshots"), QStringLiteral("screenshot-capture"),
                       QStringLiteral("screenshot.capture-ui-in-scrolling-screenshot")});

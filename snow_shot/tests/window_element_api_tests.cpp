@@ -290,11 +290,13 @@ void settingsPersistAndResetToUia(const QString& configurationPath) {
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     constexpr auto binding = settings::SettingsSelectBinding::WindowElementApi;
-    constexpr auto cursorBinding = settings::SettingsSwitchBinding::ScreenshotShowCursor;
+    constexpr auto cursorBinding = settings::SettingsMultiSelectBinding::ScreenshotShowCursor;
     require(backend.selectValue(binding) == QStringLiteral("uia"),
             "Window Element API must initially select UIA");
-    require(!backend.switchValue(cursorBinding) && backend.applySwitchValue(cursorBinding, true) &&
-                backend.switchValue(cursorBinding),
+    require(backend.multiSelectValue(cursorBinding).isEmpty() &&
+                backend.applyMultiSelectValue(cursorBinding, {QStringLiteral("current_monitor")}) &&
+                backend.multiSelectValue(cursorBinding) ==
+                    QVariantList{QStringLiteral("current_monitor")},
             "the settings backend must apply and read cursor capture");
     require(backend.applySelectValue(binding, QStringLiteral("msaa")) &&
                 backend.selectValue(binding) == QStringLiteral("msaa"),
@@ -310,7 +312,7 @@ void settingsPersistAndResetToUia(const QString& configurationPath) {
             "window element API must survive a configuration reload");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
                 backend.selectValue(binding) == QStringLiteral("uia") &&
-                !backend.switchValue(cursorBinding),
+                backend.multiSelectValue(cursorBinding).isEmpty(),
             "resetting system Screenshot settings must restore UIA and disable cursor capture");
     const auto invalid = storage::ConfigurationSchema::normalize(
         QStringLiteral("screenshot/window_element_api"), QStringLiteral("unknown"));

@@ -28,6 +28,7 @@ directCaptureHistoryDraft(const DirectCaptureRequest& request, const DirectCaptu
         // Direct capture owns a complete snapshot without consulting the live editor.
         SnowCanvasRuntime emptyDocument;
         draft.canvasHistory = emptyDocument.serializeDocumentHistory();
+        draft.cursorVisible = request.cursorVisible;
         for (const auto& display : frame.displays) {
             if (display.image.isNull() || display.physicalBounds.size() != display.image.size())
                 return {};
@@ -40,7 +41,8 @@ directCaptureHistoryDraft(const DirectCaptureRequest& request, const DirectCaptu
                  points ? std::max(display.image.width() / double(bounds.width()),
                                    display.image.height() / double(bounds.height()))
                         : 0.0,
-                 display.nativeDisplayId});
+                 display.nativeDisplayId, display.cursor.image, display.cursor.pixelRect});
+            draft.cursorAvailable |= display.cursor.fits(display.image);
         }
         // The editor uses captured coordinates relative to the complete desktop's top-left.
         const QPoint canvasOffset = -draft.canvasBounds.topLeft();

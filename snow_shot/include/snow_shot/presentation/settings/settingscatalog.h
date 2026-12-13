@@ -151,7 +151,6 @@ enum class SettingsSwitchBinding {
     TrayUseSystemIconColor,
     FloatingToolbarEnabled,
     ScreenshotQuickSelectionModification,
-    ScreenshotShowCursor,
     ScreenshotCaptureUiInScrollingScreenshot,
     ScreenshotPlayShutterSoundOnExport,
     SilentExecutionMinimalMode,
@@ -223,13 +222,14 @@ enum class SettingsMultiSelectBinding {
     TrayMenuOptions,
     ContextMenuOptions,
     FullscreenDisableScope,
+    ScreenshotShowCursor,
     ScreenshotShutterSoundNotification,
     SilentExecutionScenarios,
     SilentExecutionExcludedActions,
     PinIgnoredExportImageProcessing,
     FirstExportTask,
-    LastExportTask = static_cast<int>(FirstExportTask) +
-        static_cast<int>(storage::exportTaskRows.size()) - 1,
+    LastExportTask =
+        static_cast<int>(FirstExportTask) + static_cast<int>(storage::exportTaskRows.size()) - 1,
 };
 
 constexpr SettingsMultiSelectBinding exportTaskBinding(storage::ExportTrigger trigger) {

@@ -165,6 +165,11 @@ void sourceFidelity() {
     display.name = display.stableId;
     display.image = image;
     display.sourceCanvasRect = draft.canvasBounds;
+    draft.cursorVisible = true;
+    draft.cursorAvailable = true;
+    display.cursorPatch = QImage(1, 1, QImage::Format_RGBA8888);
+    display.cursorPatch.fill(Qt::red);
+    display.cursorPixelRect = QRect(1, 2, 1, 1);
     draft.displays.append(display);
     draft.resultImage = image;
     require(history->publish(draft).get().storage.success, "publish isolated history source");
@@ -294,8 +299,14 @@ void sourceFidelity() {
     const auto historic = resolve(historyRequest);
     require(historic.documentHistory == QByteArrayLiteral("{\"history\":\"document\"}") &&
                 historic.images.size() == 1 && equalPixels(historic.images.front().image, image) &&
-                historic.images.front().canvasRect == QRectF(10, 20, 4, 3),
+                historic.images.front().canvasRect == QRectF(10, 20, 4, 3) &&
+                historic.cursor.visible && historic.cursor.patches.size() == 1 &&
+                historic.cursor.patches.value(0).pixelRect == display.cursorPixelRect &&
+                equalPixels(historic.cursor.patches.value(0).image, display.cursorPatch),
             "history keeps document bytes, original display pixels and source coordinates");
+    draft.cursorVisible = draft.cursorAvailable = false;
+    draft.displays.front().cursorPatch = {};
+    draft.displays.front().cursorPixelRect = {};
     for (auto kind : {snow_shot::storage::CaptureHistoryContentKind::Image,
                       snow_shot::storage::CaptureHistoryContentKind::ResultOnly}) {
         draft.id = QUuid::createUuid().toString(QUuid::WithoutBraces);

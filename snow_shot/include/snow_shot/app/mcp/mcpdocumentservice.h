@@ -2,6 +2,8 @@
 
 #include "snow_shot/app/mcp/screenshotmcpserver.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
+#include <QMap>
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
@@ -33,9 +35,15 @@ class McpDocumentService final : public QObject {
         virtual Cancel publishMimeData(QObject* receiver, std::unique_ptr<QMimeData> data,
                                        Completion completion) = 0;
     };
+    // The keys index the clean source images. A cursor may span multiple displays.
+    struct Cursor {
+        QMap<qsizetype, ScreenshotCursorPatch> patches;
+        bool visible = false;
+    };
     struct Source {
         QImage image;
         QList<CanvasExportSource> images;
+        Cursor cursor{};
         QRectF canvasBounds;
         QByteArray documentSession;
         QByteArray documentHistory;
