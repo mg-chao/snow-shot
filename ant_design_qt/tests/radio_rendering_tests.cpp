@@ -1,6 +1,8 @@
 #include "widgets/radio.h"
+#include "widgets/radio_button_group.h"
 
 #include <QApplication>
+#include <QHBoxLayout>
 #include <QImage>
 #include <QPainter>
 
@@ -9,6 +11,50 @@
 #include <stdexcept>
 
 namespace {
+
+void buttonGroupFollowsParentEnabledState() {
+  using adqt::widgets::AdRadio;
+  QWidget host;
+  auto* layout = new QHBoxLayout(&host);
+  adqt::widgets::AdRadioButtonGroup group(&host);
+  group.setManagedLayout(layout);
+  group.setVariant(AdRadio::Variant::Button);
+  for (int id = 0; id < 5; ++id) {
+    auto* radio = new AdRadio(&host);
+    group.addButton(radio, id);
+    layout->addWidget(radio);
+  }
+  host.show();
+  QApplication::processEvents();
+
+  for (int checked = 0; checked < 5; ++checked) {
+    group.setCheckedId(checked);
+    host.setEnabled(false);
+    QApplication::processEvents();
+    for (auto* button : group.buttons()) {
+      if (button->isEnabled()) throw std::runtime_error("parent must disable every radio");
+    }
+    host.setEnabled(true);
+    QApplication::processEvents();
+    for (auto* button : group.buttons()) {
+      if (!button->isEnabled()) throw std::runtime_error("parent must restore every radio");
+      if (host.children().indexOf(button) > host.children().indexOf(group.checkedButton())) {
+        throw std::runtime_error("selected radio must paint above its neighbors after re-enabling");
+      }
+    }
+    if (group.checkedId() != checked) throw std::runtime_error("parent must preserve selection");
+  }
+
+  group.button(2)->setEnabled(false);
+  host.setEnabled(false);
+  host.setEnabled(true);
+  QApplication::processEvents();
+  for (auto* button : group.buttons()) {
+    if (button->isEnabled() != (group.id(button) != 2)) {
+      throw std::runtime_error("only explicitly disabled radios must remain disabled");
+    }
+  }
+}
 
 QPointF colorCenter(const QImage& image, int channel) {
   double weight = 0;
@@ -80,6 +126,7 @@ void selectedIndicatorIsConcentric() {
 int main(int argc, char* argv[]) {
   QApplication app(argc, argv);
   try {
+    buttonGroupFollowsParentEnabledState();
     selectedIndicatorIsConcentric();
     std::cout << "Radio rendering tests passed\n";
     return 0;

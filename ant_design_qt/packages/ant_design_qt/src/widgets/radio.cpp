@@ -1237,9 +1237,6 @@ void AdRadio::changeEvent(QEvent* event) {
         stopInteractionWaveForOwner(this);
       }
       refreshAutomaticCursor();
-      if (group_) {
-        group_->refreshManagedLayoutState();
-      }
       updateInteractionFocusOverlay();
       update();
       break;

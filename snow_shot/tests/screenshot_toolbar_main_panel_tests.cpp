@@ -54,6 +54,7 @@
 #include <QTemporaryDir>
 #include <QScopeGuard>
 #include <QThread>
+#include <QWheelEvent>
 
 #include <cstdlib>
 #include <iostream>
@@ -2406,8 +2407,10 @@ void speechBubbleReusesShapeControlsWithIndependentStyles() {
     options.showLineTool = true;
     options.showTextTool = true;
     options.styleDefaults.speechBubble.strokeWidth = 4;
+    options.styleDefaults.speechBubble.cornerRadii = {12, 12, 12, 12};
     ScreenshotToolPalette palette(options);
     prepare(palette);
+    palette.show();
     int requests = 0;
     int edits = 0;
     SnowCanvasShapeKind editedKind = SnowCanvasShapeKind::Rectangle;
@@ -2466,19 +2469,29 @@ void speechBubbleReusesShapeControlsWithIndependentStyles() {
             "Thought Bubble retranslates on LanguageChange");
     QApplication::removeTranslator(&translator);
     flushEvents();
+    auto* radius = row->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotSelectionCornerRadiusButton"));
+    require(radius && radius->isVisible() && radius->isEnabled(),
+            "Diamond bubbles allow corner radius edits");
+    const QRect radiusGeometry = radius->geometry();
     const int beforeThought = edits;
     thought->click();
+    flushEvents();
     require(edits == beforeThought + 1 && palette.creationStyleDefaults().speechBubble.shape ==
                                               SnowCanvasRectangleShape::ThoughtBubble,
             "Thought Bubble updates the independent bubble style exactly once");
-    auto* radius =
-        row->findChild<QWidget*>(QStringLiteral("screenshotSelectionCornerRadiusButton"));
-    require(radius != nullptr && radius->isHidden(),
-            "Thought Bubble hides the inapplicable corner-radius editor");
-    const auto storedRadii = palette.creationStyleDefaults().speechBubble.cornerRadii;
+    require(radius->isVisible() && !radius->isEnabled() && radius->geometry() == radiusGeometry,
+            "Thought Bubble keeps the disabled corner radius editor in place");
+    radius->click();
+    const QPoint radiusCenter = radius->rect().center();
+    QWheelEvent wheel(radiusCenter, radius->mapToGlobal(radiusCenter), {}, {0, 120}, Qt::NoButton,
+                      Qt::NoModifier, Qt::NoScrollPhase, false);
+    require(palette.handleToolbarWheel(&wheel) && edits == beforeThought + 1,
+            "disabled radius input must not change the corner radius or stroke width");
     diamond->click();
-    require(!radius->isHidden() &&
-                palette.creationStyleDefaults().speechBubble.cornerRadii == storedRadii,
+    require(radius->isVisible() && radius->isEnabled() &&
+                palette.creationStyleDefaults().speechBubble.cornerRadii ==
+                    options.styleDefaults.speechBubble.cornerRadii,
             "switching back restores the corner-radius editor and its requested values");
     thought->click();
     const auto shapeBefore = palette.creationStyleDefaults().rectangle;
@@ -2496,6 +2509,10 @@ void speechBubbleReusesShapeControlsWithIndependentStyles() {
         auto* regularGroup = regularSelector->findChild<adqt::widgets::AdRadioButtonGroup*>();
         require(regularGroup != nullptr && regularGroup->button(3) == nullptr,
                 "Thought Bubble never leaks into the regular Shape selector");
+        auto* regularRadius = regularRow->findChild<QWidget*>(
+            QStringLiteral("screenshotSelectionCornerRadiusButton"));
+        require(regularRadius && regularRadius->isEnabled(),
+                "Shape re-enables the shared corner radius editor");
         palette.setActiveTool(Tool::Line);
         palette.setActiveTool(Tool::SpeechBubble);
         flushEvents();

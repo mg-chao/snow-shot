@@ -107,8 +107,9 @@ class Recognition final : public ScreenshotOcrRecognitionPort {
         renders.push_back(std::move(request));
         return deferRenders ? static_cast<RequestToken>(100 + renders.size()) : 0;
     }
-    bool setRenderFilteredImage(RequestToken token, bool enabled, const QColor&, bool) override {
-        requests[static_cast<qsizetype>(token - 1)].renderFilteredImage = enabled;
+    bool setRendering(RequestToken token, ScreenshotOcrRendering rendering, const QColor&,
+                      bool) override {
+        requests[static_cast<qsizetype>(token - 1)].rendering = rendering;
         return true;
     }
     void cancel(RequestToken token) override {
@@ -225,7 +226,7 @@ void copyAfterRecognitionOwnsCompletion() {
                              });
             if (scenario == Scenario::Cached || scenario == Scenario::InFlight) {
                 controller.activate();
-                require(recognition.requests[0].renderFilteredImage,
+                require(recognition.requests[0].rendersBackground(),
                         "ordinary recognition enables worker background rendering for Blur");
                 if (scenario == Scenario::Cached)
                     recognition.complete(0);
@@ -244,10 +245,10 @@ void copyAfterRecognitionOwnsCompletion() {
                 controller.activateAndCopy();
             require(recognition.requests.size() == 1,
                     "copy recognition must start OCR or reuse the existing result");
-            require(
-                recognition.renders.size() == previousRenders &&
-                    (scenario == Scenario::Cached || !recognition.requests[0].renderFilteredImage),
-                "explicit copy-and-end suppresses new and in-flight background work");
+            require(recognition.renders.size() == previousRenders &&
+                        (scenario == Scenario::Cached ||
+                         recognition.requests[0].rendering == ScreenshotOcrRendering::None),
+                    "explicit copy-and-end suppresses new and in-flight background work");
             if (scenario == Scenario::Cached)
                 require(recognition.cancelled.contains(101),
                         "copying cached text cancels its outstanding background render");
@@ -279,7 +280,7 @@ void copyAfterRecognitionOwnsCompletion() {
             controller.invalidateSession();
             QApplication::clipboard()->setText(QStringLiteral("Next capture"));
             controller.activate();
-            require(recognition.requests.constLast().renderFilteredImage,
+            require(recognition.requests.constLast().rendersBackground(),
                     "a later ordinary activation restores worker background rendering");
             recognition.complete(recognition.requests.size() - 1);
             require(ended == (endedByCopy ? 1 : 0) &&
