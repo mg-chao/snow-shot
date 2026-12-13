@@ -3893,6 +3893,8 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
     };
     if (auto reused = takeReusableEditor(kRoleTextFill, kSignatureTextFill, layout, controls)) {
         m_textFillEditor.reset(static_cast<ScreenshotToolPaletteFillEditor*>(reused.release()));
+        // Solid sequence numbers disable this shared editor. Text always supports a background.
+        m_textFillEditor->rootWidget()->setEnabled(true);
         m_textFillEditor->rebind(
             textFillConfig, [this](const QColor& color) { setTextFillColor(color); },
             [this](SnowCanvasFillStyle fillStyle) { setTextFillStyle(fillStyle); });

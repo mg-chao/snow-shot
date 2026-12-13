@@ -17080,16 +17080,42 @@ void sequenceNumberNumericTypeEditorPreservesValuesAndRetranslates() {
     group->button(4)->click();
     require(changes == 5, "choosing the representative mixed format still commits");
     state.serialNumberStyleMixed = 0;
-    state.serialNumberStyle.type = SnowCanvasSerialNumberType::Circle;
-    palette.setStyleToolbarState(state);
-    require(!group->button(0)->isEnabled() && group->checkedId() == 4,
-            "unnumbered circles disable format editing and retain the format");
-    state.serialNumberStyle.type = SnowCanvasSerialNumberType::OutlinedSquare;
-    palette.setStyleToolbarState(state);
-    require(group->button(0)->isEnabled(), "numbered badges restore format editing");
-    palette.setPhysicalScale(1.5);
+    using Type = SnowCanvasSerialNumberType;
+    constexpr int romanId = static_cast<int>(Numeric::Roman);
+    for (const auto type :
+         {Type::OutlinedCircle, Type::SolidCircle, Type::OutlinedSquare, Type::SolidSquare}) {
+        group->button(romanId)->click();
+        state.serialNumberStyle.type = Type::Circle;
+        palette.setStyleToolbarState(state);
+        require(group->checkedId() == romanId, "unnumbered circles retain the numeric format");
+        for (auto* button : group->buttons()) {
+            require(!button->isEnabled(), "unnumbered circles disable every numeric format");
+        }
+        state.serialNumberStyle.type = type;
+        palette.setStyleToolbarState(state);
+        require(group->checkedId() == romanId, "numbered badges keep the selected format");
+        for (int id = 0; id < 5; ++id) {
+            auto* button = group->button(id);
+            require(button->isEnabled(), "numbered badges restore every numeric format");
+            const int previousChanges = changes;
+            button->click();
+            require(changes == previousChanges + 1 &&
+                        state.serialNumberStyle.numericType == Numeric(id),
+                    "each restored numeric format can be selected");
+        }
+    }
+    auto* serialFill = colorPickerWithAccessibleName(palette, "Sequence number background color");
+    require(serialFill && !serialFill->isEnabled(), "solid squares disable background editing");
     palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
+    auto* textFill = colorPickerWithAccessibleName(palette, "Text background color");
+    auto* textSolid = controlWithTooltip(palette, "Solid text background");
+    require(textFill && textFill->isEnabled() && textSolid && textSolid->isEnabled(),
+            "Text restores background editing after a solid badge");
     palette.setActiveTool(ScreenshotToolPalette::Tool::SequenceNumber);
+    serialFill = colorPickerWithAccessibleName(palette, "Sequence number background color");
+    require(serialFill && !serialFill->isEnabled(),
+            "returning to a solid badge disables fill again");
+    palette.setPhysicalScale(1.5);
     group = findGroup();
     require(group->checkedId() == 4, "format survives editor recreation and DPI changes");
     auto& language = snow_shot::presentation::LanguageManager::instance();

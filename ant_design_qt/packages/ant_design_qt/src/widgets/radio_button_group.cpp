@@ -55,7 +55,6 @@ bool shouldRefreshForEventType(QEvent::Type type) {
     case QEvent::Resize:
     case QEvent::Show:
     case QEvent::Hide:
-    case QEvent::EnabledChange:
     case QEvent::ParentChange:
     case QEvent::ChildAdded:
     case QEvent::ChildRemoved:
@@ -371,6 +370,18 @@ AdRadio* AdRadioButtonGroup::checkedRadio() const {
 bool AdRadioButtonGroup::eventFilter(QObject* watched, QEvent* event) {
   const QPointer<AdRadioButtonGroup> guard(this);
   const bool handled = QButtonGroup::eventFilter(watched, event);
+  if (event && event->type() == QEvent::EnabledChange && !layoutRefreshQueued_) {
+    // QWidget walks its live child list by index when propagating enabled state.
+    // Raising buttons during that walk reorders the list and can skip siblings.
+    layoutRefreshQueued_ = true;
+    QMetaObject::invokeMethod(
+        this,
+        [this] {
+          layoutRefreshQueued_ = false;
+          refreshManagedLayoutState();
+        },
+        Qt::QueuedConnection);
+  }
   if (!refreshingLayout_ && event && event->type() == QEvent::LayoutRequest) {
     // A LayoutRequest means the managed layout is already invalid. Reusing the
     // full refresh path here would invalidate it again and post another
