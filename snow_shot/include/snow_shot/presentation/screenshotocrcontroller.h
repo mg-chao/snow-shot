@@ -65,8 +65,8 @@ struct ScreenshotOcrControllerContext {
     std::function<void(const QPointF&)> updateSelectionResize = [](const QPointF&) {};
     std::function<void(const QPointF&)> finishSelectionResize = [](const QPointF&) {};
     snow_shot::presentation::WindowShortcutManager* shortcutManager = nullptr;
-    // Empty keeps text backgrounds enabled for interactive recognition.
-    std::function<bool()> shouldRenderTextBackground{};
+    // Empty keeps interactive OCR text and background display enabled.
+    std::function<bool()> shouldPresentText{};
     std::function<bool()> requestCancelViaShortcut{};
     // Accept the prepared payload and finish the capture before publishing it.
     std::function<bool(std::unique_ptr<QMimeData>, ScreenshotClipboardService::PublicationId, bool)>
@@ -172,6 +172,7 @@ class ScreenshotOcrController final : public QObject {
     void activateImpl(ScreenshotActiveTool tool,
                       ScreenshotClipboardService::PublicationId copyPublication);
     void finishExplicitCopy(quint64 publication);
+    void restoreHiddenTextPreview();
     void handleQrLinkActivated(const QUrl& url);
     void updateOverlays() const;
     void
@@ -189,7 +190,6 @@ class ScreenshotOcrController final : public QObject {
 
     ScreenshotOcrControllerContext m_context;
     QVector<CanvasState> m_canvasStates;
-    std::shared_ptr<ScreenshotOcrPresentation> m_presentation;
     ScreenshotActiveTool m_previousTool = ScreenshotActiveTool::Move;
     std::unique_ptr<ScreenshotMessageService> m_messages;
     std::unique_ptr<ScreenshotRecognitionSessionController> m_session;

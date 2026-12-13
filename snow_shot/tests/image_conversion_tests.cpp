@@ -761,17 +761,17 @@ void recognitionWindowActionsRetainCapturesDuringRetirement() {
         window->setFocus();
         QCoreApplication::processEvents();
         if (copy) {
-            QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+            PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
             QApplication::sendEvent(window, &press);
             require(press.isAccepted() &&
                         QApplication::clipboard()->text() == QStringLiteral("action copy"),
                     "recognition Copy consumes input and publishes content before retirement");
         } else {
-            QKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(window, &press);
             require(press.isAccepted() && lifetime && !resumed,
                     "recognition Escape waits for the real release before cancellation");
-            QKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+            PhysicalKeyEvent release(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
             QApplication::sendEvent(window, &release);
             require(release.isAccepted(), "recognition Escape release consumes cancellation");
         }
@@ -820,7 +820,7 @@ void recognitionCopyStopsAfterClipboardRetirement() {
     const auto connection = QObject::connect(QApplication::clipboard(), &QClipboard::dataChanged,
                                              qApp, [&] { delete lifetime.data(); });
     const auto disconnect = qScopeGuard([&] { QObject::disconnect(connection); });
-    QKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    PhysicalKeyEvent press(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
     QApplication::sendEvent(window, &press);
     require(lifetime.isNull() && press.isAccepted() && completionCalls == 0,
             "clipboard retirement stops Copy before invoking a stale completion action");

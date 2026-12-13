@@ -627,7 +627,7 @@ void verifyRecognitionOverlayViewport() {
     const auto bounds = window.document()->bounds();
     require(provider.pending.size() == 1 && provider.pending[0].request.canvasRect == bounds &&
                 provider.pending[0].request.image == window.document()->image() &&
-                provider.pending[0].request.renderFilteredImage,
+                provider.pending[0].request.rendersBackground(),
             "fresh OCR and its filtered background use the cropped image");
     const auto pending = save(QStringLiteral("pending"));
     require(ScreenshotPrintService::opaqueImage(pending) ==

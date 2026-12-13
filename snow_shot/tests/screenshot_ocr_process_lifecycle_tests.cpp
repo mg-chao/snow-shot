@@ -1122,7 +1122,7 @@ void ocrProcessLifecycleTests() {
         auto image = QImage(8, 8, QImage::Format_RGBA8888);
         image.fill(Qt::white);
         ScreenshotOcrRequest first{image, QRectF(0, 0, 8, 8)};
-        first.renderFilteredImage = true;
+        first.rendering = ScreenshotOcrRendering::TextAndBackground;
         const int inferences = countEvent("infer ");
         service.recognize(first, &receiver, [&](ScreenshotOcrRecognitionResult result) {
             require(result.error.isEmpty(), "rendered recognition must succeed");
@@ -1271,7 +1271,8 @@ void ocrProcessLifecycleTests() {
     }
     qputenv("SNOW_TEST_OCR_TEXT_COLOR", "1");
     qputenv("SNOW_TEST_OCR_LIFECYCLE_COMPLETE", "1");
-    for (bool filtered : {false, true}) {
+    for (const auto rendering : {ScreenshotOcrRendering::None, ScreenshotOcrRendering::Text,
+                                 ScreenshotOcrRendering::TextAndBackground}) {
         ScreenshotOcrRecognitionService service(options);
         QObject receiver;
         QImage image(400, 70, QImage::Format_ARGB32_Premultiplied);
@@ -1284,17 +1285,22 @@ void ocrProcessLifecycleTests() {
         }
         const qint64 imageKey = image.cacheKey();
         ScreenshotOcrRequest request{image, QRectF(100, 200, 200, 35)};
-        request.renderFilteredImage = filtered;
+        request.rendering = rendering;
         bool completed = false;
         require(service.recognize(
                     request, &receiver,
                     [&](ScreenshotOcrRecognitionResult result) {
                         require(result.error.isEmpty() && result.presentation &&
                                     result.presentation->lines.size() == 1 &&
-                                    result.presentation->lines[0].sourceTextColor == ink,
-                                "recognition must publish source ink even when filtered rendering "
-                                "is disabled");
-                        require(result.filteredImage.isNull() != filtered,
+                                    result.presentation->lines[0].text == u"Colored" &&
+                                    result.presentation->lines[0].quad.boundingRect() ==
+                                        QRectF(110, 210, 180, 12),
+                                "all rendering modes preserve text and scaled canvas geometry");
+                        const auto color = result.presentation->lines[0].sourceTextColor;
+                        require(rendering == ScreenshotOcrRendering::None ? !color.isValid()
+                                                                          : color == ink,
+                                "only copy-only recognition skips sampling the source ink");
+                        require(result.filteredImage.isNull() != request.rendersBackground(),
                                 "color preparation must preserve filtered-image request policy");
                         require(QThread::currentThread() == QCoreApplication::instance()->thread(),
                                 "color-prepared OCR completion must return to the owner thread");
