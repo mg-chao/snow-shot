@@ -40,6 +40,10 @@ uint8_t snow_capture_crosshair_cursor_image(SnowCaptureCursorImageView* view);
  * a hidden cursor is a valid snapshot. */
 SnowCaptureCursorSnapshot* snow_capture_cursor_snapshot_create(void);
 void snow_capture_cursor_snapshot_destroy(SnowCaptureCursorSnapshot* snapshot);
+/* Returns 1 for a sampled position in desktop units (pixels on Windows, points on macOS).
+ * A missing or hidden observation returns 0, leaving the outputs untouched. */
+uint8_t snow_capture_cursor_snapshot_position(const SnowCaptureCursorSnapshot* snapshot, double* x,
+                                              double* y);
 /* Apply once to a result captured WITHOUT INCLUDE_CURSOR, before publishing image leases.
  * Uses this exact snapshot for every display, never the backend's cached cursor metadata.
  * Existing leases remain immutable. Returns 1 on success, including a hidden/out-of-frame cursor.
@@ -173,11 +177,12 @@ typedef struct SnowCaptureFrameInfo {
     size_t rgba_len;
 } SnowCaptureFrameInfo;
 
-/* Retained cursor replacement pixels in display-local image coordinates. Desktop pixels and
- *
- * existing leases remain immutable. Success with a null lease means hidden/out-of-frame.
- * Release
- * a non-null lease with snow_capture_frame_lease_release. */
+/* Final replacement pixels, including the background and its alpha, in the target frame's
+ * local coordinates, channel order and alpha convention. Use a display index or
+ * SNOW_CAPTURE_CURSOR_FOCUSED_WINDOW for the standalone window. Existing leases stay immutable.
+ * Success with a null lease means hidden or out of frame. Release a non-null lease with
+ * snow_capture_frame_lease_release. */
+#define SNOW_CAPTURE_CURSOR_FOCUSED_WINDOW SIZE_MAX
 uint8_t snow_capture_screenshot_result_cursor_patch(const SnowCaptureScreenshotResult* result,
                                                     const SnowCaptureCursorSnapshot* snapshot,
                                                     size_t index, SnowCaptureFrameInfo* out_info,

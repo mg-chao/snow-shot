@@ -536,6 +536,10 @@ constexpr SchemaString kSchemaStrings21[] = {u"Ctrl+F1"};
 constexpr SchemaString kSchemaStrings22[] = {u"F3"};
 constexpr SchemaString kSchemaStrings23[] = {u"Ctrl+F3"};
 constexpr SchemaString kSchemaStrings24[] = {u"all_windows", u"game_windows"};
+constexpr SchemaString kCursorScenarios[] = {u"normal_screenshot", u"current_monitor",
+                                             u"focused_window"};
+constexpr SchemaAllowedValues kCursorScenariosAllowed = {kCursorScenarios,
+                                                         std::size(kCursorScenarios)};
 constexpr SchemaString kDefaultShutterSoundTargets[] = {u"direct_capture"};
 constexpr SchemaString kShutterSoundTargets[] = {u"direct_capture", u"normal_screenshot"};
 constexpr SchemaAllowedValues kShutterSoundTargetsAllowed = {kShutterSoundTargets,
@@ -1801,7 +1805,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      ConfigurationValueKind::Boolean},
     {u"screenshot/scrolling_auto_scroll_interval_ms", integerDefault(200),
      ConfigurationValueKind::Integer, &kSchemaRange20},
-    {u"screenshot/capture_cursor", booleanDefault(false), ConfigurationValueKind::Boolean},
+    {u"screenshot/capture_cursor", emptyArrayDefault(), ConfigurationValueKind::StringList, nullptr,
+     &kCursorScenariosAllowed},
     {u"screenshot/capture_ui_in_scrolling_screenshot", booleanDefault(true),
      ConfigurationValueKind::Boolean},
     {u"screenshot/shutter_sound_notification", stringsDefault(kDefaultShutterSoundTargets),
@@ -2965,6 +2970,11 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     const ConfigurationSchemaEntry* schemaEntry = entry(key);
     if (schemaEntry == nullptr) {
         return {};
+    }
+    // Archives and synced values also pass through normalization, without a file migration.
+    if (key == u"screenshot/capture_cursor" && value.isBool()) {
+        return {value.toBool() ? QJsonArray{QStringLiteral("normal_screenshot")} : QJsonArray{},
+                true, true};
     }
     if (const auto* action = mouse::forKey(key)) {
         const auto binding = mouse::decode(value);

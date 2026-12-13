@@ -2,6 +2,8 @@
 #define SNOW_SHOT_PRESENTATION_DIRECTCAPTUREWORKFLOW_H
 
 #include "snow_shot/capturefailure.h"
+#include "snow_shot/presentation/directcapturebudget.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
 #include "snow_shot/presentation/capture/screenshotcapturepolicy.h"
 #include "snow_shot/presentation/screenshotpdfexport.h"
 #include "snow_shot/presentation/screenshotimagefileservice.h"
@@ -20,8 +22,12 @@
 
 #include <deque>
 #include <functional>
+#include <memory>
+
+struct SnowCaptureCursorSnapshotImpl;
 
 namespace snow_shot::presentation {
+enum class CursorHandling { Skip, Composite, Retain };
 enum class DirectCaptureTarget { FocusedWindow, CurrentMonitor };
 
 struct DirectCaptureFrame;
@@ -33,6 +39,7 @@ struct DirectCaptureDisplay {
     QString name;
     QRect logicalBounds{};
     quint32 nativeDisplayId = 0;
+    ScreenshotCursorPatch cursor{};
 };
 
 struct DirectCaptureRequest {
@@ -52,12 +59,32 @@ struct DirectCaptureRequest {
     QString filenameFormat;
     bool restoreOriginalScreenColors = false;
     bool shutterSoundNotification = true;
-    bool captureCursor = false;
+    bool cursorVisible = false;
+    DirectCaptureOutput output = DirectCaptureOutput::Export;
+    std::shared_ptr<SnowCaptureCursorSnapshotImpl> cursorSnapshot{};
     capture::ScreenshotApiMode apiMode = capture::ScreenshotApiMode::Auto;
     // Called on native capture threads with the fixed target's geometry before allocation.
     std::function<bool(QSize)> admitRaster;
     QString hiDpiImageScaling = QStringLiteral("disabled");
     storage::ScreenshotExportContext exportContext;
+
+    [[nodiscard]] bool fullHistory() const {
+        return historyMode == storage::CaptureHistoryMode::Full;
+    }
+
+    // A full-history monitor shares its pixels with the desktop. A focused window
+    // owns a separate frame, even when the desktop also needs editable overlays.
+    [[nodiscard]] CursorHandling targetCursor() const {
+        if (output == DirectCaptureOutput::EditableDocument ||
+            (fullHistory() && target == DirectCaptureTarget::CurrentMonitor))
+            return CursorHandling::Retain;
+        if (!cursorVisible)
+            return CursorHandling::Skip;
+        // Stream exports from clean, possibly read-only native frames. Only a
+        // caller that needs a flat image benefits from writing the native frame.
+        return output == DirectCaptureOutput::Image ? CursorHandling::Composite
+                                                    : CursorHandling::Retain;
+    }
 
     [[nodiscard]] storage::ScreenshotType screenshotType() const {
         return target == DirectCaptureTarget::FocusedWindow
@@ -74,6 +101,8 @@ struct DirectCaptureFrame {
     CaptureFailure failure;
     QVector<DirectCaptureDisplay> displays{};
     QRect logicalBounds{};
+    // A nonempty cursor always accompanies clean pixels. A flat target has no overlay.
+    ScreenshotCursorPatch cursor{};
 
     [[nodiscard]] bool isValid() const {
         return !failure.failed() && !image.isNull() && physicalBounds.size() == image.size();

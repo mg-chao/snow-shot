@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTCOLORPICKERWINDOW_H
 
 #include "snow_shot/presentation/screenshotselectiondisplayunit.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
 
 #include <optional>
 #include <QColor>
@@ -21,7 +22,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
     void prepareNativeSurface();
     void resetForNewCapture();
     void setCaptureImage(const QImage& image, const QRect& physicalRect,
-                         const QImage& cursorPatch = {}, const QRect& cursorPixelRect = {});
+                         const ScreenshotCursorPatch& cursor = {});
     [[nodiscard]] bool updateColorSample(const QPoint& physicalPoint);
     void
     updatePicker(const QPoint& physicalPoint, const QPointF& overlayLocalPosition, bool visible,
@@ -75,8 +76,7 @@ class ScreenshotColorPickerWindow final : public QWidget {
     QRectF colorTextRect() const;
 
     QImage m_captureImage;
-    QImage m_cursorPatch;
-    QRect m_cursorPixelRect;
+    ScreenshotCursorPatch m_cursorPatch;
     QRect m_physicalRect;
     QImage m_previewImage;
     QPoint m_currentPhysicalPoint;

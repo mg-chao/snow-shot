@@ -14,132 +14,149 @@ pub(crate) fn composite(frame: &mut Frame, cursor: &AttachedCursorSample) -> boo
     composite_clipped(frame, cursor)
 }
 
-pub(crate) fn composite_clipped(frame: &mut Frame, cursor: &AttachedCursorSample) -> bool {
-    if !cursor.visible {
-        return false;
-    }
-    let CursorShapeState::Embedded(shape) = &cursor.shape else {
-        return false;
-    };
-    let Some(shape_len) = shape
-        .width
-        .checked_mul(shape.height)
-        .and_then(|pixels| pixels.checked_mul(4))
-        .map(|bytes| bytes as usize)
-    else {
-        return false;
-    };
-    if shape.width == 0 || shape.height == 0 || shape.shape_rgba.len() != shape_len {
-        return false;
-    }
-
-    let frame_width = i64::from(frame.width());
-    let frame_height = i64::from(frame.height());
-    let origin_x = i64::from(cursor.x) - i64::from(shape.hotspot_x);
-    let origin_y = i64::from(cursor.y) - i64::from(shape.hotspot_y);
-    let left = origin_x.clamp(0, frame_width);
-    let top = origin_y.clamp(0, frame_height);
-    let right = origin_x
-        .saturating_add(i64::from(shape.width))
-        .clamp(0, frame_width);
-    let bottom = origin_y
-        .saturating_add(i64::from(shape.height))
-        .clamp(0, frame_height);
-    if left >= right || top >= bottom {
-        return false;
-    }
-
-    let frame_width = frame.width() as usize;
-    let format = frame.pixel_format();
-    let shape_width = shape.width as usize;
-    let mut composited = false;
-    let pixels = frame.as_mut_bytes();
-    for frame_y in top..bottom {
-        let shape_y = (frame_y - origin_y) as usize;
-        for frame_x in left..right {
-            let shape_x = (frame_x - origin_x) as usize;
-            let source_offset = (shape_y * shape_width + shape_x) * 4;
-            let source = &shape.shape_rgba[source_offset..source_offset + 4];
-            let destination_offset = (frame_y as usize * frame_width + frame_x as usize) * 4;
-            let destination = &mut pixels[destination_offset..destination_offset + 4];
-            composited |= composite_pixel(destination, source, format, shape.composition_mode);
-        }
-    }
-    composited
+/// Retained patches and in-place captures use the same clipping and pixel arithmetic.
+pub(crate) struct ClippedCursor<'a> {
+    pub x: u32,
+    pub y: u32,
+    width: u32,
+    height: u32,
+    shape: &'a snow_cursor::CursorShape,
+    source_x: usize,
+    source_y: usize,
+    stride: usize,
+    bgra: bool,
+    premultiplied: bool,
 }
 
-fn composite_pixel(
-    destination: &mut [u8],
-    source_rgba: &[u8],
-    format: CapturePixelFormat,
-    mode: CursorCompositionMode,
-) -> bool {
-    let source_alpha = source_rgba[3];
-    match mode {
-        CursorCompositionMode::AlphaBlend if source_alpha == 0 => false,
-        CursorCompositionMode::AlphaBlend if source_alpha == 255 => {
-            write_rgb(destination, source_rgba, format);
-            destination[3] = 255;
-            true
+impl<'a> ClippedCursor<'a> {
+    pub fn new(frame: &Frame, cursor: &'a AttachedCursorSample) -> Option<Self> {
+        let CursorShapeState::Embedded(shape) = &cursor.shape else {
+            return None;
+        };
+        let len = shape.width.checked_mul(shape.height)?.checked_mul(4)?;
+        if !cursor.visible || shape.shape_rgba.len() != len as usize {
+            return None;
         }
-        CursorCompositionMode::AlphaBlend => {
-            blend_rgb(destination, source_rgba, format, source_alpha);
-            destination[3] = 255;
-            true
+        let x = i64::from(cursor.x) - i64::from(shape.hotspot_x);
+        let y = i64::from(cursor.y) - i64::from(shape.hotspot_y);
+        let left = x.max(0);
+        let top = y.max(0);
+        let right = (x + i64::from(shape.width)).min(i64::from(frame.width()));
+        let bottom = (y + i64::from(shape.height)).min(i64::from(frame.height()));
+        if left >= right || top >= bottom {
+            return None;
         }
-        CursorCompositionMode::MaskedColor if source_alpha == 0 => {
-            write_rgb(destination, source_rgba, format);
-            destination[3] = 255;
-            true
-        }
-        CursorCompositionMode::MaskedColor
-            if source_alpha == 255
-                && source_rgba[0] == 0
-                && source_rgba[1] == 0
-                && source_rgba[2] == 0 =>
+        Some(Self {
+            x: left as u32,
+            y: top as u32,
+            width: (right - left) as u32,
+            height: (bottom - top) as u32,
+            shape,
+            source_x: (left - x) as usize,
+            source_y: (top - y) as usize,
+            stride: frame.width() as usize * 4,
+            bgra: frame.pixel_format() == CapturePixelFormat::Bgra8,
+            // Windows window frames retain straight alpha.
+            premultiplied: frame.metadata().backend_kind()
+                == crate::backend::CaptureBackendKind::ScreenCaptureKit,
+        })
+    }
+
+    fn offset(&self) -> usize {
+        self.y as usize * self.stride + self.x as usize * 4
+    }
+
+    /// Copy only the intersecting rows. Pixels in cursor holes keep their original bytes.
+    pub fn patch(&self, frame: &Frame) -> Option<Frame> {
+        let row_bytes = self.width as usize * 4;
+        let mut pixels =
+            snow_memory::RasterBuffer::try_zeroed(row_bytes * self.height as usize).ok()?;
+        let source = &frame.as_bytes()[self.offset()..];
+        for (dst, src) in pixels
+            .chunks_exact_mut(row_bytes)
+            .zip(source.chunks(self.stride))
         {
-            false
+            dst.copy_from_slice(&src[..row_bytes]);
         }
-        CursorCompositionMode::MaskedColor if source_alpha == 255 => {
-            xor_rgb(destination, source_rgba, format);
-            destination[3] = 255;
-            true
+        self.draw(&mut pixels, row_bytes);
+        Frame::from_buffer(self.width, self.height, frame.pixel_format(), pixels).ok()
+    }
+
+    /// The destination starts at the clipped top left, either in the original
+    /// framebuffer or in a tightly packed replacement patch.
+    fn draw(&self, destination: &mut [u8], stride: usize) -> bool {
+        let mut changed = false;
+        for row in 0..self.height as usize {
+            let start = ((self.source_y + row) * self.shape.width as usize + self.source_x) * 4;
+            let src = &self.shape.shape_rgba[start..start + self.width as usize * 4];
+            let dst = &mut destination[row * stride..row * stride + src.len()];
+            for (base, pixel) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                let mut rgba = [pixel[0], pixel[1], pixel[2], pixel[3]];
+                if self.bgra {
+                    rgba.swap(0, 2);
+                }
+                changed |= self.composite_pixel(base, rgba);
+            }
         }
-        CursorCompositionMode::MaskedColor => {
-            blend_rgb(destination, source_rgba, format, source_alpha);
-            destination[3] = 255;
-            true
+        changed
+    }
+
+    fn composite_pixel(&self, base: &mut [u8], mut pixel: [u8; 4]) -> bool {
+        // Masked cursors encode the AND bit in alpha.
+        if self.shape.composition_mode == CursorCompositionMode::MaskedColor {
+            match pixel[3] {
+                0 => pixel[3] = 255, // AND clear, copy the cursor color
+                255 if pixel[..3] == [0; 3] => return false,
+                255 => {
+                    for i in 0..3 {
+                        pixel[i] ^= base[i];
+                    }
+                }
+                _ => {}
+            }
         }
+        let alpha = pixel[3];
+        if alpha == 0 {
+            return false;
+        }
+        if alpha == 255 {
+            base.copy_from_slice(&pixel);
+            return true;
+        }
+
+        // Blend once in premultiplied space and preserve the frame's alpha convention.
+        let inverse = 255 - alpha;
+        let out_alpha = alpha + multiply(base[3], inverse);
+        for i in 0..3 {
+            let background = if self.premultiplied {
+                base[i]
+            } else {
+                multiply(base[i], base[3])
+            };
+            let value = multiply(pixel[i], alpha) + multiply(background, inverse);
+            base[i] = if self.premultiplied || out_alpha == 255 {
+                value
+            } else {
+                ((u16::from(value) * 255 + u16::from(out_alpha) / 2) / u16::from(out_alpha)) as u8
+            };
+        }
+        base[3] = out_alpha;
+        true
     }
 }
 
-fn channel_indices(format: CapturePixelFormat) -> [usize; 3] {
-    match format {
-        CapturePixelFormat::Rgba8 => [0, 1, 2],
-        CapturePixelFormat::Bgra8 => [2, 1, 0],
-    }
+fn multiply(channel: u8, alpha: u8) -> u8 {
+    ((u16::from(channel) * u16::from(alpha) + 127) / 255) as u8
 }
 
-fn write_rgb(destination: &mut [u8], source_rgba: &[u8], format: CapturePixelFormat) {
-    for (source_index, destination_index) in channel_indices(format).into_iter().enumerate() {
-        destination[destination_index] = source_rgba[source_index];
-    }
-}
-
-fn xor_rgb(destination: &mut [u8], source_rgba: &[u8], format: CapturePixelFormat) {
-    for (source_index, destination_index) in channel_indices(format).into_iter().enumerate() {
-        destination[destination_index] ^= source_rgba[source_index];
-    }
-}
-
-fn blend_rgb(destination: &mut [u8], source_rgba: &[u8], format: CapturePixelFormat, alpha: u8) {
-    let alpha = u16::from(alpha);
-    let inverse_alpha = 255 - alpha;
-    for (source_index, destination_index) in channel_indices(format).into_iter().enumerate() {
-        destination[destination_index] = ((u16::from(source_rgba[source_index]) * alpha
-            + u16::from(destination[destination_index]) * inverse_alpha)
-            / 255) as u8;
-    }
+pub(crate) fn composite_clipped(frame: &mut Frame, cursor: &AttachedCursorSample) -> bool {
+    let Some(clipped) = ClippedCursor::new(frame, cursor) else {
+        return false;
+    };
+    clipped.draw(
+        &mut frame.as_mut_bytes()[clipped.offset()..],
+        clipped.stride,
+    )
 }
 
 #[cfg(test)]
@@ -208,7 +225,7 @@ mod tests {
         assert!(frame.composite_attached_cursor());
         assert_eq!(
             frame.as_bytes(),
-            &[200, 100, 50, 255, 60, 45, 29, 255, 7, 8, 9, 255]
+            &[200, 100, 50, 255, 60, 45, 30, 255, 7, 8, 9, 255]
         );
     }
 
@@ -232,7 +249,7 @@ mod tests {
         );
 
         assert!(frame.composite_attached_cursor());
-        assert_eq!(frame.as_bytes(), &[29, 45, 60, 255]);
+        assert_eq!(frame.as_bytes(), &[30, 45, 60, 255]);
     }
 
     #[test]
@@ -262,7 +279,7 @@ mod tests {
         assert_eq!(
             frame.as_bytes(),
             &[
-                1, 2, 3, 255, 40, 50, 60, 8, 0xff, 0xff, 0xff, 255, 60, 45, 29, 255,
+                1, 2, 3, 255, 40, 50, 60, 8, 0xff, 0xff, 0xff, 255, 96, 50, 2, 133,
             ]
         );
     }

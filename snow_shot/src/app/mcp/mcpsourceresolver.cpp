@@ -2,6 +2,7 @@
 #include "snow_shot/app/mcp/mcpsourceresolver.h"
 #include "mcpasyncwork_p.h"
 #include "snow_draw_qt/snow_canvas_image.h"
+#include "snow_shot/presentation/directcapturebudget.h"
 #include "snow_shot/presentation/screenshotpinnedrecognition.h"
 #include "snow_shot/presentation/screenshotselectionpersistence.h"
 #include "snow_shot/storage/capturehistoryrepository.h"
@@ -15,7 +16,6 @@
 #include <QSet>
 #include <QTimer>
 #include <atomic>
-#include <cmath>
 #include <mutex>
 
 namespace snow_shot::app::mcp {
@@ -119,18 +119,29 @@ struct McpSourceResolver::Impl {
             completion(std::move(data),
                        rejected->load() ? QStringLiteral("resource_limit") : std::move(error));
         };
-        auto done = [sourceDone](QImage image, QJsonObject metadata, QString error) mutable {
-            Source data;
-            data.image = std::move(image);
-            data.metadata = std::move(metadata);
-            sourceDone(std::move(data), std::move(error));
-        };
         if (source == u"capture") {
+            const auto scale = params.value(QStringLiteral("scale")).toDouble(1.0);
             const int delay = params.value(QStringLiteral("delay_seconds")).toInt(0);
-            if (delay < 0 || delay > 10) {
-                done({}, {}, QStringLiteral("invalid_parameters"));
+            if (delay < 0 || delay > 10 || !presentation::validDirectCaptureScale(scale)) {
+                sourceDone({}, QStringLiteral("invalid_parameters"));
                 return;
             }
+            auto done = [sourceDone = std::move(sourceDone), scale](ScreenshotCaptureImage capture,
+                                                                    QJsonObject metadata,
+                                                                    QString error) mutable {
+                Source data;
+                data.cursorVisible = capture.cursorVisible;
+                if (!capture.image.isNull()) {
+                    // Both rasters stay in native pixels until the final render.
+                    data.canvasBounds =
+                        QRect(QPoint(),
+                              presentation::directCaptureScaledSize(capture.image.size(), scale));
+                    data.images.append(
+                        {std::move(capture.image), data.canvasBounds, std::move(capture.cursor)});
+                }
+                data.metadata = std::move(metadata);
+                sourceDone(std::move(data), std::move(error));
+            };
             auto* timer = new QTimer(&q);
             timer->setSingleShot(true);
             delays.insert(key, timer);
@@ -162,18 +173,14 @@ struct McpSourceResolver::Impl {
                         done({}, {}, QStringLiteral("busy"));
                         return;
                     }
-                    const auto scale = params.value(QStringLiteral("scale")).toDouble(1.0);
-                    if (!std::isfinite(scale) || scale < 0.1 || scale > 4.0) {
-                        done({}, {}, QStringLiteral("invalid_parameters"));
-                        return;
-                    }
                     captureKey = key;
                     const auto capture = ports.capture;
                     const bool accepted =
                         capture &&
                         capture(
                             params,
-                            [this, guard, key, canceled, done](QImage image, QJsonObject metadata,
+                            [this, guard, key, canceled, done](ScreenshotCaptureImage image,
+                                                               QJsonObject metadata,
                                                                QString error) mutable {
                                 if (!guard)
                                     return;
@@ -196,11 +203,11 @@ struct McpSourceResolver::Impl {
         }
         if (source != u"clipboard" && source != u"history" && source != u"pinned" &&
             source != u"text" && source != u"html") {
-            done({}, {}, QStringLiteral("unsupported_source"));
+            sourceDone({}, QStringLiteral("unsupported_source"));
             return;
         }
         if (watchers.size() >= 2) {
-            done({}, {}, QStringLiteral("queue_full"));
+            sourceDone({}, QStringLiteral("queue_full"));
             return;
         }
         // The watcher owns the source slot from snapshot admission through worker completion.
@@ -242,21 +249,21 @@ struct McpSourceResolver::Impl {
             if (!guard || canceled->load())
                 return;
             releaseSlot();
-            done({}, {}, QStringLiteral("invalid_source"));
+            sourceDone({}, QStringLiteral("invalid_source"));
             return;
         }
         if (suspended) {
             releaseSlot();
-            done({}, {}, QStringLiteral("busy"));
+            sourceDone({}, QStringLiteral("busy"));
             return;
         }
         if (rejected->load()) {
             releaseSlot();
-            done({}, {}, QStringLiteral("resource_limit"));
+            sourceDone({}, QStringLiteral("resource_limit"));
             return;
         }
         QObject::connect(watcher, &QFutureWatcher<Source>::finished, &q,
-                         [this, watcher, sourceDone = std::move(sourceDone)]() mutable {
+                         [this, watcher, sourceDone]() mutable {
                              watchers.remove(watcher);
                              Source result;
                              try {
@@ -407,6 +414,7 @@ struct McpSourceResolver::Impl {
                     if (!payload)
                         return result;
                     result.documentHistory = payload->canvasHistory;
+                    result.cursorVisible = record.cursorVisible;
                     result.canvasBounds = record.canvasBounds;
                     result.selection =
                         snow_shot::presentation::presentationSelection(record.selection);
@@ -417,7 +425,11 @@ struct McpSourceResolver::Impl {
                         const auto& display = record.displays[index];
                         const auto bounds = display.sourceCanvasRect.value_or(
                             QRect(display.sourceCanvasOrigin.value_or(QPoint()), image.size()));
-                        result.images.append({image, QRectF(bounds)});
+                        ScreenshotCursorPatch cursor;
+                        if (record.cursorAvailable && display.cursor)
+                            cursor = {payload->cursorPatches.value(index),
+                                      display.cursor->pixelRect};
+                        result.images.append({image, QRectF(bounds), std::move(cursor)});
                     }
                     return result;
                 }
@@ -426,7 +438,7 @@ struct McpSourceResolver::Impl {
             pendingSlot.dismiss();
         } catch (...) {
             releaseSlot();
-            done({}, {}, QStringLiteral("invalid_source"));
+            sourceDone({}, QStringLiteral("invalid_source"));
         }
     }
 

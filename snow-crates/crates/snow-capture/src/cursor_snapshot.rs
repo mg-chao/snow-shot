@@ -6,6 +6,7 @@ use snow_cursor::{
     AttachedCursorSample, CursorCaptureError, CursorShapeCapture, CursorShapeState, CursorSnapshot,
 };
 
+use crate::cursor_compositor::ClippedCursor;
 use crate::frame::Frame;
 
 /// A single immutable cursor observation, independent of subsequent OS/backend updates.
@@ -30,7 +31,7 @@ struct PointSnapshot {
     premultiplied_rgba: std::sync::Arc<[u8]>,
 }
 
-/// An opaque replacement for only the pixels touched by a cursor.
+/// Final replacement pixels in the captured frame's channel order and alpha convention.
 pub struct ScreenshotCursorPatch {
     pub x: u32,
     pub y: u32,
@@ -88,6 +89,18 @@ impl ScreenshotCursorSnapshot {
         })
     }
 
+    /// The position sampled with the cursor, in desktop pixels (Windows) or points (macOS).
+    pub fn position(&self) -> Option<(f64, f64)> {
+        #[cfg(any(target_os = "macos", test))]
+        if let Some(sample) = &self.desktop_points {
+            return Some((sample.x, sample.y));
+        }
+        self.snapshot.visible.then_some((
+            f64::from(self.snapshot.absolute_x),
+            f64::from(self.snapshot.absolute_y),
+        ))
+    }
+
     fn observation(&self, frame: &Frame, origin_x: i32, origin_y: i32) -> CursorSnapshot {
         #[cfg(any(target_os = "macos", test))]
         if let Some(sample) = &self.desktop_points {
@@ -112,6 +125,21 @@ impl ScreenshotCursorSnapshot {
             }
             let width = pixel_width as u32;
             let height = pixel_height as u32;
+            // Reject other displays before resampling or hashing the shape. The hotspot
+            // may be outside a frame while part of the cursor still intersects it.
+            let absolute_x = ((sample.x - transform.source.x) * sx).round() as i32;
+            let absolute_y = ((sample.y - transform.source.y) * sy).round() as i32;
+            let hotspot_x = (sample.hotspot_x * sx).round().max(0.) as u32;
+            let hotspot_y = (sample.hotspot_y * sy).round().max(0.) as u32;
+            let x = i64::from(absolute_x) - i64::from(hotspot_x);
+            let y = i64::from(absolute_y) - i64::from(hotspot_y);
+            if x >= i64::from(frame.width())
+                || y >= i64::from(frame.height())
+                || x + i64::from(width) <= 0
+                || y + i64::from(height) <= 0
+            {
+                return self.snapshot.clone();
+            }
             let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
             for y in 0..height {
                 for x in 0..width {
@@ -132,12 +160,12 @@ impl ScreenshotCursorSnapshot {
                 }
             }
             return CursorSnapshot {
-                absolute_x: ((sample.x - transform.source.x) * sx).round() as i32,
-                absolute_y: ((sample.y - transform.source.y) * sy).round() as i32,
+                absolute_x,
+                absolute_y,
                 visible: true,
                 shape: CursorShapeCapture::Captured(CursorShape::from_rgba(
-                    (sample.hotspot_x * sx).round().max(0.) as u32,
-                    (sample.hotspot_y * sy).round().max(0.) as u32,
+                    hotspot_x,
+                    hotspot_y,
                     width,
                     height,
                     CursorCompositionMode::AlphaBlend,
@@ -152,69 +180,43 @@ impl ScreenshotCursorSnapshot {
         snapshot
     }
 
-    /// Copies and composites only the clipped cursor rectangle. The source stays immutable.
+    /// Copy only the intersection with this frame, including background in cursor holes.
     pub fn patch(
         &self,
         frame: &Frame,
         origin_x: i32,
         origin_y: i32,
     ) -> Option<ScreenshotCursorPatch> {
-        let mut observed = self.observation(frame, origin_x, origin_y);
-        if !observed.visible {
-            return None;
-        }
-        let CursorShapeCapture::Captured(shape) = &observed.shape else {
-            return None;
-        };
-        let x = i64::from(observed.absolute_x) - i64::from(shape.hotspot_x);
-        let y = i64::from(observed.absolute_y) - i64::from(shape.hotspot_y);
-        let left = x.clamp(0, i64::from(frame.width()));
-        let top = y.clamp(0, i64::from(frame.height()));
-        let right = (x + i64::from(shape.width)).clamp(0, i64::from(frame.width()));
-        let bottom = (y + i64::from(shape.height)).clamp(0, i64::from(frame.height()));
-        if right <= left || bottom <= top {
-            return None;
-        }
-        let width = (right - left) as u32;
-        let height = (bottom - top) as u32;
-        let mut bytes =
-            snow_memory::RasterBuffer::with_capacity(width as usize * height as usize * 4);
-        for row in top..bottom {
-            let offset = (row as usize * frame.width() as usize + left as usize) * 4;
-            bytes.extend_from_slice(&frame.as_bytes()[offset..offset + width as usize * 4]);
-        }
-        let mut patch = Frame::from_buffer(width, height, frame.pixel_format(), bytes).ok()?;
-        observed.absolute_x -= left as i32;
-        observed.absolute_y -= top as i32;
-        Self::from_snapshot(observed)
-            .ok()?
-            .composite(&mut patch, 0, 0);
-        // The patch owns final pixels; it need not retain the full sampled shape.
-        patch.metadata.cursor = None;
+        let cursor = self.attached(frame, origin_x, origin_y);
+        let clipped = ClippedCursor::new(frame, &cursor)?;
         Some(ScreenshotCursorPatch {
-            x: left as u32,
-            y: top as u32,
-            frame: patch,
+            x: clipped.x,
+            y: clipped.y,
+            frame: clipped.patch(frame)?,
         })
     }
 
-    /// Composites into a cursor-free frame at its physical desktop origin.
-    /// The shape is clipped to each frame, including when it crosses monitor edges.
-    pub fn composite(&self, frame: &mut Frame, origin_x: i32, origin_y: i32) -> bool {
+    fn attached(&self, frame: &Frame, origin_x: i32, origin_y: i32) -> AttachedCursorSample {
         let observed = self.observation(frame, origin_x, origin_y);
-        let shape = match &observed.shape {
-            CursorShapeCapture::Captured(shape) => CursorShapeState::Embedded(shape.clone()),
+        let shape = match observed.shape {
+            CursorShapeCapture::Captured(shape) => CursorShapeState::Embedded(shape),
             CursorShapeCapture::Unavailable => CursorShapeState::Unavailable,
         };
-        let cursor = AttachedCursorSample {
+        AttachedCursorSample {
             x: observed.absolute_x,
             y: observed.absolute_y,
             visible: observed.visible,
             shape,
-        };
+        }
+    }
+
+    /// Blend only the clipped cursor into an exclusively owned target.
+    pub fn composite(&self, frame: &mut Frame, origin_x: i32, origin_y: i32) -> bool {
+        let cursor = self.attached(frame, origin_x, origin_y);
         // Explicit snapshots replace any stale backend metadata without compositing it.
-        frame.metadata.cursor = Some(cursor.clone());
-        crate::cursor_compositor::composite_clipped(frame, &cursor)
+        let changed = crate::cursor_compositor::composite_clipped(frame, &cursor);
+        frame.metadata.cursor = Some(cursor);
+        changed
     }
 }
 
@@ -280,6 +282,7 @@ mod tests {
                 )
                 .unwrap(),
             );
+            assert_eq!(saved.position(), Some((-9.0, 21.0)));
             let patch = saved.patch(&frame, 300, 900).unwrap();
             assert_eq!(
                 (patch.x, patch.y, patch.frame.width(), patch.frame.height()),
@@ -296,6 +299,65 @@ mod tests {
             saved.desktop_points.as_mut().unwrap().x = 1000.0;
             assert!(saved.patch(&frame, 0, 0).is_none());
         }
+    }
+
+    #[test]
+    fn translucent_windows_preserve_alpha_and_cursor_holes() {
+        let mut observed = observation(true, CursorCompositionMode::AlphaBlend);
+        observed.shape = CursorShapeCapture::Captured(CursorShape::from_rgba(
+            0,
+            0,
+            4,
+            1,
+            CursorCompositionMode::AlphaBlend,
+            vec![
+                255, 255, 255, 128, 255, 255, 255, 128, 9, 8, 7, 0, 0, 0, 0, 43,
+            ],
+        ));
+        let saved = ScreenshotCursorSnapshot::from_snapshot(observed).unwrap();
+        for premultiplied in [false, true] {
+            let mut frame = Frame::from_bgra8(
+                4,
+                1,
+                vec![0, 0, 0, 0, 0, 0, 0, 64, 3, 5, 7, 64, 0, 0, 0, 169],
+            )
+            .unwrap();
+            if premultiplied {
+                frame.metadata.backend_kind = crate::backend::CaptureBackendKind::ScreenCaptureKit;
+            }
+            let replacement = saved.patch(&frame, -1, 0).unwrap();
+            assert!(saved.composite(&mut frame, -1, 0));
+            assert_eq!(replacement.frame.as_bytes(), frame.as_bytes());
+            let (a, b) = if premultiplied {
+                (128, 128)
+            } else {
+                (255, 204)
+            };
+            assert_eq!(
+                frame.as_bytes(),
+                &[a, a, a, 128, b, b, b, 160, 3, 5, 7, 64, 0, 0, 0, 184]
+            );
+        }
+    }
+
+    #[test]
+    fn masked_patch_includes_unchanged_background_and_resolves_xor() {
+        let mut observed = observation(true, CursorCompositionMode::MaskedColor);
+        observed.shape = CursorShapeCapture::Captured(CursorShape::from_rgba(
+            0,
+            0,
+            3,
+            1,
+            CursorCompositionMode::MaskedColor,
+            vec![1, 2, 3, 0, 0, 0, 0, 255, 255, 0, 255, 255],
+        ));
+        let saved = ScreenshotCursorSnapshot::from_snapshot(observed).unwrap();
+        let frame = Frame::from_bgra8(3, 1, vec![42; 12]).unwrap();
+        let patch = saved.patch(&frame, -1, 0).unwrap();
+        assert_eq!(
+            patch.frame.as_bytes(),
+            &[3, 2, 1, 255, 42, 42, 42, 42, 213, 42, 213, 255]
+        );
     }
 
     #[test]

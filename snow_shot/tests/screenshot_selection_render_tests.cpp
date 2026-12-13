@@ -78,6 +78,15 @@ int main(int argc, char** argv) {
                 patterned.pixelColor(2, 0).red() > patterned.pixelColor(3, 0).red() &&
                 patterned.pixelColor(3, 0).red() > patterned.pixelColor(4, 0).red(),
             "lower-resolution display must be smoothly resampled on the shared grid");
+    displays.displayAt(1).cursorPixelRect = QRect(0, 0, 2, 2);
+    displays.displayAt(1).cursorPatch =
+        displays.displayAt(1).image.copy(displays.displayAt(1).cursorPixelRect);
+    displays.displayAt(1).cursorPatch.setPixelColor(0, 0, Qt::black);
+    displays.cursorVisible = true;
+    const auto covered = composeScreenshotSourceSelection(displays, QRect(1919, 0, 3, 2));
+    require(covered.pixelColor(3, 0) == QColor(Qt::black),
+            "resampling a mixed-DPI selection must keep covered desktop pixels hidden");
+    displays.cursorVisible = false;
     displays.displayAt(1).image = QImage(QSize(3840, 2160), QImage::Format_RGBA8888);
     displays.displayAt(1).image.fill(Qt::blue);
     displays.displayAt(1).backingScale = 2;

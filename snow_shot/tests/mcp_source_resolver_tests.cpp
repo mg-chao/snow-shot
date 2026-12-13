@@ -77,6 +77,38 @@ snow_shot::storage::PinnedWindowRecord pin() {
     result.originalText = QStringLiteral("original pin text");
     return result;
 }
+void scaledCaptureRetainsNativePixels() {
+    QImage clean(13, 9, QImage::Format_ARGB32_Premultiplied);
+    clean.fill(QColor(0, 0, 0, 128));
+    const QRect rect(5, 3, 2, 2);
+    ScreenshotCursorPatch patch{clean.copy(rect), rect};
+    patch.image.setPixelColor(0, 0, Qt::white);
+    McpSourceResolver::Ports ports;
+    ports.capture = [&](const QJsonObject&, auto completion, auto) {
+        completion({clean, patch, true}, {}, {});
+        return true;
+    };
+    McpSourceResolver resolver(std::move(ports));
+    auto capture = request(QStringLiteral("capture"), QStringLiteral("scaled"));
+    capture.params.insert(QStringLiteral("scale"), 0.5);
+    bool delivered = false;
+    resolver.resolve(
+        capture,
+        [&](auto source, const QString& error) {
+            require(error.isEmpty() && source.canvasBounds == QRectF(0, 0, 7, 5) &&
+                        source.images.size() == 1 && source.cursorVisible,
+                    "document canvas must round the requested capture size once");
+            const auto& input = source.images.front();
+            require(input.canvasRect == source.canvasBounds &&
+                        input.image.constBits() == clean.constBits() &&
+                        input.cursor.image.constBits() == patch.image.constBits() &&
+                        input.cursor.pixelRect == rect,
+                    "a scaled document shares the native frame and its aligned cursor");
+            delivered = true;
+        },
+        [](qint64) { return true; });
+    await([&] { return delivered; });
+}
 void captureTransitions() {
     int started = 0;
     int canceled = 0;
@@ -165,6 +197,11 @@ void sourceFidelity() {
     display.name = display.stableId;
     display.image = image;
     display.sourceCanvasRect = draft.canvasBounds;
+    draft.cursorVisible = true;
+    draft.cursorAvailable = true;
+    display.cursorPatch = QImage(1, 1, QImage::Format_RGBA8888);
+    display.cursorPatch.fill(Qt::red);
+    display.cursorPixelRect = QRect(1, 2, 1, 1);
     draft.displays.append(display);
     draft.resultImage = image;
     require(history->publish(draft).get().storage.success, "publish isolated history source");
@@ -275,8 +312,9 @@ void sourceFidelity() {
                     canvas.restoreDocumentSession(imported.documentSession),
                 "open and saved pin imports supply the background and editable session");
         const auto render = [&] {
-            return canvas.renderToImage(imported.images.front().canvasRect, imported.image.size(),
-                                        imported.images);
+            return canvas.renderToImage(
+                imported.images.front().canvasRect, imported.image.size(),
+                {{imported.images.front().image, imported.images.front().canvasRect}});
         };
         const QPoint annotationPixel(1, 3);
         const auto rendered = render();
@@ -294,8 +332,14 @@ void sourceFidelity() {
     const auto historic = resolve(historyRequest);
     require(historic.documentHistory == QByteArrayLiteral("{\"history\":\"document\"}") &&
                 historic.images.size() == 1 && equalPixels(historic.images.front().image, image) &&
-                historic.images.front().canvasRect == QRectF(10, 20, 4, 3),
+                historic.images.front().canvasRect == QRectF(10, 20, 4, 3) &&
+                historic.cursorVisible &&
+                historic.images.front().cursor.pixelRect == display.cursorPixelRect &&
+                equalPixels(historic.images.front().cursor.image, display.cursorPatch),
             "history keeps document bytes, original display pixels and source coordinates");
+    draft.cursorVisible = draft.cursorAvailable = false;
+    draft.displays.front().cursorPatch = {};
+    draft.displays.front().cursorPixelRect = {};
     for (auto kind : {snow_shot::storage::CaptureHistoryContentKind::Image,
                       snow_shot::storage::CaptureHistoryContentKind::ResultOnly}) {
         draft.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -606,6 +650,7 @@ int runMcpSourceResolverTests(int argc, char** argv) {
                 storage.initialize({temporary.path(), temporary.path(), 60000}).success,
             "isolate pinned export settings for source resolution tests");
     const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+    scaledCaptureRetainsNativePixels();
     captureTransitions();
     sourceFidelity();
     cancellationOccupancy();

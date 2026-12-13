@@ -206,7 +206,7 @@ def resource(client, uri):
 
 def exercise_native_capture(client, directory):
     begun = client.tool("snow_shot_screenshot_begin", {
-        "presentation": "silent", "target": "current_monitor", "capture_cursor": False})
+        "presentation": "silent", "target": "current_monitor"})
     session_id = begun["result"]["session_id"]
     state = client.tool("snow_shot_screenshot_state", {"session_id": session_id})
     assert state["result"]["active"] and state["result"]["presentation"] == "silent", state
@@ -233,14 +233,12 @@ def exercise_native_capture(client, directory):
         saved["result"]["sha256"], saved
     client.tool("snow_shot_screenshot_cancel", {"session_id": session_id})
     direct = client.request("tools/call", {"name": "snow_shot_screenshot_direct_capture",
-                                          "arguments": {"target": "current_monitor", "output": "render",
-                                                        "capture_cursor": False}})
+                                          "arguments": {"target": "current_monitor", "output": "render"}})
     assert not direct.get("isError") and direct["structuredContent"]["result"]["finished"], direct
     assert any(block["type"] == "image" for block in direct["content"]), direct
     direct_target = directory / "native-direct.png"
     direct_save = client.tool("snow_shot_screenshot_direct_capture", {
-        "target": "current_monitor", "output": "save", "path": str(direct_target),
-        "capture_cursor": False})
+        "target": "current_monitor", "output": "save", "path": str(direct_target)})
     assert direct_target.is_file() and direct_target.stat().st_size > 32 and \
         direct_save["result"]["finished"], direct_save
 

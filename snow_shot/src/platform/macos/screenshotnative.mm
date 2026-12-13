@@ -786,10 +786,17 @@ quint32 screenshotDisplayAtCursor(QPointF* cursor) {
     CFRelease(event);
     if (cursor)
         *cursor = QPointF(point.x, point.y);
+    return screenshotDisplayAtPoint(QPointF(point.x, point.y));
+}
+
+quint32 screenshotDisplayAtPoint(QPointF point) {
     CGDirectDisplayID display = 0;
     uint32_t count = 0;
-    return CGGetDisplaysWithPoint(point, 1, &display, &count) == kCGErrorSuccess && count ? display
-                                                                                          : 0;
+    return CGGetDisplaysWithPoint(CGPointMake(point.x(), point.y()), 1, &display, &count) ==
+                       kCGErrorSuccess &&
+                   count
+               ? display
+               : 0;
 }
 quint32 screenshotFocusedWindow() {
     const pid_t pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;

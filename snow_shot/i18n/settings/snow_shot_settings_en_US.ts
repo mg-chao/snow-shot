@@ -2490,6 +2490,10 @@
             <translation>Choose when to play the shutter sound</translation>
         </message>
         <message>
+            <source>Choose when to show the captured mouse cursor by default</source>
+            <translation>Choose when to show the captured mouse cursor by default</translation>
+        </message>
+        <message>
             <source>Choose where images are written for automatic save and copy-file actions</source>
             <translation>Choose where images are written for automatic save and copy-file actions</translation>
         </message>
@@ -5208,10 +5212,6 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>Show the border on new pinned windows</translation>
-        </message>
-        <message>
-            <source>Show the captured mouse cursor by default in new normal screenshots</source>
-            <translation>Show the captured mouse cursor by default in new normal screenshots</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

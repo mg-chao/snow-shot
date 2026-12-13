@@ -2,6 +2,7 @@
 
 #include "snow_shot/platform/physicalcursor.h"
 #include "snow_shot/presentation/screenshotcolorpickerwindow.h"
+#include "snow_shot/presentation/screenshotcursorimagesource.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotselectionlimits.h"
@@ -106,13 +107,14 @@ void ScreenshotColorPickerController::updateAtPhysicalPoint(
         hide();
         return;
     }
+    const auto patch = m_displaySession.cursorVisible ? screenshotDisplayCursor(*display)
+                                                      : ScreenshotCursorPatch{};
+    const auto imagePoint = screenshotCaptureImagePoint(m_geometry, *display, physicalPoint);
     if (!visibleForPoint(m_geometry.canvasPositionForPhysicalPoint(*display, physicalPoint),
                          context)) {
         // Keep color-copy commands current without moving the hidden native popup.
-        m_overlayCoordinator.sampleColorPicker(display->image, display->physicalRect, physicalPoint,
-                                               m_displaySession.cursorVisible ? display->cursorPatch
-                                                                              : QImage{},
-                                               display->cursorPixelRect);
+        m_overlayCoordinator.sampleColorPicker(display->image, display->image.rect(), imagePoint,
+                                               patch);
         m_overlay = overlay;
         return;
     }
@@ -126,10 +128,8 @@ void ScreenshotColorPickerController::updateAtPhysicalPoint(
         context.selectionDisplayUnit, conversion.canvasUsesPoints,
         screenshotMagnifierRelativeDisplayPosition(m_geometry, *display, physicalPoint,
                                                    context.selectionPixels, conversion)};
-    m_overlayCoordinator.updateColorPicker(
-        overlay, display->image, display->physicalRect, physicalPoint, overlayLocalPosition,
-        displayValues, m_displaySession.cursorVisible ? display->cursorPatch : QImage{},
-        display->cursorPixelRect);
+    m_overlayCoordinator.updateColorPicker(overlay, display->image, display->image.rect(),
+                                           imagePoint, overlayLocalPosition, displayValues, patch);
     m_overlay = overlay;
 }
 

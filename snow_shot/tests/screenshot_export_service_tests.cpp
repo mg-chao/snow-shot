@@ -1098,7 +1098,16 @@ void compactionAcrossMixedDpiSources() {
         display.imageSourceCanvasRect = display.physicalRect;
         display.image = patternedImage(QSize(40, 30) * (i + 1), 7 + i);
         display.screen = QGuiApplication::primaryScreen();
-        sources.append({display.image, display.imageSourceCanvasRect});
+        QImage expected = display.image;
+        if (i == 0) {
+            display.cursorPixelRect = QRect(12, 12, 4, 4);
+            display.cursorPatch = display.image.copy(display.cursorPixelRect);
+            display.cursorPatch.setPixelColor(1, 1, Qt::black);
+            display.image.setPixelColor(13, 13, Qt::white);
+            expected.setPixelColor(13, 13, Qt::black);
+            displays.cursorVisible = true;
+        }
+        sources.append({expected, display.imageSourceCanvasRect});
         displays.appendDisplay(std::move(display));
     }
     ScreenshotGeometryMapper geometry;

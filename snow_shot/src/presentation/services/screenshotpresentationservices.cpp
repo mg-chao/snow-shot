@@ -1,7 +1,7 @@
 #include "snow_shot/presentation/screenshotpresentationservices.h"
 
 #include "../capture/screenshotcaptureperfinstrumentation.h"
-#include "snow_shot/presentation/screenshotcapturepixels.h"
+#include "snow_shot/presentation/screenshotcursorimagesource.h"
 #include "snow_shot/presentation/screenshotcapturestate.h"
 #include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_shot/presentation/screenshotcolorpickercontroller.h"
@@ -142,12 +142,10 @@ QColor guideCaptureColor(const CapturedDisplayModel& display, const QPoint& imag
     if (!display.image.rect().contains(imagePoint)) {
         return {};
     }
-    const bool usePatch =
-        cursorVisible && screenshotCaptureCursorPatchFits(display.image, display.cursorPatch,
-                                                          display.cursorPixelRect);
-    const auto pixel = usePatch ? screenshotCapturePixelAt(display.image, display.cursorPatch,
-                                                           display.cursorPixelRect, imagePoint)
-                                : screenshotCapturePixelAt(display.image, imagePoint);
+    const auto cursor = screenshotDisplayCursor(display);
+    const auto pixel = cursorVisible && cursor.fits(display.image)
+                           ? cursor.sample(display.image, imagePoint)
+                           : screenshotCapturePixelAt(display.image, imagePoint);
     return QColor(pixel.red, pixel.green, pixel.blue);
 }
 } // namespace
@@ -880,12 +878,11 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
                 }
             }
             if (sample.display) {
-                // The picker also clamps captures whose image and physical extents differ.
-                const QRect& rect = sample.display->physicalRect;
                 const QImage& image = sample.display->image;
-                if (!rect.isEmpty() && !image.isNull()) {
-                    const QPoint clamped =
-                        screenshotClampedCaptureImagePoint(image, sample.physical - rect.topLeft());
+                if (!sample.display->physicalRect.isEmpty() && !image.isNull()) {
+                    const QPoint clamped = screenshotClampedCaptureImagePoint(
+                        image,
+                        screenshotCaptureImagePoint(geometry, *sample.display, sample.physical));
                     cursorColor = adaptiveScreenshotGuideColor(
                         cursorColor,
                         guideCaptureColor(*sample.display, clamped, session.cursorVisible));
@@ -907,9 +904,12 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
         }
         if (monitorColor.alpha() > 0 && owner && display && !display->physicalRect.isEmpty()) {
             const QRect& physicalRect = display->physicalRect;
-            const QPoint center(physicalRect.width() / 2, physicalRect.height() / 2);
+            const QPoint center = physicalRect.topLeft() +
+                                  QPoint(physicalRect.width() / 2, physicalRect.height() / 2);
             monitorColor = adaptiveScreenshotGuideColor(
-                monitorColor, guideCaptureColor(*display, center, session.cursorVisible));
+                monitorColor,
+                guideCaptureColor(*display, screenshotCaptureImagePoint(geometry, *display, center),
+                                  session.cursorVisible));
         }
     }
     m_context.overlayCoordinator.updateGuideLines(m_context.displaySession, owner, localPosition,

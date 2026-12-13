@@ -54,8 +54,6 @@ struct Begin {
     #[serde(default)]
     monitor_id: Option<String>,
     #[serde(default)]
-    capture_cursor: Option<bool>,
-    #[serde(default)]
     smart_selection: Option<bool>,
     #[serde(default)]
     idempotency_key: Option<String>,
@@ -223,8 +221,6 @@ enum DirectOutput {
 struct Direct {
     target: DirectTarget,
     output: DirectOutput,
-    #[serde(default)]
-    capture_cursor: Option<bool>,
     #[serde(default)]
     idempotency_key: Option<String>,
     #[serde(default)]

@@ -88,10 +88,23 @@ inline bool paintCapture(QImage& image, const QPoint& imageOrigin,
                         layer.canvasRect.height(),
                     intersection.width() * layer.image.width() / layer.canvasRect.width(),
                     intersection.height() * layer.image.height() / layer.canvasRect.height());
-                const QRectF to(destination.x() + (intersection.x() - source.x()) / sx,
-                                destination.y() + (intersection.y() - source.y()) / sy,
-                                intersection.width() / sx, intersection.height() / sy);
-                painter.drawImage(to, layer.image, from);
+                const auto toPixels = [&](const QRectF& rect) {
+                    return QRectF(destination.x() + (rect.x() - source.x()) / sx,
+                                  destination.y() + (rect.y() - source.y()) / sy, rect.width() / sx,
+                                  rect.height() / sy);
+                };
+                if (!layer.coverage.isEmpty()) {
+                    // Keep the full sampling transform, including any guard pixels,
+                    // while restricting the layer to its share of the capture.
+                    const auto clip = layer.coverage.intersected(intersection);
+                    if (clip.isEmpty())
+                        continue;
+                    painter.save();
+                    painter.setClipRect(toPixels(clip), Qt::IntersectClip);
+                }
+                painter.drawImage(toPixels(intersection), layer.image, from);
+                if (!layer.coverage.isEmpty())
+                    painter.restore();
             }
         }
     }

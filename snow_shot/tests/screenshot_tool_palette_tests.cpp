@@ -22566,7 +22566,7 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
                          ++hideChanges;
                          selectionToolbarHidden = hidden;
                      });
-    const bool savedDefault = snow_shot::storage::ScreenshotSettings().showCursor();
+    const auto savedDefault = snow_shot::storage::ScreenshotSettings().cursorScenarios();
     palette.setCursorAvailable(false);
     cursor->click();
     require(!cursor->isEnabled() && cursorChanges == 0 &&
@@ -22575,7 +22575,7 @@ void moveToolExposesCaptureCursorAndRecaptureOptions() {
             "unavailable cursor data must disable its action with an explanation");
     palette.setCursorAvailable(true);
     cursor->click();
-    require(snow_shot::storage::ScreenshotSettings().showCursor() == savedDefault,
+    require(snow_shot::storage::ScreenshotSettings().cursorScenarios() == savedDefault,
             "session visibility actions must preserve the saved default");
     require(cursorChanges == 1 && palette.cursorVisible(),
             "Show Cursor clicks must update session state and emit one visibility command");

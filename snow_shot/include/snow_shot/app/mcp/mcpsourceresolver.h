@@ -17,7 +17,7 @@ class McpSourceResolver final : public QObject {
     using Source = McpDocumentService::Source;
     using Completion = McpDocumentService::Ports::SourceCompletion;
     using Budget = McpDocumentService::Ports::SourceBudget;
-    using CaptureCompletion = std::function<void(QImage, QJsonObject, QString)>;
+    using CaptureCompletion = std::function<void(ScreenshotCaptureImage, QJsonObject, QString)>;
     struct LivePin {
         storage::PinnedWindowRecord record;
         ScreenshotRecognitionResults recognition;

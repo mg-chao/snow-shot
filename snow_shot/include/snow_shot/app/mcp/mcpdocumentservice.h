@@ -2,6 +2,7 @@
 
 #include "snow_shot/app/mcp/screenshotmcpserver.h"
 #include "snow_shot/presentation/screenshotselectionparams.h"
+#include "snow_shot/presentation/screenshotcursorpatch.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotrecognitionresults.h"
@@ -33,9 +34,15 @@ class McpDocumentService final : public QObject {
         virtual Cancel publishMimeData(QObject* receiver, std::unique_ptr<QMimeData> data,
                                        Completion completion) = 0;
     };
+    struct Image {
+        QImage image;
+        QRectF canvasRect;
+        ScreenshotCursorPatch cursor{};
+    };
     struct Source {
         QImage image;
-        QList<CanvasExportSource> images;
+        QList<Image> images;
+        bool cursorVisible = false;
         QRectF canvasBounds;
         QByteArray documentSession;
         QByteArray documentHistory;

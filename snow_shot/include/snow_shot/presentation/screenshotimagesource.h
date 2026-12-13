@@ -23,6 +23,13 @@ struct ScreenshotImageLayer {
     QRectF destinationCanvasRect;
     // Visual overlays such as the captured cursor are not reconstruction donors.
     bool smartEraseSource = true;
+    // A replacement layer carries the original, unclipped reconstruction donor once.
+    QImage cleanImage{};
+    QRectF cleanCanvasRect{};
+
+    [[nodiscard]] QRectF coverage() const {
+        return destinationCanvasRect == imageCanvasRect ? QRectF{} : destinationCanvasRect;
+    }
 
     [[nodiscard]] bool isValid() const {
         return !image.isNull() && imageCanvasRect.isValid() && !imageCanvasRect.isEmpty() &&

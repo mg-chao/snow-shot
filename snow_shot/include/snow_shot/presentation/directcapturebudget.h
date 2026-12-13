@@ -5,11 +5,25 @@
 #include <cmath>
 
 namespace snow_shot::presentation {
+// Exports can stream rows. Pins and flat callers need a complete raster. Documents
+// must keep the cursor available for later edits, even when initially hidden.
+enum class DirectCaptureOutput { Export, Image, EditableDocument };
+
+[[nodiscard]] inline bool validDirectCaptureScale(double scale) {
+    return std::isfinite(scale) && scale >= 0.1 && scale <= 4.0;
+}
+
+[[nodiscard]] inline QSize directCaptureScaledSize(QSize size, double scale) {
+    return {qMax(1, qRound(size.width() * scale)), qMax(1, qRound(size.height() * scale))};
+}
+
 // Native preparation supplies the actual raster shape before allocating it.
-// Keep the document source policy's 64 MP cap and eight bytes per pixel budget,
-// including the simultaneously owned scaled output when scaling is requested.
-[[nodiscard]] inline qint64 directCapturePeakRasterBytes(QSize size, double scale) {
-    if (!std::isfinite(scale) || scale < 0.1 || scale > 4.0)
+// Check both extents against the document source limit. Only flat images hold
+// the native and scaled rasters at the same time during acquisition.
+[[nodiscard]] inline qint64
+directCapturePeakRasterBytes(QSize size, double scale,
+                             DirectCaptureOutput output = DirectCaptureOutput::Image) {
+    if (!validDirectCaptureScale(scale))
         return -1;
     const auto rasterBytes = [](QSize size) -> qint64 {
         const qint64 pixels = static_cast<qint64>(size.width()) * size.height();
@@ -18,10 +32,12 @@ namespace snow_shot::presentation {
     const auto native = rasterBytes(size);
     if (native < 0)
         return -1;
-    const auto output =
+    const auto scaled =
         scale == 1.0
             ? 0
             : rasterBytes(QSize(qCeil(size.width() * scale), qCeil(size.height() * scale)));
-    return output < 0 ? -1 : native + output;
+    if (scaled < 0)
+        return -1;
+    return output == DirectCaptureOutput::Image ? native + scaled : native;
 }
 } // namespace snow_shot::presentation

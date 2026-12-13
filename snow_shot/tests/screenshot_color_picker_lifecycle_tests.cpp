@@ -1852,6 +1852,24 @@ void hiddenPickerSamplesWithoutPreparingPresentation() {
     require(counters.ownerChanges == 1 && picker->parentWidget() == &second,
             "revealing a hidden sample must attach the visible owner once");
     require(picker->isVisible(), "revealing a hidden sample must show the picker");
+
+    auto& scaled = displays.displayAt(1);
+    scaled.imageSourceCanvasRect = QRect(84, 2, 40, 30);
+    scaled.cursorPixelRect = QRect(31, 35, 3, 3);
+    scaled.image.setPixelColor(32, 36, Qt::red);
+    context.selectionDisplayUnit = ScreenshotSelectionDisplayUnit::PhysicalPixels;
+    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysHide);
+    controller.updateAtPhysicalPoint(QPoint(100, 20), context, &scaled);
+    require(picker->isHidden() && controller.copyColorToClipboard(context) &&
+                QApplication::clipboard()->text() == QStringLiteral("FF0000"),
+            "hidden sampling must map the offset canvas to native image pixels");
+    displays.cursorVisible = true;
+    controller.setDisplayMode(ScreenshotColorPickerDisplayMode::AlwaysShow);
+    controller.updateAtPhysicalPoint(QPoint(100, 20), context, &scaled);
+    require(picker->isVisible() && picker->currentColorText() == QStringLiteral("00FF00") &&
+                picker->currentPositionText().simplified() == QStringLiteral("X: 100 Y: 20"),
+            "the magnifier must sample the scaled cursor and retain desktop coordinates");
+
     controller.setDisplayMode(ScreenshotColorPickerDisplayMode::HideOutsideSelection);
     context.intelligentSelecting = false;
     context.manualSelecting = true;

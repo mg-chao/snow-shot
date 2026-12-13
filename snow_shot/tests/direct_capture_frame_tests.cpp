@@ -28,12 +28,19 @@ extern "C" void snow_capture_frame_lease_release(SnowCaptureFrameLease* lease) {
 
 int main() {
     using namespace snow_shot::presentation::capture;
+    using snow_shot::presentation::DirectCaptureOutput;
     using snow_shot::presentation::directCapturePeakRasterBytes;
     require(directCapturePeakRasterBytes(QSize(3840, 2160), 1.0) == qint64{3840} * 2160 * 8,
             "unscaled direct capture budgets the prepared target without an output duplicate");
     require(directCapturePeakRasterBytes(QSize(4000, 1000), 0.5) ==
                 qint64{4000} * 1000 * 8 + qint64{2000} * 500 * 8,
             "scaled direct capture reserves both native and output rasters");
+    require(directCapturePeakRasterBytes(QSize(4000, 1000), 0.5,
+                                         DirectCaptureOutput::EditableDocument) ==
+                    qint64{4000} * 1000 * 8 &&
+                directCapturePeakRasterBytes(QSize(4001, 4000), 2.0,
+                                             DirectCaptureOutput::EditableDocument) < 0,
+            "editable captures reserve only native pixels and still enforce the canvas limit");
     require(directCapturePeakRasterBytes(QSize(3, 5), 0.5) == (qint64{15} + 6) * 8,
             "scaled target budgets round each output extent upward");
     require(directCapturePeakRasterBytes(QSize(8000, 8000), 1.0) == 64000000LL * 8 &&

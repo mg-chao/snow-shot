@@ -1856,12 +1856,26 @@ SettingsItemDefinition screenshotRestoreOriginalScreenColorsItem() {
 #endif
 
 SettingsItemDefinition screenshotShowCursorItem() {
-    return switchItem(
+    SettingsMultiSelectDefinition payload;
+    payload.binding = SettingsMultiSelectBinding::ScreenshotShowCursor;
+    payload.placeholder = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Select scenarios"));
+    payload.options = {
+        {QStringLiteral("normal_screenshot"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Normal screenshot"))},
+        {QStringLiteral("current_monitor"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Current monitor"))},
+        {QStringLiteral("focused_window"),
+         settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Focused window"))},
+    };
+    return {
         QStringLiteral("screenshot.capture-cursor"),
-        QT_TRANSLATE_NOOP("SettingsCatalog", "Show cursor"),
-        QT_TRANSLATE_NOOP("SettingsCatalog",
-                          "Show the captured mouse cursor by default in new normal screenshots"),
-        QStringLiteral("screenshot/capture_cursor"), SettingsSwitchBinding::ScreenshotShowCursor);
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Show cursor")),
+        settingsText(QT_TRANSLATE_NOOP("SettingsCatalog",
+                                       "Choose when to show the captured mouse cursor by default")),
+        {},
+        QStringLiteral("screenshot/capture_cursor"),
+        std::move(payload),
+    };
 }
 
 SettingsItemDefinition screenshotCaptureUiInScrollingScreenshotItem() {
@@ -6862,9 +6876,6 @@ QStringList SettingsCatalog::validationErrors() const {
                     case SettingsSwitchBinding::ScreenshotQuickSelectionModification:
                         expectedKey = QStringLiteral("screenshot/quick_selection_modification");
                         break;
-                    case SettingsSwitchBinding::ScreenshotShowCursor:
-                        expectedKey = QStringLiteral("screenshot/capture_cursor");
-                        break;
                     case SettingsSwitchBinding::ScreenshotCaptureUiInScrollingScreenshot:
                         expectedKey =
                             QStringLiteral("screenshot/capture_ui_in_scrolling_screenshot");
@@ -7051,6 +7062,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsMultiSelectBinding::SilentExecutionExcludedActions:
                         expectedKey = QStringLiteral("silent_execution/excluded_actions");
+                        break;
+                    case SettingsMultiSelectBinding::ScreenshotShowCursor:
+                        expectedKey = QStringLiteral("screenshot/capture_cursor");
                         break;
                     case SettingsMultiSelectBinding::ScreenshotShutterSoundNotification:
                         expectedKey = QStringLiteral("screenshot/shutter_sound_notification");
