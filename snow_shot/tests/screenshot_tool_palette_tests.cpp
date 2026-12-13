@@ -13759,21 +13759,26 @@ void magnifierControlsPatchIndependentProperties() {
                     palette.creationStyleDefaults().magnifier.sharpMagnification == enabled,
                 "sharp magnification changes only lens sampling and remembers the choice");
     }
-    for (auto shape : {SnowCanvasRectangleShape::Ellipse, SnowCanvasRectangleShape::Diamond,
-                       SnowCanvasRectangleShape::Rectangle}) {
-        shapes()->button(static_cast<int>(shape))->click();
-        require(emitted.shape == shape && properties == SnowCanvasMagnifierStylePropertyShape,
-                "magnifier shape choices must patch only shape");
-        require(radius()->isHidden() == (shape == SnowCanvasRectangleShape::Ellipse),
-                "magnifier radius editing applies to rectangle and diamond lenses");
-        verifyLayout();
-    }
     const auto wheel = [&](QWidget* control, int delta) {
         const QPoint point = control->rect().center();
         QWheelEvent event(QPointF(point), control->mapToGlobal(point), QPoint(), QPoint(0, delta),
                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
         return palette.handleToolbarWheel(&event) && event.isAccepted();
     };
+    for (auto shape : {SnowCanvasRectangleShape::Ellipse, SnowCanvasRectangleShape::Diamond,
+                       SnowCanvasRectangleShape::Rectangle}) {
+        shapes()->button(static_cast<int>(shape))->click();
+        require(emitted.shape == shape && properties == SnowCanvasMagnifierStylePropertyShape,
+                "magnifier shape choices must patch only shape");
+        const bool ellipse = shape == SnowCanvasRectangleShape::Ellipse;
+        require(radius()->isVisible() && radius()->isEnabled() == !ellipse,
+                "magnifier radius must stay visible and be disabled only for ellipses");
+        if (ellipse) {
+            require(!wheel(radius(), 120) && emitted.cornerRadii == initial.cornerRadii,
+                    "disabled magnifier radius must ignore wheel input");
+        }
+        verifyLayout();
+    }
     for (auto connection :
          {SnowCanvasMagnifierConnectionType::None, SnowCanvasMagnifierConnectionType::LeaderLine,
           SnowCanvasMagnifierConnectionType::Gradient}) {
@@ -13914,6 +13919,7 @@ void magnifierControlsPatchIndependentProperties() {
     selected.source = SnowCanvasStyleToolbarSource::SelectedMagnifier;
     selected.selectedElementCount = 2;
     selected.magnifierStyle = remembered;
+    selected.magnifierStyle.shape = SnowCanvasRectangleShape::Ellipse;
     selected.magnifierStyle.factor = 3;
     selected.magnifierStyleMixed =
         SnowCanvasMagnifierStylePropertyShape | SnowCanvasMagnifierStylePropertyFactor |
@@ -13938,8 +13944,9 @@ void magnifierControlsPatchIndependentProperties() {
                 shapes()->checkedId() == -1 &&
                 palette.creationStyleDefaults().magnifier == remembered,
             "a selected factor edit remembers its factor and preserves the other mixed properties");
-    require(radius()->valueText() == QStringLiteral("-"),
-            "mixed magnifier corner values must be shown in the control");
+    require(radius()->isVisible() && radius()->isEnabled() &&
+                radius()->valueText() == QStringLiteral("-"),
+            "mixed magnifier shapes must keep the radius editable and show mixed values");
     radius()->click();
     require(!creationDefaults && radius()->valueText() == QStringLiteral("6") &&
                 emitted.cornerRadii == SnowCanvasCornerRadii{6, 6, 6, 6} &&
@@ -14593,6 +14600,40 @@ void bracketSettingsAndIcons() {
             "choosing a symbol sends only its type");
     require(separator->isVisible() && size->isVisible() && size->value() == 24,
             "Check Mark starts at 24 px");
+    auto* strokeGroup = rowWidgets.at(rowWidgets.size() - 3);
+    auto* sizeGroup = size->parentWidget();
+    const auto checkSeparator = [&](bool showSize, int gap) {
+        require(separator->isVisible() == showSize && size->isVisible() == showSize,
+                "the symbol separator and size controls must switch together");
+        if (showSize) {
+            require(separator->x() - strokeGroup->geometry().right() - 1 == gap &&
+                        sizeGroup->x() - separator->geometry().right() - 1 == gap,
+                    "switching symbols must restore both standard separator gaps");
+            require(size->width() == size->height() &&
+                        sizeGroup->geometry().right() + 1 == row->width(),
+                    "switching symbols must preserve the square size button and fit the row");
+        } else {
+            require(strokeGroup->geometry().right() + 1 == row->width(),
+                    "switching to Bracket must remove both separator gaps");
+        }
+    };
+    for (const qreal scale : {1.0, 1.25, 1.5, 2.0, 1.0}) {
+        palette.setPhysicalScale(scale);
+        QCoreApplication::processEvents();
+        const int gap = qRound(12 * scale);
+        for (auto type : {SnowCanvasSymbolType::Cross, SnowCanvasSymbolType::Bracket,
+                          SnowCanvasSymbolType::CheckMark, SnowCanvasSymbolType::Bracket,
+                          SnowCanvasSymbolType::Cross, SnowCanvasSymbolType::CheckMark}) {
+            types->button(static_cast<int>(type))->click();
+            const bool showSize = type != SnowCanvasSymbolType::Bracket;
+            checkSeparator(showSize, gap);
+            QCoreApplication::processEvents();
+            checkSeparator(showSize, gap);
+        }
+        if (const auto path = qEnvironmentVariable("SNOW_SYMBOL_SIZE_PREVIEW");
+            !path.isEmpty() && scale == 1.5)
+            require(palette.stylePanel()->grab().save(path), "save symbol width toolbar preview");
+    }
     auto* sizePopup = popoverForTrigger(size);
     require(sizePopup, "symbol size offers the numeric slider");
     sizePopup->show();

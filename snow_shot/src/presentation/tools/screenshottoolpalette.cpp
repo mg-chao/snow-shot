@@ -4100,7 +4100,8 @@ void ScreenshotToolPalette::addMainToolbarSeparator() {
     }
 }
 
-QSpacerItem* ScreenshotToolPalette::addStyleToolbarSpacing(QBoxLayout* layout, int baseSpacing) {
+QSpacerItem* ScreenshotToolPalette::addStyleToolbarSpacing(QBoxLayout* layout, int baseSpacing,
+                                                           QWidget* separator) {
     if (layout == nullptr) {
         return nullptr;
     }
@@ -4108,8 +4109,17 @@ QSpacerItem* ScreenshotToolPalette::addStyleToolbarSpacing(QBoxLayout* layout, i
     auto* spacer =
         new QSpacerItem(scaledMetric(baseSpacing), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
     layout->addSpacerItem(spacer);
-    m_styleSpacingItems.push_back(SpacingItem{spacer, layout->parentWidget(), baseSpacing});
+    m_styleSpacingItems.push_back(
+        SpacingItem{spacer, layout->parentWidget(), baseSpacing, true, separator});
     return spacer;
+}
+
+QFrame* ScreenshotToolPalette::addStyleToolbarGroupSeparator(QBoxLayout* layout) {
+    auto* separator = createStyleToolbarSeparator(layout->parentWidget());
+    addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING, separator);
+    layout->addWidget(separator);
+    addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING, separator);
+    return separator;
 }
 
 QSpacerItem* ScreenshotToolPalette::insertStyleToolbarSpacing(QBoxLayout* layout, int index,
@@ -4136,8 +4146,8 @@ void ScreenshotToolPalette::setStyleToolbarSpacingVisible(QSpacerItem* spacer, b
         }
 
         item.visible = visible;
-        spacer->changeSize(visible ? scaledMetric(item.baseSpacing) : 0, 0, QSizePolicy::Fixed,
-                           QSizePolicy::Minimum);
+        spacer->changeSize(item.isVisible() ? scaledMetric(item.baseSpacing) : 0, 0,
+                           QSizePolicy::Fixed, QSizePolicy::Minimum);
         if (m_rectangleStyleControlsWidget != nullptr) {
             if (QLayout* layout = m_rectangleStyleControlsWidget->layout()) {
                 layout->invalidate();
@@ -4345,7 +4355,7 @@ void ScreenshotToolPalette::applyScaledToolbarMetrics() {
         const bool exportSettingsSpacing =
             item.owner != nullptr && item.owner == m_recordExportSettingsPanel;
         if (item.item != nullptr && (selectionSpacing || exportSettingsSpacing)) {
-            item.item->changeSize(item.visible ? scaledMetric(item.baseSpacing) : 0, 0,
+            item.item->changeSize(item.isVisible() ? scaledMetric(item.baseSpacing) : 0, 0,
                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
         }
     }
@@ -4410,7 +4420,7 @@ void ScreenshotToolPalette::applyStyleMetricsForScope(QWidget* scope) {
     for (const SpacingItem& item : std::as_const(m_styleSpacingItems)) {
         if (item.item != nullptr && item.owner != nullptr &&
             (item.owner == scope || scope->isAncestorOf(item.owner))) {
-            item.item->changeSize(item.visible ? scaledMetric(item.baseSpacing) : 0, 0,
+            item.item->changeSize(item.isVisible() ? scaledMetric(item.baseSpacing) : 0, 0,
                                   QSizePolicy::Fixed, QSizePolicy::Minimum);
         }
     }
@@ -4537,7 +4547,7 @@ void ScreenshotToolPalette::applyCumulativeStyleLayoutMetrics(QWidget* scope) {
                                  [&segment](const SpacingItem& candidate) {
                                      return candidate.item == segment.spacer;
                                  });
-                active = spacing == m_styleSpacingItems.cend() || spacing->visible;
+                active = spacing == m_styleSpacingItems.cend() || spacing->isVisible();
             }
             activeSegments.append(active && segment.referenceWidth > 0);
         }
@@ -7516,9 +7526,7 @@ ScreenshotToolPalette::createFilterEditor(const FilterEditorConfig& config) {
         m_styleControlLayouts.push_back(layout);
     };
     host.addGroupSeparator = [this](QBoxLayout* layout) {
-        addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
-        layout->addWidget(createStyleToolbarSeparator(layout->parentWidget()));
-        addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
+        return addStyleToolbarGroupSeparator(layout);
     };
     host.addGroupSpacing = [this](QBoxLayout* layout) {
         return addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
@@ -9322,11 +9330,13 @@ void ScreenshotToolPalette::openCreateDrawTemplateModal() {
     }
     alert->hide();
 
+    adqt::widgets::AdModalService::Request modalOptions{};
+    modalOptions.windowModality = m_options.dialogModality;
     auto* modal = snow_shot::presentation::modal_window::create(
         m_drawTemplateSelect,
         m_watermarkTemplateModalOwnerWindow != nullptr ? m_watermarkTemplateModalOwnerWindow.data()
                                                        : m_drawTemplateSelect->window(),
-        {.windowModality = m_options.dialogModality});
+        std::move(modalOptions));
     modal->setObjectName(QStringLiteral("screenshotDrawTemplateCreateModal"));
     modal->setPreferredWidth(400);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
@@ -9389,11 +9399,13 @@ void ScreenshotToolPalette::openDeleteDrawTemplateModal(int index) {
     }
     const QJsonObject target = m_drawTemplateRecords.at(index).toObject();
     m_deleteDrawTemplateName = target.value(QStringLiteral("name")).toString();
+    adqt::widgets::AdModalService::Request modalOptions{};
+    modalOptions.windowModality = m_options.dialogModality;
     auto* modal = snow_shot::presentation::modal_window::createConfirmation(
         m_drawTemplateSelect,
         m_watermarkTemplateModalOwnerWindow != nullptr ? m_watermarkTemplateModalOwnerWindow.data()
                                                        : m_drawTemplateSelect->window(),
-        {.windowModality = m_options.dialogModality});
+        std::move(modalOptions));
     modal->setObjectName(QStringLiteral("screenshotDrawTemplateDeleteModal"));
     modal->setPreferredWidth(400);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
@@ -10496,9 +10508,7 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
             m_styleControlLayouts.push_back(layout);
         };
         host.addGroupSeparator = [this](QBoxLayout* layout) {
-            addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
-            layout->addWidget(createStyleToolbarSeparator(layout->parentWidget()));
-            addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
+            return addStyleToolbarGroupSeparator(layout);
         };
         host.addItemSpacing = [this](QBoxLayout* layout) {
             addStyleToolbarSpacing(layout, STYLE_ITEM_SPACING);
