@@ -15639,6 +15639,135 @@ void distanceActualValueUpdatesTheCanvasAndUndo() {
             "one undo restores the style while preserving the committed value");
 }
 
+void outlineTriggersPreviewToolColors() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showTextTool = true;
+    auto& styles = options.styleDefaults;
+    styles.text.color = QColor(12, 71, 143);
+    styles.text.stroke = QColor(215, 80, 13);
+    styles.text.fill = QColor(143, 25, 183);
+    styles.arrow.stroke = QColor(15, 159, 55);
+    styles.arrow.arrowOutlineColor = QColor(211, 46, 120);
+    styles.rectangleHighlight.fill = QColor(193, 152, 22);
+    styles.rectangleHighlight.stroke = QColor(37, 52, 207);
+    ScreenshotToolPalette palette(options);
+
+    struct PreviewCase {
+        Tool tool;
+        const char* colorName;
+        const char* outlineName;
+        QColor fill;
+        QColor outline;
+    };
+    const PreviewCase cases[]{
+        {Tool::Text, "Text color", "Text outline width", styles.text.color, styles.text.stroke},
+        {Tool::Arrow, "Arrow color", "Arrow outline width", styles.arrow.stroke,
+         styles.arrow.arrowOutlineColor},
+        {Tool::RectangleHighlight, "Highlight color", "Highlight outline width",
+         styles.rectangleHighlight.fill, styles.rectangleHighlight.stroke},
+    };
+    for (const auto& test : cases) {
+        palette.setActiveTool(test.tool);
+        auto* color = colorPickerWithAccessibleName(palette, test.colorName);
+        auto* outline = colorPickerWithAccessibleName(palette, test.outlineName);
+        require(color && outline && outline->triggerContent(),
+                "outline preview needs both pickers");
+        const auto check = [&](const QColor& fill, const QColor& edge) {
+            const QImage image = renderButton(*outline->triggerContent());
+            const auto pixel = [&](qreal x, qreal y) {
+                return image.pixelColor(qFloor(image.width() / 2.0 + x * palette.physicalScale()),
+                                        qFloor(image.height() / 2.0 + y * palette.physicalScale()));
+            };
+            require(pixel(-5, -5) == fill && pixel(5, -5) == fill && pixel(0, 5) == fill,
+                    "the T crossbar and stem use the tool color");
+            require(pixel(0, -8) == edge && pixel(0, 7) == edge && pixel(2.5, 5) == edge &&
+                        pixel(-2.5, 5) == edge,
+                    "the T crossbar and stem have the configured outline");
+            const QColor background = pixel(6, 5);
+            require(pixel(0, -9) == background && pixel(0, 8) == background &&
+                        pixel(5, -1) == background && pixel(-3.5, 5) == background,
+                    "the compact T leaves space above and below the glyph and beside its stem");
+        };
+        for (qreal scale : {1.0, 1.5, 2.0}) {
+            palette.setPhysicalScale(scale);
+            check(test.fill, test.outline);
+        }
+        const QColor newFill(37, 134, 150);
+        const QColor newOutline(185, 37, 28);
+        color->commitValue(adqt::widgets::AdColorValue::solid(newFill));
+        check(newFill, test.outline);
+        outline->commitValue(adqt::widgets::AdColorValue::solid(newOutline));
+        check(newFill, newOutline);
+        palette.setActiveTool(Tool::Shape);
+        palette.setActiveTool(test.tool);
+        outline = colorPickerWithAccessibleName(palette, test.outlineName);
+        require(outline && outline->triggerContent(), "switching back restores the outline picker");
+        check(newFill, newOutline);
+    }
+}
+
+void textOutlinePreviewTracksSelection() {
+    ScreenshotToolPalette palette(ScreenshotToolPalette::Options{});
+    palette.setActiveTool(ScreenshotToolPalette::Tool::Text);
+    // Sample the outer edge clear of the antialiased fill, even with a transparent outline.
+    constexpr int scale = 2;
+    palette.setPhysicalScale(scale);
+    SnowCanvasStyleToolbarState selected;
+    selected.source = SnowCanvasStyleToolbarSource::SelectedText;
+    selected.textStyle.color = QColor(12, 71, 143);
+    selected.textStyle.stroke = QColor(215, 80, 13);
+    palette.setStyleToolbarState(selected);
+    auto* picker = colorPickerWithAccessibleName(palette, "Text outline width");
+    require(picker && picker->triggerContent(), "selected text has an outline preview");
+    QWidget& trigger = *picker->triggerContent();
+    const QImage initial = renderButton(trigger);
+    for (int width : {0, 2, 72}) {
+        selected.textStyle.strokeWidth = width;
+        palette.setStyleToolbarState(selected);
+        require(renderButton(trigger) == initial &&
+                    trigger.accessibleDescription() == QStringLiteral("%1px").arg(width),
+                "width changes only the accessible value of the T preview");
+    }
+    selected.textStyle.fill = QColor(53, 87, 109);
+    palette.setStyleToolbarState(selected);
+    require(renderButton(trigger) == initial, "text background does not color the T");
+    selected.textStyle.color = QColor(66, 127, 103);
+    palette.setStyleToolbarState(selected);
+    const QPoint center = initial.rect().center();
+    const QPoint edge(center.x(), (initial.height() - 16 * scale) / 2);
+    require(renderButton(trigger).pixelColor(center) == selected.textStyle.color,
+            "a selection color change alone refreshes the T fill");
+    selected.textStyleMixed = SnowCanvasTextStyleMixedColor;
+    palette.setStyleToolbarState(selected);
+    const QImage neutral = renderButton(trigger);
+    require(neutral.pixelColor(center) != selected.textStyle.color &&
+                neutral.pixelColor(edge) == selected.textStyle.stroke &&
+                trigger.accessibleDescription() == QStringLiteral("72px"),
+            "mixed text colors keep the uniform outline and use a neutral fill");
+    selected.textStyleMixed = SnowCanvasTextStyleMixedStroke;
+    palette.setStyleToolbarState(selected);
+    require(trigger.accessibleDescription() == QStringLiteral("Mixed") &&
+                renderButton(trigger).pixelColor(edge) != selected.textStyle.stroke,
+            "mixed outlines retain the mixed-value indicator");
+    selected.textStyleMixed = 0;
+    selected.textStyle.stroke = Qt::transparent;
+    palette.setStyleToolbarState(selected);
+    const QImage noOutline = renderButton(trigger);
+    const QColor background = noOutline.pixelColor(center + QPoint(7, 5) * scale);
+    require(noOutline.pixelColor(center) == selected.textStyle.color &&
+                noOutline.pixelColor(edge) == background,
+            "a fully transparent outline leaves only the T fill");
+    selected.textStyle.color.setAlpha(0);
+    selected.textStyle.stroke = QColor(215, 80, 13, 128);
+    palette.setStyleToolbarState(selected);
+    const QImage translucent = renderButton(trigger);
+    require(translucent.pixelColor(center) == background &&
+                translucent.pixelColor(edge) != background &&
+                translucent.pixelColor(edge) != initial.pixelColor(edge),
+            "the T fill and outline respect their independent alpha channels");
+}
+
 void arrowOutlineEditorMatchesTextStroke() {
     auto& language = snow_shot::presentation::LanguageManager::instance();
     require(language.setLanguage(QStringLiteral("en_US")), "outline fixture uses English");
@@ -16525,7 +16654,7 @@ void textStyleControlsExposeAndEmitAllRequestedProperties() {
             "text color pickers should expose the requested alpha behavior");
     require(strokePicker->triggerContent() != nullptr &&
                 strokePicker->triggerContent()->accessibleDescription() == QStringLiteral("0px"),
-            "zero text stroke width should display as 0px");
+            "zero text outline width should remain accessible as 0px");
     require(strokePicker->triggerContent()->cursor().shape() == Qt::SplitVCursor,
             "text stroke-width trigger should use the vertical split cursor");
     strokePicker->setPopupVisible(true);
@@ -23355,6 +23484,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--color-control-styles-only"))) {
+        outlineTriggersPreviewToolColors();
+        textOutlinePreviewTracksSelection();
         colorPresetEditorsPreserveCommandsAcrossRebinding();
         drawingColorsPreserveAlphaAcrossEditsAndToolSwitches();
         translucentColorSwatchesShowCheckerboardUnderlay();
@@ -23571,6 +23702,8 @@ int main(int argc, char** argv) {
     recordingPostProcessingOptionsBindState();
     recordingControlsRemainLaidOutAcrossStateChanges();
     translucentColorSwatchesShowCheckerboardUnderlay();
+    outlineTriggersPreviewToolColors();
+    textOutlinePreviewTracksSelection();
     recordingExportFormatFitsTranslatedTextAtEachScale();
     recordingExportSettingsAndDrawingAvailabilityFollowSessionState();
     dynamicToolbarLabelsUseEveryTranslationCatalog();

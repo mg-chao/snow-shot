@@ -306,11 +306,12 @@ class IconValuePreviewTrigger final : public StylePreviewButton {
 // Only the preview content varies between editors.
 class ColorPickerTrigger final : public ColorSwatchButton {
   public:
-    enum class Preview { Swatch, Stroke, Fill, Width };
+    enum class Preview { Swatch, Stroke, Fill, Outline };
     explicit ColorPickerTrigger(Preview preview, QWidget* parent = nullptr);
 
     void setStrokeStyle(SnowCanvasStrokeStyle style);
     void setStrokeWidth(double width);
+    void setPreviewFillColor(const QColor& color);
     void setMixed(bool mixed);
 
   protected:
@@ -320,6 +321,7 @@ class ColorPickerTrigger final : public ColorSwatchButton {
     void updateAccessibleValue();
     Preview m_preview;
     SnowCanvasStrokeStyle m_strokeStyle = SnowCanvasStrokeStyle::Solid;
+    QColor m_previewFillColor;
     double m_strokeWidth = 2.0;
     bool m_mixed = false;
 };

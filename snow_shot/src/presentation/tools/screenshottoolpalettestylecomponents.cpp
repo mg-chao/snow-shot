@@ -448,9 +448,6 @@ ColorPickerTrigger* createScreenshotToolPaletteColorPickerTrigger(
     auto* trigger = new ColorPickerTrigger(preview, picker);
     configureScreenshotToolPaletteStyleButton(trigger, nullptr, metrics);
     trigger->setSwatchColor(color);
-    if (preview == ColorPickerTrigger::Preview::Width) {
-        trigger->setCursor(Qt::SplitVCursor);
-    }
     configureStylePopupTrigger(trigger, accessibleName);
     picker->setTriggerContent(trigger);
     refreshScreenshotToolPaletteColorPickerMetrics(picker, metrics);
@@ -1255,9 +1252,9 @@ void ScreenshotToolPaletteWidthColorEditor::build(
     m_picker = createScreenshotToolPaletteColorPicker(
         parent, config.accessibleName, initialColor, true, config.observePopup, services, receiver);
 
-    m_trigger = createScreenshotToolPaletteColorPickerTrigger(
-        m_picker, config.accessibleName, initialColor, metrics, ColorPickerTrigger::Preview::Width);
-    m_trigger->setStrokeWidth(initialWidth);
+    m_trigger = createScreenshotToolPaletteColorPickerTrigger(m_picker, config.accessibleName,
+                                                              initialColor, metrics,
+                                                              ColorPickerTrigger::Preview::Outline);
 
     const ScreenshotToolPaletteButtonMetrics popupMetrics = popupButtonMetrics(metrics);
     QObject::connect(m_picker, &adqt::widgets::AdColorPicker::popupOpening, receiver,
@@ -1287,6 +1284,7 @@ void ScreenshotToolPaletteWidthColorEditor::update(double width, const QColor& c
         m_picker->setProperty("mixed", colorMixed);
     }
     if (m_trigger != nullptr) {
+        m_trigger->setSwatchColor(color);
         m_trigger->setStrokeWidth(width);
         m_trigger->setMixed(widthMixed || colorMixed);
     }
@@ -1296,6 +1294,12 @@ void ScreenshotToolPaletteWidthColorEditor::update(double width, const QColor& c
             !widthMixed && qFuzzyCompare(m_widthValues.at(index) + 1.0, width + 1.0));
     }
     m_colorButtons.update(color, colorMixed);
+}
+
+void ScreenshotToolPaletteWidthColorEditor::updatePreviewFill(const QColor& color, bool mixed) {
+    if (m_trigger != nullptr) {
+        m_trigger->setPreviewFillColor(mixed ? QColor{} : color);
+    }
 }
 
 void ScreenshotToolPaletteWidthColorEditor::rebind(

@@ -3548,6 +3548,7 @@ ScreenshotToolPaletteHighlightFamilyResult ScreenshotToolPaletteStyleControls::b
             host.insertGroupSpacing(rectangleLayout, 1);
         }
         registerHighlightEntries();
+        updateHighlightStyleControls();
         result.rectangleControls = rectangleControls;
     }
 
@@ -5108,9 +5109,13 @@ void ScreenshotToolPaletteStyleControls::registerHighlightEntries() {
         {ShapeFillRefresh,
          [this, mixed]() {
              SNOW_SHOT_TOOLBAR_PERF_COUNTER("style.highlight.fill_refresh");
+             const QColor color = m_state.m_highlightStyle.fillColor();
+             const bool colorMixed = mixed(SnowCanvasShapeStylePropertyFillColor);
              if (m_highlightColorEditor != nullptr) {
-                 m_highlightColorEditor->update(m_state.m_highlightStyle.fillColor(),
-                                                mixed(SnowCanvasShapeStylePropertyFillColor));
+                 m_highlightColorEditor->update(color, colorMixed);
+             }
+             if (m_highlightStrokeEditor != nullptr) {
+                 m_highlightStrokeEditor->updatePreviewFill(color, colorMixed);
              }
          }},
         {ShapeStrokeRefresh | ShapeStrokeWidthRefresh,
@@ -5328,14 +5333,17 @@ void ScreenshotToolPaletteStyleControls::registerArrowEntries() {
         {ShapeStrokeRefresh,
          [this, mixed]() {
              SNOW_SHOT_TOOLBAR_PERF_COUNTER("style.arrow.stroke_refresh");
+             const bool colorMixed = mixed(SnowCanvasShapeStylePropertyStrokeColor);
              if (m_arrowStrokeEditor != nullptr) {
                  m_arrowStrokeEditor->update(m_state.m_arrowStyle.stroke,
-                                             m_state.m_arrowStyle.strokeStyle,
-                                             mixed(SnowCanvasShapeStylePropertyStrokeColor),
+                                             m_state.m_arrowStyle.strokeStyle, colorMixed,
                                              mixed(SnowCanvasShapeStylePropertyStrokeStyle));
                  m_arrowStrokeEditor->updateRenderingStyle(
                      m_state.m_arrowStyle.strokeRenderingStyle,
                      mixed(SnowCanvasShapeStylePropertyStrokeRenderingStyle));
+             }
+             if (m_arrowOutlineEditor != nullptr) {
+                 m_arrowOutlineEditor->updatePreviewFill(m_state.m_arrowStyle.stroke, colorMixed);
              }
          }},
         {ShapeArrowTypeRefresh,
@@ -5392,9 +5400,13 @@ void ScreenshotToolPaletteStyleControls::registerTextEntries() {
         {TextColorRefresh,
          [this, mixed]() {
              SNOW_SHOT_TOOLBAR_PERF_COUNTER("style.text.color_refresh");
+             const QColor color = m_state.m_textStyle.textStyle().color;
+             const bool colorMixed = mixed(SnowCanvasTextStyleMixedColor);
              if (m_textColorEditor != nullptr) {
-                 m_textColorEditor->update(m_state.m_textStyle.textStyle().color,
-                                           mixed(SnowCanvasTextStyleMixedColor));
+                 m_textColorEditor->update(color, colorMixed);
+             }
+             if (m_textStrokeEditor != nullptr) {
+                 m_textStrokeEditor->updatePreviewFill(color, colorMixed);
              }
          }},
         {TextFontSizeRefresh,
