@@ -1490,6 +1490,25 @@ void borderFillIconMatchesToolbarGeometry() {
 
 void distanceUnitIconsFollowThemeAtToolbarSizes() {
     namespace icons = snow_shot::presentation::icons::custom::outlined;
+    // The k ascender skews the bounds of km. Measure the visual center of the ink instead.
+    for (const auto& unit : {icons::DistanceUnitMm(), icons::DistanceUnitCm(),
+                             icons::DistanceUnitM(), icons::DistanceUnitKm()}) {
+        for (qreal dpr : {1.0, 1.25, 1.5, 2.0}) {
+            const QImage image = render(unit, QSize(18, 18), dpr).toImage();
+            qreal moment = 0;
+            int ink = 0;
+            for (int y = 0; y < image.height(); ++y) {
+                for (int x = 0; x < image.width(); ++x) {
+                    const int alpha = qAlpha(image.pixel(x, y));
+                    moment += (y + 0.5 - image.height() / 2.0) * alpha;
+                    ink += alpha;
+                }
+            }
+            require(ink > 0 && qAbs(moment) <= ink * image.height() / 128.0,
+                    "inline distance units should be optically centered vertically");
+        }
+    }
+
     const QList<adqt::icons::IconRef> refs{
         icons::DistanceUnitPx(), icons::DistanceUnitPt(), icons::DistanceUnitUm(),
         icons::DistanceUnitMm(), icons::DistanceUnitCm(), icons::DistanceUnitM(),
