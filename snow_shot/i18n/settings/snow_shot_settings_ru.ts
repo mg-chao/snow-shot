@@ -2490,6 +2490,10 @@
             <translation>Выберите, когда воспроизводить звук затвора</translation>
         </message>
         <message>
+            <source>Choose when to show the captured mouse cursor by default</source>
+            <translation>Выберите, когда по умолчанию показывать захваченный курсор мыши</translation>
+        </message>
+        <message>
             <source>Choose where images are written for automatic save and copy-file actions</source>
             <translation>Выберите, куда записывать изображения при автосохранении и копировании файлов</translation>
         </message>
@@ -5208,10 +5212,6 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>Показывать границу у новых закреплённых окон</translation>
-        </message>
-        <message>
-            <source>Show the captured mouse cursor by default in new normal screenshots</source>
-            <translation>Показывать захваченный курсор мыши по умолчанию в новых обычных скриншотах</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

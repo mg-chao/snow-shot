@@ -222,15 +222,9 @@ void ScreenshotOcrController::createSession() {
                     m_filteredCanvasRect, m_context.selection.resultStyle(), true);
                 if (snapshot) {
                     snapshot->layoutCompaction = m_context.selection.exportLayoutCompaction();
-                    if (snapshot->resultStyle.shouldRenderBackground()) {
-                        m_context.displaySession.forEachImageSource(
-                            [&](qsizetype, const CapturedDisplayModel& display) {
-                                for (const auto& layer : screenshotDisplayImageLayers(
-                                         display, m_context.displaySession.cursorVisible))
-                                    snapshot->backgroundSources.append(
-                                        {layer.image, layer.destinationCanvasRect});
-                            });
-                    }
+                    if (snapshot->resultStyle.shouldRenderBackground())
+                        snapshot->backgroundSources = screenshotDisplayExportSources(
+                            m_context.displaySession, snapshot->canvasRect, snapshot->image.size());
                 }
                 return snapshot ? renderScreenshotRecognitionImage(*snapshot) : QImage{};
             },

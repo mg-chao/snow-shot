@@ -145,6 +145,25 @@ pub unsafe extern "C" fn snow_capture_cursor_snapshot_destroy(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn snow_capture_cursor_snapshot_position(
+    snapshot: *const SnowCaptureCursorSnapshotImpl,
+    x: *mut f64,
+    y: *mut f64,
+) -> u8 {
+    let Some((px, py)) = (unsafe { snapshot.as_ref() }).and_then(|s| s.snapshot.position()) else {
+        return 0;
+    };
+    if x.is_null() || y.is_null() {
+        return 0;
+    }
+    unsafe {
+        *x = px;
+        *y = py;
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_capture_screenshot_result_composite_cursor(
     result: *mut SnowCaptureScreenshotResultImpl,
     snapshot: *const SnowCaptureCursorSnapshotImpl,
@@ -214,7 +233,7 @@ pub struct SnowCaptureFrameInfo {
     pub rgba_len: usize,
 }
 
-/// Produces an immutable, display-local replacement patch without changing the desktop frame.
+/// Returns final replacement pixels for a display or the independent focused window.
 /// A successful hidden/out-of-frame observation returns a null lease.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn snow_capture_screenshot_result_cursor_patch(
@@ -224,24 +243,29 @@ pub unsafe extern "C" fn snow_capture_screenshot_result_cursor_patch(
     out_info: *mut SnowCaptureFrameInfo,
     out_lease: *mut *mut SnowCaptureFrameLeaseImpl,
 ) -> u8 {
+    let target = unsafe { result.as_ref() }.and_then(|result| {
+        if index == usize::MAX {
+            result
+                .focused_window
+                .as_ref()
+                .map(|w| (w.frame.as_ref(), w.x, w.y))
+        } else {
+            result
+                .frames
+                .get(index)
+                .map(|d| (d.frame.as_ref(), d.entry.x, d.entry.y))
+        }
+    });
     if out_info.is_null() || out_lease.is_null() {
         set_last_error("cursor patch outputs must not be null");
         return 0;
     }
-    unsafe {
-        *out_lease = ptr::null_mut();
-    }
-    let (Some(display), Some(snapshot)) = (
-        (unsafe { result.as_ref() }).and_then(|r| r.frames.get(index)),
-        unsafe { snapshot.as_ref() },
-    ) else {
-        set_last_error("cursor patch display or snapshot is unavailable");
+    unsafe { *out_lease = ptr::null_mut() };
+    let (Some((frame, x, y)), Some(snapshot)) = (target, unsafe { snapshot.as_ref() }) else {
+        set_last_error("cursor patch target or snapshot is unavailable");
         return 0;
     };
-    let Some(patch) = snapshot
-        .snapshot
-        .patch(&display.frame, display.entry.x, display.entry.y)
-    else {
+    let Some(patch) = snapshot.snapshot.patch(frame, x, y) else {
         clear_last_error();
         return 1;
     };
@@ -2966,7 +2990,7 @@ mod tests {
                         2,
                         1,
                         CursorCompositionMode::AlphaBlend,
-                        vec![255, 0, 0, 255, 20, 40, 60, 255],
+                        vec![255, 0, 0, 128, 20, 40, 60, 255],
                     )),
                 })
                 .unwrap(),
@@ -2985,8 +3009,64 @@ mod tests {
             );
             assert!(!lease.is_null());
             assert_eq!((&*result).frames[0].frame.as_bytes(), &[7; 16]);
+            let (mut x, mut y) = (0.0, 0.0);
+            assert_eq!(
+                snow_capture_cursor_snapshot_position(snapshot, &mut x, &mut y),
+                1
+            );
+            assert_eq!((x, y), (-10.0, 20.0));
+            assert_eq!(
+                snow_capture_cursor_snapshot_position(snapshot, ptr::null_mut(), &mut y),
+                0
+            );
+            let mut window_info = std::mem::zeroed::<SnowCaptureFrameInfo>();
+            let mut window_lease = ptr::null_mut();
+            assert_eq!(
+                snow_capture_screenshot_result_cursor_patch(
+                    result,
+                    snapshot,
+                    usize::MAX,
+                    &mut window_info,
+                    &mut window_lease,
+                ),
+                0
+            );
+            assert!(window_lease.is_null());
+            let window = SnapshotWindowFrame {
+                x: -11,
+                y: 19,
+                frame: Arc::new(Frame::from_bgra8(2, 2, vec![42; 16]).unwrap()),
+            };
+            let original = window.frame.clone();
+            (*result).focused_window = Some(window);
+            assert_eq!(
+                snow_capture_screenshot_result_cursor_patch(
+                    result,
+                    snapshot,
+                    usize::MAX,
+                    &mut window_info,
+                    &mut window_lease,
+                ),
+                1
+            );
+            assert!(!window_lease.is_null());
+            assert_eq!(
+                (
+                    window_info.x,
+                    window_info.y,
+                    window_info.width,
+                    window_info.height
+                ),
+                (0, 1, 2, 1)
+            );
+            assert_eq!(original.as_bytes(), &[42; 16]);
             snow_capture_screenshot_result_destroy(result);
             snow_capture_cursor_snapshot_destroy(snapshot);
+            assert_eq!(
+                std::slice::from_raw_parts(window_info.rgba_bytes, window_info.rgba_len),
+                &[5, 5, 224, 149, 60, 40, 20, 255]
+            );
+            snow_capture_frame_lease_release(window_lease);
             assert_eq!(
                 std::slice::from_raw_parts(info.rgba_bytes, info.rgba_len),
                 &[20, 40, 60, 255]
@@ -3003,6 +3083,11 @@ mod tests {
                 })
                 .unwrap(),
             };
+            assert_eq!(
+                snow_capture_cursor_snapshot_position(&hidden, &mut x, &mut y),
+                0
+            );
+            assert_eq!((x, y), (-10.0, 20.0));
             assert_eq!(
                 snow_capture_screenshot_result_cursor_patch(
                     result, &hidden, 0, &mut info, &mut lease

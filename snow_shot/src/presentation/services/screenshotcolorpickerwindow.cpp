@@ -245,7 +245,6 @@ void ScreenshotColorPickerWindow::prepareNativeSurface() {
 void ScreenshotColorPickerWindow::resetForNewCapture() {
     m_captureImage = QImage();
     m_cursorPatch = {};
-    m_cursorPixelRect = {};
     m_physicalRect = QRect();
     m_previewImage = QImage();
     m_currentPhysicalPoint = QPoint();
@@ -258,20 +257,14 @@ void ScreenshotColorPickerWindow::resetForNewCapture() {
 }
 
 void ScreenshotColorPickerWindow::setCaptureImage(const QImage& image, const QRect& physicalRect,
-                                                  const QImage& cursorPatch,
-                                                  const QRect& cursorPixelRect) {
-    const bool validPatch = screenshotCaptureCursorPatchFits(image, cursorPatch, cursorPixelRect);
-    const QImage normalizedPatch = validPatch ? cursorPatch : QImage();
-    const QRect normalizedPixelRect = validPatch ? cursorPixelRect : QRect();
+                                                  const ScreenshotCursorPatch& cursor) {
+    const auto patch = cursor.fits(image) ? cursor : ScreenshotCursorPatch{};
     if (m_captureImage.cacheKey() == image.cacheKey() && m_physicalRect == physicalRect &&
-        m_cursorPatch.cacheKey() == normalizedPatch.cacheKey() &&
-        m_cursorPixelRect == normalizedPixelRect) {
+        m_cursorPatch.image.cacheKey() == patch.image.cacheKey() &&
+        m_cursorPatch.pixelRect == patch.pixelRect)
         return;
-    }
-
     m_captureImage = image;
-    m_cursorPatch = normalizedPatch;
-    m_cursorPixelRect = normalizedPixelRect;
+    m_cursorPatch = patch;
     m_physicalRect = physicalRect;
     m_hasCurrentColor = false;
     m_previewDirty = true;
@@ -514,8 +507,7 @@ bool ScreenshotColorPickerWindow::updateColorSample(const QPoint& physicalPoint)
     m_currentPhysicalPoint = nextPhysicalPoint;
     // A same-point reveal must rebuild the neighborhood after hidden sampling.
     m_previewDirty = true;
-    const auto centerPixel =
-        screenshotCapturePixelAt(m_captureImage, m_cursorPatch, m_cursorPixelRect, imagePoint);
+    const auto centerPixel = m_cursorPatch.sample(m_captureImage, imagePoint);
     m_currentColor = QColor(centerPixel.red, centerPixel.green, centerPixel.blue, 255);
     m_hasCurrentColor = true;
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
@@ -545,8 +537,8 @@ bool ScreenshotColorPickerWindow::updatePreview(const QPoint& physicalPoint) {
         for (int x = 0; x < kPreviewPickerSize; ++x) {
             const int sourceX = std::clamp(imageX + x - halfPicker, 0, maxImageX);
             const int sourceY = std::clamp(imageY + y - halfPicker, 0, maxImageY);
-            previewLine[x] = premultipliedArgb(screenshotCapturePixelAt(
-                m_captureImage, m_cursorPatch, m_cursorPixelRect, {sourceX, sourceY}));
+            previewLine[x] =
+                premultipliedArgb(m_cursorPatch.sample(m_captureImage, {sourceX, sourceY}));
         }
     }
 

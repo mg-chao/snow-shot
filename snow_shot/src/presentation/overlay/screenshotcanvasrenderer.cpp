@@ -2717,14 +2717,10 @@ void ScreenshotCanvasRenderer::setImageSource(ScreenshotImageSource source, cons
                                {}});
     } else {
         for (const auto& layer : m_samplingImageSource.layers) {
-            if (!layer.smartEraseSource)
-                continue;
-            // An empty coverage means the entire image canvas rect. Keep the
-            // same reconstruction key when a plain image gains a cursor layer.
-            const QRectF coverage = layer.destinationCanvasRect == layer.imageCanvasRect
-                                        ? QRectF{}
-                                        : layer.destinationCanvasRect;
-            baseSources.push_back({layer.image, layer.imageCanvasRect, coverage});
+            if (!layer.cleanImage.isNull())
+                baseSources.push_back({layer.cleanImage, layer.cleanCanvasRect, {}});
+            else if (layer.smartEraseSource)
+                baseSources.push_back({layer.image, layer.imageCanvasRect, layer.coverage()});
         }
     }
     if (m_imageSource.isMaterialized()) {

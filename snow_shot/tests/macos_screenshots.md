@@ -47,7 +47,11 @@ Ordinary, delayed, fixed-region and smart selections share the editor, annotatio
 OCR/QR, clipboard, image export, autosave and history pipeline. Direct capture
 resolves the display under the pointer or an eligible window of the frontmost
 application before dispatching work. Window captures preserve transparency.
-Cursor-enabled snapshots request ScreenCaptureKit's embedded cursor once.
+Snow Shot samples the pointer before dispatch and requests clean pixels from
+ScreenCaptureKit. The sampled hotspot also selects the current monitor. Editable
+captures keep a small patch of final cursor pixels alongside the clean frame.
+Exports can insert that patch as they read each row. Standalone images can blend
+the cursor during acquisition. An unavailable cursor leaves the capture clean.
 
 The macOS canvas uses desktop **points**, with the desktop's minimum origin
 translated to (0, 0). Display adjacency, rotation, offsets and gaps are preserved.

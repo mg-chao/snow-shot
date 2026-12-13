@@ -3,6 +3,8 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/shortcuts/annotationoptionshortcut.h"
 #include "snow_shot/storage/applicationstorage.h"
+#include "snow_shot/storage/cloudsyncconfiguration.h"
+#include "snow_shot/storage/configurationarchive.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/pinnedwindowrepository.h"
@@ -3113,22 +3115,25 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
     require(system.setAutoStartAtBoot(true) && !system.launchAsAdministrator(),
             "re-enabling auto-start must not restore elevation implicitly");
     const storage::ScreenshotSettings screenshot;
-    require(!screenshot.showCursor(), "cursor capture must default off");
-    require(screenshot.setShowCursor(true) && storage::ScreenshotSettings().showCursor(),
+    require(!screenshot.showCursor(storage::ScreenshotType::Normal),
+            "cursor capture must default off");
+    require(screenshot.setCursorScenarios({QStringLiteral("normal_screenshot")}) &&
+                storage::ScreenshotSettings().showCursor(storage::ScreenshotType::Normal),
             "cursor capture must persist when enabled");
     require(applicationStorage.configuration().flushNow().success,
             "enabled cursor capture must be flushable");
     applicationStorage.shutdown();
     static_cast<void>(initialize(executable, temporary.path()));
-    require(storage::ScreenshotSettings().showCursor(),
+    require(storage::ScreenshotSettings().showCursor(storage::ScreenshotType::Normal),
             "enabled cursor capture must survive storage restart");
-    require(screenshot.setShowCursor(false) && !storage::ScreenshotSettings().showCursor(),
+    require(screenshot.setCursorScenarios({}) &&
+                !storage::ScreenshotSettings().showCursor(storage::ScreenshotType::Normal),
             "cursor capture must support disabling");
     require(applicationStorage.configuration().flushNow().success,
             "disabled cursor capture must be flushable");
     applicationStorage.shutdown();
     static_cast<void>(initialize(executable, temporary.path()));
-    require(!storage::ScreenshotSettings().showCursor(),
+    require(!storage::ScreenshotSettings().showCursor(storage::ScreenshotType::Normal),
             "disabled cursor capture must survive storage restart");
     require(screenshot.restoreOriginalScreenColors(), "screen color restoration must default on");
     require(screenshot.setRestoreOriginalScreenColors(false) &&
@@ -3148,7 +3153,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
     require(screenshot.autoExecuteAfterTextRecognition() == QStringLiteral("no_action") &&
                 screenshot.doubleClickAction() == QStringLiteral("copy") &&
                 screenshot.middleMouseButtonAction() == QStringLiteral("pin") &&
-                !screenshot.showCursor() &&
+                !screenshot.showCursor(storage::ScreenshotType::Normal) &&
                 !screenshot.exportTasks(storage::ExportTrigger::ScreenshotCopy) &&
                 !screenshot.copyImageFileToClipboard() &&
                 screenshot.imageFormat() == QStringLiteral("png") &&
@@ -3564,7 +3569,7 @@ void settingsAdaptersRoundTripAndRejectInvalidValues() {
             "custom save directories must survive reload without being replaced by defaults");
 }
 
-void invalidCaptureCursorConfigurationFallsBackToDisabled() {
+void cursorScenarioSettingsMigrateAndPersist() {
     QTemporaryDir temporary;
     require(temporary.isValid(), "failed to create invalid cursor setting directory");
     const QString config = QDir(temporary.path()).filePath(QStringLiteral("config.json"));
@@ -3573,14 +3578,58 @@ void invalidCaptureCursorConfigurationFallsBackToDisabled() {
                                          "  \"screenshot\": {\"capture_cursor\": \"enabled\"}\n"
                                          "}\n"));
     storage::ConfigurationStore store(config, true, true, 60000);
-    require(!store.value(QStringLiteral("screenshot/capture_cursor")).toBool() && store.isDirty() &&
-                store.flushNow().success &&
-                !readObject(config)
-                     .value(QStringLiteral("screenshot"))
-                     .toObject()
-                     .value(QStringLiteral("capture_cursor"))
-                     .toBool(),
-            "invalid stored cursor capture values must be replaced with disabled");
+    const QString key = QStringLiteral("screenshot/capture_cursor");
+    require(store.value(key) == QJsonArray{} && store.isDirty() && store.flushNow().success &&
+                readObject(config)
+                        .value(QStringLiteral("screenshot"))
+                        .toObject()
+                        .value(QStringLiteral("capture_cursor")) == QJsonArray{},
+            "invalid cursor settings must be repaired to an empty list");
+    for (const bool enabled : {false, true}) {
+        const QJsonArray expected =
+            enabled ? QJsonArray{QStringLiteral("normal_screenshot")} : QJsonArray{};
+        const QString path = config + QString::number(int(enabled));
+        const QJsonObject version{
+            {QStringLiteral("schema_version"), storage::ConfigurationSchema::currentVersion()}};
+        const QJsonObject group{{QStringLiteral("capture_cursor"), enabled}};
+        writeBytes(path, QJsonDocument(QJsonObject{{QStringLiteral("storage"), version},
+                                                   {QStringLiteral("screenshot"), group}})
+                             .toJson());
+        storage::ConfigurationStore migrated(path, true, true, 60000);
+        require(migrated.value(key) == expected && migrated.flushNow().success &&
+                    readObject(path)
+                            .value(QStringLiteral("screenshot"))
+                            .toObject()
+                            .value(QStringLiteral("capture_cursor")) == expected &&
+                    migrated.applySnapshot({{key, enabled}}) && migrated.value(key) == expected,
+                "legacy cursor booleans must migrate without opting in direct captures");
+        const auto archive = path + QStringLiteral(".zip");
+        require(storage::ConfigurationArchive::write(archive, {{key, enabled}},
+                                                     storage::ConfigurationSchema::currentVersion())
+                    .isEmpty(),
+                "create a legacy cursor archive");
+        const auto imported = storage::ConfigurationArchive::read(archive);
+        require(imported.isValid() && imported.values.value(key) == expected &&
+                    imported.explicitlyImported.contains(key),
+                "archive imports preserve the legacy cursor preference");
+        if (!snow_shot::app::edition::isMini)
+            require(storage::cloudSettingLocalValue(key, enabled, {}) == expected &&
+                        storage::cloudSettingValue(key, expected) == expected,
+                    "sync normalizes legacy cursor values and publishes the scenario list");
+    }
+    const auto normalized = storage::ConfigurationSchema::normalize(
+        key, QJsonArray{QStringLiteral(" Current_Monitor "), QStringLiteral("unknown"), true,
+                        QStringLiteral("current_monitor"), QStringLiteral("focused_window")});
+    require(normalized.valid && normalized.changed &&
+                normalized.value ==
+                    QJsonArray{QStringLiteral("current_monitor"), QStringLiteral("focused_window")},
+            "cursor scenarios must use the standard canonical list rules");
+    const QStringList direct{QStringLiteral("current_monitor"), QStringLiteral("focused_window")};
+    require(store.setValue(key, QJsonArray::fromStringList(direct)) && store.flushNow().success,
+            "persist both direct cursor scenarios");
+    storage::ConfigurationStore reloaded(config, true, true, 60000);
+    require(reloaded.value(key) == QJsonArray::fromStringList(direct),
+            "direct cursor defaults survive restart independently of normal screenshots");
 }
 
 void invalidOcrModelConfigurationFallsBackToSmallWithoutAMigration() {
@@ -4497,9 +4546,11 @@ int applicationDestructionChild(int& argc, char** argv) {
         configuration = &applicationStorage->configuration();
         history = &applicationStorage->captureHistory();
         pins = &applicationStorage->pinnedWindows();
-        require(storage::ScreenshotSettings().setShowCursor(false) &&
+        require(storage::ScreenshotSettings().setCursorScenarios({}) &&
                     applicationStorage->flushNow().success &&
-                    storage::ScreenshotSettings().setShowCursor(true) && configuration->isDirty(),
+                    storage::ScreenshotSettings().setCursorScenarios(
+                        {QStringLiteral("normal_screenshot")}) &&
+                    configuration->isDirty(),
                 "no-exec storage host must leave a debounced configuration write pending");
         require(applicationStorage->findChildren<QTimer*>().size() == 1 &&
                     applicationStorage->findChild<QTimer*>()->isActive(),
@@ -4509,7 +4560,7 @@ int applicationDestructionChild(int& argc, char** argv) {
                 &applicationStorage->configuration() == configuration &&
                 &applicationStorage->captureHistory() == history &&
                 &applicationStorage->pinnedWindows() == pins &&
-                storage::ScreenshotSettings().showCursor(),
+                storage::ScreenshotSettings().showCursor(storage::ScreenshotType::Normal),
             "application destruction must preserve repositories for remaining consumers");
     require(applicationStorage->findChildren<QTimer*>().isEmpty() && !configuration->isDirty(),
             "application destruction must retire retention and flush pending configuration");
@@ -4537,10 +4588,10 @@ void applicationDestructionRetiresStorageRuntime() {
             qPrintable(QStringLiteral("no-exec storage lifetime host must exit cleanly: %1")
                            .arg(QString::fromUtf8(child.readAll()))));
     require(readObject(temporary.filePath(QStringLiteral("config.json")))
-                .value(QStringLiteral("screenshot"))
-                .toObject()
-                .value(QStringLiteral("capture_cursor"))
-                .toBool(),
+                    .value(QStringLiteral("screenshot"))
+                    .toObject()
+                    .value(QStringLiteral("capture_cursor")) ==
+                QJsonArray{QStringLiteral("normal_screenshot")},
             "application destruction must persist the pending no-exec host mutation");
 }
 
@@ -4594,23 +4645,25 @@ void applicationQuitPreservesStorageForConsumerDestruction(
     auto* history = &applicationStorage.captureHistory();
     auto* pins = &applicationStorage.pinnedWindows();
     auto* configuration = &applicationStorage.configuration();
-    require(storage::ScreenshotSettings().setShowCursor(true), "pending settings must be accepted");
+    require(storage::ScreenshotSettings().setCursorScenarios({QStringLiteral("normal_screenshot")}),
+            "pending settings must be accepted");
     QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);
     QCoreApplication::exec();
     require(unrelatedQuitNotifications == 1,
             "storage lifecycle changes must preserve unrelated application quit callbacks");
     require(applicationStorage.isInitialized(),
             "aboutToQuit must preserve initialized storage until consumers are destroyed");
-    require(storage::ScreenshotSettings().showCursor(), "destructors must still read settings");
+    require(storage::ScreenshotSettings().showCursor(storage::ScreenshotType::Normal),
+            "destructors must still read settings");
     require(&applicationStorage.captureHistory() == history &&
                 &applicationStorage.pinnedWindows() == pins &&
                 &applicationStorage.configuration() == configuration,
             "settings reads after quit must not replace repositories held by consumers");
     const auto saved = readObject(temporary.filePath(QStringLiteral("config.json")));
     require(saved.value(QStringLiteral("screenshot"))
-                .toObject()
-                .value(QStringLiteral("capture_cursor"))
-                .toBool(),
+                    .toObject()
+                    .value(QStringLiteral("capture_cursor")) ==
+                QJsonArray{QStringLiteral("normal_screenshot")},
             "aboutToQuit must flush pending settings before the event loop exits");
     applicationStorage.shutdown();
     require(application.quitObserverCount() == originalObservers,
@@ -5061,6 +5114,10 @@ int main(int argc, char** argv) {
         checkpointRevalidatesStorageAfterSnapshot();
         return 0;
     }
+    if (application.arguments().contains(QStringLiteral("--cursor-scenarios-only"))) {
+        cursorScenarioSettingsMigrateAndPersist();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--shutter-sound-only"))) {
         legacyShutterSoundSettingsMigrate();
         return 0;
@@ -5253,7 +5310,7 @@ int main(int argc, char** argv) {
     screenshotMouseActionSettingsRoundTrip();
     pinnedMouseActionSettingsRoundTrip();
     recordingPostProcessingPreferencesPersistAndValidate();
-    invalidCaptureCursorConfigurationFallsBackToDisabled();
+    cursorScenarioSettingsMigrateAndPersist();
     invalidOcrModelConfigurationFallsBackToSmallWithoutAMigration();
     retiredOcrModelConfigurationsNormalizeToSmall();
     missingOcrModelConfigurationDefaultsToSmallWithoutAMigration();

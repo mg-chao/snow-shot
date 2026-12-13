@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QTemporaryDir>
 
@@ -290,11 +291,13 @@ void settingsPersistAndResetToUia(const QString& configurationPath) {
     snow_shot::presentation::GlobalShortcutManager shortcuts;
     settings::BuiltInSettingsBackend backend(shortcuts);
     constexpr auto binding = settings::SettingsSelectBinding::WindowElementApi;
-    constexpr auto cursorBinding = settings::SettingsSwitchBinding::ScreenshotShowCursor;
+    constexpr auto cursorBinding = settings::SettingsMultiSelectBinding::ScreenshotShowCursor;
     require(backend.selectValue(binding) == QStringLiteral("uia"),
             "Window Element API must initially select UIA");
-    require(!backend.switchValue(cursorBinding) && backend.applySwitchValue(cursorBinding, true) &&
-                backend.switchValue(cursorBinding),
+    require(backend.multiSelectValue(cursorBinding).isEmpty() &&
+                backend.applyMultiSelectValue(cursorBinding, {QStringLiteral("current_monitor")}) &&
+                backend.multiSelectValue(cursorBinding) ==
+                    QVariantList{QStringLiteral("current_monitor")},
             "the settings backend must apply and read cursor capture");
     require(backend.applySelectValue(binding, QStringLiteral("msaa")) &&
                 backend.selectValue(binding) == QStringLiteral("msaa"),
@@ -310,7 +313,7 @@ void settingsPersistAndResetToUia(const QString& configurationPath) {
             "window element API must survive a configuration reload");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotCapture) &&
                 backend.selectValue(binding) == QStringLiteral("uia") &&
-                !backend.switchValue(cursorBinding),
+                backend.multiSelectValue(cursorBinding).isEmpty(),
             "resetting system Screenshot settings must restore UIA and disable cursor capture");
     const auto invalid = storage::ConfigurationSchema::normalize(
         QStringLiteral("screenshot/window_element_api"), QStringLiteral("unknown"));
@@ -458,43 +461,24 @@ void toolbarLayoutSectionResetsRemainIndependent() {
         backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::DrawingTools);
     const auto defaultActionLayout =
         backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::ActionTools);
-    const storage::ScreenshotToolbarLayout expectedDefaultActionLayout{
-        {{QStringLiteral("convert-to-html"), QStringLiteral("convert-to-markdown"),
-          QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
-          QStringLiteral("table-recognition")},
-         {QStringLiteral("record-screen")},
-         {QStringLiteral("pin-to-screen")},
-         {QStringLiteral("text-recognition")},
-         {QStringLiteral("text-translation")},
-         {QStringLiteral("scrolling-screenshot")},
-         {QStringLiteral("upload-to-cloud"), QStringLiteral("print"), QStringLiteral("quick-save"),
-          QStringLiteral("save-as-file")},
-         {QStringLiteral("separator")},
-         {QStringLiteral("cancel")},
-         {QStringLiteral("copy")}},
-        {}};
-    require(defaultActionLayout == expectedDefaultActionLayout,
-            "the default action layout must include conversions and quick-save");
-    const storage::ScreenshotToolbarLayout drawingLayout{
-        {{QStringLiteral("watermark")}},
-        {QStringLiteral("shape"), QStringLiteral("arrow"), QStringLiteral("line"),
-         QStringLiteral("free-draw"), QStringLiteral("highlighter"), QStringLiteral("spotlight"),
-         QStringLiteral("text"), QStringLiteral("serial-number"), QStringLiteral("filter"),
-         QStringLiteral("eraser")},
-    };
-    // The custom arrangement still lists every default action (including the
-    // conversions and quick-save) so normalization cannot append anything and
-    // the persisted layout compares equal to what was applied.
-    const storage::ScreenshotToolbarLayout actionLayout{
-        {{QStringLiteral("quick-save"), QStringLiteral("save-as-file")}},
-        {QStringLiteral("upload-to-cloud"), QStringLiteral("print"),
-         QStringLiteral("convert-to-html"), QStringLiteral("convert-to-markdown"),
-         QStringLiteral("latex-recognition"), QStringLiteral("barcode-recognition"),
-         QStringLiteral("table-recognition"), QStringLiteral("record-screen"),
-         QStringLiteral("pin-to-screen"), QStringLiteral("text-recognition"),
-         QStringLiteral("text-translation"), QStringLiteral("scrolling-screenshot"),
-         QStringLiteral("separator"), QStringLiteral("cancel"), QStringLiteral("copy")},
-    };
+    // The action list varies by edition and platform. Check the whole layout
+    // against the shipped defaults before exercising independent resets.
+    const auto defaults = storage::ConfigurationSchema::defaultValue(
+                              QStringLiteral("screenshot_toolbar/action_tools_layout"))
+                              .toObject();
+    QJsonArray groups;
+    for (const auto& group : defaultActionLayout.positions)
+        groups.append(QJsonArray::fromStringList(group));
+    require(groups == defaults.value(QStringLiteral("positions")).toArray() &&
+                QJsonArray::fromStringList(defaultActionLayout.hidden) ==
+                    defaults.value(QStringLiteral("hidden")).toArray(),
+            "the default action layout must match the configuration schema");
+    auto drawingLayout = defaultDrawingLayout;
+    auto actionLayout = defaultActionLayout;
+    require(drawingLayout.positions.size() > 3 && actionLayout.positions.size() > 2,
+            "the toolbar fixture requires distinct movable groups");
+    drawingLayout.positions.swapItemsAt(2, 3);
+    actionLayout.positions.swapItemsAt(0, 1);
     require(backend.applyToolbarLayout(storage::ScreenshotToolbarLayoutKind::DrawingTools,
                                        drawingLayout) &&
                 backend.applyToolbarLayout(storage::ScreenshotToolbarLayoutKind::ActionTools,
@@ -506,6 +490,10 @@ void toolbarLayoutSectionResetsRemainIndependent() {
     const auto savedActionLayout =
         backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::ActionTools);
 
+    require(savedDrawingLayout == drawingLayout && savedActionLayout == actionLayout &&
+                savedDrawingLayout != defaultDrawingLayout &&
+                savedActionLayout != defaultActionLayout,
+            "both custom toolbar arrangements must persist before a reset");
     require(backend.resetSection(settings::SettingsSectionReset::ScreenshotActionToolbar) &&
                 backend.toolbarLayout(storage::ScreenshotToolbarLayoutKind::DrawingTools) ==
                     savedDrawingLayout &&

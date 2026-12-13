@@ -1320,6 +1320,51 @@ void fontPreviewAndFiltering(const settings::SettingsRegistry& registry,
             "resetting General settings visibly selects System default");
 }
 
+void cursorScenarioSelection(const settings::SettingsRegistry& registry,
+                             settings::SettingsRuntimeSession& session) {
+    namespace storage = snow_shot::storage;
+    const QString id = QStringLiteral("screenshot.capture-cursor");
+    SettingsPageWidget page(registry, QStringLiteral("screenshots"), session);
+    page.reveal({page.pageId(), QStringLiteral("screenshot-capture"), id});
+    auto* select = page.findChild<adqt::widgets::AdMultiSelect*>(
+        settings::generatedObjectName(QStringLiteral("settings-control"), id));
+    require(select && select->selectedValues().isEmpty() &&
+                select->placeholder() == QStringLiteral("Select scenarios"),
+            "cursor default must show an empty scenario dropdown");
+    const auto options = select->options();
+    const QStringList labels{QStringLiteral("Normal screenshot"), QStringLiteral("Current monitor"),
+                             QStringLiteral("Focused window")};
+    const QStringList ids{QStringLiteral("normal_screenshot"), QStringLiteral("current_monitor"),
+                          QStringLiteral("focused_window")};
+    const storage::ScreenshotType types[]{storage::ScreenshotType::Normal,
+                                          storage::ScreenshotType::CurrentMonitor,
+                                          storage::ScreenshotType::FocusedWindow};
+    require(options.size() == 3, "cursor menu must have three options");
+    for (int mask = 0; mask < 8; ++mask) {
+        QVariantList selected;
+        for (int i = 0; i < 3; ++i) {
+            require(options[i].value == ids[i] && options[i].label == labels[i],
+                    "cursor scenarios must match screenshot modes in order");
+            if (mask & (1 << i))
+                selected.append(ids[i]);
+        }
+        select->setSelectedValues(selected);
+        drainEvents();
+        require(storage::ApplicationStorage::instance().configuration().value(QStringLiteral(
+                    "screenshot/capture_cursor")) == QJsonArray::fromVariantList(selected),
+                "cursor scenario choices must persist independently");
+        for (int i = 0; i < 3; ++i)
+            require(storage::ScreenshotSettings().showCursor(types[i]) == bool(mask & (1 << i)),
+                    "each screenshot type must use its own default");
+    }
+    require(session.reset(settings::SettingsSectionReset::ScreenshotCaptureBehavior),
+            "reset cursor preferences");
+    drainEvents();
+    require(select->selectedValues().isEmpty() &&
+                storage::ScreenshotSettings().cursorScenarios().isEmpty(),
+            "capture content reset must clear all cursor defaults");
+}
+
 void shutterSoundSelection(const settings::SettingsRegistry& registry,
                            settings::SettingsRuntimeSession& session) {
     const QString id = QStringLiteral("screenshot.shutter-sound-notification");
@@ -2379,19 +2424,20 @@ void featureLinksAdvancedControlsAndResets(const settings::SettingsRegistry& reg
             "encoding reset restores its own defaults");
 #ifndef Q_OS_MACOS
     const QString cursor = QStringLiteral("screenshot/capture_cursor");
+    const QJsonArray scenarios{QStringLiteral("current_monitor")};
     const QString captureApi = QStringLiteral("screenshot/api_mode");
     const QString alternateApi =
         snow_shot::storage::ConfigurationSchema::defaultValue(captureApi).toString() == u"gdi"
             ? QStringLiteral("dxgi")
             : QStringLiteral("gdi");
-    require(configuration.setValues({{cursor, true}, {captureApi, alternateApi}}) &&
+    require(configuration.setValues({{cursor, scenarios}, {captureApi, alternateApi}}) &&
                 session.reset(settings::SettingsSectionReset::ScreenshotCaptureBehavior) &&
-                !configuration.value(cursor).toBool() &&
+                configuration.value(cursor) == QJsonArray{} &&
                 configuration.value(captureApi).toString() == alternateApi,
             "ordinary capture reset leaves the compatibility backend unchanged");
-    require(configuration.setValue(cursor, true) &&
+    require(configuration.setValue(cursor, scenarios) &&
                 session.reset(settings::SettingsSectionReset::ScreenshotCaptureCompatibility) &&
-                configuration.value(cursor).toBool() &&
+                configuration.value(cursor) == scenarios &&
                 configuration.value(captureApi) ==
                     snow_shot::storage::ConfigurationSchema::defaultValue(captureApi),
             "advanced capture reset preserves cursor visibility");
@@ -2798,6 +2844,11 @@ int main(int argc, char** argv) {
     settings::SettingsRuntimeSession session(registry, backend);
     if (application.arguments().contains(QStringLiteral("--cloud-settings-sync-only"))) {
         cloudSettingsSyncControls(registry, session);
+        storage.shutdown();
+        return 0;
+    }
+    if (application.arguments().contains(QStringLiteral("--cursor-scenarios-only"))) {
+        cursorScenarioSelection(registry, session);
         storage.shutdown();
         return 0;
     }

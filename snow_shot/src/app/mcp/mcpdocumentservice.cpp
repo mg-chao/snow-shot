@@ -7,6 +7,7 @@
 #include "snow_shot/app/mcp/screenshotmcpsession.h"
 #include "snow_shot/app/mcp/mcpstylepatch.h"
 #include "snow_shot/app/mcp/mcpimageexportoptions.h"
+#include "snow_shot/presentation/screenshotcursorlayers.h"
 #include "snow_shot/presentation/screenshotdefaultstyles.h"
 #include "snow_shot/presentation/screenshotselectionpin.h"
 #include "snow_shot/presentation/screenshotselectioncomposition.h"
@@ -235,12 +236,52 @@ qint64 sourceAuxiliaryBytes(const McpDocumentService::Source& source) {
                         conversion.modelFingerprint.size());
     return bytes;
 }
+// Validate the same retained data for open, clone and recapture, including hidden overlays.
+std::optional<qint64> validatedSourceBytes(McpDocumentService::Source& source) {
+    if (source.images.isEmpty() && !source.image.isNull()) {
+        if (source.canvasBounds.isEmpty())
+            source.canvasBounds = QRectF(QPointF(), source.image.size());
+        source.images.append({std::move(source.image), source.canvasBounds});
+    }
+    qint64 bytes = sourceAuxiliaryBytes(source);
+    for (const auto& image : std::as_const(source.images)) {
+        if (image.image.isNull() || !validSize(image.image.size()) || image.canvasRect.isEmpty() ||
+            !source.canvasBounds.contains(image.canvasRect))
+            return std::nullopt;
+        if ((!image.cursor.image.isNull() || !image.cursor.pixelRect.isNull()) &&
+            !image.cursor.fits(image.image))
+            return std::nullopt;
+        bytes += image.image.sizeInBytes() + image.cursor.image.sizeInBytes();
+    }
+    return bytes;
+}
+
 struct Document {
     quint64 owner = 0;
     bool presentInImageEditing = false;
     QString id;
     quint64 revision = 1;
-    QList<CanvasExportSource> sources;
+    QList<McpDocumentService::Image> sources;
+    bool cursorVisible = false;
+
+    void setSources(McpDocumentService::Source& source) {
+        sources = std::move(source.images);
+        cursorVisible = source.cursorVisible;
+    }
+
+    // Each request can choose a different crop and scale for the same capture.
+    QList<CanvasExportSource> renderSources(const QRectF& crop, const QSize& pixels) const {
+        QList<CanvasExportSource> result;
+        result.reserve(sources.size());
+        for (const auto& input : sources) {
+            const auto layers = screenshotImageLayers(input.image, input.canvasRect, input.cursor,
+                                                      cursorVisible, crop, pixels);
+            for (const auto& layer : layers)
+                result.append({layer.image, layer.imageCanvasRect, layer.coverage()});
+        }
+        return result;
+    }
+
     QRectF canvasBounds;
     qint64 sourceBytes = 0;
     qint64 historyCharge = 0;
@@ -284,8 +325,9 @@ QImage renderDocumentResult(Document& document, const QSize& size, qreal scale,
     auto style = document.selection.resultStyle();
     if (!includeBackground)
         style.backgroundOpacityPercent = 0;
-    return renderScreenshotSelection(&document.runtime, document.selection.pixelSelection(), size,
-                                     scale, style, document.sources, plan.get());
+    const auto selection = document.selection.pixelSelection();
+    return renderScreenshotSelection(&document.runtime, selection, size, scale, style,
+                                     document.renderSources(selection, size), plan.get());
 }
 
 struct WorkerResult {
@@ -387,18 +429,10 @@ class DocumentWorker final : public QObject {
     WorkerResult create(const ScreenshotMcpRequest& request, McpDocumentService::Source source,
                         std::shared_ptr<DocumentReservation> reservation = {}) {
         QMutexLocker reservationLock(reservation ? &reservation->mutex : nullptr);
-        if (source.images.isEmpty() && !source.image.isNull()) {
-            if (source.canvasBounds.isEmpty())
-                source.canvasBounds = QRectF(QPointF(), source.image.size());
-            source.images.append({std::move(source.image), source.canvasBounds});
-        }
-        qint64 bytes = sourceAuxiliaryBytes(source);
-        for (const auto& image : source.images) {
-            if (image.image.isNull() || !validSize(image.image.size()) ||
-                image.canvasRect.isEmpty() || !source.canvasBounds.contains(image.canvasRect))
-                return {failure(request, QStringLiteral("invalid_source")), {}};
-            bytes += image.image.sizeInBytes();
-        }
+        const auto validated = validatedSourceBytes(source);
+        if (!validated)
+            return {failure(request, QStringLiteral("invalid_source")), {}};
+        const qint64 bytes = *validated;
         const qint64 inputCharge =
             4 * (source.documentSession.size() + source.documentHistory.size());
         if (source.images.isEmpty() || !validSize(source.canvasBounds.size().toSize()))
@@ -424,7 +458,7 @@ class DocumentWorker final : public QObject {
             return {failure(request, QStringLiteral("unavailable")), {}};
         document->owner = request.connectionId;
         document->id = identifier();
-        document->sources = std::move(source.images);
+        document->setSources(source);
         document->canvasBounds = source.canvasBounds;
         document->sourceBytes = bytes;
         document->historyCharge = inputCharge;
@@ -479,19 +513,11 @@ class DocumentWorker final : public QObject {
         auto& document = **found;
         if (!request.expectedRevision || *request.expectedRevision != document.revision)
             return {failure(request, QStringLiteral("stale_revision")), {}};
-        if (source.images.isEmpty() && !source.image.isNull()) {
-            if (source.canvasBounds.isEmpty())
-                source.canvasBounds = QRectF(QPointF(), source.image.size());
-            source.images.append({std::move(source.image), source.canvasBounds});
-        }
         source.recognitionResults = {};
-        qint64 bytes = sourceAuxiliaryBytes(source);
-        for (const auto& image : source.images) {
-            if (image.image.isNull() || !validSize(image.image.size()) ||
-                image.canvasRect.isEmpty() || !source.canvasBounds.contains(image.canvasRect))
-                return {failure(request, QStringLiteral("invalid_source")), {}};
-            bytes += image.image.sizeInBytes();
-        }
+        const auto validated = validatedSourceBytes(source);
+        if (!validated)
+            return {failure(request, QStringLiteral("invalid_source")), {}};
+        const qint64 bytes = *validated;
         if (source.images.isEmpty() || !validSize(source.canvasBounds.size().toSize()))
             return {failure(request, QStringLiteral("resource_limit")), {}};
         if (source.canvasBounds != document.canvasBounds)
@@ -502,7 +528,7 @@ class DocumentWorker final : public QObject {
         if (reservation)
             reservation->consumed = true;
         document.sourceBytes = bytes;
-        document.sources = std::move(source.images);
+        document.setSources(source);
         document.presentInImageEditing = source.presentInImageEditing;
         document.metadata = std::move(source.metadata);
         document.originalContent = std::move(source.originalContent);
@@ -670,7 +696,8 @@ class DocumentWorker final : public QObject {
             }
             QImage image = renderScreenshotSelection(
                 moved ? &document.runtime : nullptr, pin.selection, pin.selection.size(), 1.0,
-                pin.resultStyle, document.sources, pin.layoutPlan.get());
+                pin.resultStyle, document.renderSources(pin.selection, pin.selection.size()),
+                pin.layoutPlan.get());
             if (image.isNull() || image.size() != pin.initialWindowSize)
                 return {failure(request, QStringLiteral("output_failed")), {}};
             WorkerResult result{success(request, document.state()), std::move(image)};
@@ -681,6 +708,7 @@ class DocumentWorker final : public QObject {
             McpDocumentService::Source source;
             source.presentInImageEditing = document.presentInImageEditing;
             source.images = document.sources;
+            source.cursorVisible = document.cursorVisible;
             source.canvasBounds = document.canvasBounds;
             source.documentSession = document.runtime.serializeDocumentSession();
             source.documentHistory = document.runtime.serializeDocumentHistory();
@@ -861,8 +889,9 @@ class DocumentWorker final : public QObject {
                     {}};
             if (workObserved)
                 workObserved(document.id, QStringLiteral("render"));
-            const auto image = document.runtime.renderToImage(QRectF(position, QSizeF(1, 1)),
-                                                              QSize(1, 1), document.sources);
+            const QRectF sample(position, QSizeF(1, 1));
+            const auto image = document.runtime.renderToImage(
+                sample, QSize(1, 1), document.renderSources(sample, QSize(1, 1)));
             if (image.isNull())
                 return {failure(request, QStringLiteral("output_failed")), {}};
             const auto color = image.pixelColor(0, 0);
@@ -886,6 +915,7 @@ class DocumentWorker final : public QObject {
             const auto source = *found;
             McpDocumentService::Source input;
             input.images = source->sources;
+            input.cursorVisible = source->cursorVisible;
             input.canvasBounds = source->canvasBounds;
             input.presentInImageEditing = source->presentInImageEditing;
             input.metadata = source->metadata;
@@ -1008,8 +1038,8 @@ class DocumentWorker final : public QObject {
             const auto selection = document.selection.pixelSelection();
             if (workObserved)
                 workObserved(document.id, QStringLiteral("render"));
-            auto image =
-                document.runtime.renderToImage(selection, selection.size(), document.sources);
+            auto image = document.runtime.renderToImage(
+                selection, selection.size(), document.renderSources(selection, selection.size()));
             if (image.isNull())
                 return {failure(request, QStringLiteral("output_failed")), {}};
             auto value = document.state();

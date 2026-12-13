@@ -18,7 +18,8 @@ snapshotScreenshotSourceSelection(const ScreenshotDisplaySession& displaySession
             const auto canvasRect = ScreenshotGeometryMapper::displayImageSourceCanvasRect(display);
             if (!display.image.isNull() && canvasRect.intersects(QRectF(selection)))
                 snapshot.layers.append(
-                    screenshotDisplayImageLayers(display, displaySession.cursorVisible));
+                    screenshotDisplayImageLayers(display, displaySession.cursorVisible, selection,
+                                                 QSizeF(selection.size()) * snapshot.spec.scale));
         });
     }
     return snapshot;
@@ -37,8 +38,16 @@ QImage ScreenshotSourceImageSnapshot::render() const {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     const QPointF offset = -QPointF(spec.canvasRect.topLeft());
-    for (const auto& layer : layers)
-        painter.drawImage(layer.destinationCanvasRect.translated(offset), layer.image);
+    for (const auto& layer : layers) {
+        const auto clip = layer.coverage();
+        if (!clip.isEmpty()) {
+            painter.save();
+            painter.setClipRect(clip.translated(offset), Qt::IntersectClip);
+        }
+        painter.drawImage(layer.imageCanvasRect.translated(offset), layer.image);
+        if (!clip.isEmpty())
+            painter.restore();
+    }
     return image;
 }
 

@@ -28,6 +28,7 @@ directCaptureHistoryDraft(const DirectCaptureRequest& request, const DirectCaptu
         // Direct capture owns a complete snapshot without consulting the live editor.
         SnowCanvasRuntime emptyDocument;
         draft.canvasHistory = emptyDocument.serializeDocumentHistory();
+        draft.cursorVisible = request.cursorVisible;
         for (const auto& display : frame.displays) {
             if (display.image.isNull() || display.physicalBounds.size() != display.image.size())
                 return {};
@@ -40,7 +41,8 @@ directCaptureHistoryDraft(const DirectCaptureRequest& request, const DirectCaptu
                  points ? std::max(display.image.width() / double(bounds.width()),
                                    display.image.height() / double(bounds.height()))
                         : 0.0,
-                 display.nativeDisplayId});
+                 display.nativeDisplayId, display.cursor.image, display.cursor.pixelRect});
+            draft.cursorAvailable |= display.cursor.fits(display.image);
         }
         // The editor uses captured coordinates relative to the complete desktop's top-left.
         const QPoint canvasOffset = -draft.canvasBounds.topLeft();
@@ -56,9 +58,15 @@ directCaptureHistoryDraft(const DirectCaptureRequest& request, const DirectCaptu
                 display.sourceCanvasRect->translate(canvasOffset);
         }
     }
-    // A prepared export may be downscaled while the source capture remains native-sized.
-    if (!png || !png->isValid() || png->pixelSize() == frame.image.size())
+    // A prepared PNG already includes the cursor and any output scaling. Never pair
+    // it with the clean monitor pixels or allocate a second full-size output for history.
+    if (!png || !png->isValid()) {
+        draft.resultImage =
+            request.cursorVisible ? frame.cursor.composited(frame.image) : frame.image;
+    } else if (png->pixelSize() == frame.image.size() &&
+               !(request.cursorVisible && frame.cursor.fits(frame.image))) {
         draft.resultImage = frame.image;
+    }
     draft.preparedResultImage = std::move(png);
     draft.pngCompressionLevel =
         ScreenshotImageFileService::encodeOptions(

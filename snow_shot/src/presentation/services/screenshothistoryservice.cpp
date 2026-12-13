@@ -481,14 +481,16 @@ ScreenshotHistoryService::snapshotCurrent(bool persistent) const {
         if (display.image.isNull()) {
             return;
         }
-        const QPoint origin =
-            ScreenshotGeometryMapper::displayImageSourceCanvasRect(display).topLeft().toPoint();
-        const QPoint displayOrigin =
-            ScreenshotGeometryMapper::displayCanvasRect(display).topLeft().toPoint();
+        const QRect source =
+            ScreenshotGeometryMapper::displayImageSourceCanvasRect(display).toAlignedRect();
+        const QRect monitor = ScreenshotGeometryMapper::displayCanvasRect(display).toAlignedRect();
+        // A scaled document has its own placement even when it starts at the monitor origin.
+        const bool anchored =
+            source.topLeft() != monitor.topLeft() ||
+            (source.size() != monitor.size() && source.size() != display.image.size());
         entry.displays.push_back(ScreenshotHistoryDisplay{
             display.stableId, display.name, display.image,
-            origin != displayOrigin ? std::optional<QPoint>(origin) : std::nullopt,
-            ScreenshotGeometryMapper::displayImageSourceCanvasRect(display).toAlignedRect(),
+            anchored ? std::optional<QPoint>(source.topLeft()) : std::nullopt, source,
             display.canvasUsesPoints, display.backingScale, display.nativeDisplayId,
             display.cursorPatch, display.cursorPixelRect});
     });
@@ -850,14 +852,15 @@ bool ScreenshotHistoryService::applyEntry(const ScreenshotHistoryEntry& entry) {
         display.cursorPatch = entry.displays[savedIndex].cursorPatch;
         display.cursorPixelRect = entry.displays[savedIndex].cursorPixelRect;
         const auto& saved = entry.displays[savedIndex];
-        // Pixel-based sessions with no explicit anchor follow their matched monitor.
-        // The saved rectangle still locates the pixels in standalone background documents.
-        display.imageSourceCanvasRect =
-            saved.canvasUsesPoints || saved.sourceCanvasOrigin
-                ? saved.sourceCanvasRect.value_or(
-                      QRect(saved.sourceCanvasOrigin.value_or(QPoint()), image.size()))
-                : QRect(ScreenshotGeometryMapper::displayCanvasRect(display).topLeft().toPoint(),
-                        image.size());
+        const auto monitorOrigin =
+            ScreenshotGeometryMapper::displayCanvasRect(display).topLeft().toPoint();
+        display.imageSourceCanvasRect = saved.sourceCanvasRect.value_or(
+            QRect(saved.sourceCanvasOrigin.value_or(monitorOrigin), image.size()));
+        // Only unanchored pixel captures that move with a matched monitor need
+        // native placement. At the recorded origin the saved scale still applies.
+        if (!saved.canvasUsesPoints && !saved.sourceCanvasOrigin &&
+            display.imageSourceCanvasRect.topLeft() != monitorOrigin)
+            display.imageSourceCanvasRect = QRect(monitorOrigin, image.size());
     }
     m_context.selection = restoredSelection;
     resetSelectionNavigation();

@@ -49,26 +49,6 @@ bool validExportSize(const ScreenshotResultStyle& style, const ScreenshotSelecti
            qint64(layout.outputRect.width()) * layout.outputRect.height() <= 100000000;
 }
 
-QList<CanvasExportSource> exportSourcesForSelection(const ScreenshotDisplaySession& displaySession,
-                                                    const QRect& selection) {
-    QList<CanvasExportSource> sources;
-    sources.reserve(displaySession.size());
-    Q_UNUSED(selection);
-    // A magnifier visible inside the export can sample a display outside its crop.
-    // Keep shared original layers; the output painter clips ordinary background drawing.
-    displaySession.forEachImageSource(
-        [&sources, &displaySession](qsizetype, const CapturedDisplayModel& display) {
-            if (display.image.isNull()) {
-                return;
-            }
-
-            for (const auto& layer :
-                 screenshotDisplayImageLayers(display, displaySession.cursorVisible))
-                sources.push_back(CanvasExportSource{layer.image, layer.destinationCanvasRect});
-        });
-    return sources;
-}
-
 class ScreenshotExportWorker final : public QObject {
   public:
     QImage renderSelection(const QByteArray& documentSession,
@@ -227,7 +207,8 @@ ScreenshotExportService::freezeSelectionResult(const QRect& selection,
     QList<CanvasExportSource> sources;
     {
         SNOW_SHOT_CLIPBOARD_PERF_SCOPE("export.collect_sources");
-        sources = exportSourcesForSelection(m_context.displaySession, selection);
+        sources =
+            screenshotDisplayExportSources(m_context.displaySession, selection, spec.pixelSize);
     }
     SNOW_SHOT_CLIPBOARD_PERF_COUNTER("export.document_bytes", documentSession.size());
     SNOW_SHOT_CLIPBOARD_PERF_COUNTER("export.source_count", sources.size());
@@ -328,7 +309,8 @@ bool ScreenshotExportService::requestSelectionClipboard(const QRect& selection,
     QList<CanvasExportSource> sources;
     {
         SNOW_SHOT_CLIPBOARD_PERF_SCOPE("export.collect_sources");
-        sources = exportSourcesForSelection(m_context.displaySession, selection);
+        sources =
+            screenshotDisplayExportSources(m_context.displaySession, selection, spec.pixelSize);
     }
     SNOW_SHOT_CLIPBOARD_PERF_COUNTER("export.document_bytes", documentSession.size());
     SNOW_SHOT_CLIPBOARD_PERF_COUNTER("export.source_count", sources.size());
@@ -454,8 +436,10 @@ ScreenshotExportService::PinnedSelectionRender ScreenshotExportService::freezePi
     if (!request.isPrepared() || !m_worker || !m_thread || !m_thread->isRunning() ||
         !m_completionContext)
         return {};
-    QList<CanvasExportSource> sources =
-        exportSourcesForSelection(m_context.displaySession, request.selection);
+    const auto renderSpec =
+        screenshotSelectionRenderSpec(m_context.displaySession, request.selection);
+    auto sources = screenshotDisplayExportSources(m_context.displaySession, request.selection,
+                                                  renderSpec.pixelSize);
     if (sources.isEmpty())
         return {};
 
@@ -472,8 +456,6 @@ ScreenshotExportService::PinnedSelectionRender ScreenshotExportService::freezePi
         }
     }
 
-    const auto renderSpec =
-        screenshotSelectionRenderSpec(m_context.displaySession, request.selection);
     const auto plan = exportLayoutPlan(request.resultStyle, renderSpec, request.layoutCompaction);
     if (!validExportSize(request.resultStyle, renderSpec, plan))
         return {};

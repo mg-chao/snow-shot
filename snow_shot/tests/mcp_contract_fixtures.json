@@ -2,7 +2,7 @@
   "version": 1,
   "fixtures": [
     {"name":"snow_shot_mcp_status","arguments":{}},
-    {"name":"snow_shot_screenshot_begin","arguments":{"presentation":"silent","target":"all_displays","capture_cursor":false}},
+    {"name":"snow_shot_screenshot_begin","arguments":{"presentation":"silent","target":"all_displays"}},
     {"name":"snow_shot_screenshot_state","arguments":{"session_id":"fixture-session"}},
     {"name":"snow_shot_screenshot_set_selection","arguments":{"session_id":"fixture-session","expected_revision":1,"operation":"replace","type":"rectangle","bounds":[0,0,32,20]}},
     {"name":"snow_shot_screenshot_set_tool","arguments":{"session_id":"fixture-session","expected_revision":1,"tool":"rectangle"}},
@@ -15,7 +15,7 @@
     {"name":"snow_shot_screenshot_pin","arguments":{"session_id":"fixture-session","expected_revision":1}},
     {"name":"snow_shot_screenshot_finish","arguments":{"session_id":"fixture-session","expected_revision":1,"output":"none"}},
     {"name":"snow_shot_screenshot_cancel","arguments":{"session_id":"fixture-session","request_id":"fixture-request"}},
-    {"name":"snow_shot_screenshot_direct_capture","arguments":{"target":"current_monitor","output":"render","capture_cursor":false}},
+    {"name":"snow_shot_screenshot_direct_capture","arguments":{"target":"current_monitor","output":"render"}},
     {"name":"snow_shot_screenshot_set_selection_style","arguments":{"session_id":"fixture-session","expected_revision":1,"corner_radius":8,"shadow_width":4,"shadow_color":[0,0,0,128],"aspect_ratio_locked":false}},
     {"name":"snow_shot_screenshot_set_tool_style","arguments":{"session_id":"fixture-session","expected_revision":1,"target":"rectangle","style":{"stroke":[255,0,0,255],"stroke_width":2}}},
     {"name":"snow_shot_screenshot_edit_elements","arguments":{"session_id":"fixture-session","expected_revision":1,"action":"opacity","opacity":0.5}},

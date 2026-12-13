@@ -52,7 +52,7 @@ live authenticated endpoint. A later call discovers the endpoint again.
    and supported tool names.
 2. Call `snow_shot_screenshot_begin` with optional `presentation` (`visible`, the default,
    or `silent`), `target` (`all_displays`, `monitor`, `current_monitor`, or
-   `focused_window`), `monitor_id`, `capture_cursor`, and `smart_selection`.
+   `focused_window`), `monitor_id`, and `smart_selection`.
 3. Retain the returned `session_id` and `revision`. Every subsequent edit or
    output call requires both `session_id` and `expected_revision`. State and
    cancellation do not require a revision.
@@ -78,9 +78,10 @@ live authenticated endpoint. A later call discovers the endpoint again.
 
 `snow_shot_screenshot_state` reports the current capture phase, region, canvas tool,
 undo/redo state, display mapping, revision, and pending operation. Normal screenshots
-always retain cursor data separately. `capture_cursor` selects initial cursor inclusion
-in the output; `show_cursor` reports current session visibility and `cursor_available`
-reports whether a captured cursor patch can be shown. Toolbar and shortcut changes
+retain the cursor separately when available. The **Normal screenshot** option in
+**Show cursor** sets initial visibility for every `screenshot_begin` session, even
+with a preselected target. State reports current visibility in `show_cursor` and
+whether a cursor can be shown in `cursor_available`. Toolbar and shortcut changes
 affect this screenshot only, including its exports. User edits in
 visible sessions increment the revision. A stale call returns `stale_revision`
 and the current state in `error.details.state`; refresh and decide what to do
@@ -88,8 +89,9 @@ before sending another edit.
 
 `snow_shot_screenshot_direct_capture` takes `target: current_monitor` or `focused_window`
 and `output: render`, `save`, or `copy`. It uses the existing direct native
-capture path, without an editor. It accepts the applicable output options and
-`capture_cursor`, and releases its temporary session when output completes.
+capture path, without an editor. The **Current monitor** and **Focused window**
+options in **Show cursor** control the corresponding output. The temporary session
+is released when output completes.
 Only one MCP session can own the screenshot editor globally. Another client
 receives `busy`; it cannot read or mutate another client's session.
 
@@ -115,6 +117,16 @@ also requires its separate `expected_recognition_revision`. Edits require
 `expected_revision`; refresh document
 state after `stale_revision` and decide whether to retry. Pass an
 `idempotency_key` when the relevant mutation schema provides it.
+
+Capture-backed documents use the direct capture setting for their target, including
+**Current monitor** for an explicit monitor ID. When opening or recapturing a
+document, `scale` sets the canvas size. The source and cursor retain their native
+resolution so later renders can sample both at the requested size.
+Opening full screenshot history
+restores the saved cursor visibility. Cloning preserves the separate cursor layer,
+and recapturing replaces it with the new source's cursor data. Presenting these
+documents in the screenshot editor lets users show or hide the cursor. Results-only
+history contains just the final pixels and opens in Image Editing.
 
 `snow_shot_document_pin` uses the same selection image as Pin to Screen. The image
 includes the mask, border, shadow and background. Drawings stay editable unless

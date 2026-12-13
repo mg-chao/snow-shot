@@ -2490,6 +2490,10 @@
             <translation>选择在哪些截图场景播放快门声</translation>
         </message>
         <message>
+            <source>Choose when to show the captured mouse cursor by default</source>
+            <translation>选择默认显示所捕获鼠标指针的场景</translation>
+        </message>
+        <message>
             <source>Choose where images are written for automatic save and copy-file actions</source>
             <translation>选择自动保存和复制文件操作写入图像的位置</translation>
         </message>
@@ -5208,10 +5212,6 @@
         <message>
             <source>Show the border on new pinned windows</source>
             <translation>在新建的固定到屏幕窗口中显示边框</translation>
-        </message>
-        <message>
-            <source>Show the captured mouse cursor by default in new normal screenshots</source>
-            <translation>在新的普通截图中默认显示捕获的鼠标光标</translation>
         </message>
         <message>
             <source>Show the floating toolbar on the desktop</source>

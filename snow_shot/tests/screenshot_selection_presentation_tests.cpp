@@ -159,6 +159,29 @@ void adaptiveGuideColorsUseTheirOwnCapturePixels() {
             "disabling adaptation must restore all configured colors in the active capture");
 }
 
+void adaptiveGuidesSampleTheScaledDocument() {
+    Fixture fixture(QSize(400, 300), false);
+    fixture.displays.startup->resumeLiveInput();
+    auto& display = fixture.displays.displayAt(0);
+    display.imageSourceCanvasRect = QRect(40, 30, 200, 150);
+    display.image = QImage(400, 300, QImage::Format_RGB32);
+    display.image.fill(QColor(48, 48, 48));
+    display.image.setPixelColor(320, 240, Qt::green);
+    display.cursorPixelRect = QRect(120, 100, 1, 1);
+    display.cursorPatch = QImage(1, 1, QImage::Format_RGBA8888);
+    display.cursorPatch.fill(Qt::red);
+    fixture.displays.cursorVisible = true;
+    fixture.coordinator.applyDisplayModels(fixture.displays);
+    fixture.preferences.cursorGuideLineColor = Qt::red;
+    fixture.preferences.monitorCenterGuideLineColor = Qt::green;
+    fixture.services->setUiPreferences(fixture.preferences);
+    fixture.requestPointer(QPointF(100, 80));
+    fixture.enableGuides();
+    const auto guides = decorationImage(fixture);
+    require(containsGuideColor(guides, Qt::cyan) && containsGuideColor(guides, Qt::magenta),
+            "cursor and monitor guides must sample native pixels in the scaled document");
+}
+
 void cursorGuideUsesTheMagnifierResizeAnchor() {
     Fixture fixture(QSize(400, 300), false);
     fixture.displays.startup->resumeLiveInput();
@@ -2616,6 +2639,7 @@ int main(int argc, char* argv[]) {
     }
     if (application.arguments().contains(QStringLiteral("--adaptive-guides-only"))) {
         adaptiveGuideColorsUseTheirOwnCapturePixels();
+        adaptiveGuidesSampleTheScaledDocument();
         cursorGuideUsesTheMagnifierResizeAnchor();
         adaptiveGuidesUseTheActiveMonitorAtMixedDpi();
         selectionGridGuideFollowsPreviewAndConfirmedRegionBounds();

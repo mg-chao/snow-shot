@@ -13,6 +13,7 @@
 #include "snow_shot/app/mcp/screenshotmcpsession.h"
 #include "snow_shot/network/snowshotapiclient.h"
 #include "snow_shot/presentation/directcapturecontroller.h"
+#include "snow_shot/presentation/directcapturehistory.h"
 #include "snow_shot/presentation/directcaptureworkflow.h"
 #include "snow_shot/presentation/globalshortcuttypes.h"
 #include "snow_shot/presentation/languagemanager.h"
@@ -5469,6 +5470,158 @@ void scopedCopyTasksFollowTheCurrentExport() {
     closePins();
 }
 
+void directHistoryCursorCanBeToggled() {
+    using namespace snow_shot::presentation;
+    using Access = ScreenshotControllerTestAccess;
+    namespace storage = snow_shot::storage;
+    auto& storageService = storage::ApplicationStorage::instance();
+    const auto previousPolicy = storageService.captureHistoryPolicy();
+    auto policy = previousPolicy;
+    policy.mode = storage::CaptureHistoryMode::Full;
+    require(storageService.requestCaptureHistoryPolicyAsync(policy).get().success,
+            "enable editable direct capture history");
+    const auto restore = qScopeGuard([&] {
+        require(storageService.requestCaptureHistoryPolicyAsync(previousPolicy).get().success,
+                "restore history after the cursor editor test");
+    });
+    const auto defaults = storage::ScreenshotSettings().cursorScenarios();
+    for (const auto target :
+         {DirectCaptureTarget::FocusedWindow, DirectCaptureTarget::CurrentMonitor}) {
+        DirectCaptureRequest request;
+        request.target = target;
+        request.requestedAt = QDateTime::currentDateTimeUtc();
+        request.historyMode = policy.mode;
+        request.cursorVisible = target == DirectCaptureTarget::FocusedWindow;
+        DirectCaptureDisplay display;
+        display.stableId = QStringLiteral("pin-copy-fixture");
+        display.name = display.stableId;
+        display.image = fixture();
+        display.image.fill(Qt::red);
+        display.physicalBounds = display.image.rect();
+        display.cursor.pixelRect = QRect(25, 25, 5, 5);
+        display.cursor.image = QImage(5, 5, QImage::Format_RGB32);
+        display.cursor.image.fill(Qt::blue);
+        DirectCaptureFrame frame;
+        frame.displays.append(display);
+        frame.physicalBounds = target == DirectCaptureTarget::FocusedWindow
+                                   ? QRect(10, 10, 60, 50)
+                                   : display.physicalBounds;
+        frame.image = display.image.copy(frame.physicalBounds);
+        const QPoint localCursor =
+            display.cursor.pixelRect.center() - frame.physicalBounds.topLeft();
+        frame.cursor = display.cursor;
+        frame.cursor.pixelRect.translate(-frame.physicalBounds.topLeft());
+        const auto saved = storageService.captureHistory()
+                               .publish(directCaptureHistoryDraft(request, frame))
+                               .get();
+        require(saved.storage.success, "save editable direct capture");
+        const auto original = storageService.captureHistory().loadResultImage(saved.record);
+        require(original && original->pixelColor(localCursor) ==
+                                QColor(request.cursorVisible ? Qt::blue : Qt::red),
+                "the standalone history result respects the initial visibility");
+        ScreenshotController editor;
+        ScreenshotSelectionParams live;
+        live.selection = QRect(1, 1, 10, 10);
+        Access::prepareSelection(editor, fixture(), live);
+        auto& history = Access::history(editor);
+        require(history.navigateToRecord(saved.record.id),
+                "open a direct screenshot in the editor");
+        waitUntil([&] { return !history.navigationInProgress(); }, "restore the direct capture");
+        auto& commands = Access::commands(editor);
+        require(commands.screenshotCursorAvailable() &&
+                    commands.screenshotCursorVisible() == request.cursorVisible &&
+                    commands.setScreenshotCursorVisible(!request.cursorVisible) &&
+                    commands.screenshotCursorVisible() != request.cursorVisible,
+                "the editor can reverse the original direct capture visibility");
+        commands.copySelectionToClipboard();
+        waitUntil([&] { return !Access::exportActive(editor); }, "copy the edited direct capture");
+        const auto copied = readScreenshotClipboardOutput().image;
+        require(copied.size() == frame.image.size() &&
+                    copied.pixelColor(localCursor) ==
+                        QColor(request.cursorVisible ? Qt::red : Qt::blue) &&
+                    copied.pixelColor(1, 1) == QColor(Qt::red) &&
+                    storage::ScreenshotSettings().cursorScenarios() == defaults,
+                "the exported cursor follows the editor toggle without changing defaults");
+    }
+}
+
+void directCursorScenarios() {
+    using namespace snow_shot::presentation;
+    const snow_shot::storage::ScreenshotSettings settings;
+    const auto previous = settings.cursorScenarios();
+    const auto restore = qScopeGuard([&] { settings.setCursorScenarios(previous); });
+    DirectCaptureController controller;
+    DirectCaptureControllerTestAccess::setFrameAcquirer(
+        controller, [](const DirectCaptureRequest& request) {
+            DirectCaptureFrame frame;
+            frame.image = QImage(12, 10, QImage::Format_RGB32);
+            frame.image.fill(Qt::red);
+            frame.image.setPixelColor(5, 3, Qt::white);
+            frame.physicalBounds = frame.image.rect();
+            if (request.targetCursor() == CursorHandling::Composite) {
+                frame.image.setPixelColor(5, 3, Qt::blue);
+            } else if (request.targetCursor() == CursorHandling::Retain) {
+                frame.cursor.pixelRect = QRect(5, 3, 1, 1);
+                frame.cursor.image = QImage(1, 1, QImage::Format_ARGB32_Premultiplied);
+                frame.cursor.image.fill(Qt::blue);
+            }
+            return frame;
+        });
+    for (const auto& selected :
+         {QStringLiteral("normal_screenshot"), QStringLiteral("current_monitor"),
+          QStringLiteral("focused_window")}) {
+        for (const auto& target : {QStringLiteral("current_monitor"), QStringLiteral("monitor"),
+                                   QStringLiteral("focused_window")}) {
+            for (auto output :
+                 {DirectCaptureOutput::Image, DirectCaptureOutput::EditableDocument}) {
+                if (target == u"monitor" && output == DirectCaptureOutput::Image)
+                    continue;
+                require(settings.setCursorScenarios({selected}), "set independent cursor scenario");
+                const bool visible =
+                    selected == (target == u"monitor" ? QStringLiteral("current_monitor") : target);
+                std::optional<ScreenshotCaptureImage> result;
+                require(controller.mcpCapture(
+                            {{QStringLiteral("target"), target},
+                             {QStringLiteral("monitor_id"), QStringLiteral("test")},
+                             {QStringLiteral("scale"), 0.5}},
+                            output,
+                            [&](ScreenshotCaptureImage image, const QJsonObject&,
+                                const QString& error) {
+                                require(error.isEmpty(), "MCP cursor fixture capture must succeed");
+                                result = std::move(image);
+                            }),
+                        "MCP capture must be admitted");
+                require(settings.setCursorScenarios({}),
+                        "changing defaults must not alter a pending request");
+                waitUntil([&] { return result.has_value(); }, "MCP cursor capture completes");
+                require(result->cursorVisible == visible,
+                        "the request must freeze the scenario default");
+                QImage reference(12, 10, QImage::Format_RGB32);
+                reference.fill(Qt::red);
+                reference.setPixelColor(5, 3, Qt::white);
+                if (output == DirectCaptureOutput::EditableDocument) {
+                    require(result->image == reference &&
+                                result->cursor.pixelRect == QRect(5, 3, 1, 1) &&
+                                result->cursor.image.pixelColor(0, 0) == QColor(Qt::blue),
+                            "an editable document keeps the clean source and native patch");
+                } else {
+                    if (visible)
+                        reference.setPixelColor(5, 3, Qt::blue);
+                    require(result->cursor.image.isNull() &&
+                                result->image == reference.scaled(6, 5, Qt::IgnoreAspectRatio,
+                                                                  Qt::SmoothTransformation),
+                            "flat output must composite the visible cursor before scaling");
+                }
+            }
+        }
+    }
+    ScreenshotController editor;
+    const auto state = editor.mcpState();
+    require(state.contains(QStringLiteral("show_cursor")) &&
+                state.contains(QStringLiteral("cursor_available")),
+            "screenshot state exposes only current visibility and availability");
+}
+
 void scopedDirectCopyTasksFollowTheTarget() {
     using namespace snow_shot::presentation;
     namespace storage = snow_shot::storage;
@@ -5484,7 +5637,9 @@ void scopedDirectCopyTasksFollowTheTarget() {
     const auto previousFormat = settings.imageFormat();
     const auto previousCopyFile = settings.copyImageFileToClipboard();
     const auto previousShutter = settings.shutterSoundTargets();
+    const auto previousCursor = settings.cursorScenarios();
     const auto restore = qScopeGuard([&] {
+        settings.setCursorScenarios(previousCursor);
         settings.setSelectedExportTaskIds(trigger, previousTasks);
         settings.setImageSaveDirectory(previousDirectory);
         settings.setAutoSaveFilenameFormat(previousFilename);
@@ -5498,6 +5653,7 @@ void scopedDirectCopyTasksFollowTheTarget() {
     require(output.isValid() && appStorage.requestCaptureHistoryPolicyAsync(policy).get().success &&
                 settings.setImageSaveDirectory(output.path()) &&
                 settings.setAutoSaveFilenameFormat(QStringLiteral("direct-monitor")) &&
+                settings.setCursorScenarios({QStringLiteral("focused_window")}) &&
                 settings.setImageFormat(QStringLiteral("png")) &&
                 settings.setCopyImageFileToClipboard(false) &&
                 settings.setShutterSoundTargets({}) &&
@@ -5512,11 +5668,24 @@ void scopedDirectCopyTasksFollowTheTarget() {
             require(!QThread::isMainThread() && request.apiMode == capture::ScreenshotApiMode::Auto,
                     "the default API preference must reach acquisition unresolved on its worker");
             DirectCaptureFrame frame;
+            require(request.cursorVisible == (request.fullHistory() ||
+                                              request.target == DirectCaptureTarget::FocusedWindow),
+                    "manual direct captures must use their own scenario");
             frame.image = QImage(9, 7, QImage::Format_RGBA8888);
-            frame.image.fill(request.target == DirectCaptureTarget::FocusedWindow ? Qt::red
-                                                                                  : Qt::blue);
+            frame.image.fill(request.cursorVisible ? Qt::red : Qt::blue);
             frame.physicalBounds = QRect(QPoint(), frame.image.size());
             frame.logicalBounds = frame.physicalBounds;
+            if (request.fullHistory()) {
+                frame.cursor = {QImage(1, 1, frame.image.format()), QRect(0, 0, 1, 1)};
+                // Native replacement of red by a half-opacity blue cursor.
+                frame.cursor.image.fill(QColor(127, 0, 128));
+                DirectCaptureDisplay display;
+                display.stableId = display.name = QStringLiteral("monitor");
+                display.image = frame.image;
+                display.physicalBounds = display.logicalBounds = frame.physicalBounds;
+                display.cursor = frame.cursor;
+                frame.displays.append(display);
+            }
             return frame;
         });
     QList<QColor> pins;
@@ -5543,6 +5712,34 @@ void scopedDirectCopyTasksFollowTheTarget() {
                 QImage(path).pixelColor(0, 0) == QColor(Qt::blue) &&
                 QDir(output.path()).entryList(QDir::Files).size() == 1,
             "current monitor capture copies and saves the blue frame");
+
+    policy.mode = storage::CaptureHistoryMode::Full;
+    require(appStorage.requestCaptureHistoryPolicyAsync(policy).get().success &&
+                settings.setCursorScenarios({QStringLiteral("current_monitor")}),
+            "enable full history and a visible monitor cursor");
+    const QColor blended(127, 0, 128);
+    for (const bool pin : {false, true}) {
+        require(settings.setSelectedExportTaskIds(
+                    trigger, pin ? QStringList{QStringLiteral("pin_to_screen.current_monitor")}
+                                 : QStringList{}),
+                "configure monitor pinning");
+        controller.captureCurrentMonitor();
+        waitUntil([&] { return !controller.blocksApplicationUpdate(); },
+                  "monitor history finishes");
+        auto& history = appStorage.captureHistory();
+        const auto records = history.records();
+        require(!records.isEmpty(), "monitor history must be published");
+        const auto result = history.loadResultImage(records.front());
+        const auto clean = history.load(records.front());
+        require(result && result->pixelColor(0, 0) == blended && clean &&
+                    clean->displayImages.size() == 1 &&
+                    clean->displayImages.front().pixelColor(0, 0) == QColor(Qt::red),
+                "the stored PNG includes the cursor and the editable display stays clean");
+        require(
+            errors.isEmpty() && readScreenshotClipboardOutput().image.pixelColor(0, 0) == blended &&
+                pins.size() == (pin ? 2 : 1) && (!pin || pins.last() == blended),
+            "row export, pinned images and history must apply a translucent cursor exactly once");
+    }
 }
 
 void userExportTasks() {
@@ -5809,6 +6006,13 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
                 settings.setShowBorderByDefault(true) && settings.setShowShadowByDefault(false),
             "clipboard controller settings must be isolated and deterministic");
     static_cast<void>(snow_shot::presentation::styles::ThemeManager::instance());
+    if (application.arguments().contains(QStringLiteral("--direct-cursor-only"))) {
+        const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
+        directCursorScenarios();
+        directHistoryCursorCanBeToggled();
+        scopedDirectCopyTasksFollowTheTarget();
+        return EXIT_SUCCESS;
+    }
     if (application.arguments().contains(QStringLiteral("--shutter-sound-export-only"))) {
         const auto shutdown = qScopeGuard([&] { storage.shutdown(); });
         screenshotShutterSoundTiming();

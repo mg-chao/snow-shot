@@ -578,11 +578,10 @@ ScreenshotColorPickerWindow* ScreenshotOverlayUiHost::colorPicker() const {
 
 void ScreenshotOverlayUiHost::sampleColorPicker(const QImage& image, const QRect& physicalRect,
                                                 const QPoint& physicalPoint,
-                                                const QImage& cursorPatch,
-                                                const QRect& cursorPixelRect) {
+                                                const ScreenshotCursorPatch& cursor) {
     if (ScreenshotColorPickerWindow* picker = colorPicker()) {
         picker->hidePicker();
-        picker->setCaptureImage(image, physicalRect, cursorPatch, cursorPixelRect);
+        picker->setCaptureImage(image, physicalRect, cursor);
         static_cast<void>(picker->updateColorSample(physicalPoint));
     }
 }
@@ -590,8 +589,7 @@ void ScreenshotOverlayUiHost::sampleColorPicker(const QImage& image, const QRect
 void ScreenshotOverlayUiHost::updateColorPicker(
     ScreenshotOverlayWindow* overlay, const QImage& image, const QRect& physicalRect,
     const QPoint& physicalPoint, const QPointF& localPosition,
-    const ScreenshotCoordinateDisplayValues& displayValues, const QImage& cursorPatch,
-    const QRect& cursorPixelRect) {
+    const ScreenshotCoordinateDisplayValues& displayValues, const ScreenshotCursorPatch& cursor) {
     if (overlay == nullptr) {
         hideColorPicker();
         return;
@@ -605,7 +603,7 @@ void ScreenshotOverlayUiHost::updateColorPicker(
         picker->setOwnerWindow(overlay);
     }
 
-    picker->setCaptureImage(image, physicalRect, cursorPatch, cursorPixelRect);
+    picker->setCaptureImage(image, physicalRect, cursor);
     picker->updatePicker(physicalPoint, localPosition, true, displayValues);
 }
 

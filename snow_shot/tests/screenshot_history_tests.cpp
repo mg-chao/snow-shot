@@ -915,6 +915,11 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
         request.requestedAt = QDateTime::currentDateTimeUtc();
         DirectCaptureFrame frame;
         frame.displays = capturedDisplays;
+        request.cursorVisible = target == DirectCaptureTarget::FocusedWindow;
+        frame.displays.front().cursor = {solidImage(QSize(2, 2), qRgb(4, 5, 6)), QRect(3, 4, 2, 2)};
+        if (request.cursorVisible) {
+            frame.displays.front().cursor.image.setPixelColor(0, 0, QColor(0, 0, 255, 128));
+        }
         frame.image = target == DirectCaptureTarget::FocusedWindow
                           ? solidImage(QSize(80, 60), qRgb(40, 50, 160))
                           : capturedDisplays.back().image;
@@ -967,6 +972,17 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
                                          *repository);
         require(history.navigateToRecord(id), "complete direct history could not be edited");
         waitForNavigation(history, "complete direct history edit timed out");
+        require(displays.cursorAvailable && displays.cursorVisible == request.cursorVisible &&
+                    displays.displayAt(0).cursorPixelRect == QRect(3, 4, 2, 2) &&
+                    equalPixels(displays.displayAt(0).cursorPatch,
+                                frame.displays.front().cursor.image) &&
+                    displays.displayAt(1).cursorPatch.isNull(),
+                "edit must restore a direct cursor outside the selected target at its captured "
+                "location");
+        if (request.cursorVisible)
+            require(displays.displayAt(0).cursorPatch.pixelColor(0, 0) == QColor(0, 0, 255, 128),
+                    "reopened filtered window pixels must retain their alpha");
+        displays.cursorVisible = !displays.cursorVisible;
         require(
             selection.pixelSelection() ==
                 geometry.canvasRectForPhysicalRect(displays, frame.physicalBounds).toAlignedRect(),
@@ -980,7 +996,9 @@ void directCaptureRetainsTheWholeDesktop(const QString& root) {
         selection.setSelectionRect(displays.displayAt(0).canvasRect);
         const auto expanded = takeSnapshot(history.snapshotCurrent(true),
                                            "could not expand direct history onto another display");
-        require(expanded.displays.size() == 2 &&
+        require(expanded.displays.size() == 2 && expanded.cursorAvailable &&
+                    expanded.cursorVisible != request.cursorVisible &&
+                    expanded.displays[0].cursorPixelRect == QRect(3, 4, 2, 2) &&
                     expanded.selection.selection == displays.displayAt(0).canvasRect,
                 "direct history could not be edited beyond the original capture target");
     }
@@ -1449,6 +1467,51 @@ void transientMcpDocumentPreservesUndoAndSources(const QString& root) {
     require(runtime.undo() && runtime.redo(), "imported edit history must remain usable");
     require(historyDirectory(root).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty(),
             "presenting an isolated document must not publish a history record");
+}
+
+void scaledMcpDocumentSurvivesHistory(const QString& root) {
+    ScreenshotDisplaySession displays;
+    const QRect desktop(0, 0, 200, 100);
+    const QRect canvas(0, 0, 100, 50);
+    displays.appendDisplay(display(QStringLiteral("A"), QStringLiteral("Primary"), desktop,
+                                   solidImage(desktop.size(), qRgb(30, 60, 90))));
+    SnowCanvasRuntime runtime;
+    ScreenshotSelectionModel selection;
+    selection.setSelectionRect(canvas);
+    ScreenshotInteractionState interaction;
+    interaction.enterOverlayVisible(false);
+    ScreenshotIntelligentSelectionModel intelligent;
+    ScreenshotHistoryService history({displays, runtime, selection, interaction, intelligent},
+                                     root);
+    auto entry = takeSnapshot(history.snapshotCurrent(false), "create transient MCP document");
+    entry.recordedCanvasBounds = canvas;
+    auto& source = entry.displays.front();
+    source.sourceCanvasOrigin = canvas.topLeft();
+    source.sourceCanvasRect = canvas;
+    source.backingScale = 2.0;
+    source.cursorPixelRect = QRect(120, 50, 4, 4);
+    source.cursorPatch = solidImage(source.cursorPixelRect.size(), qRgb(255, 0, 0));
+    entry.cursorAvailable = entry.cursorVisible = true;
+    require(history.presentTransientEntry(entry) &&
+                displays.displayAt(0).imageSourceCanvasRect == canvas,
+            "present the native source at half scale on a pixel-based desktop");
+    auto saved = takeSnapshot(history.snapshotCurrent(true), "save scaled MCP document");
+    const auto id = saved.id;
+    history.commit(std::move(saved));
+    history.drainPendingWrites();
+    require(history.navigateToRecord(id), "reopen scaled MCP document");
+    waitForNavigation(history, "scaled MCP document restore timed out");
+    const auto& restored = displays.displayAt(0);
+    require(restored.imageSourceCanvasRect == canvas && selection.pixelSelection() == canvas &&
+                restored.image.size() == desktop.size() &&
+                restored.cursorPixelRect == source.cursorPixelRect && displays.cursorVisible,
+            "history must preserve the scaled canvas, native pixels and cursor placement");
+
+    // Older snapshots omitted the anchor when both origins were zero.
+    source.sourceCanvasOrigin.reset();
+    require(history.presentTransientEntry(entry) &&
+                displays.displayAt(0).imageSourceCanvasRect == canvas,
+            "an unanchored record at its original monitor must retain its saved size");
 }
 
 void committedSelectionFollowsHistory(const QString& root) {
@@ -8538,6 +8601,7 @@ int main(int argc, char** argv) {
     }
     if (QCoreApplication::arguments().contains(QStringLiteral("--mcp-transient-only"))) {
         transientMcpDocumentPreservesUndoAndSources(temporary.path());
+        scaledMcpDocumentSurvivesHistory(temporary.filePath(QStringLiteral("scaled")));
         storage::ApplicationStorage::instance().shutdown();
         return 0;
     }

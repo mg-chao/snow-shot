@@ -2079,6 +2079,7 @@ set(PROJECT_CXX_SOURCES
     ${SNOW_SELECTED_FILES_SOURCES}
     src/presentation/services/screenshotfilepinbatch.cpp
     src/presentation/capture/directcapturecontroller.cpp
+    src/presentation/capture/directcapturepixels.cpp
     src/presentation/capture/directcapturenative.cpp
     src/presentation/capture/directcaptureworkflow.cpp
     src/presentation/capture/directcapturehistory.cpp
@@ -2777,6 +2778,10 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-application-storage-tests --translation-settings-only)
     set_tests_properties(snow-shot-translation-confidence-storage-tests PROPERTIES
         LABELS "unit" TIMEOUT 30
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    add_test(NAME snow-shot-cursor-scenario-migration-tests
+        COMMAND snow-shot-application-storage-tests --cursor-scenarios-only)
+    set_tests_properties(snow-shot-cursor-scenario-migration-tests PROPERTIES LABELS unit
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
     add_test(NAME snow-shot-shutter-sound-migration-tests
         COMMAND snow-shot-application-storage-tests --shutter-sound-only)
@@ -3686,6 +3691,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_shot_settings snow_shot_image_codec Qt6::Test)
     snow_shot_import_offscreen_platform(snow-shot-settings-page-loading-tests)
     snow_shot_add_translations(snow-shot-settings-page-loading-tests)
+    add_test(NAME snow-shot-cursor-scenario-settings-tests
+        COMMAND snow-shot-settings-page-loading-tests --cursor-scenarios-only)
     add_test(NAME snow-shot-shutter-sound-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --shutter-sound-only)
     add_test(NAME snow-shot-settings-select-tests
@@ -3707,7 +3714,8 @@ if(SNOW_SHOT_BUILD_TESTS)
         LABELS "unit" TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
-    set_tests_properties(snow-shot-settings-select-tests snow-shot-shutter-sound-settings-tests PROPERTIES
+    set_tests_properties(snow-shot-settings-select-tests snow-shot-shutter-sound-settings-tests
+        snow-shot-cursor-scenario-settings-tests PROPERTIES
         TIMEOUT 60
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>"
@@ -4593,11 +4601,14 @@ if(SNOW_SHOT_BUILD_TESTS)
 
     add_executable(snow-shot-direct-capture-native-tests
         tests/direct_capture_native_tests.cpp
+        src/presentation/capture/directcapturepixels.cpp
         src/presentation/services/screenshotimagefileservice.cpp
         src/presentation/services/screenshotpdfexport.cpp
         src/presentation/capture/directcapturenative.cpp
         src/presentation/capture/screenshotcapturepolicy.cpp)
     snow_shot_alias_test_rust_ffi(snow-shot-direct-capture-native-tests
+        snow_capture_screenshot_result_composite_cursor
+        snow_capture_screenshot_result_cursor_patch
         snow_capture_target_screenshot
         snow_capture_desktop_session_capture
         snow_capture_desktop_session_create
@@ -4621,6 +4632,19 @@ if(SNOW_SHOT_BUILD_TESTS)
     target_link_libraries(snow-shot-direct-capture-native-tests PRIVATE snow_shot_storage
         snow_shot_image_codec Qt6::Gui)
     add_test(NAME snow-shot-direct-capture-native-tests COMMAND snow-shot-direct-capture-native-tests)
+
+    if(SNOW_APPS_BUILD_BENCHMARKS)
+        add_executable(snow-shot-direct-capture-cursor-benchmark
+            tests/direct_capture_cursor_benchmark.cpp
+            src/presentation/capture/directcapturepixels.cpp)
+        target_include_directories(snow-shot-direct-capture-cursor-benchmark PRIVATE
+            include src/presentation/capture)
+        target_link_libraries(snow-shot-direct-capture-cursor-benchmark PRIVATE
+            snow_shot_image_codec Qt6::Gui)
+        add_test(NAME snow-shot-direct-capture-cursor-benchmark
+            COMMAND snow-shot-direct-capture-cursor-benchmark)
+        set_tests_properties(snow-shot-direct-capture-cursor-benchmark PROPERTIES LABELS "benchmark")
+    endif()
 
     if(WIN32)
         # Explicit opt-in: captures a visible fixture and its actual monitor.
@@ -12682,6 +12706,11 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-ocr-proxy-startup-tests PROPERTIES
         LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 30
         ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}")
+    add_test(NAME snow-shot-direct-capture-cursor-tests
+        COMMAND snow_shot --clipboard-pin-tests --direct-cursor-only -platform offscreen)
+    set_tests_properties(snow-shot-direct-capture-cursor-tests PROPERTIES
+        LABELS unit SNOW_TEST_CROSS_PLATFORM TRUE TIMEOUT 90 RUN_SERIAL TRUE
+        ENVIRONMENT "${_snow_controller_clipboard_qpa_environment}")
     add_test(NAME snow-shot-screenshot-shutter-sound-export-tests
         COMMAND snow_shot --clipboard-pin-tests --shutter-sound-export-only -platform offscreen)
     set_tests_properties(snow-shot-screenshot-shutter-sound-export-tests PROPERTIES

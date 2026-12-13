@@ -4,6 +4,7 @@
 #include "snow_shot/diagnostics/diagnostics.h"
 #include "captureframeimage.h"
 #include "captureframegeometry.h"
+#include "capturecursor.h"
 
 #include "screenshotcaptureperfinstrumentation.h"
 #include "snow_shot/presentation/screenshotcapturecoordinator.h"
@@ -261,20 +262,11 @@ void ScreenshotCaptureWorker::capture(const ScreenshotCaptureRequest& request,
         display.canvasRect = display.physicalRect;
         display.image = std::move(image);
         if (request.captureCursor && request.cursorSnapshot) {
-            SnowCaptureFrameInfo patchInfo{};
-            SnowCaptureFrameLease* patchLease = nullptr;
-            if (snow_capture_screenshot_result_cursor_patch(
-                    nativeResult, request.cursorSnapshot.get(), index, &patchInfo, &patchLease) &&
-                patchLease != nullptr) {
-                display.cursorPatch = imageFromFrameLease(
-                    patchLease, patchInfo.rgba_bytes, patchInfo.rgba_len, patchInfo.width,
-                    patchInfo.height, patchInfo.stride_bytes, patchInfo.pixel_format,
-                    snow_shot::presentation::capture::FrameAlphaMode::Opaque);
-                display.cursorPixelRect =
-                    QRect(patchInfo.x, patchInfo.y, static_cast<int>(patchInfo.width),
-                          static_cast<int>(patchInfo.height));
-                captureResult.cursorAvailable |= !display.cursorPatch.isNull();
-            }
+            auto patch = snow_shot::presentation::capture::cursorPatch(
+                nativeResult, request.cursorSnapshot.get(), display.image, index);
+            display.cursorPatch = std::move(patch.image);
+            display.cursorPixelRect = patch.pixelRect;
+            captureResult.cursorAvailable |= !display.cursorPatch.isNull();
         }
         display.active = true;
         display.backend = backendFromNative(info.backend_kind);

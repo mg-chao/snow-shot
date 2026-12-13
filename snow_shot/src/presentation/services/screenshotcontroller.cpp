@@ -2196,9 +2196,9 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
             },
             [this]() { restoreSelectionPreferences(); },
             []() { return snow_shot::storage::ScreenshotSettings().restoreOriginalScreenColors(); },
-            [this]() {
-                return m_mcpOptions.value(QStringLiteral("capture_cursor"))
-                    .toBool(snow_shot::storage::ScreenshotSettings().showCursor());
+            []() {
+                return snow_shot::storage::ScreenshotSettings().showCursor(
+                    snow_shot::storage::ScreenshotType::Normal);
             },
             [this](bool succeeded, const QString& errorMessage) {
                 finishRecapture(succeeded, !succeeded && !errorMessage.isEmpty());
@@ -5019,14 +5019,9 @@ ScreenshotSelectionImageOutput ScreenshotController::Impl::selectionImageOutput(
     auto snapshot = m_ocrController ? m_ocrController->imageSnapshot(style) : std::nullopt;
     if (snapshot) {
         snapshot->layoutCompaction = compaction;
-        if (style.shouldRenderBackground()) {
-            m_displaySession.forEachImageSource([&](qsizetype,
-                                                    const CapturedDisplayModel& display) {
-                for (const auto& layer :
-                     screenshotDisplayImageLayers(display, m_displaySession.cursorVisible))
-                    snapshot->backgroundSources.append({layer.image, layer.destinationCanvasRect});
-            });
-        }
+        if (style.shouldRenderBackground())
+            snapshot->backgroundSources = screenshotDisplayExportSources(
+                m_displaySession, snapshot->canvasRect, snapshot->image.size());
         return {ScreenshotExportSource::fromRecognitionImage(std::move(*snapshot))};
     }
     auto load =
@@ -8568,7 +8563,6 @@ QJsonObject ScreenshotController::mcpState() const {
             {QStringLiteral("displays"), displays},
             {QStringLiteral("platform"), QSysInfo::productType()},
             {QStringLiteral("coordinate_space"), QStringLiteral("canvas_half_open")},
-            {QStringLiteral("capture_cursor"), s.m_displaySession.cursorVisible},
             {QStringLiteral("show_cursor"), s.m_displaySession.cursorVisible},
             {QStringLiteral("cursor_available"), s.m_displaySession.cursorAvailable},
             {QStringLiteral("restore_original_screen_colors"),

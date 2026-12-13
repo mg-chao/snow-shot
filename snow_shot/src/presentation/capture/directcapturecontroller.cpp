@@ -8,6 +8,8 @@
 #include "snow_shot/presentation/screenshotexportnaming.h"
 
 #include "directcapturenative.h"
+#include "directcapturepixels.h"
+#include "capturecursor.h"
 #include "snow_shot/platform/screenshotnative.h"
 #include "camerashuttersound.h"
 #include "snow_shot/presentation/directcapturehistory.h"
@@ -40,6 +42,69 @@
 namespace snow_shot::presentation {
 namespace {
 
+void prepareCapture(DirectCaptureRequest& request, const storage::ScreenshotSettings& settings) {
+    if (request.target == DirectCaptureTarget::CurrentMonitor)
+        request.apiMode =
+            capture::screenshotApiModeFromValue(settings.apiMode().toLatin1().constData());
+    request.restoreOriginalScreenColors = settings.restoreOriginalScreenColors();
+    request.cursorVisible = settings.showCursor(request.screenshotType());
+    if (request.fullHistory() || request.targetCursor() != CursorHandling::Skip)
+        request.cursorSnapshot = capture::sampleCursor();
+
+    if (request.target == DirectCaptureTarget::FocusedWindow) {
+#if defined(Q_OS_WIN)
+        if (HWND window = GetForegroundWindow()) {
+            const HWND root = GetAncestor(window, GA_ROOT);
+            request.window = reinterpret_cast<quintptr>(root ? root : window);
+        }
+#elif defined(Q_OS_MACOS)
+        request.window = platform::screenshotFocusedWindow();
+#endif
+        return;
+    }
+    // Explicit IDs need no live pointer lookup. Otherwise select the monitor that owns
+    // the sampled hotspot, falling back to a position-only read if needed.
+    if (!request.monitorName.isEmpty())
+        return;
+
+    const auto position = capture::cursorPosition(request.cursorSnapshot.get());
+#if defined(Q_OS_WIN)
+    POINT cursor{};
+    if (position)
+        cursor = {qRound(position->x()), qRound(position->y())};
+    else if (!GetCursorPos(&cursor))
+        return;
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL),
+                        reinterpret_cast<MONITORINFO*>(&info))) {
+        request.monitorName = QString::fromWCharArray(info.szDevice);
+        request.monitorCursor = QPointF(cursor.x, cursor.y);
+    }
+#elif defined(Q_OS_MACOS)
+    if (position)
+        request.monitorCursor = *position;
+    const quint32 id = position ? platform::screenshotDisplayAtPoint(*position)
+                                : platform::screenshotDisplayAtCursor(&request.monitorCursor);
+    if (id)
+        request.monitorName = QStringLiteral("display:%1").arg(id);
+#endif
+}
+
+ScreenshotExportSource directExportSource(const DirectCaptureRequest& request,
+                                          const DirectCaptureFrame& frame) {
+    if (!request.cursorVisible || !frame.cursor.fits(frame.image))
+        return ScreenshotExportSource::fromImage(frame.image);
+    return ScreenshotExportSource::fromProducer(
+        [image = frame.image,
+         cursor = frame.cursor](const ScreenshotExportCancellation& cancellation) {
+            return cancellation.isCancellationRequested() ? QImage{} : cursor.composited(image);
+        },
+        [image = frame.image, cursor = frame.cursor](auto cancelled) {
+            return cancelled() ? ScreenshotImageRowSource{} : directCaptureRows(image, cursor);
+        });
+}
+
 struct OutputResult {
     QString failure;
 };
@@ -53,7 +118,7 @@ class DirectCaptureController::Impl {
               [this](const auto& request, auto done) {
                   emit owner.captureActivityChanged(QStringLiteral("direct"), true);
                   const bool queued = submit<DirectCaptureFrame>(
-                      [this, request]() { return acquireFrame(request); },
+                      [this, request] { return acquireFrame(request); },
                       [this, done = std::move(done)](DirectCaptureFrame frame) {
                           emit owner.captureActivityChanged(QStringLiteral("direct"), false);
                           done(std::move(frame));
@@ -161,7 +226,7 @@ class DirectCaptureController::Impl {
                 scalingDisplays.append({QRectF(display.canvasRect), screen->devicePixelRatio()});
             }
         }
-        auto source = ScreenshotExportSource::fromImage(frame.image);
+        auto source = directExportSource(request, frame);
         source.setOutputScale(
             directCaptureImageScale(request.hiDpiImageScaling, frame, scalingDisplays));
         artifact = std::shared_ptr<ScreenshotExportArtifact>(
@@ -204,7 +269,7 @@ class DirectCaptureController::Impl {
                    : artifact->requestClipboard(&owner, prepared);
     }
 
-    DirectCaptureFrame acquireFrame(const DirectCaptureRequest& request) const {
+    DirectCaptureFrame acquireNativeFrame(const DirectCaptureRequest& request) const {
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
         if (acquireFrameForTest)
             return acquireFrameForTest(request);
@@ -212,18 +277,40 @@ class DirectCaptureController::Impl {
         return captureDirectTarget(request);
     }
 
+    DirectCaptureFrame acquireFrame(const DirectCaptureRequest& request,
+                                    const std::atomic_bool* cancelled = nullptr) const {
+        if (cancelled && cancelled->load(std::memory_order_acquire))
+            return {};
+        auto frame = acquireNativeFrame(request);
+        if (cancelled && cancelled->load(std::memory_order_acquire))
+            return {};
+        if (!request.fullHistory())
+            frame.displays.clear();
+        if (frame.image.isNull())
+            return frame;
+
+        // A flat target that shares its native raster with history still needs
+        // compositing here. Never include occluded background samples in a resize.
+        if (request.output == DirectCaptureOutput::Image && !frame.cursor.image.isNull()) {
+            if (request.cursorVisible)
+                frame.image = frame.cursor.composited(std::move(frame.image));
+            frame.cursor = {};
+        }
+
+        return frame;
+    }
+
     void enqueue(DirectCaptureRequest result) {
         const storage::ScreenshotSettings settings;
-        if (result.target == DirectCaptureTarget::CurrentMonitor) {
-            result.apiMode =
-                capture::screenshotApiModeFromValue(settings.apiMode().toLatin1().constData());
-        }
+        result.historyMode = storage::ApplicationStorage::instance().captureHistoryPolicy().mode;
         result.shutterSoundNotification =
             settings.shutterSoundTargets().contains(QStringLiteral("direct_capture"));
-        result.restoreOriginalScreenColors = settings.restoreOriginalScreenColors();
         result.requestedAt = QDateTime::currentDateTime();
         auto tasks = ScreenshotExportTasks::capture(storage::ExportTrigger::ScreenshotCopy, {},
                                                     result.screenshotType());
+        if (tasks.selected.testFlag(storage::ExportTask::Pin))
+            result.output = DirectCaptureOutput::Image;
+        prepareCapture(result, settings);
         result.exportDirectory = tasks.directory;
         result.filenameFormat = tasks.options.filenameFormat;
         if (tasks.selected) {
@@ -239,7 +326,6 @@ class DirectCaptureController::Impl {
             };
         }
         result.copyFile = tasks.clipboardFile;
-        result.historyMode = storage::ApplicationStorage::instance().captureHistoryPolicy().mode;
         result.imageFormat = settings.imageFormat();
         result.encoding = screenshotEncodingOptions(settings);
         result.historyDisplayCompressionLevel = ScreenshotImageFileService::compressionLevelForKey(
@@ -307,43 +393,18 @@ bool DirectCaptureController::blocksApplicationUpdate() const {
 void DirectCaptureController::captureFocusedWindow() {
     DirectCaptureRequest request;
     request.target = DirectCaptureTarget::FocusedWindow;
-#if defined(Q_OS_WIN)
-    HWND target = GetForegroundWindow();
-    if (target != nullptr) {
-        const HWND root = GetAncestor(target, GA_ROOT);
-        request.window = reinterpret_cast<quintptr>(root != nullptr ? root : target);
-    }
-#endif
-#ifdef Q_OS_MACOS
-    request.window = platform::screenshotFocusedWindow();
-#endif
     m_impl->enqueue(std::move(request));
 }
 
 void DirectCaptureController::captureCurrentMonitor() {
-    DirectCaptureRequest request;
-#if defined(Q_OS_WIN)
-    POINT cursor{};
-    MONITORINFOEXW info{};
-    info.cbSize = sizeof(info);
-    if (GetCursorPos(&cursor) && GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL),
-                                                 reinterpret_cast<MONITORINFO*>(&info))) {
-        request.monitorName = QString::fromWCharArray(info.szDevice);
-        request.monitorCursor = QPointF(cursor.x, cursor.y);
-    }
-#endif
-#ifdef Q_OS_MACOS
-    const quint32 id = platform::screenshotDisplayAtCursor(&request.monitorCursor);
-    if (id)
-        request.monitorName = QStringLiteral("display:%1").arg(id);
-#endif
-    m_impl->enqueue(std::move(request));
+    m_impl->enqueue({});
 }
 
 bool DirectCaptureController::mcpCapture(
-    const QJsonObject& options, std::function<void(QImage, QJsonObject, QString)> completion,
+    const QJsonObject& options, DirectCaptureOutput output,
+    std::function<void(ScreenshotCaptureImage, QJsonObject, QString)> completion,
     std::function<bool(qint64)> admitRasterBytes) {
-    if (blocksApplicationUpdate())
+    if (output == DirectCaptureOutput::Export || blocksApplicationUpdate())
         return false;
     const auto target =
         options.value(QStringLiteral("target")).toString(QStringLiteral("current_monitor"));
@@ -354,49 +415,23 @@ bool DirectCaptureController::mcpCapture(
     request.target = target == QStringLiteral("focused_window")
                          ? DirectCaptureTarget::FocusedWindow
                          : DirectCaptureTarget::CurrentMonitor;
-    request.restoreOriginalScreenColors =
-        storage::ScreenshotSettings().restoreOriginalScreenColors();
-    if (request.target == DirectCaptureTarget::CurrentMonitor) {
-        request.apiMode = capture::screenshotApiModeFromValue(
-            storage::ScreenshotSettings().apiMode().toLatin1().constData());
-    }
-    request.captureCursor = options.value(QStringLiteral("capture_cursor")).toBool(false);
-#if defined(Q_OS_WIN)
-    if (request.target == DirectCaptureTarget::FocusedWindow) {
-        HWND window = GetForegroundWindow();
-        if (window)
-            request.window = reinterpret_cast<quintptr>(GetAncestor(window, GA_ROOT));
-    } else {
-        POINT cursor{};
-        MONITORINFOEXW info{};
-        info.cbSize = sizeof(info);
-        if (GetCursorPos(&cursor) &&
-            GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
-                            reinterpret_cast<MONITORINFO*>(&info)))
-            request.monitorName = QString::fromWCharArray(info.szDevice);
-    }
-#elif defined(Q_OS_MACOS)
-    if (request.target == DirectCaptureTarget::FocusedWindow)
-        request.window = platform::screenshotFocusedWindow();
-    else
-        request.monitorName =
-            QStringLiteral("display:%1").arg(platform::screenshotDisplayAtCursor());
-#endif
+    request.output = output;
     if (target == QStringLiteral("monitor")) {
         request.monitorName = options.value(QStringLiteral("monitor_id")).toString();
         if (request.monitorName.isEmpty())
             return false;
     }
     const double scale = options.value(QStringLiteral("scale")).toDouble(1);
-    if (!std::isfinite(scale) || scale < 0.1 || scale > 4)
+    if (!validDirectCaptureScale(scale))
         return false;
+    prepareCapture(request, storage::ScreenshotSettings{});
     auto cancellation = std::make_shared<std::atomic_bool>(false);
     if (admitRasterBytes) {
-        request.admitRaster = [admitRasterBytes = std::move(admitRasterBytes), scale,
+        request.admitRaster = [admitRasterBytes = std::move(admitRasterBytes), output, scale,
                                cancellation](QSize size) {
             if (cancellation->load(std::memory_order_acquire))
                 return false;
-            const qint64 bytes = directCapturePeakRasterBytes(size, scale);
+            const qint64 bytes = directCapturePeakRasterBytes(size, scale, output);
             const bool admitted = admitRasterBytes(bytes);
             return bytes >= 0 && admitted;
         };
@@ -405,24 +440,22 @@ bool DirectCaptureController::mcpCapture(
     m_impl->mcpActive = true;
     emit captureActivityChanged(QStringLiteral("direct-mcp"), true);
     const bool started = m_impl->submit<DirectCaptureFrame>(
-        [request, scale, cancellation] {
-            if (cancellation->load(std::memory_order_acquire))
+        [impl = m_impl.get(), request, cancellation, scale] {
+            auto frame = impl->acquireFrame(request, cancellation.get());
+            if (frame.image.isNull() || scale == 1)
+                return frame;
+            const auto size = directCaptureScaledSize(frame.image.size(), scale);
+            if (static_cast<qint64>(size.width()) * size.height() > 100000000)
                 return DirectCaptureFrame{};
-            auto frame = captureDirectTarget(request);
-            if (cancellation->load(std::memory_order_acquire))
-                return DirectCaptureFrame{};
-            if (!frame.image.isNull() && scale != 1) {
-                const QSize size(qMax(1, qRound(frame.image.width() * scale)),
-                                 qMax(1, qRound(frame.image.height() * scale)));
-                if (static_cast<qint64>(size.width()) * size.height() > 100000000) {
-                    frame.image = {};
-                } else
-                    frame.image = snowCanvasScaleImage(frame.image, size, Qt::IgnoreAspectRatio,
-                                                       Qt::SmoothTransformation);
-            }
+            // Editable documents map the clean native image and cursor onto the
+            // requested canvas. Only flat results need a resized raster here.
+            if (request.output == DirectCaptureOutput::Image)
+                frame.image = snowCanvasScaleImage(frame.image, size, Qt::IgnoreAspectRatio,
+                                                   Qt::SmoothTransformation);
             return frame;
         },
-        [this, cancellation, completion = std::move(completion)](DirectCaptureFrame frame) {
+        [this, cancellation, visible = request.cursorVisible,
+         completion = std::move(completion)](DirectCaptureFrame frame) {
             m_impl->mcpActive = false;
             emit captureActivityChanged(QStringLiteral("direct-mcp"), false);
             if (cancellation->load(std::memory_order_acquire))
@@ -436,7 +469,8 @@ bool DirectCaptureController::mcpCapture(
                 {QStringLiteral("logical_bounds"),
                  QJsonArray{frame.logicalBounds.x(), frame.logicalBounds.y(),
                             frame.logicalBounds.width(), frame.logicalBounds.height()}}};
-            completion(std::move(frame.image), metadata, frame.failure.detail);
+            completion({std::move(frame.image), std::move(frame.cursor), visible}, metadata,
+                       frame.failure.detail);
         });
     if (!started) {
         emit captureActivityChanged(QStringLiteral("direct-mcp"), false);

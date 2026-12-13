@@ -220,8 +220,8 @@ choices!(DocumentTarget {
     FocusedWindow,
     Monitor
 });
-input!(DocumentOpen { path: Option<String>, source: Option<DocumentSource>, source_id: Option<String>, target: Option<DocumentTarget>, monitor_id: Option<String>, scale: Option<DocumentScale>, capture_cursor: Option<bool>, delay_seconds: Option<DelaySeconds>, text: Option<String>, html: Option<String>, idempotency_key: Option<String>, as_job: Option<bool> });
-input!(DocumentRecapture { path: Option<String>, source: Option<DocumentSource>, source_id: Option<String>, target: Option<DocumentTarget>, monitor_id: Option<String>, scale: Option<DocumentScale>, capture_cursor: Option<bool>, delay_seconds: Option<DelaySeconds>, text: Option<String>, html: Option<String> });
+input!(DocumentOpen { path: Option<String>, source: Option<DocumentSource>, source_id: Option<String>, target: Option<DocumentTarget>, monitor_id: Option<String>, scale: Option<DocumentScale>, delay_seconds: Option<DelaySeconds>, text: Option<String>, html: Option<String>, idempotency_key: Option<String>, as_job: Option<bool> });
+input!(DocumentRecapture { path: Option<String>, source: Option<DocumentSource>, source_id: Option<String>, target: Option<DocumentTarget>, monitor_id: Option<String>, scale: Option<DocumentScale>, delay_seconds: Option<DelaySeconds>, text: Option<String>, html: Option<String> });
 input!(DocumentId {
     document_id: String
 });
