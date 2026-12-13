@@ -100,6 +100,7 @@ try {
     foreach ($pair in @(@('x64', 'x64'), @('x64', 'arm64'), @('arm64', 'arm64'))) {
         $script:FixtureHost = $pair[0]
         $path = Add-SnowMsvcToolsToPath -Architecture $pair[1]
+        Require ($env:VCINSTALLDIR -ceq "$vs\VC\") 'VCINSTALLDIR must match the developer shell so Cargo can reuse native dependencies.'
         Require ($env:VCToolsVersion -ceq '14.100.99999') 'Select the newest supported MSVC using numeric version ordering.'
         Require ($path -like "*Host$($pair[0])\$($pair[1])") 'MSVC compiler must reflect host and target independently.'
         Require (@($env:LIB -split ';' | Where-Object { $_ -notlike "*\$($pair[1])" }).Count -eq 0) 'Every SDK/MSVC library root must match target.'
