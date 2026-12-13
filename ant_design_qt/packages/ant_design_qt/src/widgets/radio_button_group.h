@@ -120,6 +120,7 @@ class AdRadioButtonGroup final : public QButtonGroup {
   QPointer<QBoxLayout> managedLayout_;
   bool syncing_ = false;
   bool refreshingLayout_ = false;
+  bool layoutRefreshQueued_ = false;
 };
 
 }  // namespace adqt::widgets
