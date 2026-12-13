@@ -889,7 +889,9 @@ class ScreenshotToolPalette final : public QWidget,
                                 int baseContentHeight) const;
     void addMainToolbarSpacing(int baseSpacing);
     void addMainToolbarSeparator();
-    QSpacerItem* addStyleToolbarSpacing(QBoxLayout* layout, int baseSpacing);
+    QSpacerItem* addStyleToolbarSpacing(QBoxLayout* layout, int baseSpacing,
+                                        QWidget* separator = nullptr);
+    QFrame* addStyleToolbarGroupSeparator(QBoxLayout* layout);
     QSpacerItem* insertStyleToolbarSpacing(QBoxLayout* layout, int index, int baseSpacing);
     void setStyleToolbarSpacingVisible(QSpacerItem* spacer, bool visible);
     QFrame* createStyleToolbarSeparator(QWidget* parent);
@@ -905,6 +907,11 @@ class ScreenshotToolPalette final : public QWidget,
         QWidget* owner = nullptr;
         int baseSpacing = 0;
         bool visible = true;
+        QPointer<QWidget> separator{};
+
+        bool isVisible() const {
+            return visible && (!separator || !separator->isHidden());
+        }
     };
 
     struct StyleLayoutSegment {

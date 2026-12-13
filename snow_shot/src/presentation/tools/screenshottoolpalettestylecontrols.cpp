@@ -2097,6 +2097,7 @@ void ScreenshotToolPaletteStyleControls::buildCornerRadiusEditor(
             controls, nullptr, outlined_icons::RadiusSetting(), radius, metrics);
         layout->addWidget(m_cornerRadiusEditor);
     } else {
+        m_cornerRadiusEditor->setEnabled(true);
         configureScreenshotToolPaletteCornerRadiusEditor(m_cornerRadiusEditor, metrics);
     }
     m_cornerRadiusEditor->setProperty("screenshotStyleEditorRoot", true);
@@ -2439,7 +2440,7 @@ void ScreenshotToolPaletteStyleControls::updateMagnifierStyleControls() {
         m_magnifierCornerRadiusEditor->setCornerRadius(qRound(style.cornerRadii.topLeft));
         m_magnifierCornerRadiusEditor->setMixed(
             mixed(SnowCanvasMagnifierStylePropertyCornerRadius));
-        m_magnifierCornerRadiusEditor->setVisible(mixed(SnowCanvasMagnifierStylePropertyShape) ||
+        m_magnifierCornerRadiusEditor->setEnabled(mixed(SnowCanvasMagnifierStylePropertyShape) ||
                                                   style.shape != SnowCanvasRectangleShape::Ellipse);
     }
     if (m_magnifierShapeGroup != nullptr) {
@@ -2842,7 +2843,8 @@ bool ScreenshotToolPaletteStyleControls::handleMagnifierWheel(
         setMagnifierArrowRatio(std::clamp(tenths + (direction > 0 ? 1 : -1), 5, 30) / 10.0);
         return true;
     }
-    if (position.isOver(m_magnifierCornerRadiusEditor)) {
+    if (position.isOver(m_magnifierCornerRadiusEditor) &&
+        m_magnifierCornerRadiusEditor->isEnabled()) {
         setMagnifierCornerRadius(qRound(m_state.magnifierStyle.cornerRadii.topLeft) +
                                  (direction > 0 ? 1 : -1));
         return true;
@@ -2971,12 +2973,9 @@ QWidget* ScreenshotToolPaletteStyleControls::buildBracketFamily(
     tagEditor(m_bracketWidthEditor.get(), kRoleOutlineWidth, kSignatureStrokeWidth);
     registerEditor(m_bracketWidthEditor.get());
 
-    m_symbolSizeSeparator = nullptr;
-    if (host.createSeparator) {
-        m_symbolSizeSeparator =
-            host.createSeparator(controls, QStringLiteral("screenshotSymbolSizeSeparator"));
-        layout->addWidget(m_symbolSizeSeparator);
-    }
+    m_symbolSizeSeparator = host.addGroupSeparator ? host.addGroupSeparator(layout) : nullptr;
+    if (m_symbolSizeSeparator)
+        m_symbolSizeSeparator->setObjectName(QStringLiteral("screenshotSymbolSizeSeparator"));
     auto sizeConfig = snow_shot::presentation::screenshotToolPaletteSizePresetEditorConfig(
         QStringLiteral("screenshotSymbolSize"),
         QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Symbol width %1 (%2px)"));
@@ -3916,6 +3915,7 @@ QWidget* ScreenshotToolPaletteStyleControls::buildTextFamily(
             metrics);
         layout->addWidget(m_textCornerRadiusEditor);
     } else {
+        m_textCornerRadiusEditor->setEnabled(true);
         configureScreenshotToolPaletteCornerRadiusEditor(m_textCornerRadiusEditor, metrics);
     }
     m_textCornerRadiusEditor->setObjectName(QString());
@@ -5699,8 +5699,11 @@ void ScreenshotToolPaletteStyleControls::updateRectangleOnlyControlsVisibility()
         m_shapeControlsContainer->setVisible(visible);
     }
     if (m_cornerRadiusEditor != nullptr) {
-        m_cornerRadiusEditor->setVisible(visible && activeShapeStyle().shape() !=
-                                                        SnowCanvasRectangleShape::ThoughtBubble);
+        m_cornerRadiusEditor->setVisible(visible);
+        m_cornerRadiusEditor->setEnabled(!m_state.m_speechBubbleControlsActive ||
+                                         hasMixedProperty(SnowCanvasShapeStyleMixedShape) ||
+                                         activeShapeStyle().shape() !=
+                                             SnowCanvasRectangleShape::ThoughtBubble);
     }
 }
 
@@ -6438,6 +6441,9 @@ bool ScreenshotToolPaletteStyleControls::handleCornerRadiusWheel(
     if (direction == 0 || !position.isOver(m_cornerRadiusEditor)) {
         return false;
     }
+    // Consume the wheel here so it cannot fall through to the stroke width.
+    if (!m_cornerRadiusEditor->isEnabled())
+        return true;
 
     const int current = m_spotlightShapeButtonGroup != nullptr
                             ? qRound(m_state.spotlightCornerRadii.topLeft)
@@ -7648,12 +7654,14 @@ void ScreenshotToolPaletteStyleControls::openCreateWatermarkTemplateModal() {
         formLayout->insertWidget(formLayout->indexOf(valueItem) + 1, alert);
     }
 
+    adqt::widgets::AdModalService::Request modalOptions{};
+    modalOptions.windowModality = m_callbacks.dialogModality;
     auto* modal = snow_shot::presentation::modal_window::create(
         m_watermarkTemplateSelect,
         m_callbacks.watermarkTemplateModalOwnerWindow
             ? m_callbacks.watermarkTemplateModalOwnerWindow()
             : m_watermarkTemplateSelect->window(),
-        {.windowModality = m_callbacks.dialogModality});
+        std::move(modalOptions));
     modal->setObjectName(QStringLiteral("screenshotWatermarkTemplateCreateModal"));
     modal->setPreferredWidth(400);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
@@ -7730,12 +7738,14 @@ void ScreenshotToolPaletteStyleControls::openDeleteWatermarkTemplateModal(
         return;
     }
     const auto target = m_watermarkTemplates.at(index);
+    adqt::widgets::AdModalService::Request modalOptions{};
+    modalOptions.windowModality = m_callbacks.dialogModality;
     auto* modal = snow_shot::presentation::modal_window::createConfirmation(
         m_watermarkTemplateSelect,
         m_callbacks.watermarkTemplateModalOwnerWindow
             ? m_callbacks.watermarkTemplateModalOwnerWindow()
             : m_watermarkTemplateSelect->window(),
-        {.windowModality = m_callbacks.dialogModality});
+        std::move(modalOptions));
     modal->setObjectName(QStringLiteral("screenshotWatermarkTemplateDeleteModal"));
     modal->setPreferredWidth(400);
     modal->setClosePolicy(adqt::widgets::AdModal::ClosePolicy::Manual);
