@@ -1745,11 +1745,11 @@ class BackgroundOcrRecognition final : public ScreenshotOcrRecognitionPort {
         renderCompletions.push_back(std::move(completion));
         return static_cast<RequestToken>(100 + renders.size());
     }
-    bool setRenderFilteredImage(RequestToken token, bool enabled, const QColor&,
-                                bool backgroundFill) override {
+    bool setRendering(RequestToken token, ScreenshotOcrRendering rendering, const QColor&,
+                      bool backgroundFill) override {
         auto& request = requests[static_cast<qsizetype>(token - 1)];
-        request.renderFilteredImage = enabled;
-        request.backgroundFill = enabled && backgroundFill;
+        request.rendering = rendering;
+        request.backgroundFill = request.rendersBackground() && backgroundFill;
         return true;
     }
     void cancel(RequestToken token) override {
@@ -1765,7 +1765,7 @@ class BackgroundOcrRecognition final : public ScreenshotOcrRecognitionPort {
     QVector<RequestToken> cancelled;
 };
 
-void textBackgroundPolicyControlsRendering() {
+void copyOnlySkipsTextPresentation() {
     using Mode = ScreenshotRecognitionSessionController::Mode;
     enum class Scenario { Fresh, Cached, InFlight, Prefetch };
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
@@ -1780,7 +1780,7 @@ void textBackgroundPolicyControlsRendering() {
         for (const auto scenario :
              {Scenario::Fresh, Scenario::Cached, Scenario::InFlight, Scenario::Prefetch}) {
             BackgroundOcrRecognition recognition;
-            bool renderBackground = scenario == Scenario::InFlight;
+            bool presentText = scenario == Scenario::InFlight;
             int backgrounds = 0;
             int backgroundImages = 0;
             int backgroundColors = 0;
@@ -1788,7 +1788,7 @@ void textBackgroundPolicyControlsRendering() {
             int ready = 0;
             std::shared_ptr<ScreenshotOcrPresentation> displayed;
             ScreenshotRecognitionSessionActions actions;
-            actions.shouldRenderTextBackground = [&] { return renderBackground; };
+            actions.shouldPresentText = [&] { return presentText; };
             actions.applyOcrPresentation = [&](auto presentation) {
                 displayed = std::move(presentation);
             };
@@ -1817,25 +1817,27 @@ void textBackgroundPolicyControlsRendering() {
                     recognition.completions[0]({presentation});
             } else if (scenario == Scenario::InFlight) {
                 session.activate(Mode::Text);
-                require(recognition.requests[0].renderFilteredImage &&
+                require(recognition.requests[0].rendersBackground() &&
                             recognition.requests[0].backgroundFill ==
                                 (fill == QStringLiteral("background_fill")),
                         "interactive recognition initially requests the selected worker effect");
-                renderBackground = false;
+                presentText = false;
             }
             backgroundColors = 0;
             session.activate(Mode::Text);
             require(recognition.requests.size() == 1 &&
-                        !recognition.requests[0].renderFilteredImage,
+                        (scenario == Scenario::Cached ||
+                         recognition.requests[0].rendering == ScreenshotOcrRendering::None),
                     "copy-only activation reuses recognition and disables its worker effect");
             if (scenario != Scenario::Cached) {
                 // An effect completed before suppression may still arrive with recognition.
                 recognition.completions[0]({presentation, {}, image, QRectF(0, 0, 64, 64)});
             }
             const auto clipboard = session.recognitionClipboardMimeData(displayed.get());
-            require(ready == 1 && displayed == presentation && clipboard &&
-                        clipboard->text() == QStringLiteral("Recognized text"),
-                    "suppressing backgrounds preserves text publication and clipboard content");
+            require(
+                ready == 1 && !displayed && clipboard &&
+                    clipboard->text() == QStringLiteral("Recognized text"),
+                "copy-only recognition keeps the clipboard result without publishing a text layer");
             session.renderTextBackground();
             require(
                 backgrounds == 0 && backgroundImages == 0 && backgroundColors == 0 &&
@@ -1843,24 +1845,25 @@ void textBackgroundPolicyControlsRendering() {
                     !presentation->lines[0].backgroundFillColor.isValid(),
                 "suppressed recognition must skip every background preparation and publication");
 
-            renderBackground = true;
+            presentText = true;
             session.activate(Mode::Text);
-            require(recognition.requests.size() == 1 && backgrounds == 1 &&
-                        recognition.renders.size() == 1 && renderPreparations == 1 &&
+            require(recognition.requests.size() == 1 && displayed == presentation &&
+                        backgrounds == 1 && recognition.renders.size() == 1 &&
+                        renderPreparations == 1 &&
                         recognition.renders[0].backgroundFill ==
                             (fill == QStringLiteral("background_fill")) &&
                         !presentation->lines[0].backgroundFillColor.isValid(),
                     "ordinary cached activation restores backgrounds without repeating OCR");
-            renderBackground = false;
+            presentText = false;
             session.activate(Mode::Text);
             require(recognition.cancelled.contains(101) && recognition.renders.size() == 1,
                     "suppression cancels an outstanding render without starting a replacement");
-            renderBackground = true;
+            presentText = true;
             recognition.renderCompletions[0]({presentation, {}, image, QRectF(0, 0, 64, 64)});
             require(backgroundImages == 0,
                     "a cancelled render cannot publish after backgrounds are enabled again");
             session.renderTextBackground();
-            renderBackground = false;
+            presentText = false;
             recognition.renderCompletions[1]({presentation, {}, image, QRectF(0, 0, 64, 64)});
             require(backgroundImages == 0 && !session.busy(),
                     "render completion rechecks a changed policy and clears its busy state");
@@ -1897,7 +1900,7 @@ void cachedRecognitionUsesTheSelectedFillStyle() {
     controller.activate(ScreenshotRecognitionSessionController::Mode::Text);
     require(displayed && !displayed->lines[0].backgroundFillColor.isValid() &&
                 recognition.renders.size() == 1 && recognition.renders[0].prepareVisualColors &&
-                !recognition.renders[0].renderFilteredImage,
+                !recognition.renders[0].rendersBackground(),
             "cached OCR requests worker colors independently of a filtered image");
     const auto prepared = recognition.renders[0].presentation;
     prepared->lines[0].backgroundFillColor = QColor(30, 40, 50);
@@ -2601,7 +2604,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--ocr-background-only"))) {
-        textBackgroundPolicyControlsRendering();
+        copyOnlySkipsTextPresentation();
         cachedRecognitionUsesTheSelectedFillStyle();
         snow_shot::storage::ApplicationStorage::instance().shutdown();
         return 0;
@@ -2645,7 +2648,7 @@ int main(int argc, char** argv) {
     deactivationNotifiesOnlyOnStateTransition();
     tableSelectionCopyPreservesMergedCells();
     tablePreparationPreservesSessionAndSiblingPopovers();
-    textBackgroundPolicyControlsRendering();
+    copyOnlySkipsTextPresentation();
     cachedRecognitionUsesTheSelectedFillStyle();
     translationLanguageSelectsUseCodePrefixGroups();
     displayedRecognitionSnapshotPreservesCachedResults();

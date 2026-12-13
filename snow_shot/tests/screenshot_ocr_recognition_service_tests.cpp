@@ -500,7 +500,7 @@ void renderOnlyWorkRunsOnTheOcrWorkerWithoutAnEngine(qreal scale = 1, bool fill 
         request.colorSource = ScreenshotOcrColorSource{
             source, canvasRect, std::make_shared<ScreenshotOcrPresentation>(*display)};
         request.prepareVisualColors = true;
-        request.renderFilteredImage = true;
+        request.rendering = ScreenshotOcrRendering::TextAndBackground;
         request.backgroundFill = true;
     }
 
@@ -590,7 +590,8 @@ void recognitionRenderIntentCanChangeWhileQueued() {
                                                      promotedCompleted = true;
                                                  });
     require(promotedToken != 0 &&
-                service.setRenderFilteredImage(promotedToken, true, QColor(Qt::white)),
+                service.setRendering(promotedToken, ScreenshotOcrRendering::TextAndBackground,
+                                     QColor(Qt::white)),
             "a queued prefetch should accept interactive render promotion");
     require(
         waitUntil([&]() { return blockerCompleted && promotedCompleted; }, kRecognitionTimeoutMs),
@@ -602,7 +603,7 @@ void recognitionRenderIntentCanChangeWhileQueued() {
     ScreenshotOcrRequest suppressedRequest;
     suppressedRequest.image = promotedImage;
     suppressedRequest.canvasRect = QRectF(QPointF(), QSizeF(promotedImage.size()));
-    suppressedRequest.renderFilteredImage = true;
+    suppressedRequest.rendering = ScreenshotOcrRendering::TextAndBackground;
     bool suppressedCompleted = false;
     ScreenshotOcrRecognitionResult suppressedOutput;
     const auto suppressedToken = service.recognize(std::move(suppressedRequest), &receiver,
@@ -610,7 +611,8 @@ void recognitionRenderIntentCanChangeWhileQueued() {
                                                        suppressedOutput = std::move(result);
                                                        suppressedCompleted = true;
                                                    });
-    require(suppressedToken != 0 && service.setRenderFilteredImage(suppressedToken, false),
+    require(suppressedToken != 0 &&
+                service.setRendering(suppressedToken, ScreenshotOcrRendering::None),
             "an abandoned recognition should accept render suppression");
     require(waitUntil([&]() { return suppressedCompleted; }, kRecognitionTimeoutMs),
             "render-suppressed recognition should still complete and remain cacheable");

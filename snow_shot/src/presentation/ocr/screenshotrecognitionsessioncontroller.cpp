@@ -288,9 +288,8 @@ ScreenshotRecognitionSessionController::ScreenshotRecognitionSessionController(
             }
             if (key == QStringLiteral("text_recognition/fill_style")) {
                 if (m_active && m_mode == Mode::Text) {
-                    if (!notify(&ScreenshotRecognitionSessionController::
-                                    setPendingTextRecognitionRendering,
-                                true))
+                    if (!notify(
+                            &ScreenshotRecognitionSessionController::updatePendingTextRendering))
                         return;
                     if (m_presentation != nullptr && !editing()) {
                         if (!notify(&ScreenshotRecognitionSessionController::applyPresentation,
@@ -2037,10 +2036,10 @@ void ScreenshotRecognitionSessionController::activate(
         return;
     if (!lifetime || transition != m_transitionGeneration)
         return;
-    const bool renderBackground = mode == Mode::Text && shouldRenderTextBackground();
+    const bool presentText = mode == Mode::Text && shouldPresentText();
     if (!lifetime || transition != m_transitionGeneration)
         return;
-    if (!renderBackground && m_textRenderRequestToken != 0) {
+    if (!presentText && m_textRenderRequestToken != 0) {
         if (m_recognition != nullptr) {
             m_recognition->cancel(m_textRenderRequestToken);
         }
@@ -2087,6 +2086,10 @@ void ScreenshotRecognitionSessionController::activate(
         if (!notifyUiCallback(m_actions.clearOcrBackground))
             return;
     }
+    if (m_textRequestToken &&
+        (!notify(&ScreenshotRecognitionSessionController::updatePendingTextRendering) ||
+         transition != m_transitionGeneration))
+        return;
     if (mode == Mode::Text) {
         const auto cached = m_textCache.constFind(m_target.key);
         if (cached != m_textCache.cend()) {
@@ -2106,16 +2109,13 @@ void ScreenshotRecognitionSessionController::activate(
             }
             if (!notify(&ScreenshotRecognitionSessionController::textResultChanged, true))
                 return;
-            if (!m_independentEditing && cached->editing) {
+            if (presentText && !m_independentEditing && cached->editing) {
                 m_editing = true;
                 m_editingKey = m_target.key;
                 if (!notify(&ScreenshotRecognitionSessionController::beginTextEditing))
                     return;
             }
         } else if (m_textRequestToken != 0 && m_recognition != nullptr) {
-            if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering,
-                        true))
-                return;
             static_cast<void>(m_recognition->reprioritize(
                 m_textRequestToken, ScreenshotOcrRequestPriority::Interactive));
             if (m_textModelDownloadInProgress && textModelDownloading()) {
@@ -2131,17 +2131,11 @@ void ScreenshotRecognitionSessionController::activate(
                 return;
         }
     } else if (mode == Mode::Table || mode == Mode::Latex) {
-        if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering,
-                    false))
-            return;
         if (!notify(&ScreenshotRecognitionSessionController::loadRecognitionModels, false))
             return;
         if (!notify(&ScreenshotRecognitionSessionController::activateModelResult))
             return;
     } else if (mode == Mode::Document) {
-        if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering,
-                    false))
-            return;
         if (cachedDocument(m_target.key))
             applyDocument();
         else
@@ -2150,9 +2144,6 @@ void ScreenshotRecognitionSessionController::activate(
             return;
     } else if (mode == Mode::Qr) {
 #if SNOW_SHOT_ENABLE_QR_RECOGNITION
-        if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering,
-                    false))
-            return;
         const auto cached = m_qrCache.constFind(m_target.key);
         if (cached != m_qrCache.cend()) {
             m_qrCacheKey = m_target.key;
@@ -2165,9 +2156,6 @@ void ScreenshotRecognitionSessionController::activate(
 #endif
     } else {
 #if SNOW_SHOT_ENABLE_IMAGE_CONVERSION
-        if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering,
-                    false))
-            return;
         if (m_actions.setRecognitionModelState &&
             !notify(&ScreenshotRecognitionSessionController::loadRecognitionModels, false))
             return;
@@ -2243,8 +2231,7 @@ void ScreenshotRecognitionSessionController::deactivate() {
         ++m_textGeneration;
         m_recognition->cancel(std::exchange(m_textRequestToken, 0));
     } else if (m_textRequestToken != 0) {
-        if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering,
-                    false))
+        if (!notify(&ScreenshotRecognitionSessionController::updatePendingTextRendering))
             return;
     }
     m_presentation.reset();
@@ -2834,6 +2821,7 @@ void ScreenshotRecognitionSessionController::beginTextEditing() {
             if (!notifyUiCallback(m_actions.clearOcrBackground))
                 return;
         }
+        m_displayedPresentation.reset();
         content()->clearOcrPresentation();
         content()->showTextEditor(std::move(documentOwner));
         if (!lifetime)
@@ -2931,6 +2919,7 @@ bool ScreenshotRecognitionSessionController::showTranslationEditor() {
         if (m_actions.clearOcrBackground && !notifyUiCallback(m_actions.clearOcrBackground))
             return false;
         const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
+        m_displayedPresentation.reset();
         if (auto* view = content())
             view->showTextEditor(document, streaming, streaming);
         if (!lifetime || transition != m_transitionGeneration)
@@ -3436,7 +3425,7 @@ bool ScreenshotRecognitionSessionController::eventFilter(QObject* watched, QEven
                     *overlay, *entry.presentation, nullptr, &smartMerge)) {
                 prepareScreenshotOcrTranslationLayout(overlay->lines, entry.presentation->lines,
                                                       *indices, font, smartMerge);
-                displayedLayoutChanged |= overlay == m_presentation;
+                displayedLayoutChanged |= overlay == displayedTextPresentation();
             }
         }
         if (displayedLayoutChanged && !m_destroying && canPublishUi())
@@ -3605,8 +3594,9 @@ bool ScreenshotRecognitionSessionController::publishOverlayUpdates(
         return true;
     for (const auto& update : updates)
         presentation.setLineText(update.index, update.text, update.streaming);
+    // A copy can defer a new overlay, but the one already on screen still needs its updates.
     if (m_active && m_mode == Mode::Text && originalImageTranslationActive() &&
-        key == m_editingKey) {
+        key == m_editingKey && displayedTextPresentation().get() == &presentation) {
         if (m_actions.updateOcrTexts)
             return notifyUiCallback(m_actions.updateOcrTexts, std::cref(updates));
         if (auto* window = content())
@@ -4321,12 +4311,11 @@ void ScreenshotRecognitionSessionController::startTextRecognition(
     request.canvasRect = m_target.canvasRect;
     request.priority = priority;
     request.retainProcessThroughCompletion = m_active && m_mode == Mode::Text;
-    request.renderFilteredImage =
-        m_active && m_mode == Mode::Text && shouldRenderRecognitionInWorker();
-    request.backgroundFill = request.renderFilteredImage && backgroundFillEnabled();
+    request.rendering = recognitionRendering();
+    request.backgroundFill = request.rendersBackground() && backgroundFillEnabled();
     if (!lifetime)
         return;
-    if (request.renderFilteredImage && m_actions.ocrBackgroundColor) {
+    if (request.rendersBackground() && m_actions.ocrBackgroundColor) {
         const auto backgroundColor = m_actions.ocrBackgroundColor;
         request.backgroundColor = backgroundColor();
         if (!lifetime)
@@ -4373,13 +4362,29 @@ void ScreenshotRecognitionSessionController::startTextRecognition(
     }
 }
 
-void ScreenshotRecognitionSessionController::suspendTextBackground() {
-    if (!notify(&ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering, false))
+void ScreenshotRecognitionSessionController::suspendTextPresentation() {
+    const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
+    if (m_recognition && m_textRequestToken)
+        m_recognition->setRendering(m_textRequestToken, ScreenshotOcrRendering::None);
+    if (!lifetime)
         return;
     ++m_textRenderGeneration;
     const auto token = std::exchange(m_textRenderRequestToken, 0);
     if (token && m_recognition)
         m_recognition->cancel(token);
+}
+
+void ScreenshotRecognitionSessionController::resumeTextPresentation() {
+    if (!m_active || m_mode != Mode::Text || editing())
+        return;
+    if (m_target.hasFormattedText()) {
+        applyFormattedText(m_target.formattedTextDocument);
+    } else if (!m_presentation) {
+        updatePendingTextRendering();
+    } else if (notify(&ScreenshotRecognitionSessionController::applyPresentation, m_presentation,
+                      QImage{}, QRectF{})) {
+        startTextRender();
+    }
 }
 
 void ScreenshotRecognitionSessionController::renderTextBackground() {
@@ -4390,7 +4395,7 @@ void ScreenshotRecognitionSessionController::renderTextBackground() {
 }
 
 void ScreenshotRecognitionSessionController::startTextRender() {
-    if (!shouldRenderTextBackground())
+    if (!shouldPresentText())
         return;
     const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
     if (!m_active || m_mode != Mode::Text || !hasTarget() || m_recognition == nullptr ||
@@ -4410,7 +4415,8 @@ void ScreenshotRecognitionSessionController::startTextRender() {
     request.canvasRect = m_target.canvasRect;
     request.priority = ScreenshotOcrRequestPriority::Interactive;
     request.presentation = presentation;
-    request.renderFilteredImage = static_cast<bool>(m_actions.applyOcrBackgroundImage);
+    if (m_actions.applyOcrBackgroundImage)
+        request.rendering = ScreenshotOcrRendering::TextAndBackground;
     request.prepareVisualColors = true;
     request.backgroundFill = backgroundFillEnabled();
     const auto backgroundColor = m_actions.ocrBackgroundColor;
@@ -4449,7 +4455,7 @@ void ScreenshotRecognitionSessionController::startTextRender() {
             const bool current = generation == m_textRenderGeneration && key == m_target.key &&
                                  m_presentation == presentation && m_active &&
                                  m_mode == Mode::Text && !editing();
-            if (!current || !shouldRenderTextBackground() || !guard ||
+            if (!current || !shouldPresentText() || !guard ||
                 generation != m_textRenderGeneration || m_presentation != presentation) {
                 if (!guard)
                     return;
@@ -5161,7 +5167,7 @@ void ScreenshotRecognitionSessionController::handleTextOutput(
     }
     const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
     if (modelRefresh) {
-        suspendTextBackground();
+        suspendTextPresentation();
         if (!lifetime || generation != m_textGeneration)
             return;
         cancelParagraphPreparations();
@@ -5517,6 +5523,7 @@ bool ScreenshotRecognitionSessionController::canPublishUi() const {
 }
 
 void ScreenshotRecognitionSessionController::retireContentAttachment() {
+    m_displayedPresentation.reset();
     m_pendingSourceCopy = 0;
     cancelClipboardCopy();
     ++m_transitionGeneration;
@@ -5533,6 +5540,7 @@ void ScreenshotRecognitionSessionController::retireContentAttachment() {
 void ScreenshotRecognitionSessionController::detachFromCapture() {
     // A result copy can already be preparing a document or grouping paragraphs. Its
     // transition and clipboard reservation remain valid after the view is released.
+    m_displayedPresentation.reset();
     disconnect(m_recognitionRetryConnection);
     disconnect(m_conversionRetryConnection);
     if (m_content)
@@ -5543,7 +5551,7 @@ void ScreenshotRecognitionSessionController::detachFromCapture() {
     m_active = false;
     m_uiPublicationEnabled = false;
     m_textModelRefresh.reset();
-    suspendTextBackground();
+    suspendTextPresentation();
 }
 
 void ScreenshotRecognitionSessionController::attachContent() {
@@ -5629,6 +5637,7 @@ void ScreenshotRecognitionSessionController::updateTextHighlighting() const {
 }
 
 void ScreenshotRecognitionSessionController::clearContent(bool retainTableEditor) {
+    m_displayedPresentation.reset();
     const QPointer<ScreenshotRecognitionSessionController> session(this);
     const QPointer<ScreenshotRecognitionWindow> view = content();
     const auto token = m_attachmentToken;
@@ -5653,27 +5662,25 @@ void ScreenshotRecognitionSessionController::clearContent(bool retainTableEditor
 void ScreenshotRecognitionSessionController::applyPresentation(
     const std::shared_ptr<ScreenshotOcrPresentation>& presentation, QImage filteredImage,
     QRectF filteredImageCanvasRect) {
-    const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
     m_presentation = presentation;
-    if (!notify(&ScreenshotRecognitionSessionController::ensureContent))
+    if (!shouldPresentText() || !notify(&ScreenshotRecognitionSessionController::ensureContent))
         return;
-    const bool renderBackground = shouldRenderTextBackground();
-    if (!lifetime)
-        return;
-    if (renderBackground && presentation && presentation->solidBackgroundFill &&
-        !backgroundFillEnabled()) {
+    if (presentation && presentation->solidBackgroundFill && !backgroundFillEnabled()) {
         prepareScreenshotOcrFillColors(*presentation, {}, {}, false);
     }
-    if (content() != nullptr) {
-        content()->setOcrCopyDefaultsEnabled(!originalImageTranslationActive());
-    }
-    if (m_actions.applyOcrPresentation) {
-        if (!notifyUiCallback(m_actions.applyOcrPresentation, presentation))
+    const auto publish = [this, presentation, apply = m_actions.applyOcrPresentation] {
+        auto* view = content();
+        if (!view && !apply)
             return;
-    } else if (content() != nullptr) {
-        content()->setOcrPresentation(presentation);
-    }
-    if (!shouldRenderTextBackground())
+        if (view)
+            view->setOcrCopyDefaultsEnabled(!originalImageTranslationActive());
+        m_displayedPresentation = presentation;
+        if (apply)
+            apply(presentation);
+        else
+            view->setOcrPresentation(presentation);
+    };
+    if (!notifyUiCallback(publish) || !shouldPresentText())
         return;
     if (m_actions.applyOcrBackground) {
         if (!notifyUiCallback(m_actions.applyOcrBackground, presentation))
@@ -5736,36 +5743,44 @@ void ScreenshotRecognitionSessionController::handleTextDocumentChanged(const QSt
         return;
 }
 
-bool ScreenshotRecognitionSessionController::shouldRenderTextBackground() const {
+bool ScreenshotRecognitionSessionController::shouldPresentText() const {
     const QPointer<const ScreenshotRecognitionSessionController> lifetime(this);
-    const auto shouldRender = m_actions.shouldRenderTextBackground;
+    const auto shouldRender = m_actions.shouldPresentText;
     const bool enabled = !shouldRender || shouldRender();
     return lifetime && enabled;
 }
 
-bool ScreenshotRecognitionSessionController::shouldRenderRecognitionInWorker() const {
-    if (!shouldRenderTextBackground())
-        return false;
+ScreenshotOcrRendering ScreenshotRecognitionSessionController::recognitionRendering() const {
+    if (!m_active || m_mode != Mode::Text) {
+        // Detached copies have no view. Prefetches and pinned windows can reuse the ink colors.
+        return waitingForFullTextRecognition() && !m_actions.ensureContent
+                   ? ScreenshotOcrRendering::None
+                   : ScreenshotOcrRendering::Text;
+    }
+    if (!shouldPresentText())
+        return ScreenshotOcrRendering::None;
     const auto renderInWorker = m_actions.renderRecognitionInWorker;
-    return m_actions.applyOcrBackgroundImage && (!renderInWorker || renderInWorker());
+    return m_actions.applyOcrBackgroundImage && (!renderInWorker || renderInWorker())
+               ? ScreenshotOcrRendering::TextAndBackground
+               : ScreenshotOcrRendering::Text;
 }
 
-void ScreenshotRecognitionSessionController::setPendingTextRecognitionRendering(bool enabled) {
+void ScreenshotRecognitionSessionController::updatePendingTextRendering() {
     const QPointer<ScreenshotRecognitionSessionController> lifetime(this);
     if (m_recognition == nullptr || m_textRequestToken == 0) {
         return;
     }
-    const bool shouldRender = enabled && shouldRenderRecognitionInWorker();
+    const auto rendering = recognitionRendering();
     if (!lifetime)
         return;
+    const bool shouldRender = rendering == ScreenshotOcrRendering::TextAndBackground;
     const auto getBackgroundColor = m_actions.ocrBackgroundColor;
     const QColor backgroundColor =
         shouldRender && getBackgroundColor ? getBackgroundColor() : QColor();
     if (!lifetime)
         return;
-    static_cast<void>(
-        m_recognition->setRenderFilteredImage(m_textRequestToken, shouldRender, backgroundColor,
-                                              shouldRender && backgroundFillEnabled()));
+    static_cast<void>(m_recognition->setRendering(m_textRequestToken, rendering, backgroundColor,
+                                                  shouldRender && backgroundFillEnabled()));
 }
 
 void ScreenshotRecognitionSessionController::pollTextModelDownload(quint64 generation) {
@@ -5801,7 +5816,7 @@ void ScreenshotRecognitionSessionController::pollTextModelDownload(quint64 gener
 
 void ScreenshotRecognitionSessionController::applyFormattedText(
     const std::shared_ptr<QTextDocument>& document) {
-    if (!notify(&ScreenshotRecognitionSessionController::ensureContent))
+    if (!shouldPresentText() || !notify(&ScreenshotRecognitionSessionController::ensureContent))
         return;
     if (m_actions.applyFormattedText) {
         if (!notifyUiCallback(m_actions.applyFormattedText, document))

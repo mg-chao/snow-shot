@@ -38,6 +38,9 @@ struct ScreenshotOcrRecognitionResult {
 
 enum class ScreenshotOcrRequestPriority { Interactive, Prefetch };
 
+// All modes return the text and canvas-space line geometry needed for paragraph grouping.
+enum class ScreenshotOcrRendering { None, Text, TextAndBackground };
+
 struct ScreenshotOcrParagraphRequest {
     QImage image;
     QRectF canvasRect;
@@ -82,7 +85,7 @@ struct ScreenshotOcrRequest {
     QImage image;
     QRectF canvasRect;
     ScreenshotOcrRequestPriority priority = ScreenshotOcrRequestPriority::Interactive;
-    bool renderFilteredImage = false;
+    ScreenshotOcrRendering rendering = ScreenshotOcrRendering::Text;
     bool renderOnly = false;
     std::shared_ptr<ScreenshotOcrPresentation> presentation = {};
     QColor backgroundColor = {};
@@ -93,6 +96,10 @@ struct ScreenshotOcrRequest {
     // Keep a nonresident worker through callback delivery when the caller may enqueue follow-up
     // OCR.
     bool retainProcessThroughCompletion = false;
+
+    [[nodiscard]] bool rendersBackground() const {
+        return rendering == ScreenshotOcrRendering::TextAndBackground;
+    }
 };
 
 class ScreenshotOcrRecognitionPort : public QObject {
@@ -122,15 +129,11 @@ class ScreenshotOcrRecognitionPort : public QObject {
         Q_UNUSED(completion);
         return 0;
     }
-    // Updates whether an in-flight recognition job should render its transient
-    // filtered image before leaving the worker. This lets a prefetch become
-    // visible, or an abandoned interactive request suppress rendering, without
-    // cancelling recognition and recreating its worker.
-    virtual bool setRenderFilteredImage(RequestToken token, bool enabled,
-                                        const QColor& backgroundColor = {},
-                                        bool backgroundFill = false) {
+    // Promote a prefetch or switch to copy-only without restarting recognition.
+    virtual bool setRendering(RequestToken token, ScreenshotOcrRendering rendering,
+                              const QColor& backgroundColor = {}, bool backgroundFill = false) {
         Q_UNUSED(token);
-        Q_UNUSED(enabled);
+        Q_UNUSED(rendering);
         Q_UNUSED(backgroundColor);
         Q_UNUSED(backgroundFill);
         return false;
@@ -188,9 +191,8 @@ class ScreenshotOcrRecognitionService final : public ScreenshotOcrRecognitionPor
                            Completion completion) override;
     RequestToken render(ScreenshotOcrRequest request, QObject* receiver,
                         Completion completion) override;
-    bool setRenderFilteredImage(RequestToken token, bool enabled,
-                                const QColor& backgroundColor = {},
-                                bool backgroundFill = false) override;
+    bool setRendering(RequestToken token, ScreenshotOcrRendering rendering,
+                      const QColor& backgroundColor = {}, bool backgroundFill = false) override;
     void cancel(RequestToken token) override;
     bool reprioritize(RequestToken token, ScreenshotOcrRequestPriority priority) override;
     [[nodiscard]] bool modelFilesReady() const override;
