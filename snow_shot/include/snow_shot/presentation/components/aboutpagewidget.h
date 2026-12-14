@@ -25,7 +25,7 @@ class AboutPageWidget final : public QWidget {
     ~AboutPageWidget() override;
 
   protected:
-    void changeEvent(QEvent* event) override;
+    bool event(QEvent* event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
   private:
@@ -34,7 +34,10 @@ class AboutPageWidget final : public QWidget {
     void updateSkinBackgrounds();
     void updateBackgroundStyles();
     void retranslateUi();
+    void refreshCopyButton();
+    void refreshLinkError();
     void refreshUpdateStatus();
+    void refreshDownloadProgress();
     void updateLayout();
     void openProjectLink(const QUrl& url);
 

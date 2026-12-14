@@ -422,7 +422,7 @@ void projectIconColorsAndModelsArePreserved() {
                 logoMetadata.key.variant == QStringLiteral("brand") &&
                 logoMetadata.colorModel == adqt::icons::IconColorModel::Monochrome,
             "Snow Shot logo should be a project-owned hybrid monochrome reference");
-    const QImage logo = render(logoRef, QSize(190, 34)).toImage();
+    const QImage logo = render(logoRef, QSize(200, 34)).toImage();
     require(containsOpaqueColor(logo, brandPurple) && containsOpaqueColor(logo, primary),
             "Snow Shot logo should preserve its fixed purple mark and themed text slot");
 
@@ -503,18 +503,25 @@ void miniLogoPreservesTheWordmarkAndAddsRoundedVectorLettering() {
         const auto colors = adqt::icons::IconColors::primary(color);
         for (const qreal scale : {1.0, 2.0, 3.0}) {
             const QImage original =
-                render(icons::brand::SnowShotLogo(colors), QSize(95, 17), scale).toImage();
+                render(icons::brand::SnowShotLogo(colors), QSize(100, 17), scale).toImage();
             const QImage extended =
-                render(icons::brand::SnowShotMiniLogo(colors), QSize(137, 17), scale).toImage();
+                render(icons::brand::SnowShotMiniLogo(colors), QSize(142, 17), scale).toImage();
+            // The italic w ends at 51.64 and the S starts at 56.13 in the SVG view box.
+            for (int x = qRound(52 * scale); x < qRound(56 * scale); ++x) {
+                for (int y = 0; y < original.height(); ++y) {
+                    require(qAlpha(original.pixel(x, y)) == 0,
+                            "Snow and Shot must have a visible word space");
+                }
+            }
             require(extended.copy(original.rect()) == original,
                     "Mini must preserve the original Snow Shot artwork and its themed text");
         }
     }
     for (const qreal scale : {1.0, 1.25, 1.5, 1.75, 2.0, 3.0}) {
-        const QImage image = render(mini, QSize(113, 14), scale).toImage();
+        const QImage image = render(mini, QSize(117, 14), scale).toImage();
         int letterCount = 0;
         bool previousColumnHasInk = false;
-        for (int x = qRound(image.width() * 99.0 / 137.0); x < image.width(); ++x) {
+        for (int x = qRound(image.width() * 104.0 / 142.0); x < image.width(); ++x) {
             bool columnHasInk = false;
             for (int y = 0; y < image.height(); ++y) {
                 columnHasInk |= image.pixelColor(x, y).alpha() >= 80;
