@@ -24,6 +24,7 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QTabletEvent>
 #include <QTemporaryDir>
 
 #include <cstdlib>
@@ -65,6 +66,7 @@ struct Fixture {
         CapturedDisplayModel display;
         display.active = true;
         display.canvasUsesPoints = true;
+        display.geometryResolved = true;
         display.physicalRect = display.logicalRect = display.canvasRect = QRect(0, 0, 400, 300);
         displays.appendDisplay(display, &overlay);
         geometry.rebuild(displays);
@@ -523,6 +525,58 @@ void escapeCancelsBeforeCaptureAndResizeRemainsSeparate() {
             "border resizing must remain independent of the shadow badge");
 }
 
+void guideShortcutIgnoresTabletSelectionDrags() {
+    Fixture f;
+    snow_shot::presentation::WindowShortcutManager manager;
+    manager.addScopeWindow(&f.overlay);
+    int toggles = 0;
+    ScreenshotOverlayInputActions actions;
+    actions.toggleGuidesForCurrentSession = [&] {
+        ++toggles;
+        return true;
+    };
+    ScreenshotOverlayShortcutController shortcuts(manager, *f.input, f.interaction, f.intelligent,
+                                                  actions);
+    QPointingDevice pen(QStringLiteral("selection pen"), 95, QInputDevice::DeviceType::Stylus,
+                        QPointingDevice::PointerType::Pen,
+                        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1,
+                        1);
+    const auto tablet = [&](QEvent::Type type, QPointF point,
+                            Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+        const bool lifted = type == QEvent::TabletRelease;
+        QTabletEvent event(type, &pen, point, f.canvas->mapToGlobal(point), lifted ? 0.0 : 0.5, 0,
+                           0, 0, 0, 0, modifiers,
+                           type == QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton,
+                           lifted ? Qt::NoButton : Qt::LeftButton);
+        event.ignore();
+        QApplication::sendEvent(f.canvas, &event);
+        require(event.isAccepted(), "the overlay must handle the tablet selection");
+    };
+    const auto alt = [&](QEvent::Type type) {
+        PhysicalKeyEvent event(type, Qt::Key_Alt,
+                               type == QEvent::KeyPress ? Qt::AltModifier : Qt::NoModifier);
+        QApplication::sendEvent(f.canvas, &event);
+    };
+
+    tablet(QEvent::TabletPress, {250, 125});
+    tablet(QEvent::TabletMove, {260, 125});
+    require(f.interaction.dragMode() == ScreenshotSelectionDragMode::Right &&
+                !QWidget::mouseGrabber() && QApplication::mouseButtons() == Qt::NoButton,
+            "the pen must resize the selection without a mouse grab or mouse buttons");
+    alt(QEvent::KeyPress);
+    alt(QEvent::KeyRelease);
+    require(toggles == 0, "a paused pen resize must suppress the guide shortcut");
+    alt(QEvent::KeyPress);
+    tablet(QEvent::TabletMove, {270, 125}, Qt::AltModifier);
+    alt(QEvent::KeyRelease);
+    tablet(QEvent::TabletRelease, {270, 125});
+    require(toggles == 0 && f.selection.normalizedSelection().width() == 220,
+            "a moving pen must resize the selection without toggling guides");
+    alt(QEvent::KeyPress);
+    alt(QEvent::KeyRelease);
+    require(toggles == 1, "the guide shortcut must resume after pen release");
+}
+
 void aspectRatioSnappingAndEffectEditingPreserveEachOther() {
     Fixture f;
     const QPointF border(250, 125);
@@ -756,6 +810,7 @@ void runScreenshotSelectionEffectEditorTests() {
     insetRightShadowHandleKeepsRightwardDragging();
     enlargedShadowHandleMatchesItsHitArea();
     escapeCancelsBeforeCaptureAndResizeRemainsSeparate();
+    guideShortcutIgnoresTabletSelectionDrags();
     aspectRatioSnappingAndEffectEditingPreserveEachOther();
     shadowControlOpacityTracksHoverAndDragging();
     editorDamageCoversEveryChangedPixel();

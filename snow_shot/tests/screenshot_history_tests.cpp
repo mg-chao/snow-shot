@@ -49,8 +49,10 @@
 #include <QPainterPath>
 #include <QShortcut>
 #include <QScopeGuard>
+#include <QTabletEvent>
 #include <QTranslator>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QThread>
 #include <QVector>
 #include <QWidget>
@@ -4129,6 +4131,29 @@ void configuredSelectionShortcutsRouteTabHistoryAndColorActions(bool targetSwitc
             "failed to restore selection shortcuts after route test");
 }
 
+void tapAltDuringPausedTabletStroke(SnowCanvasWidget& canvas) {
+    require(canvas.setCanvasTool(SnowCanvasTool::FreeDraw), "activate the tablet brush");
+    QPointingDevice pen(QStringLiteral("guide shortcut pen"), 95, QInputDevice::DeviceType::Stylus,
+                        QPointingDevice::PointerType::Pen,
+                        QInputDevice::Capability::Position | QInputDevice::Capability::Pressure, 1,
+                        1);
+    const auto tablet = [&](QEvent::Type type, QPointF point, Qt::MouseButton button,
+                            Qt::MouseButtons buttons) {
+        QTabletEvent event(type, &pen, point, canvas.mapToGlobal(point), 0.5, 0, 0, 0, 0, 0,
+                           Qt::NoModifier, button, buttons);
+        event.ignore();
+        QApplication::sendEvent(&canvas, &event);
+        require(event.isAccepted(), "the canvas must accept the tablet stroke");
+    };
+    tablet(QEvent::TabletPress, {20, 20}, Qt::LeftButton, Qt::LeftButton);
+    tablet(QEvent::TabletMove, {30, 30}, Qt::NoButton, Qt::LeftButton);
+    require(QWidget::mouseGrabber() == &canvas && QApplication::mouseButtons() == Qt::NoButton,
+            "the pen must capture the canvas independently of the mouse");
+    dispatchShortcut(canvas, Qt::Key_Alt, Qt::AltModifier);
+    dispatchShortcutRelease(canvas, Qt::Key_Alt);
+    tablet(QEvent::TabletRelease, {30, 30}, Qt::LeftButton, Qt::NoButton);
+}
+
 void guideToggleShortcutFollowsSessionInputAndRemapping() {
     const storage::ScreenshotShortcutSettings settings;
     const auto original = settings.allShortcuts();
@@ -4168,6 +4193,45 @@ void guideToggleShortcutFollowsSessionInputAndRemapping() {
     ScreenshotOverlayShortcutController controller(manager, handler, interaction, intelligent,
                                                    actions);
 
+    SnowCanvasRuntimeConfig config;
+    config.automaticallySelectNewlyCreatedElements = true;
+    SnowCanvasRuntime runtime(config);
+    SnowCanvasWidget canvas(runtime);
+    canvas.resize(320, 240);
+    canvas.show();
+    QApplication::processEvents();
+    manager.addScopeWindow(&canvas);
+    interaction.setCanvasTool(ScreenshotActiveTool::Shape);
+    require(canvas.setCanvasTool(SnowCanvasTool::Shape), "activate the shape tool");
+    auto* surface = canvas.windowHandle();
+    const QPoint corner(200, 150);
+    const QPoint resizedCorner(220, 160);
+    QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, {120, 90});
+    QTest::mouseMove(surface, corner);
+    QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, corner);
+    require(runtime.selectedElementIds().size() == 1, "create a selected rectangle");
+
+    QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, corner);
+    dispatchShortcut(canvas, Qt::Key_Alt, Qt::AltModifier);
+    QTest::mouseEvent(QTest::MouseMove, surface, Qt::NoButton, Qt::AltModifier, resizedCorner);
+    QTest::mouseRelease(surface, Qt::LeftButton, Qt::AltModifier, resizedCorner);
+    dispatchShortcutRelease(canvas, Qt::Key_Alt);
+    require(runtime.selectedElementIds().size() == 1 &&
+                canvas.hasQuickSelectionTargetAt({100, 120}, Qt::RightButton),
+            "dragging the right corner with Alt must also move the left edge outward");
+    require(toggles == 0, "releasing Alt after scaling from center must leave guides unchanged");
+
+    QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, resizedCorner);
+    dispatchShortcut(canvas, Qt::Key_Alt, Qt::AltModifier);
+    dispatchShortcutRelease(canvas, Qt::Key_Alt);
+    QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, resizedCorner);
+    require(toggles == 0, "Alt released with the pointer held still must not toggle guides");
+
+    interaction.setCanvasTool(ScreenshotActiveTool::Brush);
+    tapAltDuringPausedTabletStroke(canvas);
+    require(toggles == 0, "Alt tapped during a paused tablet stroke must not toggle guides");
+
+    interaction.enterOverlayVisible(true);
     dispatchShortcut(window, Qt::Key_Alt, Qt::AltModifier);
     require(toggles == 0, "guide shortcut must wait for Alt release");
     dispatchShortcutRelease(window, Qt::Key_Alt);
@@ -4192,15 +4256,36 @@ void guideToggleShortcutFollowsSessionInputAndRemapping() {
     dispatchShortcut(window, Qt::Key_Alt, Qt::AltModifier);
     dispatchShortcutRelease(window, Qt::Key_Alt);
     require(toggles == 1, "remapping guides must retire the old Alt binding");
-    dispatchShortcut(window, Qt::Key_G, Qt::ControlModifier);
-    dispatchShortcutRelease(window, Qt::Key_G, Qt::ControlModifier);
-    require(toggles == 2, "remapped guide shortcut must toggle in the active session");
+    const auto tapRemappedGuides = [&] {
+        dispatchShortcut(window, Qt::Key_G, Qt::ControlModifier);
+        dispatchShortcutRelease(window, Qt::Key_G, Qt::ControlModifier);
+    };
+    handler.handleMousePress(nullptr, {20, 20});
+    tapRemappedGuides();
+    require(intelligent.pressActive() && toggles == 1,
+            "a smart selection press must block guides before the drag threshold");
+    handler.handleMouseRelease(nullptr, {20, 20});
+    handler.setExternalDragActive(true);
+    tapRemappedGuides();
+    require(toggles == 1, "an external selection drag must block guides before its first frame");
+    handler.setExternalDragActive(false);
+    selection.setRegionType(ScreenshotRegionType::Freehand);
+    handler.handleMousePress(nullptr, {20, 20});
+    tapRemappedGuides();
+    require(toggles == 1, "a paused freehand selection must block the remapped guide shortcut");
+    handler.handleMouseRelease(nullptr, {20, 20});
+    selection.setRegionType(ScreenshotRegionType::Polyline);
+    handler.handleMousePress(nullptr, {20, 20});
+    handler.handleMouseRelease(nullptr, {20, 20});
+    tapRemappedGuides();
+    require(selection.constructionActive() && toggles == 2,
+            "the remapped guide shortcut must work between polygon clicks");
+    require(handler.cancelRegionOperation(), "discard the unfinished polygon");
 
     configured.insert(QStringLiteral("toggle_guides"), {});
     require(settings.setAllShortcutsAtomic(configured), "failed to clear the guide shortcut");
     controller.reloadConfiguredShortcuts();
-    dispatchShortcut(window, Qt::Key_G, Qt::ControlModifier);
-    dispatchShortcutRelease(window, Qt::Key_G, Qt::ControlModifier);
+    tapRemappedGuides();
     require(toggles == 2, "an unset guide shortcut must remain inactive");
     dispatchShortcut(window, Qt::Key_QuoteLeft);
     dispatchShortcutRelease(window, Qt::Key_QuoteLeft);

@@ -14,6 +14,7 @@
 #include <QPlainTextEdit>
 #include <QTextBrowser>
 #include <QTextEdit>
+#include <QWheelEvent>
 #include <QWidget>
 #include <QWindow>
 
@@ -1572,6 +1573,9 @@ void releaseActivationOwnsTheWholeSequence() {
     require(handle != 0, "release binding must register");
     require(sendKey(&window, QEvent::KeyPress, Qt::Key_Escape) && closes == 0,
             "press must reserve closing without executing it");
+    QMouseEvent drag(QEvent::MouseMove, QPointF(4, 4), QPointF(4, 4), Qt::NoButton, Qt::LeftButton,
+                     Qt::NoModifier);
+    QCoreApplication::sendEvent(&window, &drag);
     for (int repeat = 0; repeat != 3; ++repeat) {
         require(sendKey(&window, QEvent::ShortcutOverride, Qt::Key_Escape, Qt::NoModifier, true),
                 "reserved shortcut overrides must be consumed");
@@ -1582,7 +1586,7 @@ void releaseActivationOwnsTheWholeSequence() {
     require(closes == 0, "repeat and unrelated releases must not close");
     sendKey(&window, QEvent::KeyRelease, Qt::Key_Escape);
     sendKey(&window, QEvent::KeyRelease, Qt::Key_Escape);
-    require(closes == 1, "physical release must close exactly once");
+    require(closes == 1, "a drag must not cancel an ordinary release action");
 
     window.activateWindow();
     window.setFocus();
@@ -1732,6 +1736,7 @@ void canceledCloseDoesNotStealAnotherManagersFreshPress() {
 
 void standaloneModifierTapIgnoresChordsAndInterruptions() {
     QWidget window;
+    window.setMouseTracking(true);
     window.show();
     WindowShortcutManager manager;
     manager.addScopeWindow(&window);
@@ -1767,12 +1772,38 @@ void standaloneModifierTapIgnoresChordsAndInterruptions() {
     require(toggles == 1 && chordActivations == 1,
             "Alt+R must activate its chord without toggling guides");
 
+    const auto mouse = [&](QEvent::Type type, Qt::MouseButtons buttons,
+                           Qt::KeyboardModifiers modifiers) {
+        const auto button = type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton;
+        QMouseEvent event(type, QPointF(4, 4), QPointF(4, 4), button, buttons, modifiers);
+        QCoreApplication::sendEvent(&window, &event);
+    };
     sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
-    QMouseEvent mousePress(QEvent::MouseButtonPress, QPointF(4, 4), QPointF(4, 4), Qt::LeftButton,
-                           Qt::LeftButton, Qt::AltModifier);
-    QCoreApplication::sendEvent(&window, &mousePress);
+    mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::AltModifier);
     sendKey(&window, QEvent::KeyRelease, Qt::Key_Alt);
+    mouse(QEvent::MouseButtonRelease, Qt::NoButton, Qt::NoModifier);
     require(toggles == 1, "Alt plus a mouse action must not count as a tap");
+
+    // Forwarded mouse events can reach a widget without changing Qt's global button state.
+    mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::NoModifier);
+    sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
+    mouse(QEvent::MouseMove, Qt::LeftButton, Qt::AltModifier);
+    sendKey(&window, QEvent::KeyRelease, Qt::Key_Alt);
+    mouse(QEvent::MouseButtonRelease, Qt::NoButton, Qt::NoModifier);
+    require(toggles == 1, "releasing Alt during a drag must not count as a tap");
+
+    mouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::NoModifier);
+    sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
+    mouse(QEvent::MouseButtonRelease, Qt::NoButton, Qt::AltModifier);
+    sendKey(&window, QEvent::KeyRelease, Qt::Key_Alt);
+    require(toggles == 1, "releasing the mouse before Alt must not count as a tap");
+
+    sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
+    QWheelEvent wheel({}, {}, {}, QPoint(0, 120), Qt::NoButton, Qt::AltModifier, Qt::NoScrollPhase,
+                      false);
+    QCoreApplication::sendEvent(&window, &wheel);
+    sendKey(&window, QEvent::KeyRelease, Qt::Key_Alt);
+    require(toggles == 1, "Alt plus a wheel action must not count as a tap");
 
     sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
     const auto suspension = manager.suspendInput();
@@ -1787,8 +1818,40 @@ void standaloneModifierTapIgnoresChordsAndInterruptions() {
     require(toggles == 1, "losing focus while Alt is held must cancel the tap");
 
     sendKey(&window, QEvent::KeyPress, Qt::Key_Alt, Qt::AltModifier);
+    mouse(QEvent::MouseMove, Qt::NoButton, Qt::AltModifier);
     sendKey(&window, QEvent::KeyRelease, Qt::Key_Alt);
-    require(toggles == 2, "a fresh Alt tap must work after interruption");
+    require(toggles == 2, "a fresh Alt tap must work while hovering after interruption");
+}
+
+void pointerCaptureBlocksTapsOnlyWithinTheShortcutScope() {
+    QWidget window;
+    QWidget canvas(&window);
+    QWidget unrelated;
+    window.show();
+    unrelated.show();
+    WindowShortcutManager manager;
+    manager.addScopeWindow(&window);
+    int taps = 0;
+    auto tap = binding(QStringLiteral("remapped-tap"), Qt::Key_G, 100, [&] {
+        ++taps;
+        return true;
+    });
+    tap.activationTrigger = WindowShortcutManager::Binding::ActivationTrigger::Tap;
+    require(manager.addBinding(&window, std::move(tap)) != 0, "tap must register");
+
+    // A paused tablet stroke can hold a grab without any mouse buttons or new pointer events.
+    const auto tapDuringCapture = [&](QWidget& grabber) {
+        grabber.grabMouse();
+        require(QWidget::mouseGrabber() == &grabber && QApplication::mouseButtons() == Qt::NoButton,
+                "fixture must capture the pointer without a global mouse button");
+        sendKey(&window, QEvent::KeyPress, Qt::Key_G);
+        sendKey(&window, QEvent::KeyRelease, Qt::Key_G);
+        grabber.releaseMouse();
+    };
+    tapDuringCapture(canvas);
+    require(taps == 0, "a paused gesture in a child widget must block taps in its window");
+    tapDuringCapture(unrelated);
+    require(taps == 1, "an unrelated window's grab must leave taps available");
 }
 
 void standaloneControlHoldIsOptInAndReleases() {
@@ -1996,6 +2059,7 @@ int main(int argc, char** argv) {
     sharedShortcutDomainCanonicalizesIdentityAndDisplay();
     applicationEnterIdentityAndDispatchAreUnified();
     standaloneModifierTapIgnoresChordsAndInterruptions();
+    pointerCaptureBlocksTapsOnlyWithinTheShortcutScope();
     standaloneControlHoldIsOptInAndReleases();
     canceledCloseDoesNotStealAnotherManagersFreshPress();
     releaseActivationOwnsTheWholeSequence();

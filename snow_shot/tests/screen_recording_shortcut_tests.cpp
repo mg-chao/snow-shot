@@ -1,4 +1,5 @@
 #include "close_release_native_test_support.h"
+#include "physical_key_test_support.h"
 #include "snow_shot/presentation/screenrecordingareawindow.h"
 #include "snow_shot/presentation/screenrecordingshortcutcontroller.h"
 #include "snow_shot/presentation/screenrecordingtoolbarwindow.h"
@@ -102,18 +103,10 @@ void require(bool condition, const char* message) {
     }
 }
 
-QKeyEvent keyEvent(QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
-                   bool autoRepeat = false) {
-#ifdef Q_OS_MACOS
-    // Cocoa identifies physical shortcuts by the native virtual key, including
-    // key code zero (A). Synthetic events must carry the same identity.
-    const auto identity = snow_shot::shortcuts::effectiveIdentity(
-        {QKeySequence(key).toString(QKeySequence::PortableText)});
-    const quint32 nativeKey = identity.physicalKey.value_or(0);
-    return QKeyEvent(type, key, modifiers, nativeKey, nativeKey, 0, QString(), autoRepeat);
-#else
-    return QKeyEvent(type, key, modifiers, QString(), autoRepeat);
-#endif
+PhysicalKeyEvent keyEvent(QEvent::Type type, Qt::Key key,
+                          Qt::KeyboardModifiers modifiers = Qt::NoModifier,
+                          bool autoRepeat = false) {
+    return PhysicalKeyEvent(type, key, modifiers, QString(), autoRepeat);
 }
 
 void press(QWidget& receiver, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier,
