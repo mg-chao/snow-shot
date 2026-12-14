@@ -1,11 +1,12 @@
 //! Deterministic GPU pixel-area reduction before chroma subsampling.
 //! Crops and rotations are resolved at load time, never by a driver sampler.
 
+use super::shader::{self, bytecode, input_view};
 use snow_d3d11::{SharedDevice, Texture, VideoLayer};
 use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_BUFFER;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::core::{Interface, PCSTR};
+use windows::core::Interface;
 
 use super::{Result, gpu_error};
 
@@ -206,14 +207,7 @@ impl AreaScaler {
         {
             return Ok(view.clone());
         }
-        let mut view = None;
-        unsafe {
-            self.device
-                .device()
-                .CreateShaderResourceView(texture.raw(), None, Some(&mut view))
-        }
-        .map_err(gpu_error)?;
-        let view = view.ok_or_else(|| gpu_error("missing resize source view"))?;
+        let view = input_view(texture)?;
         if self.source_views.len() == 6 {
             self.source_views.remove(0);
         }
@@ -249,8 +243,7 @@ impl AreaScaler {
                 constants.output[1].div_ceil(16),
                 1,
             );
-            // Explicitly unbind to permit the next pass to read the previous UAV
-            // and to leave the shared immediate context ready for VideoProcessor.
+            // Unbind the UAV before the next pass reads it as a shader resource.
             context.CSSetShaderResources(0, Some(&[None, None]));
             context.CSSetUnorderedAccessViews(0, 1, Some(&None), None);
             context.CSSetConstantBuffers(0, Some(&[None]));
@@ -437,16 +430,7 @@ impl CropCopy {
             {
                 view.clone()
             } else {
-                let mut view = None;
-                unsafe {
-                    device.device().CreateShaderResourceView(
-                        layer.texture.raw(),
-                        None,
-                        Some(&mut view),
-                    )
-                }
-                .map_err(gpu_error)?;
-                let view = view.ok_or_else(|| gpu_error("missing crop input SRV"))?;
+                let view = input_view(&layer.texture)?;
                 if self.source_views.len() == 6 {
                     self.source_views.remove(0);
                 }
@@ -533,45 +517,13 @@ fn span_view(device: &SharedDevice, spans: &[AxisSpan]) -> Result<ID3D11ShaderRe
 }
 
 fn compile(device: &SharedDevice, entry: &std::ffi::CStr) -> Result<ID3D11ComputeShader> {
-    let source = include_str!("recording_resize.hlsl");
-    let mut bytecode = None;
-    let mut errors = None;
-    unsafe {
-        windows::Win32::Graphics::Direct3D::Fxc::D3DCompile(
-            source.as_ptr().cast(),
-            source.len(),
-            None,
-            None,
-            None,
-            PCSTR(entry.as_ptr().cast()),
-            PCSTR(c"cs_5_0".as_ptr().cast()),
-            windows::Win32::Graphics::Direct3D::Fxc::D3DCOMPILE_OPTIMIZATION_LEVEL3,
-            0,
-            &mut bytecode,
-            Some(&mut errors),
-        )
-        .map_err(|error| {
-            let diagnostic = errors.as_ref().map_or_else(String::new, |blob| {
-                String::from_utf8_lossy(std::slice::from_raw_parts(
-                    blob.GetBufferPointer().cast::<u8>(),
-                    blob.GetBufferSize(),
-                ))
-                .into_owned()
-            });
-            gpu_error(format!("resize shader {entry:?}: {error}; {diagnostic}"))
-        })?;
-    }
-    let bytecode = bytecode.ok_or_else(|| gpu_error("missing resize shader bytecode"))?;
+    let source = include_str!("../recording_resize.hlsl");
+    let code = shader::compile(source, entry, c"cs_5_0")?;
     let mut shader = None;
     unsafe {
-        device.device().CreateComputeShader(
-            std::slice::from_raw_parts(
-                bytecode.GetBufferPointer().cast(),
-                bytecode.GetBufferSize(),
-            ),
-            None,
-            Some(&mut shader),
-        )
+        device
+            .device()
+            .CreateComputeShader(bytecode(&code), None, Some(&mut shader))
     }
     .map_err(gpu_error)?;
     shader.ok_or_else(|| gpu_error("missing resize shader"))

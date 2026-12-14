@@ -2063,6 +2063,8 @@ impl StreamingEncoder {
         #[cfg(windows)]
         if self.hardware_frames.is_some() {
             unsafe {
+                (*frame.as_mut_ptr()).chroma_location =
+                    ffmpeg::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT;
                 (*frame.as_mut_ptr()).color_range = ffmpeg::ffi::AVColorRange::AVCOL_RANGE_MPEG;
                 (*frame.as_mut_ptr()).colorspace = ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709;
                 (*frame.as_mut_ptr()).color_primaries =

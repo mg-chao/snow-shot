@@ -1,46 +1,82 @@
+// The desktop is opaque. Webcam and sparse effects are premultiplied RGBA.
+// Cursor colors are straight alpha or Windows AND/XOR data.
 Texture2D<float4> desktop : register(t0);
-Texture2D<float4> cursorImage : register(t1);
+Texture2D<float4> webcam : register(t1);
+Texture2D<float4> mouse : register(t2);
+Texture2D<float4> cursorImage : register(t3);
+Texture2D<float4> keyboard : register(t4);
+
 cbuffer Parameters : register(b0) {
     int2 contentStart;
-    int2 origin;
-    int2 scaledSize;
-    int2 shapeSize;
-    int masked;
-    int highlightRadius;
     int2 contentEnd;
+    int2 cursorOrigin;
+    int2 cursorSize;
+    int2 shapeSize;
+    uint masked;
+    uint highlightRadius;
+    int2 highlightCenter;
+    int2 webcamOrigin;
+    uint4 highlightColor;
+    uint webcamSide;
+    uint hasMouse;
+    uint hasKeyboard;
+    uint reserved;
 };
 
-float4 vertex(uint id : SV_VertexID) : SV_Position {
-    float2 corner = float2((id << 1) & 2, id & 2);
-    return float4(corner * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+uint4 bytes(float4 pixel) {
+    return (uint4)round(saturate(pixel) * 255.0);
+}
+
+// Keep byte rounding between layers, especially before a bitwise cursor operation.
+uint3 over(uint3 background, float4 layer) {
+    uint4 fg = bytes(layer);
+    return min(255u, fg.rgb + (background * (255u - fg.a) + 127u) / 255u);
+}
+
+uint3 highlight(uint3 background, int2 offset) {
+    int radius = int(highlightRadius);
+    if (all(offset >= -radius) && all(offset < radius)) {
+        float coverage = saturate(radius + 0.5 - length(float2(offset) + 0.5));
+        uint alpha = (uint)round(highlightColor.a * coverage);
+        uint3 factor = 255u * (255u - alpha) + alpha * highlightColor.rgb;
+        return (background * factor + 32512u) / 65025u;
+    }
+    return background;
+}
+
+uint3 cursor(uint3 background, int2 offset) {
+    if (all(offset >= 0) && all(offset < cursorSize)) {
+        int2 source = offset * shapeSize / cursorSize;
+        uint4 pixel = bytes(cursorImage.Load(int3(source, 0)));
+        // Masked-color alpha is the AND mask, including exact #7f -> #80 inversion.
+        if (masked != 0 && (pixel.a == 0 || pixel.a == 255)) {
+            return (background & pixel.aaa) ^ pixel.rgb;
+        }
+        return (pixel.rgb * pixel.a + background * (255u - pixel.a) + 127u) / 255u;
+    }
+    return background;
 }
 
 float4 pixel(float4 screen : SV_Position) : SV_Target {
-    int2 coordinate = int2(screen.xy);
-    uint4 background = (uint4)round(saturate(desktop.Load(int3(coordinate, 0))) * 255.0);
-    if (any(coordinate < contentStart) || any(coordinate >= contentEnd)) {
-        return float4(background.rgb / 255.0, 1.0);
+    int2 p = int2(screen.xy);
+    uint3 rgb = bytes(desktop.Load(int3(p, 0))).rgb;
+    int2 local = p - webcamOrigin;
+    if (webcamSide != 0 && all(local >= 0) && all(local < int(webcamSide))) {
+        rgb = over(rgb, webcam.Load(int3(local, 0)));
     }
-    int2 position = coordinate - origin;
-    if (masked == 2) {
-        float2 delta = float2(position) + 0.5;
-        uint alpha = (uint)round(shapeSize.y * saturate(highlightRadius + 0.5 - length(delta)));
-        if (all(position >= -highlightRadius) && all(position < highlightRadius)) {
-            uint3 color = uint3(scaledSize, shapeSize.x);
-            uint3 factor = 255 * (255 - alpha) + alpha * color;
-            background.rgb = (background.rgb * factor + 32512) / 65025;
+    if (all(p >= contentStart) && all(p < contentEnd)) {
+        if (highlightRadius != 0) {
+            rgb = highlight(rgb, p - highlightCenter);
         }
-    } else if (all(position >= 0) && all(position < scaledSize)) {
-        int2 source = position * shapeSize / scaledSize;
-        uint4 pixel = (uint4)round(saturate(cursorImage.Load(int3(source, 0))) * 255.0);
-        if (masked != 0 && (pixel.a == 0 || pixel.a == 255)) {
-            // Windows masked-color alpha is an AND mask, not opacity. Preserve
-            // bytewise XOR, including #7f -> #80; there is no documented gray clamp.
-            // https://learn.microsoft.com/windows-hardware/drivers/ddi/d3dkmddi/ns-d3dkmddi-_dxgkarg_setpointershape
-            background.rgb = (background.rgb & pixel.aaa) ^ pixel.rgb;
-        } else {
-            background.rgb = (pixel.rgb * pixel.a + background.rgb * (255 - pixel.a) + 127) / 255;
+        if (hasMouse != 0) {
+            rgb = over(rgb, mouse.Load(int3(p, 0)));
+        }
+        if (cursorSize.x != 0) {
+            rgb = cursor(rgb, p - cursorOrigin);
         }
     }
-    return float4(background.rgb / 255.0, 1.0);
+    if (hasKeyboard != 0) {
+        rgb = over(rgb, keyboard.Load(int3(p, 0)));
+    }
+    return float4(rgb / 255.0, 1.0);
 }

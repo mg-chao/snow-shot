@@ -213,6 +213,8 @@ impl HardwareFrames {
             (*context).colorspace = AVColorSpace::AVCOL_SPC_BT709;
             (*context).color_primaries = AVColorPrimaries::AVCOL_PRI_BT709;
             (*context).color_trc = AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            // Match the horizontal filter phase in the recording NV12 shader.
+            (*context).chroma_sample_location = AVChromaLocation::AVCHROMA_LOC_LEFT;
         }
         Ok(())
     }
@@ -293,6 +295,11 @@ pub struct GpuEncoderFrame {
 }
 
 impl GpuEncoderFrame {
+    /// Visible image, excluding the codec's allocation alignment.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.native.width(), self.native.height())
+    }
+
     pub fn texture(&self) -> Result<ID3D11Texture2D> {
         let raw = unsafe { (*self.native.as_ptr()).data[0].cast::<c_void>() };
         unsafe { ID3D11Texture2D::from_raw_borrowed(&raw) }
@@ -325,10 +332,11 @@ mod tests {
                 device: device.clone(),
             },
             crate::VideoCodec::H264,
-            (32, 32),
+            (30, 26),
             2,
         )?;
         let first = pool.allocate()?.unwrap();
+        assert_eq!(first.dimensions(), (30, 26));
         let composed_texture = first.texture()?;
         let composed_slice = first.slice();
         let native = pool.encode_frame(first)?;
@@ -356,7 +364,7 @@ mod tests {
         let other = HardwareFrames::new(
             GpuInputConfig { device },
             crate::VideoCodec::H264,
-            (32, 32),
+            (30, 26),
             1,
         )?;
         assert!(
