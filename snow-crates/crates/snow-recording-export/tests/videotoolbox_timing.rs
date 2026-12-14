@@ -25,7 +25,11 @@ fn offline_hevc_preserves_reordered_timestamps() {
 fn fractional_time_bases_preserve_packet_timestamps() {
     ffmpeg::init().unwrap();
     for name in ["h264_videotoolbox", "hevc_videotoolbox"] {
-        for time_base in [(1001, 60_000), (1000, 60_000)] {
+        for (time_base, bf) in [
+            ((1001, 60_000), "2"),
+            ((1000, 60_000), "2"),
+            ((1001, 60_000), "0"),
+        ] {
             let codec = ffmpeg::encoder::find_by_name(name).unwrap();
             let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
                 .encoder()
@@ -41,8 +45,11 @@ fn fractional_time_bases_preserve_packet_timestamps() {
             let mut options = ffmpeg::Dictionary::new();
             options.set("allow_sw", "0");
             options.set("realtime", "0");
-            options.set("bf", "2");
+            options.set("bf", bf);
             let mut encoder = encoder.open_as_with(codec, options).unwrap();
+            // The device can decline reordering even when it was requested.
+            // SAFETY: The opened encoder owns its initialized AVCodecContext.
+            let reorders = unsafe { (*encoder.as_ptr()).has_b_frames != 0 };
             let mut packet = ffmpeg::Packet::empty();
             let mut pts = Vec::new();
             let mut previous_dts = None;
@@ -51,6 +58,9 @@ fn fractional_time_bases_preserve_packet_timestamps() {
                     Ok(()) => {
                         let timestamp = packet.pts().unwrap();
                         let dts = packet.dts().unwrap();
+                        if !reorders {
+                            assert_eq!(dts, timestamp, "{name}, {time_base:?}");
+                        }
                         assert!(
                             timestamp >= dts,
                             "{name}, {time_base:?}: {timestamp} < {dts}"
@@ -85,7 +95,15 @@ fn offline_round_trips(codec: VideoCodec) {
     let sparse = [0, 1, 2, 3, 7, 8, 13, 21, 22, 23, 30, 31, 32, 45, 46, 60];
     // One/two frames finish before the reorder delay can be initialized. Sparse
     // frames and a final hold must keep their presentation times and endpoint.
-    for pts in [&dense[..], &dense[..1], &dense[..2], &dense[..3], &sparse] {
+    let burst = [0, 1, 2, 600, 601, 602, 603, 604, 1800, 1801];
+    for pts in [
+        &dense[..],
+        &dense[..1],
+        &dense[..2],
+        &dense[..3],
+        &sparse,
+        &burst,
+    ] {
         round_trip(codec, pts);
     }
 }

@@ -445,6 +445,14 @@ pub(crate) fn open_video_encoder(
     let source = purpose == VideoEncoderPurpose::RecordingSource;
     let offline = purpose == VideoEncoderPurpose::OfflineOutput;
     let mut options = ffmpeg::Dictionary::new();
+    if matches!(
+        codec.id(),
+        ffmpeg::codec::Id::H264 | ffmpeg::codec::Id::HEVC
+    ) {
+        // FFmpeg clears AVFrame.duration before handing it to the encoder unless
+        // explicitly enabled. Media Foundation uses it to time each input sample.
+        options.set("flags", "+frame_duration");
+    }
     if source || is_hardware_video_encoder(codec) {
         // Allow longer prediction chains after capture. Software presets already
         // choose their own GOP and scene cuts.
@@ -547,8 +555,8 @@ pub(crate) fn apply_hardware_encoder_options(
 ) -> bool {
     let offline = purpose == VideoEncoderPurpose::OfflineOutput;
     let qp = quality_to_h264_crf(quality).to_string();
-    // Offline CPU uploads can buffer and reorder. Live surfaces and recovery
-    // retain their bounded, non-reordering policy.
+    // NVENC and the bundled VideoToolbox wrapper shift the input timeline by
+    // a frame count, so they can reorder sparse pictures across long holds.
     if name.ends_with("_videotoolbox") {
         options.set("allow_sw", "0");
         options.set("require_sw", "0");
@@ -596,7 +604,9 @@ pub(crate) fn apply_hardware_encoder_options(
             }
         }
         options.set("async_depth", if offline { "4" } else { "1" });
-        options.set("bf", if offline { "3" } else { "0" });
+        // QSV subtracts a fixed frame interval per reorder step from each PTS.
+        // Across a coalesced hold this can repeat or reverse DTS, which MP4 rejects.
+        options.set("bf", "0");
         return true;
     }
     if name.contains("amf") {
@@ -627,9 +637,7 @@ pub(crate) fn apply_hardware_encoder_options(
         // recording keeps its bounded single pass.
         options.set("preanalysis", if budgeted { "1" } else { "0" });
         options.set("preencode", "0");
-        // FFmpeg's AMF reorder-delay initialization requires a successor PTS.
-        // Coalesced exports can contain just one picture.
-        options.set("bf", "0");
+        crate::ffmpeg_util::set_amf_frame_options(options, name);
         return true;
     }
     if name.contains("mf") {
@@ -806,6 +814,66 @@ mod tests {
     }
 
     #[test]
+    fn offline_qsv_buffers_without_reordering_sparse_frames() {
+        for name in ["h264_qsv", "hevc_qsv"] {
+            for budgeted in [false, true] {
+                let mut options = ffmpeg::Dictionary::new();
+                assert!(apply_hardware_encoder_options(
+                    &mut options,
+                    name,
+                    80,
+                    VideoEncoderPurpose::OfflineOutput,
+                    budgeted,
+                ));
+                crate::presets::set_hardware_effort(
+                    &mut options,
+                    name,
+                    VideoEncodingSpeed::Placebo,
+                );
+                assert_eq!(options.get("bf"), Some("0"), "{name}, budgeted={budgeted}");
+                assert_eq!(options.get("preset"), Some("veryslow"));
+                assert_eq!(options.get("async_depth"), Some("4"));
+                assert_eq!(options.get("global_quality"), (!budgeted).then_some("18"));
+                if name == "h264_qsv" {
+                    assert_eq!(options.get("look_ahead"), Some("1"));
+                    assert_eq!(options.get("look_ahead_depth"), Some("16"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn amf_preserves_each_sparse_picture_with_preanalysis_and_preset_overrides() {
+        for name in ["h264_amf", "hevc_amf"] {
+            for budgeted in [false, true] {
+                let mut options = ffmpeg::Dictionary::new();
+                assert!(apply_hardware_encoder_options(
+                    &mut options,
+                    name,
+                    80,
+                    VideoEncoderPurpose::OfflineOutput,
+                    budgeted,
+                ));
+                crate::presets::set_hardware_effort(
+                    &mut options,
+                    name,
+                    VideoEncodingSpeed::Placebo,
+                );
+                assert_eq!(options.get("quality"), Some("high_quality"));
+                assert_eq!(
+                    options.get("preanalysis"),
+                    Some(if budgeted { "1" } else { "0" })
+                );
+                assert_eq!(options.get("bf"), Some("0"));
+                let avc = name == "h264_amf";
+                assert_eq!(options.get("pa_adaptive_mini_gop"), avc.then_some("0"));
+                assert_eq!(options.get("frame_skipping"), avc.then_some("0"));
+                assert_eq!(options.get("skip_frame"), (!avc).then_some("0"));
+            }
+        }
+    }
+
+    #[test]
     fn full_recording_budget_uses_variable_rate_control() {
         for (name, mode, unused_quality) in [
             ("h264_nvenc", Some(("rc", "vbr")), "cq"),
@@ -926,8 +994,8 @@ mod tests {
             ("hevc_nvenc", "cq", "3"),
             ("h264_amf", "qp_p", "0"),
             ("hevc_amf", "qp_p", "0"),
-            ("h264_qsv", "global_quality", "3"),
-            ("hevc_qsv", "global_quality", "3"),
+            ("h264_qsv", "global_quality", "0"),
+            ("hevc_qsv", "global_quality", "0"),
             ("h264_mf", "quality", "0"),
             ("hevc_mf", "quality", "0"),
             ("h264_videotoolbox", "", "2"),

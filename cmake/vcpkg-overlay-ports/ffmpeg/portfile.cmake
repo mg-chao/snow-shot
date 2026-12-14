@@ -28,6 +28,9 @@ vcpkg_from_github(
         0059-recording-encoder-effort.patch
 )
 
+configure_file("${CMAKE_CURRENT_LIST_DIR}/videotoolboxtiming.h"
+               "${SOURCE_PATH}/libavcodec/videotoolboxtiming.h" COPYONLY)
+
 if(SOURCE_PATH MATCHES " ")
     message(FATAL_ERROR "Error: ffmpeg will not build with spaces in the path. Please use a directory with no spaces")
 endif()
