@@ -17,37 +17,127 @@ using adqt::icons::IconStaticColors;
 constexpr IconDescriptor kEntries[] = {
     {std::string_view("snow-shot"), std::string_view("app"), std::string_view("application-icon"),
      std::string_view(
-         R"ADQT_SVG_0(<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
-
-  <rect width="256" height="256" rx="40" fill="#FFFFFF"/>
-
-  <g fill="none" stroke="#81D550" stroke-width="12" stroke-linecap="butt" stroke-linejoin="round">
-    <path d="M87 35H58C44.745 35 34 45.745 34 59V88"/>
-    <path d="M168 35H197C210.255 35 221 45.745 221 59V88"/>
-    <path d="M34 168V197C34 210.255 44.745 221 58 221H87"/>
-    <path d="M221 168V197C221 210.255 210.255 221 197 221H168"/>
+         R"ADQT_SVG_0(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="256" height="256" viewBox="0 0 256 256">
+  <title>Snow Shot</title>
+  <defs>
+    <!-- SwiftUI continuous corners with nominal radii 38 and 26, inset by 24 and 36. -->
+    <path id="corner" d="M84 24H82.089268
+      C65.36262 24 56.999466 24 47.996771 26.846633
+      C38.167313 30.42428 30.42428 38.167313 26.846633 47.996771
+      C24 56.999466 24 65.36262 24 82.089268
+      V84H36V75.745289
+      C36 64.30074 36 58.578582 37.947696 52.418844
+      C40.39556 45.693424 45.693424 40.39556 52.418844 37.947696
+      C58.578582 36 64.30074 36 75.745289 36
+      H84Z"/>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse"
+                    x1="77" y1="113" x2="167.743653" y2="165.988994">
+      <stop offset="0" stop-color="#AF76FF"/>
+      <stop offset=".47" stop-color="#A062FF"/>
+      <stop offset="1" stop-color="#945BF6"/>
+    </linearGradient>
+    <linearGradient id="upper" gradientUnits="userSpaceOnUse"
+                    x1="111" y1="104" x2="146.405619" y2="44.414933">
+      <stop offset="0" stop-color="#9254DE"/>
+      <stop offset=".42" stop-color="#9254DE"/>
+      <stop offset=".65882" stop-color="#9658ED"/>
+      <stop offset="1" stop-color="#9E60FB"/>
+    </linearGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse"
+                    x1="145" y1="152" x2="111.280391" y2="210.793165">
+      <stop offset="0" stop-color="#9254DE"/>
+      <stop offset=".448" stop-color="#9254DE"/>
+      <stop offset=".71086" stop-color="#9456EB"/>
+      <stop offset="1" stop-color="#995CF9"/>
+    </linearGradient>
+  </defs>
+  <path id="background" fill="#FFFFFF" d="M256 128
+      L256 170.394763
+      C256 195.044559 256 207.369207 251.804962 220.636337
+      C246.53264 235.121855 235.121855 246.53264 220.636337 251.804962
+      C207.369207 256 195.044559 256 170.394763 256
+      L85.605237 256
+      C60.955441 256 48.630793 256 35.363663 251.804962
+      C20.878145 246.53264 9.46736 235.121855 4.195038 220.636337
+      C0 207.369207 0 195.044559 0 170.394763
+      L0 85.605237
+      C0 60.955441 0 48.630793 4.195038 35.363663
+      C9.46736 20.878145 20.878145 9.46736 35.363663 4.195038
+      C48.630793 0 60.955441 0 85.605237 0
+      L170.394763 0
+      C195.044559 0 207.369207 0 220.636337 4.195038
+      C235.121855 9.46736 246.53264 20.878145 251.804962 35.363663
+      C256 48.630793 256 60.955441 256 85.605237
+      Z"/>
+  <g id="viewfinder" fill="#52C41A">
+    <use xlink:href="#corner"/>
+    <use xlink:href="#corner" transform="rotate(90 128 128)"/>
+    <use xlink:href="#corner" transform="rotate(180 128 128)"/>
+    <use xlink:href="#corner" transform="rotate(270 128 128)"/>
   </g>
-
-  <path fill="#9254DE" d="M94 83L176 62L161 93L111 104L180 145L164 173L82 194L98 165L145 152L77 113L94 83Z"/>
+  <g id="letter">
+    <path fill="url(#face)" d="M94 83L176 62L161 93L111 104L180 145L164 173L82 194L98 165L145 152L77 113Z"/>
+    <path fill="url(#upper)" d="M89.379834 91.153235L94 83L176 62L161 93L111 104Z"/>
+    <path fill="url(#lower)" d="M168.348101 165.390823L164 173L82 194L98 165L145 152Z"/>
+  </g>
 </svg>
 )ADQT_SVG_0"),
-     std::string_view("e0978efa76d639524f8f48c65caf102c2a26a59cea75c34d8729525a56021de0"),
+     std::string_view("26bf358a16bd1ae9a1295f68c4946df1ec0039f5af41954342a6ed365f667f24"),
      IconColorModel::FullColor, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("app"),
      std::string_view("application-title-bar-icon"),
      std::string_view(
-         R"ADQT_SVG_1(<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
-  <g fill="none" stroke="#81D550" stroke-width="15.44" stroke-linecap="butt" stroke-linejoin="round">
-    <path d="M75.9 8.36H38.59C21.54 8.36 7.72 22.18 7.72 39.24V76.54"/>
-    <path d="M180.1 8.36H217.41C234.47 8.36 248.28 22.18 248.28 39.24V76.54"/>
-    <path d="M7.72 179.46V216.76C7.72 233.82 21.54 247.64 38.59 247.64H75.9"/>
-    <path d="M248.28 179.46V216.76C248.28 233.82 234.47 247.64 217.41 247.64H180.1"/>
+         R"ADQT_SVG_1(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="256" height="256" viewBox="24 24 208 208">
+  <title>Snow Shot</title>
+  <defs>
+    <!-- SwiftUI continuous corners with nominal radii 38 and 26, inset by 24 and 36. -->
+    <path id="corner" d="M84 24H82.089268
+      C65.36262 24 56.999466 24 47.996771 26.846633
+      C38.167313 30.42428 30.42428 38.167313 26.846633 47.996771
+      C24 56.999466 24 65.36262 24 82.089268
+      V84H36V75.745289
+      C36 64.30074 36 58.578582 37.947696 52.418844
+      C40.39556 45.693424 45.693424 40.39556 52.418844 37.947696
+      C58.578582 36 64.30074 36 75.745289 36
+      H84Z"/>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse"
+                    x1="77" y1="113" x2="167.743653" y2="165.988994">
+      <stop offset="0" stop-color="#AF76FF"/>
+      <stop offset=".47" stop-color="#A062FF"/>
+      <stop offset="1" stop-color="#945BF6"/>
+    </linearGradient>
+    <linearGradient id="upper" gradientUnits="userSpaceOnUse"
+                    x1="111" y1="104" x2="146.405619" y2="44.414933">
+      <stop offset="0" stop-color="#9254DE"/>
+      <stop offset=".42" stop-color="#9254DE"/>
+      <stop offset=".65882" stop-color="#9658ED"/>
+      <stop offset="1" stop-color="#9E60FB"/>
+    </linearGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse"
+                    x1="145" y1="152" x2="111.280391" y2="210.793165">
+      <stop offset="0" stop-color="#9254DE"/>
+      <stop offset=".448" stop-color="#9254DE"/>
+      <stop offset=".71086" stop-color="#9456EB"/>
+      <stop offset="1" stop-color="#995CF9"/>
+    </linearGradient>
+  </defs>
+  <g id="viewfinder" fill="#52C41A">
+    <use xlink:href="#corner"/>
+    <use xlink:href="#corner" transform="rotate(90 128 128)"/>
+    <use xlink:href="#corner" transform="rotate(180 128 128)"/>
+    <use xlink:href="#corner" transform="rotate(270 128 128)"/>
   </g>
-  <path fill="#9254DE" d="M84.9 70.11L190.39 43.1L171.1 82.97L106.77 97.13L195.54 149.87L174.95 185.89L69.47 212.9L90.05 175.6L150.51 158.87L63.04 108.7L84.9 70.11Z"/>
+  <g id="letter">
+    <path fill="url(#face)" d="M94 83L176 62L161 93L111 104L180 145L164 173L82 194L98 165L145 152L77 113Z"/>
+    <path fill="url(#upper)" d="M89.379834 91.153235L94 83L176 62L161 93L111 104Z"/>
+    <path fill="url(#lower)" d="M168.348101 165.390823L164 173L82 194L98 165L145 152Z"/>
+  </g>
 </svg>
 )ADQT_SVG_1"),
-     std::string_view("2b913e01f3e90d08fa26e859f2d49177b3f9fcb52df0cad5b3550f740de1d629"),
+     std::string_view("ec141a62d6dfc058a10b71399eee369769323bc8a3c47b7f64d83f9a930889b6"),
      IconColorModel::FullColor, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("brand"), std::string_view("snow-shot-logo"),
@@ -793,7 +883,9 @@ constexpr IconDescriptor kEntries[] = {
      std::string_view("29176abc8dd031a18998206905d263ce06f891dea33074b6d237cfaab34e59a5"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
-    {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("credits-coin"), std::string_view(R"ADQT_SVG_62(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="68" stroke-linejoin="round">
+    {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("credits-coin"),
+     std::string_view(
+         R"ADQT_SVG_62(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="68" stroke-linejoin="round">
   <path d="M512 512V108m-106 130 106 90 106-90"/>
   <g transform="rotate(60 512 512)">
     <path d="M512 512V108m-106 130 106 90 106-90"/>
@@ -815,10 +907,7 @@ constexpr IconDescriptor kEntries[] = {
      std::string_view("e529307b5e068ef17fb2c7612f592ed40455449faf6e216ca7b46ed1a97322c4"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
-    {std::string_view("snow-shot"), std::string_view("outlined"),
-     std::string_view("crop-horizontal"),
-     std::string_view(
-         R"ADQT_SVG_63(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+    {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("crop-horizontal"), std::string_view(R"ADQT_SVG_63(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <g transform="rotate(90 512 512)">
     <path d="M160 334V208a48 48 0 0 1 48-48h608a48 48 0 0 1 48 48v126M160 690v126a48 48 0 0 0 48 48h608a48 48 0 0 0 48-48V690"/>
     <path d="M128 512h176m416 0h176"/>
@@ -1610,8 +1699,10 @@ SOFTWARE.
      std::string_view("16cad45946fe4f6e1caf6e2bbe15b00e74dda57326aa370a92045aaf8e847f34"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
-    {std::string_view("snow-shot"),
-     std::string_view("outlined"), std::string_view("open-spreadsheet-file"), std::string_view(R"ADQT_SVG_128(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+    {std::string_view("snow-shot"), std::string_view("outlined"),
+     std::string_view("open-spreadsheet-file"),
+     std::string_view(
+         R"ADQT_SVG_128(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M512 128H128v768h768V512"/>
   <path d="M132 376h376M132 644h760M372 378v516m260-248v248" stroke-width="64"/>
   <path d="M634 132h254v252M886 136 592 430"/>
@@ -1621,9 +1712,7 @@ SOFTWARE.
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
     {std::string_view("snow-shot"), std::string_view("outlined"),
-     std::string_view("physical-pixels"),
-     std::string_view(
-         R"ADQT_SVG_129(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+     std::string_view("physical-pixels"), std::string_view(R"ADQT_SVG_129(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <rect x="164" y="164" width="696" height="696" rx="12"/>
   <path d="M164 512h696M512 164v696" stroke-width="64"/>
 </svg>
@@ -2339,8 +2428,7 @@ SOFTWARE.
      std::string_view("adb1f4f4080de85695040b36ae6481e0c5e1d414b0cad7a824efa75e9579c51a"),
      IconColorModel::Monochrome, IconFit::Contain,
      IconStaticColors{std::string_view(""), std::string_view(""), std::string_view("")}, false},
-    {std::string_view("snow-shot"), std::string_view("outlined"),
-     std::string_view("shape-diamond"), std::string_view(R"ADQT_SVG_190(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
+    {std::string_view("snow-shot"), std::string_view("outlined"), std::string_view("shape-diamond"), std::string_view(R"ADQT_SVG_190(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none" stroke="__ADQT_SLOT_PRIMARY__" stroke-width="72" stroke-linejoin="round">
   <path d="M512 102 922 512 512 922 102 512Z"/>
 </svg>
 )ADQT_SVG_190"),
@@ -2868,7 +2956,7 @@ SOFTWARE.
 
 constexpr IconPack kStaticPack{
     std::string_view("snow-shot"), std::string_view("Snow Shot project-owned static SVG assets"),
-    std::string_view("c6000917a1c0a1c84e48cd191634f002d0b606f621c7e78c6d2e00cffd2bf67c"), kEntries,
+    std::string_view("9aa14a14c3a7a3be0539d75e1b7b416d66146143da1d45ec362f5d66eac93b02"), kEntries,
     sizeof(kEntries) / sizeof(kEntries[0])};
 
 } // namespace

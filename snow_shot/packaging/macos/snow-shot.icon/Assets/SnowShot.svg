@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1024" height="1024" viewBox="0 0 256 256">
+  <title>Snow Shot</title>
+  <desc>Polar Green 6 viewfinder with 88-unit gaps and 12-unit strokes, flat ends and a light violet folded S with #9254DE shadows.</desc>
+  <defs>
+    <!-- SwiftUI continuous corners with nominal radii 38 and 26, inset by 24 and 36. -->
+    <path id="corner" d="M84 24H82.089268
+      C65.36262 24 56.999466 24 47.996771 26.846633
+      C38.167313 30.42428 30.42428 38.167313 26.846633 47.996771
+      C24 56.999466 24 65.36262 24 82.089268
+      V84H36V75.745289
+      C36 64.30074 36 58.578582 37.947696 52.418844
+      C40.39556 45.693424 45.693424 40.39556 52.418844 37.947696
+      C58.578582 36 64.30074 36 75.745289 36
+      H84Z"/>
+    <linearGradient id="face" gradientUnits="userSpaceOnUse"
+                    x1="77" y1="113" x2="167.743653" y2="165.988994">
+      <stop offset="0" stop-color="#AF76FF"/>
+      <stop offset=".47" stop-color="#A062FF"/>
+      <stop offset="1" stop-color="#945BF6"/>
+    </linearGradient>
+    <linearGradient id="upper" gradientUnits="userSpaceOnUse"
+                    x1="111" y1="104" x2="146.405619" y2="44.414933">
+      <stop offset="0" stop-color="#9254DE"/>
+      <stop offset=".42" stop-color="#9254DE"/>
+      <stop offset=".65882" stop-color="#9658ED"/>
+      <stop offset="1" stop-color="#9E60FB"/>
+    </linearGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse"
+                    x1="145" y1="152" x2="111.280391" y2="210.793165">
+      <stop offset="0" stop-color="#9254DE"/>
+      <stop offset=".448" stop-color="#9254DE"/>
+      <stop offset=".71086" stop-color="#9456EB"/>
+      <stop offset="1" stop-color="#995CF9"/>
+    </linearGradient>
+  </defs>
+  <g id="viewfinder" fill="#52C41A">
+    <use xlink:href="#corner"/>
+    <use xlink:href="#corner" transform="rotate(90 128 128)"/>
+    <use xlink:href="#corner" transform="rotate(180 128 128)"/>
+    <use xlink:href="#corner" transform="rotate(270 128 128)"/>
+  </g>
+  <g id="letter">
+    <path fill="url(#face)" d="M94 83L176 62L161 93L111 104L180 145L164 173L82 194L98 165L145 152L77 113Z"/>
+    <path fill="url(#upper)" d="M89.379834 91.153235L94 83L176 62L161 93L111 104Z"/>
+    <path fill="url(#lower)" d="M168.348101 165.390823L164 173L82 194L98 165L145 152Z"/>
+  </g>
+</svg>

@@ -1,0 +1,14 @@
+{
+  "fill": {"automatic-gradient":"srgb:1.00000,1.00000,1.00000,1.00000"},
+  "groups": [
+    {
+      "layers": [
+        {"image-name": "SnowShot.svg", "name": "Snow Shot"}
+      ],
+      "shadow": {"kind":"neutral","opacity":0.21},
+      "translucency": {"enabled":false,"value":0.5},
+      "specular":true
+    }
+  ],
+  "supported-platforms":{"squares":["macOS"]}
+}
