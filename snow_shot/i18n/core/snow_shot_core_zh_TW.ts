@@ -16,6 +16,10 @@
             <translation>%1 · %2</translation>
         </message>
         <message>
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message>
             <source>About %1</source>
             <translation>關於 %1</translation>
         </message>
@@ -204,12 +208,16 @@
             <translation>正在驗證更新…</translation>
         </message>
         <message>
+            <source>Version</source>
+            <translation>版本</translation>
+        </message>
+        <message>
             <source>View update details</source>
             <translation>檢視更新詳細資訊</translation>
         </message>
         <message>
             <source>You are up to date</source>
-            <translation>目前已是最新版本</translation>
+            <translation>已是最新版本</translation>
         </message>
     </context>
     <context>

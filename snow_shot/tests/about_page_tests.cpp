@@ -18,6 +18,8 @@
 
 #include "widgets/button.h"
 #include "widgets/divider.h"
+#include "widgets/progress.h"
+#include "widgets/spin.h"
 #include "theme/theme.h"
 #include "widgets/navigation_menu.h"
 #include "widgets/scroll_area.h"
@@ -28,16 +30,17 @@
 #include <QAbstractButton>
 #include <QClipboard>
 #include <QDir>
+#include <QEnterEvent>
 #include <QEvent>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QFontDatabase>
+#include <QGraphicsDropShadowEffect>
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QLabel>
 #include <QKeyEvent>
 #include <QPointer>
-#include <QProgressBar>
 #include <QScreen>
 #include <QScrollBar>
 #include <QStringList>
@@ -54,6 +57,8 @@ namespace settings = snow_shot::presentation::settings;
 namespace styles = snow_shot::presentation::styles;
 
 namespace {
+using adqt::widgets::AdProgress;
+using adqt::widgets::AdSpin;
 #ifdef Q_OS_MACOS
 class AboutUpdateDriver final : public snow_shot::update::detail::MacOSUpdateDriver {
   public:
@@ -332,7 +337,7 @@ void projectLinksFitWithoutCards() {
         for (const char* name :
              {"aboutWebsite", "aboutSourceCode", "aboutFeedback", "aboutQqGroup4"}) {
             auto* button = child<AdButton>(page, name);
-            require(button->buttonStyle() == AdButton::ButtonStyle::Text &&
+            require(button->buttonStyle() == AdButton::ButtonStyle::Link &&
                         button->accentRole() == AdButton::AccentRole::Neutral &&
                         button->iconRef().isValid() && button->text() == button->accessibleName() &&
                         button->findChildren<QLabel*>().isEmpty(),
@@ -348,6 +353,20 @@ void projectLinksFitWithoutCards() {
         }
         require((links.first().top() == links.last().top()) == (width == 700),
                 "resource links wrap at narrow widths and return to a single row");
+    }
+    for (const char* name : {"aboutWebsite", "aboutPrivacyPolicy"}) {
+        auto* button = child<AdButton>(page, name);
+        const auto geometry = button->geometry();
+        QEnterEvent enter(QPointF(1, 1), QPointF(1, 1), QPointF(1, 1));
+        QCoreApplication::sendEvent(button, &enter);
+        require(button->accentRole() == AdButton::AccentRole::Primary,
+                "hover highlights resource and policy links");
+        QEvent leave(QEvent::Leave);
+        QCoreApplication::sendEvent(button, &leave);
+        flushEvents();
+        require(button->accentRole() == AdButton::AccentRole::Neutral &&
+                    button->geometry() == geometry,
+                "links return to their neutral style without affecting layout");
     }
 }
 
@@ -374,7 +393,7 @@ void storeUpdatesOpenMicrosoftStore() {
     require(action->isEnabled() && action->text() == QStringLiteral("Open Microsoft Store") &&
                 child<QLabel>(page, "aboutUpdateStatus")->text() ==
                     QStringLiteral("Updates are managed by Microsoft Store") &&
-                !child<QProgressBar>(page, "aboutUpdateProgress")->isVisible() &&
+                !child<AdProgress>(page, "aboutUpdateProgress")->isVisible() &&
                 !child<adqt::widgets::AdButton>(page, "aboutUpdateCheck")->isVisible() &&
                 !child<adqt::widgets::AdButton>(page, "aboutUpdateCancel")->isVisible(),
             "Store About exposes only the external update manager");
@@ -660,11 +679,19 @@ void updateStatesFitTheVersionPanel() {
     AboutPageWidget page(nullptr, [](const QUrl&) { return true; }, &updates);
     auto* panel = child<QFrame>(page, "aboutVersionPanel");
     auto* label = child<QLabel>(page, "aboutUpdateStatus");
+    auto* percent = child<QLabel>(page, "aboutUpdatePercent");
     auto* reason = child<QLabel>(page, "aboutUpdateReason");
     auto* check = child<AdButton>(page, "aboutUpdateCheck");
     auto* action = child<AdButton>(page, "aboutUpdateAction");
     auto* cancel = child<AdButton>(page, "aboutUpdateCancel");
-    auto* progress = child<QProgressBar>(page, "aboutUpdateProgress");
+    auto* progress = child<AdProgress>(page, "aboutUpdateProgress");
+    auto* spin = child<AdSpin>(page, "aboutUpdateSpin");
+    auto* icon = child<QLabel>(page, "aboutUpdateIcon");
+    require(progress->type() == AdProgress::Type::Line &&
+                progress->sizeClass() == AdProgress::Size::Small &&
+                progress->status() == AdProgress::Status::Active && !progress->showInfo() &&
+                spin->sizeClass() == AdSpin::SizeClass::Small,
+            "the update strip uses small Ant Design line and loading indicators");
     auto* scroll = child<adqt::widgets::AdScrollArea>(page, "pageScrollArea");
     require(panel->isAncestorOf(label) && panel->isAncestorOf(check) &&
                 panel->isAncestorOf(action) && panel->isAncestorOf(cancel) &&
@@ -692,7 +719,8 @@ void updateStatesFitTheVersionPanel() {
             for (const int width : {660, 360, 260}) {
                 page.resize(width, 460);
                 flushEvents();
-                const int panelHeight = panel->height();
+                const auto panelArea = panel->geometry();
+                const auto linkArea = child<QAbstractButton>(page, "aboutWebsite")->geometry();
                 for (const auto state :
                      {UpdateState::Unavailable, UpdateState::Idle, UpdateState::Checking,
                       UpdateState::Available, UpdateState::Downloading, UpdateState::Verifying,
@@ -708,12 +736,15 @@ void updateStatesFitTheVersionPanel() {
                     }
                     updates.statusChanged();
                     flushEvents();
-                    if (panel->height() != panelHeight) {
+                    const bool stable =
+                        qAbs(panel->geometry().center().y() - panelArea.center().y()) <= 1 &&
+                        child<QAbstractButton>(page, "aboutWebsite")->geometry() == linkArea;
+                    if (!stable) {
                         std::cerr << "Panel moved at " << width << ' ' << locale.toStdString()
-                                  << " in state " << static_cast<int>(state) << ": " << panelHeight
-                                  << " -> " << panel->height() << '\n';
+                                  << " in state " << static_cast<int>(state) << ": "
+                                  << panelArea.height() << " -> " << panel->height() << '\n';
                     }
-                    require(panel->height() == panelHeight,
+                    require(stable,
                             "a prerelease version or a wrapped error fits the stable update area");
                     const bool actionable =
                         state == UpdateState::Idle || state == UpdateState::Available ||
@@ -741,7 +772,8 @@ void updateStatesFitTheVersionPanel() {
                                 check->geometry().bottom() < action->geometry().top(),
                             "the recheck button fits beside or above the download action");
                     }
-                    require(cancel->isVisible() == (state == UpdateState::Downloading) &&
+                    require(percent->isVisible() == (state == UpdateState::Downloading) &&
+                                cancel->isVisible() == (state == UpdateState::Downloading) &&
                                 progress->isVisible() == (state == UpdateState::Downloading),
                             "download controls are confined to the downloading state");
                     require(action->buttonStyle() ==
@@ -749,8 +781,12 @@ void updateStatesFitTheVersionPanel() {
                                      ? AdButton::ButtonStyle::Solid
                                      : AdButton::ButtonStyle::Outline),
                             "download and restart receive the primary visual emphasis");
-                    require(!child<QLabel>(page, "aboutUpdateIcon")->pixmap().isNull(),
-                            "every update state has a rendered status icon");
+                    const bool busy = state == UpdateState::Checking ||
+                                      state == UpdateState::Verifying ||
+                                      state == UpdateState::Applying;
+                    require(spin->isVisible() == busy && icon->isVisible() != busy &&
+                                (busy ? spin->isActive() : !icon->pixmap().isNull()),
+                            "a spinner replaces the status icon only while work is pending");
                     const auto accessibleStatus =
                         state == UpdateState::Downloading
                             ? expectedTranslation(translator, locale, "AboutPageWidget",
@@ -764,6 +800,9 @@ void updateStatesFitTheVersionPanel() {
                     require(reason->isVisible() == (state == UpdateState::Failed),
                             "an error explanation is only shown for a failed update");
                     if (state == UpdateState::Failed) {
+                        require(reason->palette().color(QPalette::WindowText) ==
+                                    colors.colorTextSecondary,
+                                "the error explanation stays legible when changing themes");
                         require(label->text() == expectedTranslation(translator, locale,
                                                                      "AboutPageWidget",
                                                                      "Update failed") &&
@@ -811,16 +850,23 @@ void updateStatesFitTheVersionPanel() {
                                 "update actions remain inside the card without overlapping status");
                     }
                     if (state == UpdateState::Downloading) {
-                        require(progress->geometry().left() == label->geometry().left() &&
-                                    progress->geometry().right() == label->geometry().right() &&
+                        require(percent->palette().color(QPalette::WindowText) ==
+                                    colors.colorTextSecondary,
+                                "the percentage follows the download text in both themes");
+                        require(percent->text() == QStringLiteral("25%") &&
+                                    percent->geometry().left() > label->geometry().right() &&
+                                    progress->geometry().left() == label->geometry().left() &&
+                                    progress->geometry().right() == percent->geometry().right() &&
+                                    progress->geometry().top() > percent->geometry().bottom() &&
                                     progress->geometry().top() > label->geometry().bottom() &&
                                     progress->geometry().bottom() < panel->rect().bottom() - 6 &&
                                     !progress->geometry().intersects(
                                         QRect(cancel->mapTo(panel, QPoint()), cancel->size())),
                                 "the track sits below the text with clearance from the panel and "
                                 "cancel action");
-                        require(progress->value() == 250 && progress->maximum() == 1000 &&
-                                    progress->height() <= 8,
+                        require(progress->percent() == 25 &&
+                                    progress->formattedText() == percent->text() &&
+                                    progress->height() == progress->sizeHint().height(),
                                 "download progress is accurate and uses a slim track");
                     }
                     if (!qEnvironmentVariableIsEmpty("SNOW_SHOT_ABOUT_SNAPSHOT_DIR")) {
@@ -856,11 +902,17 @@ void updateStatesFitTheVersionPanel() {
     flushEvents();
     status = {UpdateState::Downloading, {}, {}, 0, 0};
     updates.statusChanged();
-    require(progress->minimum() == 0 && progress->maximum() == 0,
+    require(progress->isHidden() && percent->isHidden() && spin->isVisible() && icon->isHidden(),
             "downloads of unknown size use indeterminate progress");
     require(label->text() == QStringLiteral("Downloading…") &&
                 label->accessibleName() == QStringLiteral("Downloading update…"),
             "unknown download sizes do not display a misleading zero total");
+    status = {UpdateState::Downloading, {}, {}, 512, 1024};
+    updates.statusChanged();
+    require(percent->isVisible() && percent->text() == QStringLiteral("50%") &&
+                progress->isVisible() && progress->percent() == 50 && spin->isHidden() &&
+                !label->text().contains(QStringLiteral("0 / 0")),
+            "a sub-megabyte download has meaningful progress without a zero total");
     status = {UpdateState::Ready, QStringLiteral("1.2.3"),
               QStringLiteral("Close the recording first.")};
     updates.statusChanged();
@@ -936,11 +988,13 @@ void updateStatesKeepThePageInPlace() {
     auto* version = child<QLabel>(page, "aboutVersionValue");
     auto* link = child<QAbstractButton>(page, "aboutWebsite");
     auto* policy = child<QAbstractButton>(page, "aboutPrivacyPolicy");
-    auto* progress = child<QProgressBar>(page, "aboutUpdateProgress");
+    auto* progress = child<AdProgress>(page, "aboutUpdateProgress");
+    auto* percent = child<QLabel>(page, "aboutUpdatePercent");
+    auto* readout = child<QLabel>(page, "aboutUpdateStatus");
     auto* cancel = child<QAbstractButton>(page, "aboutUpdateCancel");
     const auto positions = [&] {
-        return std::array{logo->geometry(), version->geometry(), panel->geometry(),
-                          link->geometry(), policy->geometry()};
+        return std::array{logo->geometry(), version->geometry(), link->geometry(),
+                          policy->geometry()};
     };
     page.show();
     for (const QString& locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN"),
@@ -956,6 +1010,7 @@ void updateStatesKeepThePageInPlace() {
             updates.statusChanged();
             flushEvents();
             const auto initial = positions();
+            const auto panelArea = panel->geometry();
             for (const auto state :
                  {UpdateState::Unavailable, UpdateState::Idle, UpdateState::Checking,
                   UpdateState::Available, UpdateState::Downloading, UpdateState::Verifying,
@@ -969,25 +1024,46 @@ void updateStatesKeepThePageInPlace() {
                 if (positions() != initial) {
                     std::cerr << "Unexpected About movement at " << width << ' '
                               << locale.toStdString() << " in state " << static_cast<int>(state)
-                              << ": panel height " << initial[2].height() << " -> "
+                              << ": panel height " << panelArea.height() << " -> "
                               << panel->height() << '\n';
                 }
                 require(positions() == initial, "state changes keep the surrounding page in place");
+                require(state == UpdateState::Failed || panel->geometry() == panelArea,
+                        "the strip keeps its size unless it needs to show an error explanation");
                 if (state != UpdateState::Downloading) {
                     continue;
                 }
-                const auto track = progress->geometry();
+                QRect track;
                 const auto cancelRect = cancel->geometry();
-                require(progress->maximum() == 0, "unknown download size starts indeterminate");
-                status.total = 120 * 1048576;
-                for (const int mb : {0, 9, 10, 60, 99, 100, 120}) {
+                auto* spin = child<AdSpin>(page, "aboutUpdateSpin");
+                require(spin->isVisible() && progress->isHidden() && percent->isHidden(),
+                        "unknown download size starts indeterminate without a percentage");
+                for (const auto& [mb, total] : {std::pair{0, 120},
+                                                {9, 120},
+                                                {10, 120},
+                                                {60, 120},
+                                                {99, 120},
+                                                {100, 120},
+                                                {120, 120},
+                                                {1234, 1234}}) {
+                    status.total = total * 1048576;
                     status.received = mb * 1048576;
                     updates.statusChanged();
                     flushEvents();
-                    require(positions() == initial && progress->geometry() == track &&
-                                cancel->geometry() == cancelRect,
+                    if (track.isNull()) {
+                        track = progress->geometry();
+                    }
+                    require(positions() == initial && panel->geometry() == panelArea &&
+                                progress->isVisible() && spin->isHidden() &&
+                                progress->geometry() == track && cancel->geometry() == cancelRect,
                             "learning the total and adding digits must not move the track or page");
-                    require(progress->value() == qRound(1000.0 * mb / 120),
+                    require(readout->fontMetrics().horizontalAdvance(readout->text()) <=
+                                readout->width(),
+                            "the size readout fits on one line beside the percentage");
+                    require(qFuzzyCompare(progress->percent(), 100.0 * mb / total) &&
+                                progress->displayedPercent() == progress->percent() &&
+                                percent->isVisible() &&
+                                percent->text() == QStringLiteral("%1%").arg(100 * mb / total),
                             "download progress follows received bytes");
                 }
             }
@@ -1017,15 +1093,18 @@ void aboutPageCentersProductAndVersion() {
     auto* notes = child<QAbstractButton>(page, "aboutReleaseNotes");
     auto* panel = child<QFrame>(page, "aboutVersionPanel");
     auto* content = child<QWidget>(page, "pageContent");
+    auto* link = child<QAbstractButton>(page, "aboutWebsite");
+    auto* policy = child<QAbstractButton>(page, "aboutPrivacyPolicy");
     const auto& metric = styles::ThemeManager::instance().themeColorScheme().metricAlias;
     require(!title->pixmap().isNull() && title->accessibleName() == QStringLiteral("Snow Shot") &&
                 title->contentsRect().height() == metric.fontSizeHeading3 &&
-                logo->y() >= metric.padding && logo->y() <= page.height() / 8,
-            "the product icon sits high on the page above the full-size accessible wordmark");
+                logo->y() >= metric.padding &&
+                qAbs(logo->y() - (policy->y() - link->geometry().bottom() - 1)) <= 1,
+            "the identity, update panel and links are centered above the footer");
     require(qAbs(logo->geometry().center().x() - content->rect().center().x()) <= 1 &&
                 title->alignment().testFlag(Qt::AlignHCenter) &&
                 logo->geometry().bottom() < title->geometry().top() &&
-                title->geometry().bottom() < value->geometry().top(),
+                title->geometry().bottom() + metric.paddingXS + 1 == copy->y(),
             "the logo and title are centered above the version");
     require(value->geometry().right() < copy->geometry().left() &&
                 copy->geometry().right() < notes->geometry().left() &&
@@ -1037,7 +1116,19 @@ void aboutPageCentersProductAndVersion() {
                 divider->geometry().left() > copy->geometry().right() &&
                 divider->geometry().right() < notes->geometry().left(),
             "a single vertical divider separates the changelog");
-    require(panel->width() < content->width() &&
+    const auto* shadow = qobject_cast<QGraphicsDropShadowEffect*>(logo->graphicsEffect());
+    require(shadow && shadow->color() == QColor(48, 36, 83, 24),
+            "the application logo keeps its soft purple shadow");
+    require(value->font().pixelSize() == metric.fontSize &&
+                child<QLabel>(page, "aboutUpdateStatus")->font().pixelSize() == metric.fontSize &&
+                child<QLabel>(page, "aboutUpdatePercent")->font().pixelSize() ==
+                    metric.fontSizeSM &&
+                link->iconSize() == QSize(metric.fontSize, metric.fontSize) &&
+                copy->iconSize() == link->iconSize(),
+            "inline icons match the Ant Design body text and progress uses the small type scale");
+    require(qAbs(panel->width() - 32 * metric.fontSize) <= 1 &&
+                panel->height() <= 2 * metric.controlHeight &&
+                child<QLabel>(page, "aboutUpdateIcon")->width() == metric.fontSize &&
                 qAbs(panel->geometry().center().x() - content->rect().center().x()) <= 1,
             "the update strip stays compact and centered in a wide window");
 }
@@ -1169,8 +1260,8 @@ void mainNavigationSearchThemesAndLanguages() {
             "clear remembered main window geometry");
     snow_shot::update::UpdateService updates(aboutUpdateOptions(), qApp);
     startAboutUpdates(updates);
-    const_cast<snow_shot::update::UpdateStatus&>(updates.status()).state =
-        snow_shot::update::UpdateState::Idle;
+    auto& status = const_cast<snow_shot::update::UpdateStatus&>(updates.status());
+    status.state = snow_shot::update::UpdateState::Idle;
     QCoreApplication::setApplicationVersion(QStringLiteral(SNOW_SHOT_TEST_VERSION));
     const auto& registry = settings::builtInSettingsRegistry();
     require(registry.isValid(), "About preserves catalog validity");
@@ -1289,6 +1380,9 @@ void mainNavigationSearchThemesAndLanguages() {
         require(child<QLabel>(*page, "aboutVersionValue")->text() ==
                     QStringLiteral(SNOW_SHOT_TEST_VERSION),
                 "language changes preserve the release version");
+        require(child<QLabel>(*page, "aboutVersionPrefix")->text() ==
+                    expectedTranslation(translator, locale, "AboutPageWidget", "Version"),
+                "the version prefix follows the current language");
         require(
             child<adqt::widgets::AdButton>(*page, "aboutCopyVersion")->accessibleName() ==
                 expectedTranslation(translator, locale, "AboutPageWidget", "Copy version number"),
@@ -1340,7 +1434,38 @@ void mainNavigationSearchThemesAndLanguages() {
         }
         snapshot(window, QStringLiteral("about-%1").arg(locale));
         if (locale == QStringLiteral("zh_CN")) {
+            using snow_shot::update::UpdateState;
+            const auto idle = status;
+            auto* panel = child<QFrame>(*page, "aboutVersionPanel");
+            const auto strip = panel->geometry();
+            status.version = QCoreApplication::applicationVersion();
+            updates.statusChanged();
+            flushEvents();
+            snapshot(window, QStringLiteral("about-zh_CN-current"));
+            status = {UpdateState::Downloading, {}, {}, 0, 0};
+            updates.statusChanged();
+            flushEvents();
+            snapshot(window, QStringLiteral("about-zh_CN-unknown-size"));
+            status.received = 45 * 1048576;
+            status.total = 120 * 1048576;
+            updates.statusChanged();
+            flushEvents();
+            auto* percent = child<QLabel>(*page, "aboutUpdatePercent");
+            require(percent->isVisible() && percent->text() == QStringLiteral("37%") &&
+                        panel->geometry() == strip,
+                    "the download fits the same strip as the current version");
+            snapshot(window, QStringLiteral("about-zh_CN-downloading"));
             styles::ThemeManager::instance().setThemeAppearance(styles::ThemeAppearance::Dark);
+            flushEvents();
+            require(percent->palette().color(QPalette::WindowText) ==
+                            styles::ThemeManager::instance()
+                                .themeColorScheme()
+                                .map.colorTextSecondary &&
+                        panel->geometry() == strip,
+                    "an active download keeps its geometry and repaints on a theme change");
+            snapshot(window, QStringLiteral("about-zh_CN-downloading-dark"));
+            status = idle;
+            updates.statusChanged();
             flushEvents();
             snapshot(window, QStringLiteral("about-zh_CN-dark"));
             styles::ThemeManager::instance().setThemeAppearance(styles::ThemeAppearance::Light);
