@@ -13,6 +13,8 @@
 #include "icon_renderer.h"
 #include "widgets/button.h"
 #include "widgets/divider.h"
+#include "widgets/progress.h"
+#include "widgets/spin.h"
 #include "theme/theme.h"
 #include "widgets/scroll_area.h"
 
@@ -27,13 +29,13 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QProgressBar>
 #include <QRegularExpression>
 #include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace {
@@ -42,7 +44,17 @@ namespace custom = snow_shot::presentation::icons::custom;
 namespace outlined = adqt::icons::antd::outlined;
 using adqt::widgets::AdButton;
 using adqt::widgets::AdDivider;
+using adqt::widgets::AdProgress;
+using adqt::widgets::AdSpin;
 using snow_shot::presentation::localizedWebsiteUrl;
+
+// Link palettes are derived from an opaque seed, while the text tokens use alpha.
+QColor linkColor(const QColor& text, const QColor& surface) {
+    const float alpha = text.alphaF();
+    return QColor::fromRgbF(std::lerp(surface.redF(), text.redF(), alpha),
+                            std::lerp(surface.greenF(), text.greenF(), alpha),
+                            std::lerp(surface.blueF(), text.blueF(), alpha));
+}
 
 QLabel* aboutLabel(const QString& objectName, QWidget* parent) {
     auto* label = new QLabel(parent);
@@ -144,6 +156,7 @@ struct AboutPageWidget::Ui {
     QLabel* productName = nullptr;
     QBoxLayout* versionLayout = nullptr;
     QHBoxLayout* versionNumber = nullptr;
+    QLabel* versionPrefix = nullptr;
     QLabel* versionValue = nullptr;
     QLabel* previewBadge = nullptr;
     AdDivider* versionDivider = nullptr;
@@ -153,14 +166,18 @@ struct AboutPageWidget::Ui {
     AdButton* userAgreement = nullptr;
     QTimer* copyFeedbackTimer = nullptr;
     snow_shot::update::UpdateService* updates = nullptr;
+    QGridLayout* updateSlot = nullptr;
     QFrame* versionPanel = nullptr;
     QBoxLayout* updateLayout = nullptr;
     QHBoxLayout* statusRow = nullptr;
     QVBoxLayout* statusDetails = nullptr;
     QLabel* updateStatus = nullptr;
+    QLabel* updatePercent = nullptr;
     QLabel* updateReason = nullptr;
     QLabel* updateIcon = nullptr;
-    QProgressBar* updateProgress = nullptr;
+    AdSpin* updateSpin = nullptr;
+    AdProgress* updateProgress = nullptr;
+    bool downloading = false;
     QWidget* updateActionRow = nullptr;
     QHBoxLayout* actionLayout = nullptr;
     bool compactActions = false;
@@ -208,6 +225,10 @@ AboutPageWidget::AboutPageWidget(QWidget* parent, UrlOpener urlOpener,
     m_ui->versionLayout->setAlignment(Qt::AlignCenter);
     m_ui->versionNumber = new QHBoxLayout;
     m_ui->versionNumber->setAlignment(Qt::AlignCenter);
+    m_ui->versionPrefix = new QLabel(content);
+    m_ui->versionPrefix->setObjectName(QStringLiteral("aboutVersionPrefix"));
+    m_ui->versionPrefix->setTextFormat(Qt::PlainText);
+    m_ui->versionNumber->addWidget(m_ui->versionPrefix);
     m_ui->versionValue = aboutLabel(QStringLiteral("aboutVersionValue"), content);
     m_ui->versionValue->setAlignment(Qt::AlignCenter);
     m_ui->versionValue->setTextInteractionFlags(Qt::TextSelectableByMouse |
@@ -236,23 +257,44 @@ AboutPageWidget::AboutPageWidget(QWidget* parent, UrlOpener urlOpener,
     if (m_ui->updates != nullptr) {
         m_ui->versionPanel = new QFrame(content);
         m_ui->versionPanel->setObjectName(QStringLiteral("aboutVersionPanel"));
-        layout->addWidget(m_ui->versionPanel);
+        m_ui->updateSlot = new QGridLayout;
+        m_ui->updateSlot->addWidget(m_ui->versionPanel, 0, 0, Qt::AlignVCenter);
+        layout->addLayout(m_ui->updateSlot);
         m_ui->updateLayout = new QBoxLayout(QBoxLayout::LeftToRight, m_ui->versionPanel);
         m_ui->statusRow = new QHBoxLayout;
         m_ui->updateIcon = new QLabel(m_ui->versionPanel);
         m_ui->updateIcon->setObjectName(QStringLiteral("aboutUpdateIcon"));
         m_ui->updateIcon->setAlignment(Qt::AlignCenter);
         m_ui->statusRow->addWidget(m_ui->updateIcon, 0, Qt::AlignVCenter);
+        m_ui->updateSpin = new AdSpin(m_ui->versionPanel);
+        m_ui->updateSpin->setObjectName(QStringLiteral("aboutUpdateSpin"));
+        m_ui->updateSpin->setSizeClass(AdSpin::SizeClass::Small);
+        m_ui->statusRow->addWidget(m_ui->updateSpin, 0, Qt::AlignVCenter);
 
         m_ui->statusDetails = new QVBoxLayout;
         m_ui->updateStatus = aboutLabel(QStringLiteral("aboutUpdateStatus"), m_ui->versionPanel);
         m_ui->updateReason = aboutLabel(QStringLiteral("aboutUpdateReason"), m_ui->versionPanel);
-        m_ui->updateProgress = new QProgressBar(m_ui->versionPanel);
+        m_ui->updateProgress = new AdProgress(m_ui->versionPanel);
         m_ui->updateProgress->setObjectName(QStringLiteral("aboutUpdateProgress"));
-        m_ui->updateProgress->setTextVisible(false);
+        m_ui->updateProgress->setType(AdProgress::Type::Line);
+        m_ui->updateProgress->setSizeClass(AdProgress::Size::Small);
+        m_ui->updateProgress->setStatus(AdProgress::Status::Active);
+        // Keep Ant's active highlight, but follow incoming bytes without restarting a tween.
+        AdProgress::ComponentTokens progressTokens;
+        progressTokens.metrics.animationDurationMs = 0;
+        m_ui->updateProgress->setComponentTokens(progressTokens);
+        // Keep the track width independent of the number of digits in the readout.
+        m_ui->updateProgress->setShowInfo(false);
         m_ui->updateProgress->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         m_ui->statusDetails->addStretch();
-        m_ui->statusDetails->addWidget(m_ui->updateStatus);
+        auto* readout = new QHBoxLayout;
+        readout->addWidget(m_ui->updateStatus, 1);
+        m_ui->updatePercent = new QLabel(m_ui->versionPanel);
+        m_ui->updatePercent->setObjectName(QStringLiteral("aboutUpdatePercent"));
+        m_ui->updatePercent->setTextFormat(Qt::PlainText);
+        m_ui->updatePercent->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        readout->addWidget(m_ui->updatePercent);
+        m_ui->statusDetails->addLayout(readout);
         m_ui->statusDetails->addWidget(m_ui->updateReason);
         m_ui->statusDetails->addWidget(m_ui->updateProgress);
         m_ui->statusDetails->addStretch();
@@ -276,8 +318,9 @@ AboutPageWidget::AboutPageWidget(QWidget* parent, UrlOpener urlOpener,
         m_ui->updateLayout->addWidget(m_ui->updateActionRow, 0, Qt::AlignVCenter);
         connect(m_ui->updates, &snow_shot::update::UpdateService::statusChanged, this, [this] {
             // A byte-count notification only needs to refresh the download readout.
-            if (m_ui->updates->status().state == snow_shot::update::UpdateState::Downloading &&
-                !m_ui->updateProgress->isHidden() &&
+            const auto& status = m_ui->updates->status();
+            if (m_ui->downloading && status.state == snow_shot::update::UpdateState::Downloading &&
+                (status.total <= 0) == m_ui->updateProgress->isHidden() &&
                 m_ui->updates->canCancel() == !m_ui->updateCancel->isHidden()) {
                 refreshDownloadProgress();
                 return;
@@ -312,11 +355,12 @@ AboutPageWidget::AboutPageWidget(QWidget* parent, UrlOpener urlOpener,
     }
 
     m_ui->resourceLayout = new QGridLayout;
-    m_ui->resourceLayout->setAlignment(Qt::AlignCenter);
-    const auto resource = [content](const QString& name, const adqt::icons::IconRef& icon) {
-        auto* button = aboutButton(content, name, AdButton::ButtonStyle::Text);
-        button->setSizeClass(AdButton::SizeClass::Medium);
+    m_ui->resourceLayout->setAlignment(Qt::AlignVCenter);
+    const auto resource = [this, content](const QString& name, const adqt::icons::IconRef& icon) {
+        auto* button = aboutButton(content, name, AdButton::ButtonStyle::Link);
+        button->setContentPaddingEnabled(false);
         button->setIconRef(icon);
+        button->installEventFilter(this);
         return button;
     };
     m_ui->resources = {resource(QStringLiteral("aboutWebsite"), outlined::Global()),
@@ -330,7 +374,7 @@ AboutPageWidget::AboutPageWidget(QWidget* parent, UrlOpener urlOpener,
                                              Qt::TextSelectableByKeyboard);
     m_ui->linkError->hide();
     layout->addWidget(m_ui->linkError);
-    layout->addStretch(2);
+    layout->addStretch(1);
 
     m_ui->policyLayout = new QBoxLayout(QBoxLayout::LeftToRight);
     m_ui->policyLayout->setAlignment(Qt::AlignCenter);
@@ -340,6 +384,7 @@ AboutPageWidget::AboutPageWidget(QWidget* parent, UrlOpener urlOpener,
         aboutButton(content, QStringLiteral("aboutPrivacyPolicy"), AdButton::ButtonStyle::Link);
     for (auto* button : {m_ui->userAgreement, m_ui->privacyPolicy}) {
         button->setContentPaddingEnabled(false);
+        button->installEventFilter(this);
         m_ui->policyLayout->addWidget(button, 0, Qt::AlignCenter);
     }
     layout->addLayout(m_ui->policyLayout);
@@ -398,46 +443,56 @@ void AboutPageWidget::applyTheme(const styles::ThemeColorScheme& scheme) {
     m_ui->logo->setFixedSize(logoSize, logoSize);
     m_ui->logo->setPixmap(aboutIcon(custom::app::ApplicationIcon(), m_ui->logo->size(), this));
     m_ui->logoShadow->setOffset(0, metric.paddingXXS * devicePixelRatioF());
-    m_ui->logoShadow->setBlurRadius(metric.paddingMD * devicePixelRatioF());
-    m_ui->logoShadow->setColor(QColor(48, 36, 83, 36));
-    m_ui->brandLayout->setSpacing(metric.paddingXL + metric.paddingXS);
-    m_ui->brandLayout->setContentsMargins(0, 0, 0, metric.paddingXS);
-    styleAboutLabel(m_ui->versionValue, metric.fontSize, QFont::Normal, colors.colorTextSecondary);
+    m_ui->logoShadow->setBlurRadius(metric.padding * devicePixelRatioF());
+    m_ui->logoShadow->setColor(QColor(48, 36, 83, 24));
+    m_ui->brandLayout->setSpacing(metric.padding);
+    m_ui->brandLayout->setContentsMargins(0, metric.paddingLG, 0, metric.paddingXS);
+    for (auto* label : {m_ui->versionPrefix, m_ui->versionValue}) {
+        styleAboutLabel(label, metric.fontSize, QFont::Normal, colors.colorTextSecondary);
+    }
     styleAboutLabel(m_ui->previewBadge, metric.fontSizeSM, QFont::Normal, colors.colorPrimary);
+    const QSize iconSize(metric.fontSize, metric.fontSize);
+    m_ui->copyButton->setIconSize(iconSize);
     m_ui->versionNumber->setSpacing(metric.paddingXXS);
     m_ui->versionLayout->setSpacing(metric.paddingXXS);
-    m_ui->versionLayout->setContentsMargins(0, 0, 0, metric.paddingXL);
+    m_ui->versionLayout->setContentsMargins(0, 0, 0,
+                                            m_ui->updates ? metric.padding : metric.paddingXL);
     m_ui->versionDivider->setFixedHeight(metric.fontSizeSM);
     AdDivider::ComponentTokens divider;
     divider.colors.splitColor = colors.colorSplit;
     m_ui->versionDivider->setComponentTokens(divider);
+    auto& theme = adqt::theme::ThemeManager::instance();
+    adqt::theme::ThemeOverride mutedLink;
+    mutedLink.link = linkColor(colors.colorTextSecondary, colors.colorBgContainer);
     for (auto* button : m_ui->resources) {
-        button->setIconSize(QSize(metric.fontSizeLG, metric.fontSizeLG));
+        theme.setScopeOverride(button, mutedLink);
+        button->setMinimumHeight(metric.controlHeight);
+        button->setIconSize(iconSize);
     }
-    m_ui->resourceLayout->setHorizontalSpacing(metric.paddingXS);
+    m_ui->resourceLayout->setHorizontalSpacing(metric.paddingMD);
     m_ui->resourceLayout->setVerticalSpacing(metric.paddingXXS);
-    m_ui->resourceLayout->setContentsMargins(0, m_ui->updates ? metric.padding : 0, 0, 0);
     m_ui->linkError->setContentsMargins(0, metric.paddingXS, 0, 0);
     styleAboutLabel(m_ui->linkError, metric.fontSizeSM, QFont::Normal, colors.colorErrorText);
     m_ui->policyLayout->setContentsMargins(0, metric.paddingLG, 0, metric.paddingXXS);
-    adqt::theme::ThemeOverride smallText;
-    smallText.fontSize = metric.fontSizeSM;
-    for (auto* button : {m_ui->userAgreement, m_ui->privacyPolicy, m_ui->releaseNotes}) {
-        adqt::theme::ThemeManager::instance().setScopeOverride(button, smallText);
+    mutedLink.fontSize = metric.fontSizeSM;
+    mutedLink.link = linkColor(colors.colorTextTertiary, colors.colorBgContainer);
+    for (auto* button : {m_ui->userAgreement, m_ui->privacyPolicy}) {
+        theme.setScopeOverride(button, mutedLink);
     }
     styleAboutLabel(m_ui->license, metric.fontSizeSM, QFont::Normal, colors.colorTextTertiary);
     if (m_ui->updates) {
         m_ui->updateLayout->setSpacing(metric.paddingSM);
-        styleAboutLabel(m_ui->updateStatus, metric.fontSize, QFont::Normal, colors.colorText);
+        m_ui->statusDetails->setSpacing(metric.paddingXXS);
+        m_ui->updateIcon->setFixedSize(iconSize);
+        m_ui->updateSpin->setFixedSize(iconSize);
+        m_ui->statusRow->setSpacing(metric.paddingXS);
         // CJK and numeric runs can have different line heights even at the same font size.
-        m_ui->updateStatus->setMinimumHeight(metric.fontSizeXL);
-        styleAboutLabel(m_ui->updateReason, metric.fontSizeSM, QFont::Normal,
-                        colors.colorTextSecondary);
+        m_ui->updateStatus->setMinimumHeight(
+            qRound(metric.fontSize * scheme.metricMap.font.lineHeight));
         m_ui->actionLayout->setSpacing(metric.paddingXS);
         for (auto* button : {m_ui->updateCheck, m_ui->updateAction}) {
-            button->setIconSize(QSize(metric.fontSize, metric.fontSize));
+            button->setIconSize(iconSize);
         }
-        m_ui->updateProgress->setFixedHeight(qMax(4, metric.paddingXXS));
     }
     updateBackgroundStyles();
     retranslateUi();
@@ -457,10 +512,11 @@ void AboutPageWidget::updateBackgroundStyles() {
     const auto& metric = scheme.metricAlias;
     const auto& colors = scheme.map;
     m_ui->previewBadge->setStyleSheet(
-        QStringLiteral("background-color: %1; border-radius: %2px; padding: 1px %3px;")
+        QStringLiteral("background-color: %1; border-radius: %2px; padding: %3px %4px;")
             .arg(styles::mainWindowBackgroundColor(m_ui->previewBadge, colors.colorPrimaryBg)
                      .name(QColor::HexArgb))
             .arg(metric.borderRadiusSM)
+            .arg(metric.lineWidth)
             .arg(metric.paddingXS));
     if (!m_ui->updates) {
         return;
@@ -470,15 +526,13 @@ void AboutPageWidget::updateBackgroundStyles() {
             .arg(styles::mainWindowBackgroundColor(m_ui->versionPanel, colors.colorFillQuaternary)
                      .name(QColor::HexArgb))
             .arg(metric.borderRadiusLG));
-    m_ui->updateProgress->setStyleSheet(
-        QStringLiteral("QProgressBar#aboutUpdateProgress { background: %1; border: none; "
-                       "border-radius: %3px; } QProgressBar#aboutUpdateProgress::chunk { "
-                       "background: %2; border-radius: %3px; }")
-            .arg(styles::mainWindowBackgroundColor(m_ui->updateProgress, colors.colorFillSecondary)
-                     .name(QColor::HexArgb),
-                 styles::mainWindowBackgroundColor(m_ui->updateProgress, colors.colorPrimary)
-                     .name(QColor::HexArgb))
-            .arg(m_ui->updateProgress->height() / 2));
+    m_ui->updateProgress->setRailColor(
+        styles::mainWindowBackgroundColor(m_ui->updateProgress, colors.colorFillSecondary));
+    // Re-polishing the frame can reset its children's palettes during a theme change.
+    styleAboutLabel(m_ui->updatePercent, metric.fontSizeSM, QFont::Normal,
+                    colors.colorTextSecondary);
+    styleAboutLabel(m_ui->updateReason, metric.fontSizeSM, QFont::Normal,
+                    colors.colorTextSecondary);
 }
 
 void AboutPageWidget::retranslateUi() {
@@ -490,6 +544,7 @@ void AboutPageWidget::retranslateUi() {
     m_ui->logo->setAccessibleName(snow_shot::app::edition::isMini
                                       ? tr("%1 logo").arg(snow_shot::app::edition::productName())
                                       : tr("Snow Shot logo"));
+    m_ui->versionPrefix->setText(tr("Version"));
     m_ui->versionValue->setText(hasVersion ? m_version : tr("Unavailable"));
     m_ui->versionValue->setAccessibleName(
         tr("Current version: %1").arg(m_ui->versionValue->text()));
@@ -517,8 +572,12 @@ void AboutPageWidget::retranslateUi() {
         tr("Free and open-source software. Distributed without any warranty"));
     m_ui->license->setAccessibleDescription(m_ui->license->toolTip());
     refreshLinkError();
-    updateLayout();
+    if (m_ui->updateProgress) {
+        m_ui->updateProgress->setFormat(
+            [](qreal percent, qreal) { return tr("%1%").arg(qFloor(percent)); });
+    }
     refreshUpdateStatus();
+    updateLayout();
 }
 
 void AboutPageWidget::refreshCopyButton() {
@@ -550,6 +609,23 @@ void AboutPageWidget::updateLayout() {
     m_ui->container->contentLayout()->setContentsMargins(margin, 0, margin, metric.paddingLG);
     const int width = viewport->width() - 2 * margin;
 
+    // Measure both possible rows using the translated button labels.
+    const int gap = m_ui->resourceLayout->horizontalSpacing();
+    int rowWidth = 3 * gap;
+    int pairWidth = gap;
+    for (size_t i = 0; i < 4; ++i) {
+        const int buttonWidth = m_ui->resources[i]->sizeHint().width();
+        rowWidth += buttonWidth;
+        if (i < 2) {
+            pairWidth += qMax(buttonWidth, m_ui->resources[i + 2]->sizeHint().width());
+        }
+    }
+    // Keep the strip and resource links aligned, allowing space for longer translations.
+    const int sideMargin = qMax(0, (width - qMax(32 * metric.fontSize, rowWidth)) / 2);
+    const int stripWidth = width - 2 * sideMargin;
+    m_ui->resourceLayout->setContentsMargins(sideMargin, m_ui->updates ? metric.paddingXXS : 0,
+                                             sideMargin, 0);
+
     namespace icons = snow_shot::presentation::icons;
     const int wordmarkHeight =
         qBound(1, qFloor(width / icons::kWordmarkAspectRatio), metric.fontSizeHeading3);
@@ -565,17 +641,18 @@ void AboutPageWidget::updateLayout() {
     const int versionWidth = numberWidth + badgeWidth + m_ui->releaseNotes->sizeHint().width() +
                              m_ui->versionDivider->sizeHint().width() +
                              3 * m_ui->versionLayout->spacing();
+    const int prefixWidth =
+        m_ui->versionPrefix->sizeHint().width() + m_ui->versionNumber->spacing();
+    m_ui->versionPrefix->setVisible(!m_version.trimmed().isEmpty() &&
+                                    versionWidth + prefixWidth <= width);
     m_ui->versionDivider->setVisible(versionWidth <= width);
     m_ui->versionLayout->setDirection(versionWidth <= width ? QBoxLayout::LeftToRight
                                                             : QBoxLayout::TopToBottom);
     if (m_ui->updates) {
         // Use the same breakpoint for every state, including the longest translated actions.
-        const int panelWidth = width - 2 * metric.padding;
+        m_ui->updateSlot->setContentsMargins(sideMargin, 0, sideMargin, 0);
+        const int panelWidth = stripWidth - 2 * metric.padding;
         const bool compact = panelWidth < 19 * metric.fontSize;
-        const int iconSide =
-            compact ? metric.controlHeightSM : metric.controlHeight + metric.paddingXXS;
-        m_ui->updateIcon->setFixedSize(iconSide, iconSide);
-        m_ui->statusRow->setSpacing(compact ? metric.paddingXS : metric.paddingSM);
         if (m_ui->compactActions != compact) {
             m_ui->compactActions = compact;
             refreshUpdateStatus();
@@ -592,36 +669,28 @@ void AboutPageWidget::updateLayout() {
             2 * metric.controlPaddingHorizontal + metric.fontSize + metric.paddingXS;
         const int textWidth = panelWidth - m_ui->updateIcon->width() - m_ui->statusRow->spacing();
         const bool stacked =
-            textWidth < actionWidth + m_ui->updateLayout->spacing() + 13 * metric.fontSize;
+            textWidth < actionWidth + m_ui->updateLayout->spacing() + 11 * metric.fontSize;
         const int inset = stacked ? metric.paddingSM : metric.padding;
-        m_ui->updateLayout->setContentsMargins(inset, metric.paddingSM, inset, metric.paddingSM);
+        const int vertical = stacked ? metric.paddingSM : metric.paddingXS;
+        m_ui->updateLayout->setContentsMargins(inset, vertical, inset, vertical);
         m_ui->updateLayout->setDirection(stacked ? QBoxLayout::TopToBottom
                                                  : QBoxLayout::LeftToRight);
         for (auto* button : {m_ui->updateAction, m_ui->updateCancel}) {
             button->setSizePolicy(stacked ? QSizePolicy::Expanding : QSizePolicy::Maximum,
                                   QSizePolicy::Fixed);
         }
-        // Keep room for a title and a two-line reason, with extra space for narrow translations.
-        // Longer messages can still expand the panel.
+        // Let a wrapped explanation use the gaps above and below the strip before moving
+        // the logo or links. Stacked actions keep their space even while checking.
         const int statusHeight =
-            3 * qMax(fm.lineSpacing(), metric.fontSizeXL) + (compact ? metric.paddingSM : 0);
+            qMax(2 * metric.controlHeight, 3 * fm.lineSpacing()) + (compact ? metric.paddingSM : 0);
         const int actionHeight =
             stacked ? m_ui->updateLayout->spacing() + m_ui->updateAction->sizeHint().height() : 0;
-        m_ui->versionPanel->setMinimumHeight(2 * metric.paddingSM + statusHeight + actionHeight);
+        const int stripHeight = statusHeight + actionHeight;
+        m_ui->updateSlot->setRowMinimumHeight(0, stripHeight + 2 * metric.padding);
+        m_ui->versionPanel->setMinimumHeight(stripHeight);
     }
 
-    // Measure both possible rows using the translated button labels.
-    const int gap = m_ui->resourceLayout->horizontalSpacing();
-    int rowWidth = 3 * gap;
-    int pairWidth = gap;
-    for (size_t i = 0; i < 4; ++i) {
-        const int buttonWidth = m_ui->resources[i]->sizeHint().width();
-        rowWidth += buttonWidth;
-        if (i < 2) {
-            pairWidth += qMax(buttonWidth, m_ui->resources[i + 2]->sizeHint().width());
-        }
-    }
-    const int columns = rowWidth <= width ? 4 : pairWidth <= width ? 2 : 1;
+    const int columns = rowWidth <= stripWidth ? 4 : pairWidth <= stripWidth ? 2 : 1;
     if (m_ui->resourceColumns != columns) {
         for (auto* resource : m_ui->resources) {
             m_ui->resourceLayout->removeWidget(resource);
@@ -662,7 +731,7 @@ void AboutPageWidget::refreshUpdateStatus() {
     const bool storeManaged = m_ui->updates->managedByStore();
     const auto& colors = m_ui->scheme.map;
     const auto& metric = m_ui->scheme.metricAlias;
-    QColor statusColor = colors.colorText;
+    QColor statusColor = colors.colorTextSecondary;
     QColor iconColor = colors.colorPrimary;
     auto statusIcon = outlined::InfoCircle();
     auto actionIcon = outlined::Sync();
@@ -681,12 +750,11 @@ void AboutPageWidget::refreshUpdateStatus() {
         text = status.version.isEmpty() ? tr("Software updates") : tr("You are up to date");
         if (!status.version.isEmpty()) {
             statusIcon = outlined::CheckCircle();
-            iconColor = colors.colorSuccessText;
+            iconColor = colors.colorSuccess;
         }
         break;
     case UpdateState::Checking:
         text = tr("Checking for updates…");
-        statusIcon = outlined::Sync();
         break;
     case UpdateState::Available:
         text = tr("Update available: %1").arg(status.version);
@@ -706,7 +774,6 @@ void AboutPageWidget::refreshUpdateStatus() {
         break;
     case UpdateState::Verifying:
         text = tr("Verifying update…");
-        statusIcon = outlined::SafetyCertificate();
         break;
     case UpdateState::Ready:
         text = m_ui->updates->installsOnQuit()
@@ -716,16 +783,16 @@ void AboutPageWidget::refreshUpdateStatus() {
         compactAction = tr("Restart");
         statusIcon = outlined::CheckCircle();
         actionIcon = outlined::Reload();
-        iconColor = colors.colorSuccessText;
+        iconColor = colors.colorSuccess;
         break;
     case UpdateState::Applying:
         text = tr("Preparing to restart and update…");
-        statusIcon = outlined::Sync();
         break;
     case UpdateState::Failed:
         text = tr("Update failed");
         statusIcon = outlined::ExclamationCircle();
-        iconColor = statusColor = colors.colorErrorText;
+        iconColor = colors.colorError;
+        statusColor = colors.colorErrorText;
         break;
     }
     if (storeManaged) {
@@ -738,32 +805,36 @@ void AboutPageWidget::refreshUpdateStatus() {
     }
     if (!status.error.isEmpty() && status.state == UpdateState::Ready) {
         statusIcon = outlined::ExclamationCircle();
-        iconColor = statusColor = colors.colorWarningText;
+        iconColor = colors.colorWarning;
+        statusColor = colors.colorWarningText;
     }
     styleAboutLabel(m_ui->updateStatus, metric.fontSize, QFont::Normal, statusColor);
-    const int side = m_ui->compactActions ? metric.fontSizeLG : metric.fontSizeXL;
-    const QSize iconSize(side, side);
-    m_ui->updateIcon->setPixmap(aboutIcon(statusIcon, iconSize, this, iconColor));
-    QColor tint = iconColor;
-    tint.setAlphaF(m_ui->scheme.appearance == styles::ThemeAppearance::Dark ? 0.16F : 0.09F);
-    m_ui->updateIcon->setStyleSheet(QStringLiteral("background-color: %1; border-radius: %2px;")
-                                        .arg(tint.name(QColor::HexArgb))
-                                        .arg(m_ui->updateIcon->width() / 2));
-    const bool downloading = !storeManaged && status.state == UpdateState::Downloading;
+    m_ui->downloading = !storeManaged && status.state == UpdateState::Downloading;
+    const bool hasProgress = m_ui->downloading && status.total > 0;
+    const bool busy =
+        !storeManaged &&
+        (status.state == UpdateState::Checking || status.state == UpdateState::Verifying ||
+         status.state == UpdateState::Applying || (m_ui->downloading && status.total <= 0));
+    m_ui->updateSpin->setVisible(busy);
+    m_ui->updateIcon->setVisible(!busy);
+    if (!busy) {
+        m_ui->updateIcon->setPixmap(
+            aboutIcon(statusIcon, m_ui->updateIcon->size(), this, iconColor));
+    }
     const bool showReason =
         !storeManaged && !status.error.isEmpty() &&
         (status.state == UpdateState::Failed || status.state == UpdateState::Ready);
-    m_ui->statusDetails->setSpacing(downloading ? metric.paddingXS : metric.paddingXXS);
     m_ui->updateReason->setText(showReason ? status.error : QString());
     m_ui->updateReason->setVisible(showReason);
-    m_ui->updateProgress->setVisible(downloading);
-    if (downloading) {
+    m_ui->updatePercent->setVisible(hasProgress);
+    if (m_ui->downloading) {
         m_ui->updateProgress->setAccessibleName(tr("Update download progress"));
         refreshDownloadProgress();
     } else {
         m_ui->updateStatus->setText(text);
         m_ui->updateStatus->setAccessibleName(text);
     }
+    m_ui->updateProgress->setVisible(hasProgress);
     const QString detail = status.state == UpdateState::Ready && m_ui->updates->installsOnQuit()
                                ? tr("Update %1 is ready. It will install after you quit and be "
                                     "available on your next launch")
@@ -799,22 +870,24 @@ void AboutPageWidget::refreshUpdateStatus() {
     m_ui->updateCancel->setText(m_ui->compactActions ? tr("Cancel") : cancel);
     m_ui->updateCancel->setAccessibleName(cancel);
     m_ui->updateCancel->setToolTip(m_ui->compactActions ? cancel : QString());
-    const bool cancelable = downloading && m_ui->updates->canCancel();
+    const bool cancelable = m_ui->downloading && m_ui->updates->canCancel();
     m_ui->updateCancel->setVisible(cancelable);
     m_ui->updateActionRow->setVisible(cancelable || showAction);
 }
 
 void AboutPageWidget::refreshDownloadProgress() {
     const auto& status = m_ui->updates->status();
-    const auto received = status.received / 1048576;
-    const auto total = status.total / 1048576;
-    const QString description = status.total > 0
-                                    ? tr("Downloading %1 of %2 MB").arg(received).arg(total)
-                                    : tr("Downloading update…");
+    const bool known = status.total > 0;
+    const qint64 bytes = known ? std::clamp(status.received, qint64{0}, status.total) : 0;
+    constexpr qint64 bytesPerMB = 1024 * 1024;
+    const auto received = bytes / bytesPerMB;
+    const auto total = status.total / bytesPerMB;
+    const QString description = total > 0 ? tr("Downloading %1 of %2 MB").arg(received).arg(total)
+                                          : tr("Downloading update…");
     // Keep the readout on one line as the total becomes known and the digit count grows.
     const QString text =
-        m_ui->compactActions
-            ? (status.total > 0 ? tr("%1 / %2 MB").arg(received).arg(total) : tr("Downloading…"))
+        (m_ui->compactActions || total >= 1000)
+            ? (total > 0 ? tr("%1 / %2 MB").arg(received).arg(total) : tr("Downloading…"))
             : description;
     if (text != m_ui->updateStatus->text()) {
         m_ui->updateStatus->setText(text);
@@ -822,13 +895,11 @@ void AboutPageWidget::refreshDownloadProgress() {
     if (description != m_ui->updateStatus->accessibleName()) {
         m_ui->updateStatus->setAccessibleName(description);
     }
-    m_ui->updateProgress->setRange(0, status.total > 0 ? 1000 : 0);
-    m_ui->updateProgress->setValue(status.total > 0
-                                       ? qRound(std::clamp(static_cast<double>(status.received) /
-                                                               static_cast<double>(status.total),
-                                                           0.0, 1.0) *
-                                                1000)
-                                       : 0);
+    if (known) {
+        m_ui->updateProgress->setPercent(100.0 * static_cast<double>(bytes) /
+                                         static_cast<double>(status.total));
+        m_ui->updatePercent->setText(m_ui->updateProgress->formattedText());
+    }
 }
 
 bool AboutPageWidget::event(QEvent* event) {
@@ -841,8 +912,13 @@ bool AboutPageWidget::event(QEvent* event) {
 }
 
 bool AboutPageWidget::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == m_ui->container->scrollArea()->viewport() && event->type() == QEvent::Resize) {
+    if (event->type() == QEvent::Resize && watched == m_ui->container->scrollArea()->viewport()) {
         updateLayout();
+    } else if (event->type() == QEvent::Enter || event->type() == QEvent::Leave) {
+        if (auto* link = qobject_cast<AdButton*>(watched)) {
+            link->setAccentRole(event->type() == QEvent::Enter ? AdButton::AccentRole::Primary
+                                                               : AdButton::AccentRole::Neutral);
+        }
     }
     return QWidget::eventFilter(watched, event);
 }

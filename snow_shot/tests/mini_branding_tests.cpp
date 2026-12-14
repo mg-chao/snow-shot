@@ -179,8 +179,8 @@ void brandingRetranslatesWithoutChangingIdentifiers() {
     const int initialGap = wordmarkGap();
     const auto& metric =
         snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().metricAlias;
-    require(initialGap == metric.paddingXL + metric.paddingXS,
-            "About separates the wordmark from the application icon on first show");
+    require(initialGap == metric.padding,
+            "About keeps the wordmark close to the application icon on first show");
     titleBarRendersTheEditionSvg(*titleBar);
     require(wordmarkGap() == initialGap, "changing themes preserves the initial wordmark spacing");
     AboutPageWidget standalone;

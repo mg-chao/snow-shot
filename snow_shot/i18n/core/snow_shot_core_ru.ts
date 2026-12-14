@@ -16,6 +16,10 @@
             <translation>%1 · %2</translation>
         </message>
         <message>
+            <source>%1%</source>
+            <translation>%1%</translation>
+        </message>
+        <message>
             <source>About %1</source>
             <translation>О программе %1</translation>
         </message>
@@ -202,6 +206,10 @@
         <message>
             <source>Verifying update…</source>
             <translation>Проверка обновления…</translation>
+        </message>
+        <message>
+            <source>Version</source>
+            <translation>Версия</translation>
         </message>
         <message>
             <source>View update details</source>
