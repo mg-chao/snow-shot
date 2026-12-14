@@ -36,11 +36,13 @@ class ScreenshotOcrPresentation;
 class ScreenshotOcrTextLayer;
 struct ScreenshotOcrTextPosition;
 
+enum class ScreenshotSelectionOutline { Standard, Outside, Hidden };
+
 struct ScreenshotSelectionVisualState {
     QRectF bounds;
     bool present = false;
     bool handlesVisible = true;
-    bool borderVisible = true;
+    ScreenshotSelectionOutline outline = ScreenshotSelectionOutline::Standard;
     int backgroundOpacityPercent = 0;
     int backgroundBlurPercent = 0;
     int cornerRadius = 0;
@@ -68,7 +70,8 @@ struct ScreenshotSelectionVisualState {
     QVector<SnowCanvasSnapGuide> snapGuides;
 
     [[nodiscard]] bool showsEffectsPreview() const {
-        return present && bounds.isValid() && (toolbarHovered || effectPreviewVisible) &&
+        return present && bounds.isValid() && outline != ScreenshotSelectionOutline::Outside &&
+               (toolbarHovered || effectPreviewVisible) &&
                (region || cornerRadius > 0 || effectWidth > 0);
     }
 
@@ -80,7 +83,7 @@ struct ScreenshotSelectionVisualState {
         return backgroundOpacityPercent == other.backgroundOpacityPercent &&
                backgroundBlurPercent == other.backgroundBlurPercent && bounds == other.bounds &&
                present == other.present && handlesVisible == other.handlesVisible &&
-               borderVisible == other.borderVisible && cornerRadius == other.cornerRadius &&
+               outline == other.outline && cornerRadius == other.cornerRadius &&
                borderType == other.borderType && effectWidth == other.effectWidth &&
                effectColor == other.effectColor && effectOffset == other.effectOffset &&
                toolbarHovered == other.toolbarHovered &&
@@ -215,7 +218,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void setSelectionDraft(const QPainterPath& path, const QVector<QPointF>& vertices);
     void applySelectionState(const ScreenshotSelectionVisualState& state);
     void setSelectionToolbarHovered(bool hovered);
-    void setSelectionBorderVisible(bool visible);
+    void setSelectionOutline(ScreenshotSelectionOutline outline);
     void clearSelection();
     void setOcrPresentation(std::shared_ptr<ScreenshotOcrPresentation> presentation,
                             OcrPresentationMode mode = OcrPresentationMode::BackgroundAndText);
@@ -253,7 +256,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     [[nodiscard]] int selectionCornerRadius() const;
     [[nodiscard]] int selectionEffectWidth() const;
     [[nodiscard]] bool selectionToolbarHovered() const;
-    [[nodiscard]] bool selectionBorderVisible() const;
+    [[nodiscard]] ScreenshotSelectionOutline selectionOutline() const;
     [[nodiscard]] QRectF selection() const;
     // True when the next paint will Source-fill or blit screenshot content over
     // every pixel of widgetRect, so a parent translucent clear is redundant.
@@ -279,6 +282,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
         bool rectangular = false;
         QPainterPath effectivePath;
         QPainterPath outlinePath;
+        QPainterPath outsideOutline;
         QPainterPath draftPath;
         QPainterPath maskPath;
         bool maskCacheEligible = false;
@@ -327,6 +331,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void paintSelectionBackground(QPainter& painter, const SnowCanvasRenderContext& context,
                                   const QRectF& bounds);
     void paintSelectionPreview(QPainter& painter, const SnowCanvasRenderContext& context);
+    void paintOutsideSelectionOutline(QPainter& painter, SelectionViewGeometry& geometry);
     void maskSelectionPreview(QPainter& painter, const SnowCanvasRenderContext& context,
                               const QRectF& bounds);
     void paintBackground(QPainter& painter, const SnowCanvasRenderContext& context,

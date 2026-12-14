@@ -2011,7 +2011,7 @@ void canvasSamplerExcludesScreenshotSelectionUi() {
     overlay.setScreenshotMaskColor(QColor(0, 0, 0, 180));
     overlay.setScreenshotSelection(QRectF(40, 25, 80, 50), true, 0);
     overlay.setScreenshotSelectionBorderColor(Qt::cyan);
-    overlay.setScreenshotSelectionBorderVisible(true);
+    overlay.setScreenshotSelectionOutline(ScreenshotSelectionOutline::Standard);
     require(
         !runtime
              .applyAnnotationTransaction(QByteArrayLiteral(

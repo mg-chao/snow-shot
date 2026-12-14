@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotcapturestate.h"
+#include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
 #include "snow_shot/presentation/screenshotintelligentselectionmodel.h"
@@ -141,6 +142,80 @@ class Recognition final : public ScreenshotOcrRecognitionPort {
     QVector<RequestToken> cancelled;
     bool deferRenders = false;
 };
+
+void recognitionToolsKeepOnlyTheOutsideSelectionBorder() {
+    ScreenshotCaptureState capture;
+    capture.presentationSuppressed = true;
+    ScreenshotInteractionState interaction;
+    interaction.beginCapture();
+    interaction.confirmSelection();
+    ScreenshotSelectionModel selection;
+    const QRect area(20, 20, 100, 80);
+    selection.setSelectionRect(area);
+    OverlayEvents events;
+    SnowCanvasRuntime runtime;
+    snow_shot::presentation::WindowShortcutManager shortcuts;
+    ScreenshotOverlayWindow overlay(events, new SnowCanvasWidget);
+    CapturedDisplayModel display;
+    display.stableId = QStringLiteral("ocr-outline");
+    display.logicalRect = QRect(0, 0, 140, 120);
+    display.physicalRect = display.logicalRect;
+    display.active = true;
+    display.geometryResolved = true;
+    display.image = QImage(display.physicalRect.size(), QImage::Format_RGB32);
+    display.image.fill(Qt::white);
+    ScreenshotDisplaySession displays;
+    displays.appendDisplay(display, &overlay);
+    ScreenshotGeometryMapper geometry;
+    geometry.rebuild(displays);
+    ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
+    Recognition recognition;
+    ScreenshotOcrController controller(
+        {capture, interaction, selection, displays, geometry, coordinator, recognition,
+         [&](ScreenshotActiveTool tool) { interaction.setCanvasTool(tool); }});
+
+    const QColor border(184, 28, 136);
+    overlay.setCaptureGeometry(display.logicalRect);
+    require(overlay.canvas()->setViewportCamera(70, 60, 1), "configure the OCR viewport");
+    overlay.setScreenshotImage(display.image, display.logicalRect);
+    overlay.setScreenshotMaskVisible(true);
+    overlay.setScreenshotSelectionBorderColor(border);
+    overlay.setScreenshotSelection(area, true, 0);
+    const auto render = [&] {
+        QImage frame(display.logicalRect.size(), QImage::Format_ARGB32_Premultiplied);
+        frame.fill(Qt::transparent);
+        overlay.canvas()->render(&frame);
+        return frame;
+    };
+    const QImage before = render();
+    const auto verifyOutline = [&] {
+        const QImage frame = render();
+        require(frame.pixelColor(19, 60) == border && frame.pixelColor(120, 60) == border &&
+                    frame.pixelColor(70, 19) == border && frame.pixelColor(70, 100) == border,
+                "recognition tools must outline the selection from the mask side");
+        require(frame.copy(area) == display.image.copy(area).convertToFormat(frame.format()),
+                "the recognition outline must leave every selected pixel untouched");
+        require(frame.pixelColor(18, 20) == frame.pixelColor(0, 0) &&
+                    frame.pixelColor(18, 60) == frame.pixelColor(0, 0),
+                "recognition tools must hide corner and edge handles");
+    };
+    for (const auto tool : {ScreenshotActiveTool::Ocr, ScreenshotActiveTool::TextTranslation,
+                            ScreenshotActiveTool::Document, ScreenshotActiveTool::Table,
+                            ScreenshotActiveTool::Qr, ScreenshotActiveTool::Latex,
+                            ScreenshotActiveTool::Markdown, ScreenshotActiveTool::Html}) {
+        interaction.setMoveTool(true, false);
+        controller.activate(tool);
+        require(controller.active() && interaction.activeTool() == tool,
+                "the requested recognition tool must be active");
+        verifyOutline();
+        if (tool == ScreenshotActiveTool::Ocr) {
+            recognition.complete(0);
+            verifyOutline();
+        }
+        controller.deactivate();
+        require(render() == before, "leaving recognition must restore the editable selection");
+    }
+}
 
 void copyAfterRecognitionOwnsCompletion() {
     auto& configuration = snow_shot::storage::ApplicationStorage::instance().configuration();
@@ -385,8 +460,9 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
         require(coordinator.toolbar()->palette()->activeTool() ==
                     ScreenshotToolPalette::Tool::TextTranslation,
                 "recognition state updates must retain the translation toolbar tool");
-        require(!interaction.selectionHandlesVisible(),
-                "translation must keep recognition selection handles hidden");
+        require(!interaction.selectionHandlesVisible() &&
+                    overlay.screenshotSelectionOutline() == ScreenshotSelectionOutline::Outside,
+                "translation must keep the outside outline without selection handles");
     };
     requireTranslation();
     require(recognition.requests.size() == 1, "translation should start shared OCR recognition");
@@ -513,6 +589,7 @@ void translationIdentitySurvivesSelectionResize(bool completeBeforeResize, bool 
 
     controller.activate();
     require(interaction.activeTool() == ScreenshotActiveTool::Ocr &&
+                overlay.screenshotSelectionOutline() == ScreenshotSelectionOutline::Outside &&
                 coordinator.toolbar()->palette()->activeTool() == ScreenshotToolPalette::Tool::Ocr,
             "explicit text recognition must still select OCR after translation");
     if (controller.hasTextResult()) {
@@ -545,6 +622,7 @@ int main(int argc, char* argv[]) {
         for (const bool topLeft : {false, true})
             translationIdentitySurvivesSelectionResize(true, false, true, scale, topLeft);
     }
+    recognitionToolsKeepOnlyTheOutsideSelectionBorder();
     copyAfterRecognitionOwnsCompletion();
     storage.shutdown();
     return 0;

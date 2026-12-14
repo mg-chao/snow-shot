@@ -9,6 +9,7 @@
 
 #include "snow_shot/app/editionfeatures.h"
 
+#include "snow_shot/presentation/screenshotcanvasrenderer.h"
 #include "snow_shot/presentation/screenshotcapturestate.h"
 #include "snow_shot/presentation/screenshotdisplaysession.h"
 #include "snow_shot/presentation/screenshotgeometry.h"
@@ -557,7 +558,7 @@ void ScreenshotOcrController::activateImpl(
                     canvas->interactionEnabled(),
                     overlay->hasScreenshotSelection(),
                     overlay->screenshotSelectionHandlesVisible(),
-                    overlay->screenshotSelectionBorderVisible(),
+                    overlay->screenshotSelectionOutline(),
                 });
                 canvas->setInteractionEnabled(false);
                 canvas->setCanvasContentVisible(false);
@@ -567,7 +568,7 @@ void ScreenshotOcrController::activateImpl(
                     overlay->setScreenshotSelectionRegion(m_context.selection.selectionRegion(),
                                                           m_context.selection.selectionRegion(), {},
                                                           false, {});
-                overlay->setScreenshotSelectionBorderVisible(false);
+                overlay->setScreenshotSelectionOutline(ScreenshotSelectionOutline::Outside);
             });
         m_active = true;
         m_context.captureState.sessionState = ScreenshotSessionState::Editing;
@@ -914,7 +915,7 @@ void ScreenshotOcrController::deactivateImpl(bool preserveRecognitionWindow) {
     });
     for (const CanvasState& state : std::as_const(m_canvasStates)) {
         if (state.overlay != nullptr) {
-            state.overlay->setScreenshotSelectionBorderVisible(state.selectionBorderVisible);
+            state.overlay->setScreenshotSelectionOutline(state.selectionOutline);
             if (state.hadSelection) {
                 state.overlay->setScreenshotSelection(m_context.selection.normalizedSelection(),
                                                       state.selectionHandlesVisible,

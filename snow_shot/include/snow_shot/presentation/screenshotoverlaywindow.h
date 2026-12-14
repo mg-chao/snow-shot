@@ -32,6 +32,7 @@ class ScreenshotOverlayEventSink;
 class ScreenshotOverlayFramePresenter;
 class ScreenshotScrollingThumbnailWidget;
 class ScreenshotRegionTypeControl;
+enum class ScreenshotSelectionOutline;
 struct ScreenshotSelectionVisualState;
 
 struct ScreenshotImageSource;
@@ -95,8 +96,8 @@ class ScreenshotOverlayWindow final : public QWidget {
                                       const QColor& danger);
     [[nodiscard]] bool hasScreenshotSelection() const;
     [[nodiscard]] bool screenshotSelectionHandlesVisible() const;
-    void setScreenshotSelectionBorderVisible(bool visible);
-    [[nodiscard]] bool screenshotSelectionBorderVisible() const;
+    void setScreenshotSelectionOutline(ScreenshotSelectionOutline outline);
+    [[nodiscard]] ScreenshotSelectionOutline screenshotSelectionOutline() const;
     void setScreenshotOcrBackground(std::shared_ptr<ScreenshotOcrPresentation> presentation);
     void setScreenshotOcrFilteredImage(QImage image, const QRectF& canvasRect);
     void clearScreenshotOcrBackground();

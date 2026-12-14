@@ -1479,7 +1479,7 @@ void customFillRulesAgreeAcrossOverlayAndPin() {
                 state.present = true;
                 state.bounds = path.boundingRect();
                 state.region = region;
-                state.borderVisible = false;
+                state.outline = ScreenshotSelectionOutline::Hidden;
                 state.handlesVisible = false;
                 renderer.applySelectionState(state);
                 const auto direct = renderCanvas(canvas, dpr);
@@ -1816,7 +1816,7 @@ void partialRoundedMaskMatchesFullViewportMaskAtFractionalDpr() {
     ScreenshotCanvasRenderer renderer(canvas);
     renderer.setMaskVisible(true);
     renderer.setSelection(QRectF(25.0, 25.0, 30.0, 30.0), false, 12);
-    renderer.setSelectionBorderVisible(false);
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Hidden);
 
     constexpr qreal devicePixelRatio = 1.5;
     const QRect viewport(0, 0, 100, 100);
@@ -1873,7 +1873,9 @@ void rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs() {
                     for (const auto& painterTransform : painterTransforms) {
                         for (const bool antialias : {false, true}) {
                             for (const bool borderVisible : {false, true}) {
-                                renderer.setSelectionBorderVisible(borderVisible);
+                                renderer.setSelectionOutline(
+                                    borderVisible ? ScreenshotSelectionOutline::Standard
+                                                  : ScreenshotSelectionOutline::Hidden);
                                 const auto paint = [&](bool reference) {
                                     QImage image(QSize(qCeil(viewport.width() * dpr),
                                                        qCeil(viewport.height() * dpr)),
@@ -2228,9 +2230,10 @@ void configurableSelectionMaskUsesRequestedPixels() {
     renderer.setMaskVisible(false);
     const auto undimmed = renderCanvas(canvas);
     require(undimmed.pixelColor(0, 0).alpha() == 0 && renderer.hasSelection() &&
-                renderer.selectionBorderVisible() && renderer.selectionHandlesVisible(),
+                renderer.selectionOutline() == ScreenshotSelectionOutline::Standard &&
+                renderer.selectionHandlesVisible(),
             "an undimmed selection keeps its border and resize handles");
-    renderer.setSelectionBorderVisible(false);
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Hidden);
     renderer.setSelection(QRectF(-6, -4, 12, 8), false);
     require(renderCanvas(canvas) != undimmed,
             "selection controls are painted with the mask hidden");
@@ -2776,7 +2779,7 @@ void selectionCenterGuideTracksSelectionAndRemainsOverlayOnly() {
     ScreenshotCanvasRenderer renderer(canvas);
     canvas.setCustomRenderer(&renderer);
     renderer.setMaskVisible(false);
-    renderer.setSelectionBorderVisible(false);
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Hidden);
     const QColor guideColor(0x40, 0x96, 0xff);
     renderer.setSelectionCenterGuideLineColor(guideColor);
     renderer.setSelection(QRectF(-10.0, -10.0, 20.0, 20.0), false);
@@ -3311,11 +3314,12 @@ void screenshotImageMaskAndSelectionRenderInTheirOwnedPasses() {
             "scrolling capture rendering should be selectable");
     const QImage scrollingOutput = renderCanvas(canvas);
     require(scrollingOutput.pixelColor(5, 5) == QColor(0, 0, 0, 128),
-            "scrolling capture should retain only the dim mask outside the selection");
+            "scrolling capture should retain the dim mask beyond the selection border");
     require(scrollingOutput.pixelColor(40, 40).alpha() == 0,
             "scrolling capture should expose a transparent selection hole");
-    require(scrollingOutput.pixelColor(20, 40).blue() == 0,
-            "scrolling capture should hide the selection border");
+    require(scrollingOutput.pixelColor(19, 40) == QColor(0x40, 0x96, 0xff) &&
+                scrollingOutput.pixelColor(20, 40).alpha() == 0,
+            "scrolling capture should draw the border entirely outside the selection");
     require(renderer.hasSelection(), "scrolling capture should retain selection state");
 
     renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::Standard);
@@ -3559,7 +3563,7 @@ void overlayWatermarkRendersOnlyInsideScreenshotSelection() {
             "the watermark area test should configure a visible watermark");
     const QRectF selection(-30.0, -20.0, 60.0, 40.0);
     overlay.setScreenshotSelection(selection, false, 0);
-    overlay.setScreenshotSelectionBorderVisible(false);
+    overlay.setScreenshotSelectionOutline(ScreenshotSelectionOutline::Hidden);
     require(canvas->hasWatermarkRenderArea() && canvas->watermarkRenderArea() == selection,
             "the screenshot overlay should bind the watermark area to its selection");
 
@@ -3721,7 +3725,7 @@ void offsetPreviewMatchesExportAndRepaintsBothFootprints() {
         state.bounds = selection;
         // The editor trigger can keep its selection outline and handles over the effect.
         // Compare the underlying preview independently of those editing controls.
-        state.borderVisible = false;
+        state.outline = ScreenshotSelectionOutline::Hidden;
         state.handlesVisible = false;
         state.borderType = type;
         state.effectWidth = 4;
@@ -4043,8 +4047,9 @@ void hiddenSelectionBorderRetainsSelectionAndMask() {
     renderer.setMaskVisible(true);
     renderer.setSelection(QRectF(-20.0, -20.0, 40.0, 40.0), false);
 
-    renderer.setSelectionBorderVisible(false);
-    require(!renderer.selectionBorderVisible(), "selection border visibility should be retained");
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Hidden);
+    require(renderer.selectionOutline() == ScreenshotSelectionOutline::Hidden,
+            "selection border visibility should be retained");
     const QImage borderless = renderCanvas(canvas);
     require(borderless.pixelColor(20, 40) == screenshotColor,
             "hidden selection border should reveal the unmodified screenshot");
@@ -4052,7 +4057,7 @@ void hiddenSelectionBorderRetainsSelectionAndMask() {
             "hiding the selection border should retain the dim mask");
     require(renderer.hasSelection(), "hiding the selection border should retain the selection");
 
-    renderer.setSelectionBorderVisible(true);
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Standard);
     require(renderCanvas(canvas).pixelColor(20, 40) != screenshotColor,
             "restoring selection border visibility should redraw the border");
     canvas.setCustomRenderer(nullptr);
@@ -4102,6 +4107,56 @@ void changingSelectionCornerRadiusRepaintsRoundedMaskAndBorder() {
             "selection border should follow the configured rounded corner");
     require(roundedOutput.pixelColor(50, 50) == QColor(0, 80, 240),
             "rounded selection should preserve pixels away from its corners");
+    canvas.setCustomRenderer(nullptr);
+}
+
+void outsideOutlineFollowsTheSelectionMask() {
+    SnowCanvasWidget canvas;
+    canvas.resize(120, 120);
+    canvas.setClearBackgroundEnabled(false);
+    require(canvas.setViewportCamera(60, 60, 1), "configure the outline viewport");
+    ScreenshotCanvasRenderer renderer(canvas);
+    canvas.setCustomRenderer(&renderer);
+    renderer.setMaskVisible(true);
+    renderer.setSelectionBorderColor(Qt::blue);
+    const QRect area(10, 10, 100, 100);
+    renderer.setSelection(area, true, 30);
+    canvas.show();
+    QApplication::processEvents();
+    const QImage editing = renderCanvas(canvas, 2);
+    CanvasPaintRegionObserver observer;
+    canvas.installEventFilter(&observer);
+    observer.begin();
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Outside);
+    QApplication::processEvents();
+    canvas.removeEventFilter(&observer);
+    const QImage rounded = renderCanvas(canvas, 2);
+    requireChangedPixelsCoveredByDirtyRegion(editing, rounded, observer.region(),
+                                             "switching outlines must repaint the rounded corners");
+    require(rounded.pixelColor(20, 20) == rounded.pixelColor(0, 0) &&
+                rounded.pixelColor(37, 37).blue() > 0 && rounded.pixelColor(40, 40).alpha() == 0,
+            "the outside outline must follow the rounded mask without corner handles");
+    require(rounded.pixelColor(18, 120) == QColor(Qt::blue) &&
+                rounded.pixelColor(20, 120).alpha() == 0 &&
+                rounded.pixelColor(17, 120) == rounded.pixelColor(0, 0),
+            "the outside outline replaces the edge handles");
+
+    auto presentation = std::make_shared<ScreenshotOcrPresentation>();
+    presentation->selection = area;
+    renderer.setOcrPresentation(presentation,
+                                ScreenshotCanvasRenderer::OcrPresentationMode::BackgroundOnly);
+    require(renderCanvas(canvas, 2) == rounded,
+            "the OCR result must not change the outline of the mask opening");
+    renderer.setSelection(area, false);
+    const QRegion region = QRegion(area).subtracted(QRect(40, 40, 40, 40));
+    renderer.setSelectionRegion(region, region, {}, false, {});
+    const QImage compound = renderCanvas(canvas);
+    require(compound.pixelColor(9, 60) == QColor(Qt::blue) &&
+                compound.pixelColor(10, 60).alpha() == 0 &&
+                compound.pixelColor(39, 60).alpha() == 0 &&
+                compound.pixelColor(40, 60) == QColor(Qt::blue) &&
+                compound.pixelColor(41, 60) == compound.pixelColor(0, 0),
+            "the outline belongs on the masked side of both exterior contours and holes");
     canvas.setCustomRenderer(nullptr);
 }
 
@@ -7046,11 +7101,13 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
     screenshot.fill(QColor(30, 90, 180));
     overlay.setScreenshotImage(screenshot, QRectF(0, 0, 80, 80));
     overlay.setScreenshotMaskVisible(true);
+    const QColor border(184, 28, 136);
+    overlay.setScreenshotSelectionBorderColor(border);
     overlay.show();
     QApplication::processEvents();
 
     for (const QRect selection : {QRect(20, 20, 40, 40), QRect(0, 0, 80, 80)}) {
-        overlay.setScreenshotSelection(selection, false, 0);
+        overlay.setScreenshotSelection(selection, true, 0);
         const QImage standard = renderCanvas(*canvas);
         CanvasPaintObserver paintObserver(overlay);
         canvas->installEventFilter(&paintObserver);
@@ -7075,6 +7132,21 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
             if (selection != canvas->rect()) {
                 require(scrolling.pixelColor(5, 5) == QColor(0, 0, 0, 128),
                         "scrolling must preserve the rendered dimming outside the selection");
+                const int width = qFloor(dpr);
+                const QRect outer = interior.adjusted(-width, -width, width, width);
+                for (int y = outer.top(); y <= outer.bottom(); ++y) {
+                    for (int x = outer.left(); x <= outer.right(); ++x) {
+                        if (!interior.contains(x, y))
+                            require(scrolling.pixelColor(x, y) == border,
+                                    "scrolling should outline all four edges on the mask");
+                    }
+                }
+                const int beyond = qCeil(dpr) + 1;
+                require(scrolling.pixelColor(interior.left() - beyond, interior.top()) ==
+                                QColor(0, 0, 0, 128) &&
+                            scrolling.pixelColor(interior.left() - beyond, interior.center().y()) ==
+                                QColor(0, 0, 0, 128),
+                        "the scrolling outline must stop after one logical pixel without handles");
             }
         }
         paintObserver.begin();
@@ -8849,7 +8921,7 @@ void overlayPresenterRespectsSelectionHandleVisibility() {
     state.handlesVisible = false;
     presenter.updateOverlayState(displays, state, false, false, false);
     require(overlay.hasScreenshotSelection() && !overlay.screenshotSelectionHandlesVisible() &&
-                overlay.screenshotSelectionBorderVisible(),
+                overlay.screenshotSelectionOutline() == ScreenshotSelectionOutline::Standard,
             "hidden selection control points must retain the recognition selection border");
 
     state.handlesVisible = true;
@@ -9453,7 +9525,7 @@ void compoundSelectionRendersUnifiedMaskAndOutline() {
     customPath.addEllipse(QRectF(-30, 10, 150, 100));
     const auto custom = ScreenshotRegionGeometry::fromPath(customPath, ScreenshotRegionType::Curve)
                             .subtracted(QRect(30, 40, 30, 30));
-    renderer.setSelectionBorderVisible(false);
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Hidden);
     renderer.setSelectionRegion(custom, custom, {}, false, Qt::red);
     const auto preview = renderCanvas(canvas);
     ScreenshotResultStyle style;
@@ -9752,7 +9824,7 @@ void tiledBlurPreviewMatchesExportAtFractionalDpi() {
             state.present = true;
             state.bounds = QRectF(96, 64, 448, 272);
             state.handlesVisible = false;
-            state.borderVisible = false;
+            state.outline = ScreenshotSelectionOutline::Hidden;
             state.effectPreviewVisible = true;
             state.cornerRadius = 20;
             state.effectWidth = compound ? 0 : 12;
@@ -10021,7 +10093,7 @@ void compoundBackgroundBlurRepaintsAnnotationFilters() {
     state.bounds = QRectF(30, 30, 300, 200);
     state.present = true;
     state.handlesVisible = false;
-    state.borderVisible = false;
+    state.outline = ScreenshotSelectionOutline::Hidden;
     state.effectPreviewVisible = true;
     state.region = QRegion(state.bounds.toRect()).subtracted(QRect(130, 55, 160, 150));
     state.backgroundOpacityPercent = 100;
@@ -10170,7 +10242,7 @@ void largeCoveragePreviewRetainsOnlyBoundaryTiles() {
         }
         state.present = true;
         state.handlesVisible = false;
-        state.borderVisible = false;
+        state.outline = ScreenshotSelectionOutline::Hidden;
         state.toolbarHovered = true;
         state.cornerRadius = 18;
         auto next = state;
@@ -10889,7 +10961,7 @@ void nonRectangularSelectionDraftLeavesInteriorUnchanged() {
     draft.closeSubpath();
     const auto region = ScreenshotRegionGeometry::fromPath(draft, ScreenshotRegionType::Polyline);
     renderer.setSelectionRegion(region, region, {}, false, Qt::red);
-    renderer.setSelectionBorderVisible(false);
+    renderer.setSelectionOutline(ScreenshotSelectionOutline::Hidden);
     renderer.setSelectionDraft(draft, {QPointF(10, 10), QPointF(90, 10), QPointF(50, 90)});
 
     const QImage output = renderCanvas(canvas);
@@ -11241,6 +11313,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--scrolling-overlay"))) {
+        screenshotImageMaskAndSelectionRenderInTheirOwnedPasses();
         scrollingResultPreviewPreservesSourcePixelsAcrossDisplayDprs();
         scrollingCropGuidesTrackTrimAcrossDisplayDprs();
         scrollingResultPreviewRestoresTransparencyAndReadout();
@@ -11307,6 +11380,8 @@ int main(int argc, char** argv) {
             "the vertical OCR renderer test requires a system CJK font");
 #endif
     if (application.arguments().contains(QStringLiteral("--ocr-presentation"))) {
+        outsideOutlineFollowsTheSelectionMask();
+        ocrPresentationSelectionBorderIgnoresRoundedCorners();
         ocrLineBoxPreviewMatchesEngineVisuals();
         ocrLineBoxSelectionUpdatesOnlyChangedItemsAndDamage();
         ocrMarqueeDamageRetainsInteriorsAndMatchesFullPainting();
@@ -11395,6 +11470,7 @@ int main(int argc, char** argv) {
     hoveredSelectionToolbarInvalidatesOnlyPreviewRing();
     hiddenSelectionBorderRetainsSelectionAndMask();
     changingSelectionCornerRadiusRepaintsRoundedMaskAndBorder();
+    outsideOutlineFollowsTheSelectionMask();
     ocrPresentationSelectionBorderIgnoresRoundedCorners();
     roundedSelectionHidesCornerHandlesButKeepsEdgeHandles();
     movingSelectionInvalidatesOnlyChangedMaskAndDecorations();

@@ -1778,8 +1778,7 @@ QRegion planScreenshotSelectionDamage(const ScreenshotSelectionVisualState& prev
         QRegion damage = planScreenshotSelectionDamage(before, after, viewportRect,
                                                        canvasToViewTransform, maskVisible);
         if (previous.highlightedRegion != next.highlightedRegion ||
-            previous.toolbarHovered != next.toolbarHovered ||
-            previous.borderVisible != next.borderVisible) {
+            previous.toolbarHovered != next.toolbarHovered || previous.outline != next.outline) {
             for (const auto& region : {previous.highlightedRegion, next.highlightedRegion}) {
                 if (region)
                     damage += canvasToViewTransform.mapRect(QRectF(region->boundingRect()))
@@ -1846,8 +1845,7 @@ QRegion planScreenshotSelectionDamage(const ScreenshotSelectionVisualState& prev
                         3, viewportRect);
             }
             if (previous.confirmedRegion != next.confirmedRegion ||
-                previous.borderVisible != next.borderVisible ||
-                previous.cornerRadius != next.cornerRadius) {
+                previous.outline != next.outline || previous.cornerRadius != next.cornerRadius) {
                 dirtyRegion +=
                     regionEdgeDamage(mappedRegionPixels(previous.confirmedRegion,
                                                         canvasToViewTransform, viewportRect),
@@ -1919,7 +1917,7 @@ QRegion planScreenshotSelectionDamage(const ScreenshotSelectionVisualState& prev
         (previous.borderType != next.borderType || previous.effectWidth != next.effectWidth ||
          previous.effectColor != next.effectColor || previous.effectOffset != next.effectOffset);
     if (previous.bounds != next.bounds || previous.cornerRadius != next.cornerRadius ||
-        previous.toolbarHovered != next.toolbarHovered ||
+        previous.toolbarHovered != next.toolbarHovered || previous.outline != next.outline ||
         previous.effectPreviewVisible != next.effectPreviewVisible || hoveredShadowChanged) {
         dirtyRegion +=
             selectionStateRoundedCornerRegion(previous, viewportRect, canvasToViewTransform);
@@ -3026,6 +3024,8 @@ void ScreenshotCanvasRenderer::applySelectionState(const ScreenshotSelectionVisu
     }
     const ScreenshotSelectionVisualState previous = m_selectionState;
     m_selectionState = next;
+    if (previous.outline == ScreenshotSelectionOutline::Outside && previous.outline != next.outline)
+        m_borderCache.reset();
     if (m_renderMode == RenderMode::Standard && previous.showsEffectsPreview() &&
         (!next.showsEffectsPreview() || previous.borderType != next.borderType ||
          (previous.region && !next.region) || (previous.effectWidth && !next.effectWidth)))
@@ -3121,9 +3121,9 @@ void ScreenshotCanvasRenderer::setSelectionToolbarHovered(bool hovered) {
     applySelectionState(next);
 }
 
-void ScreenshotCanvasRenderer::setSelectionBorderVisible(bool visible) {
+void ScreenshotCanvasRenderer::setSelectionOutline(ScreenshotSelectionOutline outline) {
     ScreenshotSelectionVisualState next = m_selectionState;
-    next.borderVisible = visible;
+    next.outline = outline;
     applySelectionState(next);
 }
 
@@ -3299,12 +3299,12 @@ void ScreenshotCanvasRenderer::reset() {
         m_imageSource.isValid() || !m_imageViewportPhysicalSize.isEmpty() ||
         m_renderMode != RenderMode::Standard || m_ocrPresentation != nullptr ||
         !m_ocrFilteredImage.isNull() || hasScrollingResultPreview();
-    const bool hadState = m_imageSource.isValid() || !m_imageViewportPhysicalSize.isEmpty() ||
-                          m_renderMode != RenderMode::Standard || m_maskVisible ||
-                          m_selectionState.present || m_selectionState.effectWidth > 0 ||
-                          m_selectionState.toolbarHovered || !m_selectionState.borderVisible ||
-                          m_ocrPresentation != nullptr || !m_ocrFilteredImage.isNull() ||
-                          guideLinesVisible();
+    const bool hadState =
+        m_imageSource.isValid() || !m_imageViewportPhysicalSize.isEmpty() ||
+        m_renderMode != RenderMode::Standard || m_maskVisible || m_selectionState.present ||
+        m_selectionState.effectWidth > 0 || m_selectionState.toolbarHovered ||
+        m_selectionState.outline != ScreenshotSelectionOutline::Standard ||
+        m_ocrPresentation != nullptr || !m_ocrFilteredImage.isNull() || guideLinesVisible();
     m_imageSource = {};
     m_samplingImageSource = {};
     m_pinnedLiveFrames = false;
@@ -3460,8 +3460,8 @@ bool ScreenshotCanvasRenderer::selectionToolbarHovered() const {
     return m_selectionState.toolbarHovered;
 }
 
-bool ScreenshotCanvasRenderer::selectionBorderVisible() const {
-    return m_selectionState.borderVisible;
+ScreenshotSelectionOutline ScreenshotCanvasRenderer::selectionOutline() const {
+    return m_selectionState.outline;
 }
 
 QRectF ScreenshotCanvasRenderer::selection() const {
@@ -4120,6 +4120,34 @@ ScreenshotCanvasRenderer::selectionViewGeometry(const SnowCanvasRenderContext& c
     return geometry;
 }
 
+void ScreenshotCanvasRenderer::paintOutsideSelectionOutline(QPainter& painter,
+                                                            SelectionViewGeometry& geometry) {
+    // The mask opening is the inner edge. Keep the editing outline's inset
+    // and all control points out of the live capture and OCR content.
+    constexpr qreal width = kSelectionBorderWidth / 2;
+    QPainterStateGuard guard(&painter);
+    if (m_selectionState.region) {
+        // The effect renderer paints opaque contours, including around holes.
+        painter.setOpacity(painter.opacity() * qreal(m_selectionBorderColor.alphaF()));
+        ScreenshotSelectionShadowRenderer::renderBorder(painter, geometry.effectivePath, width,
+                                                        m_selectionBorderColor, {}, &m_borderCache);
+        return;
+    }
+
+    auto& ring = geometry.outsideOutline;
+    if (ring.isEmpty()) {
+        ring = selectionShapePath(m_selectionState.bounds, geometry.cornerRadius,
+                                  geometry.canvasToViewTransform, -width);
+        ring.setFillRule(Qt::OddEvenFill);
+        if (geometry.rectangular)
+            ring.addRect(geometry.effectiveRect);
+        else
+            ring.addPath(geometry.effectivePath);
+    }
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.fillPath(ring, m_selectionBorderColor);
+}
+
 void ScreenshotCanvasRenderer::paintSelectionPreview(QPainter& painter,
                                                      const SnowCanvasRenderContext& context) {
     const QRectF previewBounds =
@@ -4310,11 +4338,16 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
             !m_outlineCache.draw(painter, draftViewPath, color, false, context.viewportRect))
             painter.drawPath(draftViewPath);
     }
-    const bool drawSelection = m_renderMode == RenderMode::Standard && m_selectionState.present;
+    const bool outsideOutline = m_renderMode == RenderMode::ScrollingCapture ||
+                                m_selectionState.outline == ScreenshotSelectionOutline::Outside;
+    const bool drawEditingSelection = !outsideOutline && m_selectionState.present;
     const QColor selectionAccent = m_selectionBorderColor;
-    const QRectF selectionView =
-        drawSelection ? context.canvasToViewTransform.mapRect(m_selectionState.bounds) : QRectF();
-    if (drawSelection) {
+    const QRectF selectionView = geometry.effectiveRect;
+    if (outsideOutline && m_selectionState.present &&
+        m_selectionState.outline != ScreenshotSelectionOutline::Hidden) {
+        paintOutsideSelectionOutline(painter, geometry);
+    }
+    if (drawEditingSelection) {
         if (effectsPreview) {
             if (!shaped) {
                 paintSelectionPreview(painter, context);
@@ -4342,7 +4375,8 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
             painter.fillRect(previewBounds, adqt::widgets::themedCheckerboardBrush(&m_canvas));
             painter.restore();
         }
-        if (!m_selectionState.toolbarHovered && m_selectionState.borderVisible) {
+        if (!m_selectionState.toolbarHovered &&
+            m_selectionState.outline == ScreenshotSelectionOutline::Standard) {
             painter.setPen(QPen(selectionAccent, kSelectionBorderWidth));
             painter.setBrush(Qt::NoBrush);
             // Cache in local physical-pixel coordinates. Integer-pixel moves
@@ -4385,7 +4419,7 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
             context.canvasToViewTransform.mapRect(m_selectionGridGuideBounds),
             m_selectionGridGuideColor, &context.exposedRegion, viewportAlreadyClipped);
     }
-    if (drawSelection) {
+    if (drawEditingSelection) {
         const double minSide = std::min(selectionView.width(), selectionView.height());
         std::array<QPointF, 8> handles{};
         std::size_t handleCount = 0;

@@ -32,6 +32,7 @@ class ScreenshotTableEditingSession;
 class ScreenshotOverlayCoordinator;
 class ScreenshotOverlayWindow;
 class ScreenshotSelectionModel;
+enum class ScreenshotSelectionOutline;
 class SnowCanvasWidget;
 class QWidget;
 class QUrl;
@@ -164,7 +165,7 @@ class ScreenshotOcrController final : public QObject {
         bool interactionEnabled = true;
         bool hadSelection = false;
         bool selectionHandlesVisible = true;
-        bool selectionBorderVisible = true;
+        ScreenshotSelectionOutline selectionOutline{};
     };
     void createSession();
     [[nodiscard]] ScreenshotRecognitionTarget composeSessionTarget(const QString& key) const;

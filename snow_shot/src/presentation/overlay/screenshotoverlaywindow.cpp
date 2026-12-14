@@ -286,7 +286,7 @@ void ScreenshotOverlayWindow::setScreenshotSelectionState(
     }
     if (m_screenshotRenderer != nullptr) {
         ScreenshotSelectionVisualState state = requestedState;
-        state.borderVisible = m_screenshotRenderer->selectionBorderVisible();
+        state.outline = m_screenshotRenderer->selectionOutline();
         m_screenshotRenderer->applySelectionState(state);
     }
 }
@@ -319,14 +319,15 @@ bool ScreenshotOverlayWindow::screenshotSelectionHandlesVisible() const {
     return m_screenshotRenderer != nullptr && m_screenshotRenderer->selectionHandlesVisible();
 }
 
-void ScreenshotOverlayWindow::setScreenshotSelectionBorderVisible(bool visible) {
+void ScreenshotOverlayWindow::setScreenshotSelectionOutline(ScreenshotSelectionOutline outline) {
     if (m_screenshotRenderer != nullptr) {
-        m_screenshotRenderer->setSelectionBorderVisible(visible);
+        m_screenshotRenderer->setSelectionOutline(outline);
     }
 }
 
-bool ScreenshotOverlayWindow::screenshotSelectionBorderVisible() const {
-    return m_screenshotRenderer == nullptr || m_screenshotRenderer->selectionBorderVisible();
+ScreenshotSelectionOutline ScreenshotOverlayWindow::screenshotSelectionOutline() const {
+    return m_screenshotRenderer ? m_screenshotRenderer->selectionOutline()
+                                : ScreenshotSelectionOutline::Standard;
 }
 
 void ScreenshotOverlayWindow::setScreenshotOcrBackground(
