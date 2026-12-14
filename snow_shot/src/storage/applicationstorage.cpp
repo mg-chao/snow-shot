@@ -402,7 +402,7 @@ StorageResult ApplicationStorage::initialize(const StorageInitializationOptions&
     m_pinnedWindows->setCompressionLevel(
         m_configuration->value(QStringLiteral("pinned_history/compression_level")).toString());
     m_retentionCleanupTimer = std::make_unique<QTimer>(this);
-    m_retentionCleanupTimer->setInterval(60000);
+    m_retentionCleanupTimer->setInterval(std::chrono::seconds{360});
     connect(m_retentionCleanupTimer.get(), &QTimer::timeout, this, [this] {
         requestPinnedWindowRetentionCleanup(false);
         if (m_captureHistory && !directoryChangeBlocksWork())
