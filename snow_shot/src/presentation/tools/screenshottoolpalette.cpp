@@ -1129,11 +1129,6 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                 [this](const SnowCanvasWatermarkConfig& config) {
                     emit watermarkPreviewChanged(config);
                 },
-                [this]() {
-                    applyCumulativeStyleLayoutMetrics(m_activeStyleControlsWidget);
-                    updateToolbarGeometry();
-                    emit visibleContentChanged();
-                },
                 [this](adqt::widgets::AdColorPicker* picker) {
                     emit canvasColorSamplingRequested(picker);
                 },
@@ -1196,8 +1191,6 @@ ScreenshotToolPalette::ScreenshotToolPalette(const Options& options, QWidget* pa
                     }
                 }
                 refreshThemeDependentIcons();
-                refreshFilterEditorMetrics(m_filterEditor);
-                refreshFilterEditorMetrics(m_brushFilterEditor);
                 ScreenshotToolPaletteSliderEditor spotlightEditor;
                 spotlightEditor.icon = m_spotlightOpacityIcon;
                 spotlightEditor.slider = m_spotlightOpacitySlider;
@@ -1473,16 +1466,14 @@ void ScreenshotToolPalette::setActionToolsLayout(
 void ScreenshotToolPalette::resetStyleState() {
     m_watermarkContentRestorePending = true;
     m_styleControls->reset();
-    refreshFilterEditorState(m_filterEditor, false);
-    refreshFilterEditorState(m_brushFilterEditor, true);
+    refreshFilterEditors();
     setSpotlightConfig(m_styleDefaults.spotlight);
     updateSelectionActionAvailability(false, 0, false);
 }
 
 void ScreenshotToolPalette::setCreationStyleDefaults(const SnowCanvasStyleDefaults& defaults) {
     m_styleControls->setCreationStyleDefaults(defaults);
-    refreshFilterEditorState(m_filterEditor, false);
-    refreshFilterEditorState(m_brushFilterEditor, true);
+    refreshFilterEditors();
 }
 
 void ScreenshotToolPalette::setSharedCreationColor(const std::optional<QColor>& color) {
@@ -1727,7 +1718,7 @@ bool ScreenshotToolPalette::stepBrushEraserStrokeWidth(int direction) {
 }
 
 void ScreenshotToolPalette::setBrushEraserStrokeWidth(double width) {
-    if (!std::isfinite(width))
+    if (m_activeTool != Tool::BrushEraser || !std::isfinite(width))
         return;
     auto& state = m_styleControls->styleState();
     const SnowCanvasBrushEraserStyle style{std::clamp(width, 1.0, 72.0)};
@@ -2033,6 +2024,7 @@ void ScreenshotToolPalette::refreshThemeDependentIcons() {
     updateSelectionOpacityIcon();
     updateFilterIntensityIcon(m_filterEditor);
     updateFilterIntensityIcon(m_brushFilterEditor);
+    updateFilterIntensityIcon(m_autoFilterEditor);
     m_styleControls->refreshThemeIcons(styleButtonMetrics(m_physicalScale));
 
     const auto scheme = snow_shot::presentation::styles::generateThemeColorScheme();
@@ -2116,10 +2108,9 @@ bool ScreenshotToolPalette::prepareStyleControlsForActivation(Tool destinationTo
     if (filterPair && sourceControls != nullptr) {
         m_styleControls->stageExternalStyleEditorWidget(
             sourceControls->findChild<QWidget*>(QStringLiteral("screenshotFilterModeSelector")));
-        FilterEditor& sourceEditor = sourceTool == Tool::BrushFilter  ? m_brushFilterEditor
-                                     : sourceTool == Tool::AutoFilter ? m_autoFilterEditor
-                                                                      : m_filterEditor;
+        FilterEditor& sourceEditor = filterEditorForTool(sourceTool);
         m_styleControls->stageExternalStyleEditorWidget(sourceEditor.typeSelect);
+        m_styleControls->stageExternalStyleEditorWidget(sourceEditor.fillRegionsSelect);
         m_styleControls->stageExternalStyleEditorWidget(
             sourceEditor.intensitySlider != nullptr ? sourceEditor.intensitySlider->parentWidget()
                                                     : nullptr);
@@ -3578,9 +3569,7 @@ void ScreenshotToolPalette::setStyleToolbarState(const SnowCanvasStyleToolbarSta
         const Tool filterTool = brushFilterSource                  ? Tool::BrushFilter
                                 : m_activeTool == Tool::AutoFilter ? Tool::AutoFilter
                                                                    : Tool::RectangleFilter;
-        FilterEditor& activeFilterEditor = filterTool == Tool::AutoFilter ? m_autoFilterEditor
-                                           : brushFilterSource            ? m_brushFilterEditor
-                                                                          : m_filterEditor;
+        FilterEditor& activeFilterEditor = filterEditorForTool(filterTool);
         if (styleToolbarActive) {
             static_cast<void>(prepareStyleControlsForActivation(filterTool));
             static_cast<void>(ensureStyleFamily(filterTool));
@@ -4027,16 +4016,8 @@ QSize ScreenshotToolPalette::maximumSecondaryToolbarSizeHint() const {
     }
 
     QSize controlsSize;
-    const QWidget* controlGroups[] = {
-        m_rectangleStyleControlsWidget,      m_speechBubbleStyleControlsWidget,
-        m_arrowStyleControlsWidget,          m_distanceStyleControlsWidget,
-        m_angleStyleControlsWidget,          m_magnifierStyleControlsWidget,
-        m_bracketStyleControlsWidget,        m_highlightStyleControlsWidget,
-        m_brushHighlightStyleControlsWidget, m_spotlightStyleControlsWidget,
-        m_textStyleControlsWidget,           m_sequenceNumberStyleControlsWidget,
-        m_watermarkStyleControlsWidget,
-    };
-    for (const QWidget* group : controlGroups) {
+    for (const StyleEditorBinding& binding : m_styleEditorBindings) {
+        const QWidget* group = binding.controls;
         if (group == nullptr) {
             continue;
         }
@@ -4120,19 +4101,6 @@ QFrame* ScreenshotToolPalette::addStyleToolbarGroupSeparator(QBoxLayout* layout)
     layout->addWidget(separator);
     addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING, separator);
     return separator;
-}
-
-QSpacerItem* ScreenshotToolPalette::insertStyleToolbarSpacing(QBoxLayout* layout, int index,
-                                                              int baseSpacing) {
-    if (layout == nullptr) {
-        return nullptr;
-    }
-
-    auto* spacer =
-        new QSpacerItem(scaledMetric(baseSpacing), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
-    layout->insertSpacerItem(index, spacer);
-    m_styleSpacingItems.push_back(SpacingItem{spacer, layout->parentWidget(), baseSpacing});
-    return spacer;
 }
 
 void ScreenshotToolPalette::setStyleToolbarSpacingVisible(QSpacerItem* spacer, bool visible) {
@@ -4395,11 +4363,9 @@ void ScreenshotToolPalette::applyStyleMetricsForScope(QWidget* scope) {
         configureScreenshotToolPaletteStyleButton(reset, nullptr, metrics);
     }
 
-    if (scope == m_filterStyleControlsWidget) {
-        refreshFilterEditorMetrics(m_filterEditor);
-    }
-    if (scope == m_brushFilterStyleControlsWidget) {
-        refreshFilterEditorMetrics(m_brushFilterEditor);
+    for (auto* editor : {&m_filterEditor, &m_brushFilterEditor, &m_autoFilterEditor}) {
+        if (scope == editor->controls)
+            refreshFilterEditorMetrics(*editor);
     }
     if (scope == m_spotlightStyleControlsWidget) {
         ScreenshotToolPaletteSliderEditor spotlightEditor;
@@ -4778,6 +4744,18 @@ bool ScreenshotToolPalette::handleToolbarWheel(QWheelEvent* event, const QWidget
         event->accept();
         return true;
     }
+    // A disabled editor still occupies its slot. Do not let its wheel events
+    // fall through to the active tool's default width or intensity adjustment.
+    if (m_activeStyleControlsWidget) {
+        const auto* layout = m_activeStyleControlsWidget->layout();
+        for (int i = 0; i < layout->count(); ++i) {
+            const QWidget* item = layout->itemAt(i)->widget();
+            if (item && !item->isEnabled() && position.isOver(item)) {
+                event->accept();
+                return true;
+            }
+        }
+    }
     if (m_activeTool == Tool::RectangleFilter || m_activeTool == Tool::AutoFilter) {
         if (!stepFilterIntensity(direction)) {
             return false;
@@ -4785,6 +4763,8 @@ bool ScreenshotToolPalette::handleToolbarWheel(QWheelEvent* event, const QWidget
         event->accept();
         return true;
     }
+    if (m_activeTool == Tool::Eraser || m_activeTool == Tool::RectangleEraser)
+        return false;
     if (m_activeTool == Tool::BrushEraser) {
         static_cast<void>(stepBrushEraserStrokeWidth(direction));
         event->accept();
@@ -7412,9 +7392,16 @@ void ScreenshotToolPalette::synchronizeFilterModeGroups(Tool tool) {
 void ScreenshotToolPalette::refreshFilterEditorMetrics(FilterEditor& editor) {
     ScreenshotToolPaletteButtonMetrics metrics = styleButtonMetrics(m_physicalScale);
     metrics.scope = editor.controls;
-    ScreenshotToolPaletteSelectEditor typeSelectEditor;
-    typeSelectEditor.select = editor.typeSelect;
-    configureScreenshotToolPaletteSelectEditor(typeSelectEditor, metrics);
+    for (auto* select : {editor.typeSelect, editor.fillRegionsSelect}) {
+        ScreenshotToolPaletteSelectEditor selectEditor{select};
+        configureScreenshotToolPaletteSelectEditor(selectEditor, metrics);
+    }
+    refreshFilterIntensityMetrics(editor);
+}
+
+void ScreenshotToolPalette::refreshFilterIntensityMetrics(FilterEditor& editor) {
+    ScreenshotToolPaletteButtonMetrics metrics = styleButtonMetrics(m_physicalScale);
+    metrics.scope = editor.controls;
     ScreenshotToolPaletteSliderEditor intensityEditor;
     intensityEditor.icon = editor.intensityIcon;
     intensityEditor.slider = editor.intensitySlider;
@@ -7422,9 +7409,19 @@ void ScreenshotToolPalette::refreshFilterEditorMetrics(FilterEditor& editor) {
     intensityEditor.baseIconSize = COMPACT_SLIDER_ICON_SIZE;
     intensityEditor.baseSliderWidth = COMPACT_SLIDER_WIDTH;
     configureScreenshotToolPaletteSliderEditor(intensityEditor, metrics);
+    updateFilterIntensityIcon(editor);
 }
 
-void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor, bool refreshWidth) {
+void ScreenshotToolPalette::refreshFilterEditors() {
+    for (auto* editor : {&m_filterEditor, &m_brushFilterEditor, &m_autoFilterEditor}) {
+        if (editor->controls)
+            refreshFilterEditorState(*editor);
+    }
+    // The active row owns the shared width editor, including in non-brush modes.
+    updateBrushFilterStrokeWidthControls();
+}
+
+void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor) {
     const SnowCanvasFilterStyle& style = filterStyleForEditor(editor);
     const quint32 mixed = m_styleControls->styleState().filterStyleMixed;
     const bool mixedType = (mixed & SnowCanvasFilterStylePropertyType) != 0;
@@ -7451,9 +7448,6 @@ void ScreenshotToolPalette::refreshFilterEditorState(FilterEditor& editor, bool 
                                            (mixedType || filterTypeSupportsIntensity(style.type)));
     }
     updateFilterIntensityIcon(editor);
-    if (refreshWidth && editor.tool == Tool::BrushFilter) {
-        updateBrushFilterStrokeWidthControls();
-    }
 }
 
 QWidget* ScreenshotToolPalette::createStyleModeSelector(
@@ -7483,14 +7477,20 @@ QWidget* ScreenshotToolPalette::createStyleModeSelector(
     return editor.container;
 }
 
-ScreenshotToolPalette::FilterEditor
-ScreenshotToolPalette::createFilterEditor(const FilterEditorConfig& config) {
-    const Tool tool = config.tool;
+ScreenshotToolPalette::FilterEditor& ScreenshotToolPalette::filterEditorForTool(Tool tool) {
+    if (tool == Tool::BrushFilter)
+        return m_brushFilterEditor;
+    if (tool == Tool::AutoFilter)
+        return m_autoFilterEditor;
+    Q_ASSERT(tool == Tool::RectangleFilter);
+    return m_filterEditor;
+}
+
+void ScreenshotToolPalette::createFilterEditor(Tool tool,
+                                               const ScreenshotToolPaletteStyleFamilyHost& host) {
     ScreenshotToolPaletteFilterCallbacks callbacks;
     callbacks.setType = [this, tool](int typeValue) {
-        FilterEditor& target = tool == Tool::BrushFilter  ? m_brushFilterEditor
-                               : tool == Tool::AutoFilter ? m_autoFilterEditor
-                                                          : m_filterEditor;
+        FilterEditor& target = filterEditorForTool(tool);
         SnowCanvasFilterStyle& style = filterStyleForEditor(target);
         style.type = static_cast<SnowCanvasFilterType>(typeValue);
         if (target.intensitySlider != nullptr) {
@@ -7509,52 +7509,33 @@ ScreenshotToolPalette::createFilterEditor(const FilterEditorConfig& config) {
         setBrushFilterWidth(m_styleControls->styleState().brushFilterStyle.strokeWidth + 1.0);
     };
 
-    ScreenshotToolPaletteFilterFamilyConfig familyConfig;
-    familyConfig.allowSmartErase = tool != Tool::AutoFilter;
-    familyConfig.controlsObjectName = config.controlsObjectName;
-    familyConfig.typeSelectObjectName = config.typeSelectObjectName;
-    familyConfig.intensityIconObjectName = config.intensityIconObjectName;
-    familyConfig.intensitySliderObjectName = config.intensitySliderObjectName;
-    familyConfig.includeStrokeWidth = config.includeStrokeWidth;
-    familyConfig.initialStrokeWidth =
-        config.tool == Tool::BrushFilter
-            ? m_styleControls->styleState().brushFilterStyle.strokeWidth
-            : m_styleControls->styleState().rectangleFilterStyle.strokeWidth;
-
-    ScreenshotToolPaletteStyleFamilyHost host;
-    host.registerRowLayout = [this](QBoxLayout* layout) {
-        m_styleControlLayouts.push_back(layout);
-    };
-    host.addGroupSeparator = [this](QBoxLayout* layout) {
-        return addStyleToolbarGroupSeparator(layout);
-    };
-    host.addGroupSpacing = [this](QBoxLayout* layout) {
-        return addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
-    };
-    host.createModeSelector =
-        [this, &modeGroups = m_filterModeGroups](
-            QWidget* parent, const QString& objectName, int initialId,
-            const QVector<ScreenshotToolPaletteStyleModeSelectorOption>& options) {
-            QVector<StyleModeOption> modes;
-            modes.reserve(options.size());
-            for (const ScreenshotToolPaletteStyleModeSelectorOption& option : options) {
-                modes.push_back({option.tooltip, option.icon, static_cast<Tool>(option.id)});
-            }
-            return createStyleModeSelector(parent, objectName, modes, static_cast<Tool>(initialId),
-                                           modeGroups);
-        };
-    host.rowItemSpacing = scaledMetric(STYLE_ITEM_SPACING);
-    const ScreenshotToolPaletteFilterFamilyResult familyResult = m_styleControls->buildFilterFamily(
-        familyConfig, callbacks, m_rectangleStylePanel, host, styleButtonMetrics(m_physicalScale));
-
-    FilterEditor editor;
-    editor.tool = config.tool;
+    const ScreenshotToolPaletteFilterFamilyResult familyResult =
+        m_styleControls->buildFilterFamily(static_cast<int>(tool), callbacks, m_rectangleStylePanel,
+                                           host, styleButtonMetrics(m_physicalScale));
+    FilterEditor& editor = filterEditorForTool(tool);
+    editor.tool = tool;
     editor.controls = familyResult.controls;
     editor.typeSelect = familyResult.typeSelect;
+    editor.fillRegionsSelect = familyResult.fillRegionsSelect;
+    editor.fillRegionsSelect->setEnabled(tool == Tool::AutoFilter && m_autoFilterAvailable);
+    connect(editor.fillRegionsSelect, &adqt::widgets::AdSelect::currentValueChanged,
+            editor.controls,
+            [this, tool, select = editor.fillRegionsSelect](const QVariant& value) {
+                if (!value.isValid())
+                    return;
+                const QString key = value.toString();
+                {
+                    const QSignalBlocker blocker(select);
+                    select->setCurrentValue(QVariant());
+                }
+                if (tool == Tool::AutoFilter && m_autoFilterAvailable)
+                    emit autoFilterCategoryRequested(key);
+            });
     editor.intensityIcon = familyResult.intensityIcon;
     editor.intensitySlider = familyResult.intensitySlider;
     refreshFilterEditorMetrics(editor);
-    return editor;
+    refreshFilterEditorState(editor);
+    registerStyleFamily(editor.controls, {tool});
 }
 
 void ScreenshotToolPalette::createSecondaryToolbarShell() {
@@ -8567,7 +8548,6 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_filterEditor = {};
     m_brushFilterEditor = {};
     m_autoFilterEditor = {};
-    m_fillRegionsSelect = nullptr;
     m_activeStyleControlsWidget = nullptr;
     m_activeStyleTool.reset();
     m_shapeStyleGroupSeparator = nullptr;
@@ -8644,9 +8624,6 @@ void ScreenshotToolPalette::clearSecondaryResourceBindings() {
     m_spotlightStyleControlsWidget = nullptr;
     m_textStyleControlsWidget = nullptr;
     m_sequenceNumberStyleControlsWidget = nullptr;
-    m_filterStyleControlsWidget = nullptr;
-    m_autoFilterStyleControlsWidget = nullptr;
-    m_brushFilterStyleControlsWidget = nullptr;
     m_eraserStyleControlsWidget = nullptr;
     m_brushEraserStyleControlsWidget = nullptr;
     m_watermarkStyleControlsWidget = nullptr;
@@ -8928,8 +8905,6 @@ bool ScreenshotToolPalette::evictStyleToolbarContentsExcept(QWidget* retainedCon
     clearRemoved(m_spotlightStyleControlsWidget);
     clearRemoved(m_textStyleControlsWidget);
     clearRemoved(m_sequenceNumberStyleControlsWidget);
-    clearRemoved(m_filterStyleControlsWidget);
-    clearRemoved(m_brushFilterStyleControlsWidget);
     clearRemoved(m_eraserStyleControlsWidget);
     clearRemoved(m_brushEraserStyleControlsWidget);
     clearRemoved(m_watermarkStyleControlsWidget);
@@ -8941,9 +8916,7 @@ bool ScreenshotToolPalette::evictStyleToolbarContentsExcept(QWidget* retainedCon
     }
     if (removedRows.contains(m_autoFilterEditor.controls)) {
         m_autoFilterEditor = {};
-        m_fillRegionsSelect = nullptr;
     }
-    clearRemoved(m_autoFilterStyleControlsWidget);
     // The pre-activation eviction retains no row. Both row pointers are then null,
     // which must not be mistaken for retaining Spotlight's controls.
     if (retainedControls == nullptr || retainedControls != m_spotlightStyleControlsWidget) {
@@ -10516,9 +10489,6 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
         host.addGroupSpacing = [this](QBoxLayout* layout) {
             return addStyleToolbarSpacing(layout, STYLE_GROUP_SPACING);
         };
-        host.insertGroupSpacing = [this](QBoxLayout* layout, int index) {
-            insertStyleToolbarSpacing(layout, index, STYLE_GROUP_SPACING);
-        };
         host.createSeparator = [this](QWidget* parent, const QString& objectName) {
             QFrame* separator = createStyleToolbarSeparator(parent);
             separator->setObjectName(objectName);
@@ -10623,21 +10593,14 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
         registerStyleFamily(m_arrowStyleControlsWidget, {Tool::Arrow});
         return;
     }
-    if ((tool == Tool::RectangleHighlight && m_highlightStyleControlsWidget == nullptr) ||
-        (tool == Tool::BrushHighlight && m_brushHighlightStyleControlsWidget == nullptr)) {
-        SNOW_SHOT_TOOLBAR_PERF_SCOPE("palette.create_style_family.highlight");
-        const ScreenshotToolPaletteHighlightFamilyResult result =
-            m_styleControls->buildHighlightFamily(static_cast<int>(tool), m_rectangleStylePanel,
-                                                  makeHost(m_highlightModeGroups),
-                                                  styleButtonMetrics(m_physicalScale));
-        if (result.rectangleControls != nullptr) {
-            m_highlightStyleControlsWidget = result.rectangleControls;
-            registerStyleFamily(m_highlightStyleControlsWidget, {Tool::RectangleHighlight});
-        }
-        if (result.penControls != nullptr) {
-            m_brushHighlightStyleControlsWidget = result.penControls;
-            registerStyleFamily(m_brushHighlightStyleControlsWidget, {Tool::BrushHighlight});
-        }
+    if ((tool == Tool::RectangleHighlight || tool == Tool::BrushHighlight) &&
+        styleControlsForTool(tool) == nullptr) {
+        auto& controls = tool == Tool::RectangleHighlight ? m_highlightStyleControlsWidget
+                                                          : m_brushHighlightStyleControlsWidget;
+        controls = m_styleControls->buildHighlightFamily(
+            static_cast<int>(tool), m_rectangleStylePanel, makeHost(m_highlightModeGroups),
+            styleButtonMetrics(m_physicalScale));
+        registerStyleFamily(controls, {tool});
         return;
     }
     if (tool == Tool::Spotlight && m_spotlightStyleControlsWidget == nullptr) {
@@ -10690,83 +10653,10 @@ void ScreenshotToolPalette::createStyleFamily(Tool tool) {
         registerStyleFamily(m_sequenceNumberStyleControlsWidget, {Tool::SequenceNumber});
         return;
     }
-    if (tool == Tool::AutoFilter && m_autoFilterStyleControlsWidget == nullptr) {
-        m_autoFilterEditor = createFilterEditor(
-            {Tool::AutoFilter, QStringLiteral("screenshotAutoFilterStyleControls"),
-             QStringLiteral("screenshotAutoFilterTypeSelect"),
-             QStringLiteral("screenshotAutoFilterIntensityIcon"),
-             QStringLiteral("screenshotAutoFilterIntensitySlider"), false});
-        m_autoFilterStyleControlsWidget = m_autoFilterEditor.controls;
-        auto* layout = static_cast<QHBoxLayout*>(m_autoFilterStyleControlsWidget->layout());
-        layout->addWidget(createStyleToolbarSeparator(m_autoFilterStyleControlsWidget));
-        ScreenshotToolPaletteSelectEditorConfig config;
-        config.objectName = QStringLiteral("screenshotFillRegionsSelect");
-        config.placeholder = QStringLiteral("Fill regions");
-        config.accessibleName = QStringLiteral("Fill regions");
-        config.tooltip = QStringLiteral("Fill regions");
-        m_fillRegionsSelect =
-            createScreenshotToolPaletteSelectEditor(m_autoFilterStyleControlsWidget, config,
-                                                    styleButtonMetrics(m_physicalScale))
-                .select;
-        auto* model = new QStandardItemModel(m_fillRegionsSelect);
-        const char* keys[] = {"text", "text_in_box", "image",     "avatar",
-                              "icon", "message_box", "text_block"};
-        const char* labels[] = {QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text"),
-                                QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text in box"),
-                                QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Image"),
-                                QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Avatar"),
-                                QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Icon"),
-                                QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Message box"),
-                                QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Text block")};
-        for (int i = 0; i < 7; ++i) {
-            const ScreenshotToolPaletteTranslationText text(labels[i]);
-            auto* item = new QStandardItem(text.translated());
-            setScreenshotToolPaletteItemTranslationSource(item, text);
-            item->setData(QString::fromLatin1(keys[i]), adqt::widgets::AdSelect::DefaultValueRole);
-            model->appendRow(item);
-        }
-        m_fillRegionsSelect->setModel(model);
-        m_fillRegionsSelect->setEnabled(m_autoFilterAvailable);
-        layout->addWidget(m_fillRegionsSelect);
-        connect(m_fillRegionsSelect, &adqt::widgets::AdSelect::currentValueChanged,
-                m_autoFilterStyleControlsWidget, [this](const QVariant& value) {
-                    if (!value.isValid()) {
-                        return;
-                    }
-                    if (m_autoFilterAvailable) {
-                        emit autoFilterCategoryRequested(value.toString());
-                    }
-                    if (m_fillRegionsSelect) {
-                        const QSignalBlocker blocker(m_fillRegionsSelect);
-                        m_fillRegionsSelect->setCurrentValue(QVariant());
-                    }
-                });
-        refreshFilterEditorState(m_autoFilterEditor, false);
-        registerStyleFamily(m_autoFilterStyleControlsWidget, {Tool::AutoFilter});
-        return;
-    }
-    if (tool == Tool::RectangleFilter && m_filterStyleControlsWidget == nullptr) {
+    if ((tool == Tool::AutoFilter || tool == Tool::RectangleFilter || tool == Tool::BrushFilter) &&
+        styleControlsForTool(tool) == nullptr) {
         SNOW_SHOT_TOOLBAR_PERF_SCOPE("palette.create_style_family.filter");
-        m_filterEditor = createFilterEditor(
-            {Tool::RectangleFilter, QStringLiteral("screenshotFilterStyleControls"),
-             QStringLiteral("screenshotFilterTypeSelect"),
-             QStringLiteral("screenshotFilterIntensityIcon"),
-             QStringLiteral("screenshotFilterIntensitySlider"), false});
-        m_filterStyleControlsWidget = m_filterEditor.controls;
-        refreshFilterEditorState(m_filterEditor, false);
-        registerStyleFamily(m_filterStyleControlsWidget, {Tool::RectangleFilter});
-        return;
-    }
-    if (tool == Tool::BrushFilter && m_brushFilterStyleControlsWidget == nullptr) {
-        SNOW_SHOT_TOOLBAR_PERF_SCOPE("palette.create_style_family.filter");
-        m_brushFilterEditor = createFilterEditor(
-            {Tool::BrushFilter, QStringLiteral("screenshotPenFilterStyleControls"),
-             QStringLiteral("screenshotPenFilterTypeSelect"),
-             QStringLiteral("screenshotPenFilterIntensityIcon"),
-             QStringLiteral("screenshotPenFilterIntensitySlider"), true});
-        m_brushFilterStyleControlsWidget = m_brushFilterEditor.controls;
-        refreshFilterEditorState(m_brushFilterEditor, true);
-        registerStyleFamily(m_brushFilterStyleControlsWidget, {Tool::BrushFilter});
+        createFilterEditor(tool, makeHost(m_filterModeGroups));
         return;
     }
     if (tool == Tool::Watermark && m_watermarkStyleControlsWidget == nullptr) {
@@ -11233,14 +11123,15 @@ bool ScreenshotToolPalette::setStyleControlsActive(Tool tool) {
         m_rectangleStyleLayout->invalidate();
     }
     applyCumulativeStyleLayoutMetrics(m_activeStyleControlsWidget);
-    // The cumulative row sizing pass may round nested slider widths up or down
-    // to fit the row. Reapply the compact editor metrics so filter and
-    // spotlight sliders retain their explicit, shared width at every scale.
-    if (m_activeStyleControlsWidget == m_filterStyleControlsWidget) {
-        refreshFilterEditorMetrics(m_filterEditor);
-    } else if (m_activeStyleControlsWidget == m_brushFilterStyleControlsWidget) {
-        refreshFilterEditorMetrics(m_brushFilterEditor);
-    } else if (m_activeStyleControlsWidget == m_spotlightStyleControlsWidget) {
+    for (auto* editor : {&m_filterEditor, &m_brushFilterEditor, &m_autoFilterEditor}) {
+        if (editor->controls && m_activeStyleControlsWidget == editor->controls) {
+            // Preserve cumulative rounding for the selects and size only the nested slider.
+            refreshFilterIntensityMetrics(*editor);
+            // A prewarmed row may have been parked when the defaults changed.
+            updateBrushFilterStrokeWidthControls();
+        }
+    }
+    if (m_activeStyleControlsWidget == m_spotlightStyleControlsWidget) {
         ScreenshotToolPaletteSliderEditor spotlightEditor;
         spotlightEditor.icon = m_spotlightOpacityIcon;
         spotlightEditor.slider = m_spotlightOpacitySlider;
@@ -11698,8 +11589,8 @@ ScreenshotToolbarPlacementSnapshot ScreenshotToolPalette::buildPlacementSnapshot
 
 void ScreenshotToolPalette::setAutoFilterAvailable(bool available) {
     m_autoFilterAvailable = available;
-    if (m_fillRegionsSelect) {
-        m_fillRegionsSelect->setEnabled(available);
+    if (m_autoFilterEditor.fillRegionsSelect) {
+        m_autoFilterEditor.fillRegionsSelect->setEnabled(available);
     }
 }
 

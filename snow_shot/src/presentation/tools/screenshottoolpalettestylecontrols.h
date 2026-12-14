@@ -103,7 +103,6 @@ struct ScreenshotToolPaletteStyleControlCallbacks {
     std::function<void()> sequenceNumberCreateTextRequested;
     std::function<bool(const SnowCanvasWatermarkEdit& edit)> watermarkConfigChanged;
     std::function<void(const SnowCanvasWatermarkConfig& config)> watermarkPreviewChanged;
-    std::function<void()> visibleContentChanged;
     std::function<void(adqt::widgets::AdColorPicker* picker)> canvasColorSamplingRequested;
     std::function<QWidget*()> watermarkTemplateModalOwnerWindow;
     std::function<void(const SnowCanvasMagnifierStyle& style, quint32 properties)>
@@ -134,8 +133,6 @@ struct ScreenshotToolPaletteStyleFamilyHost {
     std::function<void(QBoxLayout* layout)> addItemSpacing;
     // Single group-spacing spacer (flanks of the named shape separator).
     std::function<QSpacerItem*(QBoxLayout* layout)> addGroupSpacing;
-    // Group-spacing spacer inserted at a layout index (mode-selector rows).
-    std::function<void(QBoxLayout* layout, int index)> insertGroupSpacing;
     std::function<QFrame*(QWidget* parent, const QString& objectName)> createSeparator;
     std::function<QWidget*(QWidget* parent, const QString& objectName, int initialId,
                            const QVector<ScreenshotToolPaletteStyleModeSelectorOption>& options)>
@@ -151,11 +148,6 @@ struct ScreenshotToolPaletteShapeFamilyResult {
     QSpacerItem* shapeGroupSeparatorTrailingSpacing = nullptr;
 };
 
-struct ScreenshotToolPaletteHighlightFamilyResult {
-    QWidget* rectangleControls = nullptr;
-    QWidget* penControls = nullptr;
-};
-
 // Behavior hooks for the spotlight row; the palette keeps spotlight config
 // emission and replay suppression.
 struct ScreenshotToolPaletteSpotlightCallbacks {
@@ -167,6 +159,7 @@ struct ScreenshotToolPaletteSpotlightCallbacks {
 struct ScreenshotToolPaletteFilterFamilyResult {
     QWidget* controls = nullptr;
     adqt::widgets::AdSelect* typeSelect = nullptr;
+    adqt::widgets::AdSelect* fillRegionsSelect = nullptr;
     QLabel* intensityIcon = nullptr;
     adqt::widgets::AdSlider* intensitySlider = nullptr;
 };
@@ -178,16 +171,6 @@ struct ScreenshotToolPaletteFilterCallbacks {
     std::function<void(double strength)> setStrength;
     std::function<void()> cycleStrokeWidth;
     std::function<void(double strokeWidth)> setStrokeWidth;
-};
-
-struct ScreenshotToolPaletteFilterFamilyConfig {
-    bool allowSmartErase = true;
-    QString controlsObjectName;
-    QString typeSelectObjectName;
-    QString intensityIconObjectName;
-    QString intensitySliderObjectName;
-    bool includeStrokeWidth = false;
-    double initialStrokeWidth = 0.0;
 };
 
 struct ScreenshotToolPaletteStyleReconcileStats {
@@ -247,9 +230,9 @@ class ScreenshotToolPaletteStyleControls final {
     [[nodiscard]] QWidget* buildBracketFamily(QWidget* panel,
                                               const ScreenshotToolPaletteStyleFamilyHost& host,
                                               const ScreenshotToolPaletteButtonMetrics& metrics);
-    [[nodiscard]] ScreenshotToolPaletteHighlightFamilyResult
-    buildHighlightFamily(int tool, QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
-                         const ScreenshotToolPaletteButtonMetrics& metrics);
+    [[nodiscard]] QWidget* buildHighlightFamily(int tool, QWidget* panel,
+                                                const ScreenshotToolPaletteStyleFamilyHost& host,
+                                                const ScreenshotToolPaletteButtonMetrics& metrics);
     [[nodiscard]] QWidget*
     buildSpotlightFamily(QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
                          const ScreenshotToolPaletteSpotlightCallbacks& spotlightCallbacks,
@@ -269,9 +252,8 @@ class ScreenshotToolPaletteStyleControls final {
                                              const std::function<void()>& cycleWidth,
                                              const ScreenshotToolPaletteButtonMetrics& metrics);
     [[nodiscard]] ScreenshotToolPaletteFilterFamilyResult
-    buildFilterFamily(const ScreenshotToolPaletteFilterFamilyConfig& config,
-                      const ScreenshotToolPaletteFilterCallbacks& callbacks, QWidget* panel,
-                      const ScreenshotToolPaletteStyleFamilyHost& host,
+    buildFilterFamily(int tool, const ScreenshotToolPaletteFilterCallbacks& callbacks,
+                      QWidget* panel, const ScreenshotToolPaletteStyleFamilyHost& host,
                       const ScreenshotToolPaletteButtonMetrics& metrics);
 
     void reset();
@@ -559,6 +541,12 @@ class ScreenshotToolPaletteStyleControls final {
                        bool speechBubble = false);
     void updateSpotlightShapeControls();
     void setSpotlightShape(SnowCanvasRectangleShape shape);
+    void buildBrushWidthEditor(std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor>& editor,
+                               QWidget* controls,
+                               const ScreenshotToolPaletteNumericPresetEditorConfig& config,
+                               double width, bool enabled, const std::function<void()>& cycleWidth,
+                               const std::function<void(double)>& setWidth,
+                               const ScreenshotToolPaletteButtonMetrics& metrics);
     void buildCornerRadiusEditor(QWidget* controls, int radius,
                                  const ScreenshotToolPaletteStyleFamilyHost& host,
                                  const ScreenshotToolPaletteButtonMetrics& metrics);
@@ -652,7 +640,6 @@ class ScreenshotToolPaletteStyleControls final {
     std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor> m_angleWidthEditor;
     std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor> m_bracketWidthEditor;
     std::unique_ptr<ScreenshotToolPaletteNumericPresetEditor> m_symbolSizeEditor;
-    QPointer<QFrame> m_symbolSizeSeparator;
     QPointer<adqt::widgets::AdRadioButtonGroup> m_angleTypeGroup;
     QPointer<adqt::widgets::AdRadioButtonGroup> m_angleUnitGroup;
     ScreenshotToolPaletteSelectEditor m_angleDecimalsEditor;
