@@ -598,8 +598,16 @@
             <translation>Удалить выбранные элементы</translation>
         </message>
         <message>
+            <source>Draw from center</source>
+            <translation>Рисовать от центра</translation>
+        </message>
+        <message>
             <source>Draw straight line</source>
             <translation>Нарисовать прямую линию</translation>
+        </message>
+        <message>
+            <source>Duplicate latest region</source>
+            <translation>Дублировать последнюю область</translation>
         </message>
         <message>
             <source>Endpoint snapping</source>
@@ -624,10 +632,6 @@
         <message>
             <source>Scale from center</source>
             <translation>Масштабирование от центра</translation>
-        </message>
-        <message>
-            <source>Selection aspect ratio snap</source>
-            <translation>Привязка к пропорциям выделения</translation>
         </message>
         <message>
             <source>Switch color format</source>

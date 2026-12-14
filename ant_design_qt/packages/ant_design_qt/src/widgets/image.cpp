@@ -737,6 +737,10 @@ struct PreviewDialogEntry {
 };
 
 class ImagePreviewDialog final : public QWidget {
+  Q_DECLARE_TR_FUNCTIONS(adqt::widgets::ImagePreviewDialog)
+
+  enum class PreviewStatus { Loading, Unavailable, Failed };
+
  public:
   class RoundedBackgroundWidget final : public QWidget {
    public:
@@ -1273,7 +1277,6 @@ class ImagePreviewDialog final : public QWidget {
     closeButton_ = new OverlayIconButton(container_);
     closeButton_->setObjectName(QStringLiteral("ad-image-preview-close"));
     closeButton_->setCursor(Qt::PointingHandCursor);
-    closeButton_->setToolTip(tr("Close"));
     closeButtonSpec_.button = closeButton_;
     closeButtonSpec_.token = outlined_icons::Close();
     connect(closeButton_, &QToolButton::clicked, this, [this]() { close(); });
@@ -1281,7 +1284,6 @@ class ImagePreviewDialog final : public QWidget {
     prevButton_ = new OverlayIconButton(container_);
     prevButton_->setObjectName(QStringLiteral("ad-image-preview-prev"));
     prevButton_->setCursor(Qt::PointingHandCursor);
-    prevButton_->setToolTip(tr("Previous"));
     prevButtonSpec_.button = prevButton_;
     prevButtonSpec_.token = outlined_icons::Left();
     connect(prevButton_, &QToolButton::clicked, this, [this]() { activate(-1); });
@@ -1289,7 +1291,6 @@ class ImagePreviewDialog final : public QWidget {
     nextButton_ = new OverlayIconButton(container_);
     nextButton_->setObjectName(QStringLiteral("ad-image-preview-next"));
     nextButton_->setCursor(Qt::PointingHandCursor);
-    nextButton_->setToolTip(tr("Next"));
     nextButtonSpec_.button = nextButton_;
     nextButtonSpec_.token = outlined_icons::Right();
     connect(nextButton_, &QToolButton::clicked, this, [this]() { activate(1); });
@@ -1307,7 +1308,7 @@ class ImagePreviewDialog final : public QWidget {
     imageStack_->setContentsMargins(0, 0, 0, 0);
     imageStack_->setStackingMode(QStackedLayout::StackOne);
 
-    loadingLabel_ = new QLabel(tr("Loading image..."), bodyHost_);
+    loadingLabel_ = new QLabel(bodyHost_);
     loadingLabel_->setObjectName(QStringLiteral("ad-image-preview-loading"));
     loadingLabel_->setAlignment(Qt::AlignCenter);
     loadingLabel_->setAttribute(Qt::WA_TransparentForMouseEvents, true);
@@ -1345,10 +1346,9 @@ class ImagePreviewDialog final : public QWidget {
     actionsLayout_->setSpacing(12);
 
     auto createAction = [this](const adqt::icons::IconRef& token, qreal rotationDegrees,
-                               const QString& tooltip, const std::function<void()>& fn) {
+                               const std::function<void()>& fn) {
       auto* button = new OverlayIconButton(actions_);
       button->setCursor(Qt::PointingHandCursor);
-      button->setToolTip(tooltip);
       actionIconSpecs_.append(ButtonIconSpec{button, token, rotationDegrees});
       connect(button, &QToolButton::clicked, this, [fn]() {
         if (fn) {
@@ -1360,27 +1360,23 @@ class ImagePreviewDialog final : public QWidget {
       return button;
     };
 
-    flipYButton_ =
-        createAction(outlined_icons::Swap(), 90.0, tr("Flip vertical"), [this]() { flipY(); });
+    flipYButton_ = createAction(outlined_icons::Swap(), 90.0, [this]() { flipY(); });
     flipYButton_->setObjectName(QStringLiteral("ad-image-preview-flip-y"));
-    flipXButton_ =
-        createAction(outlined_icons::Swap(), 0.0, tr("Flip horizontal"), [this]() { flipX(); });
+    flipXButton_ = createAction(outlined_icons::Swap(), 0.0, [this]() { flipX(); });
     flipXButton_->setObjectName(QStringLiteral("ad-image-preview-flip-x"));
-    rotateLeftButton_ = createAction(outlined_icons::RotateLeft(), 0.0, tr("Rotate left"),
-                                     [this]() { rotateLeft(); });
+    rotateLeftButton_ = createAction(outlined_icons::RotateLeft(), 0.0, [this]() { rotateLeft(); });
     rotateLeftButton_->setObjectName(QStringLiteral("ad-image-preview-rotate-left"));
-    rotateRightButton_ = createAction(outlined_icons::RotateRight(), 0.0, tr("Rotate right"),
-                                      [this]() { rotateRight(); });
+    rotateRightButton_ =
+        createAction(outlined_icons::RotateRight(), 0.0, [this]() { rotateRight(); });
     rotateRightButton_->setObjectName(QStringLiteral("ad-image-preview-rotate-right"));
-    zoomOutButton_ =
-        createAction(outlined_icons::ZoomOut(), 0.0, tr("Zoom out"), [this]() { zoomOut(); });
+    zoomOutButton_ = createAction(outlined_icons::ZoomOut(), 0.0, [this]() { zoomOut(); });
     zoomOutButton_->setObjectName(QStringLiteral("ad-image-preview-zoom-out"));
-    zoomInButton_ =
-        createAction(outlined_icons::ZoomIn(), 0.0, tr("Zoom in"), [this]() { zoomIn(); });
+    zoomInButton_ = createAction(outlined_icons::ZoomIn(), 0.0, [this]() { zoomIn(); });
     zoomInButton_->setObjectName(QStringLiteral("ad-image-preview-zoom-in"));
 
     footerLayout_->addWidget(actions_, 0, Qt::AlignHCenter);
 
+    retranslateUi();
     applyVisualStyle();
     updateOverlayLayout();
   }
@@ -1407,8 +1403,7 @@ class ImagePreviewDialog final : public QWidget {
     if (nextRow < 0) {
       currentRow_ = -1;
       imageCanvas_->clearImage();
-      imageStack_->setCurrentWidget(loadingLabel_);
-      loadingLabel_->setText(tr("No preview available"));
+      showStatus(PreviewStatus::Unavailable);
       updateControls();
       return;
     }
@@ -1423,8 +1418,7 @@ class ImagePreviewDialog final : public QWidget {
       currentRow_ = -1;
       loadedImage_ = QImage();
       imageCanvas_->clearImage();
-      imageStack_->setCurrentWidget(loadingLabel_);
-      loadingLabel_->setText(tr("No preview available"));
+      showStatus(PreviewStatus::Unavailable);
       updateControls();
       if (emitChange && previous != currentRow_ && currentRowChanged) {
         currentRowChanged(currentRow_);
@@ -1554,6 +1548,13 @@ class ImagePreviewDialog final : public QWidget {
   }
 
  protected:
+  void changeEvent(QEvent* event) override {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::LanguageChange) {
+      retranslateUi();
+    }
+  }
+
   bool eventFilter(QObject* watched, QEvent* event) override {
     if (watched == maskLayer_ && event && event->type() == QEvent::MouseButtonPress) {
       close();
@@ -1654,6 +1655,39 @@ class ImagePreviewDialog final : public QWidget {
   }
 
  private:
+  void retranslateUi() {
+    closeButton_->setToolTip(tr("Close"));
+    prevButton_->setToolTip(tr("Previous"));
+    nextButton_->setToolTip(tr("Next"));
+    flipYButton_->setToolTip(tr("Flip vertical"));
+    flipXButton_->setToolTip(tr("Flip horizontal"));
+    rotateLeftButton_->setToolTip(tr("Rotate left"));
+    rotateRightButton_->setToolTip(tr("Rotate right"));
+    zoomOutButton_->setToolTip(tr("Zoom out"));
+    zoomInButton_->setToolTip(tr("Zoom in"));
+    updateStatusText();
+  }
+
+  void showStatus(PreviewStatus status) {
+    status_ = status;
+    updateStatusText();
+    imageStack_->setCurrentWidget(loadingLabel_);
+  }
+
+  void updateStatusText() {
+    switch (status_) {
+      case PreviewStatus::Loading:
+        loadingLabel_->setText(tr("Loading image..."));
+        break;
+      case PreviewStatus::Unavailable:
+        loadingLabel_->setText(tr("No preview available"));
+        break;
+      case PreviewStatus::Failed:
+        loadingLabel_->setText(tr("Failed to load image"));
+        break;
+    }
+  }
+
   static adqt::icons::IconRef withPrimaryColor(adqt::icons::IconRef token, const QColor& color) {
     if (!token.isValid() || !color.isValid()) {
       return token;
@@ -1803,8 +1837,7 @@ class ImagePreviewDialog final : public QWidget {
     if (currentRow_ < 0 || currentRow_ >= entries_.size()) {
       loadedImage_ = QImage();
       imageCanvas_->clearImage();
-      imageStack_->setCurrentWidget(loadingLabel_);
-      loadingLabel_->setText(tr("No preview available"));
+      showStatus(PreviewStatus::Unavailable);
       updateControls();
       return;
     }
@@ -1813,8 +1846,7 @@ class ImagePreviewDialog final : public QWidget {
     if (!entry.item.isValid()) {
       loadedImage_ = QImage();
       imageCanvas_->clearImage();
-      imageStack_->setCurrentWidget(loadingLabel_);
-      loadingLabel_->setText(tr("No preview available"));
+      showStatus(PreviewStatus::Unavailable);
       if (currentItemChanged) {
         currentItemChanged(currentRow_, totalCount(), entry.item, QSize());
       }
@@ -1824,8 +1856,7 @@ class ImagePreviewDialog final : public QWidget {
 
     const int token = ++loadToken_;
     const AdImageItem item = entry.item;
-    imageStack_->setCurrentWidget(loadingLabel_);
-    loadingLabel_->setText(tr("Loading image..."));
+    showStatus(PreviewStatus::Loading);
 
     AdImageReply* reply =
         resolvedImageLoader(entry.loader.data())->load(item.source, AdImageLoadOptions{}, this);
@@ -1848,8 +1879,7 @@ class ImagePreviewDialog final : public QWidget {
       if (!ok) {
         loadedImage_ = QImage();
         imageCanvas_->clearImage();
-        loadingLabel_->setText(tr("Failed to load image"));
-        imageStack_->setCurrentWidget(loadingLabel_);
+        showStatus(PreviewStatus::Failed);
         if (currentItemChanged) {
           currentItemChanged(currentRow_, totalCount(), item, QSize());
         }
@@ -2102,6 +2132,7 @@ class ImagePreviewDialog final : public QWidget {
   QWidget* bodyHost_ = nullptr;
   QLabel* countLabel_ = nullptr;
   QLabel* loadingLabel_ = nullptr;
+  PreviewStatus status_ = PreviewStatus::Loading;
   ImagePreviewCanvas* imageCanvas_ = nullptr;
   QStackedLayout* imageStack_ = nullptr;
   QWidget* footer_ = nullptr;
@@ -3189,12 +3220,14 @@ void AdImage::changeEvent(QEvent* event) {
   }
 
   switch (event->type()) {
+    case QEvent::LanguageChange:
+      updateAccessibleText();
+      [[fallthrough]];
     case QEvent::FontChange:
     case QEvent::ApplicationFontChange:
     case QEvent::PaletteChange:
     case QEvent::ApplicationPaletteChange:
     case QEvent::StyleChange:
-    case QEvent::LanguageChange:
       if (previewText_.trimmed().isEmpty()) {
         emit previewTextChanged(previewText());
       }

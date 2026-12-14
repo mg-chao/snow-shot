@@ -598,8 +598,16 @@
             <translation>Delete selected elements</translation>
         </message>
         <message>
+            <source>Draw from center</source>
+            <translation>Draw from center</translation>
+        </message>
+        <message>
             <source>Draw straight line</source>
             <translation>Draw straight line</translation>
+        </message>
+        <message>
+            <source>Duplicate latest region</source>
+            <translation>Duplicate latest region</translation>
         </message>
         <message>
             <source>Endpoint snapping</source>
@@ -624,10 +632,6 @@
         <message>
             <source>Scale from center</source>
             <translation>Scale from center</translation>
-        </message>
-        <message>
-            <source>Selection aspect ratio snap</source>
-            <translation>Selection aspect ratio snap</translation>
         </message>
         <message>
             <source>Switch color format</source>

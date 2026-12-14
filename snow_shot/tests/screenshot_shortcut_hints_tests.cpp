@@ -4,6 +4,7 @@
 #include <QKeySequence>
 #include <QStringList>
 
+#include <algorithm>
 #include <initializer_list>
 
 namespace {
@@ -65,8 +66,9 @@ void enterHintsUseApplicationLabels() {
     for (const auto* alias : {"Return", "Enter", "Num+Return", "Num+Enter"}) {
         const snow_shot::shortcuts::ShortcutBindingMap configured{
             {QStringLiteral("next_selection_type"), {QString::fromLatin1(alias)}}};
-        const auto row = screenshotConfiguredShortcutHintRow(
-            configured, QStringLiteral("next_selection_type"), "Switch region type");
+        const auto row =
+            screenshotConfiguredShortcutHintRow(configured, QStringLiteral("next_selection_type"),
+                                                QStringLiteral("Switch region type"));
         require(row.shortcut == QStringLiteral("Enter"),
                 "configured application hints must show both Enter keys uniformly");
     }
@@ -188,7 +190,7 @@ void toolMatrixMatchesRequestedVisibility() {
         hintLines(ScreenshotActiveTool::RectangleEraser) ==
                 QStringList{
                     modifierLine(QStringLiteral("Maintain aspect ratio"), Qt::ShiftModifier),
-                    QStringLiteral("Draw from center: Alt")} &&
+                    modifierLine(QStringLiteral("Draw from center"), Qt::AltModifier)} &&
             hintLines(ScreenshotActiveTool::BrushEraser) ==
                 QStringList{modifierLine(QStringLiteral("Draw straight line"), Qt::ShiftModifier)},
         "immutable erasers show only their creation modifiers");
