@@ -1,6 +1,7 @@
 //! Deterministic encoder capacity and decoded-quality experiment.
-//! Arguments: output.mp4 clip-seconds threads hardware(0/1) codec(h264/h265) quality(0..100) scene(ui/gradient) profile(live/offline) [preset].
-//! The preset selects software effort or raises hardware effort in the offline profile.
+//! Arguments: output.mp4 clip-seconds threads hardware(0/1) codec(h264/h265) quality(0..100) scene(ui/gradient) profile(live/offline) [base-preset] [export-preset].
+//! The base preset selects effort in either profile. Only an explicit offline export
+//! preset enables compact encoding. Defaults are veryfast and disabled.
 //! Release only.
 //! Encodes a fixed frame count so file size and quality are comparable across runs.
 use ffmpeg_next as ffmpeg;
@@ -109,6 +110,27 @@ fn quality(path: &Path, scene: Scene) -> Result<(usize, f64), Box<dyn std::error
     ))
 }
 
+fn presets(
+    offline: bool,
+    base: Option<&str>,
+    export: Option<&str>,
+) -> Result<(VideoEncodingSpeed, Option<VideoEncodingSpeed>), &'static str> {
+    use VideoEncodingSpeed::*;
+    let parse = |name| {
+        [UltraFast, VeryFast, Medium, VerySlow, Placebo]
+            .into_iter()
+            .find(|speed| speed.as_x264_preset() == name)
+            .ok_or("unknown recording preset")
+    };
+    let base = parse(base.unwrap_or("veryfast"))?;
+    let export = match export {
+        None | Some("disabled") => None,
+        Some(name) if offline => Some(parse(name)?),
+        Some(_) => return Err("an export preset requires the offline profile"),
+    };
+    Ok((base, export))
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) {
         return Err("use the performance Release build".into());
@@ -138,21 +160,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "offline" => true,
         _ => return Err("profile must be live or offline".into()),
     };
-    let requested_preset = args
-        .get(9)
-        .map(|requested| {
-            [
-                VideoEncodingSpeed::UltraFast,
-                VideoEncodingSpeed::VeryFast,
-                VideoEncodingSpeed::Medium,
-                VideoEncodingSpeed::VerySlow,
-                VideoEncodingSpeed::Placebo,
-            ]
-            .into_iter()
-            .find(|speed| speed.as_x264_preset() == requested)
-            .ok_or("unknown recording preset")
-        })
-        .transpose()?;
+    let (base, export) = presets(
+        offline,
+        args.get(9).map(String::as_str),
+        args.get(10).map(String::as_str),
+    )?;
     let builder = StreamingEncoder::builder(StreamingEncoderConfig {
         loop_animated_images: true,
         output_path: path.clone(),
@@ -170,13 +182,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         software_h264_priority: SoftwareH264Priority::X264First,
         video: VideoEncodeConfig {
             quality: requested_quality,
-            speed: requested_preset.unwrap_or(VideoEncodingSpeed::VeryFast),
+            speed: base,
         },
         encode_threads: threads,
         audio: Vec::new(),
     });
     let mut encoder = if offline {
-        builder.offline_output_with_preset(requested_preset)
+        builder.offline_output_with_preset(export)
     } else {
         builder
     }
@@ -219,8 +231,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|(count, psnr)| (count.to_string(), psnr.to_string()))
         .unwrap_or_else(|| ("unavailable".into(), "unavailable".into()));
     let bytes = std::fs::metadata(&path)?.len();
+    let base = base.as_x264_preset();
+    let export = export.map_or("disabled", VideoEncodingSpeed::as_x264_preset);
     let csv = format!(
-        "scene,codec,quality,threads,hardware_requested,hardware_used,encoder,frames,decoded,seconds,fps,setup_ms,finish_ms,p50_ms,p95_ms,psnr_db,bytes,offline\n{scene:?},{codec:?},{requested_quality},{threads},{hardware},{},{},{index},{decoded},{measured},{},{setup_ms},{finish_ms},{},{},{psnr},{bytes},{offline}\n",
+        "scene,codec,quality,threads,hardware_requested,hardware_used,encoder,frames,decoded,seconds,fps,setup_ms,finish_ms,p50_ms,p95_ms,psnr_db,bytes,offline,base_preset,export_preset\n{scene:?},{codec:?},{requested_quality},{threads},{hardware},{},{},{index},{decoded},{measured},{},{setup_ms},{finish_ms},{},{},{psnr},{bytes},{offline},{base},{export}\n",
         report.used_hardware_video_encoder,
         report.video_encoder,
         index as f64 / measured,
@@ -233,4 +247,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(decoded_count as u64, index);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use VideoEncodingSpeed::*;
+
+    #[test]
+    fn base_preset_is_independent_of_compact_export() {
+        for offline in [false, true] {
+            assert_eq!(presets(offline, None, None), Ok((VeryFast, None)));
+            assert_eq!(
+                presets(offline, Some("veryslow"), None),
+                Ok((VerySlow, None))
+            );
+        }
+        assert_eq!(
+            presets(true, Some("medium"), Some("placebo")),
+            Ok((Medium, Some(Placebo)))
+        );
+        assert!(presets(false, None, Some("placebo")).is_err());
+        assert!(presets(true, None, Some("unknown")).is_err());
+    }
 }

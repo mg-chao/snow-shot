@@ -1,6 +1,6 @@
 use super::ClipSource;
 use crate::error::{RecordingExportError, Result};
-use crate::presets::AppliedPreset;
+use crate::presets::{AppliedPreset, PresetRequest};
 use crate::{ExportExecutionMode, ExportFormat, StreamingAudioConfig, StreamingEncoderConfig};
 use snow_recording_model::{
     AudioSampleTiming, PlaybackSpeed, RetimedFrameTiming, TrimRange, VideoCodec, VideoEncodeConfig,
@@ -48,6 +48,7 @@ pub enum ClipExportPreset {
     #[default]
     Inherit,
     Disabled,
+    /// Request compact MP4 output. Separate copies may trade some quality for size.
     HigherEffort(VideoEncodingSpeed),
 }
 
@@ -147,40 +148,8 @@ pub struct ClipExportArtifact {
 
 impl ClipExportArtifact {
     pub fn matches(&self, request: &ClipExportPlan) -> bool {
-        if self.plan.same_output(request) {
-            return true;
-        }
-        match (&self.plan.action, &request.action, &self.applied_preset) {
-            (
-                ClipExportAction::Render { preset: Some(_) },
-                ClipExportAction::Render {
-                    preset: Some(preset),
-                },
-                Some(applied),
-            ) => {
-                let effective = if applied.is_software() {
-                    (*preset).max(request.config.video.speed)
-                } else {
-                    *preset
-                };
-                self.plan.same_edits(request) && applied.matches_tier(effective)
-            }
-            (
-                ClipExportAction::UpgradeVideo { preset: previous },
-                ClipExportAction::UpgradeVideo { preset },
-                Some(applied),
-            ) => {
-                // Maximum may search lower rates even on the same native encoder tier.
-                let source = &self.plan.source;
-                self.plan.same_edits(request)
-                    && applied.matches_tier(*preset)
-                    && source.original_video.as_ref().is_some_and(|video| {
-                        video.searches_rates(*previous, source.hdr)
-                            == video.searches_rates(*preset, source.hdr)
-                    })
-            }
-            _ => false,
-        }
+        self.plan
+            .matches_output(request, self.applied_preset.as_ref())
     }
 }
 
@@ -229,6 +198,9 @@ impl ClipExportPlan {
         } else {
             None
         };
+        let original = source.original_video.as_ref();
+        let base = config.video.speed;
+        let recorded = source.config.video.speed;
         let whole_file = source.metadata.is_none()
             && range.start_us == 0
             && range.end_us == source.duration_us
@@ -237,15 +209,17 @@ impl ClipExportPlan {
             && (source.fixed_timeline.is_some() || variable_delays)
             && same_encoding(&config, &source.config)
             && (config.format != ExportFormat::Mp4
-                || config.video.speed == source.config.video.speed);
+                || base == recorded
+                || original
+                    .and_then(|video| video.encoder.as_ref())
+                    .is_some_and(|encoder| encoder.mapped(base) == encoder.mapped(recorded)));
         let action = if whole_file {
+            let request = PresetRequest {
+                base,
+                export: requested,
+            };
             match requested {
-                Some(preset)
-                    if source
-                        .original_video
-                        .as_ref()
-                        .is_some_and(|video| video.needs_export(preset, source.hdr)) =>
-                {
+                Some(preset) if original.is_some_and(|video| video.needs_export(request)) => {
                     ClipExportAction::UpgradeVideo { preset }
                 }
                 _ => ClipExportAction::ReuseSource,
@@ -284,30 +258,34 @@ impl ClipExportPlan {
     }
 
     pub fn same_output(&self, other: &Self) -> bool {
-        self.same_edits(other)
-            && match (&self.action, &other.action) {
-                (ClipExportAction::ReuseSource, ClipExportAction::ReuseSource) => true,
-                (
-                    ClipExportAction::UpgradeVideo { preset: a },
-                    ClipExportAction::UpgradeVideo { preset: b },
-                ) => a == b,
-                (
-                    ClipExportAction::Render { preset: a },
-                    ClipExportAction::Render { preset: b },
-                ) => {
-                    self.config.format != ExportFormat::Mp4
-                        || if self.config.prefer_hardware_h264 {
-                            a == b && self.config.video.speed == other.config.video.speed
-                        } else {
-                            a.is_some() == b.is_some()
-                                && a.unwrap_or(self.config.video.speed)
-                                    .max(self.config.video.speed)
-                                    == b.unwrap_or(other.config.video.speed)
-                                        .max(other.config.video.speed)
-                        }
-                }
-                _ => false,
-            }
+        self.matches_output(other, None)
+    }
+
+    fn presets(&self) -> PresetRequest {
+        let export = match self.action {
+            ClipExportAction::ReuseSource => None,
+            ClipExportAction::Render { preset } => preset,
+            ClipExportAction::UpgradeVideo { preset } => Some(preset),
+        };
+        PresetRequest {
+            base: self.config.video.speed,
+            export,
+        }
+    }
+
+    fn matches_output(&self, other: &Self, applied: Option<&AppliedPreset>) -> bool {
+        if !self.same_edits(other)
+            || std::mem::discriminant(&self.action) != std::mem::discriminant(&other.action)
+        {
+            return false;
+        }
+        if self.reuses_source() || self.config.format != ExportFormat::Mp4 {
+            return true;
+        }
+        let previous = self.presets();
+        let request = other.presets();
+        previous.same_output(request, self.config.prefer_hardware_h264)
+            || applied.is_some_and(|encoder| encoder.matches_request(previous, request))
     }
 
     fn same_edits(&self, other: &Self) -> bool {
