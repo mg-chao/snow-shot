@@ -15,7 +15,6 @@
 #include <QStringList>
 #include <QVector>
 
-#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -37,27 +36,6 @@ struct ScreenshotShortcutHintRow {
     QString shortcut;
     ScreenshotShortcutHintInput input = ScreenshotShortcutHintInput::Keyboard;
     QStringList shortcutChips;
-};
-
-// These strings are translated through runtime-selected source text below, so
-// they must be declared explicitly for lupdate.
-[[maybe_unused]] inline constexpr const char* kScreenshotShortcutHintTranslations[] = {
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Vertical scroll"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Horizontal scroll"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Switch element level"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Switch color format"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Switch screenshot history"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Maintain aspect ratio"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Selection aspect ratio snap"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Fixed-angle rotation"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Bind arrow"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Scale from center"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Auto-align"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Delete selected elements"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Draw straight line"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Endpoint snapping"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Mouse wheel"),
-    QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "%1 + %2"),
 };
 
 [[nodiscard]] inline bool operator==(const ScreenshotShortcutHintRow& left,
@@ -111,77 +89,6 @@ screenshotShortcutHintSelectionModeForContext(const ScreenshotShortcutHintContex
     return ScreenshotShortcutHintMode::Hidden;
 }
 
-[[nodiscard]] inline QString screenshotShortcutHintText(const char* source) {
-    return QCoreApplication::translate("ScreenshotShortcutHintsWidget", source);
-}
-
-[[nodiscard]] inline qsizetype screenshotShortcutHintSeparatorIndex(const QString& text) {
-    const qsizetype asciiSeparator = text.indexOf(QLatin1Char(':'));
-    const qsizetype fullWidthSeparator = text.indexOf(QChar(0xFF1A));
-    if (asciiSeparator < 0) {
-        return fullWidthSeparator;
-    }
-    if (fullWidthSeparator < 0) {
-        return asciiSeparator;
-    }
-    return std::min(asciiSeparator, fullWidthSeparator);
-}
-
-[[nodiscard]] inline ScreenshotShortcutHintRow screenshotFixedShortcutHintRow(
-    const char* source, ScreenshotShortcutHintInput input = ScreenshotShortcutHintInput::Keyboard) {
-    const QString sourceText = QString::fromLatin1(source);
-    const auto& display = snow_shot::shortcuts::ShortcutDisplayService::instance();
-    const auto row = [input](const char* label, const QString& shortcut) {
-        return ScreenshotShortcutHintRow{screenshotShortcutHintText(label), shortcut, input, {}};
-    };
-    if (sourceText == QStringLiteral("Vertical scroll: mouse wheel")) {
-        return row("Vertical scroll", screenshotShortcutHintText("Mouse wheel"));
-    }
-    if (sourceText == QStringLiteral("Horizontal scroll: Shift + mouse wheel")) {
-        return row("Horizontal scroll", screenshotShortcutHintText("%1 + %2").arg(
-                                            display.modifierText(Qt::ShiftModifier),
-                                            screenshotShortcutHintText("Mouse wheel")));
-    }
-    if (sourceText == QStringLiteral("Switch element level: mouse wheel")) {
-        return row("Switch element level", screenshotShortcutHintText("Mouse wheel"));
-    }
-    if (sourceText == QStringLiteral("Switch color format: Shift")) {
-        return row("Switch color format", display.modifierText(Qt::ShiftModifier));
-    }
-    if (sourceText == QStringLiteral("Maintain aspect ratio: Shift")) {
-        return row("Maintain aspect ratio", display.modifierText(Qt::ShiftModifier));
-    }
-    if (sourceText == QStringLiteral("Fixed-angle rotation: Shift")) {
-        return row("Fixed-angle rotation", display.modifierText(Qt::ShiftModifier));
-    }
-    if (sourceText == QStringLiteral("Bind arrow: Shift")) {
-        return row("Bind arrow", display.modifierText(Qt::ShiftModifier));
-    }
-    if (sourceText == QStringLiteral("Scale from center: Alt")) {
-        return row("Scale from center", display.modifierText(Qt::AltModifier));
-    }
-    if (sourceText == QStringLiteral("Auto-align: Ctrl")) {
-        return row("Auto-align", display.modifierText(Qt::ControlModifier));
-    }
-    if (sourceText == QStringLiteral("Delete selected elements: Delete")) {
-        return row("Delete selected elements",
-                   snow_shot::presentation::formatShortcutDisplayText(
-                       snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Delete"))));
-    }
-    if (sourceText == QStringLiteral("Draw straight line: Shift")) {
-        return row("Draw straight line", display.modifierText(Qt::ShiftModifier));
-    }
-    if (sourceText == QStringLiteral("Endpoint snapping: Ctrl")) {
-        return row("Endpoint snapping", display.modifierText(Qt::ControlModifier));
-    }
-    const QString text = screenshotShortcutHintText(source);
-    const qsizetype separator = screenshotShortcutHintSeparatorIndex(text);
-    if (separator < 0) {
-        return {text, {}, input, {}};
-    }
-    return {text.left(separator), text.mid(separator + 1).trimmed(), input, {}};
-}
-
 [[nodiscard]] inline snow_shot::shortcuts::ShortcutBindingList
 screenshotShortcutSchemaDefaultKeys(const QString& actionId) {
     const QJsonValue defaultValue = snow_shot::storage::ConfigurationSchema::defaultValue(
@@ -203,9 +110,9 @@ screenshotShortcutSchemaDefaultKeys(const QString& actionId) {
 
 [[nodiscard]] inline ScreenshotShortcutHintRow screenshotConfiguredShortcutHintRow(
     const std::optional<snow_shot::shortcuts::ShortcutBindingMap>& configuredShortcuts,
-    const QString& actionId, const char* label) {
+    const QString& actionId, const QString& label) {
     return {
-        QCoreApplication::translate("SettingsCatalog", label),
+        label,
         snow_shot::presentation::formatShortcutListDisplayText(
             screenshotConfiguredShortcutHintKeys(configuredShortcuts, actionId)),
         ScreenshotShortcutHintInput::Keyboard,
@@ -216,7 +123,7 @@ screenshotShortcutSchemaDefaultKeys(const QString& actionId) {
 inline void appendScreenshotConfiguredShortcutHintRow(
     QVector<ScreenshotShortcutHintRow>& rows,
     const std::optional<snow_shot::shortcuts::ShortcutBindingMap>& configuredShortcuts,
-    const QString& actionId, const char* label) {
+    const QString& actionId, const QString& label) {
     ScreenshotShortcutHintRow row =
         screenshotConfiguredShortcutHintRow(configuredShortcuts, actionId, label);
     if (!row.shortcut.isEmpty()) {
@@ -227,14 +134,18 @@ inline void appendScreenshotConfiguredShortcutHintRow(
 inline void appendScreenshotCursorMovementShortcutHintRows(
     QVector<ScreenshotShortcutHintRow>& rows,
     const std::optional<snow_shot::shortcuts::ShortcutBindingMap>& configuredShortcuts) {
-    appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                              QStringLiteral("move_cursor_up"), "Move cursor up");
     appendScreenshotConfiguredShortcutHintRow(
-        rows, configuredShortcuts, QStringLiteral("move_cursor_down"), "Move cursor down");
+        rows, configuredShortcuts, QStringLiteral("move_cursor_up"),
+        QCoreApplication::translate("SettingsCatalog", "Move cursor up"));
     appendScreenshotConfiguredShortcutHintRow(
-        rows, configuredShortcuts, QStringLiteral("move_cursor_left"), "Move cursor left");
+        rows, configuredShortcuts, QStringLiteral("move_cursor_down"),
+        QCoreApplication::translate("SettingsCatalog", "Move cursor down"));
     appendScreenshotConfiguredShortcutHintRow(
-        rows, configuredShortcuts, QStringLiteral("move_cursor_right"), "Move cursor right");
+        rows, configuredShortcuts, QStringLiteral("move_cursor_left"),
+        QCoreApplication::translate("SettingsCatalog", "Move cursor left"));
+    appendScreenshotConfiguredShortcutHintRow(
+        rows, configuredShortcuts, QStringLiteral("move_cursor_right"),
+        QCoreApplication::translate("SettingsCatalog", "Move cursor right"));
 }
 
 [[nodiscard]] inline QVector<ScreenshotShortcutHintRow>
@@ -246,54 +157,71 @@ screenshotShortcutHintRowsForMode(ScreenshotShortcutHintMode mode,
     if (mode == ScreenshotShortcutHintMode::Hidden || mode == ScreenshotShortcutHintMode::Tool) {
         return {};
     }
+    const auto& display = snow_shot::shortcuts::ShortcutDisplayService::instance();
     if (mode == ScreenshotShortcutHintMode::Scrolling) {
+        const QString wheel =
+            QCoreApplication::translate("ScreenshotShortcutHintsWidget", "Mouse wheel");
         return {
-            screenshotFixedShortcutHintRow("Vertical scroll: mouse wheel",
-                                           ScreenshotShortcutHintInput::Mouse),
-            screenshotFixedShortcutHintRow("Horizontal scroll: Shift + mouse wheel",
-                                           ScreenshotShortcutHintInput::Mouse),
+            {QCoreApplication::translate("ScreenshotShortcutHintsWidget", "Vertical scroll"),
+             wheel,
+             ScreenshotShortcutHintInput::Mouse,
+             {}},
+            {QCoreApplication::translate("ScreenshotShortcutHintsWidget", "Horizontal scroll"),
+             QCoreApplication::translate("ScreenshotShortcutHintsWidget", "%1 + %2")
+                 .arg(display.modifierText(Qt::ShiftModifier), wheel),
+             ScreenshotShortcutHintInput::Mouse,
+             {}},
         };
     }
 
     QVector<ScreenshotShortcutHintRow> rows;
     appendScreenshotCursorMovementShortcutHintRows(rows, configuredShortcuts);
     if (mode == ScreenshotShortcutHintMode::SmartSelection) {
-        rows.push_back(screenshotFixedShortcutHintRow("Switch element level: mouse wheel",
-                                                      ScreenshotShortcutHintInput::Mouse));
+        rows.push_back(
+            {QCoreApplication::translate("ScreenshotShortcutHintsWidget", "Switch element level"),
+             QCoreApplication::translate("ScreenshotShortcutHintsWidget", "Mouse wheel"),
+             ScreenshotShortcutHintInput::Mouse,
+             {}});
         if (context.smartSelectionEnabled && !regionInputActive) {
             appendScreenshotConfiguredShortcutHintRow(
                 rows, configuredShortcuts,
                 QStringLiteral("switch_selection_between_window_and_window_sub_element"),
-                "Select window/window sub-element");
+                QCoreApplication::translate("SettingsCatalog", "Select window/window sub-element"));
         }
     } else if (!regionInputActive) {
-        appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                                  QStringLiteral("move_entire_selection"),
-                                                  "Move entire selection");
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, configuredShortcuts, QStringLiteral("move_entire_selection"),
+            QCoreApplication::translate("SettingsCatalog", "Move entire selection"));
         if (!context.multiRegionEditing) {
             appendScreenshotConfiguredShortcutHintRow(
                 rows, configuredShortcuts,
                 QStringLiteral("keep_selection_width_and_height_consistent"),
-                "Keep selection width and height consistent");
+                QCoreApplication::translate("SettingsCatalog",
+                                            "Keep selection width and height consistent"));
         }
     }
     if (!context.multiRegionEditing && !regionInputActive) {
-        appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                                  QStringLiteral("selection_aspect_ratio_snap"),
-                                                  "Selection aspect ratio snap");
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, configuredShortcuts, QStringLiteral("selection_aspect_ratio_snap"),
+            QCoreApplication::translate("SettingsCatalog", "Selection aspect ratio snap"));
     }
     // Region operations block these configured commands in the shortcut controller.
     if (!regionInputActive) {
-        appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                                  QStringLiteral("copy_color"), "Copy color");
-        appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                                  QStringLiteral("toggle_coordinate_mode"),
-                                                  "Toggle global/relative coordinates");
-        appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                                  QStringLiteral("toggle_cursor_visibility"),
-                                                  "Toggle cursor visibility");
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, configuredShortcuts, QStringLiteral("copy_color"),
+            QCoreApplication::translate("SettingsCatalog", "Copy color"));
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, configuredShortcuts, QStringLiteral("toggle_coordinate_mode"),
+            QCoreApplication::translate("SettingsCatalog", "Toggle global/relative coordinates"));
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, configuredShortcuts, QStringLiteral("toggle_cursor_visibility"),
+            QCoreApplication::translate("SettingsCatalog", "Toggle cursor visibility"));
     }
-    rows.push_back(screenshotFixedShortcutHintRow("Switch color format: Shift"));
+    rows.push_back(
+        {QCoreApplication::translate("ScreenshotShortcutHintsWidget", "Switch color format"),
+         display.modifierText(Qt::ShiftModifier),
+         ScreenshotShortcutHintInput::Keyboard,
+         {}});
 
     if (!regionInputActive) {
         const snow_shot::shortcuts::ShortcutBindingList previousHistoryShortcuts =
@@ -316,16 +244,18 @@ screenshotShortcutHintRowsForMode(ScreenshotShortcutHintMode mode,
                     snow_shot::presentation::formatShortcutListDisplayText(nextHistoryShortcuts));
             }
             rows.push_back(
-                {screenshotShortcutHintText("Switch screenshot history"),
+                {QCoreApplication::translate("ScreenshotShortcutHintsWidget",
+                                             "Switch screenshot history"),
                  snow_shot::presentation::formatShortcutListDisplayText(historyShortcuts),
                  ScreenshotShortcutHintInput::Keyboard, std::move(historyShortcutChips)});
         }
     }
     if (context.multiRegionEditing && !context.regionConstructionActive &&
         context.activeTool == ScreenshotActiveTool::Move) {
-        appendScreenshotConfiguredShortcutHintRow(rows, configuredShortcuts,
-                                                  QStringLiteral("duplicate_latest_region"),
-                                                  "Duplicate latest region");
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, configuredShortcuts, QStringLiteral("duplicate_latest_region"),
+            QCoreApplication::translate("ScreenshotShortcutHintsWidget",
+                                        "Duplicate latest region"));
     }
     return rows;
 }
@@ -386,14 +316,54 @@ screenshotShortcutHintRows(const ScreenshotShortcutHintContext& context) {
     const auto disabled = [&context](SnowCanvasTool tool) {
         return screenshotShortcutHintToolIsQuickSelectionDisabled(context, tool);
     };
-    const auto append = [](QVector<ScreenshotShortcutHintRow>& rows, const char* source,
-                           bool enabled = true) {
+    struct ModifierHint {
+        const char* label;
+        Qt::KeyboardModifier modifier;
+    };
+    constexpr ModifierHint maintainAspectRatio{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Maintain aspect ratio"),
+        Qt::ShiftModifier};
+    constexpr ModifierHint fixedAngleRotation{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Fixed-angle rotation"),
+        Qt::ShiftModifier};
+    constexpr ModifierHint bindArrow{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Bind arrow"), Qt::ShiftModifier};
+    constexpr ModifierHint scaleFromCenter{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Scale from center"), Qt::AltModifier};
+    constexpr ModifierHint drawFromCenter{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Draw from center"), Qt::AltModifier};
+    constexpr ModifierHint autoAlign{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Auto-align"), Qt::ControlModifier};
+    constexpr ModifierHint drawStraightLine{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Draw straight line"),
+        Qt::ShiftModifier};
+    constexpr ModifierHint endpointSnapping{
+        QT_TRANSLATE_NOOP("ScreenshotShortcutHintsWidget", "Endpoint snapping"),
+        Qt::ControlModifier};
+
+    QVector<ScreenshotShortcutHintRow> rows;
+    const auto append = [&rows](ModifierHint hint, bool enabled = true) {
         if (enabled) {
-            rows.push_back(screenshotFixedShortcutHintRow(source));
+            rows.push_back(
+                {QCoreApplication::translate("ScreenshotShortcutHintsWidget", hint.label),
+                 snow_shot::shortcuts::ShortcutDisplayService::instance().modifierText(
+                     hint.modifier),
+                 ScreenshotShortcutHintInput::Keyboard,
+                 {}});
+        }
+    };
+    const auto appendDelete = [&rows](bool enabled = true) {
+        if (enabled) {
+            rows.push_back(
+                {QCoreApplication::translate("ScreenshotShortcutHintsWidget",
+                                             "Delete selected elements"),
+                 snow_shot::presentation::formatShortcutDisplayText(
+                     snow_shot::shortcuts::bindingFromPortableText(QStringLiteral("Delete"))),
+                 ScreenshotShortcutHintInput::Keyboard,
+                 {}});
         }
     };
 
-    QVector<ScreenshotShortcutHintRow> rows;
     if (context.activeTool != ScreenshotActiveTool::Eraser &&
         context.activeTool != ScreenshotActiveTool::RectangleEraser &&
         context.activeTool != ScreenshotActiveTool::BrushEraser &&
@@ -412,124 +382,122 @@ screenshotShortcutHintRows(const ScreenshotShortcutHintContext& context) {
     }
     switch (context.activeTool) {
     case ScreenshotActiveTool::Select:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Fixed-angle rotation: Shift");
-        append(rows, "Scale from center: Alt");
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete");
+        append(maintainAspectRatio);
+        append(fixedAngleRotation);
+        append(scaleFromCenter);
+        append(autoAlign);
+        appendDelete();
         break;
     case ScreenshotActiveTool::Magnifier:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Scale from center: Alt");
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Magnifier));
+        append(maintainAspectRatio);
+        append(scaleFromCenter);
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Magnifier));
         break;
     case ScreenshotActiveTool::SpeechBubble:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::SpeechBubble));
-        append(rows, "Scale from center: Alt");
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::SpeechBubble));
+        append(maintainAspectRatio);
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::SpeechBubble));
+        append(scaleFromCenter);
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::SpeechBubble));
         break;
     case ScreenshotActiveTool::Shape:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::Shape));
-        append(rows, "Scale from center: Alt");
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Shape));
+        append(maintainAspectRatio);
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::Shape));
+        append(scaleFromCenter);
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Shape));
         break;
     case ScreenshotActiveTool::Arrow:
-        append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::Arrow));
-        append(rows, "Fixed-angle rotation: Shift");
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::Arrow));
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Arrow));
+        append(maintainAspectRatio, !disabled(SnowCanvasTool::Arrow));
+        append(fixedAngleRotation);
+        append(scaleFromCenter, !disabled(SnowCanvasTool::Arrow));
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Arrow));
         break;
     case ScreenshotActiveTool::Distance:
-        append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::Distance));
-        append(rows, "Fixed-angle rotation: Shift");
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::Distance));
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Distance));
+        append(maintainAspectRatio, !disabled(SnowCanvasTool::Distance));
+        append(fixedAngleRotation);
+        append(scaleFromCenter, !disabled(SnowCanvasTool::Distance));
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Distance));
         break;
     case ScreenshotActiveTool::Angle:
-        append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::Angle));
-        append(rows, "Fixed-angle rotation: Shift");
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::Angle));
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Angle));
+        append(maintainAspectRatio, !disabled(SnowCanvasTool::Angle));
+        append(fixedAngleRotation);
+        append(scaleFromCenter, !disabled(SnowCanvasTool::Angle));
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Angle));
         break;
     case ScreenshotActiveTool::Bracket:
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Bracket));
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Bracket));
         break;
     case ScreenshotActiveTool::Line:
-        append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::Line));
-        append(rows, "Fixed-angle rotation: Shift");
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::Line));
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Line));
+        append(maintainAspectRatio, !disabled(SnowCanvasTool::Line));
+        append(fixedAngleRotation);
+        append(scaleFromCenter, !disabled(SnowCanvasTool::Line));
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::Line));
         break;
     case ScreenshotActiveTool::Brush:
-        append(rows, "Draw straight line: Shift");
-        append(rows, "Endpoint snapping: Ctrl");
-        append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::FreeDraw));
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::FreeDraw));
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::FreeDraw));
-        append(rows, "Auto-align: Ctrl", !disabled(SnowCanvasTool::FreeDraw));
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::FreeDraw));
+        append(drawStraightLine);
+        append(endpointSnapping);
+        append(maintainAspectRatio, !disabled(SnowCanvasTool::FreeDraw));
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::FreeDraw));
+        append(scaleFromCenter, !disabled(SnowCanvasTool::FreeDraw));
+        append(autoAlign, !disabled(SnowCanvasTool::FreeDraw));
+        appendDelete(!disabled(SnowCanvasTool::FreeDraw));
         break;
     case ScreenshotActiveTool::RectangleHighlight:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::RectangleHighlight));
-        append(rows, "Scale from center: Alt");
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete",
-               !disabled(SnowCanvasTool::RectangleHighlight));
+        append(maintainAspectRatio);
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::RectangleHighlight));
+        append(scaleFromCenter);
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::RectangleHighlight));
         break;
     case ScreenshotActiveTool::BrushHighlight:
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::PenHighlight));
+        appendDelete(!disabled(SnowCanvasTool::PenHighlight));
         break;
     case ScreenshotActiveTool::Text:
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::Text));
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::Text));
-        append(rows, "Auto-align: Ctrl", !disabled(SnowCanvasTool::Text));
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::Text));
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::Text));
+        append(scaleFromCenter, !disabled(SnowCanvasTool::Text));
+        append(autoAlign, !disabled(SnowCanvasTool::Text));
+        appendDelete(!disabled(SnowCanvasTool::Text));
         break;
     case ScreenshotActiveTool::SequenceNumber:
-        append(rows, "Bind arrow: Shift");
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::SerialNumber));
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::SerialNumber));
-        append(rows, "Auto-align: Ctrl", !disabled(SnowCanvasTool::SerialNumber));
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::SerialNumber));
+        append(bindArrow);
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::SerialNumber));
+        append(scaleFromCenter, !disabled(SnowCanvasTool::SerialNumber));
+        append(autoAlign, !disabled(SnowCanvasTool::SerialNumber));
+        appendDelete(!disabled(SnowCanvasTool::SerialNumber));
         break;
     case ScreenshotActiveTool::BrushFilter:
-        append(rows, "Draw straight line: Shift");
-        append(rows, "Maintain aspect ratio: Shift", !disabled(SnowCanvasTool::PenFilter));
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::PenFilter));
-        append(rows, "Scale from center: Alt", !disabled(SnowCanvasTool::PenFilter));
-        append(rows, "Auto-align: Ctrl", !disabled(SnowCanvasTool::PenFilter));
-        append(rows, "Delete selected elements: Delete", !disabled(SnowCanvasTool::PenFilter));
+        append(drawStraightLine);
+        append(maintainAspectRatio, !disabled(SnowCanvasTool::PenFilter));
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::PenFilter));
+        append(scaleFromCenter, !disabled(SnowCanvasTool::PenFilter));
+        append(autoAlign, !disabled(SnowCanvasTool::PenFilter));
+        appendDelete(!disabled(SnowCanvasTool::PenFilter));
         break;
     case ScreenshotActiveTool::RectangleFilter:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Fixed-angle rotation: Shift", !disabled(SnowCanvasTool::RectangleFilter));
-        append(rows, "Scale from center: Alt");
-        append(rows, "Auto-align: Ctrl");
-        append(rows, "Delete selected elements: Delete",
-               !disabled(SnowCanvasTool::RectangleFilter));
+        append(maintainAspectRatio);
+        append(fixedAngleRotation, !disabled(SnowCanvasTool::RectangleFilter));
+        append(scaleFromCenter);
+        append(autoAlign);
+        appendDelete(!disabled(SnowCanvasTool::RectangleFilter));
         break;
     case ScreenshotActiveTool::Move:
-        appendScreenshotConfiguredShortcutHintRow(rows, context.configuredShortcuts,
-                                                  QStringLiteral("toggle_cursor_visibility"),
-                                                  "Toggle cursor visibility");
+        appendScreenshotConfiguredShortcutHintRow(
+            rows, context.configuredShortcuts, QStringLiteral("toggle_cursor_visibility"),
+            QCoreApplication::translate("SettingsCatalog", "Toggle cursor visibility"));
         break;
     case ScreenshotActiveTool::RectangleEraser:
-        append(rows, "Maintain aspect ratio: Shift");
-        append(rows, "Draw from center: Alt");
+        append(maintainAspectRatio);
+        append(drawFromCenter);
         break;
     case ScreenshotActiveTool::BrushEraser:
-        append(rows, "Draw straight line: Shift");
+        append(drawStraightLine);
         break;
     case ScreenshotActiveTool::Eraser:
     case ScreenshotActiveTool::Ocr:

@@ -598,8 +598,16 @@
             <translation>刪除選取的元素</translation>
         </message>
         <message>
+            <source>Draw from center</source>
+            <translation>從中心繪製</translation>
+        </message>
+        <message>
             <source>Draw straight line</source>
             <translation>繪製直線</translation>
+        </message>
+        <message>
+            <source>Duplicate latest region</source>
+            <translation>複製最近新增的區域</translation>
         </message>
         <message>
             <source>Endpoint snapping</source>
@@ -624,10 +632,6 @@
         <message>
             <source>Scale from center</source>
             <translation>從中心縮放</translation>
-        </message>
-        <message>
-            <source>Selection aspect ratio snap</source>
-            <translation>選取範圍長寬比吸附</translation>
         </message>
         <message>
             <source>Switch color format</source>

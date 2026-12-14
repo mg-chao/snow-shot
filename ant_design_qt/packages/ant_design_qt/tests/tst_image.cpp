@@ -2,6 +2,7 @@
 #include "widgets/image.h"
 
 #include <QBuffer>
+#include <QLabel>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSignalSpy>
@@ -10,6 +11,7 @@
 #include <QTcpSocket>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTranslator>
 #include <QVBoxLayout>
 
@@ -238,6 +240,7 @@ class ImageTests final : public QObject {
     QEvent languageChange(QEvent::LanguageChange);
     QCoreApplication::sendEvent(&image, &languageChange);
     QCOMPARE(image.previewText(), QStringLiteral("translated:Preview"));
+    QCOMPARE(image.accessibleDescription(), QStringLiteral("translated:Image"));
     QCOMPARE(previewTextSpy.count(), 1);
     QCOMPARE(previewTextSpy.constFirst().constFirst().toString(),
              QStringLiteral("translated:Preview"));
@@ -489,6 +492,58 @@ class ImageTests final : public QObject {
 
     QCOMPARE(loader.abortCalls, 1);
     QVERIFY(reply.isNull());
+  }
+
+  void viewerRetranslatesWithoutRestartingTheLoad_data() {
+    QTest::addColumn<QString>("locale");
+    for (const char* locale : {"zh_CN", "zh_TW", "ru"}) {
+      QTest::newRow(locale) << QString::fromLatin1(locale);
+    }
+  }
+
+  void viewerRetranslatesWithoutRestartingTheLoad() {
+    QFETCH(QString, locale);
+    QTranslator translator;
+    QVERIFY(
+        translator.load(QStringLiteral(":/ant_design_qt/i18n/ant_design_qt_%1.qm").arg(locale)));
+    const auto translated = [&translator](const char* source) {
+      return translator.translate("adqt::widgets::ImagePreviewDialog", source);
+    };
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+
+    DeferredLoader loader;
+    QWidget owner;
+    owner.resize(480, 320);
+    owner.show();
+    AdImageListModel model;
+    model.setItems({{QUrl(QStringLiteral("test:preview")), QStringLiteral("Preview")}});
+    AdImageViewer viewer;
+    viewer.setOwnerWindow(&owner);
+    viewer.setImageLoader(&loader);
+    viewer.setModel(&model);
+    viewer.openAt(0);
+    QTRY_VERIFY(viewer.isVisible());
+
+    auto* status = owner.findChild<QLabel*>(QStringLiteral("ad-image-preview-loading"));
+    auto* zoom = owner.findChild<QToolButton*>(QStringLiteral("ad-image-preview-zoom-in"));
+    QVERIFY(status && status->isVisible() && zoom);
+    QCOMPARE(status->text(), translated("Loading image..."));
+    QCOMPARE(zoom->toolTip(), translated("Zoom in"));
+
+    QVERIFY(QCoreApplication::removeTranslator(&translator));
+    QTRY_COMPARE(status->text(), QStringLiteral("Loading image..."));
+    QCOMPARE(zoom->toolTip(), QStringLiteral("Zoom in"));
+    QCOMPARE(loader.replies.size(), 1);
+    loader.replies.front()->abort();
+    QCOMPARE(status->text(), QStringLiteral("Failed to load image"));
+
+    QVERIFY(QCoreApplication::installTranslator(&translator));
+    QTRY_COMPARE(status->text(), translated("Failed to load image"));
+    QCOMPARE(zoom->toolTip(), translated("Zoom in"));
+    QCOMPARE(loader.replies.size(), 1);
+    model.setItems({});
+    QCOMPARE(status->text(), translated("No preview available"));
+    QVERIFY(QCoreApplication::removeTranslator(&translator));
   }
 
   void viewerNavigationAndCloseReleaseReplies() {

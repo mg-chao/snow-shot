@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/languagemanager.h"
+#include "snow_shot/presentation/screenshotshortcuthints.h"
 #include "snow_shot/storage/applicationstorage.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_draw_qt/snow_canvas_widget.h"
@@ -22,6 +23,22 @@ void require(bool condition, const char* message) {
         std::cerr << message << '\n';
         std::exit(1);
     }
+}
+
+void requireShortcutHintLabels(const QString& drawFromCenter, const QString& duplicateRegion) {
+    ScreenshotShortcutHintContext context;
+    context.captureMode = ScreenshotCaptureMode::Editing;
+    context.activeTool = ScreenshotActiveTool::RectangleEraser;
+    const auto eraser = screenshotShortcutHintRows(context);
+    require(eraser.size() == 2 && eraser.last().label == drawFromCenter,
+            "the rectangle eraser hint follows the current language");
+
+    context.captureMode = ScreenshotCaptureMode::MovingSelection;
+    context.activeTool = ScreenshotActiveTool::Move;
+    context.multiRegionEditing = true;
+    const auto regions = screenshotShortcutHintRows(context);
+    require(!regions.isEmpty() && regions.last().label == duplicateRegion,
+            "the multi-region duplicate hint follows the current language");
 }
 
 void selectSequenceNumber(SnowCanvasWidget& canvas) {
@@ -120,6 +137,7 @@ int main(int argc, char** argv) {
     requireSequenceNumberToolTips(canvas, englishToolTips);
 
     require(manager.setLanguage(QStringLiteral("zh_CN")), "Simplified Chinese should load");
+    requireShortcutHintLabels(QStringLiteral("从中心绘制"), QStringLiteral("复制最近添加的区域"));
     requireSequenceNumberToolTips(canvas, {QStringLiteral("减小序号"), QStringLiteral("增大序号"),
                                            QStringLiteral("创建文本")});
     require(QCoreApplication::translate("MouseOperations", "Close window") ==
@@ -193,6 +211,7 @@ int main(int argc, char** argv) {
             "Simplified Chinese management should use the same window terminology");
 
     require(manager.setLanguage(QStringLiteral("zh_TW")), "Traditional Chinese should load");
+    requireShortcutHintLabels(QStringLiteral("從中心繪製"), QStringLiteral("複製最近新增的區域"));
     requireSequenceNumberToolTips(canvas, {QStringLiteral("減小序號"), QStringLiteral("增大序號"),
                                            QStringLiteral("建立文字")});
     require(QCoreApplication::translate("MouseOperations", "Side button 1 (back) drag") ==
@@ -244,6 +263,8 @@ int main(int argc, char** argv) {
             "Traditional Chinese management should use the same window terminology");
 
     require(manager.setLanguage(QStringLiteral("ru")), "Russian should load by its language tag");
+    requireShortcutHintLabels(QStringLiteral("Рисовать от центра"),
+                              QStringLiteral("Дублировать последнюю область"));
     requireSequenceNumberToolTips(canvas, {QStringLiteral("Уменьшить номер"),
                                            QStringLiteral("Увеличить номер"),
                                            QStringLiteral("Создать текст")});
@@ -277,6 +298,8 @@ int main(int argc, char** argv) {
                 QCoreApplication::translate("adqt::widgets::AdPagination", "Previous page") ==
                     QStringLiteral("Previous page"),
             "switching back to compact English must remove previous localized translations");
+    requireShortcutHintLabels(QStringLiteral("Draw from center"),
+                              QStringLiteral("Duplicate latest region"));
     requireSequenceNumberToolTips(canvas, englishToolTips);
 
     require(manager.setLanguage(QStringLiteral("system")),
