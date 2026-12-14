@@ -11,6 +11,7 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QSet>
+#include <QSinglePointEvent>
 #include <QTextEdit>
 #include <QWidget>
 #include <QWindow>
@@ -100,6 +101,7 @@ struct WindowShortcutManager::Impl {
     struct PendingActivation {
         BindingHandle handle = 0;
         QPointer<QWidget> scope;
+        Binding::ActivationTrigger trigger = Binding::ActivationTrigger::Release;
     };
 
     struct RegisteredBinding {
@@ -399,12 +401,10 @@ struct WindowShortcutManager::Impl {
 
     void cancelPendingTaps(quint64 continuingKey = 0) {
         for (auto it = m_releaseActivations.begin(); it != m_releaseActivations.end(); ++it) {
-            if (continuingKey != 0 && it.key() == continuingKey) {
+            if (it->handle == 0 || (continuingKey != 0 && it.key() == continuingKey)) {
                 continue;
             }
-            const RegisteredBinding* registered = findBinding(it->handle);
-            if (registered != nullptr &&
-                registered->binding.activationTrigger == Binding::ActivationTrigger::Tap) {
+            if (it->trigger == Binding::ActivationTrigger::Tap) {
                 it->handle = 0;
             }
         }
@@ -415,6 +415,16 @@ struct WindowShortcutManager::Impl {
             std::find_if(m_bindings.begin(), m_bindings.end(),
                          [handle](const RegisteredBinding& item) { return item.handle == handle; });
         return binding != m_bindings.end() ? &*binding : nullptr;
+    }
+
+    [[nodiscard]] bool pointerBlocksTap() {
+        if (QApplication::mouseButtons() != Qt::NoButton) {
+            return true;
+        }
+        // A tablet stroke or forwarded drag can capture a widget without
+        // updating the application's mouse buttons.
+        QWidget* grabber = QWidget::mouseGrabber();
+        return grabber != nullptr && scopeForReceiver(grabber) != nullptr;
     }
 
     [[nodiscard]] QVector<Candidate> candidates(const QKeyEvent& event) {
@@ -433,10 +443,15 @@ struct WindowShortcutManager::Impl {
                                      binding, event, registered.binding.allowedAdditionalModifiers,
                                      shortcuts::ShortcutPolicy::Application);
                              });
-            if (match != registered.binding.shortcutBindings.cend()) {
-                result.push_back(Candidate{registered.handle, registered.binding.priority,
-                                           registered.order, *match});
+            if (match == registered.binding.shortcutBindings.cend()) {
+                continue;
             }
+            if (registered.binding.activationTrigger == Binding::ActivationTrigger::Tap &&
+                pointerBlocksTap()) {
+                continue;
+            }
+            result.push_back(Candidate{registered.handle, registered.binding.priority,
+                                       registered.order, *match});
         }
         sortCandidates(&result);
         return result;
@@ -876,9 +891,14 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
         m_impl->cancelHeldBindings();
         return false;
     }
-    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick ||
-        event->type() == QEvent::Wheel) {
-        m_impl->cancelPendingTaps();
+    if (event->isSinglePointEvent() && !m_impl->m_releaseActivations.isEmpty()) {
+        // Forwarded and tablet events can carry button state independently of
+        // QApplication::mouseButtons(). Hover alone still permits a tap.
+        const auto* pointer = static_cast<const QSinglePointEvent*>(event);
+        if (pointer->button() != Qt::NoButton || pointer->buttons() != Qt::NoButton ||
+            event->type() == QEvent::Wheel) {
+            m_impl->cancelPendingTaps();
+        }
     }
     if (event->type() != QEvent::ShortcutOverride && event->type() != QEvent::KeyPress &&
         event->type() != QEvent::KeyRelease) {
@@ -924,6 +944,9 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
             m_impl->m_releaseActivations.erase(pending);
             releaseOwners.remove(keyToken);
             m_impl->noteKeyRelease(*keyEvent);
+            if (activation.handle == 0) {
+                return true;
+            }
             auto* registered = m_impl->findBinding(activation.handle);
             if (registered == nullptr || registered->owner == nullptr || !activation.scope ||
                 !activation.scope->isVisible() || m_impl->inputSuspended() ||
@@ -1086,8 +1109,9 @@ bool WindowShortcutManager::eventFilter(QObject* watched, QEvent* event) {
         if (activate && keyEvent->isAutoRepeat()) {
             m_impl->noteKeyPress(*keyEvent);
         }
-        if (registered->binding.activationTrigger != Binding::ActivationTrigger::Press) {
-            m_impl->m_releaseActivations.insert(keyToken, {candidate.handle, scopeWindow});
+        const auto trigger = registered->binding.activationTrigger;
+        if (trigger != Binding::ActivationTrigger::Press) {
+            m_impl->m_releaseActivations.insert(keyToken, {candidate.handle, scopeWindow, trigger});
             releaseOwners.insert(keyToken, this);
             event->accept();
             return true;

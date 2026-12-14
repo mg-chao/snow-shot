@@ -49,9 +49,13 @@ ScreenshotOverlayInputHandler::~ScreenshotOverlayInputHandler() {
     static_cast<void>(m_context.interaction.cancelEffectDrag());
 }
 
-bool ScreenshotOverlayInputHandler::selectionTransactionActive() const {
+bool ScreenshotOverlayInputHandler::selectionPointerActive() const {
     return m_externalDragActive || m_context.interaction.dragging() ||
-           m_context.intelligentSelection.pressActive() || regionOperationActive();
+           m_context.intelligentSelection.pressActive() || m_freehandPressed;
+}
+
+bool ScreenshotOverlayInputHandler::selectionTransactionActive() const {
+    return selectionPointerActive() || regionOperationActive();
 }
 
 bool ScreenshotOverlayInputHandler::effectDragActive() const {

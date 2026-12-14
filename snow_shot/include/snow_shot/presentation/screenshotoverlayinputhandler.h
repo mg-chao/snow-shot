@@ -167,6 +167,8 @@ class ScreenshotOverlayInputHandler final {
   public:
     explicit ScreenshotOverlayInputHandler(ScreenshotOverlayInputHandlerContext context);
     ~ScreenshotOverlayInputHandler();
+    // Overlay selection can own a pen stroke without a Qt mouse grab or pressed mouse buttons.
+    [[nodiscard]] bool selectionPointerActive() const;
     // Selection replacement must wait for the current input owner, including the gaps
     // between draft clicks and an external gesture whose first frame has not arrived yet.
     [[nodiscard]] bool selectionTransactionActive() const;

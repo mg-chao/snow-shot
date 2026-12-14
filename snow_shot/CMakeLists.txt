@@ -5124,6 +5124,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         snow_shot_window_shortcuts
         ant_design_qt
         Qt6::Widgets
+        Qt6::Test
     )
     add_test(
         NAME snow-shot-screenshot-history-tests

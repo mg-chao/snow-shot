@@ -47,8 +47,9 @@ class WindowShortcutManager final : public QObject {
         QList<QKeyCombination> keyCombinations;
         int priority = 0;
         bool autoRepeat = false;
-        // Release actions execute on physical release. Tap actions also cancel
-        // when another key or mouse action occurs during the hold.
+        // Release and Tap run on physical key release. A tap can start only when
+        // all mouse buttons are up and no widget in scope has captured the pointer.
+        // Another key press, click, drag, or wheel event cancels a pending tap.
         // Neither can define held-control callbacks.
         ActivationTrigger activationTrigger = ActivationTrigger::Press;
         // Held contextual shortcuts may tolerate a narrowly scoped extra
