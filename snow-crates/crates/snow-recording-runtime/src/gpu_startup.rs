@@ -202,9 +202,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    #[ignore = "requires an offscreen D3D11 VideoProcessor and a native H.264 encoder"]
+    #[ignore = "requires an offscreen D3D11 device and a native H.264 encoder"]
     fn hardware_shared_probe_covers_direct_and_recording_source() -> anyhow::Result<()> {
-        use snow_d3d11::{Rect, SharedDevice, VideoLayer, VideoProcessor};
+        use crate::gpu::{Nv12Writer, shader::Graphics};
+        use snow_d3d11::SharedDevice;
         use windows::Win32::Graphics::Direct3D11::*;
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM;
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -221,7 +222,14 @@ mod tests {
             DXGI_FORMAT_R8G8B8A8_UNORM,
             (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
         )?;
-        let processor = VideoProcessor::new(device.clone(), size, size, 30)?;
+        let video = Nv12Writer::new(Graphics::new(&device)?)?;
+        // A smaller input fits the allocation but leaves visible pixels unwritten.
+        let undersized = device.texture(
+            size.0 - 2,
+            size.1,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        )?;
         let directory = tempfile::tempdir()?;
         for purpose in [ProbePurpose::LiveOutput, ProbePurpose::RecordingSource] {
             let mut config = settings(directory.path().join("unused.mp4"));
@@ -237,7 +245,10 @@ mod tests {
                 &mut diagnostics,
                 |pts, output| {
                     let _lock = device.lock();
-                    let pixels = vec![pts as u8 * 50; (size.0 * size.1 * 4) as usize];
+                    if pts == 0 {
+                        assert!(video.convert(&undersized, output).is_err());
+                    }
+                    let pixels = [pts as u8 * 50, 32, 210, 255].repeat((size.0 * size.1) as usize);
                     unsafe {
                         device.context().UpdateSubresource(
                             texture.raw(),
@@ -248,19 +259,7 @@ mod tests {
                             0,
                         )
                     };
-                    processor
-                        .blit(
-                            &[VideoLayer {
-                                texture: texture.clone(),
-                                source: Rect::full(size),
-                                destination: Rect::full(size),
-                                rotation: 0,
-                                alpha: false,
-                            }],
-                            &output.texture().map_err(probe_error)?,
-                            output.slice(),
-                        )
-                        .map_err(probe_error)
+                    video.convert(&texture, output)
                 },
             )?;
             assert!(diagnostics.stage.is_none());

@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use snow_capture::gpu::GpuCapturedFrame;
-use snow_d3d11::{Rect, SharedDevice, Texture, VideoLayer, VideoProcessor};
-use snow_recording_effects::mouse_effects::scale_coordinate;
+use snow_d3d11::{SharedDevice, Texture};
 use snow_recording_effects::surface::{TILE_SIZE, Tile, TileSurface};
 use snow_recording_export::gpu::GpuEncoderFrame;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -11,13 +10,12 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 
 use super::*;
 
-#[path = "direct_gpu_cursor.rs"]
-mod cursor;
-use cursor::CursorRenderer;
+use crate::gpu::shader::{Graphics, input_view, render_target};
+use crate::gpu::{DesktopRevision, Nv12Writer, RgbCanvas, gpu_error};
 
-#[path = "direct_gpu_resize.rs"]
-pub(crate) mod resize;
-use resize::{AreaScaler, CropCopy};
+#[path = "direct_gpu_overlay.rs"]
+mod overlay;
+use overlay::{Highlight, OverlayRenderer, Overlays};
 
 pub(super) fn eligible(config: &DirectRecordingConfig) -> bool {
     config.format == ExportFormat::Mp4
@@ -48,12 +46,7 @@ pub(super) fn prepare(
     let device = stream.device().clone();
     diagnostics.adapter = Some(device.identity().description.clone());
     diagnostics.stage = Some("compositor_startup".into());
-    let mut compositor = GpuVisualCompositor::new(
-        device.clone(),
-        (config.region.width, config.region.height),
-        config.output_dimensions(),
-        config.output_fps,
-    )?;
+    let mut compositor = GpuVisualCompositor::new(device.clone(), config.output_dimensions())?;
     let mut probe_config = config.clone();
     probe_config.show_cursor = true;
     probe_encoder(
@@ -98,10 +91,6 @@ pub(super) fn prepare(
     Ok(Some((stream, compositor, device)))
 }
 
-fn gpu_error(error: impl std::fmt::Display) -> ScreenRecorderError {
-    ScreenRecorderError::Encode(format!("GPU composition: {error:#}"))
-}
-
 #[derive(Default)]
 pub(super) struct Metrics {
     pub memory_bytes: u64,
@@ -127,14 +116,15 @@ impl Metrics {
 
 struct OverlayTexture {
     texture: Texture,
+    view: ID3D11ShaderResourceView,
     previous: HashMap<(u32, u32), Arc<Vec<u8>>>,
-    upload: Vec<u8>,
 }
 
 /// Camera uploads are bounded by the overlay size, independent of desktop resolution.
 /// Keep them separate from effects so an unchanged camera image is never uploaded twice.
 struct WebcamTexture {
     texture: Texture,
+    view: ID3D11ShaderResourceView,
     generation: u64,
 }
 
@@ -144,26 +134,16 @@ impl OverlayTexture {
             .texture(
                 size.0,
                 size.1,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
+                DXGI_FORMAT_R8G8B8A8_UNORM,
                 (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
             )
             .map_err(gpu_error)?;
-        let mut view = None;
-        unsafe {
-            device
-                .device()
-                .CreateRenderTargetView(texture.raw(), None, Some(&mut view))
-                .map_err(gpu_error)?;
-            device.context().ClearRenderTargetView(
-                view.as_ref()
-                    .ok_or_else(|| gpu_error("missing overlay render target"))?,
-                &[0.0; 4],
-            );
-        }
+        let target = render_target(&texture)?;
+        unsafe { device.context().ClearRenderTargetView(&target, &[0.0; 4]) };
         Ok(Self {
+            view: input_view(&texture)?,
             texture,
             previous: HashMap::new(),
-            upload: vec![0; (TILE_SIZE * TILE_SIZE * 4) as usize],
         })
     }
 
@@ -190,22 +170,12 @@ impl OverlayTexture {
         );
         let size = self.texture.dimensions();
         for (x, y) in changed {
-            self.upload.fill(0);
-            if let Some(pixels) = next.get(&(x, y)) {
-                for (source, destination) in
-                    pixels.chunks_exact(4).zip(self.upload.chunks_exact_mut(4))
-                {
-                    // TileSurface is premultiplied; VideoProcessor consumes straight alpha.
-                    let alpha = u32::from(source[3]);
-                    for (out, input) in [2, 1, 0].into_iter().enumerate() {
-                        destination[out] = (u32::from(source[input]) * 255 + alpha / 2)
-                            .checked_div(alpha)
-                            .unwrap_or(0)
-                            .min(255) as u8;
-                    }
-                    destination[3] = source[3];
-                }
-            }
+            // Both effect layers supply premultiplied RGBA, including partial edge tiles.
+            static EMPTY_TILE: [u8; (TILE_SIZE * TILE_SIZE * 4) as usize] =
+                [0; (TILE_SIZE * TILE_SIZE * 4) as usize];
+            let pixels = next
+                .get(&(x, y))
+                .map_or(EMPTY_TILE.as_slice(), |p| p.as_slice());
             let rect = D3D11_BOX {
                 left: x,
                 top: y,
@@ -219,7 +189,7 @@ impl OverlayTexture {
                     self.texture.raw(),
                     0,
                     Some(&rect),
-                    self.upload.as_ptr().cast(),
+                    pixels.as_ptr().cast(),
                     TILE_SIZE * 4,
                     0,
                 )
@@ -231,36 +201,21 @@ impl OverlayTexture {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DesktopRevision {
-    content: u64,
-    configuration: u64,
-    size: (u32, u32),
-}
-
 pub(super) struct GpuVisualCompositor {
     #[cfg(test)]
     final_rgb: Option<Texture>,
-    #[cfg(test)]
-    desktop_render_count: u64,
     #[cfg(test)]
     force_empty_overlays: bool,
     #[cfg(any(test, feature = "bench-synthetic-input"))]
     pub inject_failure: bool,
     device: SharedDevice,
-    processor: VideoProcessor,
-    scratch: [Texture; 2],
-    desktop_output: Option<Texture>,
-    desktop_revision: Option<DesktopRevision>,
-    content: PixelRect,
-    overlay: Option<OverlayTexture>,
+    canvas: RgbCanvas,
+    mouse: Option<OverlayTexture>,
+    keyboard: Option<OverlayTexture>,
     webcam: Option<WebcamTexture>,
-    webcam_upload: Vec<u8>,
     tiles: TileSurface,
-    cursor_renderer: CursorRenderer,
-    scaler: Option<AreaScaler>,
-    crop_copy: Option<CropCopy>,
-    native_desktop: Option<NativeDesktop>,
+    renderer: OverlayRenderer,
+    writer: Nv12Writer,
     size: (u32, u32),
     pub overlay_upload_bytes: u64,
 }
@@ -269,54 +224,23 @@ impl GpuVisualCompositor {
     pub fn memory_usage(&self) -> Result<u64> {
         self.device.video_memory_usage().map_err(gpu_error)
     }
-    pub fn new(
-        device: SharedDevice,
-        source_size: (u32, u32),
-        size: (u32, u32),
-        fps: u32,
-    ) -> Result<Self> {
-        let _lock = device.lock();
-        let processor =
-            VideoProcessor::new(device.clone(), source_size, size, fps).map_err(gpu_error)?;
-        let make = || {
-            device
-                .texture(
-                    size.0,
-                    size.1,
-                    DXGI_FORMAT_B8G8R8X8_UNORM,
-                    (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
-                )
-                .map_err(gpu_error)
-        };
-        let scratch = [make()?, make()?];
-        processor
-            .check_conversion(DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_NV12)
-            .map_err(gpu_error)?;
-        let cursor_renderer = CursorRenderer::new(device.clone())?;
-        drop(_lock);
+    pub fn new(device: SharedDevice, size: (u32, u32)) -> Result<Self> {
+        let graphics = Graphics::new(&device)?;
         Ok(Self {
+            canvas: RgbCanvas::new(device.clone(), size, size),
+            renderer: OverlayRenderer::new(graphics.clone())?,
+            writer: Nv12Writer::new(graphics)?,
             device,
             #[cfg(test)]
             final_rgb: None,
             #[cfg(test)]
-            desktop_render_count: 0,
-            #[cfg(test)]
             force_empty_overlays: false,
             #[cfg(any(test, feature = "bench-synthetic-input"))]
             inject_failure: false,
-            processor,
-            scratch,
-            desktop_output: None,
-            desktop_revision: None,
-            content: PixelRect::from_size(size),
-            overlay: None,
+            mouse: None,
+            keyboard: None,
             webcam: None,
-            webcam_upload: Vec::new(),
             tiles: TileSurface::new(size),
-            cursor_renderer,
-            scaler: None,
-            crop_copy: None,
-            native_desktop: None,
             size,
             overlay_upload_bytes: 0,
         })
@@ -333,25 +257,18 @@ impl GpuVisualCompositor {
     ) -> Result<()> {
         #[cfg(any(test, feature = "bench-synthetic-input"))]
         if std::mem::take(&mut self.inject_failure) {
-            return Err(gpu_error("injected VideoProcessor submission failure"));
+            return Err(gpu_error("injected GPU composition failure"));
         }
         let device = self.device.clone();
-        if !device.same_device(output.device()) {
-            return Err(gpu_error("encoder output belongs to another GPU device"));
-        }
-        // CPU rasterization and camera conversion never hold the shared D3D
-        // immediate-context lock needed by capture and hardware encoding.
+        // Rasterize tiles before taking the context lock shared with capture and encoding.
         let source_size = frame.dimensions();
         state.update_pointer_viewport(config, frame.metadata().capture_transform(), source_size)?;
-        if self.content != state.content {
-            self.content = state.content;
-            self.desktop_revision = None;
-        }
-        let fitted = self.content.dimensions();
+        let content = state.content;
+        let fitted = content.dimensions();
         self.tiles.clear();
         let mut desktop_tiles = ContentSurface {
             surface: &mut self.tiles,
-            rect: self.content,
+            rect: content,
         };
         state
             .input_effects
@@ -400,28 +317,30 @@ impl GpuVisualCompositor {
                 .map_err(gpu_error)?;
         }
         let keyboard_tiles = self.tiles.snapshot();
-        if let Some(image) = state.webcam.image()
-            && self.webcam.as_ref().is_none_or(|webcam| {
-                webcam.generation != image.generation
-                    || webcam.texture.dimensions() != (image.rect.2, image.rect.2)
-            })
-        {
-            let pixels = image.pixels;
-            self.webcam_upload.resize(pixels.len(), 0);
-            for (from, to) in pixels
-                .chunks_exact(4)
-                .zip(self.webcam_upload.chunks_exact_mut(4))
+        let mut overlays = Overlays::default();
+        if config.show_cursor {
+            if config.mouse_highlight_rgba[3] != 0
+                && let Some((x, y)) = state.highlight_position(cursor, source_size)
             {
-                let alpha = u32::from(from[3]);
-                for (out, input) in [2, 1, 0].into_iter().enumerate() {
-                    to[out] = ((u32::from(from[input]) * 255 + alpha / 2)
-                        .checked_div(alpha)
-                        .unwrap_or(0)
-                        .min(255)) as u8;
+                overlays.highlight = Some(Highlight {
+                    center: scale_point(x, y, source_size, fitted),
+                    color: config.mouse_highlight_rgba,
+                    radius: config.mouse_highlight_radius,
+                });
+            }
+            if let Some(mut cursor) = cursor.cloned() {
+                if config.mouse_highlight_rgba[3] != 0 {
+                    state.align_cursor_with_highlight(&mut cursor);
                 }
-                to[3] = from[3];
+                let shape = resolve_cursor_shape(&mut state.cursor_shape, &cursor).cloned();
+                if cursor.visible
+                    && let Some(shape) = shape
+                {
+                    overlays.cursor = Some((cursor, shape));
+                }
             }
         }
+
         let _lock = device.lock();
         let revision = frame
             .metadata()
@@ -431,25 +350,28 @@ impl GpuVisualCompositor {
                 configuration: frame.metadata().configuration_generation(),
                 size: source_size,
             });
-        let mut background = self.desktop(&frame.layers, source_size, revision)?;
-        let mut index = 0;
+        let background = self
+            .canvas
+            .resolve(&frame.layers, source_size, content, revision)?;
         if let Some(image) = state.webcam.image() {
-            let (x, y, side) = image.rect;
+            let (_, _, side) = image.rect;
             let (pixels, generation) = (image.pixels, image.generation);
             if self
                 .webcam
                 .as_ref()
                 .is_none_or(|v| v.texture.dimensions() != (side, side))
             {
+                let texture = device
+                    .texture(
+                        side,
+                        side,
+                        DXGI_FORMAT_R8G8B8A8_UNORM,
+                        D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    )
+                    .map_err(gpu_error)?;
                 self.webcam = Some(WebcamTexture {
-                    texture: device
-                        .texture(
-                            side,
-                            side,
-                            DXGI_FORMAT_B8G8R8A8_UNORM,
-                            (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
-                        )
-                        .map_err(gpu_error)?,
+                    view: input_view(&texture)?,
+                    texture,
                     generation: generation.wrapping_sub(1),
                 });
             }
@@ -460,7 +382,7 @@ impl GpuVisualCompositor {
                         webcam.texture.raw(),
                         0,
                         None,
-                        self.webcam_upload.as_ptr().cast(),
+                        pixels.as_ptr().cast(),
                         side * 4,
                         0,
                     );
@@ -468,370 +390,46 @@ impl GpuVisualCompositor {
                 self.overlay_upload_bytes += pixels.len() as u64;
                 webcam.generation = generation;
             }
-            let layer = VideoLayer {
-                source: Rect::full((side, side)),
-                destination: Rect {
-                    x: x as i32,
-                    y: y as i32,
-                    width: side,
-                    height: side,
-                },
-                texture: webcam.texture.clone(),
-                rotation: 0,
-                alpha: true,
-            };
-            self.processor
-                .blit(
-                    &[self.layer(background.clone(), false), layer],
-                    self.scratch[index].raw(),
-                    0,
-                )
-                .map_err(gpu_error)?;
-            background = self.scratch[index].clone();
-            index = 1 - index;
+            overlays.webcam = Some((webcam.view.clone(), image.rect));
         }
-        if config.show_cursor
-            && config.mouse_highlight_rgba[3] != 0
-            && let Some((x, y)) = state.highlight_position(cursor, source_size)
-        {
-            self.cursor_renderer.highlight(
-                &background,
-                &self.scratch[index],
-                self.content,
-                scale_point(x, y, source_size, fitted),
-                config.mouse_highlight_rgba,
-                config.mouse_highlight_radius,
-            )?;
-            background = self.scratch[index].clone();
-            index = 1 - index;
-        }
-        if let Some(overlay) = self.upload_overlay(mouse_tiles)? {
-            self.processor
-                .blit(
-                    &[
-                        self.layer(background.clone(), false),
-                        self.layer(overlay, true),
-                    ],
-                    self.scratch[index].raw(),
-                    0,
-                )
-                .map_err(|error| gpu_error(format!("effects pass: {error:#}")))?;
-            background = self.scratch[index].clone();
-            index = 1 - index;
-        }
-        if config.show_cursor
-            && let Some(mut cursor) = cursor.cloned()
-        {
-            if config.mouse_highlight_rgba[3] != 0 {
-                state.align_cursor_with_highlight(&mut cursor);
+        // Independent tile histories allow both effect planes to be sampled in
+        // one draw, without clearing and uploading one over the other each frame.
+        let mut upload = |slot: &mut Option<OverlayTexture>, tiles: Vec<Tile>| -> Result<_> {
+            let empty = tiles.is_empty();
+            #[cfg(test)]
+            let empty = empty && !self.force_empty_overlays;
+            if empty {
+                return Ok(None);
             }
-            let shape = resolve_cursor_shape(&mut state.cursor_shape, &cursor).cloned();
-            if cursor.visible
-                && let Some(shape) = shape
-            {
-                self.overlay_upload_bytes += self.cursor_renderer.cursor(
-                    &background,
-                    &self.scratch[index],
-                    &cursor,
-                    &shape,
-                    source_size,
-                    self.content,
-                )?;
-                background = self.scratch[index].clone();
-                index = 1 - index;
+            if slot.is_none() {
+                *slot = Some(OverlayTexture::new(&device, self.size)?);
             }
-        }
-        if let Some(overlay) = self.upload_overlay(keyboard_tiles)? {
-            self.processor
-                .blit(
-                    &[self.layer(background, false), self.layer(overlay, true)],
-                    self.scratch[index].raw(),
-                    0,
-                )
-                .map_err(|error| gpu_error(format!("keyboard pass: {error:#}")))?;
-            background = self.scratch[index].clone();
-        }
-        #[cfg(test)]
-        {
-            self.final_rgb = Some(background.clone());
-        }
-        self.processor
-            .blit(
-                &[self.layer(background, false)],
-                &output.texture()?,
-                output.slice(),
-            )
-            .map_err(|error| gpu_error(format!("NV12 pass: {error:#}")))
-    }
-
-    fn upload_overlay(&mut self, tiles: Vec<Tile>) -> Result<Option<Texture>> {
-        let empty = tiles.is_empty();
-        #[cfg(test)]
-        let empty = empty && !self.force_empty_overlays;
-        if empty {
-            // The texture is not sampled by this pass. Keep its last contents
-            // and diff against them when effects reappear; no clear or full-frame
-            // blend is needed while empty. Allocate only after a visible effect.
-            return Ok(None);
-        }
-        if self.overlay.is_none() {
-            self.overlay = Some(OverlayTexture::new(&self.device, self.size)?);
-        }
-        let overlay = self.overlay.as_mut().unwrap();
-        self.overlay_upload_bytes += overlay.upload(tiles)?;
-        Ok(Some(overlay.texture.clone()))
-    }
-
-    fn layer(&self, texture: Texture, alpha: bool) -> VideoLayer {
-        VideoLayer {
-            source: Rect::full(texture.dimensions()),
-            destination: Rect::full(self.size),
-            texture,
-            rotation: 0,
-            alpha,
-        }
-    }
-
-    /// The clean desktop has its own output, so overlay passes cannot dirty it.
-    /// Swap it into the existing render targets while updating: changed frames
-    /// incur no extra full-frame copy, and overlay-only frames reuse the result.
-    fn desktop(
-        &mut self,
-        layers: &[VideoLayer],
-        source_size: (u32, u32),
-        revision: Option<DesktopRevision>,
-    ) -> Result<Texture> {
-        if revision.is_some() && self.desktop_revision == revision {
-            return Ok(self
-                .desktop_output
-                .as_ref()
-                .expect("cached desktop")
-                .clone());
-        }
-        if self.desktop_output.is_none() {
-            self.desktop_output = Some(
-                self.device
-                    .texture(
-                        self.size.0,
-                        self.size.1,
-                        DXGI_FORMAT_B8G8R8X8_UNORM,
-                        (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
-                    )
-                    .map_err(gpu_error)?,
-            );
-        }
-        self.desktop_revision = None;
-        std::mem::swap(&mut self.scratch[0], self.desktop_output.as_mut().unwrap());
-        let rendered = self.render_desktop(layers, source_size);
-        if matches!(rendered, Ok(1)) {
-            self.scratch.swap(0, 1);
-        }
-        std::mem::swap(&mut self.scratch[0], self.desktop_output.as_mut().unwrap());
-        rendered?;
-        self.desktop_revision = revision;
-        Ok(self.desktop_output.as_ref().unwrap().clone())
-    }
-
-    /// Resize the complete desktop once in RGB. Full native frames need no
-    /// filtering intermediate; explicit crops lazily allocate exact-copy storage.
-    fn render_desktop(&mut self, layers: &[VideoLayer], source_size: (u32, u32)) -> Result<usize> {
-        #[cfg(test)]
-        {
-            self.desktop_render_count += 1;
-        }
-        let fitted = self.content.dimensions();
-        if source_size.0 <= fitted.0 && source_size.1 <= fitted.1 {
-            self.scaler = None;
-            if source_size == self.size {
-                if layers.len() == 1
-                    && layers[0].source == Rect::full(layers[0].texture.dimensions())
-                    && layers[0].destination == Rect::full(self.size)
-                    && layers[0].rotation == 0
-                {
-                    if let Some(copy) = self.crop_copy.as_mut() {
-                        copy.clear_views();
-                    }
-                    self.native_desktop = None;
-                    return composite_desktop(&self.processor, &self.scratch, layers, self.size);
-                }
-                if self.crop_copy.is_none() {
-                    self.crop_copy = Some(CropCopy::new(self.device.clone())?);
-                }
-                if self
-                    .native_desktop
-                    .as_ref()
-                    .is_none_or(|desktop| desktop.size != source_size)
-                {
-                    self.native_desktop = Some(NativeDesktop::new(&self.device, source_size)?);
-                }
-                let native = self.native_desktop.as_ref().unwrap().texture.clone();
-                self.crop_copy
-                    .as_mut()
-                    .unwrap()
-                    .copy_into(layers, &native)?;
-                self.processor
-                    .blit(&[self.layer(native, false)], self.scratch[0].raw(), 0)
-                    .map_err(gpu_error)?;
-                return Ok(0);
-            }
-            if let Some(copy) = self.crop_copy.as_mut() {
-                copy.clear_views();
-            }
-            self.native_desktop = None;
-            let mut enlarged = layers.to_vec();
-            for layer in &mut enlarged {
-                let left = scale_coordinate(layer.destination.x, source_size.0, fitted.0);
-                let top = scale_coordinate(layer.destination.y, source_size.1, fitted.1);
-                let right = scale_coordinate(
-                    layer.destination.x + layer.destination.width as i32,
-                    source_size.0,
-                    fitted.0,
-                );
-                let bottom = scale_coordinate(
-                    layer.destination.y + layer.destination.height as i32,
-                    source_size.1,
-                    fitted.1,
-                );
-                layer.destination = Rect {
-                    x: self.content.x as i32 + left,
-                    y: self.content.y as i32 + top,
-                    width: (right - left).max(0) as u32,
-                    height: (bottom - top).max(0) as u32,
-                };
-            }
-            enlarged.retain(|layer| layer.destination.width != 0 && layer.destination.height != 0);
-            return composite_desktop(&self.processor, &self.scratch, &enlarged, self.size);
-        }
-        let direct = layers.first().filter(|layer| {
-            let oriented = if layer.rotation.is_multiple_of(2) {
-                (layer.source.width, layer.source.height)
-            } else {
-                (layer.source.height, layer.source.width)
-            };
-            layers.len() == 1
-                && !layer.alpha
-                && layer.destination == Rect::full(source_size)
-                && oriented == source_size
-        });
-        let source = if let Some(layer) = direct {
-            if self.native_desktop.take().is_some()
-                && let Some(scaler) = self.scaler.as_mut()
-            {
-                scaler.clear_source_views();
-            }
-            if let Some(copy) = self.crop_copy.as_mut() {
-                copy.clear_views();
-            }
-            // The compute shader clamps every tap to the explicit crop; driver
-            // filtering can otherwise leak neighboring monitor pixels into it.
-            layer.clone()
-        } else {
-            if self
-                .native_desktop
-                .as_ref()
-                .is_none_or(|desktop| desktop.size != source_size)
-            {
-                self.native_desktop = Some(NativeDesktop::new(&self.device, source_size)?);
-            }
-            if self.crop_copy.is_none() {
-                self.crop_copy = Some(CropCopy::new(self.device.clone())?);
-            }
-            let desktop = self.native_desktop.as_ref().unwrap();
-            self.crop_copy
-                .as_mut()
-                .unwrap()
-                .copy_into(layers, &desktop.texture)?;
-            VideoLayer {
-                texture: desktop.texture.clone(),
-                source: Rect::full(source_size),
-                destination: Rect::full(self.size),
-                rotation: 0,
-                alpha: false,
-            }
+            let layer = slot.as_mut().unwrap();
+            self.overlay_upload_bytes += layer.upload(tiles)?;
+            Ok(Some(layer.view.clone()))
         };
-        if self.scaler.is_none() {
-            self.scaler = Some(AreaScaler::new(self.device.clone())?);
-        }
-        let filtered = self.scaler.as_mut().unwrap().resize(&source, fitted)?;
-        let mut layer = self.layer(filtered, false);
-        layer.destination = Rect {
-            x: self.content.x as i32,
-            y: self.content.y as i32,
-            width: fitted.0,
-            height: fitted.1,
-        };
-        self.processor
-            .blit(&[layer], self.scratch[0].raw(), 0)
-            .map_err(|error| gpu_error(format!("filtered desktop pass: {error:#}")))?;
-        Ok(0)
-    }
-}
+        overlays.mouse = upload(&mut self.mouse, mouse_tiles)?;
+        overlays.keyboard = upload(&mut self.keyboard, keyboard_tiles)?;
 
-struct NativeDesktop {
-    size: (u32, u32),
-    texture: Texture,
-}
-
-impl NativeDesktop {
-    fn new(device: &SharedDevice, size: (u32, u32)) -> Result<Self> {
-        Ok(Self {
-            size,
-            texture: device
-                .texture(
-                    size.0,
-                    size.1,
-                    DXGI_FORMAT_R8G8B8A8_UNORM,
-                    (D3D11_BIND_SHADER_RESOURCE
-                        | D3D11_BIND_UNORDERED_ACCESS
-                        | D3D11_BIND_RENDER_TARGET)
-                        .0 as u32,
-                )
-                .map_err(gpu_error)?,
-        })
-    }
-}
-
-fn composite_desktop(
-    processor: &VideoProcessor,
-    scratch: &[Texture; 2],
-    layers: &[VideoLayer],
-    size: (u32, u32),
-) -> Result<usize> {
-    let mut index = 0;
-    let mut consumed = 0;
-    while consumed < layers.len() {
-        let mut batch = Vec::with_capacity(processor.max_streams().min(layers.len() + 1));
-        if consumed != 0 {
-            batch.push(VideoLayer {
-                texture: scratch[1 - index].clone(),
-                source: Rect::full(size),
-                destination: Rect::full(size),
-                rotation: 0,
-                alpha: false,
-            });
+        let (rgb, uploaded) = self
+            .renderer
+            .compose(background, content, source_size, overlays)?;
+        self.overlay_upload_bytes += uploaded;
+        #[cfg(test)]
+        {
+            self.final_rgb = Some(rgb.clone());
         }
-        let count = (processor.max_streams() - batch.len()).min(layers.len() - consumed);
-        batch.extend_from_slice(&layers[consumed..consumed + count]);
-        processor
-            .blit(&batch, scratch[index].raw(), 0)
-            .map_err(|error| gpu_error(format!("desktop pass: {error:#}")))?;
-        consumed += count;
-        if consumed < layers.len() {
-            index = 1 - index;
-        }
+        self.writer.convert(&rgb, output)
     }
-    if layers.is_empty() {
-        processor
-            .blit(&[], scratch[index].raw(), 0)
-            .map_err(|error| gpu_error(format!("desktop pass: {error:#}")))?;
-    }
-    Ok(index)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::resize::AreaScaler;
+    use crate::gpu::test_support::{read_texture, rgba_pixels, warp_device};
     use crate::mouse_hook::ObservedMouseButton;
+    use snow_d3d11::{Rect, VideoLayer};
 
     fn hardware_vendor(vendor: u32) -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -914,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an offscreen D3D11 VideoProcessor"]
+    #[ignore = "requires an offscreen D3D11 device"]
     fn hardware_desktop_cache_survives_overlay_targets_and_invalidates_source_changes() -> Result<()>
     {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -938,31 +536,40 @@ mod tests {
                 0,
                 false,
             )?;
-            let mut compositor = GpuVisualCompositor::new(device.clone(), source, output, 60)?;
+            let mut compositor = GpuVisualCompositor::new(device.clone(), output)?;
             let revision = DesktopRevision {
                 content: 1,
                 configuration: 1,
                 size: source,
             };
-            let first = compositor.desktop(std::slice::from_ref(&layer), source, Some(revision))?;
-            let expected = read_downscale_rgb(&device, &first)?;
-            assert_eq!(compositor.desktop_render_count, 1);
-            let poison = [17u8; 64 * 48 * 4];
-            for texture in &compositor.scratch {
-                unsafe {
-                    device.context().UpdateSubresource(
-                        texture.raw(),
-                        0,
-                        None,
-                        poison.as_ptr().cast(),
-                        output.0 * 4,
-                        0,
-                    );
-                }
-            }
-            let held = compositor.desktop(std::slice::from_ref(&layer), source, Some(revision))?;
-            assert_eq!(compositor.desktop_render_count, 1);
-            assert_eq!(read_downscale_rgb(&device, &held)?, expected);
+            let content = PixelRect::from_size(output);
+            let layers = std::slice::from_ref(&layer);
+            let first = compositor
+                .canvas
+                .resolve(layers, source, content, Some(revision))?;
+            let expected = read_texture(&device, &first)?;
+            let draws = u64::from(source != output);
+            assert_eq!(compositor.canvas.render_count, draws);
+            let (overlay, _) = compositor.renderer.compose(
+                first.clone(),
+                content,
+                source,
+                Overlays {
+                    highlight: Some(Highlight {
+                        center: (32, 24),
+                        color: [0, 128, 255, 255],
+                        radius: 10,
+                    }),
+                    ..Default::default()
+                },
+            )?;
+            assert_ne!(overlay.raw(), first.raw());
+            assert_ne!(read_texture(&device, &overlay)?, expected);
+            let held = compositor
+                .canvas
+                .resolve(layers, source, content, Some(revision))?;
+            assert_eq!(compositor.canvas.render_count, draws);
+            assert_eq!(read_texture(&device, &held)?, expected);
             for revision in [
                 Some(DesktopRevision {
                     content: 2,
@@ -976,17 +583,19 @@ mod tests {
                 None,
                 None,
             ] {
-                let before = compositor.desktop_render_count;
-                let frame = compositor.desktop(std::slice::from_ref(&layer), source, revision)?;
-                assert_eq!(compositor.desktop_render_count, before + 1);
-                assert_eq!(read_downscale_rgb(&device, &frame)?, expected);
+                let before = compositor.canvas.render_count;
+                let frame = compositor
+                    .canvas
+                    .resolve(layers, source, content, revision)?;
+                assert_eq!(compositor.canvas.render_count, before + draws);
+                assert_eq!(read_texture(&device, &frame)?, expected);
             }
         }
         Ok(())
     }
 
     #[test]
-    #[ignore = "requires an offscreen D3D11 VideoProcessor"]
+    #[ignore = "requires an offscreen D3D11 device"]
     fn hardware_full_display_follow_fits_each_monitor_and_clips_cursor() -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
         use windows::core::Interface;
@@ -998,7 +607,7 @@ mod tests {
         let device = SharedDevice::create(&adapter).map_err(gpu_error)?;
         let _lock = device.lock();
         let output = (64, 48);
-        let mut compositor = GpuVisualCompositor::new(device.clone(), output, output, 30)?;
+        let mut compositor = GpuVisualCompositor::new(device.clone(), output)?;
         let shape = CursorShape::from_rgba(
             2,
             2,
@@ -1015,7 +624,6 @@ mod tests {
         };
         for source in [output, (12, 24), (192, 48), output] {
             let fit = fitted_rect(source, output)?;
-            compositor.content = fit;
             let texture = device
                 .texture(
                     source.0,
@@ -1044,27 +652,28 @@ mod tests {
                     0,
                 );
             }
-            let background = compositor.desktop(&[layer], source, None)?;
-            compositor.cursor_renderer.cursor(
-                &background,
-                &compositor.scratch[0],
-                &cursor,
-                &shape,
-                source,
+            let background = compositor.canvas.resolve(&[layer], source, fit, None)?;
+            let (rgb, _) = compositor.renderer.compose(
+                background,
                 fit,
+                source,
+                Overlays {
+                    cursor: Some((cursor.clone(), shape.clone())),
+                    ..Default::default()
+                },
             )?;
-            let pixels = read_downscale_rgb(&device, &compositor.scratch[0])?;
+            let pixels = read_texture(&device, &rgb)?;
             for y in 0..output.1 {
                 for x in 0..output.0 {
                     let i = ((y * output.0 + x) * 4) as usize;
-                    let rgb = &pixels[i..i + 3]; // BGR on readback
+                    let rgb = &pixels[i..i + 3];
                     if x < fit.x || x >= fit.x + fit.width || y < fit.y || y >= fit.y + fit.height {
                         assert!(
                             rgb.iter().all(|&v| v <= 2),
                             "bar at {x},{y} for {source:?}: {rgb:?}"
                         );
                     } else if (x, y) == (fit.x, fit.y) {
-                        assert_eq!(rgb, &[0, 0, 255], "cursor at image origin for {source:?}");
+                        assert_eq!(rgb, &[255, 0, 0], "cursor at image origin for {source:?}");
                     } else if x >= fit.x + 4 || y >= fit.y + 4 {
                         assert!(
                             rgb.iter().all(|&v| v.abs_diff(96) <= 2),
@@ -1078,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires offscreen D3D11 VideoProcessor and a native H.264 encoder"]
+    #[ignore = "requires offscreen D3D11 device and a native H.264 encoder"]
     fn hardware_sparse_effects_and_webcam_match_cpu_draw_order_and_expiration() -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
         use windows::core::Interface;
@@ -1151,16 +760,16 @@ mod tests {
         )?;
         let cpu_frame: CapturedFrame =
             snow_capture::frame::Frame::from_rgba8(size.0, size.1, original)?.into();
-        let mut gpu = GpuVisualCompositor::new(device.clone(), size, size, 30)?;
+        let mut gpu = GpuVisualCompositor::new(device.clone(), size)?;
         let mut cpu_state = VisualCompositor::new(size);
         let mut gpu_state = VisualCompositor::new(size);
         gpu.compose(&mut gpu_state, &config, &observation, 0, None, &surface)?;
         assert!(
-            gpu.overlay.is_none(),
+            gpu.mouse.is_none() && gpu.keyboard.is_none() && !gpu.renderer.has_target(),
             "empty effects must not allocate a texture"
         );
         assert_eq!(gpu.overlay_upload_bytes, 0);
-        for pixel in read_downscale_rgb(&device, gpu.final_rgb.as_ref().unwrap())?.chunks_exact(4) {
+        for pixel in read_texture(&device, gpu.final_rgb.as_ref().unwrap())?.chunks_exact(4) {
             assert_eq!(&pixel[..3], &bgra[..3]);
         }
         for state in [&mut cpu_state, &mut gpu_state] {
@@ -1260,22 +869,18 @@ mod tests {
             )?;
             if timestamp == 2200 {
                 assert_eq!(gpu.overlay_upload_bytes, uploaded_before);
-                assert_eq!(
-                    gpu.final_rgb.as_ref().unwrap().desc().Format,
-                    DXGI_FORMAT_B8G8R8X8_UNORM
+                // The cursor is visible again and can reuse its previous upload.
+                assert_ne!(
+                    gpu.final_rgb.as_ref().unwrap().raw(),
+                    observation.layers[0].texture.raw()
                 );
             }
             let final_rgb = gpu.final_rgb.as_ref().unwrap();
-            let pixels = read_downscale_rgb(&device, final_rgb)?;
-            let channels = if final_rgb.desc().Format == DXGI_FORMAT_R8G8B8A8_UNORM {
-                [0, 1, 2]
-            } else {
-                [2, 1, 0]
-            };
+            let pixels = rgba_pixels(&device, final_rgb)?;
             let mut max_error = 0;
             for (pixel, reference) in pixels.chunks_exact(4).zip(expected.chunks_exact(4)) {
-                for (channel, component) in channels.into_iter().enumerate() {
-                    max_error = max_error.max(pixel[component].abs_diff(reference[channel]));
+                for channel in 0..3 {
+                    max_error = max_error.max(pixel[channel].abs_diff(reference[channel]));
                 }
             }
             assert!(
@@ -1305,7 +910,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires offscreen D3D11 video processing and native H.264/HEVC encoders"]
+    #[ignore = "requires offscreen D3D11 and native H.264/HEVC encoders"]
     fn hardware_encoded_cursor_transitions_preserve_red_and_blue() -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
         use windows::core::Interface;
@@ -1316,14 +921,6 @@ mod tests {
             .map_err(gpu_error)?;
         let device = SharedDevice::create(&adapter).map_err(gpu_error)?;
         let size = (320, 240);
-        let texture = device
-            .texture(
-                size.0,
-                size.1,
-                DXGI_FORMAT_B8G8R8X8_UNORM,
-                (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
-            )
-            .map_err(gpu_error)?;
         // Saturated asymmetric colors expose a frame-wide swap that grayscale
         // cursor fixtures and successful codec submission cannot detect.
         let colors = [
@@ -1332,33 +929,68 @@ mod tests {
             [0, 255, 0, 255],
             [255, 255, 255, 255],
         ];
-        let pixels: Vec<_> = (0..size.1)
-            .flat_map(|y| (0..size.0).flat_map(move |x| colors[((y / 120) * 2 + x / 160) as usize]))
-            .collect();
-        {
+        let observation = |format, scale: u32, inset: u32| -> Result<GpuCapturedFrame> {
             let _lock = device.lock();
+            let source = (size.0 * scale, size.1 * scale);
+            let width = source.0 + inset;
+            let texture = device
+                .texture(
+                    width,
+                    source.1,
+                    format,
+                    (D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).0 as u32,
+                )
+                .map_err(gpu_error)?;
+            let mut pixels = Vec::new();
+            for y in 0..source.1 {
+                for x in 0..width {
+                    let (x, y) = (x.saturating_sub(inset) / scale, y / scale);
+                    // Inside the white quadrant, each 2x2 block of primaries
+                    // and white should be neutral. Sampling only the top left
+                    // pixel for chroma turns this whole patch red.
+                    let index = if (208..240).contains(&x) && (160..192).contains(&y) {
+                        (y % 2) * 2 + x % 2
+                    } else {
+                        (y / 120) * 2 + x / 160
+                    };
+                    let mut pixel = colors[index as usize];
+                    if format == DXGI_FORMAT_R8G8B8A8_UNORM {
+                        pixel.swap(0, 2);
+                    }
+                    pixels.extend_from_slice(&pixel);
+                }
+            }
             unsafe {
                 device.context().UpdateSubresource(
                     texture.raw(),
                     0,
                     None,
                     pixels.as_ptr().cast(),
-                    size.0 * 4,
+                    width * 4,
                     0,
                 );
             }
-        }
-        let observation = GpuCapturedFrame::from_layers(
-            vec![VideoLayer {
-                texture,
-                source: Rect::full(size),
-                destination: Rect::full(size),
-                rotation: 0,
-                alpha: false,
-            }],
-            size,
-            snow_capture::FrameMetadata::default(),
-        )?;
+            Ok(GpuCapturedFrame::from_layers(
+                vec![VideoLayer {
+                    texture,
+                    source: Rect {
+                        x: inset as i32,
+                        ..Rect::full(source)
+                    },
+                    destination: Rect::full(source),
+                    rotation: 0,
+                    alpha: false,
+                }],
+                source,
+                snow_capture::FrameMetadata::default(),
+            )?)
+        };
+        let frames = [
+            observation(DXGI_FORMAT_B8G8R8X8_UNORM, 1, 0)?,
+            observation(DXGI_FORMAT_R8G8B8A8_UNORM, 1, 0)?,
+            observation(DXGI_FORMAT_B8G8R8A8_UNORM, 1, 7)?,
+            observation(DXGI_FORMAT_B8G8R8A8_UNORM, 2, 0)?,
+        ];
         let directory = tempfile::tempdir()?;
         for codec in [VideoCodec::H264, VideoCodec::H265] {
             let path = directory
@@ -1378,12 +1010,13 @@ mod tests {
                     device: device.clone(),
                 })
                 .create()?;
-            let mut gpu = GpuVisualCompositor::new(device.clone(), size, size, 30)?;
+            let mut gpu = GpuVisualCompositor::new(device.clone(), size)?;
             let mut state = VisualCompositor::new(size);
-            // Hidden, monochrome, blue alpha, blue masked, highlight, hidden,
-            // blue again: exercise both channel layouts and cached resources.
-            let stages = [0, 1, 2, 3, 4, 0, 2, 0];
-            for (pts, stage) in stages.into_iter().enumerate() {
+            // Keep the source fixed through each sequence of cursor changes.
+            // Hidden, monochrome, blue alpha, blue masked, highlight, hidden, blue, hidden.
+            let transitions = [0, 1, 2, 3, 4, 0, 2, 0];
+            let stages = transitions.repeat(frames.len());
+            for (pts, &stage) in stages.iter().enumerate() {
                 let mode = if stage == 3 {
                     CursorCompositionMode::MaskedColor
                 } else {
@@ -1394,17 +1027,19 @@ mod tests {
                 } else {
                     [0, 0, 255, if stage == 3 { 0 } else { 255 }]
                 };
+                let observation = &frames[pts / transitions.len()];
+                let scale = observation.dimensions().0 / size.0;
                 let cursor = AttachedCursorSample {
-                    x: 64,
-                    y: 64,
+                    x: 64 * scale as i32,
+                    y: 64 * scale as i32,
                     visible: stage != 0,
                     shape: CursorShapeState::Embedded(CursorShape::from_rgba(
                         0,
                         0,
-                        32,
-                        32,
+                        32 * scale,
+                        32 * scale,
                         mode,
-                        color.repeat(32 * 32),
+                        color.repeat((32 * 32 * scale * scale) as usize),
                     )),
                 };
                 config.mouse_highlight_rgba = if stage == 4 {
@@ -1418,15 +1053,16 @@ mod tests {
                 gpu.compose(
                     &mut state,
                     &config,
-                    &observation,
+                    observation,
                     pts as u64 * 1000 / 30,
                     Some(&cursor),
                     &surface,
                 )?;
-                assert_eq!(
-                    gpu.final_rgb.as_ref().unwrap().desc().Format,
-                    DXGI_FORMAT_B8G8R8X8_UNORM
-                );
+                let rgb = gpu.final_rgb.as_ref().unwrap();
+                assert_eq!(rgb.dimensions(), size);
+                if stage == 0 && pts / transitions.len() < 2 {
+                    assert_eq!(rgb.raw(), observation.layers[0].texture.raw());
+                }
                 encoder.push_gpu_frame_at_pts(pts as u64, surface)?;
             }
             let report = encoder.finish_at_pts(stages.len() as u64)?;
@@ -1450,6 +1086,17 @@ mod tests {
             let mut decoded = 0;
             let mut observe = |frame: &ffmpeg_next::frame::Video| {
                 assert_eq!(frame.format(), ffmpeg_next::format::Pixel::YUV420P);
+                assert_eq!(frame.color_space(), ffmpeg_next::color::Space::BT709);
+                assert_eq!(frame.color_range(), ffmpeg_next::color::Range::MPEG);
+                assert_eq!(frame.chroma_location(), ffmpeg_next::chroma::Location::Left);
+                assert_eq!(
+                    frame.color_primaries(),
+                    ffmpeg_next::color::Primaries::BT709
+                );
+                assert_eq!(
+                    frame.color_transfer_characteristic(),
+                    ffmpeg_next::color::TransferCharacteristic::BT709
+                );
                 let sample = |x: usize, y: usize, expected: [u8; 3]| {
                     let actual = [
                         frame.data(0)[y * frame.stride(0) + x],
@@ -1468,8 +1115,17 @@ mod tests {
                 // and overlays; these must remain unchanged on every frame.
                 sample(24, 24, [63, 102, 240]);
                 sample(280, 24, [32, 240, 118]);
+                // At the red-to-blue edge, left-sited chroma is 1/4 red and 3/4 blue.
+                sample(160, 24, [32, 206, 148]);
                 sample(24, 200, [173, 42, 26]);
                 sample(280, 200, [235, 128, 128]);
+                for plane in [1, 2] {
+                    let chroma = frame.data(plane)[(176 / 2) * frame.stride(plane) + 224 / 2];
+                    assert!(
+                        chroma.abs_diff(128) <= 8,
+                        "{codec:?} frame {decoded} mixed patch plane {plane}: {chroma}"
+                    );
+                }
                 sample(
                     80,
                     80,
@@ -1561,41 +1217,132 @@ mod tests {
         reference
     }
 
-    fn read_downscale_rgb(device: &SharedDevice, texture: &Texture) -> Result<Vec<u8>> {
-        let mut desc = texture.desc();
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        let mut staging = None;
-        unsafe {
-            device
-                .device()
-                .CreateTexture2D(&desc, None, Some(&mut staging))
+    #[test]
+    fn warp_recording_colors_match_limited_bt709_across_rgb_layouts() -> Result<()> {
+        let device = warp_device()?;
+        let _lock = device.lock();
+        let size = (30, 6);
+        let content = PixelRect::from_size(size);
+        let nv12 = device
+            .texture(32, 16, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET.0 as u32)
+            .map_err(gpu_error)?;
+        // Four columns per swatch cover both an edge and an interior chroma sample.
+        // The last six columns repeat a 2x2 patch with neutral average chroma.
+        let swatches = [
+            ([255u8, 0, 0], [63u8, 102, 240]),
+            ([0, 0, 255], [32, 240, 118]),
+            ([0, 255, 0], [173, 42, 26]),
+            ([255, 255, 255], [235, 128, 128]),
+            ([0, 0, 0], [16, 128, 128]),
+            ([176, 191, 74], [170, 78, 126]),
+        ];
+        for format in [
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_FORMAT_B8G8R8X8_UNORM,
+        ] {
+            let mut gpu = GpuVisualCompositor::new(device.clone(), size)?;
+            let texture = device
+                .texture(size.0, size.1, format, D3D11_BIND_SHADER_RESOURCE.0 as u32)
+                .map_err(gpu_error)?;
+            let mut pixels = Vec::new();
+            let swatch = |x: usize, y: usize| {
+                if x / 4 < swatches.len() {
+                    x / 4
+                } else {
+                    (y % 2) * 2 + x % 2
+                }
+            };
+            for y in 0..size.1 as usize {
+                for x in 0..size.0 as usize {
+                    let [r, g, b] = swatches[swatch(x, y)].0;
+                    let alpha = (x * 19 + y) as u8;
+                    pixels.extend(if format == DXGI_FORMAT_R8G8B8A8_UNORM {
+                        [r, g, b, alpha]
+                    } else {
+                        [b, g, r, alpha]
+                    });
+                }
+            }
+            unsafe {
+                device.context().UpdateSubresource(
+                    texture.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    size.0 * 4,
+                    0,
+                );
+            }
+            let layer = VideoLayer {
+                texture: texture.clone(),
+                source: Rect::full(size),
+                destination: Rect::full(size),
+                rotation: 0,
+                alpha: false,
+            };
+            let rgb = gpu.canvas.resolve(&[layer], size, content, None)?;
+            assert_eq!(rgb.raw(), texture.raw());
+            let (native, _) = gpu
+                .renderer
+                .compose(rgb, content, size, Overlays::default())?;
+            assert_eq!(native.raw(), texture.raw());
+            assert!(!gpu.renderer.has_target());
+            let (drawn, _) = gpu.renderer.compose(
+                native.clone(),
+                content,
+                size,
+                Overlays {
+                    highlight: Some(Highlight {
+                        center: (10, 4),
+                        color: [255; 4],
+                        radius: 7,
+                    }),
+                    ..Default::default()
+                },
+            )?;
+            assert_ne!(drawn.raw(), texture.raw());
+            let mut baseline: Option<Vec<u8>> = None;
+            for rgb in [native, drawn] {
+                gpu.writer.write(&rgb, nv12.raw(), 0)?;
+                let bytes = read_texture(&device, &nv12)?;
+                for y in 0..size.1 as usize {
+                    for x in 0..size.0 as usize {
+                        let uv = 32 * 16 + (y / 2) * 32 + (x / 2) * 2;
+                        let actual = [bytes[y * 32 + x], bytes[uv], bytes[uv + 1]];
+                        let chroma = |plane: usize| {
+                            let column = |x| {
+                                (0..2)
+                                    .map(|row| u32::from(swatches[swatch(x, row)].1[plane]))
+                                    .sum::<u32>()
+                            };
+                            let p = x & !1;
+                            ((column(p.saturating_sub(1)) + 2 * column(p) + column(p + 1) + 4) / 8)
+                                as u8
+                        };
+                        let reference = [swatches[swatch(x, y)].1[0], chroma(1), chroma(2)];
+                        assert!(
+                            actual
+                                .into_iter()
+                                .zip(reference)
+                                .all(|(a, b)| a.abs_diff(b) <= 1),
+                            "{format:?} pixel ({x}, {y}): {actual:?}, expected {reference:?}"
+                        );
+                        if x >= 26 {
+                            assert_eq!(actual[1..], [128, 128]);
+                        }
+                        if let Some(previous) = &baseline {
+                            assert_eq!(
+                                actual,
+                                [previous[y * 32 + x], previous[uv], previous[uv + 1]]
+                            );
+                        }
+                    }
+                }
+                baseline = Some(bytes);
+            }
         }
-        .map_err(gpu_error)?;
-        let staging = staging.ok_or_else(|| gpu_error("downscale staging texture"))?;
-        unsafe { device.context().CopyResource(&staging, texture.raw()) };
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe {
-            device
-                .context()
-                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-        }
-        .map_err(gpu_error)?;
-        let mut pixels = Vec::with_capacity((desc.Width * desc.Height * 4) as usize);
-        for row in 0..desc.Height as usize {
-            pixels.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(
-                    mapped
-                        .pData
-                        .cast::<u8>()
-                        .add(row * mapped.RowPitch as usize),
-                    desc.Width as usize * 4,
-                )
-            });
-        }
-        unsafe { device.context().Unmap(&staging, 0) };
-        Ok(pixels)
+        Ok(())
     }
 
     fn downscale_pattern_layer(
@@ -1694,7 +1441,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an offscreen D3D11 hardware video processor"]
+    #[ignore = "requires an offscreen D3D11 hardware device"]
     fn hardware_desktop_downscale_preserves_phase_energy_crop_and_rotation() -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
         use windows::core::Interface;
@@ -1751,7 +1498,7 @@ mod tests {
         assert!(validator.resize(&foreign, output).is_err());
         drop(validator);
         for source in [(256, 192), (192, 144)] {
-            let mut compositor = GpuVisualCompositor::new(device.clone(), source, output, 30)?;
+            let mut compositor = GpuVisualCompositor::new(device.clone(), output)?;
             for pattern in [
                 DownscalePattern::VerticalStripes,
                 DownscalePattern::HorizontalStripes,
@@ -1770,9 +1517,14 @@ mod tests {
                                 &device, source, output, pattern, phase, rotation, cropped,
                             )?;
                             layer.destination = Rect::full(source);
-                            let index = compositor.render_desktop(&[layer], source)?;
-                            assert_eq!(compositor.scaler.as_ref().unwrap().cached_view_count(), 1);
-                            let pixels = read_downscale_rgb(&device, &compositor.scratch[index])?;
+                            let desktop = compositor.canvas.resolve(
+                                &[layer],
+                                source,
+                                PixelRect::from_size(output),
+                                None,
+                            )?;
+                            assert_eq!(compositor.canvas.scaler_views().unwrap(), 1);
+                            let pixels = read_texture(&device, &desktop)?;
                             let energy = pixels
                                 .chunks_exact(4)
                                 .map(|pixel| f64::from(pixel[1]))
@@ -1854,7 +1606,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an offscreen D3D11 hardware video processor"]
+    #[ignore = "requires an offscreen D3D11 hardware device"]
     fn hardware_desktop_downscale_filters_monitor_seams_and_releases_unused_scratch() -> Result<()>
     {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
@@ -1867,7 +1619,7 @@ mod tests {
         let device = SharedDevice::create(&adapter).map_err(gpu_error)?;
         let _lock = device.lock();
         let output = (128, 96);
-        let mut compositor = GpuVisualCompositor::new(device.clone(), (256, 192), output, 30)?;
+        let mut compositor = GpuVisualCompositor::new(device.clone(), output)?;
         for source in [(256, 192), (192, 144)] {
             for phase in 0..2 {
                 let pattern = DownscalePattern::VerticalLine;
@@ -1888,7 +1640,8 @@ mod tests {
                     };
                     layer
                 });
-                let batch_count = (compositor.processor.max_streams() + 1).min(source.0 as usize);
+                // Include more layers than a sixteen-stream processor could draw in one pass.
+                let batch_count = 17;
                 let many_displays = (0..batch_count)
                     .map(|index| {
                         let left = index as u32 * source.0 / batch_count as u32;
@@ -1907,8 +1660,13 @@ mod tests {
                     .collect::<Vec<_>>();
                 let reference = downscale_area_reference(pattern, source, output, phase);
                 for layers in [two_displays.as_slice(), many_displays.as_slice()] {
-                    let index = compositor.render_desktop(layers, source)?;
-                    let actual = read_downscale_rgb(&device, &compositor.scratch[index])?;
+                    let desktop = compositor.canvas.resolve(
+                        layers,
+                        source,
+                        PixelRect::from_size(output),
+                        None,
+                    )?;
+                    let actual = read_texture(&device, &desktop)?;
                     for (position, (pixel, expected)) in
                         actual.chunks_exact(4).zip(&reference).enumerate()
                     {
@@ -1922,17 +1680,16 @@ mod tests {
                         }
                     }
                 }
-                assert!(compositor.native_desktop.is_some());
-                assert_eq!(
-                    compositor.crop_copy.as_ref().unwrap().cached_views(),
-                    (1, true)
-                );
-                compositor.render_desktop(&[original], source)?;
-                assert!(compositor.native_desktop.is_none());
-                assert_eq!(
-                    compositor.crop_copy.as_ref().unwrap().cached_views(),
-                    (0, false)
-                );
+                assert!(compositor.canvas.native_size().is_some());
+                assert_eq!(compositor.canvas.crop_views(), (1, true));
+                compositor.canvas.resolve(
+                    &[original],
+                    source,
+                    PixelRect::from_size(output),
+                    None,
+                )?;
+                assert!(compositor.canvas.native_size().is_none());
+                assert_eq!(compositor.canvas.crop_views(), (0, false));
             }
         }
         for rotation in 0..4 {
@@ -1945,16 +1702,15 @@ mod tests {
                 rotation,
                 true,
             )?;
-            let index = compositor.render_desktop(&[native], output)?;
-            assert!(compositor.scaler.is_none());
-            // Native crops now own a lazy RGBA buffer instead of borrowing a
-            // permanently allocated cursor output. Full frames release it below.
-            assert_eq!(compositor.native_desktop.as_ref().unwrap().size, output);
-            assert_eq!(
-                compositor.crop_copy.as_ref().unwrap().cached_views(),
-                (1, true)
-            );
-            let actual = read_downscale_rgb(&device, &compositor.scratch[index])?;
+            let desktop =
+                compositor
+                    .canvas
+                    .resolve(&[native], output, PixelRect::from_size(output), None)?;
+            assert!(compositor.canvas.scaler_views().is_none());
+            // Full frames release the temporary crop buffer below.
+            assert_eq!(compositor.canvas.native_size().unwrap(), output);
+            assert_eq!(compositor.canvas.crop_views(), (1, true));
+            let actual = read_texture(&device, &desktop)?;
             for (index, pixel) in actual.chunks_exact(4).enumerate() {
                 let expected = DownscalePattern::Checkerboard.value(
                     index as u32 % output.0,
@@ -1978,12 +1734,11 @@ mod tests {
             0,
             false,
         )?;
-        compositor.render_desktop(&[full_native], output)?;
-        assert!(compositor.native_desktop.is_none());
-        assert_eq!(
-            compositor.crop_copy.as_ref().unwrap().cached_views(),
-            (0, false)
-        );
+        compositor
+            .canvas
+            .resolve(&[full_native], output, PixelRect::from_size(output), None)?;
+        assert!(compositor.canvas.native_size().is_none());
+        assert_eq!(compositor.canvas.crop_views(), (0, false));
         let enlarged = downscale_pattern_layer(
             &device,
             (64, 48),
@@ -1993,20 +1748,24 @@ mod tests {
             0,
             true,
         )?;
-        compositor.render_desktop(&[enlarged], (64, 48))?;
-        assert!(compositor.native_desktop.is_none());
-        assert_eq!(
-            compositor.crop_copy.as_ref().unwrap().cached_views(),
-            (0, false)
-        );
+        compositor
+            .canvas
+            .resolve(&[enlarged], (64, 48), PixelRect::from_size(output), None)?;
+        assert!(compositor.canvas.native_size().is_none());
+        assert_eq!(compositor.canvas.crop_views(), (0, false));
         for source in [(96, 192), (256, 72)] {
             for pattern in [
                 DownscalePattern::VerticalStripes,
                 DownscalePattern::HorizontalStripes,
             ] {
                 let layer = downscale_pattern_layer(&device, source, source, pattern, 0, 0, true)?;
-                let index = compositor.render_desktop(&[layer], source)?;
-                let actual = read_downscale_rgb(&device, &compositor.scratch[index])?;
+                let desktop = compositor.canvas.resolve(
+                    &[layer],
+                    source,
+                    PixelRect::from_size(output),
+                    None,
+                )?;
+                let actual = read_texture(&device, &desktop)?;
                 let reference = downscale_area_reference(pattern, source, output, 0);
                 for (pixel, expected) in actual.chunks_exact(4).zip(&reference) {
                     assert!(
@@ -2048,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires offscreen D3D11 video processing and a native hardware H.264 encoder"]
+    #[ignore = "requires offscreen D3D11 and a native hardware H.264 encoder"]
     fn hardware_downscale_encoded_h264_preserves_both_thin_stem_phases() -> Result<()> {
         use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
         use windows::core::Interface;
@@ -2097,7 +1856,7 @@ mod tests {
                 source,
                 snow_capture::FrameMetadata::default(),
             )?;
-            let mut compositor = GpuVisualCompositor::new(device.clone(), source, output, 30)?;
+            let mut compositor = GpuVisualCompositor::new(device.clone(), output)?;
             let mut state = VisualCompositor::new(output);
             for pts in 0..4 {
                 let surface = encoder.allocate_gpu_frame()?.ok_or_else(|| {
@@ -2323,7 +2082,7 @@ mod tests {
                     [20, 80, 240, 160].repeat(32 * 32),
                 )),
             };
-            let mut compositor = GpuVisualCompositor::new(device.clone(), size, size, 60)?;
+            let mut compositor = GpuVisualCompositor::new(device.clone(), size)?;
             let mut state = VisualCompositor::new(size);
             for highlighted in [false, true] {
                 config.mouse_highlight_rgba = if highlighted {
@@ -2405,11 +2164,10 @@ mod tests {
                 snow_capture::FrameMetadata::default(),
             )?;
             let mut compositors = [
-                GpuVisualCompositor::new(device.clone(), size, size, 60)?,
-                GpuVisualCompositor::new(device.clone(), size, size, 60)?,
+                GpuVisualCompositor::new(device.clone(), size)?,
+                GpuVisualCompositor::new(device.clone(), size)?,
             ];
-            // Test-only control reproduces the previous two transparent passes,
-            // including their full-size overlay allocation and upload path.
+            // Test-only control draws both transparent layers in the combined pass.
             compositors[0].force_empty_overlays = true;
             let mut state = VisualCompositor::new(size);
             for compositor in &mut compositors {
@@ -2417,11 +2175,11 @@ mod tests {
                     compositor.compose(&mut state, &config, &observation, 0, None, &surface)
                 })?;
             }
-            assert!(compositors[0].overlay.is_some());
-            assert!(compositors[1].overlay.is_none());
+            assert!(compositors[0].renderer.has_target());
+            assert!(!compositors[1].renderer.has_target());
             assert_eq!(
-                read_downscale_rgb(&device, compositors[0].final_rgb.as_ref().unwrap())?,
-                read_downscale_rgb(&device, compositors[1].final_rgb.as_ref().unwrap())?
+                rgba_pixels(&device, compositors[0].final_rgb.as_ref().unwrap())?,
+                rgba_pixels(&device, compositors[1].final_rgb.as_ref().unwrap())?
             );
             for pair in 0u32..10 {
                 for index in if pair.is_multiple_of(2) {
@@ -2469,7 +2227,17 @@ mod tests {
             ((3840, 2160), (1920, 1080)),
             ((3840, 2160), (1280, 720)),
         ] {
-            let mut compositor = GpuVisualCompositor::new(device.clone(), source, output, 60)?;
+            let mut compositor = GpuVisualCompositor::new(device.clone(), output)?;
+            let processor = snow_d3d11::VideoProcessor::new(device.clone(), source, output, 60)
+                .map_err(gpu_error)?;
+            let legacy_output = device
+                .texture(
+                    output.0,
+                    output.1,
+                    DXGI_FORMAT_B8G8R8X8_UNORM,
+                    (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
+                )
+                .map_err(gpu_error)?;
             let legacy = downscale_pattern_layer(
                 &device,
                 source,
@@ -2482,15 +2250,15 @@ mod tests {
             let mut filtered = legacy.clone();
             filtered.destination = Rect::full(source);
             for _ in 0..10 {
-                compositor
-                    .processor
-                    .blit(
-                        std::slice::from_ref(&legacy),
-                        compositor.scratch[0].raw(),
-                        0,
-                    )
+                processor
+                    .blit(std::slice::from_ref(&legacy), legacy_output.raw(), 0)
                     .map_err(gpu_error)?;
-                compositor.render_desktop(std::slice::from_ref(&filtered), source)?;
+                compositor.canvas.resolve(
+                    std::slice::from_ref(&filtered),
+                    source,
+                    PixelRect::from_size(output),
+                    None,
+                )?;
             }
             for pair in 0u32..5 {
                 for candidate in if pair.is_multiple_of(2) {
@@ -2500,16 +2268,16 @@ mod tests {
                 } {
                     let (gpu_ms, completed_ms) = time_completed_gpu_batch(&device, 120, || {
                         if candidate {
-                            compositor.render_desktop(std::slice::from_ref(&filtered), source)?;
+                            compositor.canvas.resolve(
+                                std::slice::from_ref(&filtered),
+                                source,
+                                PixelRect::from_size(output),
+                                None,
+                            )?;
                             Ok(())
                         } else {
-                            compositor
-                                .processor
-                                .blit(
-                                    std::slice::from_ref(&legacy),
-                                    compositor.scratch[0].raw(),
-                                    0,
-                                )
+                            processor
+                                .blit(std::slice::from_ref(&legacy), legacy_output.raw(), 0)
                                 .map_err(gpu_error)
                         }
                     })?;
@@ -2524,45 +2292,112 @@ mod tests {
     }
 
     #[test]
+    fn warp_overlay_order_and_native_capture_lease_reuse() -> Result<()> {
+        let device = warp_device()?;
+        let _lock = device.lock();
+        let size = (4, 4);
+        let content = PixelRect::from_size(size);
+        let mut gpu = GpuVisualCompositor::new(device.clone(), size)?;
+        let mut pool = snow_d3d11::TexturePool::new(device.clone(), 1);
+        let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let binds = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+        let texture = pool
+            .acquire(4, 4, format, binds)
+            .map_err(gpu_error)?
+            .unwrap();
+        let fill = |texture: &Texture, color: [u8; 4]| {
+            let pixels = color.repeat(16);
+            unsafe {
+                device.context().UpdateSubresource(
+                    texture.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    16,
+                    0,
+                );
+            }
+        };
+        fill(&texture, [40, 80, 120, 255]);
+        let layer = VideoLayer {
+            texture,
+            source: Rect::full(size),
+            destination: Rect::full(size),
+            rotation: 0,
+            alpha: false,
+        };
+        let revision = DesktopRevision {
+            content: 1,
+            configuration: 1,
+            size,
+        };
+        let background = gpu
+            .canvas
+            .resolve(&[layer], size, content, Some(revision))?;
+        assert!(!pool.has_capacity());
+        let view = |color| {
+            let texture = device.texture(4, 4, format, binds).map_err(gpu_error)?;
+            fill(&texture, color);
+            input_view(&texture)
+        };
+        let shape = CursorShape::from_rgba(
+            0,
+            0,
+            1,
+            1,
+            CursorCompositionMode::MaskedColor,
+            [255, 255, 255, 255],
+        );
+        let cursor = AttachedCursorSample {
+            x: 1,
+            y: 1,
+            visible: true,
+            shape: CursorShapeState::Embedded(shape.clone()),
+        };
+        let layers = Overlays {
+            webcam: Some((view([80, 40, 20, 128])?, (0, 0, 4))),
+            highlight: Some(Highlight {
+                center: (1, 1),
+                color: [255, 0, 255, 255],
+                radius: 4,
+            }),
+            mouse: Some(view([10, 30, 50, 128])?),
+            cursor: Some((cursor, shape)),
+            keyboard: Some(view([45, 10, 0, 128])?),
+        };
+        let (composite, uploaded) = gpu.renderer.compose(background, content, size, layers)?;
+        assert_eq!(uploaded, 4);
+        // Camera -> [100,80,80], highlight -> [100,0,80], mouse -> [60,30,90].
+        // Only (1,1) is inverted before the keyboard is composited on top.
+        let pixels = read_texture(&device, &composite)?;
+        assert_eq!(&pixels[..4], &[75, 25, 45, 255]);
+        assert_eq!(&pixels[20..24], &[142, 122, 82, 255]);
+        assert!(
+            pool.has_capacity(),
+            "cached desktop retained a capture lease"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn warp_highlight_shader_matches_cpu_multiply_and_clipping() -> Result<()> {
-        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
-        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.map_err(gpu_error)?;
-        let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }.map_err(gpu_error)?;
-        let device = SharedDevice::create_compute(&adapter).map_err(gpu_error)?;
+        let device = warp_device()?;
         let _lock = device.lock();
         // Include the complete disk and untouched surrounding pixels, plus
         // partially/fully clipped disks. A small frame can miss these invariants.
         let size = (129, 113);
         let stride = size.0 as usize * 4;
-        let background = device
-            .texture(
-                size.0,
-                size.1,
-                DXGI_FORMAT_B8G8R8X8_UNORM,
-                (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
-            )
-            .map_err(gpu_error)?;
         let mut reference = vec![0; stride * size.1 as usize];
         for (index, pixel) in reference.chunks_exact_mut(4).enumerate() {
             pixel.copy_from_slice(&[index as u8, (index / 7) as u8, (index / 11) as u8, 255]);
         }
-        let mut bgra = reference.clone();
-        for pixel in bgra.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        unsafe {
-            device.context().UpdateSubresource(
-                background.raw(),
-                0,
-                None,
-                bgra.as_ptr().cast(),
-                stride as u32,
-                0,
-            );
-        }
-        for format in [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM] {
-            let mut renderer = CursorRenderer::new(device.clone())?;
-            let output = device
+        let mut renderer = OverlayRenderer::new(Graphics::new(&device)?)?;
+        for format in [
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_FORMAT_B8G8R8X8_UNORM,
+        ] {
+            let background = device
                 .texture(
                     size.0,
                     size.1,
@@ -2570,18 +2405,22 @@ mod tests {
                     (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
                 )
                 .map_err(gpu_error)?;
-            let mut desc = output.desc();
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            let mut staging = None;
-            unsafe {
-                device
-                    .device()
-                    .CreateTexture2D(&desc, None, Some(&mut staging))
+            let mut pixels = reference.clone();
+            if format != DXGI_FORMAT_R8G8B8A8_UNORM {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
             }
-            .map_err(gpu_error)?;
-            let staging = staging.ok_or_else(|| gpu_error("staging texture"))?;
+            unsafe {
+                device.context().UpdateSubresource(
+                    background.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    size.0 * 4,
+                    0,
+                );
+            }
             for radius in [8, 41, 96, 128] {
                 for center in [
                     (0, 0),
@@ -2607,48 +2446,20 @@ mod tests {
                             true,
                             radius as u32,
                         );
-                        renderer.highlight(
-                            &background,
-                            &output,
-                            PixelRect::from_size(output.dimensions()),
-                            center,
-                            color,
-                            radius as u32,
+                        let (output, _) = renderer.compose(
+                            background.clone(),
+                            PixelRect::from_size(size),
+                            size,
+                            Overlays {
+                                highlight: Some(Highlight {
+                                    center,
+                                    color,
+                                    radius: radius as u32,
+                                }),
+                                ..Default::default()
+                            },
                         )?;
-                        unsafe {
-                            device.context().CopyResource(&staging, output.raw());
-                        }
-                        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                        unsafe {
-                            device
-                                .context()
-                                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                        }
-                        .map_err(gpu_error)?;
-                        let mut actual = Vec::new();
-                        for row in 0..size.1 as usize {
-                            actual.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(
-                                    mapped
-                                        .pData
-                                        .cast::<u8>()
-                                        .add(row * mapped.RowPitch as usize),
-                                    stride,
-                                )
-                            });
-                        }
-                        unsafe {
-                            device.context().Unmap(&staging, 0);
-                        }
-                        for pixel in actual.chunks_exact_mut(4) {
-                            pixel.swap(0, 2);
-                            // BGRX has no alpha storage; X readback is unspecified.
-                            // Typed sampling treats it as opaque. BGRA above must
-                            // store the shader's alpha exactly, without adjustment.
-                            if format == DXGI_FORMAT_B8G8R8X8_UNORM {
-                                pixel[3] = 255;
-                            }
-                        }
+                        let actual = read_texture(&device, &output)?;
                         assert_eq!(actual.len(), expected.len());
                         for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate()
                         {
@@ -2681,20 +2492,9 @@ mod tests {
 
     #[test]
     fn warp_cursor_shader_matches_cpu_for_alpha_mask_xor_scaling_and_clipping() -> Result<()> {
-        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
-        let factory: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }.map_err(gpu_error)?;
-        let adapter: IDXGIAdapter = unsafe { factory.EnumWarpAdapter() }.map_err(gpu_error)?;
-        let device = SharedDevice::create_compute(&adapter).map_err(gpu_error)?;
+        let device = warp_device()?;
         let _lock = device.lock();
         let size = (64, 48);
-        let background = device
-            .texture(
-                size.0,
-                size.1,
-                DXGI_FORMAT_B8G8R8X8_UNORM,
-                (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
-            )
-            .map_err(gpu_error)?;
         let mut reference = vec![0; 64 * 48 * 4];
         for (index, pixel) in reference.chunks_exact_mut(4).enumerate() {
             // Include the mid-gray inversion boundary as well as colored pixels.
@@ -2705,23 +2505,13 @@ mod tests {
             };
             pixel.copy_from_slice(&color);
         }
-        let mut bgra = reference.clone();
-        for pixel in bgra.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-        }
-        unsafe {
-            device.context().UpdateSubresource(
-                background.raw(),
-                0,
-                None,
-                bgra.as_ptr().cast(),
-                256,
-                0,
-            );
-        }
-        for format in [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM] {
-            let mut renderer = CursorRenderer::new(device.clone())?;
-            let output = device
+        let mut renderer = OverlayRenderer::new(Graphics::new(&device)?)?;
+        for format in [
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_FORMAT_B8G8R8X8_UNORM,
+        ] {
+            let background = device
                 .texture(
                     size.0,
                     size.1,
@@ -2729,18 +2519,22 @@ mod tests {
                     (D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET).0 as u32,
                 )
                 .map_err(gpu_error)?;
-            let mut desc = output.desc();
-            desc.Usage = D3D11_USAGE_STAGING;
-            desc.BindFlags = 0;
-            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-            let mut staging = None;
-            unsafe {
-                device
-                    .device()
-                    .CreateTexture2D(&desc, None, Some(&mut staging))
+            let mut pixels = reference.clone();
+            if format != DXGI_FORMAT_R8G8B8A8_UNORM {
+                for pixel in pixels.chunks_exact_mut(4) {
+                    pixel.swap(0, 2);
+                }
             }
-            .map_err(gpu_error)?;
-            let staging = staging.ok_or_else(|| gpu_error("staging texture"))?;
+            unsafe {
+                device.context().UpdateSubresource(
+                    background.raw(),
+                    0,
+                    None,
+                    pixels.as_ptr().cast(),
+                    size.0 * 4,
+                    0,
+                );
+            }
             let mut shapes = [
                 CursorCompositionMode::AlphaBlend,
                 CursorCompositionMode::MaskedColor,
@@ -2771,48 +2565,16 @@ mod tests {
                         };
                         let mut expected = reference.clone();
                         draw_cursor(&mut expected, size, source, &sample, &mut None);
-                        renderer.cursor(
-                            &background,
-                            &output,
-                            &sample,
-                            &shape,
+                        let (output, _) = renderer.compose(
+                            background.clone(),
+                            PixelRect::from_size(size),
                             source,
-                            PixelRect::from_size(output.dimensions()),
+                            Overlays {
+                                cursor: Some((sample, shape.clone())),
+                                ..Default::default()
+                            },
                         )?;
-                        unsafe {
-                            device.context().CopyResource(&staging, output.raw());
-                        }
-                        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                        unsafe {
-                            device
-                                .context()
-                                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                        }
-                        .map_err(gpu_error)?;
-                        let mut actual = Vec::new();
-                        for row in 0..48 {
-                            actual.extend_from_slice(unsafe {
-                                std::slice::from_raw_parts(
-                                    mapped
-                                        .pData
-                                        .cast::<u8>()
-                                        .add(row * mapped.RowPitch as usize),
-                                    256,
-                                )
-                            });
-                        }
-                        unsafe {
-                            device.context().Unmap(&staging, 0);
-                        }
-                        for pixel in actual.chunks_exact_mut(4) {
-                            pixel.swap(0, 2);
-                            // BGRX has no alpha storage; X readback is unspecified.
-                            // Typed sampling treats it as opaque. BGRA above must
-                            // store the shader's alpha exactly, without adjustment.
-                            if format == DXGI_FORMAT_B8G8R8X8_UNORM {
-                                pixel[3] = 255;
-                            }
-                        }
+                        let actual = read_texture(&device, &output)?;
                         assert_eq!(
                             actual, expected,
                             "cursor {:?} at {x},{y}, source {source:?}",
