@@ -74,6 +74,7 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
     let mut encoder = segment(
         config,
         builder.purpose,
+        builder.input,
         builder.software_fallback_threads,
         #[cfg(windows)]
         builder.gpu_input,
@@ -116,6 +117,7 @@ pub(super) fn create(builder: StreamingEncoderBuilder) -> Result<StreamingEncode
 fn segment(
     config: StreamingEncoderConfig,
     purpose: VideoEncoderPurpose,
+    input: VideoInput,
     fallback_threads: Option<u8>,
     #[cfg(windows)] gpu: Option<crate::gpu::GpuInputConfig>,
 ) -> Result<StreamingEncoder> {
@@ -132,9 +134,7 @@ fn segment(
         None,
         #[cfg(windows)]
         gpu,
-        #[cfg(target_os = "macos")]
-        None,
-        false,
+        input,
         true,
     )
 }
@@ -158,6 +158,7 @@ impl StreamingEncoder {
         let next = segment(
             config,
             state.purpose,
+            self.input,
             None,
             #[cfg(windows)]
             None,
@@ -356,6 +357,7 @@ impl StreamingEncoder {
             self.report.encoded_frames = normalize(
                 &state.segments,
                 &state.config,
+                self.input,
                 &normalized,
                 endpoint,
                 self.final_duration_us.map(|us| us / 1000),
@@ -713,6 +715,7 @@ pub(crate) fn remux(
 fn normalize(
     segments: &[Segment],
     config: &StreamingEncoderConfig,
+    input: VideoInput,
     path: &Path,
     endpoint: i64,
     duration_ms: Option<u64>,
@@ -720,10 +723,11 @@ fn normalize(
     let mut settings = config.clone();
     settings.output_path = path.to_owned();
     settings.audio.clear();
-    let mut output = StreamingEncoder::builder(settings)
+    let mut builder = StreamingEncoder::builder(settings)
         .offline_output()
-        .software_only()
-        .create()?;
+        .software_only();
+    builder.input = input;
+    let mut output = builder.create()?;
     let mut last_pts = None;
     for segment in segments {
         // A failed probe/first submission can leave only an empty MP4 header.
@@ -743,7 +747,8 @@ fn normalize(
             .decoder()
             .video()
             .map_err(error)?;
-        let mut scaler = None;
+        let mut scaler = crate::decoder::SdrToRgba::new()?;
+        let mut rgba = ffmpeg::frame::Video::empty();
         let mut offset = None;
         let mut receive = |decoder: &mut ffmpeg::decoder::Video| -> Result<()> {
             let mut decoded = ffmpeg::frame::Video::empty();
@@ -767,45 +772,12 @@ fn normalize(
                 if pts < 0 || pts >= endpoint || last_pts.is_some_and(|last| pts <= last) {
                     continue;
                 }
-                if scaler.is_none() {
-                    scaler = Some(
-                        ffmpeg::software::scaling::Context::get(
-                            decoded.format(),
-                            decoded.width(),
-                            decoded.height(),
-                            ffmpeg::format::Pixel::RGBA,
-                            config.width,
-                            config.height,
-                            ffmpeg::software::scaling::flag::Flags::BICUBIC,
-                        )
-                        .map_err(error)?,
-                    );
-                }
-                let mut rgba = ffmpeg::frame::Video::empty();
-                // Every segment uses limited-range BT.709; the CPU recovery
-                // intermediate uses the same full-range RGB contract as capture.
-                let matrix =
-                    unsafe { ffmpeg::ffi::sws_getCoefficients(ffmpeg::ffi::SWS_CS_ITU709) };
-                let code = unsafe {
-                    ffmpeg::ffi::sws_setColorspaceDetails(
-                        scaler.as_mut().expect("scaler").as_mut_ptr(),
-                        matrix,
-                        0,
-                        matrix,
-                        1,
-                        0,
-                        1 << 16,
-                        1 << 16,
-                    )
-                };
-                if code < 0 {
-                    return Err(error(ffmpeg::Error::from(code)));
-                }
-                scaler
-                    .as_mut()
-                    .expect("scaler")
-                    .run(&decoded, &mut rgba)
-                    .map_err(error)?;
+                scaler.convert(
+                    &decoded,
+                    &mut rgba,
+                    (config.width, config.height),
+                    ffmpeg::software::scaling::Flags::BICUBIC,
+                )?;
                 let row_bytes = config.width as usize * 4;
                 let mut pixels = RasterBuffer::with_capacity(row_bytes * config.height as usize);
                 for row in 0..config.height as usize {
@@ -1368,6 +1340,35 @@ mod tests {
                 .packets()
                 .next()
                 .is_some()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn srgb_recovery_preserves_transfer_through_normalization() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("recovered.mp4");
+        let mut settings = config(path.clone());
+        settings.audio.clear();
+        let mut encoder = StreamingEncoder::builder(settings)
+            .srgb_input()
+            .recoverable()
+            .software_only()
+            .create()
+            .unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[128; 32 * 32 * 4])
+            .unwrap();
+        encoder.recover_to_software("simulated failure").unwrap();
+        encoder
+            .push_rgba_frame_at_pts(1, &[64; 32 * 32 * 4])
+            .unwrap();
+        assert_eq!(encoder.finish_at_pts(2).unwrap().recovery_count, 1);
+        let media = ffmpeg::format::input(&path).unwrap();
+        let video = media.streams().best(ffmpeg::media::Type::Video).unwrap();
+        assert_eq!(
+            unsafe { (*video.parameters().as_ptr()).color_trc },
+            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1
         );
     }
 

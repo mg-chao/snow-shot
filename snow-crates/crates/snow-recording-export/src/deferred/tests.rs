@@ -17,6 +17,8 @@ struct Fixture {
 #[test]
 fn sdr_source_colors_honor_decoded_matrix_and_limited_or_full_range() {
     use ffmpeg::ffi::{AVColorRange, AVColorSpace};
+    let mut conversion = SdrToRgba::new().unwrap();
+    let mut converted = ffmpeg::frame::Video::empty();
     for (matrix, range, yuv, expected) in [
         (
             AVColorSpace::AVCOL_SPC_BT709,
@@ -64,26 +66,73 @@ fn sdr_source_colors_honor_decoded_matrix_and_limited_or_full_range() {
             (*frame.as_mut_ptr()).colorspace = matrix;
             (*frame.as_mut_ptr()).color_range = range;
         }
-        let mut conversion = ffmpeg::software::scaling::Context::get(
-            frame.format(),
-            16,
-            16,
-            ffmpeg::format::Pixel::RGBA,
-            16,
-            16,
-            ffmpeg::software::scaling::Flags::BICUBIC,
-        )
-        .unwrap();
-        DecodedSdrColors::from_frame(&frame)
-            .configure(&mut conversion)
+        conversion
+            .convert(
+                &frame,
+                &mut converted,
+                (16, 16),
+                ffmpeg::software::scaling::Flags::BICUBIC,
+            )
             .unwrap();
-        let mut converted = ffmpeg::frame::Video::empty();
-        conversion.run(&frame, &mut converted).unwrap();
         for (actual, expected) in converted.data(0)[..3].iter().zip(expected) {
             assert!(
                 actual.abs_diff(expected) <= 4,
                 "{matrix:?}/{range:?}: decoded {:?}, expected {expected:?}",
                 &converted.data(0)[..3]
+            );
+        }
+    }
+}
+
+#[test]
+fn left_sited_chroma_stays_centered_through_sdr_replay() {
+    use crate::frame_converter::FrameConverter;
+    use ffmpeg::{format::Pixel, frame::Video, software::scaling::Flags};
+    let mut source = Video::new(Pixel::YUV420P, 64, 48);
+    source.data_mut(0).fill(126);
+    source.data_mut(1).fill(128);
+    source.data_mut(2).fill(128);
+    let stride = source.stride(1);
+    for row in source.data_mut(1).chunks_exact_mut(stride) {
+        row[16] = 176;
+    }
+    let mut decoder = SdrToRgba::new().unwrap();
+    let mut rgba = Video::empty();
+    let mut encoder = FrameConverter::srgb(64, 48, Pixel::YUV420P, 1).unwrap();
+    let mut output = Video::new(Pixel::YUV420P, 64, 48);
+    for format in [
+        Pixel::YUV420P,
+        Pixel::NV12,
+        Pixel::YUV420P10LE,
+        Pixel::P010LE,
+    ] {
+        let mut input = Video::empty();
+        ffmpeg::software::scaling::Context::get(
+            Pixel::YUV420P,
+            64,
+            48,
+            format,
+            64,
+            48,
+            Flags::POINT,
+        )
+        .unwrap()
+        .run(&source, &mut input)
+        .unwrap();
+        crate::hdr::srgb_video_frame(&mut input);
+        for filter in [Flags::BILINEAR, Flags::BICUBIC] {
+            decoder
+                .convert(&input, &mut rgba, (64, 48), filter)
+                .unwrap();
+            encoder.convert_frame(&rgba, &mut output).unwrap();
+            // Filtering can soften the peak, but must leave equal shoulders
+            // around the original even column instead of shifting it right.
+            let stripe = &output.data(1)[14..19];
+            assert!(
+                stripe[2] >= 160
+                    && stripe[1].abs_diff(stripe[3]) <= 2
+                    && stripe[0].abs_diff(stripe[4]) <= 2,
+                "{format:?} replayed Cb samples {stripe:?}"
             );
         }
     }
@@ -650,6 +699,11 @@ fn deferred_static_output_holds_composed_images_without_losing_audio_or_endpoint
     assert!((duration - 1.001).abs() < 0.002);
     let mut input = ffmpeg::format::input(&result.output_path).unwrap();
     let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        unsafe { (*video.parameters().as_ptr()).color_trc },
+        ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1
+    );
     let index = video.index();
     let time_base = video.time_base();
     let mut pts: Vec<_> = input

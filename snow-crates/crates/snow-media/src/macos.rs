@@ -66,7 +66,52 @@ impl Drop for MappedPackedPixels {
     }
 }
 
+/// CoreVideo signaling for video-range BT.709 with sRGB transfer and left-sited 4:2:0.
+/// Matrix and chroma position are absent from the portable ColorDescription.
+pub fn srgb_nv12_attachments() -> [(&'static CFString, &'static CFString); 5] {
+    unsafe {
+        [
+            (
+                kCVImageBufferColorPrimariesKey,
+                kCVImageBufferColorPrimaries_ITU_R_709_2,
+            ),
+            (
+                kCVImageBufferTransferFunctionKey,
+                kCVImageBufferTransferFunction_sRGB,
+            ),
+            (
+                kCVImageBufferYCbCrMatrixKey,
+                kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            ),
+            (
+                kCVImageBufferChromaLocationTopFieldKey,
+                kCVImageBufferChromaLocation_Left,
+            ),
+            (
+                kCVImageBufferChromaLocationBottomFieldKey,
+                kCVImageBufferChromaLocation_Left,
+            ),
+        ]
+    }
+}
+
 impl PixelBuffer {
+    /// Verify the complete recording contract even when a producer supplied
+    /// fallback primaries and transfer without attaching them to the surface.
+    pub fn is_srgb_nv12(&self) -> bool {
+        self.format == PixelFormat::Nv12
+            && self.color == ColorDescription::SRGB_VIDEO
+            && srgb_nv12_attachments()
+                .into_iter()
+                .all(|(key, expected)| unsafe {
+                    self.storage
+                        .buffer
+                        .attachment(key, std::ptr::null_mut())
+                        .and_then(|value| value.downcast::<CFString>().ok())
+                        .is_some_and(|value| &*value == expected)
+                })
+    }
+
     pub fn size(&self) -> PixelSize {
         self.size
     }

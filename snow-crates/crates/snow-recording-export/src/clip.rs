@@ -3,7 +3,7 @@ mod compact;
 mod options;
 mod render;
 use crate::decoder::{
-    SourceVideoDecoder, normalize_decoded_video_frame, open_source_video_decoder,
+    SdrToRgba, SourceVideoDecoder, normalize_decoded_video_frame, open_source_video_decoder,
 };
 use crate::error::{RecordingExportError as Error, Result};
 use crate::{ExportPerformanceConfig, StreamingEncoderConfig};
@@ -533,7 +533,7 @@ pub struct VideoReader {
     decoder_drained: bool,
     current: Option<(u64, ffmpeg::frame::Video)>,
     next: Option<(u64, ffmpeg::frame::Video)>,
-    scaler: Option<ffmpeg::software::scaling::Context>,
+    scaler: SdrToRgba,
     converted: ffmpeg::frame::Video,
     tone_mapper: crate::hdr::ToneMapper,
     webcam: Option<crate::webcam::WebcamReplay>,
@@ -594,6 +594,7 @@ impl VideoReader {
             stream: stream.index(),
             time_base: stream.time_base(),
             source_offset_us,
+            scaler: SdrToRgba::from_input(&input)?,
             source,
             input,
             decoder,
@@ -601,7 +602,6 @@ impl VideoReader {
             decoder_drained: false,
             current: None,
             next: None,
-            scaler: None,
             converted: ffmpeg::frame::Video::empty(),
             tone_mapper: Default::default(),
             hardware,
@@ -799,50 +799,18 @@ impl VideoReader {
         } else {
             frame
         };
-        if self
-            .scaler
-            .as_ref()
-            .is_none_or(|s| s.input().format != frame.format())
-        {
-            self.scaler = Some(
-                ffmpeg::software::scaling::Context::get(
-                    frame.format(),
-                    frame.width(),
-                    frame.height(),
-                    ffmpeg::format::Pixel::RGBA,
-                    frame.width(),
-                    frame.height(),
-                    ffmpeg::software::scaling::Flags::BILINEAR,
-                )
-                .map_err(media_error)?,
-            );
-            let scaler = self.scaler.as_mut().unwrap();
-            unsafe {
-                let coefficients = ffmpeg::ffi::sws_getCoefficients(frame.color_space() as i32);
-                let status = ffmpeg::ffi::sws_setColorspaceDetails(
-                    scaler.as_mut_ptr(),
-                    coefficients,
-                    i32::from(
-                        crate::hdr::is_rgb(frame.format())
-                            || frame.color_range() == ffmpeg::color::Range::JPEG,
-                    ),
-                    coefficients,
-                    1,
-                    0,
-                    1 << 16,
-                    1 << 16,
-                );
-                if status < 0 {
-                    return Err(media_error(ffmpeg::Error::from(status)));
-                }
-            }
+        let (width, height) = self.source.canvas();
+        if frame.width() < width || frame.height() < height {
+            return Err(media_error(
+                "decoded picture is smaller than the recording canvas",
+            ));
         }
-        self.scaler
-            .as_mut()
-            .unwrap()
-            .run(frame, &mut self.converted)
-            .map_err(media_error)?;
-        Ok(())
+        self.scaler.convert(
+            frame,
+            &mut self.converted,
+            (frame.width(), frame.height()),
+            ffmpeg::software::scaling::Flags::BILINEAR,
+        )
     }
 
     fn copy_prepared_rgba(&self, pixels: &mut [u8]) {
@@ -1261,6 +1229,66 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ordinary_srgb_trim_preserves_left_sited_chroma() {
+        use ffmpeg::format::Pixel;
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = fixture(dir.path(), ExportFormat::Mp4);
+        (config.width, config.height) = (320, 192);
+        config.video.speed = VideoEncodingSpeed::VeryFast;
+        let mut encoder = StreamingEncoder::builder(config.clone())
+            .srgb_input()
+            .create()
+            .unwrap();
+        assert_eq!(encoder.input_pixel_format(), Pixel::YUV420P);
+        // A single Cb column exposes any horizontal shift from a YUV -> RGB -> YUV round trip.
+        let mut frame = ffmpeg::frame::Video::new(Pixel::YUV420P, config.width, config.height);
+        frame.data_mut(0).fill(126);
+        frame.data_mut(1).fill(128);
+        frame.data_mut(2).fill(128);
+        let stride = frame.stride(1);
+        for row in frame.data_mut(1).chunks_exact_mut(stride) {
+            row[32] = 176;
+        }
+        for pts in 0..4 {
+            encoder
+                .push_prepared_video_frame_ref_at_pts(pts, &frame)
+                .unwrap();
+        }
+        encoder.finish_at_pts(4).unwrap();
+        let source = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        let token = CancellationToken::default();
+        let output = dir.path().join("trim.mp4");
+        source
+            .export(source.range(1, 4).unwrap(), &output, &token, |_| {})
+            .unwrap();
+        let trimmed = ClipSource::open(&output, Some(config)).unwrap();
+        let mut reader = VideoReader::open(trimmed, false).unwrap();
+        reader.read(0, &token).unwrap();
+        let decoded = reader.current_frame().unwrap();
+        assert_eq!(
+            decoded.color_transfer_characteristic(),
+            ffmpeg::color::TransferCharacteristic::IEC61966_2_1
+        );
+        assert_eq!(decoded.chroma_location(), ffmpeg::chroma::Location::Left);
+        assert_eq!(decoded.format(), Pixel::YUV420P);
+        let stripe = &decoded.data(1)[31..34];
+        for (&sample, expected) in stripe.iter().zip([128, 176, 128]) {
+            assert!(
+                sample.abs_diff(expected) <= 3,
+                "trimmed Cb samples {stripe:?}"
+            );
+        }
+        let mut rgba = Vec::new();
+        reader.copy_rgba(&mut rgba).unwrap();
+        let blue = [63, 64, 65].map(|x: usize| rgba[4 * x + 2]);
+        assert!(
+            blue[0].abs_diff(blue[2]) <= 6 && blue[1] > blue[0].saturating_add(30),
+            "preview blue samples {blue:?}"
+        );
+    }
+
     #[test]
     fn compact_trim_budgets_busy_excerpt_and_preserves_srgb() {
         let dir = tempfile::tempdir().unwrap();
@@ -1305,6 +1333,13 @@ mod tests {
         assert!(rate(&busy) > rate(&quiet));
         let disabled = plan(busy.range, &ClipExportOptions::default());
         assert!(disabled.trim_encoding(&config, &token).unwrap().is_none());
+        #[cfg(target_os = "macos")]
+        {
+            let ordinary = dir.path().join("ordinary-trim.mp4");
+            disabled.export(&ordinary, &token, |_| {}).unwrap();
+            let trimmed = ClipSource::open(&ordinary, Some(config.clone())).unwrap();
+            assert!(trimmed.original_video.unwrap().srgb);
+        }
         let mut resized = config.clone();
         resized.width /= 2;
         assert!(busy.trim_encoding(&resized, &token).unwrap().is_none());
@@ -2863,11 +2898,26 @@ mod tests {
                     "{at}: {actual} vs {expected}"
                 );
             } else {
-                assert_eq!(frame.format(), ffmpeg::format::Pixel::YUV420P);
-                assert_eq!(
-                    frame.color_transfer_characteristic(),
-                    ffmpeg::color::TransferCharacteristic::BT709
-                );
+                if cfg!(target_os = "macos") {
+                    // The macOS x265 build can store tone-mapped SDR in Main10.
+                    assert!(matches!(
+                        frame.format(),
+                        ffmpeg::format::Pixel::YUV420P | ffmpeg::format::Pixel::YUV420P10LE
+                    ));
+                    assert_eq!(
+                        frame.color_transfer_characteristic(),
+                        ffmpeg::color::TransferCharacteristic::IEC61966_2_1
+                    );
+                    assert_eq!(frame.chroma_location(), ffmpeg::chroma::Location::Left);
+                } else {
+                    assert_eq!(frame.format(), ffmpeg::format::Pixel::YUV420P);
+                    assert_eq!(
+                        frame.color_transfer_characteristic(),
+                        ffmpeg::color::TransferCharacteristic::BT709
+                    );
+                }
+                assert_eq!(frame.color_space(), ffmpeg::color::Space::BT709);
+                assert_eq!(frame.color_range(), ffmpeg::color::Range::MPEG);
                 assert_eq!(frame.color_primaries(), ffmpeg::color::Primaries::BT709);
                 reference.read(at + 500_000, &token).unwrap();
                 let mut expected_rgba = Vec::new();
@@ -2971,6 +3021,26 @@ mod tests {
                 .flatten()
                 .all(|sample| sample.abs() < 10)
         );
+    }
+
+    #[test]
+    fn preview_rejects_decoded_frames_smaller_than_the_recording_canvas() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.mkv");
+        std::fs::write(
+            &path,
+            include_bytes!("../tests/fixtures/legacy-matroska-h264.mkv"),
+        )
+        .unwrap();
+        let mut source =
+            ClipSource::open(&path, Some(fixture(directory.path(), ExportFormat::Mp4))).unwrap();
+        source.config.height += 1;
+        let mut reader = VideoReader::open(source, false).unwrap();
+        reader.read(0, &CancellationToken::default()).unwrap();
+        assert!(matches!(
+            reader.copy_rgba(&mut Vec::new()),
+            Err(Error::Decode(_))
+        ));
     }
 
     #[test]

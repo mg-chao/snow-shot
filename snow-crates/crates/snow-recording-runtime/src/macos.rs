@@ -11,13 +11,14 @@ use snow_audio_recorder::{
 use snow_core::{cancellation::CancellationToken, recording_clock::RecordingClock};
 use snow_macos::{
     MacError,
-    compositor::{Compositor, Layer},
+    compositor::{Layer, RecordingCompositor, RecordingRevisions, RgbaOverlay},
     desktop::{DesktopConfig, DesktopEvent, DesktopFrame, DesktopSession},
 };
 use snow_media::{
-    DynamicRange, PixelFormat,
+    ColorDescription, DynamicRange, PixelFormat,
     geometry::{DesktopTransform, PixelRect, PixelSize, aspect_fit},
 };
+use snow_recording_effects::surface::{TILE_SIZE, Tile};
 use snow_recording_export::{
     ExportExecutionMode, ExportFormat, SoftwareH264Priority, StreamingEncoder,
     StreamingEncoderConfig, StreamingEncoderReport, VideoCodec,
@@ -29,7 +30,9 @@ use std::{
 };
 
 mod schedule;
+mod video;
 use schedule::{ScheduledFrame, VideoSchedule};
+use video::VideoOutput;
 
 #[derive(Clone)]
 pub struct NativeRecordingConfig {
@@ -79,18 +82,17 @@ pub struct NativeRecordingSession {
     webcam: snow_recording_effects::webcam::WebcamOverlay,
     _webcam_capture: crate::webcam::CaptureLease,
     capture: DesktopSession,
-    compositor: Option<Compositor>,
+    compositor: Option<RecordingCompositor>,
     encoder: StreamingEncoder,
     audio: Option<AudioStreamHandle>,
     mixer: Option<LiveAudioMixer>,
     clock: RecordingClock,
     paused: bool,
-    native: bool,
+    video_output: VideoOutput,
     interrupted: bool,
     media: snow_recording_model::media::RecordedMedia,
     video_schedule: VideoSchedule<DesktopFrame>,
     last_composition: Option<CompositionRevision>,
-    cpu_pixels: snow_memory::RasterBuffer,
     accepted_transform: Option<DesktopTransform>,
     accepted_follow_sample: Option<snow_media::follow_mouse::FollowSample>,
     geometry_changes: Vec<(u64, DesktopTransform)>,
@@ -216,11 +218,6 @@ impl NativeRecordingSession {
             config.capture.output = Some(logical_output.unwrap_or(config.output));
         }
         let capture = DesktopSession::new(config.capture.clone()).map_err(native_error)?;
-        let format = if hdr {
-            PixelFormat::P010
-        } else {
-            PixelFormat::Bgra8
-        };
         let encode_config = StreamingEncoderConfig {
             loop_animated_images: config.loop_animated_images,
             output_path: config.output_path.clone(),
@@ -251,28 +248,8 @@ impl NativeRecordingSession {
                 })
                 .unwrap_or_default(),
         };
-        let mut base_builder = StreamingEncoder::builder(encode_config);
-        if source {
-            base_builder = base_builder.recording_source();
-        }
-        let (mut encoder, native) = if config.execution == ExportExecutionMode::SoftwareOnly
-            || config.format.is_animated_image()
-        {
-            let mut builder = base_builder.software_only();
-            if hdr {
-                builder = builder.hdr10_cpu_input();
-            }
-            (builder.create()?, false)
-        } else {
-            match base_builder.clone().native_input(format).create() {
-                Ok(encoder) => (encoder, true),
-                Err(_) if config.execution == ExportExecutionMode::HardwarePreferred => (
-                    base_builder.native_input(format).software_only().create()?,
-                    false,
-                ),
-                Err(error) => return Err(error.into()),
-            }
-        };
+        let (mut encoder, video_output) =
+            VideoOutput::open(encode_config, config.capture.dynamic_range, source)?;
         encoder.retain_failed_output();
         let audio = config
             .audio
@@ -324,7 +301,6 @@ impl NativeRecordingSession {
             effects,
             video_schedule: VideoSchedule::new(config.fps),
             last_composition: None,
-            cpu_pixels: snow_memory::RasterBuffer::new(),
             config,
             capture,
             compositor: None,
@@ -333,7 +309,7 @@ impl NativeRecordingSession {
             mixer,
             clock,
             paused: false,
-            native,
+            video_output,
             interrupted: false,
             accepted_transform: None,
             accepted_follow_sample: None,
@@ -352,6 +328,14 @@ impl NativeRecordingSession {
         }
         crate::capture_failure::preserve(&mut self.encoder, &self.clock, Instant::now(), error)
     }
+    fn clear_video(&mut self) {
+        self.video_schedule.clear();
+        self.last_composition = None;
+        if let Some(compositor) = &mut self.compositor {
+            compositor.clear();
+        }
+    }
+
     pub fn pause(&mut self) {
         self.pause_at(Instant::now());
     }
@@ -373,7 +357,7 @@ impl NativeRecordingSession {
                 effects.reset(self.clock.active_elapsed_ms(at));
             }
             self.capture.release_capture_access();
-            self.video_schedule.clear();
+            self.clear_video();
         }
     }
     pub fn resume(&mut self) {
@@ -439,7 +423,7 @@ impl NativeRecordingSession {
                 transform,
                 generation,
             }) => {
-                self.video_schedule.clear();
+                self.clear_video();
                 if let Some(effects) = &mut self.effects {
                     let at = Instant::now();
                     effects.reset_mouse_sampling(Some(at));
@@ -472,7 +456,7 @@ impl NativeRecordingSession {
             }
             Err(MacError::Timeout) => None,
             Err(MacError::Inactive) => {
-                self.video_schedule.clear();
+                self.clear_video();
                 if std::mem::replace(&mut self.interrupted, true) {
                     return Ok(NativeRecordingEvent::Idle);
                 }
@@ -525,12 +509,10 @@ impl NativeRecordingSession {
         let size = frame.image.size();
         let destination = aspect_fit(size, self.logical_output.unwrap_or(self.config.output))
             .map_err(|e| ScreenRecorderError::InvalidConfig(e.to_string()))?;
-        let (tiles, interruption) = if let Some(effects) = &mut self.effects {
-            effects.draw(&self.clock, frame.transform, destination, slot.at)?
-        } else {
-            (Vec::new(), None)
-        };
-        if let Some(reason) = interruption {
+        if let Some(effects) = &mut self.effects
+            && let Some(reason) =
+                effects.draw(&self.clock, frame.transform, destination, slot.at)?
+        {
             self.interruptions
                 .push((self.clock.active_elapsed_ms(frame.acquired_at), reason));
         }
@@ -547,7 +529,7 @@ impl NativeRecordingSession {
                 .image()
                 .map(|image| snow_macos::compositor::RevisionedRgbaOverlay {
                     revision: image.generation,
-                    overlay: snow_macos::compositor::RgbaOverlay {
+                    overlay: RgbaOverlay {
                         x: image.rect.0,
                         y: image.rect.1,
                         width: image.rect.2,
@@ -559,146 +541,56 @@ impl NativeRecordingSession {
         let composition = CompositionRevision {
             source: revision,
             effects: self.effects.as_ref().map_or(0, Effects::revision),
-            webcam: self.webcam.image().map(|image| image.generation),
+            webcam: webcam.as_ref().map(|camera| camera.revision),
         };
         if self.last_composition == Some(composition) {
             self.encoder.observe_unchanged_video_frame_at_pts(pts)?;
             return Ok(NativeRecordingEvent::Idle);
         }
-        if webcam.is_none()
-            && let Some(compositor) = &mut self.compositor
-        {
-            compositor.clear_cached_background_overlay();
-        }
-        let overlays: Vec<_> = tiles
-            .iter()
-            .map(|tile| snow_macos::compositor::RgbaOverlay {
-                x: tile.x,
-                y: tile.y,
-                width: 128,
-                height: 128,
-                stride: 512,
-                bytes: tile.pixels.as_slice(),
-            })
-            .collect();
-        let highlight_tiles = self
-            .effects
-            .as_ref()
-            .map(|effects| effects.highlight_tiles())
-            .unwrap_or_default();
-        let highlight: Vec<_> = highlight_tiles
-            .iter()
-            .map(|tile| snow_macos::compositor::RgbaOverlay {
-                x: tile.x,
-                y: tile.y,
-                width: 128,
-                height: 128,
-                stride: 512,
-                bytes: tile.pixels.as_slice(),
-            })
-            .collect();
-        let output_format = if self.config.capture.dynamic_range == DynamicRange::Hdr {
-            PixelFormat::P010
-        } else {
-            PixelFormat::Bgra8
-        };
-        let image = if encoder_accepts_source(
-            frame.image.size(),
-            frame.image.format(),
+        let (overlays, highlight) =
+            self.effects
+                .as_ref()
+                .map_or_else(Default::default, |effects| {
+                    (
+                        effect_overlays(effects.tiles()),
+                        effect_overlays(effects.highlight_tiles()),
+                    )
+                });
+        let output_format = self.video_output.composition_format();
+        let image = if can_skip_composition(
+            (size, frame.image.format(), frame.image.color()),
             self.config.output,
             output_format,
             destination,
             overlays.is_empty() && highlight.is_empty() && webcam.is_none(),
         ) {
+            if let Some(compositor) = &mut self.compositor {
+                compositor.clear();
+            }
             frame.image.clone()
         } else {
             if self.compositor.is_none() {
                 self.compositor = Some(
-                    Compositor::new(self.config.output, output_format, 4).map_err(native_error)?,
+                    RecordingCompositor::new(self.config.output, output_format, 4)
+                        .map_err(native_error)?,
                 );
             }
-            let mut layers = smallvec::SmallVec::<[Layer<'_>; 4]>::new();
-            layers.push(Layer {
-                image: &frame.image,
-                source: PixelRect {
-                    x: 0,
-                    y: 0,
-                    width: size.width,
-                    height: size.height,
-                },
+            let layers = recording_layers(
+                &frame.image,
                 destination,
-            });
-            // A 4:2:0 clean source may have one padded row/column. Replicate
-            // fitted edge pixels so chroma filtering cannot bleed black into
-            // the odd logical canvas that replay restores before overlays.
-            if let Some(logical) = self.logical_output {
-                let right = self.config.output.width > logical.width
-                    && destination.x + destination.width == logical.width;
-                let bottom = self.config.output.height > logical.height
-                    && destination.y + destination.height == logical.height;
-                if right {
-                    layers.push(Layer {
-                        image: &frame.image,
-                        source: PixelRect {
-                            x: size.width - 1,
-                            y: 0,
-                            width: 1,
-                            height: size.height,
-                        },
-                        destination: PixelRect {
-                            x: logical.width,
-                            y: destination.y,
-                            width: 1,
-                            height: destination.height,
-                        },
-                    });
-                }
-                if bottom {
-                    layers.push(Layer {
-                        image: &frame.image,
-                        source: PixelRect {
-                            x: 0,
-                            y: size.height - 1,
-                            width: size.width,
-                            height: 1,
-                        },
-                        destination: PixelRect {
-                            x: destination.x,
-                            y: logical.height,
-                            width: destination.width,
-                            height: 1,
-                        },
-                    });
-                }
-                if right && bottom {
-                    layers.push(Layer {
-                        image: &frame.image,
-                        source: PixelRect {
-                            x: size.width - 1,
-                            y: size.height - 1,
-                            width: 1,
-                            height: 1,
-                        },
-                        destination: PixelRect {
-                            x: logical.width,
-                            y: logical.height,
-                            width: 1,
-                            height: 1,
-                        },
-                    });
-                }
-            }
-            match self
-                .compositor
-                .as_mut()
-                .unwrap()
-                .compose_with_cached_background_overlay(
-                    &layers,
-                    webcam.as_ref(),
-                    &overlays,
-                    &highlight,
-                    true,
-                ) {
+                self.logical_output,
+                self.config.output,
+            );
+            match self.compositor.as_mut().unwrap().compose(
+                &layers,
+                webcam.as_ref(),
+                &overlays,
+                &highlight,
+                RecordingRevisions {
+                    desktop: revision,
+                    effects: composition.effects,
+                },
+            ) {
                 Ok(image) => image,
                 Err(MacError::Timeout) => return Ok(NativeRecordingEvent::Idle),
                 Err(error) => return Err(native_error(error)),
@@ -707,26 +599,14 @@ impl NativeRecordingSession {
         if self.config.capture.cancellation.is_canceled() {
             return Err(native_error(MacError::Canceled));
         }
-        if self.native {
-            self.encoder.push_native_frame_at_pts(pts, image)?;
-        } else {
-            if self.config.capture.dynamic_range == DynamicRange::Hdr {
-                let cpu = image
-                    .to_cpu()
-                    .map_err(|e| ScreenRecorderError::Encode(e.to_string()))?;
-                self.encoder.push_cpu_hdr_frame_at_pts(pts, &cpu)?;
-            } else {
-                self.cpu_pixels.resize(
-                    self.config.output.width as usize * self.config.output.height as usize * 4,
-                    0,
-                );
-                image
-                    .copy_packed(&mut self.cpu_pixels, image.format() == PixelFormat::Bgra8)
-                    .map_err(|error| ScreenRecorderError::Encode(error.to_string()))?;
-                self.cpu_pixels = self
-                    .encoder
-                    .push_raster_rgba_frame_at_pts(pts, std::mem::take(&mut self.cpu_pixels))?;
-            }
+        if !self
+            .video_output
+            .try_submit(&mut self.encoder, pts, image)?
+        {
+            // Leave the revision pending. The next slot can retry or supersede it.
+            return Ok(NativeRecordingEvent::Idle);
+        }
+        if self.video_output.is_cpu() {
             self.cpu_readbacks += 1;
         }
         self.last_composition = Some(composition);
@@ -741,7 +621,7 @@ impl NativeRecordingSession {
         }
         self.clock.controller().mark_pause(stop);
         self.capture.release_capture_access();
-        self.video_schedule.clear();
+        self.clear_video();
         let mut audio_error = None;
         if let Some(audio) = self.audio.take() {
             for event in audio.stop_and_drain_at(stop) {
@@ -807,12 +687,12 @@ impl NativeRecordingSession {
     pub(super) fn freeze_source(&mut self, at: Instant) {
         self.clock.controller().mark_pause(at);
         self.capture.release_capture_access();
-        self.video_schedule.clear();
+        self.clear_video();
     }
     pub(super) fn finish_source(mut self, duration_ms: u64) -> Result<NativeRecordingReport> {
         self._webcam_capture.stop();
         self.capture.release_capture_access();
-        self.video_schedule.clear();
+        self.clear_video();
         let encoder = self
             .encoder
             .finish_at_duration_ms_cancelable(duration_ms, &self.config.capture.cancellation)?;
@@ -840,24 +720,114 @@ fn finish_recording_output(
     Ok(report)
 }
 
-fn encoder_accepts_source(
-    image: PixelSize,
-    image_format: PixelFormat,
+fn effect_overlays(tiles: &[Tile]) -> smallvec::SmallVec<[RgbaOverlay<'_>; 8]> {
+    tiles
+        .iter()
+        .map(|tile| RgbaOverlay {
+            x: tile.x,
+            y: tile.y,
+            width: TILE_SIZE,
+            height: TILE_SIZE,
+            stride: TILE_SIZE as usize * 4,
+            bytes: tile.pixels.as_slice(),
+        })
+        .collect()
+}
+
+fn can_skip_composition(
+    (size, format, color): (PixelSize, PixelFormat, ColorDescription),
     output: PixelSize,
     output_format: PixelFormat,
     destination: PixelRect,
     no_overlays: bool,
 ) -> bool {
+    // Let Core Image convert an unexpected source color space before either
+    // the Metal writer or the software encoder sees the image.
     no_overlays
-        && image_format == output_format
-        && image == output
-        && destination
-            == PixelRect {
-                x: 0,
-                y: 0,
-                width: output.width,
-                height: output.height,
-            }
+        && size == output
+        && format == output_format
+        && matches!(
+            (format, color),
+            (PixelFormat::Bgra8, ColorDescription::SRGB)
+                | (PixelFormat::P010, ColorDescription::HDR10)
+        )
+        && destination == PixelRect::from_size((output.width, output.height))
+}
+
+fn recording_layers(
+    image: &snow_media::macos::PixelBuffer,
+    destination: PixelRect,
+    logical_output: Option<PixelSize>,
+    output: PixelSize,
+) -> smallvec::SmallVec<[Layer<'_>; 4]> {
+    let size = image.size();
+    let mut layers = smallvec::SmallVec::<[Layer<'_>; 4]>::new();
+    layers.push(Layer {
+        image,
+        source: PixelRect::from_size((size.width, size.height)),
+        destination,
+    });
+    // A 4:2:0 clean source may have one padded row/column. Replicate
+    // fitted edge pixels so chroma filtering cannot bleed black into
+    // the odd logical canvas that replay restores before overlays.
+    if let Some(logical) = logical_output {
+        let right =
+            output.width > logical.width && destination.x + destination.width == logical.width;
+        let bottom =
+            output.height > logical.height && destination.y + destination.height == logical.height;
+        if right {
+            layers.push(Layer {
+                image,
+                source: PixelRect {
+                    x: size.width - 1,
+                    y: 0,
+                    width: 1,
+                    height: size.height,
+                },
+                destination: PixelRect {
+                    x: logical.width,
+                    y: destination.y,
+                    width: 1,
+                    height: destination.height,
+                },
+            });
+        }
+        if bottom {
+            layers.push(Layer {
+                image,
+                source: PixelRect {
+                    x: 0,
+                    y: size.height - 1,
+                    width: size.width,
+                    height: 1,
+                },
+                destination: PixelRect {
+                    x: destination.x,
+                    y: logical.height,
+                    width: destination.width,
+                    height: 1,
+                },
+            });
+        }
+        if right && bottom {
+            layers.push(Layer {
+                image,
+                source: PixelRect {
+                    x: size.width - 1,
+                    y: size.height - 1,
+                    width: 1,
+                    height: 1,
+                },
+                destination: PixelRect {
+                    x: logical.width,
+                    y: logical.height,
+                    width: 1,
+                    height: 1,
+                },
+            });
+        }
+    }
+    layers
 }
 
 fn audio_discontinuity(
@@ -1080,49 +1050,100 @@ mod tests {
         assert_eq!(ends[0], Some(start + Duration::from_millis(240)));
     }
     #[test]
+    fn odd_clean_source_replicates_visible_edges_before_chroma_filtering() {
+        use snow_macos::compositor::{Compositor, Nv12Writer, RgbaOverlay};
+        let coded = PixelSize::new(32, 18).unwrap();
+        let mut compositor = RecordingCompositor::new(coded, PixelFormat::Bgra8, 2).unwrap();
+        let mut writer = Nv12Writer::new(coded).unwrap();
+        for (width, height) in [(31, 17), (32, 17), (31, 18)] {
+            let logical = PixelSize::new(width, height).unwrap();
+            let mut producer = Compositor::new(logical, PixelFormat::Bgra8, 2).unwrap();
+            let image = producer
+                .compose_with_overlays(
+                    &[],
+                    &[RgbaOverlay {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                        stride: width as usize * 4,
+                        bytes: &[255, 0, 0, 255].repeat((width * height) as usize),
+                    }],
+                    true,
+                )
+                .unwrap();
+            let layers = recording_layers(
+                &image,
+                PixelRect::from_size((width, height)),
+                Some(logical),
+                coded,
+            );
+            let padded = compositor
+                .compose(
+                    &layers,
+                    None,
+                    &[],
+                    &[],
+                    RecordingRevisions {
+                        desktop: 1,
+                        effects: 0,
+                    },
+                )
+                .unwrap();
+            let frame = writer.convert(&padded).unwrap().to_cpu().unwrap();
+            assert!(frame.plane_bytes(0).unwrap().iter().all(|&y| y == 63));
+            assert!(
+                frame
+                    .plane_bytes(1)
+                    .unwrap()
+                    .chunks_exact(2)
+                    .all(|uv| uv == [102, 240])
+            );
+        }
+    }
+
+    #[test]
     fn fullscreen_sdr_without_overlays_skips_a_second_composite() {
         let size = PixelSize::new(1920, 1080).unwrap();
-        let full = PixelRect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        assert!(encoder_accepts_source(
-            size,
-            PixelFormat::Bgra8,
+        let full = PixelRect::from_size((size.width, size.height));
+        let sdr = (size, PixelFormat::Bgra8, ColorDescription::SRGB);
+        assert!(can_skip_composition(
+            sdr,
             size,
             PixelFormat::Bgra8,
             full,
             true
         ));
-        assert!(!encoder_accepts_source(
+        let p3 = ColorDescription {
+            primaries: snow_media::ColorPrimaries::DisplayP3,
+            ..ColorDescription::SRGB
+        };
+        assert!(!can_skip_composition(
+            (size, PixelFormat::Bgra8, p3),
             size,
-            PixelFormat::Rgba16Float,
+            PixelFormat::Bgra8,
+            full,
+            true
+        ));
+        assert!(!can_skip_composition(
+            (size, PixelFormat::Rgba16Float, ColorDescription::SRGB),
             size,
             PixelFormat::P010,
             full,
             true
         ));
-        assert!(!encoder_accepts_source(
-            size,
-            PixelFormat::Bgra8,
+        assert!(!can_skip_composition(
+            sdr,
             size,
             PixelFormat::Bgra8,
             full,
             false
         ));
-        assert!(!encoder_accepts_source(
-            size,
-            PixelFormat::Bgra8,
+        assert!(!can_skip_composition(
+            sdr,
             PixelSize::new(1280, 720).unwrap(),
             PixelFormat::Bgra8,
-            PixelRect {
-                x: 0,
-                y: 0,
-                width: 1280,
-                height: 720
-            },
+            PixelRect::from_size((1280, 720)),
             true
         ));
     }

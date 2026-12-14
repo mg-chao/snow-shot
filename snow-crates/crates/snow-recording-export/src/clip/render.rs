@@ -337,7 +337,7 @@ impl ClipExportPlan {
             .stream(reader.stream)
             .ok_or_else(|| media_error("missing original video track"))?;
         let mut encoder =
-            open_clip_encoder(config, Some(preset), Some(encoding.clone()), hdr_output)?;
+            self.open_clip_encoder(config, Some(preset), Some(encoding.clone()), hdr_output)?;
         let applied = encoder.applied_preset.clone();
         let workers = crate::frame_converter::offline_conversion_threads(config, hdr_output, cores);
         if workers > 1 {
@@ -531,9 +531,8 @@ impl ClipExportPlan {
         let cores = crate::codec::auto_thread_count_from_physical_cores();
         let hdr_output = crate::preserves_hdr_output(source.hdr, config.format, config.codec);
         let source_encoding = self.trim_encoding(&config, token)?;
-        let direct_sdr = source_encoding.is_some() && !source.hdr;
         let mut encoder =
-            open_clip_encoder(&config, self.render_preset(), source_encoding, hdr_output)?;
+            self.open_clip_encoder(&config, self.render_preset(), source_encoding, hdr_output)?;
         let mut reader = VideoReader::open_with_decoder(source.clone(), |source, codec| {
             offline_decoder_settings(codec, source.canvas(), source.hdr, cores)
         })?;
@@ -560,6 +559,11 @@ impl ClipExportPlan {
                 )
             });
         let resize_pool = resize.as_ref().and_then(|plan| plan.offline_pool(cores));
+        // A same-size trim or retime can reuse the decoded chroma grid at any preset.
+        let direct_sdr = !source.hdr
+            && resize.is_none()
+            && source.config.format == crate::ExportFormat::Mp4
+            && config.format == crate::ExportFormat::Mp4;
         let prepared_sdr =
             !unity && !config.format.is_animated_image() && !hdr_output && resize.is_none();
         let first = source.frame_at(range.start_us);
@@ -736,28 +740,47 @@ impl ClipExportPlan {
             Some(token),
         )
     }
-}
 
-fn open_clip_encoder(
-    config: &StreamingEncoderConfig,
-    preset: Option<VideoEncodingSpeed>,
-    encoding: Option<SourceVideoEncoding>,
-    hdr_output: bool,
-) -> Result<StreamingEncoder> {
-    let mut builder = StreamingEncoder::builder(config.clone())
-        .offline_output_with_preset(preset)
-        .source_encoding(encoding)
-        .audio_input_channels(2);
-    if hdr_output {
-        builder = builder.hdr10_cpu_input();
+    fn open_clip_encoder(
+        &self,
+        config: &StreamingEncoderConfig,
+        preset: Option<VideoEncodingSpeed>,
+        encoding: Option<SourceVideoEncoding>,
+        hdr_output: bool,
+    ) -> Result<StreamingEncoder> {
+        let mut builder = StreamingEncoder::builder(config.clone())
+            .offline_output_with_preset(preset)
+            .source_encoding(encoding)
+            .audio_input_channels(2);
+        if hdr_output {
+            builder = builder.hdr10_cpu_input();
+        }
+        // A resize or retime can discard the encoder preset without changing the source transfer.
+        #[cfg(target_os = "macos")]
+        if !hdr_output
+            && config.format == crate::ExportFormat::Mp4
+            && (self.source.hdr
+                || self
+                    .source
+                    .original_video
+                    .as_ref()
+                    .is_some_and(|video| video.srgb))
+        {
+            builder = builder.srgb_input();
+        }
+        builder.create()
     }
-    builder.create()
 }
 
 fn can_submit_sdr_yuv(decoded: &ffmpeg::frame::Video, target: ffmpeg::format::Pixel) -> bool {
-    use ffmpeg::format::Pixel::{NV12, P010LE, YUV420P, YUV420P10LE};
-    matches!(decoded.format(), YUV420P | NV12 | YUV420P10LE | P010LE)
-        && matches!(target, YUV420P | NV12 | YUV420P10LE | P010LE)
+    use crate::frame_converter::is_supported_yuv420;
+    use ffmpeg::chroma::Location;
+    is_supported_yuv420(decoded.format())
+        && is_supported_yuv420(target)
+        && matches!(
+            decoded.chroma_location(),
+            Location::Left | Location::Unspecified
+        )
         && decoded.color_space() == ffmpeg::color::Space::BT709
         && decoded.color_range() != ffmpeg::color::Range::JPEG
 }
