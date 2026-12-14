@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::presets::{AppliedPreset, SourceVideoEncoding};
+use crate::presets::{AppliedPreset, PresetRequest, RatePolicy, SourceVideoEncoding};
 use ffmpeg_next as ffmpeg;
 use serde::{Deserialize, Serialize};
 use snow_recording_model::{VideoCodec, VideoEncodeConfig, VideoEncodingSpeed};
@@ -196,8 +196,8 @@ impl StreamingEncoderBuilder {
     pub fn offline_output(self) -> Self {
         self.offline_output_with_preset(None)
     }
-    /// Use the offline encoding profile and optionally increase compression
-    /// effort for MP4 output.
+    /// Use the offline profile. A preset requests compact MP4 output, which
+    /// increases effort when possible and reduces quality for separate copies.
     pub fn offline_output_with_preset(mut self, preset: Option<VideoEncodingSpeed>) -> Self {
         self.purpose = VideoEncoderPurpose::OfflineOutput;
         self.export_preset = preset;
@@ -750,6 +750,16 @@ impl StreamingEncoder {
         let export_preset = export_preset.filter(|_| {
             config.format == ExportFormat::Mp4 && purpose == VideoEncoderPurpose::OfflineOutput
         });
+        let request = PresetRequest {
+            base: config.video.speed,
+            export: export_preset,
+        };
+        let rate = match source_encoding {
+            Some(source) => source.rate,
+            None if request.compact() => RatePolicy::Compact { target_rate: None },
+            None => RatePolicy::CaptureQuality,
+        };
+        let (effective_video, target_rate) = rate.resolve(config.video);
         let (opened, requested_video_encoder, video_encoder, pixel_format) = if config.format
             == ExportFormat::Gif
         {
@@ -864,17 +874,31 @@ impl StreamingEncoder {
             if native_input.is_some() {
                 pixel_format = ffmpeg::format::Pixel::VIDEOTOOLBOX;
             }
+            // Quality and the bitrate budget stay fixed across codec and profile retries.
+            let bit_rate = target_rate.or_else(|| {
+                if config.format.is_animated_image() {
+                    return None;
+                }
+                let bitrate = smart_quality_bitrate_bps(
+                    config.width,
+                    config.height,
+                    config.fps,
+                    &effective_video,
+                    false,
+                );
+                Some(if purpose == VideoEncoderPurpose::RecordingSource {
+                    bitrate.saturating_mul(2).clamp(1_200_000, 240_000_000)
+                } else {
+                    bitrate
+                })
+            });
             let open_encoder = |codec: ffmpeg::Codec,
                                 pixel: ffmpeg::format::Pixel,
                                 purpose: VideoEncoderPurpose,
                                 preset: Option<VideoEncodingSpeed>|
-             -> Result<ffmpeg::encoder::video::Encoder> {
-                let mut effective_video = config.video;
-                if export_preset.is_some() {
-                    // At the default slider setting this is two CRF steps. Keep the
-                    // slider monotonic and use the same quality policy on fallback.
-                    effective_video = crate::presets::compact_video_config(effective_video);
-                }
+             -> crate::codec::EncoderOpenResult<
+                ffmpeg::encoder::video::Encoder,
+            > {
                 let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
                     .encoder()
                     .video()
@@ -949,23 +973,8 @@ impl StreamingEncoder {
                     encode_threads,
                     ffmpeg::codec::threading::Type::Frame,
                 );
-                let mut target_rate = None;
-                if !config.format.is_animated_image() {
-                    let bitrate = smart_quality_bitrate_bps(
-                        config.width,
-                        config.height,
-                        config.fps,
-                        &effective_video,
-                        false,
-                    );
-                    target_rate = source_encoding.and_then(|video| video.target_rate);
-                    encoder.set_bit_rate(if let Some(target) = target_rate {
-                        target
-                    } else if purpose == VideoEncoderPurpose::RecordingSource {
-                        bitrate.saturating_mul(2).clamp(1_200_000, 240_000_000)
-                    } else {
-                        bitrate
-                    });
+                if let Some(rate) = bit_rate {
+                    encoder.set_bit_rate(rate);
                 }
                 if global_header {
                     encoder.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
@@ -987,7 +996,7 @@ impl StreamingEncoder {
                     purpose,
                     crate::codec::VideoRateControl {
                         fps: config.fps,
-                        compact: export_preset.is_some(),
+                        compact: request.compact(),
                         target_rate,
                     },
                     surface_capacity,
@@ -1008,16 +1017,7 @@ impl StreamingEncoder {
                             .flatten();
                         Ok((encoder, applied))
                     };
-                    let Some(preset) = export_preset else {
-                        return open(None);
-                    };
-                    if hardware {
-                        crate::presets::open_with_higher_effort(codec.name(), profile, preset, open)
-                    } else if preset > config.video.speed {
-                        open(Some(preset)).or_else(|_| open(None))
-                    } else {
-                        open(None)
-                    }
+                    crate::presets::open_encoder(codec.name(), profile, request, open)
                 })
             };
 
@@ -1213,6 +1213,12 @@ impl StreamingEncoder {
                     crate::presets::EXPORT_PRESET_KEY,
                     &(speed as u8).to_string(),
                 );
+                if request.base > speed {
+                    metadata.set(
+                        crate::presets::EXPORT_BASE_KEY,
+                        &(request.base as u8).to_string(),
+                    );
+                }
             }
             if let Some(preset) = &applied_preset {
                 metadata.set(crate::presets::METADATA_KEY, &preset.encode());
@@ -2179,7 +2185,12 @@ impl StreamingEncoder {
                 // decode order equals presentation order, including held frames.
                 packet.set_dts(packet.pts());
             }
-            self.pending_timed_durations.apply(&mut packet, flushing);
+            let matched = self.pending_timed_durations.apply(&mut packet, flushing);
+            if self.offline_mp4 && !matched {
+                return Err(RecordingExportError::Encode(
+                    "MP4 encoder returned an unexpected picture timestamp".into(),
+                ));
+            }
             #[cfg(feature = "bench-timing")]
             self.report.timings.packet(packet.pts());
             packet.set_stream(self.stream_index);
@@ -2227,8 +2238,7 @@ impl StreamingEncoder {
                     }
                 }
                 let message = format!("video packet mux: {cause}");
-                // Invalid packet timing can change with the encoder's reorder decisions.
-                // Retrying a different bitrate cannot fix a failed output write.
+                // Distinguish invalid packet timing from an output write failure.
                 return Err(match cause {
                     ffmpeg::Error::Other {
                         errno: ffmpeg::error::EINVAL,
@@ -2520,6 +2530,11 @@ impl StreamingEncoder {
             )?;
         }
         self.drain_packets(true)?;
+        if self.offline_mp4 && !self.pending_timed_durations.is_empty() {
+            return Err(RecordingExportError::Encode(
+                "MP4 encoder did not return every submitted picture".into(),
+            ));
+        }
         {
             let output = self.output.as_mut().ok_or_else(|| {
                 RecordingExportError::Encode("streaming output is already closed".to_string())
@@ -4672,7 +4687,9 @@ mod tests {
                 .offline_output_with_preset(budgeted.then_some(VideoEncodingSpeed::Placebo))
                 .source_encoding(budgeted.then_some(SourceVideoEncoding {
                     preferred_encoder: None,
-                    target_rate: Some(2_000_000),
+                    rate: RatePolicy::Compact {
+                        target_rate: Some(2_000_000),
+                    },
                     srgb: false,
                     display_matrix: None,
                 }))
@@ -5449,10 +5466,31 @@ mod tests {
         for (pts, duration) in [(0, 3), (6, 6), (3, 3)] {
             let mut packet = ffmpeg::Packet::empty();
             packet.set_pts(Some(pts));
-            pending.apply(&mut packet, false);
+            assert!(pending.apply(&mut packet, false));
             assert_eq!(packet.duration(), duration);
+            assert!(!pending.apply(&mut packet, false), "duplicate PTS");
         }
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn offline_mp4_rejects_missing_picture_before_publication() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("missing.mp4");
+        let mut encoder =
+            StreamingEncoder::builder(encoder_config(path.clone(), ExportFormat::Mp4))
+                .offline_output()
+                .create()
+                .unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[80; 16 * 16 * 4])
+            .unwrap();
+        encoder.pending_timed_durations.push_back((1, 1));
+        assert!(matches!(
+            encoder.finish_at_pts(2),
+            Err(RecordingExportError::Encode(_))
+        ));
+        assert!(!path.exists());
     }
 
     #[test]

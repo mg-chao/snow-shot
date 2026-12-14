@@ -2154,8 +2154,8 @@
             <translation>Настройки резервного копирования</translation>
         </message>
         <message>
-            <source>Balance encoding speed against compression efficiency</source>
-            <translation>Баланс между скоростью кодирования и эффективностью сжатия</translation>
+            <source>Balance encoding speed against compression efficiency. Some hardware encoders use the same settings for multiple presets</source>
+            <translation>Баланс между скоростью кодирования и эффективностью сжатия. Некоторые аппаратные кодировщики используют одинаковые параметры для нескольких предустановок</translation>
         </message>
         <message>
             <source>Barcode recognition</source>
@@ -4350,8 +4350,8 @@
             <translation>Быстро двигать закреплённое окно туда-сюда, чтобы показать скрытые закреплённые окна текущей группы или скрыть остальные, если скрытых нет</translation>
         </message>
         <message>
-            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
-            <translation>Перекодировать видео MP4 для экономии места. При экспорте полной записи в SDR режим «Максимальное сжатие» может попробовать несколько значений битрейта, чтобы уменьшить размер файла и сохранить детали изображения</translation>
+            <source>Re-encode MP4 video to save space</source>
+            <translation>Перекодировать видео MP4 для экономии места</translation>
         </message>
         <message>
             <source>Real-time</source>

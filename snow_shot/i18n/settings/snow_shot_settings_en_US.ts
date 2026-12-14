@@ -2154,8 +2154,8 @@
             <translation>Backup settings</translation>
         </message>
         <message>
-            <source>Balance encoding speed against compression efficiency</source>
-            <translation>Balance encoding speed against compression efficiency</translation>
+            <source>Balance encoding speed against compression efficiency. Some hardware encoders use the same settings for multiple presets</source>
+            <translation>Balance encoding speed against compression efficiency. Some hardware encoders use the same settings for multiple presets</translation>
         </message>
         <message>
             <source>Barcode recognition</source>
@@ -4350,8 +4350,8 @@
             <translation>Rapidly drag a pinned window back and forth to show hidden pinned windows in the current group, or hide the other pinned windows when none are hidden</translation>
         </message>
         <message>
-            <source>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</source>
-            <translation>Re-encode MP4 video to save space. For full SDR recordings, Maximum compression can try several bitrates to find a smaller file that preserves detail</translation>
+            <source>Re-encode MP4 video to save space</source>
+            <translation>Re-encode MP4 video to save space</translation>
         </message>
         <message>
             <source>Real-time</source>

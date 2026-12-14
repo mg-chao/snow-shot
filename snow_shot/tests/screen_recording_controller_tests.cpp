@@ -8387,7 +8387,7 @@ void recordingChooseAtExportTests(const QString& directory) {
             QFile kept(keptFile), capture(clipPath);
             require(kept.open(QIODevice::ReadOnly) && capture.open(QIODevice::ReadOnly) &&
                         kept.readAll() == capture.readAll() && clipExports == beforeExports + 6,
-                    "the same preset reuses the size and quality comparison for Save");
+                    "the same preset reuses the file size comparison for Save");
             require(settings.setExportEncodingPreset(QStringLiteral("medium")),
                     "select a preset with no completed comparison");
             copy->click();

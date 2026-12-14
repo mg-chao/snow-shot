@@ -2546,21 +2546,19 @@ QVector<SettingsItemDefinition> screenRecordingEncodingItems() {
              {QStringLiteral("h264"), settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "H.264"))},
              {QStringLiteral("h265"),
               settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "H.265"))}}),
-        fixedSelectItem(QStringLiteral("screen-recording.encoding-preset"),
-                        QT_TRANSLATE_NOOP("SettingsCatalog", "Encoding preset"),
-                        QT_TRANSLATE_NOOP("SettingsCatalog",
-                                          "Balance encoding speed against compression efficiency"),
-                        QStringLiteral("screen_recording/encoding_preset"),
-                        SettingsSelectBinding::ScreenRecordingEncodingPreset, presets),
         fixedSelectItem(
-            QStringLiteral("screen-recording.export-encoding-preset"),
-            QT_TRANSLATE_NOOP("SettingsCatalog", "Export encoding preset"),
+            QStringLiteral("screen-recording.encoding-preset"),
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Encoding preset"),
             QT_TRANSLATE_NOOP("SettingsCatalog",
-                              "Re-encode MP4 video to save space. For full SDR recordings, "
-                              "Maximum compression can try several bitrates to find a "
-                              "smaller file that preserves detail"),
-            QStringLiteral("screen_recording/export_encoding_preset"),
-            SettingsSelectBinding::ScreenRecordingExportEncodingPreset, exportPresets)};
+                              "Balance encoding speed against compression efficiency. Some "
+                              "hardware encoders use the same settings for multiple presets"),
+            QStringLiteral("screen_recording/encoding_preset"),
+            SettingsSelectBinding::ScreenRecordingEncodingPreset, presets),
+        fixedSelectItem(QStringLiteral("screen-recording.export-encoding-preset"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "Export encoding preset"),
+                        QT_TRANSLATE_NOOP("SettingsCatalog", "Re-encode MP4 video to save space"),
+                        QStringLiteral("screen_recording/export_encoding_preset"),
+                        SettingsSelectBinding::ScreenRecordingExportEncodingPreset, exportPresets)};
 }
 
 SettingsItemDefinition screenRecordingCaptureToolbarItem() {

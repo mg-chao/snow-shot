@@ -950,7 +950,7 @@ mod tests {
         let mut encoder = StreamingEncoder::builder(config.clone())
             .source_encoding(Some(crate::presets::SourceVideoEncoding {
                 preferred_encoder: None,
-                target_rate: None,
+                rate: crate::presets::RatePolicy::CaptureQuality,
                 srgb: false,
                 display_matrix: Some(matrix),
             }))
@@ -1082,7 +1082,7 @@ mod tests {
         );
         assert_eq!(
             result.original_video.as_ref().unwrap().export_preset,
-            Some(VideoEncodingSpeed::Medium as u8)
+            Some(VideoEncodingSpeed::Medium)
         );
         assert!(with_medium(result.clone(), full).reuses_source());
         assert!(encoder_preset(&result).higher_than(base));
@@ -1269,7 +1269,7 @@ mod tests {
         let mut encoder = StreamingEncoder::builder(config.clone())
             .source_encoding(Some(crate::presets::SourceVideoEncoding {
                 preferred_encoder: None,
-                target_rate: None,
+                rate: crate::presets::RatePolicy::CaptureQuality,
                 srgb: true,
                 display_matrix: None,
             }))
@@ -1300,7 +1300,7 @@ mod tests {
         let rate = |plan: &ClipExportPlan| {
             let hint = plan.trim_encoding(&config, &token).unwrap().unwrap();
             assert!(hint.srgb && hint.preferred_encoder.is_none());
-            hint.target_rate.unwrap()
+            hint.rate.resolve(config.video).1.unwrap()
         };
         assert!(rate(&busy) > rate(&quiet));
         let disabled = plan(busy.range, &ClipExportOptions::default());
@@ -1324,42 +1324,25 @@ mod tests {
                 },
             )
         };
-        let previous = ClipExportArtifact {
-            plan: high(VideoEncodingSpeed::VerySlow),
-            applied_preset: crate::presets::AppliedPreset::parse("hevc_videotoolbox:2"),
-        };
-        assert!(previous.matches(&high(VideoEncodingSpeed::VerySlow)));
-        assert!(!previous.matches(&high(VideoEncodingSpeed::Placebo)));
+        for (encoder, equivalent) in [
+            ("hevc_videotoolbox:2", true),
+            ("h264_mf:1", true),
+            ("h264_nvenc:6", false),
+        ] {
+            let previous = ClipExportArtifact {
+                plan: high(VideoEncodingSpeed::VerySlow),
+                applied_preset: crate::presets::AppliedPreset::parse(encoder),
+            };
+            assert!(previous.matches(&high(VideoEncodingSpeed::VerySlow)));
+            assert_eq!(
+                previous.matches(&high(VideoEncodingSpeed::Placebo)),
+                equivalent
+            );
+        }
     }
 
     #[test]
-    fn compact_quality_checks_late_pictures_and_cancellation() {
-        let directory = tempfile::tempdir().unwrap();
-        let mut config = fixture(directory.path(), ExportFormat::Mp4);
-        let mut write = |name: &str, last: u8| {
-            config.output_path = directory.path().join(name);
-            let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
-            for (pts, value) in [(0, 32), (4, 32), (8, last)] {
-                encoder
-                    .push_rgba_frame_at_pts(pts, &[value; 32 * 24 * 4])
-                    .unwrap();
-            }
-            encoder.finish_at_pts(10).unwrap();
-            ClipSource::open(&config.output_path, Some(config.clone())).unwrap()
-        };
-        let source = write("reference.mp4", 224);
-        let other = write("other.mp4", 32);
-        let token = CancellationToken::default();
-        assert!(compact::meets_quality(&source, &source.path, &token, |_| {}).unwrap());
-        assert!(!compact::meets_quality(&source, &other.path, &token, |_| {}).unwrap());
-        assert!(matches!(
-            compact::meets_quality(&source, &source.path, &token, |_| token.cancel()),
-            Err(Error::ExportCanceled)
-        ));
-    }
-
-    #[test]
-    fn maximum_keeps_original_when_smaller_encodes_damage_detail() {
+    fn maximum_uses_one_compact_pass_and_publishes_the_smaller_video() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = fixture(dir.path(), ExportFormat::Mp4);
         (config.width, config.height, config.fps) = (256, 144, 30);
@@ -1389,28 +1372,118 @@ mod tests {
             .unwrap()
         };
         let token = CancellationToken::default();
-        let ordinary = dir.path().join("ordinary.mp4");
-        plan(VideoEncodingSpeed::VerySlow)
-            .export(&ordinary, &token, |_| {})
-            .unwrap();
-        assert!(ordinary.metadata().unwrap().len() < original.len() as u64);
-        assert!(!compact::meets_quality(&source, &ordinary, &token, |_| {}).unwrap());
-        let output = dir.path().join("maximum.mp4");
-        let mut previous = 0.0;
-        let outcome = plan(VideoEncodingSpeed::Placebo)
-            .deliver(&output, false, &token, |progress| {
-                assert!(progress >= previous);
-                previous = progress;
-            })
-            .unwrap();
-        assert!(matches!(outcome, ClipExportOutcome::ReusedSource));
-        assert!(!output.exists());
+        for preset in [VideoEncodingSpeed::VerySlow, VideoEncodingSpeed::Placebo] {
+            let output = dir.path().join(format!("{preset:?}.mp4"));
+            let mut progress = Vec::new();
+            let outcome = plan(preset)
+                .deliver(&output, false, &token, |value| progress.push(value))
+                .unwrap();
+            assert!(matches!(outcome, ClipExportOutcome::Written(_)));
+            assert!(output.metadata().unwrap().len() < original.len() as u64);
+            let result = ClipSource::open(&output, Some(config.clone())).unwrap();
+            assert!(encoder_preset(&result).matches_tier(preset));
+            let input = ffmpeg::format::input(&output).unwrap();
+            assert_eq!(
+                input
+                    .streams()
+                    .best(ffmpeg::media::Type::Video)
+                    .unwrap()
+                    .frames(),
+                20
+            );
+            assert!(progress.windows(2).all(|v| v[0] <= v[1]));
+            assert_eq!(progress.last(), Some(&100.0));
+        }
         assert_eq!(std::fs::read(&config.output_path).unwrap(), original);
+
+        // Automatic replacement keeps the configured quality. On high-entropy
+        // input, a forced bitrate cap can exhaust the buffer halfway through.
+        let reference = dir.path().join("reference.mp4");
+        std::fs::write(&reference, original).unwrap();
+        let open = |path: &Path| {
+            let clip = ClipSource::open(path, Some(config.clone())).unwrap();
+            VideoReader::open(clip, false).unwrap()
+        };
+        plan(VideoEncodingSpeed::Placebo)
+            .upgrade_original(&token, |_| {})
+            .unwrap();
+        let (mut before, mut after) = (open(&reference), open(&config.output_path));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for i in 0..20 {
+            let at = source.boundary(i);
+            before.read(at, &token).unwrap();
+            after.read(at, &token).unwrap();
+            before.copy_rgba(&mut a).unwrap();
+            after.copy_rgba(&mut b).unwrap();
+            // This grayscale fixture needs only one channel. Bound gross detail
+            // loss without tying the test to exact bytes from one x264 version.
+            let squared_error: u64 = a
+                .iter()
+                .zip(&b)
+                .step_by(4)
+                .map(|(x, y)| u64::from(x.abs_diff(*y)).pow(2))
+                .sum();
+            assert!(squared_error <= 8 * 8 * (a.len() / 4) as u64, "picture {i}");
+        }
     }
 
     #[test]
-    fn software_fallback_cache_respects_the_new_base_preset() {
-        use VideoEncodingSpeed::{Medium, UltraFast, VeryFast, VerySlow};
+    fn full_mp4_reuses_only_known_base_preset_aliases() {
+        use VideoEncodingSpeed::{Medium, Placebo, UltraFast, VeryFast, VerySlow};
+        let dir = tempfile::tempdir().unwrap();
+        let config = fixture(dir.path(), ExportFormat::Mp4);
+        let mut encoder = StreamingEncoder::create(config.clone()).unwrap();
+        encoder
+            .push_rgba_frame_at_pts(0, &[32; 32 * 24 * 4])
+            .unwrap();
+        encoder.finish_at_pts(3).unwrap();
+        let mut capture = ClipSource::open(&config.output_path, Some(config.clone())).unwrap();
+        capture.config.prefer_hardware_h264 = true;
+        capture.config.execution_mode = ExportExecutionMode::HardwarePreferred;
+        let full = capture.range(0, capture.frame_count()).unwrap();
+        for (name, base, target, alias) in [
+            ("h264_amf:0", VeryFast, UltraFast, true),
+            ("h264_mf:1", VerySlow, Placebo, true),
+            ("h264_videotoolbox:2", Placebo, VerySlow, true),
+            ("h264_videotoolbox:11", Medium, Placebo, true),
+            ("h264_nvenc:6", VerySlow, Placebo, false),
+            ("libx264:8", VerySlow, Placebo, false),
+            ("unknown", VerySlow, Placebo, false),
+        ] {
+            capture.config.video.speed = base;
+            capture.original_video.as_mut().unwrap().encoder =
+                crate::presets::AppliedPreset::parse(name);
+            let mut config = capture.config.clone();
+            config.video.speed = target;
+            let plan = |export_preset| {
+                ClipExportPlan::from_config(
+                    Arc::new(capture.clone()),
+                    full,
+                    config.clone(),
+                    &ClipExportOptions {
+                        export_preset,
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            assert_eq!(
+                plan(ClipExportPreset::Disabled).reuses_source(),
+                alias,
+                "{name}"
+            );
+            // Even an alias needs the first requested compact pass.
+            assert_eq!(
+                plan(ClipExportPreset::HigherEffort(target)).is_preset_upgrade(),
+                alias,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn hardware_and_software_fallback_cache_respect_the_new_base_preset() {
+        use VideoEncodingSpeed::{Medium, Placebo, UltraFast, VeryFast, VerySlow};
 
         let directory = tempfile::tempdir().unwrap();
         let mut config = fixture(directory.path(), ExportFormat::Mp4);
@@ -1423,7 +1496,7 @@ mod tests {
         let range = source.range(0, 2).unwrap();
         config.prefer_hardware_h264 = true;
         config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        let plan = |base| {
+        let plan = |base, export_preset| {
             let mut config = config.clone();
             config.video.speed = base;
             ClipExportPlan::from_config(
@@ -1431,18 +1504,35 @@ mod tests {
                 range,
                 config,
                 &ClipExportOptions {
-                    export_preset: ClipExportPreset::HigherEffort(Medium),
+                    export_preset,
                     ..Default::default()
                 },
             )
             .unwrap()
         };
+        let compact = ClipExportPreset::HigherEffort(Medium);
+        for encoder in ["libx264:5", "h264_nvenc:4", "h264_amf:1"] {
+            let artifact = ClipExportArtifact {
+                plan: plan(VeryFast, compact),
+                applied_preset: crate::presets::AppliedPreset::parse(encoder),
+            };
+            assert!(artifact.matches(&plan(UltraFast, compact)));
+            assert!(!artifact.matches(&plan(VerySlow, compact)));
+        }
+        let disabled = ClipExportPreset::Disabled;
         let artifact = ClipExportArtifact {
-            plan: plan(VeryFast),
-            applied_preset: crate::presets::AppliedPreset::parse("libx264:5"),
+            plan: plan(VerySlow, disabled),
+            applied_preset: crate::presets::AppliedPreset::parse("h264_mf:2"),
         };
-        assert!(artifact.matches(&plan(UltraFast)));
-        assert!(!artifact.matches(&plan(VerySlow)));
+        assert!(artifact.matches(&plan(Placebo, disabled)));
+        assert!(!artifact.matches(&plan(Medium, disabled)));
+        assert!(!artifact.matches(&plan(Placebo, compact)));
+        let capped = ClipExportArtifact {
+            plan: plan(VerySlow, compact),
+            applied_preset: crate::presets::AppliedPreset::parse("h264_mf:1"),
+        };
+        assert!(capped.matches(&plan(VerySlow, ClipExportPreset::HigherEffort(Placebo))));
+        assert!(!capped.matches(&plan(VerySlow, disabled)));
     }
 
     #[test]
@@ -1526,42 +1616,37 @@ mod tests {
                 assert!(duration_ms > source.duration_us / 1000);
             }
             let range = source.range(0, source.frame_count()).unwrap();
-            let plan = ClipExportPlan::new(
-                source,
-                range,
-                &ClipExportOptions {
-                    export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::Medium),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            assert!(plan.is_preset_upgrade());
-            let maximum = ClipExportPlan::new(
-                plan.source.clone(),
-                plan.range,
-                &ClipExportOptions {
-                    export_preset: ClipExportPreset::HigherEffort(VideoEncodingSpeed::Placebo),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            for (preset, request) in [
-                (VideoEncodingSpeed::Medium, &plan),
-                (VideoEncodingSpeed::Placebo, &maximum),
+            let plan = |preset| {
+                ClipExportPlan::new(
+                    source.clone(),
+                    range,
+                    &ClipExportOptions {
+                        export_preset: ClipExportPreset::HigherEffort(preset),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+            };
+            for preset in [
+                VideoEncodingSpeed::UltraFast,
+                VideoEncodingSpeed::Medium,
+                VideoEncodingSpeed::Placebo,
             ] {
+                let request = plan(preset);
+                assert!(request.is_preset_upgrade());
                 let copy = dir.path().join(format!("upgraded-{preset:?}.mp4"));
-                request
-                    .clone()
-                    .export(&copy, &Default::default(), |_| {})
-                    .unwrap();
+                request.export(&copy, &Default::default(), |_| {}).unwrap();
                 assert_eq!(read_timing(&copy), original);
                 let reopened = ClipSource::open(&copy, Some(config.clone())).unwrap();
+                let video = reopened.original_video.unwrap();
+                assert_eq!(video.export_preset, Some(preset));
                 assert_eq!(
-                    reopened.original_video.unwrap().export_preset,
-                    Some(preset as u8)
+                    video.export_base,
+                    (config.video.speed > preset).then_some(config.video.speed)
                 );
             }
-            let task = crate::DeferredRenderTask::start_upgrade(plan).unwrap();
+            let task =
+                crate::DeferredRenderTask::start_upgrade(plan(VideoEncodingSpeed::Medium)).unwrap();
             assert_eq!(task.snapshot().duration_ms, duration_ms);
             assert_eq!(task.wait().unwrap().duration_ms, duration_ms);
             assert_eq!(read_timing(&config.output_path), original);
