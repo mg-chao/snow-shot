@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QJsonArray>
@@ -408,6 +409,36 @@ void hiddenVisibilityNotificationsDoNotChangeMembership() {
             "pending-only visibility changes also reach the application restoration bridge");
 }
 
+void historyExpiryUpdatesCountsWithoutRestoringHiddenWindows() {
+    QTemporaryDir directory;
+    storage::PinnedWindowRepository repository(directory.path(), true, 30000);
+    const auto closed = record(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto peer = record(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto now = QDateTime::fromString(QStringLiteral("2026-12-14T10:00:00Z"), Qt::ISODate);
+    const auto expired = now.addDays(-repository.policy().retentionDays).addSecs(-1);
+    require(repository.upsert(closed).success &&
+                repository.markClosedDeferred(closed.id, expired).success &&
+                repository.upsert(peer).success &&
+                repository.setRecordsHidden({peer.id}, true).success,
+            "hide an open pin in the same group as expired history");
+
+    presentation::PinnedWindowGroupManager manager(&repository);
+    const auto group = manager.activeGroupId();
+    require(manager.windowCounts(group).total == 2, "count both pins before expiry");
+    int restores = 0;
+    QObject::connect(&manager,
+                     &presentation::PinnedWindowGroupManager::restoreActiveGroupWindowsRequested,
+                     [&restores] { ++restores; });
+    require(repository.enforcePolicy(now).success && !repository.summary(closed.id),
+            "expiry removes the closed pin");
+    manager.onPinnedRecordsChanged();
+    const auto counts = manager.windowCounts(group);
+    const auto survivor = repository.summary(peer.id);
+    require(counts.total == 1 && counts.nonIgnored == 1 && survivor && survivor->hidden &&
+                restores == 0,
+            "expiry updates group counts without revealing or restoring the hidden pin");
+}
+
 void visibilityCommandsBridgeWithoutChangingGroups() {
     QTemporaryDir directory;
     storage::PinnedWindowRepository repository(directory.path(), true, 30000);
@@ -475,6 +506,7 @@ int main(int argc, char* argv[]) {
     QCoreApplication application(argc, argv);
     if (application.arguments().contains(QStringLiteral("--visibility-only"))) {
         hiddenVisibilityNotificationsDoNotChangeMembership();
+        historyExpiryUpdatesCountsWithoutRestoringHiddenWindows();
         visibilityCommandsBridgeWithoutChangingGroups();
         hiddenPendingMembersOutliveRuntimeTracking();
         return 0;
@@ -485,6 +517,7 @@ int main(int argc, char* argv[]) {
     }
     batchGroupCreationRejectsStaleTargets();
     hiddenVisibilityNotificationsDoNotChangeMembership();
+    historyExpiryUpdatesCountsWithoutRestoringHiddenWindows();
     visibilityCommandsBridgeWithoutChangingGroups();
     hiddenPendingMembersOutliveRuntimeTracking();
     ignoredRecordsCountTowardTotalAndDeleteWithEmptyGroups();
