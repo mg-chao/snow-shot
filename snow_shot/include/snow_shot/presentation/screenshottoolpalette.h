@@ -66,6 +66,7 @@ class ScreenshotToolPaletteColorPresets;
 
 class RecordingAudioGainPopover;
 class ScreenshotToolPaletteStyleControls;
+struct ScreenshotToolPaletteStyleFamilyHost;
 class ScreenshotToolbarMainPanel;
 class IconNumericValuePreviewButton;
 struct ScreenshotToolPaletteNumericSliderConfig;
@@ -892,7 +893,6 @@ class ScreenshotToolPalette final : public QWidget,
     QSpacerItem* addStyleToolbarSpacing(QBoxLayout* layout, int baseSpacing,
                                         QWidget* separator = nullptr);
     QFrame* addStyleToolbarGroupSeparator(QBoxLayout* layout);
-    QSpacerItem* insertStyleToolbarSpacing(QBoxLayout* layout, int index, int baseSpacing);
     void setStyleToolbarSpacingVisible(QSpacerItem* spacer, bool visible);
     QFrame* createStyleToolbarSeparator(QWidget* parent);
     void applyScaledToolbarMetrics();
@@ -931,6 +931,7 @@ class ScreenshotToolPalette final : public QWidget,
     struct FilterEditor {
         QWidget* controls = nullptr;
         adqt::widgets::AdSelect* typeSelect = nullptr;
+        adqt::widgets::AdSelect* fillRegionsSelect = nullptr;
         QLabel* intensityIcon = nullptr;
         adqt::widgets::AdSlider* intensitySlider = nullptr;
         Tool tool = Tool::RectangleFilter;
@@ -938,18 +939,12 @@ class ScreenshotToolPalette final : public QWidget,
 
     void updateFilterIntensityIcon(FilterEditor& editor);
 
-    struct FilterEditorConfig {
-        Tool tool = Tool::RectangleFilter;
-        QString controlsObjectName;
-        QString typeSelectObjectName;
-        QString intensityIconObjectName;
-        QString intensitySliderObjectName;
-        bool includeStrokeWidth = false;
-    };
-
-    FilterEditor createFilterEditor(const FilterEditorConfig& config);
+    FilterEditor& filterEditorForTool(Tool tool);
+    void createFilterEditor(Tool tool, const ScreenshotToolPaletteStyleFamilyHost& host);
     void refreshFilterEditorMetrics(FilterEditor& editor);
-    void refreshFilterEditorState(FilterEditor& editor, bool refreshWidth);
+    void refreshFilterIntensityMetrics(FilterEditor& editor);
+    void refreshFilterEditors();
+    void refreshFilterEditorState(FilterEditor& editor);
     SnowCanvasFilterStyle& filterStyleForEditor(const FilterEditor& editor);
 
     struct StyleModeOption {
@@ -1036,9 +1031,6 @@ class ScreenshotToolPalette final : public QWidget,
     QWidget* m_spotlightStyleControlsWidget = nullptr;
     QWidget* m_textStyleControlsWidget = nullptr;
     QWidget* m_sequenceNumberStyleControlsWidget = nullptr;
-    QWidget* m_filterStyleControlsWidget = nullptr;
-    QWidget* m_autoFilterStyleControlsWidget = nullptr;
-    QWidget* m_brushFilterStyleControlsWidget = nullptr;
     QWidget* m_eraserStyleControlsWidget = nullptr;
     QWidget* m_brushEraserStyleControlsWidget = nullptr;
     QWidget* m_watermarkStyleControlsWidget = nullptr;
@@ -1386,7 +1378,6 @@ class ScreenshotToolPalette final : public QWidget,
     FilterEditor m_filterEditor;
     FilterEditor m_brushFilterEditor;
     FilterEditor m_autoFilterEditor;
-    QPointer<adqt::widgets::AdSelect> m_fillRegionsSelect;
     bool m_autoFilterAvailable = false;
     QPointer<QLabel> m_spotlightOpacityIcon;
     QPointer<adqt::widgets::AdSlider> m_spotlightOpacitySlider;

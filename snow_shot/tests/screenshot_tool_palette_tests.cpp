@@ -2974,12 +2974,13 @@ void styleToolReuseMapPreservesEveryCompatibleRole() {
                 "the style reuse map should report exact retained/created/destroyed counts");
     };
 
-    verify(Tool::RectangleHighlight, Tool::BrushHighlight, {"highlight-mode", "highlight-color"}, 1,
-           1);
+    verify(Tool::RectangleHighlight, Tool::BrushHighlight,
+           {"highlight-mode", "highlight-color", "highlight-border", "brush-width"}, 0, 0);
     verify(Tool::RectangleFilter, Tool::BrushFilter,
-           {"filter-mode", "filter-type", "filter-intensity"}, 0, 1);
+           {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-regions"}, 0,
+           0);
     verify(Tool::Text, Tool::SequenceNumber, {"foreground-color", "text-font", "text-fill"}, 4, 3);
-    verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 2, 3);
+    verify(Tool::BrushHighlight, Tool::BrushFilter, {"brush-width"}, 3, 4);
     verify(Tool::Spotlight, Tool::Watermark, {"opacity"}, 3, 8);
     verify(Tool::Shape, Tool::Spotlight, {"shape-kind", "corner-radius"}, 3, 2);
     verify(Tool::Spotlight, Tool::Shape, {"shape-kind", "corner-radius"}, 2, 3);
@@ -10441,38 +10442,86 @@ void highlightVariantsUseConfiguredPopoverGroup() {
             "leaving the highlight tools should clear the trigger and option states");
 }
 
-void highlightStyleToolbarWidthTracksActiveMode() {
+void modeSwitchesKeepStyleEditorsInPlace() {
+    using Tool = ScreenshotToolPalette::Tool;
     ScreenshotToolPalette::Options options;
     options.showHighlightTool = true;
+    options.showFilterTool = true;
+    options.showEraserTool = true;
     ScreenshotToolPalette palette(options);
+    palette.show();
+    int edits = 0;
+    int categories = 0;
+    palette.setStyleEditHandler([&](const SnowCanvasStyleEdit&) {
+        ++edits;
+        return true;
+    });
+    QObject::connect(&palette, &ScreenshotToolPalette::autoFilterCategoryRequested,
+                     [&] { ++categories; });
 
-    const auto expectedPanelSize = [&palette](const char* objectName) {
-        QWidget* controls = palette.findChild<QWidget*>(QString::fromUtf8(objectName));
-        require(controls != nullptr, "highlight style controls should be present");
-        require(controls->layout() != nullptr, "highlight controls should have a layout");
-        controls->layout()->activate();
-
-        const QMargins margins = palette.stylePanel()->layout()->contentsMargins();
-        return controls->sizeHint() +
-               QSize(margins.left() + margins.right(), margins.top() + margins.bottom());
+    const auto checkFamily = [&](const QList<Tool>& modes, const QList<QByteArray>& roles) {
+        QList<QRect> initial;
+        for (const Tool mode : modes) {
+            palette.setActiveTool(mode);
+            palette.prepareForDisplay();
+            QCoreApplication::processEvents();
+            QList<QRect> geometry{palette.stylePanel()->geometry(), palette.fullContentRect()};
+            require(palette.fullContentRect().width() >= palette.stylePanel()->width(),
+                    "toolbar placement must account for the complete style row");
+            for (const auto& role : roles) {
+                auto* editor = styleEditorRoot(palette.stylePanel(), role.constData());
+                require(editor && editor->isVisible(), "mode switches keep every editor visible");
+                geometry.append(QRect(editor->mapTo(&palette, QPoint()), editor->size()));
+                bool enabled = true;
+                if (role == "brush-width")
+                    enabled = mode == Tool::BrushFilter || mode == Tool::BrushEraser ||
+                              mode == Tool::BrushHighlight;
+                if (role == "filter-regions")
+                    enabled = mode == Tool::AutoFilter;
+                if (role == "highlight-border")
+                    enabled = mode == Tool::RectangleHighlight;
+                require(editor->isEnabled() == enabled,
+                        "only applicable style editors accept input");
+                if (!enabled) {
+                    const QPoint center = editor->rect().center();
+                    QWheelEvent wheel(center, editor->mapToGlobal(center), {}, {0, 120},
+                                      Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    static_cast<void>(palette.handleToolbarWheel(&wheel));
+                    for (auto* button : editor->findChildren<adqt::widgets::AdButton*>())
+                        button->click();
+                }
+            }
+            if (auto* regions = palette.findChild<adqt::widgets::AdSelect*>(
+                    QStringLiteral("screenshotFillRegionsSelect"))) {
+                palette.setAutoFilterAvailable(false);
+                require(!regions->isEnabled(), "unavailable detection disables region actions");
+                palette.setAutoFilterAvailable(true);
+                require(regions->isEnabled() == (mode == Tool::AutoFilter),
+                        "detection availability cannot enable region actions in manual modes");
+                if (mode != Tool::AutoFilter)
+                    regions->setCurrentValue(QStringLiteral("text"));
+            }
+            require(edits == 0 && categories == 0,
+                    "disabled editors cannot apply style changes or actions");
+            if (initial.isEmpty())
+                initial = geometry;
+            require(geometry == initial,
+                    "changing modes keeps the panel and every editor in place");
+        }
     };
-
-    palette.setActiveTool(ScreenshotToolPalette::Tool::RectangleHighlight);
-    QCoreApplication::processEvents();
-    const QSize rectangleSize = expectedPanelSize("screenshotHighlightStyleControls");
-    require(palette.stylePanel()->size() == rectangleSize,
-            "rectangle highlight should size the style toolbar to its controls");
-
-    palette.setActiveTool(ScreenshotToolPalette::Tool::BrushHighlight);
-    QCoreApplication::processEvents();
-    const QSize penSize = expectedPanelSize("screenshotPenHighlightStyleControls");
-    require(palette.stylePanel()->size() == penSize,
-            "pen highlight should recalculate the style toolbar width");
-
-    palette.setActiveTool(ScreenshotToolPalette::Tool::RectangleHighlight);
-    QCoreApplication::processEvents();
-    require(palette.stylePanel()->size() == rectangleSize,
-            "switching back to rectangle highlight should restore its style toolbar width");
+    palette.setAutoFilterAvailable(true);
+    for (qreal scale : {0.8, 1.0, 1.1, 1.25, 1.5, 2.0}) {
+        // Compare a live scale change with rows activated at the new scale.
+        palette.setActiveTool(Tool::BrushFilter);
+        palette.setPhysicalScale(scale);
+        checkFamily(
+            {Tool::BrushFilter, Tool::RectangleFilter, Tool::AutoFilter, Tool::BrushFilter},
+            {"filter-mode", "filter-type", "brush-width", "filter-intensity", "filter-regions"});
+        checkFamily({Tool::RectangleHighlight, Tool::BrushHighlight, Tool::RectangleHighlight},
+                    {"highlight-mode", "highlight-color", "highlight-border", "brush-width"});
+        checkFamily({Tool::Eraser, Tool::RectangleEraser, Tool::BrushEraser, Tool::Eraser},
+                    {"eraser-mode", "brush-width"});
+    }
 }
 
 void eraserStyleToolbarHeightMatchesOtherTools() {
@@ -10548,8 +10597,9 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
     };
     require(group() && group()->buttons().size() == 3 && palette.styleToolbarVisible(),
             "eraser exposes exactly three secondary modes");
-    require(!palette.findChild<QWidget*>(QStringLiteral("screenshotBrushEraserStrokeWidthSummary")),
-            "element eraser has no stroke width editor");
+    QPointer<adqt::widgets::AdButton> summary = palette.findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
+    require(summary && !summary->isEnabled(), "element eraser keeps the brush width disabled");
     group()->button(static_cast<int>(Tool::RectangleEraser))->click();
     require(palette.activeTool() == Tool::RectangleEraser && rectangleRequests == 1 &&
                 settings.lastEraserTool() == QStringLiteral("rectangle-eraser"),
@@ -10557,9 +10607,7 @@ void eraserToolsExposeRememberedModesAndIndependentWidth() {
     group()->button(static_cast<int>(Tool::BrushEraser))->click();
     require(palette.activeTool() == Tool::BrushEraser && brushRequests == 1,
             "brush mode activates exactly once");
-    auto* summary = palette.findChild<adqt::widgets::AdButton*>(
-        QStringLiteral("screenshotBrushEraserStrokeWidthSummary"));
-    require(summary != nullptr &&
+    require(summary && summary->isEnabled() &&
                 canvas.canvasStyleToolbarState().brushEraserStyle.strokeWidth == 30,
             "brush eraser exposes its independent default width");
     auto* preset = palette.findChild<adqt::widgets::AdButton*>(
@@ -14568,9 +14616,9 @@ void bracketSettingsAndIcons() {
     auto* size = dynamic_cast<NumericValuePreviewButton*>(
         palette.findChild<QWidget*>(QStringLiteral("screenshotSymbolSize")));
     require(separator && size && rowWidgets.last() == size->parentWidget() &&
-                rowWidgets.value(rowWidgets.size() - 2) == separator && separator->isHidden() &&
-                !size->isVisible(),
-            "the trailing size group includes its separator and hides for Bracket");
+                rowWidgets.value(rowWidgets.size() - 2) == separator && separator->isVisible() &&
+                size->isVisible() && !size->isEnabled(),
+            "Bracket keeps the trailing size group visible and disabled");
     require(selector && types && rowWidgets.value(0) == selector &&
                 qobject_cast<QFrame*>(rowWidgets.value(1)) && types->buttons().size() == 3 &&
                 types->checkedId() == 0,
@@ -14602,33 +14650,31 @@ void bracketSettingsAndIcons() {
             "Check Mark starts at 24 px");
     auto* strokeGroup = rowWidgets.at(rowWidgets.size() - 3);
     auto* sizeGroup = size->parentWidget();
-    const auto checkSeparator = [&](bool showSize, int gap) {
-        require(separator->isVisible() == showSize && size->isVisible() == showSize,
-                "the symbol separator and size controls must switch together");
-        if (showSize) {
-            require(separator->x() - strokeGroup->geometry().right() - 1 == gap &&
-                        sizeGroup->x() - separator->geometry().right() - 1 == gap,
-                    "switching symbols must restore both standard separator gaps");
-            require(size->width() == size->height() &&
-                        sizeGroup->geometry().right() + 1 == row->width(),
-                    "switching symbols must preserve the square size button and fit the row");
-        } else {
-            require(strokeGroup->geometry().right() + 1 == row->width(),
-                    "switching to Bracket must remove both separator gaps");
-        }
+    const auto checkSeparator = [&](bool sizeEnabled, int gap) {
+        require(separator->isVisible() && size->isVisible() && size->isEnabled() == sizeEnabled,
+                "only the enabled state of the symbol size editor should change");
+        require(separator->x() - strokeGroup->geometry().right() - 1 == gap &&
+                    sizeGroup->x() - separator->geometry().right() - 1 == gap,
+                "switching symbols must preserve both standard separator gaps");
+        require(size->width() == size->height() &&
+                    sizeGroup->geometry().right() + 1 == row->width(),
+                "switching symbols must preserve the square size button and fit the row");
     };
     for (const qreal scale : {1.0, 1.25, 1.5, 2.0, 1.0}) {
         palette.setPhysicalScale(scale);
         QCoreApplication::processEvents();
         const int gap = qRound(12 * scale);
+        const auto panelGeometry = palette.stylePanel()->geometry();
         for (auto type : {SnowCanvasSymbolType::Cross, SnowCanvasSymbolType::Bracket,
                           SnowCanvasSymbolType::CheckMark, SnowCanvasSymbolType::Bracket,
                           SnowCanvasSymbolType::Cross, SnowCanvasSymbolType::CheckMark}) {
             types->button(static_cast<int>(type))->click();
-            const bool showSize = type != SnowCanvasSymbolType::Bracket;
-            checkSeparator(showSize, gap);
+            const bool sizeEnabled = type != SnowCanvasSymbolType::Bracket;
+            checkSeparator(sizeEnabled, gap);
             QCoreApplication::processEvents();
-            checkSeparator(showSize, gap);
+            checkSeparator(sizeEnabled, gap);
+            require(palette.stylePanel()->geometry() == panelGeometry,
+                    "switching symbols must keep the toolbar stationary");
         }
         if (const auto path = qEnvironmentVariable("SNOW_SYMBOL_SIZE_PREVIEW");
             !path.isEmpty() && scale == 1.5)
@@ -14654,8 +14700,12 @@ void bracketSettingsAndIcons() {
                 emitted.strokeWidth == 2,
             "wheel over the size summary changes only the symbol frame");
     types->button(0)->click();
-    require(separator->isHidden() && !size->isVisible(),
-            "switching to Bracket hides the separator and controls together");
+    require(separator->isVisible() && size->isVisible() && !size->isEnabled(),
+            "switching to Bracket disables the size editor in place");
+    mask = 0;
+    size->click();
+    require(palette.handleToolbarWheel(&wheel) && mask == 0,
+            "disabled symbol size ignores clicks and prevents wheel edits to either width");
     types->button(2)->click();
     require(separator->isVisible() && size->isVisible() && size->value() == 43,
             "Cross shares the remembered width");
@@ -22109,6 +22159,36 @@ void autoFilterLegacyStrengthMigration() {
             "restore saved filter settings");
 }
 
+void filterWidthTracksCreationDefaultsInEveryMode() {
+    using Tool = ScreenshotToolPalette::Tool;
+    ScreenshotToolPalette::Options options;
+    options.showFilterTool = true;
+    options.styleDefaults.penFilter.strokeWidth = 13;
+    ScreenshotToolPalette palette(options);
+    auto defaults = options.styleDefaults;
+    defaults.penFilter.strokeWidth = 54;
+    int edits = 0;
+    palette.setStyleEditHandler([&edits](const SnowCanvasStyleEdit&) {
+        ++edits;
+        return true;
+    });
+
+    require(palette.ensureStyleFamily(Tool::RectangleFilter), "prewarm the rectangle filter row");
+    palette.setCreationStyleDefaults(defaults);
+    for (const Tool tool : {Tool::RectangleFilter, Tool::AutoFilter, Tool::BrushFilter}) {
+        palette.setActiveTool(tool);
+        auto* summary = dynamic_cast<NumericValuePreviewButton*>(
+            palette.findChild<QWidget*>(QStringLiteral("screenshotPenFilterStrokeWidthSummary")));
+        require(summary && summary->value() == 54, "activation shows the latest brush width");
+        palette.resetStyleState();
+        require(summary->value() == 13, "reset restores the displayed brush width in every mode");
+        palette.setCreationStyleDefaults(defaults);
+        require(summary->value() == 54 && summary->isEnabled() == (tool == Tool::BrushFilter),
+                "refreshing defaults updates the brush width without changing its availability");
+    }
+    require(edits == 0, "refreshing filter defaults must not submit style edits");
+}
+
 void filterEditorsRestoreValuesAfterToolSwitch() {
     using Tool = ScreenshotToolPalette::Tool;
     for (const Tool tool : {Tool::RectangleFilter, Tool::BrushFilter, Tool::AutoFilter}) {
@@ -23385,6 +23465,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--auto-filter-only"))) {
+        modeSwitchesKeepStyleEditorsInPlace();
+        filterWidthTracksCreationDefaultsInEveryMode();
         configurationDrivenStyleEditorsShareStructuralContracts();
         filterEditorsRestoreValuesAfterToolSwitch();
         autoFilterLegacyStrengthMigration();
@@ -23841,10 +23923,11 @@ int main(int argc, char** argv) {
     highlightVariantsUseConfiguredPopoverGroup();
     drawingToolbarGroupsUseToolbarPopoverMetrics();
     spotlightControlsMatchMaskConfigurationBehavior();
-    highlightStyleToolbarWidthTracksActiveMode();
+    modeSwitchesKeepStyleEditorsInPlace();
     eraserStyleToolbarHeightMatchesOtherTools();
     eraserToolsExposeRememberedModesAndIndependentWidth();
     recordingEraserActivationReturnsToExportSettings();
+    filterWidthTracksCreationDefaultsInEveryMode();
     filterEditorsRestoreValuesAfterToolSwitch();
     filterTypeSelectKeepsSmartEraseAcrossFilterModeSwitches();
     filterToolExposesTypeAndIntensityControls();
