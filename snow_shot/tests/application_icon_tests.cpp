@@ -122,6 +122,28 @@ void titleBarIconDropsItsBackgroundAndFillsTheWhiteArea() {
     }
 }
 
+void applicationAndTitleBarRetainTheFoldedMark() {
+    namespace icons = snow_shot::presentation::icons::custom;
+    const auto checkMark = [](const adqt::icons::IconRef& icon, int inset) {
+        adqt::icons::IconRenderRequest request;
+        request.logicalSize = QSize(256 - 2 * inset, 256 - 2 * inset);
+        request.devicePixelRatio = 1.0;
+        const QImage image = adqt::icons::renderIconPixmap(icon, request).toImage();
+        const auto color = [&](int x, int y) { return image.pixelColor(x - inset, y - inset); };
+        const QColor frame(0x52, 0xc4, 0x1a);
+        const QColor shadow(0x92, 0x54, 0xde);
+        require(color(80, 30) == frame && color(88, 30) != frame,
+                "the green viewfinder must keep its shortened arms");
+        require(color(111, 91) == shadow && color(145, 164) == shadow,
+                "both folds must retain the same purple shadow");
+        require(color(128, 128).lightness() > shadow.lightness() &&
+                    color(98, 111).lightness() > color(158, 147).lightness(),
+                "the front of the S must stay brighter and shaded from left to right");
+    };
+    checkMark(icons::app::ApplicationIcon(), 0);
+    checkMark(icons::app::ApplicationTitleBarIcon(), 24);
+}
+
 void installedApplicationIconPreservesItsGreenTaskbarBorder() {
     namespace icons = snow_shot::presentation::icons::custom;
     QApplication::setWindowIcon(adqt::icons::makeIcon(icons::app::ApplicationIcon()));
@@ -160,6 +182,7 @@ int main(int argc, char** argv) {
     try {
         applicationIconScalesWithoutEmbeddedRasterImages();
         titleBarIconDropsItsBackgroundAndFillsTheWhiteArea();
+        applicationAndTitleBarRetainTheFoldedMark();
         installedApplicationIconPreservesItsGreenTaskbarBorder();
 #ifdef Q_OS_WIN
         executableIconResourcePreservesItsGreenTaskbarBorder();

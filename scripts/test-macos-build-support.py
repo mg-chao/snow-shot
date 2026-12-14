@@ -640,7 +640,8 @@ include([==[{(ROOT / 'cmake/SnowShotMiniMacOS.cmake').as_posix()}]==])
             files = [runtime / name for name in ('snow_shot_mini', 'snow-shot-mini-mcp',
                                                 'snow-ocr-process', 'crashpad_handler')]
             files.extend([assets / 'ocr/asset-manifest.json',
-                          bundle / 'Contents/Resources/snow-shot.icns'])
+                          bundle / 'Contents/Resources/snow-shot.icns',
+                          bundle / 'Contents/Resources/Assets.car'])
             files.extend(bundle / ('Contents/Resources/' + language + '.lproj/InfoPlist.strings')
                          for language in ('en', 'zh-Hans', 'zh-Hant', 'ru'))
             files.extend(bundle / ('Contents/Resources/snow-shot-mini/licenses/' + relative)
@@ -1857,6 +1858,34 @@ if name == 'openssl':
         self.assertNotIn('installApplicationIconFromBundle', main)
         self.assertNotIn('setApplicationIconImage', main)
         self.assertIn('#ifndef Q_OS_MACOS\n    QApplication::setWindowIcon(', main)
+
+    def test_icon_composer_uses_the_shared_foreground_and_bundle_name(self):
+        packaging = ROOT / 'snow_shot/packaging/macos'
+        icon = packaging / 'snow-shot.icon'
+        document = json.loads((icon / 'icon.json').read_text())
+        layer = document['groups'][0]['layers'][0]['image-name']
+        foreground = ET.parse(icon / 'Assets' / layer).getroot()
+        shared = ET.parse(ROOT / 'snow_shot/resources/app-icon.svg').getroot()
+        self.assertEqual(foreground.get('viewBox'), shared.get('viewBox'))
+        self.assertIsNone(foreground.find("./*[@id='background']"))
+
+        def mark(svg):
+            return [ET.canonicalize(ET.tostring(item), strip_text=True)
+                    for tag in ('defs', 'g') for item in svg.findall('{*}' + tag)]
+
+        self.assertEqual(mark(foreground), mark(shared))
+
+        cmake = (ROOT / 'cmake/SnowShotMacOS.cmake').read_text()
+        self.assertIn(f'--app-icon {icon.stem}', cmake)
+        entry = f'<key>CFBundleIconName</key><string>{icon.stem}</string>'
+        self.assertIn(entry, cmake)
+        for name in ('Info.plist.in', 'Info-mini.plist.in'):
+            template = (packaging / name).read_text()
+            for icon_entry in ('', entry):
+                xml = template.replace('${SNOW_SHOT_ICON_PLIST_ENTRY}', icon_entry)
+                plist = plistlib.loads(xml.encode())
+                self.assertEqual(plist.get('CFBundleIconName'), icon.stem if icon_entry else None)
+                self.assertEqual(plist['CFBundleIconFile'], '${MACOSX_BUNDLE_ICON_FILE}')
 
 
 class MacOSSigningDeployment(unittest.TestCase):

@@ -78,10 +78,34 @@ add_custom_command(
         "${CMAKE_CURRENT_LIST_DIR}/GenerateMacOSIcon.cmake"
     COMMENT "Generating the Snow Shot macOS application icon"
     VERBATIM)
-set_source_files_properties("${_snow_macos_icon}" PROPERTIES
+set(_snow_macos_icons "${_snow_macos_icon}")
+# Icon Composer adds system-rendered appearances. Keep the full-size ICNS for
+# older macOS releases and for builds using only the Command Line Tools.
+execute_process(COMMAND xcrun --find actool
+    OUTPUT_VARIABLE _snow_actool OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND xcrun --sdk macosx --show-sdk-version
+    OUTPUT_VARIABLE _snow_sdk_version OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+set(SNOW_SHOT_ICON_PLIST_ENTRY "")
+if(_snow_actool AND _snow_sdk_version VERSION_GREATER_EQUAL 26)
+    set(_snow_icon_source "${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/snow-shot.icon")
+    set(_snow_catalog_dir "${CMAKE_CURRENT_BINARY_DIR}/macos/catalog")
+    add_custom_command(
+        OUTPUT "${_snow_catalog_dir}/Assets.car"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${_snow_catalog_dir}"
+        COMMAND "${_snow_actool}" --compile "${_snow_catalog_dir}" --platform macosx
+            --minimum-deployment-target "${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            --app-icon snow-shot --output-partial-info-plist "${_snow_catalog_dir}/icon.plist"
+            "${_snow_icon_source}"
+        DEPENDS "${_snow_icon_source}/icon.json" "${_snow_icon_source}/Assets/SnowShot.svg"
+        COMMENT "Compiling Snow Shot macOS icon appearances"
+        VERBATIM)
+    list(APPEND _snow_macos_icons "${_snow_catalog_dir}/Assets.car")
+    set(SNOW_SHOT_ICON_PLIST_ENTRY "<key>CFBundleIconName</key><string>snow-shot</string>")
+endif()
+set_source_files_properties(${_snow_macos_icons} PROPERTIES
     GENERATED TRUE
     MACOSX_PACKAGE_LOCATION Resources)
-target_sources(snow_shot PRIVATE "${_snow_macos_icon}")
+target_sources(snow_shot PRIVATE ${_snow_macos_icons})
 if(TARGET snow_shot_image_codec_backend)
     set_target_properties(snow_shot_image_codec_backend PROPERTIES
         INSTALL_RPATH "@loader_path" INSTALL_RPATH_USE_LINK_PATH TRUE)

@@ -11,6 +11,7 @@
     <key>CFBundleDisplayName</key><string>Snow Shot</string>
     <key>LSUIElement</key><true/>
     <key>CFBundleIconFile</key><string>${MACOSX_BUNDLE_ICON_FILE}</string>
+    ${SNOW_SHOT_ICON_PLIST_ENTRY}
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <!-- Qt catalogs live in resources; AppKit needs the supported languages here. -->
