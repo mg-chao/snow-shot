@@ -17,7 +17,6 @@
 #include "snow_shot/app/distribution.h"
 
 #include "widgets/button.h"
-#include "widgets/button_style.h"
 #include "widgets/divider.h"
 #include "theme/theme.h"
 #include "widgets/navigation_menu.h"
@@ -32,7 +31,6 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QFileInfo>
-#include <QImage>
 #include <QFontDatabase>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -40,12 +38,12 @@
 #include <QKeyEvent>
 #include <QPointer>
 #include <QProgressBar>
+#include <QScreen>
 #include <QScrollBar>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTranslator>
-#include <QVBoxLayout>
 
 #include <algorithm>
 #include <array>
@@ -142,7 +140,8 @@ class StyleChangeRecorder final : public QObject {
 void themeAndSkinChangesUpdateOnlyAffectedBackgrounds() {
     auto& themeManager = styles::ThemeManager::instance();
     themeManager.setThemeAppearance(styles::ThemeAppearance::Light);
-    AboutPageWidget page;
+    snow_shot::update::UpdateService updates(aboutUpdateOptions());
+    AboutPageWidget page(nullptr, {}, &updates);
     page.resize(920, 680);
     page.show();
     flushEvents();
@@ -166,15 +165,15 @@ void themeAndSkinChangesUpdateOnlyAffectedBackgrounds() {
     require(recorder.styles.isEmpty(),
             "an unrelated skin must not restyle the unskinned About backgrounds");
     controlTheme.clearScopeOverride(&unrelated);
-    const QFont nameFont = name->font();
+    const auto wordmark = name->pixmap().toImage();
     const QString opaque = panel->styleSheet();
     for (const qreal opacity : {0.4, 0.0, 1.0}) {
         adqt::theme::ThemeOverride overrideValue;
         overrideValue.backgroundOpacity = opacity;
         recorder.styles.clear();
         controlTheme.setScopeOverride(&page, overrideValue);
-        require(!recorder.styles.isEmpty() && name->font() == nameFont,
-                "About skin opacity edits must update backgrounds without changing typography");
+        require(!recorder.styles.isEmpty() && name->pixmap().toImage() == wordmark,
+                "About skin opacity edits must update backgrounds without changing the wordmark");
         if (opacity == 1.0) {
             require(panel->styleSheet() == opaque,
                     "full About mask opacity must restore its original background style");
@@ -187,6 +186,33 @@ void themeAndSkinChangesUpdateOnlyAffectedBackgrounds() {
     controlTheme.clearScopeOverride(&page);
     require(recorder.styles.isEmpty(),
             "removing an already opaque skin scope must not restyle About backgrounds");
+}
+
+void brandImagesFollowTheScreenWithoutResizing() {
+    const auto screens = QGuiApplication::screens();
+    require(screens.size() == 2 && screens.first()->devicePixelRatio() == 1 &&
+                screens.last()->devicePixelRatio() == 2,
+            "the About fixture needs a 1x and a 2x screen");
+    QWidget window;
+    window.resize(700, 540);
+    AboutPageWidget page(&window);
+    page.resize(window.size());
+    auto* viewport = child<adqt::widgets::AdScrollArea>(page, "pageScrollArea")->viewport();
+    window.show();
+    flushEvents();
+    const auto initialSize = viewport->size();
+    for (auto* screen : {screens.first(), screens.last(), screens.first()}) {
+        window.move(screen->geometry().topLeft() + QPoint(100, 100));
+        flushEvents();
+        require(window.screen() == screen && viewport->size() == initialSize,
+                "moving screens leaves the logical About viewport unchanged");
+        for (const auto* name : {"aboutProductName", "aboutLogo"}) {
+            auto* label = child<QLabel>(page, name);
+            require(!label->pixmap().isNull() &&
+                        label->pixmap().devicePixelRatio() == screen->devicePixelRatio(),
+                    "About artwork uses the destination screen's pixel ratio without a resize");
+        }
+    }
 }
 
 void versionIsExactSelectableAndCopyable() {
@@ -205,15 +231,20 @@ void versionIsExactSelectableAndCopyable() {
             "copy action is keyboard accessible");
     require(!child<QLabel>(page, "aboutPreviewBadge")->isHidden(),
             "prerelease versions carry a preview badge");
+    const auto* copyIcon = copy->iconRef().descriptor();
+    require(copyIcon && copy->text().isEmpty(), "the version row uses an icon-only copy action");
     copy->click();
     require(QApplication::clipboard()->text() == version, "copy the exact displayed version");
-    require(copy->text() == QStringLiteral("Copied"), "show copy feedback");
+    require(copy->accessibleName() == QStringLiteral("Copied") && copy->iconRef().isValid() &&
+                copy->iconRef().descriptor() != copyIcon,
+            "show accessible copy feedback");
     auto* timer = child<QTimer>(page, "aboutCopyFeedbackTimer");
     require(timer != nullptr && timer->isActive(), "copy feedback expires");
     timer->stop();
     require(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection),
             "simulate feedback timeout without waiting");
-    require(copy->text() == QStringLiteral("Copy version number"),
+    require(copy->accessibleName() == QStringLiteral("Copy version number") &&
+                copy->iconRef().descriptor() == copyIcon,
             "restore the copy action after feedback");
 }
 
@@ -242,77 +273,82 @@ void stableVersionsDoNotClaimToBePreviews() {
     }
 }
 
-void projectLinkSurfacesMatchStandardButtons() {
-    using adqt::widgets::AdButton;
+void wrappedVersionAndPreviewBadgeFit() {
+    QCoreApplication::setApplicationVersion(QStringLiteral("12.34.56-beta.7+build.89"));
     auto& manager = styles::ThemeManager::instance();
+    const int initialFontSize = manager.appFontSize();
     AboutPageWidget page;
-    page.resize(700, 540);
+    page.resize(360, 540);
     page.show();
+    auto* value = child<QLabel>(page, "aboutVersionValue");
+    auto* badge = child<QLabel>(page, "aboutPreviewBadge");
+    auto* notes = child<QAbstractButton>(page, "aboutReleaseNotes");
+    QTranslator translator;
+    require(translator.load(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR "/snow_shot_ru.qm")),
+            "load the long Russian preview label");
+    QCoreApplication::installTranslator(&translator);
     flushEvents();
-    const auto surface = [](QWidget& widget, qreal dpr) {
-        QImage image(QSize(qRound(widget.width() * dpr), qRound(widget.height() * dpr)),
-                     QImage::Format_ARGB32_Premultiplied);
-        image.setDevicePixelRatio(dpr);
-        image.fill(Qt::transparent);
-        widget.render(&image, QPoint(), QRegion(), QWidget::DrawWindowBackground);
-        return image;
-    };
-    for (const auto appearance : {styles::ThemeAppearance::Light, styles::ThemeAppearance::Dark}) {
-        manager.setThemeAppearance(appearance);
+    require(badge->isVisible() && badge->height() >= badge->heightForWidth(badge->width()) &&
+                badge->geometry().top() > value->geometry().bottom() &&
+                badge->geometry().bottom() < notes->geometry().top(),
+            "the entire translated preview badge fits between the version and changelog");
+    page.resize(260, 540);
+    for (const int size : {24, 32}) {
+        require(manager.setAppFontSize(size), "enable large version text");
         flushEvents();
+        for (auto* label : {value, badge}) {
+            require(label->width() >= label->minimumSizeHint().width() &&
+                        label->height() >= label->heightForWidth(label->width()),
+                    "each wrapped label fits its longest word and all its lines");
+        }
+        require(value->wordWrap() && value->geometry().bottom() < badge->geometry().top() &&
+                    badge->geometry().bottom() < notes->geometry().top(),
+                "the prerelease suffix and translated badge stay visible when both wrap");
+    }
+    page.resize(900, 540);
+    flushEvents();
+    const auto& metric = manager.themeColorScheme().metricAlias;
+    require(value->font().pixelSize() == metric.fontSize &&
+                badge->font().pixelSize() == metric.fontSizeSM,
+            "widening the page restores the requested font sizes");
+    QCoreApplication::removeTranslator(&translator);
+    require(manager.setAppFontSize(initialFontSize), "restore the About font size");
+    page.resize(700, 540);
+    flushEvents();
+    require(!value->wordWrap() && value->height() < 2 * value->fontMetrics().height() &&
+                value->geometry().right() < badge->geometry().left(),
+            "returning to a wide page restores the single version row");
+}
+
+void projectLinksFitWithoutCards() {
+    using adqt::widgets::AdButton;
+    AboutPageWidget page;
+    page.show();
+    auto* scroll = child<adqt::widgets::AdScrollArea>(page, "pageScrollArea");
+    for (const int width : {700, 360, 700}) {
+        page.resize(width, 540);
+        flushEvents();
+        QList<QRect> links;
         for (const char* name :
              {"aboutWebsite", "aboutSourceCode", "aboutFeedback", "aboutQqGroup4"}) {
             auto* button = child<AdButton>(page, name);
-            require(button->buttonStyle() == AdButton::ButtonStyle::Outline &&
-                        button->accentRole() == AdButton::AccentRole::Neutral,
-                    "resource links use standard neutral outline buttons");
-            AdButton reference(button->parentWidget());
-            reference.resize(button->size());
-            reference.show();
-            reference.clearFocus();
-            button->clearFocus();
-            for (const int state : {0, 1, 2, 3}) {
-                for (AdButton* target : {button, &reference}) {
-                    target->setEnabled(state != 3);
-                    target->setDown(state == 2);
-                    if (state == 1) {
-                        QEnterEvent enter(QPointF(2, 2), QPointF(2, 2), QPointF(2, 2));
-                        QCoreApplication::sendEvent(target, &enter);
-                    } else {
-                        QEvent leave(QEvent::Leave);
-                        QCoreApplication::sendEvent(target, &leave);
-                    }
-                }
-                for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
-                    require(surface(*button, dpr) == surface(reference, dpr),
-                            "resource link surfaces match AdButton in both themes, all "
-                            "interaction states and fractional scales");
-                }
-                adqt::widgets::detail::ButtonStyleInput input;
-                input.buttonStyle = reference.buttonStyle();
-                input.accentRole = reference.accentRole();
-                input.sizeClass = reference.sizeClass();
-                input.baseFont = reference.font();
-                const auto visual = adqt::widgets::detail::resolveButtonVisualStyle(
-                    input, adqt::theme::ThemeManager::instance().resolve(&reference));
-                const QColor expected = state == 3   ? visual.disabled.text
-                                        : state == 2 ? visual.active.text
-                                        : state == 1 ? visual.hover.text
-                                                     : visual.normal.text;
-                for (const auto* suffix : {"Title", "Description"}) {
-                    auto* label = button->findChild<QLabel*>(QString::fromLatin1(name) +
-                                                             QString::fromLatin1(suffix));
-                    require(label != nullptr &&
-                                label->palette().color(label->foregroundRole()) == expected,
-                            "resource link titles and descriptions follow AdButton text colors "
-                            "in both themes and every interaction state");
-                }
+            require(button->buttonStyle() == AdButton::ButtonStyle::Text &&
+                        button->accentRole() == AdButton::AccentRole::Neutral &&
+                        button->iconRef().isValid() && button->text() == button->accessibleName() &&
+                        button->findChildren<QLabel*>().isEmpty(),
+                    "resource links use standard icon and text buttons without descriptions");
+            const QRect bounds(button->mapTo(scroll->widget(), QPoint()), button->size());
+            require(scroll->widget()->rect().contains(bounds) &&
+                        bounds.width() >= button->sizeHint().width(),
+                    "the entire link label fits inside the page");
+            for (const auto& other : links) {
+                require(!bounds.intersects(other), "resource links never overlap");
             }
-            button->setEnabled(true);
-            button->setDown(false);
+            links.append(bounds);
         }
+        require((links.first().top() == links.last().top()) == (width == 700),
+                "resource links wrap at narrow widths and return to a single row");
     }
-    manager.setThemeAppearance(styles::ThemeAppearance::Light);
 }
 
 void storeUpdatesOpenMicrosoftStore() {
@@ -364,13 +400,6 @@ void projectLinksAreExplicitAccessibleAndRecoverable() {
             "About no longer offers QQ Group 2");
     require(page.findChild<QAbstractButton*>(QStringLiteral("aboutQqGroup3")) == nullptr,
             "About no longer offers QQ Group 3");
-    auto* group4 = child<QAbstractButton>(page, "aboutQqGroup4");
-    auto* website = child<QAbstractButton>(page, "aboutWebsite");
-    auto* feedback = child<QAbstractButton>(page, "aboutFeedback");
-    require(group4->geometry().left() == website->geometry().left() &&
-                group4->geometry().right() == feedback->geometry().right() &&
-                group4->geometry().top() > website->geometry().bottom(),
-            "QQ Group 4 spans the second project link row");
     snapshot(page, QStringLiteral("about-actions"));
     const QUrl websiteUrl(QStringLiteral(SNOW_SHOT_TEST_WEBSITE_URL));
     const QString project = QStringLiteral(SNOW_SHOT_TEST_PROJECT_URL);
@@ -387,7 +416,7 @@ void projectLinksAreExplicitAccessibleAndRecoverable() {
         auto* button = child<QAbstractButton>(page, name);
         require(button->focusPolicy() == Qt::StrongFocus && !button->accessibleName().isEmpty(),
                 "every project action is named and keyboard accessible");
-        require(button->toolTip() == url.toDisplayString(),
+        require(button->toolTip().section(u'\n', -1) == url.toDisplayString(),
                 "project actions expose their exact destinations");
         button->setFocus();
         for (const auto key : {Qt::Key_Space, Qt::Key_Return}) {
@@ -413,8 +442,8 @@ void projectLinksAreExplicitAccessibleAndRecoverable() {
     require(scroll->viewport()->rect().contains(
                 QRect(error->mapTo(scroll->viewport(), QPoint()), error->size())),
             "link failures are scrolled into view after the narrow layout has settled");
-    for (const QString& locale :
-         {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
+    for (const QString& locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN"),
+                                  QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
         QTranslator translator;
         require(translator.load(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR) +
                                 QStringLiteral("/snow_shot_%1.qm").arg(locale)),
@@ -519,9 +548,12 @@ void largerTypeKeepsEveryActionReachable() {
     const auto privacyRect = child<QAbstractButton>(page, "aboutPrivacyPolicy")->geometry();
     require(agreementRect.top() == privacyRect.top() && agreementRect.right() < privacyRect.left(),
             "legal links share one row without overlap even with larger fonts");
-    auto* artwork = child<QWidget>(page, "aboutArtwork");
-    require(artwork->width() <= scroll->viewport()->width() && artwork->height() > 0,
-            "artwork scales down to the available width with larger fonts");
+    snapshot(page, QStringLiteral("about-large-type"));
+    auto* value = child<QLabel>(page, "aboutVersionValue");
+    require(value->width() >= value->fontMetrics().horizontalAdvance(value->text()) &&
+                value->geometry().right() <
+                    child<QAbstractButton>(page, "aboutCopyVersion")->geometry().left(),
+            "a long prerelease version fits beside the copy icon at a larger font size");
     for (const char* name :
          {"aboutCopyVersion", "aboutReleaseNotes", "aboutUpdateCheck", "aboutUpdateAction",
           "aboutWebsite", "aboutSourceCode", "aboutFeedback", "aboutQqGroup4", "aboutPrivacyPolicy",
@@ -565,6 +597,9 @@ void updatePolicyAndUnavailableCopy() {
             return true;
         },
         &updates);
+    page.resize(660, 540);
+    page.show();
+    flushEvents();
     require(child<adqt::widgets::AdButton>(page, "aboutUpdateAction")->isEnabled(),
             "macOS can check without installation metadata");
     auto& status = const_cast<snow_shot::update::UpdateStatus&>(updates.status());
@@ -625,6 +660,7 @@ void updateStatesFitTheVersionPanel() {
     AboutPageWidget page(nullptr, [](const QUrl&) { return true; }, &updates);
     auto* panel = child<QFrame>(page, "aboutVersionPanel");
     auto* label = child<QLabel>(page, "aboutUpdateStatus");
+    auto* reason = child<QLabel>(page, "aboutUpdateReason");
     auto* check = child<AdButton>(page, "aboutUpdateCheck");
     auto* action = child<AdButton>(page, "aboutUpdateAction");
     auto* cancel = child<AdButton>(page, "aboutUpdateCancel");
@@ -634,11 +670,11 @@ void updateStatesFitTheVersionPanel() {
                 panel->isAncestorOf(action) && panel->isAncestorOf(cancel) &&
                 panel->isAncestorOf(progress),
             "update feedback and actions belong to the current version surface");
-    require(check->buttonStyle() == AdButton::ButtonStyle::Link &&
-                check->sizeClass() == AdButton::SizeClass::Small &&
+    require(check->buttonStyle() == AdButton::ButtonStyle::Text && check->text().isEmpty() &&
+                check->iconRef().isValid() && check->sizeClass() == AdButton::SizeClass::Medium &&
                 check->focusPolicy() == Qt::StrongFocus &&
-                action->sizeClass() == AdButton::SizeClass::Small &&
-                cancel->sizeClass() == AdButton::SizeClass::Small &&
+                action->sizeClass() == AdButton::SizeClass::Medium &&
+                cancel->sizeClass() == AdButton::SizeClass::Medium &&
                 action->focusPolicy() == Qt::StrongFocus &&
                 cancel->focusPolicy() == Qt::StrongFocus,
             "update actions match the compact, keyboard accessible version controls");
@@ -646,15 +682,17 @@ void updateStatesFitTheVersionPanel() {
     for (const auto appearance : {styles::ThemeAppearance::Light, styles::ThemeAppearance::Dark}) {
         styles::ThemeManager::instance().setThemeAppearance(appearance);
         const auto colors = styles::ThemeManager::instance().themeColorScheme().map;
-        for (const QString& locale :
-             {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
+        for (const QString& locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN"),
+                                      QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
             QTranslator translator;
             require(translator.load(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR) +
                                     QStringLiteral("/snow_shot_%1.qm").arg(locale)),
                     "load update UI translations");
             QCoreApplication::installTranslator(&translator);
-            for (const int width : {660, 360}) {
+            for (const int width : {660, 360, 260}) {
                 page.resize(width, 460);
+                flushEvents();
+                const int panelHeight = panel->height();
                 for (const auto state :
                      {UpdateState::Unavailable, UpdateState::Idle, UpdateState::Checking,
                       UpdateState::Available, UpdateState::Downloading, UpdateState::Verifying,
@@ -670,6 +708,13 @@ void updateStatesFitTheVersionPanel() {
                     }
                     updates.statusChanged();
                     flushEvents();
+                    if (panel->height() != panelHeight) {
+                        std::cerr << "Panel moved at " << width << ' ' << locale.toStdString()
+                                  << " in state " << static_cast<int>(state) << ": " << panelHeight
+                                  << " -> " << panel->height() << '\n';
+                    }
+                    require(panel->height() == panelHeight,
+                            "a prerelease version or a wrapped error fits the stable update area");
                     const bool actionable =
                         state == UpdateState::Idle || state == UpdateState::Available ||
                         state == UpdateState::Ready || state == UpdateState::Failed;
@@ -682,17 +727,19 @@ void updateStatesFitTheVersionPanel() {
                     require(action->isVisible() == actionable && action->isEnabled() == actionable,
                             "only actionable update states display a primary control");
                     require(check->isVisible() == (state == UpdateState::Available),
-                            "the check link appears with the download action");
+                            "the recheck button appears with the download action");
                     if (check->isVisible()) {
                         require(check->isEnabled() &&
-                                    check->text() == expectedTranslation(translator, locale,
-                                                                         "AboutPageWidget",
-                                                                         "Check for updates") &&
-                                    check->accessibleName() == check->text(),
-                                "the check link uses the active language");
-                        require(check->geometry().center().y() == action->geometry().center().y() &&
-                                    check->geometry().right() < action->geometry().left(),
-                                "the check link fits to the left of the download button");
+                                    check->toolTip() == expectedTranslation(translator, locale,
+                                                                            "AboutPageWidget",
+                                                                            "Check for updates") &&
+                                    check->accessibleName() == check->toolTip(),
+                                "the recheck button uses the active language");
+                        require(
+                            (check->geometry().center().y() == action->geometry().center().y() &&
+                             check->geometry().right() < action->geometry().left()) ||
+                                check->geometry().bottom() < action->geometry().top(),
+                            "the recheck button fits beside or above the download action");
                     }
                     require(cancel->isVisible() == (state == UpdateState::Downloading) &&
                                 progress->isVisible() == (state == UpdateState::Downloading),
@@ -704,10 +751,27 @@ void updateStatesFitTheVersionPanel() {
                             "download and restart receive the primary visual emphasis");
                     require(!child<QLabel>(page, "aboutUpdateIcon")->pixmap().isNull(),
                             "every update state has a rendered status icon");
+                    const auto accessibleStatus =
+                        state == UpdateState::Downloading
+                            ? expectedTranslation(translator, locale, "AboutPageWidget",
+                                                  "Downloading %1 of %2 MB")
+                                  .arg(5)
+                                  .arg(20)
+                            : label->text();
                     require(label->textFormat() == Qt::PlainText &&
-                                label->accessibleName() == label->text(),
+                                label->accessibleName() == accessibleStatus,
                             "status remains readable as plain text and through accessibility");
+                    require(reason->isVisible() == (state == UpdateState::Failed),
+                            "an error explanation is only shown for a failed update");
                     if (state == UpdateState::Failed) {
+                        require(label->text() == expectedTranslation(translator, locale,
+                                                                     "AboutPageWidget",
+                                                                     "Update failed") &&
+                                    reason->text() == status.error &&
+                                    reason->textFormat() == Qt::PlainText &&
+                                    reason->height() >= reason->heightForWidth(reason->width()) &&
+                                    reason->geometry().top() > label->geometry().bottom(),
+                                "wrap the error under its translated heading");
                         require(label->palette().color(QPalette::WindowText) ==
                                     colors.colorErrorText,
                                 "update errors follow the active theme's error color");
@@ -733,6 +797,8 @@ void updateStatesFitTheVersionPanel() {
                         if (!button->isVisible()) {
                             continue;
                         }
+                        require(button->width() >= button->sizeHint().width(),
+                                "every translated update action fits without elision");
                         scroll->ensureWidgetVisible(button);
                         flushEvents();
                         require(scroll->viewport()->rect().contains(QRect(
@@ -745,14 +811,23 @@ void updateStatesFitTheVersionPanel() {
                                 "update actions remain inside the card without overlapping status");
                     }
                     if (state == UpdateState::Downloading) {
+                        require(progress->geometry().left() == label->geometry().left() &&
+                                    progress->geometry().right() == label->geometry().right() &&
+                                    progress->geometry().top() > label->geometry().bottom() &&
+                                    progress->geometry().bottom() < panel->rect().bottom() - 6 &&
+                                    !progress->geometry().intersects(
+                                        QRect(cancel->mapTo(panel, QPoint()), cancel->size())),
+                                "the track sits below the text with clearance from the panel and "
+                                "cancel action");
                         require(progress->value() == 250 && progress->maximum() == 1000 &&
                                     progress->height() <= 8,
                                 "download progress is accurate and uses a slim track");
                     }
-                    if (locale == QStringLiteral("en_US")) {
+                    if (!qEnvironmentVariableIsEmpty("SNOW_SHOT_ABOUT_SNAPSHOT_DIR")) {
                         scroll->verticalScrollBar()->setValue(0);
                         flushEvents();
-                        snapshot(page, QStringLiteral("about-update-%1-%2-%3")
+                        snapshot(page, QStringLiteral("about-update-%1-%2-%3-%4")
+                                           .arg(locale)
                                            .arg(appearance == styles::ThemeAppearance::Light
                                                     ? QStringLiteral("light")
                                                     : QStringLiteral("dark"))
@@ -764,16 +839,33 @@ void updateStatesFitTheVersionPanel() {
             QCoreApplication::removeTranslator(&translator);
         }
     }
+    status = {UpdateState::Downloading, {}, {}, 5 * 1048576, 20 * 1048576};
+    updates.statusChanged();
+    const auto compactText = label->text();
+    QTranslator translator;
+    require(translator.load(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR "/snow_shot_zh_CN.qm")),
+            "load compact download translations");
+    QCoreApplication::installTranslator(&translator);
+    flushEvents();
+    require(
+        label->text() == compactText &&
+            label->accessibleName() ==
+                translator.translate("AboutPageWidget", "Downloading %1 of %2 MB").arg(5).arg(20),
+        "the accessible download name retranslates even when the compact text is unchanged");
+    QCoreApplication::removeTranslator(&translator);
+    flushEvents();
     status = {UpdateState::Downloading, {}, {}, 0, 0};
     updates.statusChanged();
     require(progress->minimum() == 0 && progress->maximum() == 0,
             "downloads of unknown size use indeterminate progress");
-    require(label->text() == QStringLiteral("Downloading update…"),
+    require(label->text() == QStringLiteral("Downloading…") &&
+                label->accessibleName() == QStringLiteral("Downloading update…"),
             "unknown download sizes do not display a misleading zero total");
     status = {UpdateState::Ready, QStringLiteral("1.2.3"),
               QStringLiteral("Close the recording first.")};
     updates.statusChanged();
-    require(action->isEnabled() && label->text().contains(status.error) &&
+    require(action->isEnabled() && reason->isVisible() && reason->text() == status.error &&
+                label->accessibleDescription() == status.error &&
                 label->palette().color(QPalette::WindowText) ==
                     styles::ThemeManager::instance().themeColorScheme().map.colorWarningText,
             "blocked restarts keep their action and show the reason in the warning color");
@@ -801,24 +893,38 @@ void checkLinkStartsManualUpdateCheck() {
     updates.setMode(QStringLiteral("manual"));
     const_cast<UpdateStatus&>(updates.status()).state = UpdateState::Available;
     AboutPageWidget page(nullptr, {}, &updates);
+    page.resize(660, 540);
+    page.show();
+    flushEvents();
 
-    QString operation;
-    QEventLoop loop;
-    QObject::connect(&updates, &UpdateService::operationFinished, &loop,
-                     [&](const QString& finishedOperation, const QString&) {
-                         operation = finishedOperation;
-                         loop.quit();
-                     });
     // The Windows fixture and injected macOS driver finish without networking.
-    child<adqt::widgets::AdButton>(page, "aboutUpdateCheck")->click();
-    if (operation.isEmpty()) {
-        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
-        loop.exec();
-    }
-    require(operation == QStringLiteral("check"), "the check link begins a manual update check");
+    const auto clickAndWait = [&updates](QAbstractButton* button) {
+        QString operation;
+        QEventLoop loop;
+        QObject::connect(&updates, &UpdateService::operationFinished, &loop,
+                         [&](const QString& finishedOperation, const QString&) {
+                             operation = finishedOperation;
+                             loop.quit();
+                         });
+        button->click();
+        if (operation.isEmpty()) {
+            QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        return operation;
+    };
+    require(clickAndWait(child<QAbstractButton>(page, "aboutUpdateCheck")) == u"check",
+            "the recheck button begins a manual update check");
+#ifdef Q_OS_WIN
+    auto* retry = child<adqt::widgets::AdButton>(page, "aboutUpdateAction");
+    require(updates.status().state == UpdateState::Unavailable && updates.canCheck() &&
+                retry->isVisible() && retry->isEnabled(),
+            "a missing Windows helper leaves the manual check action available for retry");
+    require(clickAndWait(retry) == u"check", "retry starts another update check");
+#endif
 }
 
-void updateModuleKeepsItsHeightAcrossStates() {
+void updateStatesKeepThePageInPlace() {
     using namespace snow_shot::update;
     UpdateService updates(aboutUpdateOptions());
     startAboutUpdates(updates);
@@ -826,85 +932,114 @@ void updateModuleKeepsItsHeightAcrossStates() {
     QCoreApplication::setApplicationVersion(QStringLiteral(SNOW_SHOT_TEST_VERSION));
     AboutPageWidget page(nullptr, [](const QUrl&) { return true; }, &updates);
     auto* panel = child<QFrame>(page, "aboutVersionPanel");
+    auto* logo = child<QLabel>(page, "aboutLogo");
+    auto* version = child<QLabel>(page, "aboutVersionValue");
+    auto* link = child<QAbstractButton>(page, "aboutWebsite");
+    auto* policy = child<QAbstractButton>(page, "aboutPrivacyPolicy");
+    auto* progress = child<QProgressBar>(page, "aboutUpdateProgress");
+    auto* cancel = child<QAbstractButton>(page, "aboutUpdateCancel");
+    const auto positions = [&] {
+        return std::array{logo->geometry(), version->geometry(), panel->geometry(),
+                          link->geometry(), policy->geometry()};
+    };
     page.show();
-    for (const int width : {660, 360}) {
-        page.resize(width, 460);
-        flushEvents();
-        int panelHeight = -1;
-        // Unavailable is a static property of the copy and never transitions at runtime;
-        // every state the update flow can actually move through must keep one height.
-        for (const auto state : {UpdateState::Idle, UpdateState::Checking, UpdateState::Available,
-                                 UpdateState::Downloading, UpdateState::Verifying,
-                                 UpdateState::Ready, UpdateState::Applying, UpdateState::Failed}) {
-            status = {state, QStringLiteral("1.2.3"), {}, 5 * 1048576, 20 * 1048576};
-            if (state == UpdateState::Failed) {
-                status.error = QStringLiteral("network error");
-            }
+    for (const QString& locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN"),
+                                  QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
+        QTranslator translator;
+        require(translator.load(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR) +
+                                QStringLiteral("/snow_shot_%1.qm").arg(locale)),
+                "load update layout translations");
+        QCoreApplication::installTranslator(&translator);
+        for (const int width : {726, 482, 400, 360, 260}) {
+            page.resize(width, 640);
+            status = {UpdateState::Idle, {}, {}, 0, 0};
             updates.statusChanged();
             flushEvents();
-            if (panelHeight < 0) {
-                panelHeight = panel->height();
+            const auto initial = positions();
+            for (const auto state :
+                 {UpdateState::Unavailable, UpdateState::Idle, UpdateState::Checking,
+                  UpdateState::Available, UpdateState::Downloading, UpdateState::Verifying,
+                  UpdateState::Ready, UpdateState::Applying, UpdateState::Failed}) {
+                status = {state, QStringLiteral("1.2.3"), {}, 0, 0};
+                if (state == UpdateState::Failed) {
+                    status.error = QStringLiteral("Network error.\nPlease try again.");
+                }
+                updates.statusChanged();
+                flushEvents();
+                if (positions() != initial) {
+                    std::cerr << "Unexpected About movement at " << width << ' '
+                              << locale.toStdString() << " in state " << static_cast<int>(state)
+                              << ": panel height " << initial[2].height() << " -> "
+                              << panel->height() << '\n';
+                }
+                require(positions() == initial, "state changes keep the surrounding page in place");
+                if (state != UpdateState::Downloading) {
+                    continue;
+                }
+                const auto track = progress->geometry();
+                const auto cancelRect = cancel->geometry();
+                require(progress->maximum() == 0, "unknown download size starts indeterminate");
+                status.total = 120 * 1048576;
+                for (const int mb : {0, 9, 10, 60, 99, 100, 120}) {
+                    status.received = mb * 1048576;
+                    updates.statusChanged();
+                    flushEvents();
+                    require(positions() == initial && progress->geometry() == track &&
+                                cancel->geometry() == cancelRect,
+                            "learning the total and adding digits must not move the track or page");
+                    require(progress->value() == qRound(1000.0 * mb / 120),
+                            "download progress follows received bytes");
+                }
             }
-            require(panel->height() == panelHeight,
-                    "update state transitions never change the version panel height");
         }
+        QCoreApplication::removeTranslator(&translator);
     }
     page.hide();
 }
 
-void dividersFollowTheComponentLibraryAndUpdatesBreathe() {
-    using adqt::widgets::AdButton;
-    using adqt::widgets::AdDivider;
+void aboutPageCentersProductAndVersion() {
     QCoreApplication::setApplicationVersion(QStringLiteral(SNOW_SHOT_TEST_VERSION));
     snow_shot::update::UpdateService updates(aboutUpdateOptions());
     startAboutUpdates(updates);
-    const_cast<snow_shot::update::UpdateStatus&>(updates.status()).state =
-        snow_shot::update::UpdateState::Idle;
     AboutPageWidget page(nullptr, [](const QUrl&) { return true; }, &updates);
     page.resize(700, 540);
     page.show();
     flushEvents();
-    const auto scheme = styles::ThemeManager::instance().themeColorScheme();
-    const auto& metric = scheme.metricAlias;
-    for (const char* name : {"aboutFeatureDivider", "aboutUpdateDivider", "aboutFooterDivider"}) {
-        auto* divider = child<AdDivider>(page, name);
-        require(divider->orientation() == AdDivider::Orientation::Horizontal &&
-                    divider->dividerSize() == AdDivider::Size::Small,
-                "About section dividers reuse the Ant Design divider component");
+    for (const char* name : {"aboutHero", "aboutArtwork", "aboutTagline", "aboutDescription",
+                             "aboutFeature0", "aboutCommunity", "aboutSlogan", "aboutOpenSource"}) {
+        require(!page.findChild<QWidget*>(QString::fromLatin1(name)),
+                "About has no promotional artwork, slogans or feature list");
     }
-    auto* updateDivider = child<AdDivider>(page, "aboutUpdateDivider");
-    const auto dividerTokens = updateDivider->componentTokens();
-    const auto dividerSemantics = updateDivider->semanticStyles();
-    require(dividerTokens.colors.splitColor.has_value() &&
-                dividerTokens.colors.splitColor.value() == scheme.map.colorSplit &&
-                dividerSemantics.root.backgroundColor.has_value() &&
-                dividerSemantics.root.backgroundColor.value() == QColor(Qt::transparent),
-            "the in-card divider pins the theme split color and a transparent root so the "
-            "version card stylesheet cannot reroute its palette");
-    for (int i = 0; i < 6; ++i) {
-        auto* separator =
-            page.findChild<AdDivider*>(QStringLiteral("aboutFeatureSeparator%1").arg(i));
-        require(separator != nullptr &&
-                    separator->orientation() == AdDivider::Orientation::Vertical &&
-                    separator->dividerSize() == AdDivider::Size::Small &&
-                    separator->sizeHint().width() > 2,
-                "feature separators reuse vertical Ant Design dividers with inline rail margins");
-    }
-    auto* panel = child<QFrame>(page, "aboutVersionPanel");
-    const auto* panelLayout = qobject_cast<QVBoxLayout*>(panel->layout());
-    require(panelLayout != nullptr && panelLayout->contentsMargins().bottom() >= metric.paddingXS,
-            "the updates module keeps bottom breathing room inside the version card");
+    auto* logo = child<QLabel>(page, "aboutLogo");
+    auto* title = child<QLabel>(page, "aboutProductName");
     auto* value = child<QLabel>(page, "aboutVersionValue");
-    int rowBottom = value->mapTo(panel, QPoint()).y() + value->height();
-    for (const char* name : {"aboutCopyVersion", "aboutReleaseNotes"}) {
-        auto* button = child<AdButton>(page, name);
-        rowBottom = std::max(rowBottom, button->mapTo(panel, QPoint()).y() + button->height());
-    }
-    const int railCenter =
-        updateDivider->mapTo(panel, QPoint()).y() + (updateDivider->height() - 1) / 2;
-    require(railCenter - rowBottom >= metric.paddingXS,
-            "the updates module keeps clearance below the version number");
-    page.hide();
+    auto* copy = child<QAbstractButton>(page, "aboutCopyVersion");
+    auto* notes = child<QAbstractButton>(page, "aboutReleaseNotes");
+    auto* panel = child<QFrame>(page, "aboutVersionPanel");
+    auto* content = child<QWidget>(page, "pageContent");
+    const auto& metric = styles::ThemeManager::instance().themeColorScheme().metricAlias;
+    require(!title->pixmap().isNull() && title->accessibleName() == QStringLiteral("Snow Shot") &&
+                title->contentsRect().height() == metric.fontSizeHeading3 &&
+                logo->y() >= metric.padding && logo->y() <= page.height() / 8,
+            "the product icon sits high on the page above the full-size accessible wordmark");
+    require(qAbs(logo->geometry().center().x() - content->rect().center().x()) <= 1 &&
+                title->alignment().testFlag(Qt::AlignHCenter) &&
+                logo->geometry().bottom() < title->geometry().top() &&
+                title->geometry().bottom() < value->geometry().top(),
+            "the logo and title are centered above the version");
+    require(value->geometry().right() < copy->geometry().left() &&
+                copy->geometry().right() < notes->geometry().left() &&
+                qAbs(value->geometry().center().y() - notes->geometry().center().y()) <= 1 &&
+                notes->geometry().bottom() < panel->geometry().top(),
+            "the version, copy action and changelog share one row above the update status");
+    auto* divider = page.findChild<adqt::widgets::AdDivider*>();
+    require(divider && divider->orientation() == adqt::widgets::AdDivider::Orientation::Vertical &&
+                divider->geometry().left() > copy->geometry().right() &&
+                divider->geometry().right() < notes->geometry().left(),
+            "a single vertical divider separates the changelog");
+    require(panel->width() < content->width() &&
+                qAbs(panel->geometry().center().x() - content->rect().center().x()) <= 1,
+            "the update strip stays compact and centered in a wide window");
 }
 
 void traySystemIconColorSettings() {
@@ -976,10 +1111,14 @@ void traySettingsAndFunctionNavigation() {
                                  {QStringLiteral("tray/custom_icon"), QStringLiteral("test.ico")},
                                  {QStringLiteral("tray/menu_options"), QJsonArray{}}}),
         "modify the icon and menu settings in the merged tray section");
+    // macOS omits middle-click from the tray section, so a reset leaves that value alone.
+    const auto expectedMiddle = registry.fieldForSelect(middle)
+                                    ? QStringLiteral("screenshot_fixed")
+                                    : QStringLiteral("open_function_settings");
     require(session.reset(settings::SettingsSectionReset::Tray) &&
                 backend.selectValue(left).toString() == QStringLiteral("screenshot") &&
-                backend.selectValue(middle).toString() == QStringLiteral("screenshot_fixed"),
-            "reset must restore both modified tray settings");
+                backend.selectValue(middle).toString() == expectedMiddle,
+            "reset must restore the click actions exposed by the tray section");
     for (const QString& key :
          {QStringLiteral("tray/enabled"), QStringLiteral("tray/icon"),
           QStringLiteral("tray/custom_icon"), QStringLiteral("tray/dark_icon"),
@@ -1028,7 +1167,8 @@ void mainNavigationSearchThemesAndLanguages() {
     require(snow_shot::storage::ApplicationStorage::instance().configuration().setValue(
                 QStringLiteral("interface/main_window_geometry"), QJsonObject()),
             "clear remembered main window geometry");
-    snow_shot::update::UpdateService updates({}, qApp);
+    snow_shot::update::UpdateService updates(aboutUpdateOptions(), qApp);
+    startAboutUpdates(updates);
     const_cast<snow_shot::update::UpdateStatus&>(updates.status()).state =
         snow_shot::update::UpdateState::Idle;
     QCoreApplication::setApplicationVersion(QStringLiteral(SNOW_SHOT_TEST_VERSION));
@@ -1099,45 +1239,40 @@ void mainNavigationSearchThemesAndLanguages() {
     require(page != nullptr && sidebar->currentRoute() == QStringLiteral("/about"),
             "search navigation opens About and synchronizes the sidebar");
 
-    QImage previousHero;
-    QImage previousArtwork;
+    QImage lightWordmark;
     for (const auto appearance : {styles::ThemeAppearance::Light, styles::ThemeAppearance::Dark}) {
         styles::ThemeManager::instance().setThemeAppearance(appearance);
         flushEvents();
         const auto scheme = styles::ThemeManager::instance().themeColorScheme();
+        auto* name = child<QLabel>(*page, "aboutProductName");
+        const auto wordmark = name->pixmap();
         require(
-            child<QLabel>(*page, "aboutVersionValue")->palette().color(QPalette::WindowText) ==
-                    scheme.map.colorText &&
-                child<QLabel>(*page, "aboutDescription")->palette().color(QPalette::WindowText) ==
+            !wordmark.isNull() &&
+                qFuzzyCompare(wordmark.devicePixelRatio(), name->devicePixelRatioF()) &&
+                child<QLabel>(*page, "aboutVersionValue")->palette().color(QPalette::WindowText) ==
                     scheme.map.colorTextSecondary,
-            "About typography follows the active theme");
+            "About renders the wordmark at display scale and styles the version for the theme");
+        if (appearance == styles::ThemeAppearance::Light) {
+            lightWordmark = wordmark.toImage();
+        } else {
+            require(lightWordmark != wordmark.toImage(), "the wordmark adapts to the dark theme");
+        }
         require(child<QFrame>(*page, "aboutVersionPanel")
                     ->styleSheet()
-                    .contains(scheme.map.colorBorderSecondary.name(QColor::HexArgb)),
+                    .contains(scheme.map.colorFillQuaternary.name(QColor::HexArgb)),
                 "compact version surface follows the neutral theme tokens");
         require(!child<QLabel>(*page, "aboutLogo")->pixmap().isNull(), "render the Snow Shot icon");
         auto* logo = child<QLabel>(*page, "aboutLogo");
         require(qFuzzyCompare(logo->pixmap().devicePixelRatio(), logo->devicePixelRatioF()),
                 "the logo uses the current display pixel ratio");
-        auto* artwork = child<QWidget>(*page, "aboutArtwork");
-        const QImage hero = child<QWidget>(*page, "aboutHero")->grab().toImage();
-        const QImage renderedArtwork = artwork->grab().toImage();
-        require(!renderedArtwork.isNull() && !artwork->accessibleName().isEmpty(),
-                "the embedded artwork is rendered and has an accessible name");
-        if (!previousHero.isNull()) {
-            require(hero != previousHero && renderedArtwork != previousArtwork,
-                    "both the hero surface and artwork adapt to dark mode");
-        }
-        previousHero = hero;
-        previousArtwork = renderedArtwork;
         snapshot(window, appearance == styles::ThemeAppearance::Light
                              ? QStringLiteral("about-light")
                              : QStringLiteral("about-dark"));
     }
 
     styles::ThemeManager::instance().setThemeAppearance(styles::ThemeAppearance::Light);
-    for (const QString& locale :
-         {QStringLiteral("en_US"), QStringLiteral("zh_CN"), QStringLiteral("zh_TW")}) {
+    for (const QString& locale : {QStringLiteral("en_US"), QStringLiteral("zh_CN"),
+                                  QStringLiteral("zh_TW"), QStringLiteral("ru")}) {
         QTranslator translator;
         require(translator.load(QStringLiteral(SNOW_SHOT_TEST_TRANSLATIONS_DIR) +
                                 QStringLiteral("/snow_shot_%1.qm").arg(locale)),
@@ -1155,7 +1290,7 @@ void mainNavigationSearchThemesAndLanguages() {
                     QStringLiteral(SNOW_SHOT_TEST_VERSION),
                 "language changes preserve the release version");
         require(
-            child<adqt::widgets::AdButton>(*page, "aboutCopyVersion")->text() ==
+            child<adqt::widgets::AdButton>(*page, "aboutCopyVersion")->accessibleName() ==
                 expectedTranslation(translator, locale, "AboutPageWidget", "Copy version number"),
             "copy action retranslates");
         require(child<QLabel>(*page, "aboutLicense")
@@ -1171,44 +1306,17 @@ void mainNavigationSearchThemesAndLanguages() {
         require(agreementRect.top() == privacyRect.top() &&
                     agreementRect.right() < privacyRect.left(),
                 "translated legal links share one row without overlap");
-        require(child<QLabel>(*page, "aboutOpenSource")->text() ==
-                        expectedTranslation(translator, locale, "AboutPageWidget",
-                                            "Free · open source") &&
-                    child<QLabel>(*page, "aboutDescription")->text() ==
-                        expectedTranslation(
-                            translator, locale, "AboutPageWidget",
-                            "Capture, annotate, recognize text, and record your screen,\n"
-                            "so every moment on screen can be expressed clearly and shared easily"),
-                "the new hero copy retranslates immediately");
-        require(child<QLabel>(*page, "aboutTagline")
-                    ->text()
-                    .contains(expectedTranslation(translator, locale, "AboutPageWidget",
-                                                  "Elegant screenshots")),
-                "the two-tone headline retranslates");
-        require(child<QLabel>(*page, "aboutSlogan")->text() ==
-                    expectedTranslation(translator, locale, "AboutPageWidget",
-                                        "Snow Shot · make expression clearer"),
-                "the footer slogan retranslates");
-        const std::array<const char*, 6> features{"Screenshot capture", "Easy annotation",
-                                                  "Text recognition",   "Screen recording",
-                                                  "Pin to screen",      "Screenshot history"};
-        for (size_t i = 0; i < features.size(); ++i) {
-            auto* label = page->findChild<QLabel*>(QStringLiteral("aboutFeatureLabel%1").arg(i));
-            require(label != nullptr &&
-                        label->text() ==
-                            expectedTranslation(translator, locale, "AboutPageWidget", features[i]),
-                    "every feature label retranslates");
-            auto* icon = page->findChild<QLabel*>(QStringLiteral("aboutFeatureIcon%1").arg(i));
-            require(icon != nullptr && !icon->pixmap().isNull(), "every feature icon renders");
-        }
         require(child<QAbstractButton>(*page, "aboutWebsite")->accessibleName() ==
                         expectedTranslation(translator, locale, "AboutPageWidget",
                                             "Official website") &&
-                    child<QWidget>(*page, "aboutArtwork")->accessibleName() ==
-                        expectedTranslation(
-                            translator, locale, "AboutPageWidget",
-                            "Screenshot selection, annotation tools, and recognized text"),
-                "resource and illustration accessibility copy follows the active language");
+                    child<QAbstractButton>(*page, "aboutFeedback")->text() ==
+                        expectedTranslation(translator, locale, "AboutPageWidget", "Feedback"),
+                "resource titles follow the active language");
+        require(
+            child<QAbstractButton>(*page, "aboutUpdateAction")->isVisible() &&
+                child<QLabel>(*page, "aboutUpdateStatus")->text() ==
+                    expectedTranslation(translator, locale, "AboutPageWidget", "Software updates"),
+            "the idle update label follows the active language");
         const QString groupTitle =
             expectedTranslation(translator, locale, "AboutPageWidget", "QQ group 4");
         const QString groupDescription =
@@ -1218,13 +1326,26 @@ void mainNavigationSearchThemesAndLanguages() {
         auto* group = child<QAbstractButton>(*page, "aboutQqGroup4");
         require(group->accessibleName() == groupTitle &&
                     group->accessibleDescription() == groupDescription,
-                "the QQ group card retranslates its title and description");
-        require(child<QLabel>(*group, "aboutQqGroup4Description")->text() == groupDescription,
-                "the QQ group card displays the translated description with the group number");
+                "the QQ group button retranslates its title and description");
+        require(group->text() == groupTitle && group->toolTip().startsWith(groupDescription),
+                "the QQ group number remains available in the localized tooltip");
         require(sidebar->currentRoute() == QStringLiteral("/about"),
                 "translated navigation preserves About selection");
         auto* scroll = page->findChild<adqt::widgets::AdScrollArea*>();
+        auto* menuScroll =
+            sidebar->findChild<adqt::widgets::AdScrollArea*>(Qt::FindDirectChildrenOnly);
+        if (menuScroll) {
+            menuScroll->verticalScrollBar()->setValue(menuScroll->verticalScrollBar()->maximum());
+            flushEvents();
+        }
         snapshot(window, QStringLiteral("about-%1").arg(locale));
+        if (locale == QStringLiteral("zh_CN")) {
+            styles::ThemeManager::instance().setThemeAppearance(styles::ThemeAppearance::Dark);
+            flushEvents();
+            snapshot(window, QStringLiteral("about-zh_CN-dark"));
+            styles::ThemeManager::instance().setThemeAppearance(styles::ThemeAppearance::Light);
+            flushEvents();
+        }
         if (scroll != nullptr && scroll->verticalScrollBar()->maximum() != 0) {
             std::cerr << "Default About viewport " << scroll->viewport()->width() << 'x'
                       << scroll->viewport()->height() << ", content height "
@@ -1272,6 +1393,11 @@ int main(int argc, char** argv) {
     require(storage.initialize({directory.path(), directory.path(), 8000}).success,
             "initialize isolated storage");
     styles::ThemeManager::instance().initialize(application);
+    if (application.arguments().contains(QStringLiteral("--mixed-dpi-only"))) {
+        brandImagesFollowTheScreenWithoutResizing();
+        storage.shutdown();
+        return 0;
+    }
     if (application.arguments().contains(QStringLiteral("--website-links-only"))) {
         websiteLinksFollowApplicationLanguage();
         storage.shutdown();
@@ -1281,8 +1407,8 @@ int main(int argc, char** argv) {
         updatePolicyAndUnavailableCopy();
         updateStatesFitTheVersionPanel();
         checkLinkStartsManualUpdateCheck();
-        updateModuleKeepsItsHeightAcrossStates();
-        dividersFollowTheComponentLibraryAndUpdatesBreathe();
+        updateStatesKeepThePageInPlace();
+        aboutPageCentersProductAndVersion();
         largerTypeKeepsEveryActionReachable();
         storage.shutdown();
         return 0;
@@ -1301,14 +1427,15 @@ int main(int argc, char** argv) {
     versionIsExactSelectableAndCopyable();
     absentVersionDoesNotInventARelease();
     stableVersionsDoNotClaimToBePreviews();
-    projectLinkSurfacesMatchStandardButtons();
+    wrappedVersionAndPreviewBadgeFit();
+    projectLinksFitWithoutCards();
     projectLinksAreExplicitAccessibleAndRecoverable();
     storeUpdatesOpenMicrosoftStore();
     updatePolicyAndUnavailableCopy();
     updateStatesFitTheVersionPanel();
     checkLinkStartsManualUpdateCheck();
-    updateModuleKeepsItsHeightAcrossStates();
-    dividersFollowTheComponentLibraryAndUpdatesBreathe();
+    updateStatesKeepThePageInPlace();
+    aboutPageCentersProductAndVersion();
     traySystemIconColorSettings();
     traySettingsAndFunctionNavigation();
     mainNavigationSearchThemesAndLanguages();

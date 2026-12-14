@@ -1,7 +1,7 @@
 #include "snow_shot/app/edition.h"
 #include "snow_shot/presentation/components/titlebarwidget.h"
 
-#include "snow_shot/presentation/components/icons/snowshoticons.h"
+#include "brandwordmark_p.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/styles/themecolorscheme.h"
 
@@ -34,28 +34,6 @@
 namespace {
 namespace outlined_icons = adqt::icons::antd::outlined;
 namespace custom_icons = snow_shot::presentation::icons::custom;
-
-QPixmap renderBrandLogo(int logicalHeight, const QColor& color, qreal devicePixelRatio) {
-    if (logicalHeight <= 0 || !color.isValid()) {
-        return {};
-    }
-
-    constexpr qreal aspectRatio = snow_shot::app::edition::isMini ? 137.0 / 17.0 : 95.0 / 17.0;
-    const int logicalWidth =
-        static_cast<int>(std::llround(static_cast<qreal>(logicalHeight) * aspectRatio));
-    if (logicalWidth <= 0) {
-        return {};
-    }
-
-    adqt::icons::IconRenderRequest request;
-    request.logicalSize = QSize(logicalWidth, logicalHeight);
-    request.devicePixelRatio = devicePixelRatio;
-    const auto colors = adqt::icons::IconColors::primary(color);
-    const auto logo = snow_shot::app::edition::isMini
-                          ? custom_icons::brand::SnowShotMiniLogo(colors)
-                          : custom_icons::brand::SnowShotLogo(colors);
-    return adqt::icons::renderIconPixmap(logo, request);
-}
 
 #ifndef Q_OS_MACOS
 enum class WindowButtonKind : std::uint8_t {
@@ -323,8 +301,8 @@ void TitleBarWidget::paintEvent(QPaintEvent* event) {
 
     QPainter painter(this);
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    const QPixmap wordmark =
-        renderBrandLogo(m_logoHeight, palette().color(QPalette::WindowText), devicePixelRatioF());
+    const QPixmap wordmark = snow_shot::presentation::icons::renderBrandWordmark(
+        m_logoHeight, palette().color(QPalette::WindowText), devicePixelRatioF());
 #ifdef Q_OS_WIN
     const qreal scale = devicePixelRatioF();
     const qreal y = qRound((height() * scale - wordmark.height()) / 2.0) / scale;

@@ -58,17 +58,21 @@ template <typename T> T* child(QObject& owner, const char* name) {
     return result;
 }
 
-void requireEditionWordmark(TitleBarWidget& titleBar, const QColor& ink, int height) {
+QPixmap expectedWordmark(const QColor& ink, int height, qreal scale) {
     namespace icons = snow_shot::presentation::icons::custom;
-    const QImage actual = titleBar.grab().toImage();
-    const qreal scale = actual.devicePixelRatio();
     const auto colors = adqt::icons::IconColors::primary(ink);
     const auto logo = edition::isMini ? icons::brand::SnowShotMiniLogo(colors)
                                       : icons::brand::SnowShotLogo(colors);
     adqt::icons::IconRenderRequest request;
-    request.logicalSize = QSize(qRound(height * (edition::isMini ? 137.0 : 95.0) / 17.0), height);
+    request.logicalSize = QSize(qRound(height * (edition::isMini ? 142.0 : 100.0) / 17.0), height);
     request.devicePixelRatio = scale;
-    const QPixmap pixmap = adqt::icons::renderIconPixmap(logo, request);
+    return adqt::icons::renderIconPixmap(logo, request);
+}
+
+void requireEditionWordmark(TitleBarWidget& titleBar, const QColor& ink, int height) {
+    const QImage actual = titleBar.grab().toImage();
+    const qreal scale = actual.devicePixelRatio();
+    const QPixmap pixmap = expectedWordmark(ink, height, scale);
     QImage expected(actual.size(), QImage::Format_ARGB32_Premultiplied);
     expected.setDevicePixelRatio(scale);
     expected.fill(titleBar.palette().color(QPalette::Window));
@@ -167,8 +171,22 @@ void brandingRetranslatesWithoutChangingIdentifiers() {
     auto* titleBar = window.findChild<TitleBarWidget*>();
     require(embedded != nullptr && titleBar != nullptr,
             "main window constructs About and title bar");
+    const auto wordmarkGap = [embedded] {
+        const auto* icon = child<QLabel>(*embedded, "aboutLogo");
+        const auto* name = child<QLabel>(*embedded, "aboutProductName");
+        return name->y() + name->contentsRect().top() - icon->y() - icon->height();
+    };
+    const int initialGap = wordmarkGap();
+    const auto& metric =
+        snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme().metricAlias;
+    require(initialGap == metric.paddingXL + metric.paddingXS,
+            "About separates the wordmark from the application icon on first show");
     titleBarRendersTheEditionSvg(*titleBar);
+    require(wordmarkGap() == initialGap, "changing themes preserves the initial wordmark spacing");
     AboutPageWidget standalone;
+    standalone.resize(200, 540);
+    standalone.show();
+    flushEvents();
 
     struct Case {
         const char* locale;
@@ -238,8 +256,17 @@ void brandingRetranslatesWithoutChangingIdentifiers() {
         for (AboutPageWidget* page : {embedded, &standalone}) {
             require(page->accessibleName() == expectedAbout,
                     "existing standalone and embedded About pages retranslate their product name");
-            require(child<QLabel>(*page, "aboutProductName")->text() == product,
-                    "About displays the exact edition name");
+            auto* name = child<QLabel>(*page, "aboutProductName");
+            const auto scheme =
+                snow_shot::presentation::styles::ThemeManager::instance().themeColorScheme();
+            const auto wordmark = name->pixmap();
+            const auto expected = expectedWordmark(
+                scheme.map.colorText, name->contentsRect().height(), name->devicePixelRatioF());
+            require(name->accessibleName() == product && !wordmark.isNull() &&
+                        wordmark.toImage() == expected.toImage() &&
+                        wordmark.deviceIndependentSize().toSize().width() <=
+                            name->contentsRect().width(),
+                    "About uses the edition SVG from the title bar and exposes the product name");
             auto* logo = child<QLabel>(*page, "aboutLogo");
             require(
                 logo->accessibleName() == expectedLogo && !logo->pixmap().isNull(),

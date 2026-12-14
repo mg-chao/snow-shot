@@ -1304,17 +1304,12 @@ target_sources(snow_shot_settings PRIVATE
     src/presentation/components/clouduploadsettingswidget.cpp)
 target_link_libraries(snow_shot_settings PUBLIC snow_shot_permissions snow_shot_login_item
     snow_shot_store_lifecycle)
-qt_add_resources(snow_shot_settings "snow_shot_about_assets"
-    PREFIX "/snow_shot/about"
-    BASE "resources/about"
-    FILES resources/about/illustration.svg
-)
 target_compile_definitions(snow_shot_settings PRIVATE
     SNOW_SHOT_WEBSITE_URL="${SNOW_SHOT_WEBSITE_URL}"
     SNOW_SHOT_PROJECT_URL="${SNOW_SHOT_PROJECT_URL}"
     SNOW_SHOT_QQ_GROUP_4_URL="${SNOW_SHOT_QQ_GROUP_4_URL}"
 )
-target_link_libraries(snow_shot_settings PRIVATE snow_shot_image_codec Qt6::Svg Qt6::Network snow_shot_administrator)
+target_link_libraries(snow_shot_settings PRIVATE snow_shot_image_codec Qt6::Network snow_shot_administrator)
 add_library(snow_shot_global_mouse STATIC
     include/snow_shot/presentation/globalmousemanager.h
     include/snow_shot/presentation/globalmousegesture.h
@@ -3439,6 +3434,13 @@ if(SNOW_SHOT_BUILD_TESTS)
     snow_shot_add_translations(snow-shot-about-page-tests)
     snow_shot_import_offscreen_platform(snow-shot-about-page-tests)
     add_test(NAME snow-shot-about-page-tests COMMAND snow-shot-about-page-tests)
+    add_test(NAME snow-shot-about-mixed-dpi-tests
+        COMMAND snow-shot-about-page-tests --mixed-dpi-only
+            -platform offscreen:configfile=pinned_mixed_dpi_screens.json)
+    set_tests_properties(snow-shot-about-mixed-dpi-tests PROPERTIES
+        LABELS "unit" TIMEOUT 60 WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        ENVIRONMENT_MODIFICATION
+            "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>;QT_SCREEN_SCALE_FACTORS=unset:;QT_SCALE_FACTOR=unset:")
     add_test(NAME snow-shot-about-website-links-tests
         COMMAND snow-shot-about-page-tests --website-links-only)
     target_link_libraries(snow-shot-about-page-tests PRIVATE snow_shot_updates)

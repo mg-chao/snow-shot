@@ -4,20 +4,16 @@
     <context>
         <name>AboutPageWidget</name>
         <message>
+            <source>%1 / %2 MB</source>
+            <translation>%1 / %2 MB</translation>
+        </message>
+        <message>
             <source>%1 logo</source>
             <translation>%1 标志</translation>
         </message>
         <message>
             <source>%1 · %2</source>
             <translation>%1 · %2</translation>
-        </message>
-        <message>
-            <source>%1 · Make expression clearer</source>
-            <translation>%1 · 让表达更清晰</translation>
-        </message>
-        <message>
-            <source>, excellent work</source>
-            <translation>，出色工作</translation>
         </message>
         <message>
             <source>About %1</source>
@@ -32,30 +28,20 @@
             <translation>此副本无法使用自动更新</translation>
         </message>
         <message>
-            <source>Built for daily work, and growing with the community</source>
-            <translation>为日常工作打造，也在社区中持续成长</translation>
+            <source>Cancel</source>
+            <translation>取消</translation>
         </message>
         <message>
             <source>Cancel download</source>
             <translation>取消下载</translation>
         </message>
         <message>
-            <source>Capture, annotate, recognize text, and record your screen,
-so every moment on screen can be expressed clearly and shared easily</source>
-            <translation>截图、标注、文本识别和屏幕录制，
-让屏幕上的每一刻都能清晰表达、轻松分享</translation>
-        </message>
-        <message>
             <source>Changelog</source>
             <translation>更新日志</translation>
         </message>
         <message>
-            <source>Check for a newer version of %1</source>
-            <translation>检查 %1 是否有新版本</translation>
-        </message>
-        <message>
-            <source>Check for a newer version of Snow Shot</source>
-            <translation>检查是否有新版 Snow Shot</translation>
+            <source>Check</source>
+            <translation>检查</translation>
         </message>
         <message>
             <source>Check for updates</source>
@@ -86,20 +72,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>无法打开链接。请在浏览器中打开 %1</translation>
         </message>
         <message>
-            <source>Current version</source>
-            <translation>当前版本</translation>
-        </message>
-        <message>
             <source>Current version: %1</source>
             <translation>当前版本：%1</translation>
         </message>
         <message>
-            <source>Discover more features and ways to use it</source>
-            <translation>发现更多功能与使用方式</translation>
+            <source>Details</source>
+            <translation>详情</translation>
         </message>
         <message>
             <source>Discussion and support · group no. %1</source>
             <translation>交流与答疑 · 群号 %1</translation>
+        </message>
+        <message>
+            <source>Download</source>
+            <translation>下载</translation>
         </message>
         <message>
             <source>Download update</source>
@@ -114,24 +100,16 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>正在下载更新…</translation>
         </message>
         <message>
-            <source>Easy annotation</source>
-            <translation>轻松标注</translation>
+            <source>Downloading…</source>
+            <translation>正在下载…</translation>
         </message>
         <message>
-            <source>Elegant screenshots</source>
-            <translation>优雅截图</translation>
-        </message>
-        <message>
-            <source>Feedback and suggestions</source>
-            <translation>反馈与建议</translation>
+            <source>Feedback</source>
+            <translation>意见反馈</translation>
         </message>
         <message>
             <source>Free and open-source software. Distributed without any warranty</source>
             <translation>自由开源软件，不提供任何担保</translation>
-        </message>
-        <message>
-            <source>Free · open source</source>
-            <translation>自由 · 开源</translation>
         </message>
         <message>
             <source>GNU General Public License v3.0 or later</source>
@@ -142,12 +120,8 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>GitHub</translation>
         </message>
         <message>
-            <source>Make every moment clear</source>
-            <translation>每一刻，都能清晰表达</translation>
-        </message>
-        <message>
-            <source>Make the next experience better</source>
-            <translation>让下一次体验更好</translation>
+            <source>Microsoft Store</source>
+            <translation>Microsoft Store</translation>
         </message>
         <message>
             <source>Official website</source>
@@ -156,10 +130,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Open Microsoft Store</source>
             <translation>打开 Microsoft Store</translation>
-        </message>
-        <message>
-            <source>Pin to screen</source>
-            <translation>固定到屏幕</translation>
         </message>
         <message>
             <source>Preparing to restart and update…</source>
@@ -182,44 +152,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>已准备好安装 %1</translation>
         </message>
         <message>
+            <source>Restart</source>
+            <translation>重启</translation>
+        </message>
+        <message>
             <source>Restart and update</source>
             <translation>重启并更新</translation>
-        </message>
-        <message>
-            <source>Screen recording</source>
-            <translation>屏幕录制</translation>
-        </message>
-        <message>
-            <source>Screenshot capture</source>
-            <translation>截图捕捉</translation>
-        </message>
-        <message>
-            <source>Screenshot history</source>
-            <translation>截图历史</translation>
-        </message>
-        <message>
-            <source>Screenshot selection, annotation tools, and recognized text</source>
-            <translation>截图选区、标注工具与识别文字</translation>
-        </message>
-        <message>
-            <source>Snow Shot</source>
-            <translation>Snow Shot</translation>
         </message>
         <message>
             <source>Snow Shot logo</source>
             <translation>Snow Shot 标志</translation>
         </message>
         <message>
-            <source>Snow Shot · make expression clearer</source>
-            <translation>Snow Shot · 让表达更清晰</translation>
-        </message>
-        <message>
-            <source>Text recognition</source>
-            <translation>文本识别</translation>
-        </message>
-        <message>
-            <source>Turn pixels into usable text</source>
-            <translation>把画面变成可用文字</translation>
+            <source>Software updates</source>
+            <translation>软件更新</translation>
         </message>
         <message>
             <source>Unavailable</source>
@@ -242,8 +188,8 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>更新下载进度</translation>
         </message>
         <message>
-            <source>Update failed: %1</source>
-            <translation>更新失败：%1</translation>
+            <source>Update failed</source>
+            <translation>更新失败</translation>
         </message>
         <message>
             <source>Updates are managed by Microsoft Store</source>
@@ -256,10 +202,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Verifying update…</source>
             <translation>正在验证更新…</translation>
-        </message>
-        <message>
-            <source>View the source and improve it together</source>
-            <translation>查看源码，一起改进</translation>
         </message>
         <message>
             <source>View update details</source>

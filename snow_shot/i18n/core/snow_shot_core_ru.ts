@@ -4,20 +4,16 @@
     <context>
         <name>AboutPageWidget</name>
         <message>
+            <source>%1 / %2 MB</source>
+            <translation>%1 / %2 МБ</translation>
+        </message>
+        <message>
             <source>%1 logo</source>
             <translation>Логотип %1</translation>
         </message>
         <message>
             <source>%1 · %2</source>
             <translation>%1 · %2</translation>
-        </message>
-        <message>
-            <source>%1 · Make expression clearer</source>
-            <translation>%1 · Выражайте мысли яснее</translation>
-        </message>
-        <message>
-            <source>, excellent work</source>
-            <translation>, отличная работа</translation>
         </message>
         <message>
             <source>About %1</source>
@@ -32,30 +28,20 @@
             <translation>В этой копии автоматические обновления недоступны</translation>
         </message>
         <message>
-            <source>Built for daily work, and growing with the community</source>
-            <translation>Создано для ежедневной работы и развивается вместе с сообществом</translation>
+            <source>Cancel</source>
+            <translation>Отмена</translation>
         </message>
         <message>
             <source>Cancel download</source>
             <translation>Отменить загрузку</translation>
         </message>
         <message>
-            <source>Capture, annotate, recognize text, and record your screen,
-so every moment on screen can be expressed clearly and shared easily</source>
-            <translation>Скриншоты, разметка, распознавание текста и запись экрана —
-чтобы вы могли наглядно показать, что происходит на экране, и легко поделиться этим</translation>
-        </message>
-        <message>
             <source>Changelog</source>
             <translation>Список изменений</translation>
         </message>
         <message>
-            <source>Check for a newer version of %1</source>
-            <translation>Проверить наличие новой версии %1</translation>
-        </message>
-        <message>
-            <source>Check for a newer version of Snow Shot</source>
-            <translation>Проверить наличие новой версии Snow Shot</translation>
+            <source>Check</source>
+            <translation>Проверить</translation>
         </message>
         <message>
             <source>Check for updates</source>
@@ -86,20 +72,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Не удалось открыть ссылку. Откройте %1 в браузере</translation>
         </message>
         <message>
-            <source>Current version</source>
-            <translation>Текущая версия</translation>
-        </message>
-        <message>
             <source>Current version: %1</source>
             <translation>Текущая версия: %1</translation>
         </message>
         <message>
-            <source>Discover more features and ways to use it</source>
-            <translation>Узнайте больше о функциях и о том, как ими пользоваться</translation>
+            <source>Details</source>
+            <translation>Подробнее</translation>
         </message>
         <message>
             <source>Discussion and support · group no. %1</source>
             <translation>Обсуждение и поддержка · группа № %1</translation>
+        </message>
+        <message>
+            <source>Download</source>
+            <translation>Скачать</translation>
         </message>
         <message>
             <source>Download update</source>
@@ -114,24 +100,16 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Загрузка обновления…</translation>
         </message>
         <message>
-            <source>Easy annotation</source>
-            <translation>Простая разметка</translation>
+            <source>Downloading…</source>
+            <translation>Загрузка…</translation>
         </message>
         <message>
-            <source>Elegant screenshots</source>
-            <translation>Изящные скриншоты</translation>
-        </message>
-        <message>
-            <source>Feedback and suggestions</source>
-            <translation>Отзывы и предложения</translation>
+            <source>Feedback</source>
+            <translation>Обратная связь</translation>
         </message>
         <message>
             <source>Free and open-source software. Distributed without any warranty</source>
             <translation>Свободное ПО с открытым исходным кодом. Предоставляется без каких-либо гарантий</translation>
-        </message>
-        <message>
-            <source>Free · open source</source>
-            <translation>Свободно · открытый код</translation>
         </message>
         <message>
             <source>GNU General Public License v3.0 or later</source>
@@ -142,12 +120,8 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>GitHub</translation>
         </message>
         <message>
-            <source>Make every moment clear</source>
-            <translation>Каждый момент — ясно</translation>
-        </message>
-        <message>
-            <source>Make the next experience better</source>
-            <translation>Помогите улучшить приложение</translation>
+            <source>Microsoft Store</source>
+            <translation>Microsoft Store</translation>
         </message>
         <message>
             <source>Official website</source>
@@ -156,10 +130,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Open Microsoft Store</source>
             <translation>Открыть Microsoft Store</translation>
-        </message>
-        <message>
-            <source>Pin to screen</source>
-            <translation>Закрепить на экране</translation>
         </message>
         <message>
             <source>Preparing to restart and update…</source>
@@ -182,44 +152,20 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Готово к установке %1</translation>
         </message>
         <message>
+            <source>Restart</source>
+            <translation>Перезапустить</translation>
+        </message>
+        <message>
             <source>Restart and update</source>
             <translation>Перезапустить и обновить</translation>
-        </message>
-        <message>
-            <source>Screen recording</source>
-            <translation>Запись экрана</translation>
-        </message>
-        <message>
-            <source>Screenshot capture</source>
-            <translation>Захват скриншотов</translation>
-        </message>
-        <message>
-            <source>Screenshot history</source>
-            <translation>История скриншотов</translation>
-        </message>
-        <message>
-            <source>Screenshot selection, annotation tools, and recognized text</source>
-            <translation>Выделение области, инструменты разметки и распознанный текст</translation>
-        </message>
-        <message>
-            <source>Snow Shot</source>
-            <translation>Snow Shot</translation>
         </message>
         <message>
             <source>Snow Shot logo</source>
             <translation>Логотип Snow Shot</translation>
         </message>
         <message>
-            <source>Snow Shot · make expression clearer</source>
-            <translation>Snow Shot · выражайте мысли яснее</translation>
-        </message>
-        <message>
-            <source>Text recognition</source>
-            <translation>Распознавание текста</translation>
-        </message>
-        <message>
-            <source>Turn pixels into usable text</source>
-            <translation>Превратите пиксели в текст</translation>
+            <source>Software updates</source>
+            <translation>Обновления ПО</translation>
         </message>
         <message>
             <source>Unavailable</source>
@@ -242,8 +188,8 @@ so every moment on screen can be expressed clearly and shared easily</source>
             <translation>Ход загрузки обновления</translation>
         </message>
         <message>
-            <source>Update failed: %1</source>
-            <translation>Не удалось обновить: %1</translation>
+            <source>Update failed</source>
+            <translation>Ошибка обновления</translation>
         </message>
         <message>
             <source>Updates are managed by Microsoft Store</source>
@@ -256,10 +202,6 @@ so every moment on screen can be expressed clearly and shared easily</source>
         <message>
             <source>Verifying update…</source>
             <translation>Проверка обновления…</translation>
-        </message>
-        <message>
-            <source>View the source and improve it together</source>
-            <translation>Посмотрите исходный код и улучшайте вместе с нами</translation>
         </message>
         <message>
             <source>View update details</source>

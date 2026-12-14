@@ -191,7 +191,7 @@ void customTitleBarUsesPlatformWindowControls() {
         const QColor background = titleBar.palette().color(QPalette::Window);
         adqt::icons::IconRenderRequest wordmarkRequest;
         const int logoHeight = std::clamp(scheme.metricAlias.fontSizeSM, 10, 14);
-        wordmarkRequest.logicalSize = QSize(qRound(logoHeight * 95.0 / 17.0), logoHeight);
+        wordmarkRequest.logicalSize = QSize(qRound(logoHeight * 100.0 / 17.0), logoHeight);
         wordmarkRequest.devicePixelRatio = scale;
         const auto wordmark = adqt::icons::renderIconPixmap(
             snow_shot::presentation::icons::custom::brand::SnowShotLogo(
