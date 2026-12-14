@@ -701,6 +701,14 @@ void documentSelectionStylesPreserveCanvasUnits() {
                 original.result.value(QStringLiteral("text")).toString() == u"Original text",
             "pinning leaves the clipboard original on the source document");
 
+    const auto beforeAdd = revision;
+    require(call(QStringLiteral("set_selection"),
+                 {{QStringLiteral("operation"), QStringLiteral("add")},
+                  {QStringLiteral("bounds"), QJsonArray{20, 20, 30, 30}}})
+                    .ok &&
+                revision == beforeAdd + 1,
+            "a contained editable target must advance the revision even with identical pixels");
+
     maskedFile = true;
     id.clear();
     const auto file =

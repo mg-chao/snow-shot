@@ -143,6 +143,7 @@ struct CaptureRequest {
 };
 QVector<CaptureRequest> requests;
 QVector<QWidget*> excludedWindows;
+QRect lastScrollTarget;
 
 class OverlayEvents final : public ScreenshotOverlayEventSink {
   public:
@@ -218,8 +219,10 @@ void destructionKeepsControllerAvailableToStateObservers() {
     ScreenshotDisplaySession displays;
     ScreenshotGeometryMapper geometry;
     ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
+    ScreenshotScrollingViewport captureViewport;
     auto capture = std::make_unique<ScreenshotScrollingCaptureController>(
-        ScreenshotScrollingCaptureControllerContext{displays, geometry, coordinator});
+        ScreenshotScrollingCaptureControllerContext{displays, geometry, coordinator,
+                                                    captureViewport});
     QObject observer;
     int notifications = 0;
     auto* retiring = capture.get();
@@ -254,7 +257,9 @@ void firstOverlapUsesVisiblePanelsAndRenderedThumbnail() {
     ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
     coordinator.setToolbarCommandSinks(commands, commands);
     coordinator.attachToolbarToOverlay(&overlay);
-    ScreenshotScrollingCaptureController capture({displays, geometry, coordinator});
+    ScreenshotScrollingViewport captureViewport;
+    ScreenshotScrollingCaptureController capture(
+        {displays, geometry, coordinator, captureViewport});
 
     using Mode = ScreenshotScrollingRecognitionMode;
     require(!capture.initialUiOverlapsSelection(QRect(60, 60, 120, 90), Mode::Vertical),
@@ -344,13 +349,15 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     using FailureKind = snow_shot::CaptureFailure::Kind;
     FailureKind failureKind = FailureKind::None;
     constexpr int limitViewportExtent = 256;
+    ScreenshotScrollingViewport captureViewport;
     ScreenshotScrollingCaptureController capture({
         displays,
         geometry,
         coordinator,
+        captureViewport,
         [] { return false; },
         [&] { return settings.captureUiInScrollingScreenshot(); },
-        [&](FailureKind kind) { failureKind = kind; },
+        [&](const snow_shot::CaptureFailure& failure) { failureKind = failure.kind; },
         [] { return true; },
         std::uint64_t{limitViewportExtent} * limitViewportExtent,
     });
@@ -467,7 +474,25 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     require(restarts == 5 && requests.back().selection == moved &&
                 requests.back().excludedIds.isEmpty() && excludedWindows.isEmpty(),
             "rapid toggles must open one source at the final selection with the latest setting");
+
+    capture.pauseForResize();
+    require(!capture.active() && !capture.state().value(QStringLiteral("auto_scroll")).toBool() &&
+                captureViewport.bounds() == moved,
+            "border resize must pause the stream and retain the viewport");
+    const QRect resized = moved.adjusted(0, 0, 16, 0);
+    captureViewport.setBounds(resized);
+    lastScrollTarget = {};
+    capture.setAutoScrollIntervalMs(kScreenshotScrollingAutoScrollIntervalMinimum);
+    require(capture.start(resized, mode) &&
+                capture.state().value(QStringLiteral("auto_scroll")).toBool() == autoScroll,
+            "resizing must retain the auto-scroll toggle");
+    until([&] { return requests.back().selection == resized && liveSources == 1; });
+    if (autoScroll)
+        until([&] { return lastScrollTarget == resized; },
+              "resumed auto-scroll must dispatch wheel steps to the resized viewport");
     capture.stop(false);
+    require(!capture.state().value(QStringLiteral("auto_scroll")).toBool(),
+            "ending the session must clear auto-scroll");
     require(overlay.mask().isEmpty(), "stopping scrolling must leave the overlay unmasked");
     until([] { return liveSources == 0 && excludedWindows.isEmpty(); },
           "teardown must release capture sources and window exclusions");
@@ -480,7 +505,9 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
     const QImage original = scrollingTexture(viewport + QSize(shift.x(), shift.y()));
     require(capture.start(QRect(moved.topLeft(), viewport), mode),
             "start capture for the output-limit error");
-    until([] { return requests.size() == 5 && liveSources == 1; });
+    until([&] { return requests.back().selection.size() == viewport && liveSources == 1; });
+    require(!capture.state().value(QStringLiteral("auto_scroll")).toBool(),
+            "a new session must start with auto-scroll disabled");
     const QPoint first = horizontal ? shift : QPoint();
     const QPoint second = horizontal ? QPoint() : shift;
     requests.back().source->push(original.copy(QRect(first, viewport)));
@@ -519,9 +546,10 @@ void detachedScrollingResultLoadsIntoImageSplitter(ScreenshotScrollingRecognitio
     ScreenshotOverlayCoordinator coordinator(events, runtime, shortcuts);
     coordinator.setToolbarCommandSinks(commands, commands);
     coordinator.attachToolbarToOverlay(&overlay);
+    ScreenshotScrollingViewport captureViewport;
     ScreenshotScrollingCaptureController capture(
-        {displays, geometry, coordinator, [] { return false; }, [] { return false; },
-         [](auto) { require(false, "split capture must not fail"); }});
+        {displays, geometry, coordinator, captureViewport, [] { return false; },
+         [] { return false; }, [](auto) { require(false, "split capture must not fail"); }});
     require(!capture.requestTrimmedSnapshot([](auto) {}),
             "inactive scrolling capture must not produce a split source");
     const QRect selection(40, 30, 400, 400);
@@ -648,12 +676,14 @@ std::optional<std::uint32_t> snowTestCaptureWindowId(QWidget* window) {
 bool snowTestScrollPermission() {
     return true;
 }
-ScrollInputResult snowTestSendScreenshotScroll(const QRect&, const QPoint&) {
+ScrollInputResult snowTestSendScreenshotScroll(const QRect& target, const QPoint&) {
+    lastScrollTarget = target;
     return {ScrollInputResult::Status::Posted, 0};
 }
 #else
 namespace windows {
-ScrollInputResult snowTestSendScrollingWheelStep(const QRect&, const QPoint&) {
+ScrollInputResult snowTestSendScrollingWheelStep(const QRect& target, const QPoint&) {
+    lastScrollTarget = target;
     return {ScrollInputResult::Status::Posted, 0};
 }
 bool snowTestFlushWindowComposition() {

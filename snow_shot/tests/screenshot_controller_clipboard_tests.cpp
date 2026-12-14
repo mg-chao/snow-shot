@@ -427,6 +427,25 @@ void mcpSelectionPreservesLiveInputTransactions() {
         requireAdmission(
             session.state() == committed,
             "late recognition cannot restore operations discarded by an accepted selection");
+
+        const auto setSelection = QStringLiteral("snow_shot_screenshot_set_selection");
+        const auto beforeAdd =
+            static_cast<quint64>(committed.value(QStringLiteral("revision")).toInteger());
+        const auto unchanged = call(setSelection, replacement);
+        requireAdmission(unchanged.ok && unchanged.revision == beforeAdd,
+                         "an identical replacement must preserve the session revision");
+        const auto outline = selection.selectionRegion();
+        const auto added =
+            call(setSelection, {{QStringLiteral("operation"), QStringLiteral("add")},
+                                {QStringLiteral("bounds"), QJsonArray{22, 22, 5, 5}}});
+        requireAdmission(added.ok && added.revision > beforeAdd &&
+                             selection.selectionRegion() == outline &&
+                             selection.createdRegionCount() == 2,
+                         "a contained edit target advances the revision without changing the mask");
+        requireAdmission(call(setSelection, replacement, beforeAdd).errorCode ==
+                                 QStringLiteral("stale_revision") &&
+                             selection.createdRegionCount() == 2,
+                         "an older revision cannot discard the contained edit target");
         session.shutdown();
     }
 }

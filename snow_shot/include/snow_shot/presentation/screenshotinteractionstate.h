@@ -2,6 +2,7 @@
 #define SNOW_SHOT_PRESENTATION_SCREENSHOTINTERACTIONSTATE_H
 
 #include "snow_shot/presentation/screenshotrecognitionmode.h"
+#include "snow_shot/presentation/screenshotscrollingtypes.h"
 #include "snow_shot/presentation/screenshotselectiongeometry.h"
 #include "snow_shot/presentation/screenshotselectioneffectgeometry.h"
 
@@ -150,6 +151,9 @@ class ScreenshotInteractionState final {
     void confirmSelection();
     void applySelectionParams();
     void enterScrollingCapture();
+    ScreenshotScrollingViewport scrollingViewport;
+    [[nodiscard]] QRectF displayedBounds(const ScreenshotSelectionModel& selection) const;
+    [[nodiscard]] QRect displayedPixels(const ScreenshotSelectionModel& selection) const;
     void returnToSelectionMode(bool selectorReady);
     [[nodiscard]] bool enterSelectionDrag(ScreenshotSelectionDragMode dragMode);
     void finishDrag();

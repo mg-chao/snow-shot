@@ -137,19 +137,16 @@ inline bool applySelection(ScreenshotSelectionModel& model, const QRectF& canvas
                                                         : ScreenshotRegionType::Polyline;
         operand = ScreenshotRegionGeometry::fromPath(path, regionType);
     }
-    const auto current = model.selectionRegion();
-    if (operation != QStringLiteral("replace") &&
-        (current.toJson().value(QStringLiteral("operands")).toArray().size() >= 64 ||
-         current.toJson().value(QStringLiteral("rectangles")).toArray().size() >= 64))
+    using Operation = ScreenshotSelectionModel::RegionOperation;
+    const auto edit = operation == QStringLiteral("add")        ? Operation::Add
+                      : operation == QStringLiteral("subtract") ? Operation::Subtract
+                                                                : Operation::Replace;
+    if (edit != Operation::Replace &&
+        (model.selectionRegion().operandCount() >= 64 ||
+         (edit == Operation::Add && model.createdRegionCount() >= 64)))
         return fail(QStringLiteral("operation"));
-    auto result = operation == QStringLiteral("add")        ? current.united(operand)
-                  : operation == QStringLiteral("subtract") ? current.subtracted(operand)
-                                                            : operand;
-    if (result.isEmpty() || result.boundingRect().width() < 1 || result.boundingRect().height() < 1)
+    if (!model.applyRegionOperation(edit, operand, regionType))
         return fail(QStringLiteral("bounds"));
-    model.setRegionType(regionType);
-    model.setSelectionRegion(result);
-    model.clearAspectRatioPresetForReplacement();
     return true;
 }
 } // namespace snow_shot::app::mcp

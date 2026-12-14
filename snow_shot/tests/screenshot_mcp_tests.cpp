@@ -610,6 +610,23 @@ void selection() {
     static_cast<void>(model.finalizeAspectRatio(canvas, 1.0));
     require(model.pixelSelection() == QRect(10, 20, 100, 100),
             "later confirmation must not reshape an explicit MCP replacement");
+    const auto edit = [&](QString operation, QJsonArray bounds) {
+        return applySelection(
+            model, canvas,
+            {{QStringLiteral("operation"), operation}, {QStringLiteral("bounds"), bounds}}, &field);
+    };
+    require(edit(QStringLiteral("add"), {20, 20, 30, 30}), "add a contained MCP region");
+    const auto outer = model.regionAt({14, 24});
+    const auto inner = model.regionAt({26, 26});
+    require(outer && inner && outer != inner && model.createdRegionCount() == 2,
+            "MCP must retain ordered targets even when their union is rectangular");
+    require(edit(QStringLiteral("subtract"), {35, 35, 10, 10}) && !model.regionAt({38, 38}) &&
+                model.regionAt({14, 24}) == outer && model.regionAt({26, 26}) == inner,
+            "MCP subtraction must edit each target without losing its identity");
+    const auto revision = model.changeRevision();
+    require(!edit(QStringLiteral("subtract"), {0, 0, 200, 200}) &&
+                model.changeRevision() == revision && model.regionAt({26, 26}) == inner,
+            "an empty result must leave all targets and the revision intact");
     const auto original = model.selectionRegion().toJson();
     require(!applySelection(model, canvas, {{QStringLiteral("bounds"), QJsonArray{-1, 0, 20, 20}}},
                             &field),
@@ -623,6 +640,7 @@ void selection() {
                       QJsonArray{QJsonArray{0, 0}, QJsonArray{100, 0}, QJsonArray{100, 100}}}},
                     &field),
                 "path selection");
+        require(!model.multiRegionEditing(), "explicit replacement must clear edit targets");
     }
 }
 void selectionStyle() {
@@ -1683,6 +1701,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--selection-style-only"))) {
+        selection();
         selectionStyle();
         return 0;
     }

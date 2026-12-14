@@ -495,8 +495,25 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
 
     const QImage liveImage = solidImage(QSize(16, 16), qRgb(40, 50, 60));
     fixture.displays.displayAt(0).image = liveImage;
+    // A contained region leaves the outline unchanged, but is still a separate edit target.
+    auto& selection = fixture.selection;
+    selection.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Add);
+    selection.setSelectionRect(QRect(4, 4, 8, 8));
+    selection.commitRegionOperation();
+    fixture.interaction.confirmSelection();
+    const auto inner = selection.regionAt(QPoint(8, 8));
+    const auto outer = selection.regionAt(QPoint(1, 1));
+    require(inner && outer && inner != outer && selection.setHoveredRegion(QPoint(8, 8)),
+            "the live selection must have two distinct edit targets and a hover");
+    const auto scrolling = takeSnapshot(history.snapshotCurrent(true, QRect(2, 3, 10, 9)),
+                                        "scrolling viewport snapshot failed");
+    require(
+        scrolling.scrolling == true && scrolling.selection.selection == QRect(2, 3, 10, 9) &&
+            !scrolling.selection.region && selection.createdRegionCount() == 2,
+        "the export snapshot must use the viewport while live history retains the edit targets");
     require(history.navigateToRecord(originalId), "could not browse original history record");
     waitForNavigation(history, "original history record navigation timed out");
+    require(!selection.multiRegionEditing(), "a history record inherited the live regions");
     auto newer = takeSnapshot(history.snapshotCurrent(true), "newer navigation snapshot failed");
     newer.createdUtc = started.addMSecs(1);
     const QImage newerImage = solidImage(QSize(16, 16), qRgb(70, 80, 90));
@@ -514,6 +531,10 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
             "displayed history position referred to a different metadata row");
     require(history.navigateNext() && equalPixels(fixture.displays.displayAt(0).image, liveImage),
             "metadata reconciliation lost the original live endpoint");
+    require(selection.multiRegionEditing() && selection.createdRegionCount() == 2 &&
+                selection.regionAt(QPoint(8, 8)) == inner &&
+                selection.regionAt(QPoint(1, 1)) == outer && !selection.highlightedRegion(),
+            "returning from history must restore the edit targets and clear transient hover");
 }
 
 void storageClearPreservesHistoryLiveEndpoint() {
@@ -2583,6 +2604,7 @@ void recognitionAndScrollingToolsResizeSelectionBorder() {
     selection.setSelectionRect(QRectF(10, 10, 20, 20));
     ScreenshotIntelligentSelectionModel intelligent;
     ScreenshotInteractionState interaction;
+    interaction.scrollingViewport.setBounds(selection.pixelSelection());
     interaction.enterScrollingCapture();
     int pauseCount = 0;
     int resumeCount = 0;
@@ -2611,8 +2633,9 @@ void recognitionAndScrollingToolsResizeSelectionBorder() {
     handler.handleMousePress(nullptr, QPointF(30, 20));
     handler.handleMouseMove(nullptr, QPointF(40, 20));
     handler.handleMouseRelease(nullptr, QPointF(40, 20));
-    require(selection.normalizedSelection() == QRectF(10, 10, 30, 20) && pauseCount == 1 &&
-                resumeCount == 1 && interaction.scrollingCapture(),
+    require(selection.normalizedSelection() == QRectF(10, 10, 20, 20) &&
+                interaction.scrollingViewport.bounds() == QRect(10, 10, 30, 20) &&
+                pauseCount == 1 && resumeCount == 1 && interaction.scrollingCapture(),
             "scrolling capture must pause during resize and restart with the new selection");
 }
 
@@ -6458,14 +6481,15 @@ void explicitToolbarCommandFinishesCanvasResize() {
                 interaction.activeTool() == ScreenshotActiveTool::Shape,
             "resized tool must not return after explicit tool activation");
 
+    interaction.scrollingViewport.setBounds(QRect(10, 20, 80, 60));
     interaction.enterScrollingCapture();
-    selection.setSelectionRect(QRectF(10, 20, 80, 60));
     require(handler.beginSelectionResizeAtCanvasPosition(QPointF(90, 50)) &&
                 handler.activateToolbarShortcutForSelection(activateShape) && scrollingResumes == 1,
             "a scrolling resize must finish before dispatching its toolbar command");
     handler.handleMouseRelease(nullptr, QPointF(140, 50));
     handler.resetTransientShortcuts();
-    require(scrollingResumes == 1 && confirmations == 2 &&
+    require(scrollingResumes == 1 && confirmations == 1 &&
+                selection.pixelSelection() == committed &&
                 interaction.activeTool() == ScreenshotActiveTool::Shape,
             "later release must not restart scrolling over the requested tool");
 }

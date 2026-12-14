@@ -156,6 +156,7 @@ void captureTerminationClearsExternalInputState() {
 void captureTerminationDoesNotResumeScrollingCapture() {
     InputFixture fixture;
     fixture.selection.setSelectionRect(QRectF(20, 20, 100, 100));
+    fixture.interaction.scrollingViewport.setBounds(fixture.selection.pixelSelection());
     fixture.interaction.enterScrollingCapture();
     require(fixture.input.beginSelectionResizeAtCanvasPosition(QPointF(20, 20)),
             "scrolling capture must permit border resize");

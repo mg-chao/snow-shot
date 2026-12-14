@@ -857,6 +857,40 @@ void ScreenshotSelectionModel::setSelectionRegion(const ScreenshotRegionGeometry
     m_confirmedRegion = {};
 }
 
+bool ScreenshotSelectionModel::applyRegionOperation(RegionOperation operation,
+                                                    const ScreenshotRegionGeometry& operand,
+                                                    ScreenshotRegionType type) {
+    if (operand.isEmpty() || regionOperationActive() || constructionActive())
+        return false;
+    auto candidate = *this;
+    candidate.setRegionType(type);
+    if (operation == RegionOperation::Replace) {
+        candidate.setSelectionRegion(operand);
+    } else {
+        candidate.beginRegionOperation(operation);
+        candidate.setDraftRegion(operand);
+        candidate.commitRegionOperation();
+    }
+    if (!candidate.hasPixelSelection())
+        return false;
+    candidate.clearAspectRatioPresetForReplacement();
+    *this = std::move(candidate);
+    return true;
+}
+
+ScreenshotSelectionModel ScreenshotSelectionModel::editableSnapshot() const {
+    auto snapshot = *this;
+    snapshot.finishMoveDrag();
+    snapshot.m_hoveredRegion.reset();
+    snapshot.m_moveOriginalRegion = {};
+    snapshot.m_moveStart = {};
+    snapshot.m_moveOriginalSelection = {};
+    snapshot.m_cachedSelectionRegion.reset();
+    snapshot.m_cachedMarqueeRegion.reset();
+    snapshot.m_componentGeometry.reset();
+    return snapshot;
+}
+
 void ScreenshotSelectionModel::commitRegionOperation() {
     if (!regionOperationActive())
         return;

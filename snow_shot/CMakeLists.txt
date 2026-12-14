@@ -8567,6 +8567,9 @@ if(SNOW_SHOT_BUILD_TESTS)
         PROPERTIES LABELS "unit" TIMEOUT 60
         SNOW_TEST_CROSS_PLATFORM TRUE ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    # Offscreen hint layout needs font metrics even when Qt has no installed fonts.
+    set_property(TEST snow-shot-selection-presentation-tests APPEND PROPERTY ENVIRONMENT
+        "QT_QPA_FONTDIR=${CMAKE_CURRENT_SOURCE_DIR}/../test-support/fonts")
     if(SNOW_SHOT_BUILD_BENCHMARKS)
         if(APPLE)
             # Opt-in native startup timing; intentionally not registered with CTest.

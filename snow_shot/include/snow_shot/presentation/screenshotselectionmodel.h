@@ -89,7 +89,13 @@ class ScreenshotSelectionModel final {
     void beginRegionOperation(RegionOperation operation);
     void commitRegionOperation();
     void cancelRegionOperation();
+    // Replacing a selection discards independently editable regions, even for equal bounds.
     void setSelectionRegion(const ScreenshotRegionGeometry& region);
+    // Apply a complete operand atomically. Invalid or empty results leave the editor unchanged.
+    [[nodiscard]] bool applyRegionOperation(RegionOperation operation,
+                                            const ScreenshotRegionGeometry& operand,
+                                            ScreenshotRegionType type);
+    [[nodiscard]] ScreenshotSelectionModel editableSnapshot() const;
     void setDraggedSelectionRect(const QRectF& rect, ScreenshotSelectionDragMode mode);
     [[nodiscard]] ScreenshotResultStyle resultStyle() const;
 
@@ -98,6 +104,7 @@ class ScreenshotSelectionModel final {
     [[nodiscard]] bool hasPixelSelection() const;
 
     void clearSelection();
+    // Outside an add/subtract transaction, replaces all editable regions with a rectangle.
     // Stores a selection rectangle as provided. Detection sources (intelligent selection,
     // persisted params) may provide sub-pixel rects that pixel conversion rounds outward.
     // Pointer drags must use setDraggedSelectionRect with the shared drag geometry

@@ -30,6 +30,10 @@ namespace snow_shot::capture_detail {
 class ScrollingFrameSource;
 }
 
+namespace snow_shot::platform {
+struct PhysicalCursorAccess;
+}
+
 namespace snow_shot::presentation {
 class DirectCaptureController;
 struct DirectCaptureFrame;
@@ -57,6 +61,8 @@ class ScreenshotControllerTestAccess {
                                  const ScreenshotSelectionParams& selection,
                                  bool useFixtureGeometry = false);
     static SnowCanvasRuntime& runtime(ScreenshotController& controller);
+    static void setPhysicalCursor(ScreenshotController& controller,
+                                  snow_shot::platform::PhysicalCursorAccess access);
     static ScreenshotOverlayInputHandler& overlayInput(ScreenshotController& controller);
     static ScreenshotSelectionModel& selection(ScreenshotController& controller);
     static ScreenshotInteractionState& interaction(ScreenshotController& controller);

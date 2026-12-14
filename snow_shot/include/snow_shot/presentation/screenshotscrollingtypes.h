@@ -18,6 +18,32 @@ inline constexpr qint64 kScreenshotScrollingMaximumInteractivePixels = 8LL * 384
            qint64(size.width()) * size.height() > kScreenshotScrollingMaximumInteractivePixels;
 }
 
+// One canvas rectangle for a scrolling tool session, including gaps between streams
+// during a border resize. An empty viewport leaves the editor in control.
+class ScreenshotScrollingViewport final {
+  public:
+    [[nodiscard]] QRect bounds() const {
+        return m_bounds;
+    }
+    [[nodiscard]] bool present() const {
+        return !m_bounds.isEmpty();
+    }
+    [[nodiscard]] quint64 revision() const {
+        return m_revision;
+    }
+
+    void setBounds(QRect bounds) {
+        if (m_bounds != bounds) {
+            m_bounds = bounds;
+            ++m_revision;
+        }
+    }
+
+  private:
+    QRect m_bounds;
+    quint64 m_revision = 0;
+};
+
 enum class ScreenshotScrollingRecognitionMode {
     Vertical,
     Horizontal,

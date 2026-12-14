@@ -40,7 +40,7 @@ struct ScreenshotPresentationServicesContext {
     const ScreenshotGeometryMapper& geometry;
     ScreenshotDisplaySession& displaySession;
     ScreenshotInteractionState& interaction;
-    ScreenshotSelectionModel& selection;
+    const ScreenshotSelectionModel& selection;
     ScreenshotIntelligentSelectionModel& intelligentSelection;
     QSet<SnowCanvasTool> quickSelectionDisabledTools;
     std::function<void()> stateChanged = [] {};

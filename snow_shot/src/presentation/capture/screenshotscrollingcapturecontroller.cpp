@@ -88,7 +88,7 @@ struct ScreenshotScrollingCaptureController::Impl {
               },
               [this](const QImage& image, const QRect& rect, std::optional<int> draggedBoundary) {
                   context.overlayCoordinator.setScrollingResultPreview(
-                      context.displaySession, image, QRectF(canvasSelection),
+                      context.displaySession, image, QRectF(context.viewport.bounds()),
                       ScreenshotScrollingCropGuides::forPreview(mode, rect, latestOutputSize,
                                                                 trimRange, draggedBoundary));
                   hoverPreviewVisible = true;
@@ -114,7 +114,8 @@ struct ScreenshotScrollingCaptureController::Impl {
 
     void logPreparation() const {
 #if defined(Q_OS_WIN) || defined(_WIN32)
-        const QPoint center = canvasSelection.translated(context.geometry.canvasOrigin()).center();
+        const QPoint center =
+            context.viewport.bounds().translated(context.geometry.canvasOrigin()).center();
         const HWND target = WindowFromPoint(POINT{center.x(), center.y()});
         DWORD targetProcess = 0;
         GetWindowThreadProcessId(target, &targetProcess);
@@ -213,6 +214,9 @@ struct ScreenshotScrollingCaptureController::Impl {
                bool presentationJustHidden) {
         const auto layout = startLayout(selection);
         if (!layout) {
+            // A rejected resize ends the paused session. A live stream stays untouched.
+            if (!active)
+                autoScrollEnabled = false;
             logScrollingEvent("scrolling.start_rejected", generation,
                               {{QStringLiteral("reason"),
                                 selection.isEmpty() ? QStringLiteral("empty_selection")
@@ -222,14 +226,14 @@ struct ScreenshotScrollingCaptureController::Impl {
         }
 
         if (active)
-            stop(false);
+            stop(StopMode::End);
         if (!context.presentationSuppressed())
             layout->overlay->beginScrollingThumbnail(layout->localSelection, requestedMode,
                                                      layout->renderSpec.pixelSize);
 
         viewportPixelSize = layout->renderSpec.pixelSize;
         sourceScale = layout->renderSpec.scale;
-        canvasSelection = selection;
+        context.viewport.setBounds(selection);
         restoreOriginalColors = context.restoreOriginalScreenColors();
         mode = requestedMode;
         thumbnailHost = layout->overlay;
@@ -259,9 +263,10 @@ struct ScreenshotScrollingCaptureController::Impl {
         logPreparation();
         logScrollingEvent("scrolling.prepared", generation);
         const QRect requestPhysicalSelection =
-            canvasSelection.translated(context.geometry.canvasOrigin());
+            context.viewport.bounds().translated(context.geometry.canvasOrigin());
         autoScroller.start(requestPhysicalSelection, mode);
         autoScroller.setPaused(true);
+        autoScroller.setEnabled(autoScrollEnabled);
         presentationFlushPending |= presentationJustHidden;
         startWorkerWhenReady();
         refreshHoverEligibility();
@@ -270,7 +275,7 @@ struct ScreenshotScrollingCaptureController::Impl {
     }
 
     bool switchMode(ScreenshotScrollingRecognitionMode requestedMode) {
-        if (!active || mode == requestedMode || canvasSelection.isEmpty() ||
+        if (!active || mode == requestedMode || context.viewport.bounds().isEmpty() ||
             thumbnailHost == nullptr) {
             return false;
         }
@@ -319,7 +324,7 @@ struct ScreenshotScrollingCaptureController::Impl {
         if (const auto* display =
                 context.geometry.displayForOverlay(context.displaySession, thumbnailHost)) {
             thumbnailHost->beginScrollingThumbnail(
-                logicalSelectionRect(context.geometry, *display, canvasSelection)
+                logicalSelectionRect(context.geometry, *display, context.viewport.bounds())
                     .translated(-thumbnailHost->captureGeometry().topLeft()),
                 mode, viewportPixelSize);
         }
@@ -343,8 +348,10 @@ struct ScreenshotScrollingCaptureController::Impl {
         snapshotRequest.cancel();
     }
 
-    void stop(bool restoreScreenshotPresentation) {
-        autoScrollEnabled = false;
+    enum class StopMode { End, ReturnToEditor, Resize };
+
+    void stop(StopMode stopMode) {
+        const bool restoreScreenshotPresentation = stopMode == StopMode::ReturnToEditor;
         const bool wasActive = active;
         if (wasActive) {
             snow_shot::diagnostics::logEvent(
@@ -368,7 +375,11 @@ struct ScreenshotScrollingCaptureController::Impl {
         ++generation;
         resetResult();
         autoScroller.stop();
-        canvasSelection = {};
+        // A resize retires the stream and its timer, but keeps the user's toggle.
+        if (stopMode != StopMode::Resize) {
+            autoScrollEnabled = false;
+            context.viewport.setBounds({});
+        }
 
         if (wasActive) {
             context.overlayCoordinator.setScrollingCaptureMode(context.displaySession, false);
@@ -474,8 +485,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                           {{QStringLiteral("stage"), QStringLiteral("capture_or_stitch")},
                            {QStringLiteral("preview_received"), previewReceived}},
                           QtWarningMsg);
-        const bool showError = !error.silent();
-        if (showError)
+        if (!error.silent())
             qWarning("Scrolling capture stream failed: %s", qUtf8Printable(error.detail));
         autoScroller.setPaused(true);
         ++generation;
@@ -485,11 +495,11 @@ struct ScreenshotScrollingCaptureController::Impl {
         // sharing policies until the source has stopped, including failed starts.
         QMetaObject::invokeMethod(
             &owner,
-            [this, failedGeneration = generation, showError, kind = error.kind]() {
+            [this, failedGeneration = generation, error = std::move(error)] {
                 if (active && generation == failedGeneration) {
-                    stop(true);
-                    if (showError && context.captureFailed)
-                        context.captureFailed(kind);
+                    stop(StopMode::ReturnToEditor);
+                    if (context.captureFailed)
+                        context.captureFailed(error);
                 }
             },
             Qt::QueuedConnection);
@@ -608,7 +618,8 @@ struct ScreenshotScrollingCaptureController::Impl {
 
     bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis, QPointF pointer,
                             bool showHint) {
-        if (!active || exportPaused || !movement.begin(axis, mode, canvasSelection, pointer))
+        if (!active || exportPaused ||
+            !movement.begin(axis, mode, context.viewport.bounds(), pointer))
             return false;
         refreshHoverEligibility();
         if (showHint && !context.presentationSuppressed()) {
@@ -617,7 +628,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                     return;
                 moveHintVisible = true;
                 context.overlayCoordinator.setScrollingSelectionMoveHint(context.displaySession,
-                                                                         canvasSelection);
+                                                                         context.viewport.bounds());
             };
             // A live source can still be draining its last frame on the capture thread.
             if (pipeline && pipelineInitialized)
@@ -635,17 +646,17 @@ struct ScreenshotScrollingCaptureController::Impl {
             return false;
         const QRect moved =
             movement.update(pointer, context.geometry.canvasBounds().toAlignedRect());
-        if (moved == canvasSelection)
+        if (moved == context.viewport.bounds())
             return false;
-        canvasSelection = moved;
+        context.viewport.setBounds(moved);
         if (moveHintVisible)
             context.overlayCoordinator.setScrollingSelectionMoveHint(context.displaySession, moved);
-        autoScroller.setSelection(canvasSelection.translated(context.geometry.canvasOrigin()));
+        autoScroller.setSelection(moved.translated(context.geometry.canvasOrigin()));
         if (thumbnailHost) {
             if (const auto* display =
                     context.geometry.displayForOverlay(context.displaySession, thumbnailHost)) {
                 thumbnailHost->reanchorScrollingThumbnail(
-                    logicalSelectionRect(context.geometry, *display, canvasSelection)
+                    logicalSelectionRect(context.geometry, *display, moved)
                         .translated(-thumbnailHost->captureGeometry().topLeft()));
             }
         }
@@ -796,7 +807,8 @@ struct ScreenshotScrollingCaptureController::Impl {
     }
 
     ScrollingSourceFactory sourceFactory() const {
-        const QRect selection = canvasSelection.translated(context.geometry.canvasOrigin());
+        const QRect selection =
+            context.viewport.bounds().translated(context.geometry.canvasOrigin());
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
         if (testSource) {
             return
@@ -869,7 +881,6 @@ struct ScreenshotScrollingCaptureController::Impl {
     int cachedSnapshotBottom = -1;
     quint64 cachedSnapshotGeneration = 0;
     snow_shot::capture_detail::ScrollingSnapshotRequest snapshotRequest;
-    QRect canvasSelection;
     QSize viewportPixelSize;
     qreal sourceScale = 1.;
     quint64 generation = 0;
@@ -887,7 +898,7 @@ ScreenshotScrollingCaptureController::ScreenshotScrollingCaptureController(
 
 ScreenshotScrollingCaptureController::~ScreenshotScrollingCaptureController() {
     // stop() publishes stateChanged; observers can query this controller while it retires.
-    m_impl->stop(false);
+    m_impl->stop(Impl::StopMode::End);
 }
 
 #ifdef SNOW_SHOT_CONTROLLER_LIFETIME_TESTS
@@ -898,7 +909,7 @@ void ScreenshotControllerTestAccess::prepareScrollingSnapshot(
     state.ensureWorker();
     state.active = true;
     state.mode = mode;
-    state.canvasSelection = selection;
+    state.context.viewport.setBounds(selection);
     state.thumbnailHost = overlay;
     state.latestOutputSize = snapshot.pixelSize();
     state.trimRange = {0, state.sourceExtent()};
@@ -951,8 +962,13 @@ ScreenshotScrollingRecognitionMode ScreenshotScrollingCaptureController::recogni
     return m_impl->mode;
 }
 
+void ScreenshotScrollingCaptureController::pauseForResize() {
+    m_impl->stop(Impl::StopMode::Resize);
+}
+
 void ScreenshotScrollingCaptureController::stop(bool restoreScreenshotPresentation) {
-    m_impl->stop(restoreScreenshotPresentation);
+    m_impl->stop(restoreScreenshotPresentation ? Impl::StopMode::ReturnToEditor
+                                               : Impl::StopMode::End);
 }
 
 bool ScreenshotScrollingCaptureController::active() const {
@@ -1007,12 +1023,12 @@ void ScreenshotScrollingCaptureController::detachPendingResultRequest() {
 }
 
 QRect ScreenshotScrollingCaptureController::canvasSelection() const {
-    return m_impl->canvasSelection;
+    return m_impl->context.viewport.bounds();
 }
 
 bool ScreenshotScrollingCaptureController::beginSelectionMove(
-    ScreenshotScrollingRecognitionMode axis, QPointF canvasPointer) {
-    return m_impl->beginSelectionMove(axis, canvasPointer, true);
+    ScreenshotScrollingRecognitionMode axis, QPointF canvasPointer, bool showHint) {
+    return m_impl->beginSelectionMove(axis, canvasPointer, showHint);
 }
 bool ScreenshotScrollingCaptureController::updateSelectionMove(QPointF canvasPointer) {
     return m_impl->updateSelectionMove(canvasPointer);
@@ -1034,7 +1050,7 @@ QJsonObject ScreenshotScrollingCaptureController::state() const {
             {QStringLiteral("axis"), s.mode == ScreenshotScrollingRecognitionMode::Horizontal
                                          ? QStringLiteral("horizontal")
                                          : QStringLiteral("vertical")},
-            {QStringLiteral("auto_scroll"), s.autoScrollEnabled},
+            {QStringLiteral("auto_scroll"), s.active && s.autoScrollEnabled},
             {QStringLiteral("ready"), !s.latestOutputSize.isEmpty()},
             {QStringLiteral("content_revision"), static_cast<qint64>(s.contentRevision)},
             {QStringLiteral("width"), s.latestOutputSize.width()},
@@ -1043,14 +1059,6 @@ QJsonObject ScreenshotScrollingCaptureController::state() const {
 }
 bool ScreenshotScrollingCaptureController::setTrimRange(int start, int end) {
     return m_impl->setTrimRange({start, end});
-}
-bool ScreenshotScrollingCaptureController::moveSelection(QPoint offset) {
-    auto& s = *m_impl;
-    if (!s.beginSelectionMove(s.mode, {}, false))
-        return false;
-    s.updateSelectionMove(offset);
-    s.endSelectionMove();
-    return true;
 }
 QJsonObject ScreenshotScrollingCaptureController::scrollOnce(const QString& direction,
                                                              QString* error) {
@@ -1073,7 +1081,7 @@ QJsonObject ScreenshotScrollingCaptureController::scrollOnce(const QString& dire
         return {};
     }
     const auto input = snow_shot::platform::sendScreenshotScroll(
-        s.canvasSelection.translated(s.context.geometry.canvasOrigin()), *delta);
+        s.context.viewport.bounds().translated(s.context.geometry.canvasOrigin()), *delta);
     if (input.status != snow_shot::platform::ScrollInputResult::Status::Posted) {
         *error = input.status == snow_shot::platform::ScrollInputResult::Status::TargetNotFound
                      ? QStringLiteral("target_not_found")

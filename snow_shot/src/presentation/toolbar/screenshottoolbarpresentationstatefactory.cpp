@@ -8,17 +8,23 @@ ScreenshotToolbarPresentationState
 makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
                                        const ScreenshotSelectionModel& selection) {
     ScreenshotToolbarPresentationState state;
-    state.selectionPixels = selection.pixelSelection();
-    state.regionType = selection.regionType();
-    state.selectionCanvas = selection.normalizedSelection();
+    state.selectionPixels = interaction.displayedPixels(selection);
+    state.selectionCanvas = interaction.displayedBounds(selection);
     state.inactive = interaction.inactive();
+    state.selectionDragging = interaction.dragging();
+    if (interaction.scrollingViewport.present()) {
+        state.selectionEditable = false;
+        state.selectionResizable = false;
+        state.ocrAvailable = screenshotOcrImageWithinPixelLimit(selection.pixelSelection().size());
+        return state;
+    }
+    state.regionType = selection.regionType();
     state.selectionToolbarMode =
         interaction.selectionToolbarMode() && !selection.regionOperationActive() &&
         !(interaction.marqueeSelecting() && state.regionType != ScreenshotRegionType::Rectangle);
     state.selectionEditable = interaction.canResizeSelection();
     state.selectionResizable = selection.resizable() && state.selectionEditable;
     state.intelligentSelecting = interaction.intelligentSelecting();
-    state.selectionDragging = interaction.dragging();
     state.editing = interaction.editing();
     const QRect selectionPixels = state.selectionPixels;
     state.ocrAvailable = selectionPixels.width() < 1 || selectionPixels.height() < 1 ||

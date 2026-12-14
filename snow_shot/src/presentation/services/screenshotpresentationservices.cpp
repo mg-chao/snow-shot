@@ -60,6 +60,13 @@ PresentationLifecycle presentationLifecycle(const ScreenshotPresentationServices
 ScreenshotSelectionVisualState
 selectionVisualState(const ScreenshotPresentationServicesContext& context, bool toolbarHovered,
                      const QRectF& selection) {
+    if (context.interaction.scrollingViewport.present()) {
+        ScreenshotSelectionVisualState viewport;
+        viewport.bounds = selection;
+        viewport.present = true;
+        viewport.handlesVisible = context.interaction.selectionHandlesVisible();
+        return viewport;
+    }
     const bool regionOperation = context.selection.regionOperationActive();
     const bool shaped = regionOperation || context.selection.selectionRegion().rectCount() > 1;
     ScreenshotSelectionVisualState visualState;
@@ -392,7 +399,7 @@ void ScreenshotPresentationServices::updateOverlayState() {
 }
 
 void ScreenshotPresentationServices::requestSelectionDragPresentation() {
-    const QRectF selection = m_context.selection.normalizedSelection();
+    const QRectF selection = m_context.interaction.displayedBounds(m_context.selection);
     const bool firstSelection = !m_state->toolbar.selectionCanvas.isValid() && selection.isValid();
     if (!m_state->initialized || m_state->sessionId != m_context.captureState.sessionId ||
         !m_context.interaction.manualSelecting() || !m_context.interaction.dragging() ||
@@ -445,14 +452,15 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
         m_state->presentationDirty = true;
     }
     const auto toolbar = toolbarPresentationState();
-    const auto visual = selectionVisualState(m_context, m_selectionToolbarHovered,
-                                             m_context.selection.normalizedSelection());
+    const auto visual =
+        selectionVisualState(m_context, m_selectionToolbarHovered, toolbar.selectionCanvas);
     ScreenshotShortcutHintContext hints{m_context.interaction.activeTool(),
                                         m_context.interaction.mode(),
                                         m_context.quickSelectionDisabledTools};
     hints.configuredShortcuts = m_configuredShortcuts;
     hints.smartSelectionEnabled = m_context.intelligentSelection.smartSelectionEnabled();
-    hints.multiRegionEditing = m_context.selection.multiRegionEditing();
+    hints.multiRegionEditing = !m_context.interaction.scrollingViewport.present() &&
+                               m_context.selection.multiRegionEditing();
     hints.regionOperationActive = m_context.selection.regionOperationActive();
     hints.regionConstructionActive = m_context.selection.constructionActive();
     const bool firstSelection =
@@ -863,10 +871,11 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
                         mode != ScreenshotSelectionDragMode::None) {
                         canvasPoint = m_state->colorPickerPosition;
                     }
-                    canvasPoint = screenshotSelectionDragAnchor(
-                                      m_context.selection.normalizedSelection(), mode, canvasPoint,
-                                      snow_shot::presentation::kScreenshotSelectionMinimumSize)
-                                      .value_or(canvasPoint);
+                    canvasPoint =
+                        screenshotSelectionDragAnchor(
+                            m_context.interaction.displayedBounds(m_context.selection), mode,
+                            canvasPoint, snow_shot::presentation::kScreenshotSelectionMinimumSize)
+                            .value_or(canvasPoint);
                 }
                 sample = screenshotColorPickerSamplePoint(geometry, session, canvasPoint);
                 if (sample.display == nullptr) {
@@ -920,16 +929,17 @@ void ScreenshotPresentationServices::presentGuideLines(ScreenshotOverlayWindow* 
 ScreenshotColorPickerContext ScreenshotPresentationServices::colorPickerContext() const {
     ScreenshotColorPickerContext context;
     context.selectionDisplayUnit = m_uiPreferences.selectionDisplayUnit;
-    context.active =
-        !m_context.interaction.inactive() && !m_context.captureState.presentationSuppressed &&
-        !m_context.captureState.captureInProgress && !m_context.interaction.scrollingCapture();
+    context.active = !m_context.interaction.inactive() &&
+                     !m_context.captureState.presentationSuppressed &&
+                     !m_context.captureState.captureInProgress &&
+                     !m_context.interaction.scrollingViewport.present();
     context.moveToolActive = m_context.interaction.moveToolActive();
     context.intelligentSelecting = m_context.interaction.intelligentSelecting();
     context.manualSelecting = m_context.interaction.manualSelecting();
     context.movingSelection = m_context.interaction.movingSelection();
     context.dragging = m_context.interaction.dragging();
-    context.selectionPixels = m_context.selection.pixelSelection();
-    context.selectionCanvas = m_context.selection.normalizedSelection();
+    context.selectionPixels = m_context.interaction.displayedPixels(m_context.selection);
+    context.selectionCanvas = m_context.interaction.displayedBounds(m_context.selection);
     context.dragMode = m_context.interaction.dragMode();
     return context;
 }

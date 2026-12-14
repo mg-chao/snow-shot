@@ -240,8 +240,15 @@ bool ScreenshotOverlayInputHandler::beginSelectionResizeAtCanvasPosition(
 
     const ScreenshotActiveTool activeTool = m_context.interaction.activeTool();
     if (m_context.interaction.scrollingCapture()) {
-        m_scrollingCaptureSelectionResize = true;
+        const QRect bounds = m_context.interaction.scrollingViewport.bounds();
+        if (bounds.isEmpty())
+            return false;
+        m_scrollingResize.emplace();
+        if (m_context.selection.aspectRatioLocked())
+            m_scrollingResize->aspectRatio = qreal(bounds.height()) / bounds.width();
         m_context.actions.pauseScrollingCapture();
+        if (!m_scrollingResize)
+            return false;
     } else if (m_context.interaction.editing() && activeTool != ScreenshotActiveTool::Move) {
         m_toolBeforeSelectionResize = activeTool;
     } else if (!m_context.interaction.movingSelection()) {
@@ -316,8 +323,8 @@ void ScreenshotOverlayInputHandler::handleMousePress(ScreenshotOverlayWindow* ov
     updateGuideLines(overlay, localPosition);
     m_context.actions.updateColorPickerForOverlay(overlay, localPosition);
     const QPointF virtualPosition = virtualPositionForOverlay(overlay, localPosition);
-    if (m_context.selection.multiRegionEditing() && !regionOperationActive() &&
-        !m_moveEntireSelectionShortcut && m_context.interaction.moveToolActive() &&
+    if (multiRegionEditing() && !regionOperationActive() && !m_moveEntireSelectionShortcut &&
+        m_context.interaction.moveToolActive() &&
         QRectF(m_context.selection.pixelSelection()).contains(virtualPosition) &&
         !m_context.selection.regionAt(virtualPosition))
         return;
@@ -374,27 +381,7 @@ void ScreenshotOverlayInputHandler::handleMousePress(ScreenshotOverlayWindow* ov
     if ((m_context.interaction.scrollingCapture() ||
          (m_context.interaction.editing() && activeTool != ScreenshotActiveTool::Move)) &&
         borderDragMode != ScreenshotSelectionDragMode::None) {
-        if (m_context.interaction.scrollingCapture()) {
-            m_scrollingCaptureSelectionResize = true;
-            m_context.actions.pauseScrollingCapture();
-        } else {
-            m_toolBeforeSelectionResize = activeTool;
-        }
-        if (m_toolBeforeSelectionResize.has_value()) {
-            if (!m_context.actions.activateTool(ScreenshotActiveTool::Move,
-                                                ScreenshotToolActivationReason::SelectionResize)) {
-                m_toolBeforeSelectionResize.reset();
-                restoreScrollingCaptureAfterFailedResize();
-                return;
-            }
-        } else {
-            m_context.interaction.setMoveTool(m_context.selection.hasPixelSelection(), false);
-        }
-        beginSelectionDrag(overlay, virtualPosition, borderDragMode);
-        if (!m_context.interaction.dragging()) {
-            restoreToolAfterSelectionResize();
-            restoreScrollingCaptureAfterFailedResize();
-        }
+        static_cast<void>(beginSelectionResizeAtCanvasPosition(virtualPosition));
         return;
     }
     if (m_context.interaction.movingSelection()) {
@@ -498,12 +485,19 @@ void ScreenshotOverlayInputHandler::beginSelectionDrag(ScreenshotOverlayWindow* 
                                 QStringLiteral("follow_mouse_position")) {
         // The grabbed border must sit on the pointer before the drag origin is
         // captured so the delta-based drag math tracks the pointer position.
-        m_context.selection.setSelectionRect(grabAdjustedScreenshotSelectionRect(
-            dragMode, m_context.selection.normalizedSelection(), virtualPosition,
+        const QRectF adjusted = grabAdjustedScreenshotSelectionRect(
+            dragMode, m_context.interaction.displayedBounds(m_context.selection), virtualPosition,
             m_context.geometry.canvasBounds(),
-            snow_shot::presentation::kScreenshotSelectionMinimumSize));
+            snow_shot::presentation::kScreenshotSelectionMinimumSize);
+        if (m_scrollingResize)
+            applyDragRect(adjusted);
+        else
+            m_context.selection.setSelectionRect(adjusted);
     }
-    m_context.selection.beginMoveDrag(virtualPosition, m_moveEntireSelectionShortcut);
+    if (m_scrollingResize)
+        rebaseSelectionDrag(virtualPosition);
+    else
+        m_context.selection.beginMoveDrag(virtualPosition, m_moveEntireSelectionShortcut);
     // Global capture already has a buffered endpoint when its hidden first frame is ready.
     // Apply the shared drag transaction before publishing any initial presentation state.
     if (latestEnd) {
@@ -631,7 +625,7 @@ void ScreenshotOverlayInputHandler::handleHoverMove(ScreenshotOverlayWindow* ove
     if (updateEffectHover(overlay, localPosition))
         return;
     const ScreenshotActiveTool activeTool = m_context.interaction.activeTool();
-    if (m_context.selection.multiRegionEditing() &&
+    if (multiRegionEditing() &&
         m_context.selection.setHoveredRegion(activeTool == ScreenshotActiveTool::Move
                                                  ? virtualPositionForOverlay(overlay, localPosition)
                                                  : QPointF(qQNaN(), qQNaN())))
@@ -661,9 +655,13 @@ void ScreenshotOverlayInputHandler::handleHoverMove(ScreenshotOverlayWindow* ove
 }
 
 void ScreenshotOverlayInputHandler::updateSelectionDrag(const QPointF& virtualPosition) {
-    const quint64 revision = m_context.selection.changeRevision();
+    const auto revision = [this] {
+        return m_scrollingResize ? m_context.interaction.scrollingViewport.revision()
+                                 : m_context.selection.changeRevision();
+    };
+    const quint64 before = revision();
     updateSelectionDragState(virtualPosition);
-    if (!multiRegionEditing() || m_context.selection.changeRevision() != revision) {
+    if ((!m_scrollingResize && !multiRegionEditing()) || revision() != before) {
         if (m_context.actions.requestSelectionDragPresentation)
             m_context.actions.requestSelectionDragPresentation();
         else
@@ -691,8 +689,27 @@ void ScreenshotOverlayInputHandler::clearRegionSnapping() {
     }
 }
 
+void ScreenshotOverlayInputHandler::rebaseSelectionDrag(const QPointF& position) {
+    if (m_scrollingResize) {
+        m_scrollingResize->origin = m_context.interaction.scrollingViewport.bounds();
+        m_scrollingResize->pointer = position;
+    } else {
+        m_context.selection.rebaseMoveDrag(position);
+    }
+}
+
+void ScreenshotOverlayInputHandler::applyDragRect(const QRectF& rect) {
+    if (m_scrollingResize) {
+        if (!rect.isEmpty())
+            m_context.interaction.scrollingViewport.setBounds(
+                screenshotPixelRectForSelection(rect));
+    } else {
+        m_context.selection.setDraggedSelectionRect(rect, m_context.interaction.dragMode());
+    }
+}
+
 void ScreenshotOverlayInputHandler::updateSelectionDragState(const QPointF& virtualPosition) {
-    const QRectF previousSelection = m_context.selection.normalizedSelection();
+    const QRectF previousSelection = m_context.interaction.displayedBounds(m_context.selection);
     m_lastMoveDragPosition = virtualPosition;
     if (m_keepSelectionAspectRatioShortcut && m_context.interaction.dragging()) {
         m_aspectShortcutUsedForSelectionDrag = true;
@@ -703,7 +720,7 @@ void ScreenshotOverlayInputHandler::updateSelectionDragState(const QPointF& virt
         // Follow the actual bounded translation, not the raw pointer delta.
         m_marqueeAnchor += dragged.topLeft() - previousSelection.topLeft();
     }
-    m_context.selection.setDraggedSelectionRect(dragged, m_context.interaction.dragMode());
+    applyDragRect(dragged);
     if (m_moveEntireSelectionShortcut &&
         m_context.interaction.dragMode() == ScreenshotSelectionDragMode::Marquee &&
         m_context.selection.hasPixelSelection()) {
@@ -785,10 +802,10 @@ void ScreenshotOverlayInputHandler::finishSelectionDrag(ScreenshotOverlayWindow*
     }
     m_lastMoveDragPosition = virtualPosition;
     const QRectF dragged = selectionRectForDrag(m_context.interaction.dragMode(), virtualPosition);
-    m_context.selection.setDraggedSelectionRect(dragged, m_context.interaction.dragMode());
+    applyDragRect(dragged);
     m_context.interaction.finishDrag();
     finishTransientDrag();
-    const bool resumingScrollingCapture = m_scrollingCaptureSelectionResize;
+    const bool resumingScrollingCapture = m_scrollingResize.has_value();
     const quint64 sessionId = m_context.captureState.sessionId;
     confirmSelection();
     if (!canPresentSelection(sessionId))
@@ -867,6 +884,10 @@ ScreenshotOverlayInputHandler::handleRightClick(ScreenshotOverlayWindow* overlay
         return ScreenshotOverlayRightClickResult::CancelCapture;
     }
 
+    if (m_scrollingResize) {
+        resetTransientShortcuts();
+        return ScreenshotOverlayRightClickResult::Handled;
+    }
     if (m_context.interaction.manualSelecting() || m_context.interaction.movingSelection()) {
         resetTransientShortcuts();
         if (m_context.actions.reselectHistoricalScreenshot())
@@ -1040,7 +1061,7 @@ bool ScreenshotOverlayInputHandler::activateMoveEntireSelectionShortcut() {
         m_moveDragModeBeforeShortcut = m_context.interaction.dragMode();
         // Rebase immediately so the next pointer delta translates the
         // current resized rectangle instead of being discarded.
-        m_context.selection.rebaseMoveDrag(m_lastMoveDragPosition);
+        rebaseSelectionDrag(m_lastMoveDragPosition);
         static_cast<void>(
             m_context.interaction.enterSelectionDrag(ScreenshotSelectionDragMode::All));
     }
@@ -1071,7 +1092,7 @@ bool ScreenshotOverlayInputHandler::activateKeepSelectionAspectRatioShortcut(
         m_context.interaction.dragMode() != ScreenshotSelectionDragMode::All &&
         m_context.interaction.dragMode() != ScreenshotSelectionDragMode::Marquee &&
         m_context.interaction.dragMode() != ScreenshotSelectionDragMode::None) {
-        m_context.selection.rebaseMoveDrag(m_lastMoveDragPosition);
+        rebaseSelectionDrag(m_lastMoveDragPosition);
     }
     m_keepSelectionAspectRatioShortcut = true;
     return true;
@@ -1079,7 +1100,8 @@ bool ScreenshotOverlayInputHandler::activateKeepSelectionAspectRatioShortcut(
 
 bool ScreenshotOverlayInputHandler::canActivateSelectionAspectRatioSnapShortcut() const {
     if (effectDragActive() || m_externalDragActive ||
-        m_context.selection.regionType() != ScreenshotRegionType::Rectangle ||
+        (!m_scrollingResize &&
+         m_context.selection.regionType() != ScreenshotRegionType::Rectangle) ||
         m_context.selection.regionOperationActive() ||
         recognitionTool(m_context.interaction.activeTool()) ||
         !m_context.actions.localShortcutInputAllowed()) {
@@ -1095,7 +1117,8 @@ bool ScreenshotOverlayInputHandler::canActivateSelectionAspectRatioSnapShortcut(
     const auto dragMode = m_context.interaction.dragMode();
     return dragMode != ScreenshotSelectionDragMode::None &&
            dragMode != ScreenshotSelectionDragMode::All &&
-           (dragMode == ScreenshotSelectionDragMode::Marquee || m_context.selection.resizable());
+           (m_scrollingResize || dragMode == ScreenshotSelectionDragMode::Marquee ||
+            m_context.selection.resizable());
 }
 
 bool ScreenshotOverlayInputHandler::activateSelectionAspectRatioSnapShortcut() {
@@ -1105,13 +1128,18 @@ bool ScreenshotOverlayInputHandler::activateSelectionAspectRatioSnapShortcut() {
     if (m_selectionAspectRatioSnapShortcut != AspectRatioSnapShortcutState::Released) {
         return true;
     }
-    if (m_context.selection.aspectRatioLocked()) {
+    if (m_scrollingResize ? m_scrollingResize->aspectRatio > 0
+                          : m_context.selection.aspectRatioLocked()) {
         m_selectionAspectRatioSnapShortcut = AspectRatioSnapShortcutState::Unlocking;
         m_snappedDuringSelectionDrag = false;
-        static_cast<void>(m_context.selection.setAspectRatioLockEnabled(
-            false, snow_shot::presentation::kScreenshotSelectionMinimumSize));
-        m_context.actions.persistSelectionAspectRatioPreference(
-            ScreenshotSelectionAspectRatioPreset::Free, false);
+        if (m_scrollingResize) {
+            m_scrollingResize->aspectRatio = 0;
+        } else {
+            static_cast<void>(m_context.selection.setAspectRatioLockEnabled(
+                false, snow_shot::presentation::kScreenshotSelectionMinimumSize));
+            m_context.actions.persistSelectionAspectRatioPreference(
+                ScreenshotSelectionAspectRatioPreset::Free, false);
+        }
         if (m_context.interaction.dragging()) {
             if (m_context.interaction.dragMode() == ScreenshotSelectionDragMode::Marquee &&
                 m_context.selection.hasPixelSelection()) {
@@ -1124,7 +1152,7 @@ bool ScreenshotOverlayInputHandler::activateSelectionAspectRatioSnapShortcut() {
                                                     : ScreenshotSelectionDragMode::TopLeft);
                 static_cast<void>(m_context.interaction.enterSelectionDrag(corner));
             }
-            m_context.selection.rebaseMoveDrag(m_lastMoveDragPosition);
+            rebaseSelectionDrag(m_lastMoveDragPosition);
             m_context.actions.updateColorPickerForSelectionDrag(m_lastMoveDragPosition);
         }
         m_context.actions.updateOverlayState();
@@ -1158,7 +1186,7 @@ bool ScreenshotOverlayInputHandler::releaseMoveEntireSelectionShortcut() {
         return false;
     }
     if (m_context.interaction.dragging() && multiRegionEditing() && !regionOperationActive()) {
-        m_context.selection.rebaseMoveDrag(m_lastMoveDragPosition);
+        rebaseSelectionDrag(m_lastMoveDragPosition);
         m_context.actions.updateOverlayState();
     } else if (m_context.interaction.dragging() &&
                m_moveDragModeBeforeShortcut == ScreenshotSelectionDragMode::Marquee) {
@@ -1173,7 +1201,7 @@ bool ScreenshotOverlayInputHandler::releaseMoveEntireSelectionShortcut() {
         // resize mode from the current pointer position so releasing it does
         // not leave the gesture translating the whole selection.
         static_cast<void>(m_context.interaction.enterSelectionDrag(m_moveDragModeBeforeShortcut));
-        m_context.selection.rebaseMoveDrag(m_lastMoveDragPosition);
+        rebaseSelectionDrag(m_lastMoveDragPosition);
     }
     m_moveEntireSelectionShortcut = false;
     m_moveDragModeBeforeShortcut = ScreenshotSelectionDragMode::None;
@@ -1197,7 +1225,7 @@ bool ScreenshotOverlayInputHandler::releaseKeepSelectionAspectRatioShortcut() {
         m_context.interaction.dragMode() != ScreenshotSelectionDragMode::Marquee &&
         m_context.interaction.dragMode() != ScreenshotSelectionDragMode::None) {
         m_aspectShortcutUsedForSelectionDrag = true;
-        m_context.selection.rebaseMoveDrag(m_lastMoveDragPosition);
+        rebaseSelectionDrag(m_lastMoveDragPosition);
     }
     const bool cycleColorFormat =
         m_cycleColorFormatIfAspectShortcutUnused && !m_aspectShortcutUsedForSelectionDrag;
@@ -1313,7 +1341,7 @@ bool ScreenshotOverlayInputHandler::activateToolbarShortcutForSelection(
     // that tool from resetTransientShortcuts() or from the later mouse release.
     m_toolBeforeSelectionResize.reset();
     discardReselectionTool();
-    const bool resumeScrolling = std::exchange(m_scrollingCaptureSelectionResize, false);
+    const bool resumeScrolling = std::exchange(m_scrollingResize, std::nullopt).has_value();
     resetTransientShortcuts();
     m_consumeRegionRelease = consumeRelease;
     m_context.actions.prepareSelection(ScreenshotSelectionIntent::SupersedeWithCommand);
@@ -1382,10 +1410,12 @@ bool ScreenshotOverlayInputHandler::confirmSelection(
         // instead of reshaping it to the previously selected preset.
         m_context.selection.clearAspectRatioPresetForReplacement();
     }
-    static_cast<void>(m_context.selection.finalizeAspectRatio(
-        m_context.geometry.canvasBounds(),
-        snow_shot::presentation::kScreenshotSelectionMinimumSize));
-    const QRect selection = m_context.selection.pixelSelection();
+    const bool scrollingResize = m_context.interaction.scrollingViewport.present();
+    if (!scrollingResize)
+        static_cast<void>(m_context.selection.finalizeAspectRatio(
+            m_context.geometry.canvasBounds(),
+            snow_shot::presentation::kScreenshotSelectionMinimumSize));
+    const QRect selection = m_context.interaction.displayedPixels(m_context.selection);
     if (selection.width() < 1 || selection.height() < 1) {
         return false;
     }
@@ -1408,12 +1438,13 @@ bool ScreenshotOverlayInputHandler::confirmSelection(
             return false;
     }
     restoreToolAfterSelectionResize();
-    if (std::exchange(m_scrollingCaptureSelectionResize, false))
+    if (std::exchange(m_scrollingResize, std::nullopt))
         m_context.actions.resumeScrollingCapture();
     restoreToolAfterReselection();
     if (m_context.captureState.sessionId != sessionId || m_context.interaction.inactive())
         return false;
-    m_context.actions.selectionConfirmed();
+    if (!scrollingResize)
+        m_context.actions.selectionConfirmed();
     if (!canPresentSelection(sessionId))
         return false;
     m_context.actions.updateOverlayState();
@@ -1516,7 +1547,11 @@ ScreenshotOverlayInputHandler::dragModeForVirtualPosition(const QPointF& virtual
         !snow_shot::storage::ScreenshotSettings().quickSelectionModification()) {
         return ScreenshotSelectionDragMode::None;
     }
-    if (m_context.selection.multiRegionEditing())
+    if (m_context.interaction.scrollingViewport.present())
+        return screenshotSelectionDragModeForPoint(
+            m_context.interaction.scrollingViewport.bounds(), virtualPosition, true,
+            kSelectionEdgeTolerance, snow_shot::presentation::kScreenshotSelectionMinimumSize);
+    if (multiRegionEditing())
         return !borderOnly &&
                        (m_context.selection.regionAt(virtualPosition) ||
                         (m_moveEntireSelectionShortcut &&
@@ -1572,50 +1607,52 @@ QRectF ScreenshotOverlayInputHandler::selectionRectForDrag(ScreenshotSelectionDr
         return m_context.selection.snapIndividualRegionMove(
             candidate, bounds, scale, m_regionSnapCtrl && !m_moveEntireSelectionShortcut);
     }
+    const auto drag = [&](qreal ratio = -1.0) {
+        if (m_scrollingResize)
+            return draggedScreenshotSelectionRect(
+                dragMode, m_scrollingResize->origin, m_scrollingResize->pointer, position, bounds,
+                minimumSize, ratio < 0 ? m_scrollingResize->aspectRatio : ratio);
+        return m_context.selection.selectionRectForDrag(dragMode, position, bounds, minimumSize,
+                                                        ratio);
+    };
+    if (dragMode == ScreenshotSelectionDragMode::All ||
+        dragMode == ScreenshotSelectionDragMode::None)
+        return drag();
     const bool resizingRectangle =
-        m_context.selection.regionType() == ScreenshotRegionType::Rectangle &&
-        !m_context.selection.regionOperationActive() &&
-        (dragMode == ScreenshotSelectionDragMode::Marquee || m_context.selection.resizable());
+        m_scrollingResize ||
+        (m_context.selection.regionType() == ScreenshotRegionType::Rectangle &&
+         !m_context.selection.regionOperationActive() &&
+         (dragMode == ScreenshotSelectionDragMode::Marquee || m_context.selection.resizable()));
     if (m_selectionAspectRatioSnapShortcut == AspectRatioSnapShortcutState::Snapping &&
-        resizingRectangle && dragMode != ScreenshotSelectionDragMode::All &&
-        dragMode != ScreenshotSelectionDragMode::None) {
-        const QRectF unconstrained =
-            m_context.selection.selectionRectForDrag(dragMode, position, bounds, minimumSize, 0.0);
-        const auto preset = screenshotSelectionClosestAspectRatioPreset(unconstrained);
+        resizingRectangle) {
+        const auto preset = screenshotSelectionClosestAspectRatioPreset(drag(0.0));
         if (preset != ScreenshotSelectionAspectRatioPreset::Free) {
             const qreal ratio = screenshotSelectionAspectRatioHeightOverWidth(preset);
-            const QRectF snapped = m_context.selection.selectionRectForDrag(
-                dragMode, position, bounds, minimumSize, ratio);
-            if (snapped.isValid() && !snapped.isEmpty()) {
+            const QRectF snapped = drag(ratio);
+            if (!snapped.isEmpty()) {
                 m_snappedDuringSelectionDrag = true;
-                if (m_context.selection.setDraggedAspectRatioPreset(preset)) {
+                if (m_scrollingResize)
+                    m_scrollingResize->aspectRatio = ratio;
+                else if (m_context.selection.setDraggedAspectRatioPreset(preset))
                     m_context.actions.persistSelectionAspectRatioPreference(preset, true);
-                }
                 return snapped;
             }
         }
     }
-    if (m_snappedDuringSelectionDrag && resizingRectangle &&
-        dragMode != ScreenshotSelectionDragMode::All &&
-        dragMode != ScreenshotSelectionDragMode::None) {
-        return m_context.selection.selectionRectForDrag(
-            dragMode, position, bounds, minimumSize,
-            screenshotSelectionAspectRatioHeightOverWidth(m_context.selection.aspectRatioPreset()));
-    }
-    if (m_keepSelectionAspectRatioShortcut && dragMode != ScreenshotSelectionDragMode::All &&
-        dragMode != ScreenshotSelectionDragMode::None) {
-        const QRectF origin = m_context.selection.moveOriginalSelection();
-        if (dragMode == ScreenshotSelectionDragMode::Marquee ||
-            (origin.width() > 0.0 && origin.height() > 0.0)) {
-            return m_context.selection.selectionRectForDrag(dragMode, position, bounds, minimumSize,
-                                                            kEqualWidthHeightAspectRatio);
-        }
-    }
-    return m_context.selection.selectionRectForDrag(dragMode, position, bounds, minimumSize);
+    if (m_snappedDuringSelectionDrag && resizingRectangle)
+        return m_scrollingResize ? drag()
+                                 : drag(screenshotSelectionAspectRatioHeightOverWidth(
+                                       m_context.selection.aspectRatioPreset()));
+    if (m_keepSelectionAspectRatioShortcut &&
+        (m_scrollingResize || dragMode == ScreenshotSelectionDragMode::Marquee ||
+         !m_context.selection.moveOriginalSelection().isEmpty()))
+        return drag(kEqualWidthHeightAspectRatio);
+    return drag();
 }
 
 void ScreenshotOverlayInputHandler::finishTransientDrag() {
-    m_context.selection.finishMoveDrag();
+    if (!m_context.interaction.scrollingViewport.present())
+        m_context.selection.finishMoveDrag();
     m_selectionAspectRatioSnapShortcut = AspectRatioSnapShortcutState::Released;
     m_moveDragModeBeforeShortcut = ScreenshotSelectionDragMode::None;
     m_marqueeAnchor = QPointF();
@@ -1657,10 +1694,10 @@ void ScreenshotOverlayInputHandler::restoreToolAfterReselection() {
 }
 
 void ScreenshotOverlayInputHandler::restoreScrollingCaptureAfterFailedResize() {
-    if (!m_scrollingCaptureSelectionResize) {
+    if (!m_scrollingResize) {
         return;
     }
-    m_scrollingCaptureSelectionResize = false;
+    m_scrollingResize.reset();
     m_context.actions.resumeScrollingCapture();
 }
 
@@ -1687,11 +1724,19 @@ void ScreenshotOverlayInputHandler::resetTransientShortcuts() {
     }
 }
 
+void ScreenshotOverlayInputHandler::discardScrollingResize() {
+    if (!m_scrollingResize)
+        return;
+    m_context.interaction.cancelDrag();
+    finishTransientDrag();
+    m_scrollingResize.reset();
+}
+
 void ScreenshotOverlayInputHandler::endCaptureSession() {
     // Tool/scrolling restoration belongs to an interrupted gesture in a live capture.
     m_toolBeforeSelectionResize.reset();
     m_toolBeforeReselection.reset();
-    m_scrollingCaptureSelectionResize = false;
+    discardScrollingResize();
     resetTransientShortcuts();
     m_regionPreviewTimer.stop();
     QVector<QPointF>().swap(m_regionPoints);
@@ -1734,7 +1779,8 @@ bool ScreenshotOverlayInputHandler::canActivateRegionOperationShortcut() const {
 }
 
 void ScreenshotOverlayInputHandler::beginRegionOperation(bool subtract) {
-    if (m_context.interaction.dragging() || !m_context.selection.hasPixelSelection())
+    if (m_context.interaction.scrollingViewport.present() || m_context.interaction.dragging() ||
+        !m_context.selection.hasPixelSelection())
         return;
     resetTransientShortcuts();
     m_context.actions.pauseIntelligentSelection();
@@ -1755,7 +1801,8 @@ bool ScreenshotOverlayInputHandler::regionOperationActive() const {
 }
 
 bool ScreenshotOverlayInputHandler::multiRegionEditing() const {
-    return m_context.selection.multiRegionEditing();
+    return !m_context.interaction.scrollingViewport.present() &&
+           m_context.selection.multiRegionEditing();
 }
 
 bool ScreenshotOverlayInputHandler::canDuplicateLatestRegion() const {
@@ -1822,6 +1869,8 @@ bool ScreenshotOverlayInputHandler::customRegionInputActive() const {
 }
 
 void ScreenshotOverlayInputHandler::setRegionType(ScreenshotRegionType type) {
+    if (m_context.interaction.scrollingViewport.present())
+        return;
     static_cast<void>(cancelEffectDrag());
     if (type == m_context.selection.regionType())
         return;
@@ -1852,7 +1901,8 @@ void ScreenshotOverlayInputHandler::setRegionType(ScreenshotRegionType type) {
 }
 
 bool ScreenshotOverlayInputHandler::cycleRegionType(bool reverse) {
-    if (m_externalDragActive || !m_context.actions.localShortcutInputAllowed() ||
+    if (m_context.interaction.scrollingViewport.present() || m_externalDragActive ||
+        !m_context.actions.localShortcutInputAllowed() ||
         !(m_context.interaction.selecting() || m_context.interaction.moveToolActive()))
         return false;
     setRegionType(

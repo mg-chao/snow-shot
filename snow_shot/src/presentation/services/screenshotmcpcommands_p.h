@@ -55,6 +55,10 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
     const auto action = params.value(QStringLiteral("action")).toString();
     const bool scrolling =
         s.m_scrollingCaptureController && s.m_scrollingCaptureController->active();
+    if (!scrolling && s.m_interaction.scrollingViewport.present()) {
+        completion({}, QStringLiteral("busy"));
+        return;
+    }
     if (scrolling && method != QStringLiteral("snow_shot_screenshot_scrolling") &&
         method != QStringLiteral("snow_shot_screenshot_scroll_once")) {
         completion({}, QStringLiteral("invalid_state"));
@@ -195,7 +199,7 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
                 return;
             }
             if (action == QStringLiteral("stop")) {
-                static_cast<void>(s.stopScrollingCapture(true));
+                s.setMoveTool();
                 success();
                 return;
             }
@@ -229,11 +233,14 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
                 return;
             } else if (action == QStringLiteral("move")) {
                 const auto offset = params.value(QStringLiteral("offset")).toArray();
-                if (offset.size() != 2 || !s.m_scrollingCaptureController->moveSelection(
-                                              QPoint(offset[0].toInt(), offset[1].toInt()))) {
+                if (offset.size() != 2 ||
+                    !s.beginScrollingMove(s.m_scrollingCaptureController->recognitionMode(), {},
+                                          false)) {
                     fail();
                     return;
                 }
+                s.updateScrollingMove(QPoint(offset[0].toInt(), offset[1].toInt()));
+                s.endScrollingSelectionMove();
                 success();
                 return;
             } else {

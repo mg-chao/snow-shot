@@ -38,7 +38,18 @@ void ScreenshotInteractionState::resetEffectEditors() {
     m_hoveredEffectHandle = ScreenshotSelectionEffectHandle::None;
 }
 
+QRectF
+ScreenshotInteractionState::displayedBounds(const ScreenshotSelectionModel& selection) const {
+    return scrollingViewport.present() ? QRectF(scrollingViewport.bounds())
+                                       : selection.normalizedSelection();
+}
+
+QRect ScreenshotInteractionState::displayedPixels(const ScreenshotSelectionModel& selection) const {
+    return scrollingViewport.present() ? scrollingViewport.bounds() : selection.pixelSelection();
+}
+
 void ScreenshotInteractionState::reset() {
+    scrollingViewport.setBounds({});
     ++m_selectionModeRevision;
     resetEffectEditors();
     m_effectEditorsSuppressed = false;
@@ -50,6 +61,7 @@ void ScreenshotInteractionState::reset() {
 }
 
 void ScreenshotInteractionState::beginCapture() {
+    scrollingViewport.setBounds({});
     ++m_selectionModeRevision;
     resetEffectEditors();
     m_activeTool = ScreenshotActiveTool::Move;
@@ -244,7 +256,7 @@ bool ScreenshotInteractionState::selectionToolbarMode() const {
 }
 
 bool ScreenshotInteractionState::canResizeSelection() const {
-    return movingSelection() || editing();
+    return !scrollingViewport.present() && (movingSelection() || editing());
 }
 
 bool ScreenshotInteractionState::selectionHandlesVisible() const {

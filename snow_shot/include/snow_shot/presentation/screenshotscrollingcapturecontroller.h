@@ -24,11 +24,12 @@ struct ScreenshotScrollingCaptureControllerContext {
     ScreenshotDisplaySession& displaySession;
     const ScreenshotGeometryMapper& geometry;
     ScreenshotOverlayCoordinator& overlayCoordinator;
+    ScreenshotScrollingViewport& viewport;
     std::function<bool()> restoreOriginalScreenColors = []() { return false; };
     // When enabled the overlay and the screenshot toolbar stay capturable, so
     // they appear in the stitched scrolling screenshot.
     std::function<bool()> captureUiInScrollingScreenshot = []() { return false; };
-    std::function<void(snow_shot::CaptureFailure::Kind)> captureFailed = {};
+    std::function<void(const snow_shot::CaptureFailure&)> captureFailed = {};
     std::function<bool()> presentationSuppressed = [] { return false; };
     // Uses the stitcher's default limit when omitted.
     std::optional<std::uint64_t> maxOutputPixels = std::nullopt;
@@ -53,6 +54,7 @@ class ScreenshotScrollingCaptureController final : public QObject {
     [[nodiscard]] bool restart();
     [[nodiscard]] bool setRecognitionMode(ScreenshotScrollingRecognitionMode mode);
     [[nodiscard]] ScreenshotScrollingRecognitionMode recognitionMode() const;
+    void pauseForResize();
     void stop(bool restoreScreenshotPresentation);
     [[nodiscard]] bool active() const;
     void setExportPaused(bool paused);
@@ -62,11 +64,10 @@ class ScreenshotScrollingCaptureController final : public QObject {
     void setAutoScrollIntervalMs(int milliseconds);
     [[nodiscard]] QJsonObject state() const;
     [[nodiscard]] bool setTrimRange(int start, int end);
-    [[nodiscard]] bool moveSelection(QPoint offset);
     // Acknowledges native input dispatch; capture continues asynchronously.
     [[nodiscard]] QJsonObject scrollOnce(const QString& direction, QString* error);
     [[nodiscard]] bool beginSelectionMove(ScreenshotScrollingRecognitionMode axis,
-                                          QPointF canvasPointer);
+                                          QPointF canvasPointer, bool showHint = true);
     [[nodiscard]] bool updateSelectionMove(QPointF canvasPointer);
     void refreshToolbarExclusion();
     void endSelectionMove();

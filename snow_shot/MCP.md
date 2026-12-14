@@ -77,8 +77,12 @@ live authenticated endpoint. A later call discovers the endpoint again.
    that pending operation and retains the editor, except an unfinished begin.
 
 `snow_shot_screenshot_state` reports the current capture phase, region, canvas tool,
-undo/redo state, display mapping, revision, and pending operation. Normal screenshots
-retain the cursor separately when available. The **Normal screenshot** option in
+undo/redo state, display mapping, revision, and pending operation. The
+`selection_revision` field tracks edits to the selection, including changes to
+individual regions that leave the combined outline unchanged. Use the session's
+`revision` for `expected_revision` on subsequent calls.
+
+Normal screenshots retain the cursor separately when available. The **Normal screenshot** option in
 **Show cursor** sets initial visibility for every `screenshot_begin` session, even
 with a preselected target. State reports current visibility in `show_cursor` and
 whether a cursor can be shown in `cursor_available`. Toolbar and shortcut changes

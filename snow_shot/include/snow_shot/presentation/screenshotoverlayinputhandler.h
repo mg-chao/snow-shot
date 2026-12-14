@@ -233,6 +233,7 @@ class ScreenshotOverlayInputHandler final {
     [[nodiscard]] bool toggleIntelligentSelectionTargetShortcut();
     void resetTransientShortcuts();
     // Session termination releases construction state even while its draft is still active.
+    void discardScrollingResize();
     void endCaptureSession();
     [[nodiscard]] bool canvasColorSamplingActive() const;
     void armCanvasColorSampling();
@@ -309,6 +310,8 @@ class ScreenshotOverlayInputHandler final {
     void restoreToolAfterSelectionResize();
     void restoreToolAfterReselection();
     void restoreScrollingCaptureAfterFailedResize();
+    void rebaseSelectionDrag(const QPointF& position);
+    void applyDragRect(const QRectF& rect);
     void finishTransientDrag();
 
     void flushFreehandPoints(bool finish = false);
@@ -332,7 +335,12 @@ class ScreenshotOverlayInputHandler final {
     std::optional<ScreenshotActiveTool> m_toolBeforeSelectionResize;
     // Retained across selection gestures until confirmation or an explicit tool command.
     std::optional<ScreenshotActiveTool> m_toolBeforeReselection;
-    bool m_scrollingCaptureSelectionResize = false;
+    struct ScrollingResize {
+        QRectF origin;
+        QPointF pointer;
+        qreal aspectRatio = 0;
+    };
+    std::optional<ScrollingResize> m_scrollingResize;
     bool m_moveEntireSelectionShortcut = false;
     bool m_keepSelectionAspectRatioShortcut = false;
     AspectRatioSnapShortcutState m_selectionAspectRatioSnapShortcut =

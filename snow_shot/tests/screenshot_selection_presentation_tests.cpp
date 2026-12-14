@@ -693,6 +693,54 @@ void selectionDragBurstsPrepareAndCommitTheLatestModelAtOneFrame() {
     }
 }
 
+void scrollingViewportPresentsOnlyTheLatestRectangle() {
+    Fixture fixture(QSize(800, 600), false);
+    auto& model = fixture.selection;
+    const QRect outer(100, 100, 400, 300);
+    model.setSelectionRect(outer);
+    model.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Add);
+    model.setSelectionRect(QRect(200, 200, 40, 30));
+    model.commitRegionOperation();
+    static_cast<void>(model.setEffectWidth(8));
+    fixture.interaction.confirmSelection();
+    fixture.services->updateOverlayState();
+    auto* renderer = fixture.overlay.screenshotRendererForTesting();
+    require(!renderer->selectionHandlesVisible() && renderer->selectionEffectWidth() == 8,
+            "the editor must show the styled group without resize handles");
+    const auto revision = model.changeRevision();
+    const auto compositions = model.regionEditCompositionsForTesting();
+
+    auto& viewport = fixture.interaction.scrollingViewport;
+    viewport.setBounds(outer);
+    fixture.interaction.enterScrollingCapture();
+    fixture.services->updateOverlayState();
+    require(renderer->selectionHandlesVisible() && renderer->selectionEffectWidth() == 0,
+            "scrolling must show a plain resizable rectangle even when bounds are unchanged");
+    require(fixture.interaction.enterSelectionDrag(ScreenshotSelectionDragMode::Right),
+            "start a scrolling resize");
+    fixture.services->updateOverlayState();
+    fixture.resetCounters();
+    for (int delta = 1; delta <= 16; ++delta) {
+        viewport.setBounds(outer.adjusted(0, 0, delta, 0));
+        fixture.services->requestSelectionDragPresentation();
+    }
+    fixture.advanceClock(17);
+    fixture.flushFrame();
+    fixture.processEvents();
+    require(fixture.displayedSelection() == QRectF(viewport.bounds()) &&
+                fixture.stateNotifications == 1 && fixture.paintObserver.canvasPaints == 1 &&
+                model.regionEditCompositionsForTesting() == compositions,
+            "a burst of viewport changes must paint once without recomposing editor regions");
+
+    fixture.interaction.finishDrag();
+    viewport.setBounds({});
+    fixture.interaction.confirmSelection();
+    fixture.services->updateOverlayState();
+    require(fixture.displayedSelection() == QRectF(outer) && !renderer->selectionHandlesVisible() &&
+                renderer->selectionEffectWidth() == 8 && model.changeRevision() == revision,
+            "leaving scrolling must reveal the untouched styled selection");
+}
+
 void selectionDragBoundariesAndCommandsCommitSynchronously() {
     Fixture fixture(QSize(1200, 800), false);
     fixture.interaction.confirmSelection();
@@ -2661,6 +2709,7 @@ int main(int argc, char* argv[]) {
     multipleRequestsCommitOnlyTheirLatestSelection();
     theFirstResultAfterAnEmptySelectionIsImmediate();
     selectionDragBurstsPrepareAndCommitTheLatestModelAtOneFrame();
+    scrollingViewportPresentsOnlyTheLatestRectangle();
     selectionDragBoundariesAndCommandsCommitSynchronously();
     theFirstUsableMarqueeIsPresentedImmediately();
     canceledRequestsLeaveTheCommittedFrameUntouched();
