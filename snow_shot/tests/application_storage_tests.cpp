@@ -4552,9 +4552,11 @@ int applicationDestructionChild(int& argc, char** argv) {
                         {QStringLiteral("normal_screenshot")}) &&
                     configuration->isDirty(),
                 "no-exec storage host must leave a debounced configuration write pending");
-        require(applicationStorage->findChildren<QTimer*>().size() == 1 &&
-                    applicationStorage->findChild<QTimer*>()->isActive(),
-                "no-exec storage host must leave periodic retention scheduled");
+        const auto timers = applicationStorage->findChildren<QTimer*>();
+        require(timers.size() == 1 && timers.front()->isActive() &&
+                    !timers.front()->isSingleShot() &&
+                    timers.front()->intervalAsDuration() == std::chrono::seconds{360},
+                "no-exec storage host must schedule retention checks every 360 seconds");
     }
     require(applicationStorage->isInitialized() &&
                 &applicationStorage->configuration() == configuration &&
