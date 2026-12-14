@@ -12645,6 +12645,12 @@ if(APPLE)
 endif()
 
 if(SNOW_SHOT_BUILD_TESTS)
+    add_executable(snow-shot-videotoolbox-timing-tests tests/videotoolbox_timing_tests.cpp)
+    target_include_directories(snow-shot-videotoolbox-timing-tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../cmake/vcpkg-overlay-ports/ffmpeg")
+    set_target_properties(snow-shot-videotoolbox-timing-tests PROPERTIES AUTOMOC OFF AUTORCC OFF)
+    add_test(NAME snow-shot-videotoolbox-timing-tests COMMAND snow-shot-videotoolbox-timing-tests)
+
     add_executable(snow-shot-pinned-placement-tests tests/pinned_placement_tests.cpp
         src/presentation/pinned/screenshotpinnednativegeometrycontroller.cpp
         src/presentation/pinned/screenshotpinnedresizegeometry.cpp)

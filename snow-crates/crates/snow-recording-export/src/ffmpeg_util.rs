@@ -23,6 +23,22 @@ pub fn is_eagain(err: &ffmpeg::Error) -> bool {
     )
 }
 
+/// AMF must produce one packet per submitted picture, in presentation order.
+/// The capture index and the exporter's hold durations both rely on this.
+pub fn set_amf_frame_options(options: &mut ffmpeg::Dictionary<'_>, name: &str) {
+    // FFmpeg's AMF reorder delay needs a successor PTS, even for a single picture.
+    options.set("bf", "0");
+    // AMF dequeues a timestamp for every output packet. Skipping a picture
+    // would associate all subsequent packets with the wrong decode times.
+    if name == "h264_amf" {
+        options.set("frame_skipping", "0");
+        // Adaptive MiniGOP takes precedence over bf when pre-analysis is on.
+        options.set("pa_adaptive_mini_gop", "0");
+    } else if name == "hevc_amf" {
+        options.set("skip_frame", "0");
+    }
+}
+
 /// Detach a video frame from buffers still retained by an FFmpeg codec.
 ///
 /// `avcodec_send_frame` is allowed to keep references to the submitted

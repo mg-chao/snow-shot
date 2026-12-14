@@ -808,7 +808,7 @@ fn open_temporary_video_encoder(
         video_encoder
             .open_as_with(video_codec, options)
             .map_err(|err| ScreenRecorderError::Encode(err.to_string()))?
-    } else if let Some(options) = temporary_hardware_encoder_options(&video_codec) {
+    } else if let Some(options) = temporary_hardware_encoder_options(video_codec.name()) {
         video_encoder
             .open_as_with(video_codec, options)
             .map_err(|err| ScreenRecorderError::Encode(err.to_string()))?
@@ -820,10 +820,7 @@ fn open_temporary_video_encoder(
     Ok((video_encoder, pixel_format))
 }
 
-fn temporary_hardware_encoder_options(
-    codec: &ffmpeg::Codec,
-) -> Option<ffmpeg::Dictionary<'static>> {
-    let name = codec.name().to_ascii_lowercase();
+fn temporary_hardware_encoder_options(name: &str) -> Option<ffmpeg::Dictionary<'static>> {
     let mut options = ffmpeg::Dictionary::new();
     if name.contains("nvenc") {
         options.set("preset", "p1");
@@ -846,7 +843,7 @@ fn temporary_hardware_encoder_options(
         options.set("usage", "transcoding");
         options.set("quality", "speed");
         options.set("g", "1");
-        options.set("bf", "0");
+        snow_recording_export::ffmpeg_util::set_amf_frame_options(&mut options, name);
         return Some(options);
     }
     None
@@ -1299,6 +1296,19 @@ fn handle_source_error<E: Classify>(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn temporary_hardware_preserves_one_picture_per_index_entry() {
+        for name in ["h264_nvenc", "h264_qsv", "h264_amf"] {
+            let options = temporary_hardware_encoder_options(name).unwrap();
+            assert_eq!(options.get("g"), Some("1"), "{name}");
+            assert_eq!(options.get("bf"), Some("0"), "{name}");
+            if name == "h264_amf" {
+                assert_eq!(options.get("frame_skipping"), Some("0"));
+                assert_eq!(options.get("pa_adaptive_mini_gop"), Some("0"));
+            }
+        }
+    }
 
     // The macOS media profile includes the legacy Matroska muxer and software H.264.
     #[cfg(target_os = "macos")]

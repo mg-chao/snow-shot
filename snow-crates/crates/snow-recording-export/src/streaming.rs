@@ -552,7 +552,7 @@ impl StreamingVideoEncoder {
 
 pub struct StreamingEncoder {
     pub(crate) applied_preset: Option<AppliedPreset>,
-    compact_mp4: bool,
+    offline_mp4: bool,
     format: ExportFormat,
     loop_images: bool,
     #[cfg(any(test, feature = "bench-experiments"))]
@@ -1326,7 +1326,8 @@ impl StreamingEncoder {
         });
         Ok(Self {
             applied_preset,
-            compact_mp4: export_preset.is_some(),
+            offline_mp4: config.format == ExportFormat::Mp4
+                && purpose == VideoEncoderPurpose::OfflineOutput,
             format: config.format,
             loop_images: config.loop_animated_images,
             #[cfg(any(test, feature = "bench-experiments"))]
@@ -1982,9 +1983,9 @@ impl StreamingEncoder {
             ));
         }
         validate_cpu_video_frame(&frame)?;
-        if self.compact_mp4 {
-            // The decoder may pass through the live capture's I/P decisions. Give
-            // the offline encoder its own scene cuts, B-frames and reference structure.
+        if self.offline_mp4 {
+            // A trim may start mid-GOP. AMF and the software encoders treat
+            // decoded picture types as commands, even on a different timeline.
             frame.set_kind(ffmpeg::picture::Type::None);
             unsafe { (*frame.as_mut_ptr()).flags &= !ffmpeg::ffi::AV_FRAME_FLAG_KEY };
         }
@@ -2058,11 +2059,10 @@ impl StreamingEncoder {
     ) -> Result<()> {
         #[cfg(any(test, feature = "bench-experiments"))]
         self.check_injected_failure(GpuFailureStage::Submission)?;
-        frame.set_pts(Some(pts));
-        unsafe {
-            (*frame.as_mut_ptr()).duration = duration;
-            #[cfg(windows)]
-            if self.hardware_frames.is_some() {
+        set_video_frame_timing(frame, pts, duration);
+        #[cfg(windows)]
+        if self.hardware_frames.is_some() {
+            unsafe {
                 (*frame.as_mut_ptr()).color_range = ffmpeg::ffi::AVColorRange::AVCOL_RANGE_MPEG;
                 (*frame.as_mut_ptr()).colorspace = ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709;
                 (*frame.as_mut_ptr()).color_primaries =
@@ -2645,7 +2645,7 @@ impl StreamingEncoder {
                 self.report.timings.cpu_conversions += 1;
             }
         }
-        self.encode_frame.set_pts(Some(pending.pts));
+        set_video_frame_timing(&mut self.encode_frame, pending.pts, duration);
         #[cfg(feature = "bench-timing")]
         {
             self.report.timings.encoded_pts.push(pending.pts);
@@ -2687,6 +2687,12 @@ impl StreamingEncoder {
         self.report.encoded_frames = self.report.encoded_frames.saturating_add(1);
         Ok(())
     }
+}
+
+fn set_video_frame_timing(frame: &mut ffmpeg::frame::Video, pts: i64, duration: i64) {
+    frame.set_pts(Some(pts));
+    // SAFETY: We own the frame header. Both values are in encoder time-base ticks.
+    unsafe { (*frame.as_mut_ptr()).duration = duration };
 }
 
 fn video_mux_failure_message(
@@ -4627,45 +4633,66 @@ mod tests {
         encoder.finish().unwrap();
     }
 
+    fn assert_mp4_timeline(path: &Path, fps: i32, expected: &[i64], end: i64) {
+        let mut input = ffmpeg::format::input(&path).unwrap();
+        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        let index = stream.index();
+        let base = stream.time_base();
+        assert_eq!(stream.duration().rescale(base, (1, fps)), end);
+        let mut last_dts = None;
+        let mut timestamps = Vec::new();
+        for (_, packet) in input.packets().filter(|(s, _)| s.index() == index) {
+            let (pts, dts) = (packet.pts().unwrap(), packet.dts().unwrap());
+            assert!(dts <= pts && last_dts.is_none_or(|last| last < dts));
+            last_dts = Some(dts);
+            timestamps.push(pts.rescale(base, (1, fps)));
+        }
+        timestamps.sort_unstable();
+        assert_eq!(timestamps, expected);
+    }
+
     #[test]
     #[ignore = "requires an available native H.264 encoder"]
     fn offline_hardware_sparse_frames_preserve_timestamps_and_endpoint() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("offline-hardware-sparse.mp4");
-        let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
-        config.width = 640;
-        config.height = 360;
-        config.fps = 30;
-        config.prefer_hardware_h264 = true;
-        config.execution_mode = ExportExecutionMode::HardwarePreferred;
-        let mut encoder = StreamingEncoder::builder(config)
-            .offline_output()
-            .create()
-            .unwrap();
-        assert!(encoder.opened_video_encoder().1, "native encoder required");
-        for (index, pts) in [0, 7, 30, 45, 90].into_iter().enumerate() {
-            encoder
-                .push_rgba_frame_at_pts(
-                    pts,
-                    &[40 + index as u8 * 40, 80, 120, 255].repeat(640 * 360),
-                )
+        let timestamps = [0, 7, 30, 45, 90, 91, 92, 93];
+        for budgeted in [false, true] {
+            let path = directory
+                .path()
+                .join(format!("offline-hardware-{budgeted}.mp4"));
+            let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
+            config.width = 640;
+            config.height = 360;
+            config.fps = 30;
+            config.prefer_hardware_h264 = true;
+            config.execution_mode = ExportExecutionMode::HardwareOnly;
+            let mut encoder = StreamingEncoder::builder(config)
+                .offline_output_with_preset(budgeted.then_some(VideoEncodingSpeed::Placebo))
+                .source_encoding(budgeted.then_some(SourceVideoEncoding {
+                    preferred_encoder: None,
+                    target_rate: Some(2_000_000),
+                    srgb: false,
+                    display_matrix: None,
+                }))
+                .create()
                 .unwrap();
+            assert!(encoder.opened_video_encoder().1, "native encoder required");
+            for (index, &pts) in timestamps.iter().enumerate() {
+                encoder
+                    .push_rgba_frame_at_pts(
+                        pts as u64,
+                        &[40 + index as u8 * 20, 80, 120, 255].repeat(640 * 360),
+                    )
+                    .unwrap();
+            }
+            let report = encoder.finish_at_pts(120).unwrap();
+            assert_eq!(report.encoded_frames, timestamps.len() as u64);
+            assert_eq!(
+                decoded_video_frame_count(&path),
+                (timestamps.len(), 640, 360)
+            );
+            assert_mp4_timeline(&path, 30, &timestamps, 120);
         }
-        let report = encoder.finish_at_pts(120).unwrap();
-        assert_eq!(report.encoded_frames, 5);
-        assert_eq!(decoded_video_frame_count(&path), (5, 640, 360));
-        let mut input = ffmpeg::format::input(&path).unwrap();
-        let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
-        let index = stream.index();
-        let time_base = stream.time_base();
-        assert_eq!(stream.duration().rescale(time_base, (1, 30)), 120);
-        let mut timestamps: Vec<_> = input
-            .packets()
-            .filter(|(stream, _)| stream.index() == index)
-            .map(|(_, packet)| packet.pts().unwrap().rescale(time_base, (1, 30)))
-            .collect();
-        timestamps.sort_unstable();
-        assert_eq!(timestamps, [0, 7, 30, 45, 90]);
     }
 
     #[test]
@@ -4878,6 +4905,68 @@ mod tests {
                 assert_eq!(encoder.admitted_frames, 0);
                 assert!(encoder.pending.is_none());
             }
+        }
+    }
+
+    #[test]
+    fn mp4_submits_the_entire_hold_to_the_codec_before_muxing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("holds.mp4");
+        let mut encoder = StreamingEncoder::builder(encoder_config(path, ExportFormat::Mp4))
+            .offline_output()
+            .create()
+            .unwrap();
+        encoder.set_frame_reuse(VideoFrameReuse::Coalesce);
+        let pixels = [80; 16 * 16 * 4];
+        encoder.push_rgba_frame_at_pts(0, &pixels).unwrap();
+        encoder.push_rgba_frame_at_pts(45, &pixels).unwrap();
+        encoder
+            .push_rgba_frame_at_pts(90, &[100; 16 * 16 * 4])
+            .unwrap();
+        assert_eq!(encoder.encode_frame.packet().duration, 90);
+
+        // Inspect the native packet before VideoPacketDurations can restore its
+        // duration. The same FFmpeg flag controls Media Foundation sample lengths.
+        let codec = encoder.encoder.ffmpeg_mut().unwrap();
+        codec.send_eof().unwrap();
+        let mut packet = ffmpeg::Packet::empty();
+        codec.receive_packet(&mut packet).unwrap();
+        assert_eq!((packet.pts(), packet.duration()), (Some(0), 90));
+    }
+
+    #[test]
+    fn offline_mp4_does_not_force_the_source_picture_order_on_the_encoder() {
+        let directory = tempfile::tempdir().unwrap();
+        for preset in [None, Some(VideoEncodingSpeed::Medium)] {
+            let path = directory.path().join(format!("prepared-{preset:?}.mp4"));
+            let mut encoder =
+                StreamingEncoder::builder(encoder_config(path.clone(), ExportFormat::Mp4))
+                    .offline_output_with_preset(preset)
+                    .create()
+                    .unwrap();
+            let mut frame = ffmpeg::frame::Video::new(encoder.input_pixel_format(), 16, 16);
+            for plane in 0..frame.planes() {
+                frame.data_mut(plane).fill(128);
+            }
+            // A trim can begin on a B picture. These fields describe the old GOP.
+            use ffmpeg::picture::Type;
+            for (pts, kind) in [(0, Type::B), (1, Type::P), (300, Type::B), (301, Type::I)] {
+                frame.set_kind(kind);
+                if kind == Type::I {
+                    unsafe { (*frame.as_mut_ptr()).flags |= ffmpeg::ffi::AV_FRAME_FLAG_KEY };
+                }
+                encoder
+                    .push_prepared_video_frame_ref_at_pts(pts, &frame)
+                    .unwrap();
+                let retained = encoder.pending.as_ref().unwrap().gpu.as_ref().unwrap();
+                assert_eq!(retained.kind(), Type::None);
+                assert!(!retained.is_key());
+                assert_eq!(frame.kind(), kind);
+                assert_eq!(frame.is_key(), kind == Type::I);
+            }
+            encoder.finish_at_pts(330).unwrap();
+            assert_eq!(decoded_video_frame_count(&path).0, 4);
+            assert_mp4_timeline(&path, 10, &[0, 1, 300, 301], 330);
         }
     }
 
@@ -5682,9 +5771,8 @@ mod tests {
     #[test]
     #[ignore = "requires a native HEVC hardware encoder; no screen capture or desktop required"]
     fn hevc_hardware_live_and_offline_sparse_round_trip() {
-        use ffmpeg::Rescale;
         for offline in [false, true] {
-            for frames in [1, 5] {
+            for timestamps in [&[0][..], &[0, 7, 14, 21, 28], &[0, 1, 2, 45, 46, 47]] {
                 let directory = tempfile::tempdir().unwrap();
                 let path = directory.path().join("hevc-hardware.mp4");
                 let mut config = encoder_config(path.clone(), ExportFormat::Mp4);
@@ -5707,10 +5795,10 @@ mod tests {
                 .create()
                 .unwrap();
                 assert!(encoder.opened_video_encoder().1);
-                for index in 0..frames {
+                for (index, &pts) in timestamps.iter().enumerate() {
                     encoder
                         .push_rgba_frame_at_pts(
-                            index * 7,
+                            pts as u64,
                             &[40 + index as u8 * 30, 80, 120, 255].repeat(640 * 360),
                         )
                         .unwrap();
@@ -5719,25 +5807,15 @@ mod tests {
                 assert!(report.used_hardware_video_encoder && !report.hardware_fallback);
                 assert_eq!(
                     decoded_video_frame_count(&path),
-                    (frames as usize, 640, 360)
+                    (timestamps.len(), 640, 360)
                 );
-                let mut media = ffmpeg::format::input(&path).unwrap();
+                assert_mp4_timeline(&path, 30, timestamps, 60);
+                let media = ffmpeg::format::input(&path).unwrap();
                 let stream = media.streams().best(ffmpeg::media::Type::Video).unwrap();
                 assert_eq!(stream.parameters().id(), ffmpeg::codec::Id::HEVC);
                 assert_eq!(
                     unsafe { (*stream.parameters().as_ptr()).codec_tag },
                     u32::from_le_bytes(*b"hvc1")
-                );
-                let base = stream.time_base();
-                assert_eq!(stream.duration().rescale(base, (1, 30)), 60);
-                let mut timestamps: Vec<_> = media
-                    .packets()
-                    .map(|(_, packet)| packet.pts().unwrap().rescale(base, (1, 30)))
-                    .collect();
-                timestamps.sort_unstable();
-                assert_eq!(
-                    timestamps,
-                    (0..frames).map(|i| (i * 7) as i64).collect::<Vec<_>>()
                 );
             }
         }
