@@ -133,6 +133,9 @@ HDR10 uses BT.2020/PQ P010 directly.
 Rust callers using `StreamingEncoder` directly should replace
 `.native_input(PixelFormat::Bgra8)` with `.native_input(PixelFormat::Nv12)`
 and submit the result of `Nv12Writer::convert`. The live pool holds four surfaces.
+For native input, live output uses VideoToolbox's speed versus quality hint.
+Buffered compression presets can hold all four surfaces while waiting for
+future frames. CPU input and offline exports retain full preset selection.
 On `MacError::Timeout`, poll the encoder and retry the latest image without
 committing a frame. Buffered offline encoding can retain more surfaces than the
 pool allows, so the builder rejects native offline input. Use `.srgb_input()`

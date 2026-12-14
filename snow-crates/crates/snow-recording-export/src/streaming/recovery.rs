@@ -638,6 +638,7 @@ pub(crate) fn remux(
     for key in [
         crate::presets::METADATA_KEY,
         crate::presets::EXPORT_PRESET_KEY,
+        crate::presets::EXPORT_BASE_KEY,
     ] {
         if let Some(value) = inputs[0].metadata().get(key) {
             metadata.set(key, value);

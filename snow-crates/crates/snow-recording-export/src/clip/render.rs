@@ -4,7 +4,7 @@ use super::{
     ClipExportArtifact, ClipExportOutcome, ClipExportPlan, VideoReader, check_cancel, media_error,
 };
 use crate::error::{RecordingExportError as Error, Result};
-use crate::presets::{AppliedPreset, SourceVideoEncoding};
+use crate::presets::{AppliedPreset, RatePolicy, SourceVideoEncoding};
 use crate::{
     ExportResult, ExportRuntimeReport, ExportStage, StreamingEncoder, StreamingEncoderConfig,
     StreamingEncoderReport,
@@ -22,6 +22,7 @@ struct OriginalVideoTiming {
     start: i64,
     end: i64,
     last_pts: i64,
+    pictures: i64,
     time_base: ffmpeg::Rational,
 }
 
@@ -34,7 +35,8 @@ impl OriginalVideoTiming {
             .ok_or_else(|| media_error("missing upgraded video track"))?;
         let start = stream.start_time();
         let time_base = stream.time_base();
-        Ok(start.rescale(time_base, self.time_base) == self.start
+        Ok(stream.frames() == self.pictures
+            && start.rescale(time_base, self.time_base) == self.start
             && start
                 .checked_add(stream.duration())
                 .is_some_and(|end| end.rescale(time_base, self.time_base) == self.end))
@@ -179,7 +181,8 @@ impl ClipExportPlan {
         }))
     }
 
-    /// Replace the capture only when the finalized, timeline-checked file is smaller.
+    /// Re-encode at the capture's configured quality and replace it only when
+    /// the finalized, timeline-checked file is smaller.
     /// The published recording remains playable through cancellation and retry.
     pub fn upgrade_original(
         &self,
@@ -264,61 +267,41 @@ impl ClipExportPlan {
             video.prefer_hardware_h264 = false;
             video.execution_mode = crate::ExportExecutionMode::SoftwareOnly;
         }
-        let mut encoding = original.encoding(&video, original.bit_rate);
-        let search = original.searches_rates(preset, self.source.hdr);
-        let rates = super::compact::candidate_rates(encoding.target_rate, search);
-        let encode_share = if search { 0.8 } else { 1.0 };
-        for (attempt, &rate) in rates.iter().enumerate() {
-            check_cancel(token)?;
-            self.source.open_verified_capture()?;
-            let staging = crate::streaming::ClipStaging::create(destination_parent(&destination))?;
-            video.output_path = staging.path().join("video.mp4");
-            encoding.target_rate = rate;
-            let mut report =
-                |fraction: f32| progress(95.0 * (attempt as f32 + fraction) / rates.len() as f32);
-            let encoded =
-                self.export_original_video(&video, &encoding, preset, token, |done, total| {
-                    report(encode_share * done as f32 / total.max(1) as f32)
-                });
-            let (timing, applied) = match encoded {
-                Err(Error::Encode(_)) if attempt + 1 < rates.len() => continue,
-                result => result?,
-            };
-            self.source.open_verified_capture()?;
-            // Discard a failed trial before copying any audio into it.
-            if search
-                && !super::compact::meets_quality(
-                    &self.source,
-                    &video.output_path,
-                    token,
-                    |fraction| report(encode_share + (1.0 - encode_share) * fraction),
-                )?
-            {
-                continue;
-            }
-            let audio = (!self.config.audio.is_empty()).then_some(self.source.path.as_path());
-            let ready = timing.restore_movie_clock(&video.output_path, audio, token)?;
-            if ready.metadata()?.len() >= self.source.open_verified_capture()?.metadata()?.len() {
-                continue;
-            }
-            let ready = tempfile::TempPath::try_from_path(ready)?;
-            token
-                .commit(|| -> Result<()> {
-                    self.source.open_verified_capture()?;
-                    publish_clip(ready, &destination, replace)
-                })
-                .map_err(|_| Error::ExportCanceled)??;
-            return Ok(self.written(applied));
-        }
-        check_cancel(token)?;
         self.source.open_verified_capture()?;
-        Ok(ClipExportOutcome::ReusedSource)
+        let staging = crate::streaming::ClipStaging::create(destination_parent(&destination))?;
+        video.output_path = staging.path().join("video.mp4");
+        // Replacing the only copy must not lower the quality slider or force a
+        // smaller bitrate. Let the encoder save space through prediction alone.
+        let encoding = if destination == self.source.path {
+            original.encoding(RatePolicy::CaptureQuality)
+        } else {
+            original.compact_encoding(&video, original.bit_rate)
+        };
+        let (timing, applied) =
+            self.export_original_video(&video, encoding, preset, token, |done, total| {
+                progress(95.0 * done as f32 / total.max(1) as f32)
+            })?;
+        self.source.open_verified_capture()?;
+        let audio = (!self.config.audio.is_empty()).then_some(self.source.path.as_path());
+        let ready = timing.restore_movie_clock(&video.output_path, audio, token)?;
+        if ready.metadata()?.len() >= self.source.open_verified_capture()?.metadata()?.len() {
+            check_cancel(token)?;
+            return Ok(ClipExportOutcome::ReusedSource);
+        }
+        let ready = tempfile::TempPath::try_from_path(ready)?;
+        token
+            .commit(|| -> Result<()> {
+                self.source.open_verified_capture()?;
+                publish_clip(ready, &destination, replace)
+            })
+            .map_err(|_| Error::ExportCanceled)??;
+        Ok(self.written(applied))
     }
 
     fn export_original_video(
         &self,
         config: &StreamingEncoderConfig,
-        encoding: &SourceVideoEncoding,
+        encoding: SourceVideoEncoding,
         preset: VideoEncodingSpeed,
         token: &CancellationToken,
         mut progress: impl FnMut(u64, u64),
@@ -337,7 +320,7 @@ impl ClipExportPlan {
             .stream(reader.stream)
             .ok_or_else(|| media_error("missing original video track"))?;
         let mut encoder =
-            self.open_clip_encoder(config, Some(preset), Some(encoding.clone()), hdr_output)?;
+            self.open_clip_encoder(config, Some(preset), Some(encoding), hdr_output)?;
         let applied = encoder.applied_preset.clone();
         let workers = crate::frame_converter::offline_conversion_threads(config, hdr_output, cores);
         if workers > 1 {
@@ -345,6 +328,7 @@ impl ClipExportPlan {
         }
 
         let time_base = stream.time_base();
+        let expected_pictures = stream.frames();
         let start = stream.start_time();
         let duration = stream.duration();
         let end = start
@@ -369,6 +353,7 @@ impl ClipExportPlan {
             ffmpeg::frame::Video::new(encoder.input_pixel_format(), config.width, config.height)
         });
         let mut last_slot = None;
+        let mut pictures = 0;
         while let Some(timestamp) = reader.read_next(token)? {
             let relative = timestamp
                 .checked_sub(start)
@@ -405,9 +390,15 @@ impl ClipExportPlan {
                 pixels = encoder.push_raster_rgba_frame_at_pts(slot as u64, pixels)?;
             }
             last_slot = Some(slot);
+            pictures += 1;
             progress((slot as u64 + 1).min(total), total);
         }
         let last_slot = last_slot.ok_or_else(|| media_error("recording has no decoded frames"))?;
+        if expected_pictures > 0 && pictures != expected_pictures {
+            return Err(media_error(
+                "decoded picture count differs from the original MP4",
+            ));
+        }
         encoder.finish_at_duration_us_with_end_pts_cancelable(
             duration_us,
             total.max(last_slot as u64 + 1),
@@ -418,6 +409,7 @@ impl ClipExportPlan {
                 start,
                 end,
                 last_pts: start + last_slot.rescale(frame_clock, time_base),
+                pictures,
                 time_base,
             },
             applied,

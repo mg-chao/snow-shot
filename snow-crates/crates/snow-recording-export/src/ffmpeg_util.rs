@@ -293,16 +293,17 @@ impl VideoPacketDurations {
         self.pending.len()
     }
 
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.pending.is_empty()
     }
 
-    pub(crate) fn apply(&mut self, packet: &mut ffmpeg::Packet, draining: bool) {
+    /// Returns whether this packet has the PTS of a previously submitted picture.
+    pub(crate) fn apply(&mut self, packet: &mut ffmpeg::Packet, draining: bool) -> bool {
         let index = packet.pts().map_or(Some(0), |pts| {
             self.pending.iter().position(|(at, _)| *at == pts)
         });
-        if let Some((_, duration)) = index.and_then(|index| self.pending.remove(index)) {
+        let picture = index.and_then(|index| self.pending.remove(index));
+        if let Some((_, duration)) = picture {
             packet.set_duration(duration);
         }
         if let Some(dts) = packet.dts() {
@@ -327,6 +328,7 @@ impl VideoPacketDurations {
                 .saturating_sub(dts);
             packet.set_duration(packet.duration().max(tail));
         }
+        picture.is_some() && packet.pts().is_some()
     }
 }
 
