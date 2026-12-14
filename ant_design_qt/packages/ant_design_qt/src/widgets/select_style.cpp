@@ -398,29 +398,18 @@ SelectVisualStyle resolveSelectVisualStyle(const SelectStyleInput& input,
   }
 
   if (input.disabled) {
+    // Ant Design applies the disabled background directly to the root in every variant.
+    style.selectorBg = style.disabledBg;
+    style.selectorHoverBg = style.disabledBg;
+    style.selectorActiveBg = style.disabledBg;
     if (input.variant == AdSelect::Variant::Borderless) {
-      style.selectorBg = transparent;
-      style.selectorHoverBg = transparent;
-      style.selectorActiveBg = transparent;
       style.selectorBorderColor = transparent;
-      style.selectorHoverBorderColor = transparent;
-      style.selectorActiveBorderColor = transparent;
-      style.selectorFocusOutlineColor = transparent;
-    } else {
-      style.selectorBg = style.disabledBg;
-      style.selectorHoverBg = style.disabledBg;
-      style.selectorActiveBg = style.disabledBg;
-      if (input.variant == AdSelect::Variant::Underlined) {
-        // Match Ant Design: underlined has no dedicated disabled border token.
-        style.selectorHoverBorderColor = style.selectorBorderColor;
-        style.selectorActiveBorderColor = style.selectorBorderColor;
-      } else {
-        style.selectorBorderColor = style.disabledBorderColor;
-        style.selectorHoverBorderColor = style.disabledBorderColor;
-        style.selectorActiveBorderColor = style.disabledBorderColor;
-      }
-      style.selectorFocusOutlineColor = transparent;
+    } else if (input.variant != AdSelect::Variant::Underlined) {
+      style.selectorBorderColor = style.disabledBorderColor;
     }
+    style.selectorHoverBorderColor = style.selectorBorderColor;
+    style.selectorActiveBorderColor = style.selectorBorderColor;
+    style.selectorFocusOutlineColor = transparent;
     style.selectorTextColor = style.disabledTextColor;
     style.placeholderColor = style.disabledTextColor;
     style.optionTextColor = style.disabledTextColor;

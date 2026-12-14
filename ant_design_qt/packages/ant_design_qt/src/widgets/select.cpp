@@ -802,9 +802,10 @@ class FlatIconToolButton final : public QToolButton {
                          (height() - targetIconSize.height()) / 2, targetIconSize.width(),
                          targetIconSize.height());
 
+    // Select already colors the pixmap for its state. Qt's disabled mode would tint it again.
     const QIcon::Mode iconMode =
         !isEnabled()
-            ? QIcon::Disabled
+            ? QIcon::Normal
             : (isDown() ? QIcon::Selected : (underMouse() ? QIcon::Active : QIcon::Normal));
     const QIcon::State iconState = isChecked() ? QIcon::On : QIcon::Off;
     if (!icon().isNull() && iconRect.isValid()) {
