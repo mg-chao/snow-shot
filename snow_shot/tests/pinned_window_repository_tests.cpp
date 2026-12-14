@@ -2904,6 +2904,7 @@ void managementDiskQuotaAndRestorationProtection() {
     policy.keepPermanently = true;
     policy.maxDiskMiB = 128;
     require(repository.setPolicy(policy).success && repository.markClosed(closed.id).success &&
+                repository.setRecordsHidden({active.id}, true).success &&
                 repository.flush().success,
             "persist quota fixture");
     for (const auto& id : {active.id, closed.id}) {
@@ -2920,9 +2921,10 @@ void managementDiskQuotaAndRestorationProtection() {
     require(repository.setPolicy(policy).success && repository.summaries().size() == 2,
             "quota must protect an in-flight restoration");
     repository.cancelRestore(closed.id);
-    require(repository.enforcePolicy().success && repository.summaries().size() == 1 &&
-                repository.summaries().front().id == active.id,
-            "quota removes closed bytes and never active pins");
+    require(repository.enforcePolicy().success, "apply disk quota after restore cancellation");
+    const auto survivor = repository.summary(active.id);
+    require(!repository.summary(closed.id) && survivor && !survivor->ignored && survivor->hidden,
+            "disk quota removes closed pins without revealing hidden pins");
 }
 
 void membershipAndPreviewRevisionsTrackOnlyTheirSources() {
@@ -2973,16 +2975,34 @@ void deferredPolicyEnforcementRunsOnlyWhenRequested() {
         recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces), patternedImage({2, 2}, 1));
     auto second =
         recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces), patternedImage({2, 2}, 2));
+    const auto peer =
+        recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces), patternedImage({2, 2}, 3));
+    const QString pending = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    repository.reserveCreation(pending);
     require(repository.upsert(first).success && repository.upsert(second).success &&
+                repository.upsert(peer).success &&
                 repository.markClosedDeferred(first.id).success &&
-                repository.markClosedDeferred(second.id).success,
-            "seed closed pins without a synchronous sweep");
+                repository.markClosedDeferred(second.id).success &&
+                repository.setRecordsHidden({peer.id, pending}, true).success,
+            "seed closed history alongside hidden persisted and pending pins");
+    const auto visibility = repository.visibilityRevision();
     auto policy = repository.policy();
     policy.maxEntries = 1;
-    require(repository.setPolicy(policy, false).success && repository.summaries().size() == 2,
+    require(repository.setPolicy(policy, false).success && repository.summary(first.id),
             "deferred policy update leaves cleanup to the maintenance worker");
-    require(repository.enforcePolicy().success && repository.summaries().size() == 1,
-            "maintenance applies the deferred policy");
+    require(repository.enforcePolicy().success && !repository.summary(first.id) &&
+                repository.summary(second.id),
+            "maintenance removes only the oldest closed pin");
+    const auto saved = repository.summary(peer.id);
+    const auto reserved = repository.summary(pending);
+    require(saved && saved->hidden && !saved->ignored && reserved && reserved->hidden &&
+                !reserved->ignored && repository.visibilityRevision() == visibility,
+            "count quota preserves hidden pins without publishing a visibility change");
+    require(repository.flush().success, "flush the pruned history");
+    storage::PinnedWindowRepository reloaded(directory.path(), false);
+    const auto restored = reloaded.summary(peer.id);
+    require(!reloaded.summary(first.id) && restored && restored->hidden,
+            "the removal and surviving hidden state persist together");
 }
 
 void managementPolicySizeCacheTracksPayloadCommits() {
@@ -3904,32 +3924,23 @@ void closeHiddenRecordsTogether() {
             "a canceled history restore invalidates the recorded close target");
 }
 
-void closeRestoreAndRetentionRevealHiddenSiblings() {
-    for (int operation = 0; operation < 4; ++operation) {
+void explicitHistoryActionsRevealHiddenSiblings() {
+    for (int operation = 0; operation < 3; ++operation) {
         QTemporaryDir directory;
         storage::PinnedWindowRepository repository(directory.path(), true, 30000);
         auto peer = recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces),
                                  patternedImage({4, 4}, 15));
         auto closed = recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces),
                                    patternedImage({4, 4}, 17));
-        auto otherClosed = recordWithId(QUuid::createUuid().toString(QUuid::WithoutBraces),
-                                        patternedImage({4, 4}, 19));
         require(repository.upsert(peer).success && repository.upsert(closed).success &&
-                    repository.upsert(otherClosed).success &&
                     repository.markClosedDeferred(closed.id).success &&
-                    repository.markClosedDeferred(otherClosed.id).success &&
                     repository.setRecordsHidden({peer.id}, true).success,
-                "seed close and retention visibility fixture");
+                "seed hidden peer and closed history");
         if (operation == 0) {
             require(repository.markRestored(closed.id).success,
                     "closed-to-active restoration succeeds");
         } else if (operation == 1) {
             require(repository.clearClosed().success, "clear closed visibility fixture");
-        } else if (operation == 2) {
-            auto policy = repository.policy();
-            policy.maxEntries = 1;
-            require(repository.setPolicy(policy).success,
-                    "retention removes a closed member of the hidden group");
         } else {
             auto policy = repository.policy();
             policy.enabled = false;
@@ -3939,7 +3950,7 @@ void closeRestoreAndRetentionRevealHiddenSiblings() {
                     "disabled-history Close removes the record");
         }
         require(!repository.loadRecord(peer.id)->hidden && !repository.loadRecord(peer.id)->ignored,
-                "Close, Restore, cleanup and retention reveal active peers without closing them");
+                "Close, Restore and Clear reveal active peers without closing them");
     }
 }
 
@@ -4004,7 +4015,8 @@ int main(int argc, char* argv[]) {
         membershipChangesRevealOnlyAffectedGroups();
         pendingVisibilityDoesNotReplayAfterSourcePersistence();
         closeHiddenRecordsTogether();
-        closeRestoreAndRetentionRevealHiddenSiblings();
+        explicitHistoryActionsRevealHiddenSiblings();
+        deferredPolicyEnforcementRunsOnlyWhenRequested();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--text-type-only"))) {
@@ -4047,7 +4059,7 @@ int main(int argc, char* argv[]) {
     hiddenStatePersistsWithoutClosingOrChangingPayloads();
     membershipChangesRevealOnlyAffectedGroups();
     pendingVisibilityDoesNotReplayAfterSourcePersistence();
-    closeRestoreAndRetentionRevealHiddenSiblings();
+    explicitHistoryActionsRevealHiddenSiblings();
     canceledCreationReleasesLifecycleState();
     managementDiskQuotaAndRestorationProtection();
     membershipAndPreviewRevisionsTrackOnlyTheirSources();

@@ -3693,15 +3693,11 @@ StorageResult PinnedWindowRepository::enforcePolicy(QDateTime now) {
                                                                candidate.fileBytes});
             }
         }
-        qsizetype count = candidates.size();
-        bool changed = false;
-        QSet<QString> affectedGroups;
+        qsizetype remaining = candidates.size();
         const auto removeCandidate = [&](const Candidate& candidate) {
-            affectedGroups.insert(candidate.stored.record.groupId);
             impl->removeRecordLocked(candidate.id);
             bytes -= candidate.bytes;
-            --count;
-            changed = true;
+            --remaining;
         };
         const auto cutoff = now.addDays(-policy.retentionDays);
         // Expiration precedes quotas even when the wall clock moved between closures.
@@ -3710,16 +3706,15 @@ StorageResult PinnedWindowRepository::enforcePolicy(QDateTime now) {
                 removeCandidate(candidate);
         }
         for (const auto& candidate : candidates) {
-            if (count <= policy.maxEntries &&
+            if (remaining <= policy.maxEntries &&
                 bytes <= static_cast<qint64>(policy.maxDiskMiB) * 1024 * 1024)
                 break;
             if (impl->records.contains(candidate.id))
                 removeCandidate(candidate);
         }
-        if (changed) {
-            static_cast<void>(impl->revealHiddenGroupsLocked(affectedGroups));
+        // Pruning closed history changes group totals without changing open pin visibility.
+        if (remaining < candidates.size())
             impl->markDirtyLocked(true);
-        }
         return StorageResult::ok();
     }
 }
