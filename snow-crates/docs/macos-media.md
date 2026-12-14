@@ -20,8 +20,8 @@ are listed below rather than implied by a successful compilation.
   Snapshots use `SCScreenshotManager` sample buffers; continuous sources use
   persistent `SCStream` instances.
 - `snow-recording-runtime::macos`: fixed-size native direct recording and
-  version-2 editable recording. The native capture surface is composed to BGRA or
-  P010 and submitted to FFmpeg VideoToolbox without mapping capture pixels.
+  version-2 editable recording. The recording worker submits completed NV12
+  or P010 surfaces to FFmpeg VideoToolbox without mapping capture pixels.
 - `snow-recording-export`: encoding, muxing, editable transcoding and export.
 - `snow-capture-c`: capture-only static library, independently buildable without
   FFmpeg. `snow-recording-c`: recording/export static library. Windows C callers
@@ -120,6 +120,26 @@ remain incomplete. Hosts must not yet treat timeout values as strict real-time
 upper bounds for every call.
 
 ## Recording and export
+
+For hardware MP4 recording, the worker composites SDR in sRGB BGRA and uses
+`snow_macos::compositor::Nv12Writer` to convert each changed frame on Metal.
+Full-size recordings without overlays skip the blend and still use this conversion.
+The output is limited-range BT.709 NV12 with sRGB transfer and left-sited chroma.
+The horizontal filter weights adjacent columns 1, 2, 1 around each even column,
+replicating the left edge. It averages the two rows vertically. Software and
+deferred MP4 conversion of sRGB recordings use the same filter and color tags.
+HDR10 uses BT.2020/PQ P010 directly.
+
+Rust callers using `StreamingEncoder` directly should replace
+`.native_input(PixelFormat::Bgra8)` with `.native_input(PixelFormat::Nv12)`
+and submit the result of `Nv12Writer::convert`. The live pool holds four surfaces.
+For native input, live output uses VideoToolbox's speed versus quality hint.
+Buffered compression presets can hold all four surfaces while waiting for
+future frames. CPU input and offline exports retain full preset selection.
+On `MacError::Timeout`, poll the encoder and retry the latest image without
+committing a frame. Buffered offline encoding can retain more surfaces than the
+pool allows, so the builder rejects native offline input. Use `.srgb_input()`
+and RGBA pixels for offline SDR. This still supports VideoToolbox encoding.
 
 `NativeRecordingSession` writes only the requested media output (MP4, AVI, GIF,
 APNG or WebP). Color, cursor mode, geometry/destination changes and timeline

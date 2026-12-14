@@ -2,7 +2,7 @@
 use super::RgbaOverlay;
 use snow_media::geometry::{PixelRect, PixelSize};
 
-const MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ITEMS: usize = 64;
 
 #[derive(Default)]

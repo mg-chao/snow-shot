@@ -1,8 +1,33 @@
-//! Explicit HDR10 → SDR conversion. PQ is absolute luminance in nits.
+//! Recording color conversion for sRGB desktops and HDR10 video.
+//! PQ is absolute luminance in nits.
 //! The SDR rendering uses a luminance-preserving Reinhard shoulder with 203-nit
 //! reference white and 1000-nit display peak, then clips the BT.709 gamut and
 //! applies the sRGB OETF. This is a rendering policy, not a metadata relabel.
 use std::sync::OnceLock;
+
+/// Limited-range BT.709 Cb/Cr in 8-bit code units at an even column of two
+/// nonlinear sRGB RGBA8 rows. Mirrors recording_color.hlsl and nv12.metal.
+/// Replicate the first column when the left tap lies outside the image.
+///
+/// # Panics
+/// Both rows must contain complete pixels through column `x + 1`.
+pub fn left_sited_chroma(rows: [&[u8]; 2], x: usize) -> [f32; 2] {
+    let [r, g, b] = [0, 1, 2].map(|c| {
+        let sum: u32 = rows
+            .iter()
+            .map(|row| {
+                let sample = |col: usize| u32::from(row[col * 4 + c]);
+                sample(x.saturating_sub(1)) + 2 * sample(x) + sample(x + 1)
+            })
+            .sum();
+        sum as f32 / (8.0 * 255.0)
+    });
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    [
+        128.0 + 112.0 * (b - y) / (1.0 - 0.0722),
+        128.0 + 112.0 * (r - y) / (1.0 - 0.2126),
+    ]
+}
 
 pub fn pq_to_nits(encoded: f32) -> f32 {
     let p = encoded.clamp(0.0, 1.0).powf(1.0 / 78.84375);
@@ -102,6 +127,26 @@ pub fn tone_map_rgb48_row(source: &[u8], destination: &mut [u8]) -> Result<(), &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn left_sited_chroma_replicates_the_border_and_shares_odd_strokes() {
+        let row = [
+            [0, 0, 255, 255],
+            [255, 0, 0, 255],
+            [255, 0, 0, 255],
+            [0, 0, 255, 255],
+            [255, 0, 0, 255],
+            [255, 0, 0, 255],
+        ]
+        .concat();
+        for (x, expected) in [(0, [206, 148]), (2, [137, 209]), (4, [137, 209])] {
+            assert_eq!(
+                left_sited_chroma([&row, &row], x).map(|c| c.round() as u8),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn hdr_effects_use_linear_light_and_preserve_untouched_highlights() {
         let encode = |nits| ((nits_to_pq(nits) * 65535.0).round() as u16).to_le_bytes();

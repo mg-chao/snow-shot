@@ -2,9 +2,45 @@
 use std::sync::Arc;
 
 use crate::error::{RecordingExportError, Result};
-use crate::{ExportFormat, StreamingEncoderConfig, VideoCodec};
+use crate::{ExportExecutionMode, ExportFormat, StreamingEncoderConfig, VideoCodec};
+use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use snow_memory::RasterBuffer;
+
+const YUV420_FORMATS: [Pixel; 4] = [
+    Pixel::YUV420P,
+    Pixel::NV12,
+    Pixel::YUV420P10LE,
+    Pixel::P010LE,
+];
+
+pub(crate) fn is_supported_yuv420(pixel: Pixel) -> bool {
+    YUV420_FORMATS.contains(&pixel)
+}
+
+pub(crate) fn srgb_pixel_format(
+    codec: ffmpeg::codec::Video,
+    hint: Option<Pixel>,
+    mode: ExportExecutionMode,
+) -> Result<Pixel> {
+    let hint = hint.filter(|&pixel| is_supported_yuv420(pixel));
+    let Some(formats) = codec.formats() else {
+        return Ok(hint.unwrap_or(Pixel::YUV420P));
+    };
+    let mut preferred = YUV420_FORMATS;
+    if mode != ExportExecutionMode::SoftwareOnly {
+        preferred.swap(0, 1);
+    }
+    let available: Vec<_> = formats.collect();
+    hint.into_iter()
+        .chain(preferred)
+        .find(|pixel| available.contains(pixel))
+        .ok_or_else(|| {
+            RecordingExportError::InvalidConfig(
+                "selected video encoder has no compatible sRGB 4:2:0 format".into(),
+            )
+        })
+}
 
 pub(crate) fn offline_conversion_threads(
     config: &StreamingEncoderConfig,
@@ -31,12 +67,54 @@ pub(crate) fn offline_conversion_threads(
     }
 }
 
+/// Read the initialized context's worker setting. Zero/unknown automatic
+/// settings remain unknown instead of being reported as zero active workers.
+///
+/// # Safety
+/// `context` must refer to a live initialized SwsContext for the duration of this call.
+pub(crate) unsafe fn swscale_thread_count(
+    context: *const ffmpeg::ffi::SwsContext,
+) -> Option<usize> {
+    let mut count = 0i64;
+    // SAFETY: the caller keeps the SwsContext alive; FFmpeg only reads options.
+    let code = unsafe {
+        ffmpeg::ffi::av_opt_get_int(
+            context.cast_mut().cast(),
+            c"threads".as_ptr(),
+            0,
+            &mut count,
+        )
+    };
+    if code >= 0 && count > 0 {
+        usize::try_from(count).ok()
+    } else {
+        None
+    }
+}
+
+/// # Safety
+/// `context` is a live, exclusively owned, initialized SwsContext.
+pub(crate) unsafe fn configure_bt709_scaler(context: *mut ffmpeg::ffi::SwsContext) -> Result<()> {
+    let code = unsafe {
+        let matrix = ffmpeg::ffi::sws_getCoefficients(ffmpeg::ffi::SWS_CS_ITU709);
+        ffmpeg::ffi::sws_setColorspaceDetails(context, matrix, 1, matrix, 0, 0, 1 << 16, 1 << 16)
+    };
+    if code < 0 {
+        return Err(RecordingExportError::Encode(format!(
+            "BT.709 conversion setup: {}",
+            ffmpeg::Error::from(code)
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) struct FrameConverter {
     context: *mut ffmpeg::ffi::SwsContext,
     input: ffmpeg::frame::Video,
     width: u32,
     height: u32,
     output_format: ffmpeg::format::Pixel,
+    left_sited: bool,
 }
 
 impl Drop for FrameConverter {
@@ -54,12 +132,12 @@ unsafe extern "C" fn release_raster(opaque: *mut std::ffi::c_void, _: *mut u8) {
 
 impl FrameConverter {
     pub(crate) fn use_bt709(&mut self) -> Result<()> {
-        unsafe { crate::streaming::configure_bt709_scaler(self.context) }
+        unsafe { configure_bt709_scaler(self.context) }
     }
 
     pub(crate) fn thread_count(&self) -> Option<usize> {
         // SAFETY: this converter owns its initialized context.
-        unsafe { crate::streaming::swscale_thread_count(self.context) }
+        unsafe { swscale_thread_count(self.context) }
     }
 
     pub(crate) fn new(
@@ -68,6 +146,33 @@ impl FrameConverter {
         pixel: ffmpeg::format::Pixel,
         threads: u8,
     ) -> Result<Self> {
+        Self::create(width, height, pixel, threads, false)
+    }
+
+    pub(crate) fn srgb(
+        width: u32,
+        height: u32,
+        pixel: ffmpeg::format::Pixel,
+        threads: u8,
+    ) -> Result<Self> {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) || !is_supported_yuv420(pixel) {
+            return Err(RecordingExportError::InvalidConfig(
+                "sRGB recording conversion requires even 4:2:0 video".into(),
+            ));
+        }
+        let mut converter = Self::create(width, height, pixel, threads, true)?;
+        converter.use_bt709()?;
+        Ok(converter)
+    }
+
+    fn create(
+        width: u32,
+        height: u32,
+        pixel: ffmpeg::format::Pixel,
+        threads: u8,
+        left_sited: bool,
+    ) -> Result<Self> {
+        use ffmpeg::software::scaling::Flags;
         if width == 0
             || height == 0
             || width > i32::MAX as u32 / 4
@@ -92,9 +197,20 @@ impl FrameConverter {
                 width,
                 height,
                 output_format: pixel,
+                left_sited,
             };
             let rgba: ffmpeg::ffi::AVPixelFormat = ffmpeg::format::Pixel::RGBA.into();
             let output: ffmpeg::ffi::AVPixelFormat = pixel.into();
+            // Average full-resolution chroma over a two-pixel footprint
+            // centered on the even column, halfway between rows. This gives
+            // horizontal [1 2 1]/4 and vertical [1 1]/2 like the GPU writers.
+            let flags = if left_sited {
+                (*context).dst_h_chr_pos = 0;
+                (*context).dst_v_chr_pos = 128;
+                Flags::AREA | Flags::FULL_CHR_H_INP
+            } else {
+                Flags::BICUBIC
+            };
             for (key, value) in [
                 (c"srcw", i64::from(width)),
                 (c"srch", i64::from(height)),
@@ -102,10 +218,7 @@ impl FrameConverter {
                 (c"dsth", i64::from(height)),
                 (c"src_format", rgba as i64),
                 (c"dst_format", output as i64),
-                (
-                    c"sws_flags",
-                    i64::from(ffmpeg::software::scaling::Flags::BICUBIC.bits()),
-                ),
+                (c"sws_flags", i64::from(flags.bits())),
                 (c"threads", i64::from(threads)),
             ] {
                 let code = ffmpeg::ffi::av_opt_set_int(context.cast(), key.as_ptr(), value, 0);
@@ -181,7 +294,7 @@ impl FrameConverter {
         }
         let owner = Arc::new(pixels);
         self.bind_input(Arc::clone(&owner))?;
-        let converted = scale_frame(self.context, &self.input, output);
+        let converted = self.scale(&self.input, output);
         // SAFETY: the slice workers have joined and the converter owns the frame.
         unsafe { ffmpeg::ffi::av_frame_unref(self.input.as_mut_ptr()) };
         converted?;
@@ -199,35 +312,144 @@ impl FrameConverter {
         input: &ffmpeg::frame::Video,
         output: &mut ffmpeg::frame::Video,
     ) -> Result<()> {
-        scale_frame(self.context, input, output)
+        crate::ffmpeg_util::validate_rgba_frame(input)?;
+        self.scale(input, output)
+    }
+
+    fn scale(&self, input: &ffmpeg::frame::Video, output: &mut ffmpeg::frame::Video) -> Result<()> {
+        let context = self.context;
+        // SAFETY: both frames have refcounted buffers and this context is exclusively owned.
+        // sws_scale_frame joins its workers before returning. frame_end releases any
+        // input retained when sws_frame_start failed partway through initialization.
+        let code = unsafe {
+            let result = ffmpeg::ffi::sws_scale_frame(context, output.as_mut_ptr(), input.as_ptr());
+            ffmpeg::ffi::sws_frame_end(context);
+            result
+        };
+        if code < 0 {
+            return Err(RecordingExportError::Encode(format!(
+                "frame conversion: {}",
+                ffmpeg::Error::from(code)
+            )));
+        }
+        if self.left_sited {
+            correct_border(input, output);
+            crate::hdr::srgb_video_frame(output);
+        }
+        Ok(())
     }
 }
 
-fn scale_frame(
-    context: *mut ffmpeg::ffi::SwsContext,
-    input: &ffmpeg::frame::Video,
-    output: &mut ffmpeg::frame::Video,
-) -> Result<()> {
-    // SAFETY: both frames have refcounted buffers and this context is exclusively owned.
-    // sws_scale_frame joins its workers before returning. frame_end releases any
-    // input retained when sws_frame_start failed partway through initialization.
-    let code = unsafe {
-        let result = ffmpeg::ffi::sws_scale_frame(context, output.as_mut_ptr(), input.as_ptr());
-        ffmpeg::ffi::sws_frame_end(context);
-        result
-    };
-    if code < 0 {
-        return Err(RecordingExportError::Encode(format!(
-            "frame conversion: {}",
-            ffmpeg::Error::from(code)
-        )));
+// swscale renormalizes the truncated first footprint instead of replicating
+// column zero. Extremely small images also truncate the interior filter.
+// Leave the vectorized, threaded converter responsible for all other samples.
+fn correct_border(input: &ffmpeg::frame::Video, output: &mut ffmpeg::frame::Video) {
+    use ffmpeg::format::Pixel;
+    let width = input.width() as usize;
+    let height = input.height() as usize;
+    let columns = if width < 6 || height < 4 { width } else { 2 };
+    let stride = input.stride(0);
+    for (y, rows) in input.data(0).chunks_exact(2 * stride).enumerate() {
+        let (a, b) = rows.split_at(stride);
+        for x in (0..columns).step_by(2) {
+            let chroma = snow_media::color::left_sited_chroma([a, b], x);
+            for (c, sample) in chroma.into_iter().enumerate() {
+                let (plane, index) = match output.format() {
+                    Pixel::NV12 | Pixel::P010LE => (1, x + c),
+                    _ => (1 + c, x / 2),
+                };
+                let row = y * output.stride(plane);
+                match output.format() {
+                    Pixel::YUV420P10LE | Pixel::P010LE => {
+                        let shift = if output.format() == Pixel::P010LE {
+                            6
+                        } else {
+                            0
+                        };
+                        let value = ((sample * 4.0).round() as u16) << shift;
+                        let at = row + index * 2;
+                        output.data_mut(plane)[at..at + 2].copy_from_slice(&value.to_le_bytes());
+                    }
+                    _ => output.data_mut(plane)[row + index] = sample.round() as u8,
+                }
+            }
+        }
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn srgb_matches_reference_chroma_across_odd_strokes_edges_and_strides() {
+        use ffmpeg::format::Pixel;
+        for (w, h) in [
+            (2, 2),
+            (4, 6),
+            (6, 4),
+            (8, 2),
+            (10, 10),
+            (30, 6),
+            (318, 190),
+            (640, 360),
+        ] {
+            let mut input = ffmpeg::frame::Video::new(Pixel::RGBA, w, h);
+            let stride = input.stride(0);
+            let mut seed = 7u32;
+            for row in input.data_mut(0).chunks_exact_mut(stride) {
+                for pixel in row[..w as usize * 4].chunks_exact_mut(4) {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    pixel.copy_from_slice(&seed.to_le_bytes());
+                    pixel[3] = 255;
+                }
+            }
+            for format in [
+                Pixel::YUV420P,
+                Pixel::NV12,
+                Pixel::YUV420P10LE,
+                Pixel::P010LE,
+            ] {
+                for threads in [1, 2, 4] {
+                    let mut converter = FrameConverter::srgb(w, h, format, threads).unwrap();
+                    let mut output = ffmpeg::frame::Video::new(format, w, h);
+                    converter.convert_frame(&input, &mut output).unwrap();
+                    assert_eq!(output.chroma_location(), ffmpeg::chroma::Location::Left);
+                    let rows = input.data(0).chunks_exact(stride).collect::<Vec<_>>();
+                    for y in (0..h as usize).step_by(2) {
+                        for x in (0..w as usize).step_by(2) {
+                            let expected =
+                                snow_media::color::left_sited_chroma([rows[y], rows[y + 1]], x);
+                            for (c, expected) in expected.into_iter().enumerate() {
+                                let (p, col) = match format {
+                                    Pixel::NV12 | Pixel::P010LE => (1, x + c),
+                                    _ => (c + 1, x / 2),
+                                };
+                                let row = &output.data(p)[y / 2 * output.stride(p)..];
+                                let value = match format {
+                                    Pixel::P010LE | Pixel::YUV420P10LE => {
+                                        let word =
+                                            u16::from_le_bytes([row[col * 2], row[col * 2 + 1]]);
+                                        let code = if format == Pixel::P010LE {
+                                            word >> 6
+                                        } else {
+                                            word
+                                        };
+                                        f32::from(code) / 4.0
+                                    }
+                                    _ => f32::from(row[col]),
+                                };
+                                assert!(
+                                    (value - expected).abs() <= 1.0,
+                                    "{w}x{h} {format:?} workers={threads} ({x},{y}) channel={c}: {value} vs {expected}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     fn pixels(width: usize, height: usize) -> RasterBuffer {
         let mut pixels = RasterBuffer::from(vec![123; width * height * 4]);

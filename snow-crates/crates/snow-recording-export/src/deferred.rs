@@ -25,6 +25,7 @@ use snow_recording_model::{
 };
 
 use crate::clip::{ClipExportOptions, ClipExportPlan, ClipExportPreset, ClipSource, ClipVolume};
+use crate::decoder::SdrToRgba;
 use crate::error::Result;
 use crate::presets::AppliedPreset;
 use crate::{
@@ -516,13 +517,11 @@ pub(crate) fn render_planned_video(
     {
         encoder_config.encode_threads = threads;
     }
-    let mut builder =
-        StreamingEncoder::builder(encoder_config).offline_output_with_preset(plan.render_preset());
+    let mut builder = StreamingEncoder::builder(encoder_config)
+        .offline_output_with_preset(plan.render_preset())
+        .bundle_input(footer.manifest.media.color);
     if let Some(threads) = software_threads {
         builder = builder.software_fallback_threads(threads);
-    }
-    if output_hdr {
-        builder = builder.hdr10_cpu_input();
     }
     let mut encoder = builder.create()?;
     encoder.configure_conversion_threads(deferred_conversion_threads(
@@ -959,49 +958,12 @@ fn blend_hdr_tiles(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct DecodedSdrColors {
-    matrix: i32,
-    full_range: bool,
-}
-impl DecodedSdrColors {
-    fn from_frame(frame: &ffmpeg::frame::Video) -> Self {
-        let matrix = match frame.color_space() as i32 {
-            // App-owned SDR recordings use BT.709. Untagged legacy sources
-            // must not inherit libswscale's dimension-dependent BT.601 default.
-            0 | 2 | 3 => ffmpeg::ffi::SWS_CS_ITU709,
-            matrix => matrix,
-        };
-        Self {
-            matrix,
-            full_range: crate::hdr::is_rgb(frame.format())
-                || frame.color_range() == ffmpeg::color::Range::JPEG,
-        }
-    }
-    fn configure(self, conversion: &mut ffmpeg::software::scaling::Context) -> Result<()> {
-        // SAFETY: the exclusively owned initialized scaler remains live for
-        // this call, and FFmpeg owns the immutable coefficient table.
-        let status = unsafe {
-            let matrix = ffmpeg::ffi::sws_getCoefficients(self.matrix);
-            ffmpeg::ffi::sws_setColorspaceDetails(
-                conversion.as_mut_ptr(),
-                matrix,
-                i32::from(self.full_range),
-                matrix,
-                1,
-                0,
-                1 << 16,
-                1 << 16,
-            )
-        };
-        if status < 0 {
-            return Err(decode(format!(
-                "source SDR color conversion: {}",
-                ffmpeg::Error::from(status)
-            )));
-        }
-        Ok(())
-    }
+enum SourceConversion {
+    Sdr {
+        scaler: SdrToRgba,
+        coded: (u32, u32),
+    },
+    Hdr(ffmpeg::software::scaling::Context),
 }
 
 pub(crate) struct SequentialVideoSource {
@@ -1019,24 +981,16 @@ pub(crate) struct SequentialVideoSource {
     converted: ffmpeg::frame::Video,
     tone_mapped: RasterBuffer,
     tone_mapped_valid: bool,
-    conversion: ffmpeg::software::scaling::Context,
-    sdr_colors: Option<DecodedSdrColors>,
-    sdr_color_override: Option<DecodedSdrColors>,
+    conversion: SourceConversion,
     output: (u32, u32),
-    hdr: bool,
     decoder_name: String,
 }
 impl SequentialVideoSource {
     pub(crate) fn recorded_sdr_colors(&mut self) -> Result<()> {
-        // Retain the camera-track replay policy independently of the decoded
-        // screen source's explicit limited/full-range metadata.
-        let colors = DecodedSdrColors {
-            matrix: ffmpeg::ffi::SWS_CS_ITU709,
-            full_range: true,
+        let SourceConversion::Sdr { scaler, .. } = &mut self.conversion else {
+            return Err(decode("expected an SDR camera track"));
         };
-        colors.configure(&mut self.conversion)?;
-        self.sdr_color_override = Some(colors);
-        self.sdr_colors = Some(colors);
+        scaler.use_camera_colors();
         Ok(())
     }
     fn open(
@@ -1118,20 +1072,25 @@ impl SequentialVideoSource {
         {
             return Err(decode("source coded dimensions disagree with metadata"));
         }
-        let conversion = ffmpeg::software::scaling::Context::get(
-            decoder.format(),
-            coded.0,
-            coded.1,
-            if hdr {
-                ffmpeg::format::Pixel::RGB48LE
-            } else {
-                ffmpeg::format::Pixel::RGBA
-            },
-            coded.0,
-            coded.1,
-            ffmpeg::software::scaling::Flags::BICUBIC,
-        )
-        .map_err(|e| decode(e.to_string()))?;
+        let conversion = if hdr {
+            let mut scaler = ffmpeg::software::scaling::Context::get(
+                decoder.format(),
+                coded.0,
+                coded.1,
+                ffmpeg::format::Pixel::RGB48LE,
+                coded.0,
+                coded.1,
+                ffmpeg::software::scaling::Flags::BICUBIC,
+            )
+            .map_err(|e| decode(e.to_string()))?;
+            crate::hdr::scaler_colors(&mut scaler, true, true)?;
+            SourceConversion::Hdr(scaler)
+        } else {
+            SourceConversion::Sdr {
+                scaler: SdrToRgba::from_input(&input)?,
+                coded,
+            }
+        };
         let decoder_name = decoder
             .codec()
             .map(|c| c.name().to_string())
@@ -1152,15 +1111,9 @@ impl SequentialVideoSource {
             tone_mapped: RasterBuffer::default(),
             tone_mapped_valid: false,
             conversion,
-            sdr_colors: None,
-            sdr_color_override: None,
             output,
-            hdr,
             decoder_name,
         };
-        if hdr {
-            crate::hdr::scaler_colors(&mut source.conversion, true, true)?;
-        }
         source.next = source.decode_next(cancellation)?;
         Ok(source)
     }
@@ -1269,18 +1222,22 @@ impl SequentialVideoSource {
         if changed {
             self.tone_mapped_valid = false;
             let frame = self.current.as_ref().expect("decoded source");
-            if !self.hdr {
-                let colors = self
-                    .sdr_color_override
-                    .unwrap_or_else(|| DecodedSdrColors::from_frame(frame));
-                if self.sdr_colors != Some(colors) {
-                    colors.configure(&mut self.conversion)?;
-                    self.sdr_colors = Some(colors);
+            match &mut self.conversion {
+                SourceConversion::Sdr { scaler, coded } => {
+                    if (frame.width(), frame.height()) != *coded {
+                        return Err(decode("source coded dimensions disagree with metadata"));
+                    }
+                    scaler.convert(
+                        frame,
+                        &mut self.converted,
+                        *coded,
+                        ffmpeg::software::scaling::Flags::BICUBIC,
+                    )?;
                 }
+                SourceConversion::Hdr(scaler) => scaler
+                    .run(frame, &mut self.converted)
+                    .map_err(|e| decode(e.to_string()))?,
             }
-            self.conversion
-                .run(frame, &mut self.converted)
-                .map_err(|e| decode(e.to_string()))?;
         }
         if self.current.is_none() {
             return Err(decode("clean source contains no video frames"));
@@ -1288,23 +1245,24 @@ impl SequentialVideoSource {
         Ok(changed)
     }
     pub(crate) fn copy_rgba(&mut self, output: &mut [u8]) -> Result<()> {
-        if self.hdr && self.tone_mapped_valid {
+        let hdr = matches!(self.conversion, SourceConversion::Hdr(_));
+        if hdr && self.tone_mapped_valid {
             output.copy_from_slice(&self.tone_mapped);
             return Ok(());
         }
         let stride = self.converted.stride(0);
         for y in 0..self.output.1 as usize {
             let row = &self.converted.data(0)
-                [y * stride..y * stride + self.output.0 as usize * if self.hdr { 6 } else { 4 }];
+                [y * stride..y * stride + self.output.0 as usize * if hdr { 6 } else { 4 }];
             let dest =
                 &mut output[y * self.output.0 as usize * 4..(y + 1) * self.output.0 as usize * 4];
-            if self.hdr {
+            if hdr {
                 snow_media::color::tone_map_rgb48_row(row, dest).map_err(decode)?;
             } else {
                 dest.copy_from_slice(row);
             }
         }
-        if self.hdr {
+        if hdr {
             // Tone mapping is source work. Repeated composition (e.g. a moving
             // playback bar over a held HDR picture) must not redo it per slot.
             // Allocate lazily so HDR-preserving exports need no SDR canvas.
@@ -1315,7 +1273,7 @@ impl SequentialVideoSource {
         Ok(())
     }
     fn copy_rgb48(&self, result: &mut ffmpeg::frame::Video) -> Result<()> {
-        if !self.hdr {
+        if !matches!(self.conversion, SourceConversion::Hdr(_)) {
             return Err(decode("HDR source expected"));
         }
         crate::codec::ensure_video_frame_writable(result)?;

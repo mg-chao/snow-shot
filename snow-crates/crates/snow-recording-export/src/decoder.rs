@@ -1,8 +1,157 @@
 use crate::codec::configure_codec_threads;
 use crate::config::{ExportExecutionMode, ExportPerformanceConfig};
 use crate::error::{RecordingExportError as ScreenRecorderError, Result};
+use ffmpeg::color::{Range, Space};
+use ffmpeg::frame::Video;
+use ffmpeg::software::scaling::Flags;
 use ffmpeg_next as ffmpeg;
 use std::{ffi::c_void, ptr};
+
+enum SdrSource {
+    Recording,
+    // The original Matroska writer used swscale's BT.601 default. The same
+    // container can also be embedded in a .snowrec file.
+    LegacyMatroska,
+    // Camera tracks have their own full-range BT.709 replay policy.
+    Camera,
+}
+
+pub(crate) struct SdrToRgba {
+    context: *mut ffmpeg::ffi::SwsContext,
+    source: SdrSource,
+}
+
+impl Drop for SdrToRgba {
+    fn drop(&mut self) {
+        // SAFETY: this converter exclusively owns the context.
+        unsafe { ffmpeg::ffi::sws_free_context(&mut self.context) };
+    }
+}
+
+impl SdrToRgba {
+    pub(crate) fn from_input(input: &ffmpeg::format::context::Input) -> Result<Self> {
+        let mut scaler = Self::new()?;
+        if input
+            .format()
+            .name()
+            .split(',')
+            .any(|name| name == "matroska")
+        {
+            scaler.source = SdrSource::LegacyMatroska;
+        }
+        Ok(scaler)
+    }
+
+    pub(crate) fn new() -> Result<Self> {
+        // SAFETY: the dynamic frame API initializes and caches the scaler
+        // from each frame's format, dimensions, range, matrix and chroma location.
+        let context = unsafe { ffmpeg::ffi::sws_alloc_context() };
+        if context.is_null() {
+            return Err(ScreenRecorderError::Decode(
+                "failed to allocate SDR scaler".into(),
+            ));
+        }
+        // SAFETY: this new context is exclusively owned by the decoder.
+        unsafe { (*context).threads = 1 };
+        Ok(Self {
+            context,
+            source: SdrSource::Recording,
+        })
+    }
+
+    pub(crate) fn use_camera_colors(&mut self) {
+        self.source = SdrSource::Camera;
+    }
+
+    fn colors(&self, frame: &Video) -> (Space, Range) {
+        if crate::hdr::is_rgb(frame.format()) {
+            return (Space::RGB, Range::JPEG);
+        }
+        if matches!(self.source, SdrSource::Camera) {
+            return (Space::BT709, Range::JPEG);
+        }
+        let matrix = match frame.color_space() {
+            Space::RGB | Space::Unspecified | Space::Reserved => match self.source {
+                SdrSource::LegacyMatroska => Space::SMPTE170M,
+                _ => Space::BT709,
+            },
+            matrix => matrix,
+        };
+        let range = match frame.color_range() {
+            Range::Unspecified => Range::MPEG,
+            range => range,
+        };
+        (matrix, range)
+    }
+
+    /// Both the native overlay and the prepared video encoder expect limited BT.709.
+    pub(crate) fn can_use_native_yuv(&self, frame: &Video) -> bool {
+        self.colors(frame) == (Space::BT709, Range::MPEG)
+    }
+
+    pub(crate) fn convert(
+        &mut self,
+        frame: &Video,
+        output: &mut Video,
+        size: (u32, u32),
+        filter: Flags,
+    ) -> Result<()> {
+        let (matrix, range) = self.colors(frame);
+        let mut tagged;
+        let input = if (frame.color_space(), frame.color_range()) != (matrix, range) {
+            // Apply fallback tags to a temporary reference, leaving the decoder's
+            // picture intact for other consumers and repeated observations.
+            tagged = Video::empty();
+            // SAFETY: tagged is empty and frame owns a live decoded picture.
+            let code = unsafe { ffmpeg::ffi::av_frame_ref(tagged.as_mut_ptr(), frame.as_ptr()) };
+            if code < 0 {
+                return Err(ScreenRecorderError::Decode(
+                    ffmpeg::Error::from(code).to_string(),
+                ));
+            }
+            tagged.set_color_space(matrix);
+            tagged.set_color_range(range);
+            &tagged
+        } else {
+            frame
+        };
+        let mut flags = crate::output_scaler::recording_scale_flags(
+            (input.width(), input.height()),
+            size,
+            filter,
+        );
+        if crate::frame_converter::is_supported_yuv420(input.format())
+            && input.chroma_location() == ffmpeg::chroma::Location::Left
+        {
+            // Avoid the unscaled shortcut that duplicates each sample onto
+            // two columns. Reconstruct odd columns between their even neighbors.
+            flags |= Flags::FULL_CHR_H_INT | Flags::ACCURATE_RND;
+        }
+        if (output.width(), output.height()) != size
+            || output.format() != ffmpeg::format::Pixel::RGBA
+        {
+            *output = Video::new(ffmpeg::format::Pixel::RGBA, size.0, size.1);
+        }
+        crate::codec::ensure_video_frame_writable(output)?;
+        output.set_color_space(Space::RGB);
+        output.set_color_range(Range::JPEG);
+        output.set_color_primaries(input.color_primaries());
+        output.set_color_transfer_characteristic(input.color_transfer_characteristic());
+        // SAFETY: both frames have live buffers and the destination and
+        // dynamic context are exclusively borrowed for this synchronous call.
+        let code = unsafe {
+            (*self.context).flags = flags.bits() as u32;
+            ffmpeg::ffi::sws_scale_frame(self.context, output.as_mut_ptr(), input.as_ptr())
+        };
+        if code < 0 {
+            return Err(ScreenRecorderError::Decode(format!(
+                "source SDR color conversion: {}",
+                ffmpeg::Error::from(code)
+            )));
+        }
+        Ok(())
+    }
+}
 
 pub(crate) fn hardware_video_decode_allowed(mode: ExportExecutionMode) -> bool {
     matches!(

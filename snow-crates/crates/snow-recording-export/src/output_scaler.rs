@@ -18,7 +18,24 @@ pub(crate) fn recording_scaler(
     height: u32,
     flags: ffmpeg::software::scaling::Flags,
 ) -> std::result::Result<ffmpeg::software::scaling::Context, ffmpeg::Error> {
-    let flags = if width <= input_width
+    let flags = recording_scale_flags((input_width, input_height), (width, height), flags);
+    ffmpeg::software::scaling::Context::get(
+        input,
+        input_width,
+        input_height,
+        output,
+        width,
+        height,
+        flags,
+    )
+}
+
+pub(crate) fn recording_scale_flags(
+    (input_width, input_height): (u32, u32),
+    (width, height): (u32, u32),
+    flags: ffmpeg::software::scaling::Flags,
+) -> ffmpeg::software::scaling::Flags {
+    if width <= input_width
         && height <= input_height
         && (width < input_width || height < input_height)
     {
@@ -37,16 +54,7 @@ pub(crate) fn recording_scaler(
         (flags & !filters) | Flags::AREA
     } else {
         flags
-    };
-    ffmpeg::software::scaling::Context::get(
-        input,
-        input_width,
-        input_height,
-        output,
-        width,
-        height,
-        flags,
-    )
+    }
 }
 
 pub(crate) struct OutputScaler {

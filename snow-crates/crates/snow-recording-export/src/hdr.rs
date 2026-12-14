@@ -29,7 +29,12 @@ pub(crate) fn pixel_format(codec: ffmpeg::codec::Video) -> Result<ffmpeg::format
             )
         })
 }
-pub(crate) fn context(encoder: &mut ffmpeg::codec::encoder::video::Video, hdr: bool) {
+pub(crate) fn context(
+    encoder: &mut ffmpeg::codec::encoder::video::Video,
+    transfer: ffmpeg::color::TransferCharacteristic,
+) {
+    let hdr = transfer == ffmpeg::color::TransferCharacteristic::SMPTE2084;
+    encoder.set_color_transfer_characteristic(transfer);
     unsafe {
         let c = encoder.as_mut_ptr();
         (*c).color_range = ffmpeg::ffi::AVColorRange::AVCOL_RANGE_MPEG;
@@ -43,17 +48,27 @@ pub(crate) fn context(encoder: &mut ffmpeg::codec::encoder::video::Video, hdr: b
         } else {
             ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709
         };
-        (*c).color_trc = if hdr {
-            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
-        } else {
-            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1
-        };
         if hdr {
             (*c).profile = 2;
             (*c).codec_tag = u32::from_le_bytes(*b"hvc1");
         }
     }
 }
+pub(crate) fn srgb_video_context(encoder: &mut ffmpeg::codec::encoder::video::Video) {
+    context(encoder, ffmpeg::color::TransferCharacteristic::IEC61966_2_1);
+    unsafe {
+        (*encoder.as_mut_ptr()).chroma_sample_location =
+            ffmpeg::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT;
+    }
+}
+
+pub(crate) fn srgb_video_frame(video: &mut ffmpeg::frame::Video) {
+    frame(video, false);
+    unsafe {
+        (*video.as_mut_ptr()).chroma_location = ffmpeg::ffi::AVChromaLocation::AVCHROMA_LOC_LEFT;
+    }
+}
+
 pub(crate) fn is_rgb(format: ffmpeg::format::Pixel) -> bool {
     unsafe {
         let desc = ffmpeg::ffi::av_pix_fmt_desc_get(format.into());

@@ -267,8 +267,11 @@ impl Effects {
         let previous = self.sampled_cursor.replace(center).flatten();
         self.dirty |= self.config.highlight_rgba[3] != 0 && previous != center;
     }
-    pub fn highlight_tiles(&self) -> Vec<Tile> {
-        self.rendered.highlight.clone()
+    pub fn tiles(&self) -> &[Tile] {
+        &self.rendered.tiles
+    }
+    pub fn highlight_tiles(&self) -> &[Tile] {
+        &self.rendered.highlight
     }
     pub fn revision(&self) -> u64 {
         self.rendered.revision
@@ -279,7 +282,7 @@ impl Effects {
         transform: DesktopTransform,
         destination: PixelRect,
         through: Duration,
-    ) -> Result<(Vec<Tile>, Option<String>)> {
+    ) -> Result<Option<String>> {
         let now = through.as_millis() as u64;
         let geometry = (transform, destination);
         if self.last_geometry != Some(geometry) {
@@ -486,7 +489,7 @@ impl Effects {
             .input_effects
             .has_active_animation(&self.render_policy, now);
         if !self.dirty && !self.was_animating && !animating {
-            return Ok((self.rendered.tiles.clone(), interruption));
+            return Ok(interruption);
         }
         self.surface.clear();
         self.highlight.clear();
@@ -537,7 +540,7 @@ impl Effects {
             .update(self.surface.snapshot(), self.highlight.snapshot());
         self.was_animating = animating;
         self.dirty = false;
-        Ok((self.rendered.tiles.clone(), interruption))
+        Ok(interruption)
     }
 }
 fn draw_cursor(
@@ -651,7 +654,7 @@ mod tests {
             .unwrap();
         let mut moved = transform;
         moved.source.x += 50.0;
-        let (_, interruption) = effects
+        let interruption = effects
             .draw(&clock, moved, destination, Duration::from_millis(634))
             .unwrap();
         assert!(interruption.is_none());
@@ -668,13 +671,10 @@ mod tests {
     fn inactive_configured_effects_reuse_pixels_and_expired_effects_clear_once() {
         let (mut effects, clock, transform, destination) = effects_fixture();
         for now in [0, 17, 34, 100, 500] {
-            assert!(
-                effects
-                    .draw(&clock, transform, destination, Duration::from_millis(now))
-                    .unwrap()
-                    .0
-                    .is_empty()
-            );
+            effects
+                .draw(&clock, transform, destination, Duration::from_millis(now))
+                .unwrap();
+            assert!(effects.tiles().is_empty());
             assert_eq!(effects.revision(), 0);
         }
         effects.input_effects.click(RenderClick {
@@ -683,32 +683,23 @@ mod tests {
             y: 64,
             button: ObservedMouseButton::Left,
         });
-        assert!(
-            !effects
-                .draw(&clock, transform, destination, Duration::from_millis(617))
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        effects
+            .draw(&clock, transform, destination, Duration::from_millis(617))
+            .unwrap();
+        assert!(!effects.tiles().is_empty());
         let visible_revision = effects.revision();
         assert!(visible_revision > 0);
-        assert!(
-            effects
-                .draw(&clock, transform, destination, Duration::from_millis(2000))
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        effects
+            .draw(&clock, transform, destination, Duration::from_millis(2000))
+            .unwrap();
+        assert!(effects.tiles().is_empty());
         let cleared_revision = effects.revision();
         assert_eq!(cleared_revision, visible_revision + 1);
         for now in [2017, 2034, 3000] {
-            assert!(
-                effects
-                    .draw(&clock, transform, destination, Duration::from_millis(now))
-                    .unwrap()
-                    .0
-                    .is_empty()
-            );
+            effects
+                .draw(&clock, transform, destination, Duration::from_millis(now))
+                .unwrap();
+            assert!(effects.tiles().is_empty());
             assert_eq!(effects.revision(), cleared_revision);
         }
     }
@@ -744,16 +735,16 @@ mod tests {
                 });
             }
             reference.dirty = true;
-            let actual = cached
+            cached
                 .draw(&clock, transform, destination, Duration::from_millis(now))
-                .unwrap()
-                .0;
-            let expected = reference
+                .unwrap();
+            reference
                 .draw(&clock, transform, destination, Duration::from_millis(now))
-                .unwrap()
-                .0;
+                .unwrap();
+            let actual = cached.tiles();
+            let expected = reference.tiles();
             assert_eq!(actual.len(), expected.len(), "{now}");
-            for (actual, expected) in actual.iter().zip(&expected) {
+            for (actual, expected) in actual.iter().zip(expected) {
                 assert_eq!((actual.x, actual.y), (expected.x, expected.y));
                 assert_eq!(actual.pixels, expected.pixels, "{now}");
             }
@@ -795,10 +786,11 @@ mod tests {
         let layers = |effects: &mut Effects| {
             effects
                 .draw(&clock, transform, destination, through)
-                .unwrap()
-                .0
-                .into_iter()
-                .map(|tile| (tile.x, tile.y, tile.pixels))
+                .unwrap();
+            effects
+                .tiles()
+                .iter()
+                .map(|tile| (tile.x, tile.y, tile.pixels.clone()))
                 .collect::<Vec<_>>()
         };
         let rendered = layers(&mut effects);
@@ -905,10 +897,9 @@ mod tests {
                 transform.source.x += 96.0;
                 admit(&mut replay, now, view(transform));
             }
-            let tiles = live
-                .draw(&clock, transform, crop, Duration::from_millis(now))
-                .unwrap()
-                .0;
+            live.draw(&clock, transform, crop, Duration::from_millis(now))
+                .unwrap();
+            let tiles = live.tiles();
             let saved = replay
                 .render_tiles(RenderFrame {
                     timestamp_ms: now,

@@ -250,6 +250,7 @@ fn default_effort(kind: Family, purpose: VideoEncoderPurpose) -> Option<Effort> 
 pub(crate) fn set_hardware_effort(
     options: &mut ffmpeg::Dictionary<'_>,
     name: &str,
+    pixel: ffmpeg::format::Pixel,
     purpose: VideoEncoderPurpose,
     preset: Option<VideoEncodingSpeed>,
 ) {
@@ -258,8 +259,14 @@ pub(crate) fn set_hardware_effort(
         Some(speed) => hardware_effort(kind, speed),
         None => default_effort(kind, purpose),
     };
-    if let Some((key, value, _)) = effort {
-        options.set(key, value);
+    if let Some((key, value, tier)) = effort {
+        if kind == Family::VideoToolbox && pixel == ffmpeg::format::Pixel::VIDEOTOOLBOX {
+            // Native presets can retain more frames than the live surface pool holds,
+            // even in real-time mode. The speed hint leaves lookahead disabled.
+            options.set("prio_speed", if tier == 0 { "1" } else { "0" });
+        } else {
+            options.set(key, value);
+        }
     }
 }
 
@@ -656,7 +663,13 @@ mod tests {
                             attempts.push(preset);
                             if let Some(preset) = preset {
                                 let mut options = ffmpeg::Dictionary::new();
-                                set_hardware_effort(&mut options, &name, purpose, Some(preset));
+                                set_hardware_effort(
+                                    &mut options,
+                                    &name,
+                                    ffmpeg::format::Pixel::NV12,
+                                    purpose,
+                                    Some(preset),
+                                );
                                 assert_eq!(options.get(key), Some(expected), "{name} {base:?}");
                             }
                             Ok(((), None))
@@ -664,6 +677,38 @@ mod tests {
                         .unwrap();
                         assert_eq!(attempts, [(purpose != RecordingSource).then_some(base)]);
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn native_videotoolbox_uses_speed_hints_without_lookahead_presets() {
+        use VideoEncoderPurpose::{LiveOutput, RecordingSource};
+        use ffmpeg::format::Pixel::VIDEOTOOLBOX;
+
+        for name in ["h264_videotoolbox", "hevc_videotoolbox"] {
+            for (base, hint) in PRESETS.into_iter().zip(["1", "1", "0", "0", "0"]) {
+                for purpose in [LiveOutput, RecordingSource] {
+                    open_encoder(name, purpose, request(base, None), |preset| {
+                        let mut options = ffmpeg::Dictionary::new();
+                        crate::codec::apply_hardware_encoder_options(
+                            &mut options,
+                            name,
+                            VIDEOTOOLBOX,
+                            80,
+                            purpose,
+                            false,
+                            preset,
+                        );
+                        assert_eq!(options.get("snow_effort"), None);
+                        assert_eq!(
+                            options.get("prio_speed"),
+                            (purpose == LiveOutput).then_some(hint)
+                        );
+                        Ok(((), None))
+                    })
+                    .unwrap();
                 }
             }
         }
@@ -712,6 +757,7 @@ mod tests {
                             crate::codec::apply_hardware_encoder_options(
                                 &mut options,
                                 name,
+                                ffmpeg::format::Pixel::NV12,
                                 80,
                                 profile,
                                 request.compact(),

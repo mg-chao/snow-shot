@@ -4,6 +4,7 @@ use crate::config::ExportExecutionMode;
 use crate::decoder::*;
 use crate::resize::RecordingResizePlan;
 use snow_core::cancellation::CancellationToken;
+use snow_media::ColorDescription;
 use snow_memory::RasterBuffer;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -405,13 +406,14 @@ impl EditingSession {
             MouseTracks::default()
         };
         let needs_overlay = !mouse_tracks.samples.is_empty() && wants_mouse_overlay;
-        let source_hdr = source.media.color == snow_media::ColorDescription::HDR10;
+        let source_color = source.media.color;
+        let source_hdr = source_color == ColorDescription::HDR10;
         if source_hdr && needs_overlay && request.mouse.visible {
             validate_hdr_cursor_shapes(&mouse_tracks)?;
         }
         if !source_hdr
             && matches!(
-                source.media.color.transfer,
+                source_color.transfer,
                 snow_media::TransferFunction::Pq
                     | snow_media::TransferFunction::Hlg
                     | snow_media::TransferFunction::Linear
@@ -477,7 +479,7 @@ impl EditingSession {
                 &self.artifact.local_paths.video_intermediate_path,
                 &output_path,
                 &retime,
-                source_hdr,
+                source_color,
                 needs_overlay.then_some((overlay_tracks_ref, &request.mouse)),
                 output_w,
                 output_h,
@@ -517,6 +519,7 @@ impl EditingSession {
             &self.artifact.local_paths.video_intermediate_path,
             &output_path,
             &retime,
+            source_color,
             output_w,
             output_h,
             export_fps,
@@ -589,6 +592,7 @@ impl EditingSession {
             output_w,
             output_h,
             retime.timeline,
+            source_color,
             request.format,
             request.codec,
             request.prefer_hardware_h264,
@@ -1271,8 +1275,7 @@ fn decode_video_stream_worker(
         })?;
 
         let nominal_duration_ms = ((1000.0 / fallback_fps.max(1) as f64).round() as u32).max(1);
-        let mut scaler = None::<ffmpeg::software::scaling::Context>;
-        let mut rgba_frame = None::<ffmpeg::frame::Video>;
+        let mut conversion = DecodedRgba::new(&input)?;
         let mut last_timestamp_ms = None::<u64>;
         let mut decoded = ffmpeg::frame::Video::empty();
         let mut decoded_index = 0usize;
@@ -1304,8 +1307,7 @@ fn decode_video_stream_worker(
                                 &decoded,
                                 stream_time_base,
                                 nominal_duration_ms,
-                                &mut scaler,
-                                &mut rgba_frame,
+                                &mut conversion,
                                 &mut last_timestamp_ms,
                                 &recycle_rx,
                             )?;
@@ -1354,8 +1356,7 @@ fn decode_video_stream_worker(
                             &decoded,
                             stream_time_base,
                             nominal_duration_ms,
-                            &mut scaler,
-                            &mut rgba_frame,
+                            &mut conversion,
                             &mut last_timestamp_ms,
                             &recycle_rx,
                         )?;
@@ -1411,8 +1412,7 @@ fn decoded_to_stored_frame(
     decoded: &ffmpeg::frame::Video,
     stream_time_base: ffmpeg::Rational,
     nominal_duration_ms: u32,
-    scaler: &mut Option<ffmpeg::software::scaling::Context>,
-    rgba_frame: &mut Option<ffmpeg::frame::Video>,
+    conversion: &mut DecodedRgba,
     last_timestamp_ms: &mut Option<u64>,
     recycle_rx: &crossbeam_channel::Receiver<RasterBuffer>,
 ) -> Result<StoredFrame> {
@@ -1446,54 +1446,7 @@ fn decoded_to_stored_frame(
         rgba.resize(expected_rgba_len, 0);
     }
 
-    let decoded_format = decoded.format();
-    if decoded_format == ffmpeg::format::Pixel::RGBA {
-        extract_rgba_from_frame_into(decoded, width, height, &mut rgba)?;
-    } else if decoded_format == ffmpeg::format::Pixel::BGRA {
-        extract_bgra_from_frame_into(decoded, width, height, &mut rgba)?;
-    } else {
-        let needs_reset = scaler.is_none()
-            || rgba_frame
-                .as_ref()
-                .map(|frame| frame.width() != width || frame.height() != height)
-                .unwrap_or(false);
-        if needs_reset {
-            *scaler = Some(
-                ffmpeg::software::scaling::Context::get(
-                    decoded_format,
-                    width,
-                    height,
-                    ffmpeg::format::Pixel::RGBA,
-                    width,
-                    height,
-                    ffmpeg::software::scaling::flag::Flags::BICUBIC,
-                )
-                .map_err(|err| {
-                    ScreenRecorderError::Export(format!(
-                        "failed to create temporary video decode scaler: {err}"
-                    ))
-                })?,
-            );
-            *rgba_frame = Some(ffmpeg::frame::Video::new(
-                ffmpeg::format::Pixel::RGBA,
-                width,
-                height,
-            ));
-        }
-
-        let scaler_ref = scaler.as_mut().ok_or_else(|| {
-            ScreenRecorderError::Export("video scaler is uninitialized".to_string())
-        })?;
-        let rgba_ref = rgba_frame.as_mut().ok_or_else(|| {
-            ScreenRecorderError::Export("video frame buffer is uninitialized".to_string())
-        })?;
-        scaler_ref.run(decoded, rgba_ref).map_err(|err| {
-            ScreenRecorderError::Export(format!(
-                "failed to convert decoded temporary video frame into RGBA: {err}"
-            ))
-        })?;
-        extract_rgba_from_frame_into(rgba_ref, width, height, &mut rgba)?;
-    }
+    decode_frame_to_output_rgba(decoded, width, height, conversion, &mut rgba)?;
 
     Ok(StoredFrame {
         timestamp_ms,
@@ -3784,9 +3737,10 @@ fn rgb_to_yuv420p_pixel(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
     let g = i32::from(g);
     let b = i32::from(b);
 
-    let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-    let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-    let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+    // Limited-range BT.709, using 16 fractional bits for the overlay lookup table.
+    let y = ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16) + 16;
+    let u = ((-6596 * r - 22189 * g + 28784 * b + 32768) >> 16) + 128;
+    let v = ((28784 * r - 26145 * g - 2639 * b + 32768) >> 16) + 128;
 
     (
         y.clamp(0, 255) as u8,
@@ -5022,7 +4976,7 @@ impl<'a> EditingVideoEncoder<'a> {
         audio_bitrate_kbps: u16,
         video: &VideoEncodeConfig,
         performance: &ExportPerformanceConfig,
-        output_hdr: bool,
+        source_color: ColorDescription,
         source_hint: Option<ffmpeg::format::Pixel>,
         total_frames: usize,
         cancel: &'a Arc<AtomicBool>,
@@ -5075,12 +5029,7 @@ impl<'a> EditingVideoEncoder<'a> {
         } else {
             builder
         };
-        let encoder = if output_hdr {
-            builder.hdr10_cpu_input()
-        } else {
-            builder
-        }
-        .create()?;
+        let encoder = builder.bundle_input(source_color).create()?;
         Ok(Self {
             encoder,
             audio,
@@ -5108,12 +5057,11 @@ impl<'a> EditingVideoEncoder<'a> {
         check_canceled(self.cancel)?;
         let pts = scheduled.get();
         let next = pts.saturating_add(duration_ticks.max(1));
-        let same = allow_repeat_collapse
-            && can_collapse_repeated_video_frames(frame)
-            && self
-                .pending_frame
-                .as_ref()
-                .is_some_and(|pending| video_frames_match(pending, frame));
+        let same = if allow_repeat_collapse && let Some(pending) = self.pending_frame.as_ref() {
+            crate::ffmpeg_util::validate_cpu_video_frame(frame)?.matches(pending)
+        } else {
+            false
+        };
         if !same {
             self.flush_prepared_frame()?;
             let mut retained = ffmpeg::frame::Video::empty();
@@ -5224,6 +5172,7 @@ fn export_video_generated<F>(
     width: u32,
     height: u32,
     timeline: FinalizedTimeline,
+    source_color: ColorDescription,
     format: ExportFormat,
     requested_codec: VideoCodec,
     prefer_hardware_h264: bool,
@@ -5256,7 +5205,7 @@ where
         audio_bitrate_kbps,
         video_config,
         perf_config,
-        false,
+        source_color,
         None,
         frame_count,
         cancel_flag,
@@ -5290,7 +5239,7 @@ fn export_video_generated_from_source(
     input_video_path: &Path,
     output_path: &Path,
     retime: &RetimePlan,
-    source_hdr: bool,
+    source_color: ColorDescription,
     overlays: Option<(&MouseTracks, &MouseEditConfig)>,
     width: u32,
     height: u32,
@@ -5307,6 +5256,7 @@ fn export_video_generated_from_source(
     progress_tx: &Option<Arc<ProgressReporter>>,
 ) -> Result<ExportCodecTelemetry> {
     ensure_ffmpeg_initialized()?;
+    let source_hdr = source_color == ColorDescription::HDR10;
     let output_hdr = crate::preserves_hdr_output(source_hdr, format, requested_codec);
     validate_export_dimensions(width, height, format.requires_even_dimensions())?;
 
@@ -5357,7 +5307,7 @@ fn export_video_generated_from_source(
         audio_bitrate_kbps,
         video_config,
         perf_config,
-        output_hdr,
+        source_color,
         Some(if source_hdr && !output_hdr {
             ffmpeg::format::Pixel::RGBA
         } else {
@@ -5381,8 +5331,8 @@ fn export_video_generated_from_source(
     let mut hdr_overlay_frame = ffmpeg::frame::Video::empty();
     let mut overlay_state = OverlaySearchState::default();
     let mut tone_mapper = crate::hdr::ToneMapper::default();
-    let mut scaler = None::<crate::output_scaler::OutputScaler>;
-    let mut encode_frame = None::<ffmpeg::frame::Video>;
+    let mut conversion = DecodedRgba::new(&input)?;
+    let mut output_scaler = None::<ScaledVideo>;
     let mut decoded = ffmpeg::frame::Video::empty();
     let mut transferred_decoded = ffmpeg::frame::Video::empty();
     let mut source_frame_index = 0usize;
@@ -5480,71 +5430,40 @@ fn export_video_generated_from_source(
                 ));
             }
 
-            let direct_frame_passthrough = source_width == width
-                && source_height == height
-                && decoded.format() == pixel_format;
-            if direct_frame_passthrough {
-                encoder.queue_prepared_frame(
+            // Prepared YUV bypasses the encoder's color conversion. Normalize
+            // other matrices/ranges and decode animation backgrounds in RGB.
+            let prepare_rgba = if source_hdr {
+                !output_hdr && encoder.encoder.uses_srgb_input()
+            } else {
+                !conversion.can_use_native_yuv(decoded, format)
+            };
+            let prepared;
+            let frame = if prepare_rgba {
+                let rgba = if decoded.format() == ffmpeg::format::Pixel::RGBA
+                    && (source_width, source_height) == (width, height)
+                {
+                    &*decoded
+                } else {
+                    conversion.convert(decoded, width, height)?
+                };
+                prepared = encoder.encoder.prepare_rgba_video_frame(rgba)?;
+                &prepared
+            } else if (source_width, source_height) == (width, height)
+                && decoded.format() == pixel_format
+            {
+                &*decoded
+            } else {
+                scale_decoded_frame_to_output_format(
                     decoded,
-                    repeats,
-                    overlays.is_none(),
-                    &scheduled_output_count,
-                )?;
-                continue;
-            }
-
-            let needs_reset = scaler.as_ref().is_none_or(|s| {
-                (s.input().format, s.input().width, s.input().height)
-                    != (decoded.format(), source_width, source_height)
-            }) || encode_frame
-                .as_ref()
-                .map(|frame| frame.width() != width || frame.height() != height)
-                .unwrap_or(false);
-            if needs_reset {
-                scaler = Some(
-                    crate::output_scaler::OutputScaler::get(
-                        decoded.format(),
-                        source_width,
-                        source_height,
-                        pixel_format,
-                        width,
-                        height,
-                        ffmpeg::software::scaling::flag::Flags::BICUBIC,
-                    )
-                    .map_err(|err| {
-                        ScreenRecorderError::Export(format!(
-                            "failed to create source-to-output video scaler: {err}"
-                        ))
-                    })?,
-                );
-                if source_hdr {
-                    crate::hdr::scaler_colors(
-                        scaler.as_mut().unwrap(),
-                        output_hdr,
-                        crate::hdr::is_rgb(pixel_format),
-                    )?;
-                }
-                encode_frame = Some(ffmpeg::frame::Video::new(pixel_format, width, height));
-            }
-
-            let scaler_ref = scaler.as_mut().ok_or_else(|| {
-                ScreenRecorderError::Export("video scaler is uninitialized".to_string())
-            })?;
-            let encode_frame_ref = encode_frame.as_mut().ok_or_else(|| {
-                ScreenRecorderError::Export("video frame buffer is uninitialized".to_string())
-            })?;
-            ensure_video_frame_writable(encode_frame_ref)?;
-            scaler_ref.run(decoded, encode_frame_ref).map_err(|err| {
-                ScreenRecorderError::Export(format!(
-                    "failed to convert decoded frame for video export: {err}"
-                ))
-            })?;
-
-            if source_hdr {
-                crate::hdr::frame(encode_frame_ref, output_hdr);
-            }
+                    width,
+                    height,
+                    pixel_format,
+                    source_hdr.then_some(output_hdr),
+                    &mut output_scaler,
+                )?
+            };
             encoder.queue_prepared_frame(
-                encode_frame_ref,
+                frame,
                 repeats,
                 overlays.is_none(),
                 &scheduled_output_count,
@@ -5639,6 +5558,7 @@ fn export_video_generated_from_source_with_overlay(
     input_video_path: &Path,
     output_path: &Path,
     retime: &RetimePlan,
+    source_color: ColorDescription,
     width: u32,
     height: u32,
     export_fps: u32,
@@ -5706,7 +5626,7 @@ fn export_video_generated_from_source_with_overlay(
         audio_bitrate_kbps,
         video_config,
         perf_config,
-        false,
+        source_color,
         None,
         retime.frame_count(),
         cancel_flag,
@@ -5721,37 +5641,15 @@ fn export_video_generated_from_source_with_overlay(
         .to_string();
     let used_hardware_decode = hw_decode_state.is_some();
 
-    let mut encode_scaler = crate::output_scaler::OutputScaler::get(
-        ffmpeg::format::Pixel::RGBA,
-        width,
-        height,
-        pixel_format,
-        width,
-        height,
-        ffmpeg::software::scaling::flag::Flags::BICUBIC,
-    )
-    .map_err(|err| {
-        ScreenRecorderError::Export(format!("failed to create RGBA video scaler: {err}"))
-    })?;
     let mut rgba_frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGBA, width, height);
-    let mut encode_frame = ffmpeg::frame::Video::new(pixel_format, width, height);
     let rgba_row_bytes = width as usize * 4;
     let rgba_len = rgba_row_bytes * height as usize;
-    let rgba_stride = rgba_frame.stride(0);
-    let can_write_direct_rgba = rgba_stride == rgba_row_bytes;
-    let mut base_rgba = RasterBuffer::zeroed(rgba_len);
-    let mut generated_rgba = if can_write_direct_rgba {
-        RasterBuffer::new()
-    } else {
-        RasterBuffer::zeroed(rgba_len)
-    };
+    let can_write_direct_rgba = rgba_frame.stride(0) == rgba_row_bytes;
+    let mut base_rgba = RasterBuffer::new();
+    let mut generated_rgba = RasterBuffer::new();
     let mut overlay_state = OverlaySearchState::default();
-    let mut decode_rgba_scaler = None::<ffmpeg::software::scaling::Context>;
-    let mut decode_rgba_frame = None::<ffmpeg::frame::Video>;
-    let mut decode_rgba_key = None::<(u32, u32, ffmpeg::format::Pixel)>;
-    let mut source_encode_scaler = None::<crate::output_scaler::OutputScaler>;
-    let mut source_encode_frame = None::<ffmpeg::frame::Video>;
-    let mut source_encode_key = None::<(u32, u32, ffmpeg::format::Pixel)>;
+    let mut conversion = DecodedRgba::new(&input)?;
+    let mut output_scaler = None::<ScaledVideo>;
     let mut native_overlay_frame = None::<ffmpeg::frame::Video>;
     let mut native_overlay_key = None::<(u32, u32, ffmpeg::format::Pixel)>;
     let mut decoded = ffmpeg::frame::Video::empty();
@@ -5776,6 +5674,8 @@ fn export_video_generated_from_source_with_overlay(
             ));
         }
 
+        // Keep the background on the same color path when the cursor disappears.
+        let native_yuv = conversion.can_use_native_yuv(decoded, format);
         let direct_frame_passthrough =
             source_width == width && source_height == height && decoded.format() == pixel_format;
         let mut prepared_base_rgba = false;
@@ -5813,7 +5713,8 @@ fn export_video_generated_from_source_with_overlay(
                 }
             }
 
-            if source_width == width
+            if native_yuv
+                && source_width == width
                 && source_height == height
                 && decision.needs_draw()
                 && prepare_native_overlay_frame(
@@ -5836,183 +5737,100 @@ fn export_video_generated_from_source_with_overlay(
                     decision,
                     false,
                 )? {
-                    if pixel_format == native_frame.format() {
-                        encoder.queue_prepared_frame(
-                            native_frame,
-                            frame_duration_ticks,
-                            allow_repeat_collapse,
-                            &scheduled_output_count,
-                        )?;
+                    let frame = if pixel_format == native_frame.format() {
+                        &*native_frame
                     } else {
+                        // The converted overlay replaces the cached unmodified picture.
+                        prepared_direct_output = false;
                         scale_decoded_frame_to_output_format(
                             native_frame,
                             width,
                             height,
                             pixel_format,
-                            &mut source_encode_scaler,
-                            &mut source_encode_frame,
-                            &mut source_encode_key,
-                        )?;
-                        let direct_frame = source_encode_frame.as_mut().ok_or_else(|| {
-                            ScreenRecorderError::Export(
-                                "source output frame buffer is uninitialized".to_string(),
-                            )
-                        })?;
-                        encoder.queue_prepared_frame(
-                            direct_frame,
-                            frame_duration_ticks,
-                            allow_repeat_collapse,
-                            &scheduled_output_count,
-                        )?;
-                    }
+                            None,
+                            &mut output_scaler,
+                        )?
+                    };
+                    encoder.queue_prepared_frame(
+                        frame,
+                        frame_duration_ticks,
+                        allow_repeat_collapse,
+                        &scheduled_output_count,
+                    )?;
                     repeat_index += frame_duration_ticks;
                     continue;
                 }
             }
 
-            if !decision.needs_draw() {
-                if direct_frame_passthrough {
-                    encoder.queue_prepared_frame(
-                        decoded,
-                        frame_duration_ticks,
-                        allow_repeat_collapse,
-                        &scheduled_output_count,
-                    )?;
+            if native_yuv && !decision.needs_draw() {
+                let frame = if direct_frame_passthrough {
+                    &*decoded
+                } else if prepared_direct_output {
+                    &output_scaler.as_ref().expect("scaled source picture").frame
                 } else {
-                    if !prepared_direct_output {
-                        scale_decoded_frame_to_output_format(
-                            decoded,
-                            width,
-                            height,
-                            pixel_format,
-                            &mut source_encode_scaler,
-                            &mut source_encode_frame,
-                            &mut source_encode_key,
-                        )?;
-                        prepared_direct_output = true;
-                    }
-
-                    let direct_frame = source_encode_frame.as_mut().ok_or_else(|| {
-                        ScreenRecorderError::Export(
-                            "source output frame buffer is uninitialized".to_string(),
-                        )
-                    })?;
-                    encoder.queue_prepared_frame(
-                        direct_frame,
-                        frame_duration_ticks,
-                        allow_repeat_collapse,
-                        &scheduled_output_count,
-                    )?;
-                }
+                    prepared_direct_output = true;
+                    scale_decoded_frame_to_output_format(
+                        decoded,
+                        width,
+                        height,
+                        pixel_format,
+                        None,
+                        &mut output_scaler,
+                    )?
+                };
+                encoder.queue_prepared_frame(
+                    frame,
+                    frame_duration_ticks,
+                    allow_repeat_collapse,
+                    &scheduled_output_count,
+                )?;
                 repeat_index += frame_duration_ticks;
                 continue;
             }
 
-            if repeats == 1 && can_write_direct_rgba {
-                {
-                    let plane = rgba_frame.data_mut(0);
+            let rgba = if can_write_direct_rgba {
+                &mut rgba_frame.data_mut(0)[..rgba_len]
+            } else {
+                generated_rgba.resize(rgba_len, 0);
+                &mut generated_rgba[..]
+            };
+            // Only repeated observations need an immutable copy of the background.
+            if repeats == 1 {
+                decode_frame_to_output_rgba(decoded, width, height, &mut conversion, rgba)?;
+            } else {
+                if !prepared_base_rgba {
+                    base_rgba.resize(rgba_len, 0);
                     decode_frame_to_output_rgba(
                         decoded,
                         width,
                         height,
-                        &mut decode_rgba_scaler,
-                        &mut decode_rgba_frame,
-                        &mut decode_rgba_key,
-                        &mut plane[..rgba_len],
+                        &mut conversion,
+                        &mut base_rgba,
                     )?;
-                    let mut surface = FrameSurfaceMut {
-                        hdr: None,
-                        timestamp_ms: output_ts,
-                        width,
-                        height,
-                        rgba: &mut plane[..rgba_len],
-                    };
-                    apply_mouse_overlays_surface_from_decision(
-                        &mut surface,
-                        overlay_tracks,
-                        mouse_config,
-                        &mut overlay_state,
-                        decision,
-                    );
+                    prepared_base_rgba = true;
                 }
-
-                ensure_video_frame_writable(&mut encode_frame)?;
-                encode_scaler
-                    .run(&rgba_frame, &mut encode_frame)
-                    .map_err(|err| {
-                        ScreenRecorderError::Export(format!(
-                            "failed to convert overlay frame for video export: {err}"
-                        ))
-                    })?;
-                encoder.queue_prepared_frame(
-                    &encode_frame,
-                    1,
-                    allow_repeat_collapse,
-                    &scheduled_output_count,
-                )?;
-                repeat_index += 1;
-                continue;
+                rgba.copy_from_slice(&base_rgba);
             }
-
-            if !prepared_base_rgba {
-                decode_frame_to_output_rgba(
-                    decoded,
-                    width,
-                    height,
-                    &mut decode_rgba_scaler,
-                    &mut decode_rgba_frame,
-                    &mut decode_rgba_key,
-                    &mut base_rgba,
-                )?;
-                prepared_base_rgba = true;
-            }
-
-            if can_write_direct_rgba {
-                let plane = rgba_frame.data_mut(0);
-                plane[..rgba_len].copy_from_slice(&base_rgba);
-                let mut surface = FrameSurfaceMut {
-                    hdr: None,
-                    timestamp_ms: output_ts,
-                    width,
-                    height,
-                    rgba: &mut plane[..rgba_len],
-                };
-                apply_mouse_overlays_surface_from_decision(
-                    &mut surface,
-                    overlay_tracks,
-                    mouse_config,
-                    &mut overlay_state,
-                    decision,
-                );
-            } else {
-                generated_rgba.copy_from_slice(&base_rgba);
-                let mut surface = FrameSurfaceMut {
-                    hdr: None,
-                    timestamp_ms: output_ts,
-                    width,
-                    height,
-                    rgba: &mut generated_rgba,
-                };
-                apply_mouse_overlays_surface_from_decision(
-                    &mut surface,
-                    overlay_tracks,
-                    mouse_config,
-                    &mut overlay_state,
-                    decision,
-                );
+            let mut surface = FrameSurfaceMut {
+                hdr: None,
+                timestamp_ms: output_ts,
+                width,
+                height,
+                rgba,
+            };
+            apply_mouse_overlays_surface_from_decision(
+                &mut surface,
+                overlay_tracks,
+                mouse_config,
+                &mut overlay_state,
+                decision,
+            );
+            if !can_write_direct_rgba {
                 copy_rgba_into_frame(&mut rgba_frame, &generated_rgba)?;
             }
-
-            ensure_video_frame_writable(&mut encode_frame)?;
-            encode_scaler
-                .run(&rgba_frame, &mut encode_frame)
-                .map_err(|err| {
-                    ScreenRecorderError::Export(format!(
-                        "failed to convert overlay frame for video export: {err}"
-                    ))
-                })?;
+            let frame = encoder.encoder.prepare_rgba_video_frame(&rgba_frame)?;
             encoder.queue_prepared_frame(
-                &encode_frame,
+                &frame,
                 frame_duration_ticks,
                 allow_repeat_collapse,
                 &scheduled_output_count,
@@ -6104,27 +5922,50 @@ fn export_video_generated_from_source_with_overlay(
     Ok(telemetry)
 }
 
+struct DecodedRgba {
+    scaler: SdrToRgba,
+    frame: ffmpeg::frame::Video,
+}
+
+impl DecodedRgba {
+    fn new(input: &ffmpeg::format::context::Input) -> Result<Self> {
+        Ok(Self {
+            scaler: SdrToRgba::from_input(input)?,
+            frame: ffmpeg::frame::Video::empty(),
+        })
+    }
+
+    fn can_use_native_yuv(&self, decoded: &ffmpeg::frame::Video, format: ExportFormat) -> bool {
+        !format.is_animated_image() && self.scaler.can_use_native_yuv(decoded)
+    }
+
+    fn convert(
+        &mut self,
+        decoded: &ffmpeg::frame::Video,
+        width: u32,
+        height: u32,
+    ) -> Result<&ffmpeg::frame::Video> {
+        self.scaler.convert(
+            decoded,
+            &mut self.frame,
+            (width, height),
+            ffmpeg::software::scaling::Flags::BICUBIC,
+        )?;
+        Ok(&self.frame)
+    }
+}
+
 fn decode_frame_to_output_rgba(
     decoded: &ffmpeg::frame::Video,
     output_w: u32,
     output_h: u32,
-    scaler: &mut Option<ffmpeg::software::scaling::Context>,
-    rgba_frame: &mut Option<ffmpeg::frame::Video>,
-    scaler_key: &mut Option<(u32, u32, ffmpeg::format::Pixel)>,
+    conversion: &mut DecodedRgba,
     out: &mut [u8],
 ) -> Result<()> {
     let source_w = decoded.width();
     let source_h = decoded.height();
-    if source_w == 0 || source_h == 0 {
-        return Err(ScreenRecorderError::Export(
-            "decoded frame has zero dimensions".to_string(),
-        ));
-    }
-
     let decoded_format = decoded.format();
-    let expected_len = output_w as usize * output_h as usize * 4;
-    debug_assert_eq!(out.len(), expected_len);
-
+    debug_assert_eq!(out.len(), output_w as usize * output_h as usize * 4);
     if source_w == output_w && source_h == output_h {
         if decoded_format == ffmpeg::format::Pixel::RGBA {
             return extract_rgba_from_frame_into(decoded, output_w, output_h, out);
@@ -6134,181 +5975,67 @@ fn decode_frame_to_output_rgba(
         }
     }
 
-    let key = (source_w, source_h, decoded_format);
-    if scaler_key.as_ref() != Some(&key) {
-        *scaler = Some(
-            crate::output_scaler::recording_scaler(
-                decoded_format,
-                source_w,
-                source_h,
-                ffmpeg::format::Pixel::RGBA,
-                output_w,
-                output_h,
-                ffmpeg::software::scaling::flag::Flags::BICUBIC,
-            )
-            .map_err(|err| {
-                ScreenRecorderError::Export(format!(
-                    "failed to create source-to-overlay RGBA scaler: {err}"
-                ))
-            })?,
-        );
-        *rgba_frame = Some(ffmpeg::frame::Video::new(
-            ffmpeg::format::Pixel::RGBA,
-            output_w,
-            output_h,
-        ));
-        *scaler_key = Some(key);
-    }
-
-    let scaler_ref = scaler.as_mut().ok_or_else(|| {
-        ScreenRecorderError::Export("overlay RGBA scaler is uninitialized".to_string())
-    })?;
-    let rgba_ref = rgba_frame.as_mut().ok_or_else(|| {
-        ScreenRecorderError::Export("overlay RGBA frame buffer is uninitialized".to_string())
-    })?;
-    scaler_ref.run(decoded, rgba_ref).map_err(|err| {
-        ScreenRecorderError::Export(format!(
-            "failed to convert decoded frame into overlay RGBA: {err}"
-        ))
-    })?;
-    extract_rgba_from_frame_into(rgba_ref, output_w, output_h, out)
+    let frame = conversion.convert(decoded, output_w, output_h)?;
+    extract_rgba_from_frame_into(frame, output_w, output_h, out)
 }
 
-fn scale_decoded_frame_to_output_format(
+struct ScaledVideo {
+    scaler: crate::output_scaler::OutputScaler,
+    frame: ffmpeg::frame::Video,
+}
+
+fn scale_decoded_frame_to_output_format<'a>(
     decoded: &ffmpeg::frame::Video,
-    output_w: u32,
-    output_h: u32,
-    output_format: ffmpeg::format::Pixel,
-    scaler: &mut Option<crate::output_scaler::OutputScaler>,
-    scaled_frame: &mut Option<ffmpeg::frame::Video>,
-    scaler_key: &mut Option<(u32, u32, ffmpeg::format::Pixel)>,
-) -> Result<()> {
-    let source_w = decoded.width();
-    let source_h = decoded.height();
-    if source_w == 0 || source_h == 0 {
-        return Err(ScreenRecorderError::Export(
-            "decoded frame has zero dimensions".to_string(),
-        ));
-    }
-
-    let decoded_format = decoded.format();
-    let key = (source_w, source_h, decoded_format);
-    if scaler_key.as_ref() != Some(&key) {
-        *scaler = Some(
-            crate::output_scaler::OutputScaler::get(
-                decoded_format,
-                source_w,
-                source_h,
-                output_format,
-                output_w,
-                output_h,
-                ffmpeg::software::scaling::flag::Flags::BICUBIC,
-            )
-            .map_err(|err| {
-                ScreenRecorderError::Export(format!(
-                    "failed to create source-to-output video scaler: {err}"
-                ))
-            })?,
-        );
-        *scaled_frame = Some(ffmpeg::frame::Video::new(output_format, output_w, output_h));
-        *scaler_key = Some(key);
-    }
-
-    let scaler_ref = scaler.as_mut().ok_or_else(|| {
-        ScreenRecorderError::Export("source output video scaler is uninitialized".to_string())
-    })?;
-    let frame_ref = scaled_frame.as_mut().ok_or_else(|| {
-        ScreenRecorderError::Export("source output video frame buffer is uninitialized".to_string())
-    })?;
-    ensure_video_frame_writable(frame_ref)?;
-    scaler_ref.run(decoded, frame_ref).map_err(|err| {
-        ScreenRecorderError::Export(format!(
-            "failed to convert decoded frame into output video format: {err}"
-        ))
-    })
-}
-
-fn can_collapse_repeated_video_frames(frame: &ffmpeg::frame::Video) -> bool {
-    match frame.format() {
-        ffmpeg::format::Pixel::YUV420P
-        | ffmpeg::format::Pixel::NV12
-        | ffmpeg::format::Pixel::YUV422P
-        | ffmpeg::format::Pixel::RGB24
-        | ffmpeg::format::Pixel::RGBA => frame.width() > 0 && frame.height() > 0,
-        _ => false,
-    }
-}
-
-fn video_frame_plane_geometry(
-    format: ffmpeg::format::Pixel,
-    plane: usize,
     width: u32,
     height: u32,
-) -> Option<(usize, usize)> {
-    let width = width.max(1) as usize;
-    let height = height.max(1) as usize;
-    match format {
-        ffmpeg::format::Pixel::YUV420P => match plane {
-            0 => Some((width, height)),
-            1 | 2 => Some((width.div_ceil(2), height.div_ceil(2))),
-            _ => None,
-        },
-        ffmpeg::format::Pixel::NV12 => match plane {
-            0 => Some((width, height)),
-            1 => Some((width.div_ceil(2) * 2, height.div_ceil(2))),
-            _ => None,
-        },
-        ffmpeg::format::Pixel::YUV422P => match plane {
-            0 => Some((width, height)),
-            1 | 2 => Some((width.div_ceil(2), height)),
-            _ => None,
-        },
-        ffmpeg::format::Pixel::RGB24 => match plane {
-            0 => Some((width.saturating_mul(3), height)),
-            _ => None,
-        },
-        ffmpeg::format::Pixel::RGBA => match plane {
-            0 => Some((width.saturating_mul(4), height)),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-fn video_frames_match(lhs: &ffmpeg::frame::Video, rhs: &ffmpeg::frame::Video) -> bool {
-    if lhs.format() != rhs.format() || lhs.width() != rhs.width() || lhs.height() != rhs.height() {
-        return false;
-    }
-    if !can_collapse_repeated_video_frames(lhs) {
-        return false;
-    }
-
-    for plane in 0..4 {
-        let Some((row_bytes, rows)) =
-            video_frame_plane_geometry(lhs.format(), plane, lhs.width(), lhs.height())
-        else {
-            break;
-        };
-        let lhs_stride = lhs.stride(plane);
-        let rhs_stride = rhs.stride(plane);
-        let lhs_data = lhs.data(plane);
-        let rhs_data = rhs.data(plane);
-
-        for row in 0..rows {
-            let lhs_start = row.saturating_mul(lhs_stride);
-            let rhs_start = row.saturating_mul(rhs_stride);
-            let lhs_end = lhs_start.saturating_add(row_bytes);
-            let rhs_end = rhs_start.saturating_add(row_bytes);
-            if lhs_end > lhs_data.len() || rhs_end > rhs_data.len() {
-                return false;
-            }
-            if lhs_data[lhs_start..lhs_end] != rhs_data[rhs_start..rhs_end] {
-                return false;
-            }
+    format: ffmpeg::format::Pixel,
+    hdr_output: Option<bool>,
+    conversion: &'a mut Option<ScaledVideo>,
+) -> Result<&'a ffmpeg::frame::Video> {
+    if conversion.as_ref().is_none_or(|cached| {
+        let input = cached.scaler.input();
+        (input.format, input.width, input.height)
+            != (decoded.format(), decoded.width(), decoded.height())
+            || (
+                cached.frame.format(),
+                cached.frame.width(),
+                cached.frame.height(),
+            ) != (format, width, height)
+    }) {
+        let mut scaler = crate::output_scaler::OutputScaler::get(
+            decoded.format(),
+            decoded.width(),
+            decoded.height(),
+            format,
+            width,
+            height,
+            ffmpeg::software::scaling::Flags::BICUBIC,
+        )
+        .map_err(|err| ScreenRecorderError::Export(format!("source video scaler: {err}")))?;
+        if let Some(hdr) = hdr_output {
+            crate::hdr::scaler_colors(&mut scaler, hdr, crate::hdr::is_rgb(format))?;
         }
+        *conversion = Some(ScaledVideo {
+            scaler,
+            frame: ffmpeg::frame::Video::new(format, width, height),
+        });
     }
-
-    true
+    let cached = conversion
+        .as_mut()
+        .expect("initialized source video scaler");
+    ensure_video_frame_writable(&mut cached.frame)?;
+    cached
+        .scaler
+        .run(decoded, &mut cached.frame)
+        .map_err(|err| {
+            ScreenRecorderError::Export(format!(
+                "failed to convert decoded frame for video export: {err}"
+            ))
+        })?;
+    if let Some(hdr) = hdr_output {
+        crate::hdr::frame(&mut cached.frame, hdr);
+    }
+    Ok(&cached.frame)
 }
 
 fn validate_export_dimensions(width: u32, height: u32, require_even: bool) -> Result<()> {
@@ -6855,6 +6582,61 @@ mod tests {
     }
 
     #[test]
+    fn legacy_matroska_uses_bt601_only_for_untagged_video() {
+        use ffmpeg::{
+            color::{Range, Space},
+            format::Pixel,
+            software::scaling::{Context, Flags},
+        };
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("legacy.snowrec");
+        fs::write(
+            &path,
+            include_bytes!("../tests/fixtures/legacy-matroska-h264.mkv"),
+        )
+        .unwrap();
+        let input = ffmpeg::format::input(&path).unwrap();
+        let mut conversion = DecodedRgba::new(&input).unwrap();
+        // Reproduce the original untagged LiveVideoEncoder conversion.
+        let mut pixels = ffmpeg::frame::Video::new(Pixel::RGBA, 64, 48);
+        for pixel in pixels.data_mut(0).chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[40, 210, 80, 255]);
+        }
+        let mut decoded = ffmpeg::frame::Video::empty();
+        Context::get(Pixel::RGBA, 64, 48, Pixel::YUV420P, 64, 48, Flags::BILINEAR)
+            .unwrap()
+            .run(&pixels, &mut decoded)
+            .unwrap();
+        assert!(!conversion.can_use_native_yuv(&decoded, ExportFormat::Mp4));
+        let mut rgba = vec![0; 32 * 24 * 4];
+        decode_frame_to_output_rgba(&decoded, 32, 24, &mut conversion, &mut rgba).unwrap();
+        assert!(
+            rgba[..3]
+                .iter()
+                .zip([40, 210, 80])
+                .all(|(&a, b)| a.abs_diff(b) <= 4),
+            "legacy green patch {:?}",
+            &rgba[..3]
+        );
+        assert_eq!(decoded.color_space(), Space::Unspecified);
+
+        decoded.set_color_space(Space::BT709);
+        decoded.set_color_range(Range::MPEG);
+        assert!(conversion.can_use_native_yuv(&decoded, ExportFormat::Mp4));
+        decoded.set_color_range(Range::JPEG);
+        assert!(!conversion.can_use_native_yuv(&decoded, ExportFormat::Mp4));
+        for (plane, value) in [54, 99, 255].into_iter().enumerate() {
+            decoded.data_mut(plane).fill(value);
+        }
+        decode_frame_to_output_rgba(&decoded, 32, 24, &mut conversion, &mut rgba).unwrap();
+        assert!(
+            rgba[0] >= 250 && rgba[1] <= 4 && rgba[2] <= 4,
+            "tagged red patch {:?}",
+            &rgba[..3]
+        );
+    }
+
+    #[test]
     fn legacy_export_defaults_keep_historical_cursor_and_recorded_audio() {
         let editing = test_editing_session(true, true);
         let request = editing.export_request();
@@ -6962,6 +6744,7 @@ mod tests {
             128,
             96,
             FinalizedTimeline::new(300, 10).unwrap(),
+            ColorDescription::SRGB,
             ExportFormat::Apng,
             VideoCodec::H264,
             false,
@@ -7004,6 +6787,7 @@ mod tests {
                     &source,
                     &path,
                     &retime,
+                    ColorDescription::SRGB,
                     128,
                     96,
                     10,
@@ -7026,7 +6810,7 @@ mod tests {
                     &source,
                     &path,
                     &retime,
-                    false,
+                    ColorDescription::SRGB,
                     None,
                     128,
                     96,
@@ -7129,6 +6913,7 @@ mod tests {
                 16,
                 16,
                 FinalizedTimeline::new(200, 10).unwrap(),
+                ColorDescription::SRGB,
                 format,
                 codec,
                 false,
@@ -7203,6 +6988,7 @@ mod tests {
             640,
             360,
             FinalizedTimeline::new(200, 10).unwrap(),
+            ColorDescription::SRGB,
             ExportFormat::Mp4,
             VideoCodec::H264,
             true,
@@ -7402,6 +7188,7 @@ mod tests {
         fs::write(&index, bytes).unwrap();
         write_mouse_records(&mouse, &MouseStore::new()).unwrap();
         let mut fixture = test_editing_session(false, false);
+        fixture.manifest.media.color.transfer = snow_media::TransferFunction::Bt709;
         fixture.manifest.width = 64;
         fixture.manifest.height = 48;
         fixture.manifest.fps = 10;
@@ -7442,98 +7229,173 @@ mod tests {
         let input = ffmpeg::format::input(&result.output_path).unwrap();
         let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
         assert_eq!(stream.parameters().id(), ffmpeg::codec::Id::H264);
+        assert_eq!(
+            unsafe { (*stream.parameters().as_ptr()).color_trc },
+            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_BT709
+        );
+    }
+
+    fn screen_detail_bundle(directory: &Path, hide_cursor_at: Option<u64>) -> EditingSession {
+        use snow_recording_model::{
+            CursorFrameRecord, RecordingBundleAsset, write_mouse_records, write_recording_bundle,
+        };
+        let bundle = directory.join("source.snowrec");
+        let index = directory.join("index.bin");
+        let mouse = directory.join("mouse.bin");
+        let source = directory.join("source.mp4");
+        let builder = StreamingEncoder::builder(StreamingEncoderConfig {
+            loop_animated_images: false,
+            output_path: source.clone(),
+            format: ExportFormat::Mp4,
+            width: 64,
+            height: 48,
+            fps: 10,
+            codec: VideoCodec::H264,
+            prefer_hardware_h264: false,
+            execution_mode: ExportExecutionMode::SoftwareOnly,
+            software_h264_priority: crate::SoftwareH264Priority::X264First,
+            video: VideoEncodeConfig {
+                quality: 100,
+                speed: VideoEncodingSpeed::VeryFast,
+            },
+            encode_threads: 1,
+            audio: Vec::new(),
+        });
+        #[cfg(target_os = "macos")]
+        let builder = builder.srgb_input();
+        let mut encoder = builder.create().unwrap();
+        // Adjacent source phases are the same thin vertical screen detail.
+        // Selecting a single source pixel either doubles its darkness or
+        // removes it; filtered downsampling must preserve half coverage.
+        for phase in 0..2u64 {
+            let pixels: Vec<_> = (0..64 * 48)
+                .flat_map(|pixel| {
+                    if pixel / 64 >= 28 && pixel % 64 < 24 {
+                        return [40, 210, 80, 255];
+                    }
+                    let value = if (pixel % 64) % 8 == phase as u32 {
+                        0
+                    } else {
+                        255
+                    };
+                    [value, value, value, 255]
+                })
+                .collect();
+            encoder.push_rgba_frame_at_pts(phase, &pixels).unwrap();
+        }
+        encoder.finish_at_pts(2).unwrap();
+        fs::rename(&source, &bundle).unwrap();
+        let mut bytes = VIDEO_INDEX_MAGIC.to_vec();
+        for frame in 0..2u64 {
+            bytes.extend_from_slice(&frame.to_le_bytes());
+            bytes.extend_from_slice(&(frame * 100).to_le_bytes());
+            bytes.extend_from_slice(&100u32.to_le_bytes());
+        }
+        fs::write(&index, bytes).unwrap();
+        let mut store = MouseStore::new();
+        // Keep the cursor below the strokes and to the right of the green patch.
+        store.cursor_shapes.push(CursorShapeRecord {
+            shape_id: 1,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            width: 8,
+            height: 8,
+            mode: CursorShapeCompositionMode::AlphaBlend,
+            shape_rgba: [220, 40, 40, 255].repeat(8 * 8),
+        });
+        store.cursor_frames.push(CursorFrameRecord {
+            timestamp_ms: 0,
+            x: 40,
+            y: 28,
+            visible: true,
+            shape_id: Some(1),
+        });
+        if let Some(timestamp_ms) = hide_cursor_at {
+            store.cursor_frames.push(CursorFrameRecord {
+                timestamp_ms,
+                visible: false,
+                ..store.cursor_frames[0].clone()
+            });
+        }
+        write_mouse_records(&mouse, &store).unwrap();
+        let mut fixture = test_editing_session(false, false);
+        fixture.manifest.width = 64;
+        fixture.manifest.height = 48;
+        fixture.manifest.fps = 10;
+        fixture.manifest.audio_tracks.clear();
+        write_recording_bundle(
+            &bundle,
+            &fixture.manifest,
+            &[
+                RecordingBundleAsset {
+                    kind: BundleAssetKind::VideoIndex,
+                    asset_id: None,
+                    path: &index,
+                },
+                RecordingBundleAsset {
+                    kind: BundleAssetKind::MouseStore,
+                    asset_id: None,
+                    path: &mouse,
+                },
+            ],
+        )
+        .unwrap();
+        fixture.artifact.bundle_path = bundle.clone();
+        fixture.artifact.local_paths.video_intermediate_path = bundle;
+        EditingSession::open(fixture.artifact).unwrap()
+    }
+
+    #[test]
+    fn bundled_apng_preserves_cursor_and_background_colors_at_native_size() {
+        for with_overlay in [false, true] {
+            let directory = tempdir().unwrap();
+            let editing = screen_detail_bundle(directory.path(), Some(100));
+            let mut request = editing.export_request();
+            request.output_path = directory.path().join(format!("native-{with_overlay}.apng"));
+            request.format = ExportFormat::Apng;
+            request.performance.mode = ExportExecutionMode::SoftwareOnly;
+            request.performance.encode_threads = 1;
+            request.mouse.visible = with_overlay;
+            let result = editing.export(request).unwrap();
+            let mut decoded = StreamingVideoFrameSource::spawn(
+                &result.output_path,
+                vec![0, 1],
+                10,
+                2,
+                1,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+            for phase in 0..2 {
+                let frame = decoded.frame_at(phase).unwrap();
+                assert_eq!((frame.width, frame.height), (64, 48));
+                let patch = (36 * 64 + 10) * 4;
+                let rgb = &frame.rgba[patch..patch + 3];
+                assert!(
+                    rgb.iter()
+                        .zip([40, 210, 80])
+                        .all(|(&a, b)| a.abs_diff(b) <= 6),
+                    "overlay={with_overlay}, phase={phase}, green patch {rgb:?}",
+                );
+                let cursor = (32 * 64 + 44) * 4;
+                let rgb = &frame.rgba[cursor..cursor + 3];
+                if with_overlay && phase == 0 {
+                    assert_eq!(rgb, [220, 40, 40]);
+                } else {
+                    assert!(
+                        rgb.iter().all(|&v| v >= 245),
+                        "expected white background, got {rgb:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn bundled_downscale_preserves_thin_screen_strokes_at_both_source_phases() {
-        use snow_recording_model::{
-            CursorFrameRecord, RecordingBundleAsset, write_mouse_records, write_recording_bundle,
-        };
         for with_overlay in [false, true] {
             let directory = tempdir().unwrap();
-            let bundle = directory.path().join("source.snowrec");
-            let index = directory.path().join("index.bin");
-            let mouse = directory.path().join("mouse.bin");
-            let source = directory.path().join("source.mp4");
-            let mut encoder = StreamingEncoder::create(StreamingEncoderConfig {
-                loop_animated_images: false,
-                output_path: source.clone(),
-                format: ExportFormat::Mp4,
-                width: 64,
-                height: 48,
-                fps: 10,
-                codec: VideoCodec::H264,
-                prefer_hardware_h264: false,
-                execution_mode: ExportExecutionMode::SoftwareOnly,
-                software_h264_priority: crate::SoftwareH264Priority::X264First,
-                video: VideoEncodeConfig {
-                    quality: 100,
-                    speed: VideoEncodingSpeed::VeryFast,
-                },
-                encode_threads: 1,
-                audio: Vec::new(),
-            })
-            .unwrap();
-            // Adjacent source phases are the same thin vertical screen detail.
-            // Selecting a single source pixel either doubles its darkness or
-            // removes it; filtered downsampling must preserve half coverage.
-            for phase in 0..2u64 {
-                let pixels: Vec<_> = (0..64 * 48)
-                    .flat_map(|pixel| {
-                        let value = if (pixel % 64) % 8 == phase as u32 {
-                            0
-                        } else {
-                            255
-                        };
-                        [value, value, value, 255]
-                    })
-                    .collect();
-                encoder.push_rgba_frame_at_pts(phase, &pixels).unwrap();
-            }
-            encoder.finish_at_pts(2).unwrap();
-            fs::rename(&source, &bundle).unwrap();
-            let mut bytes = VIDEO_INDEX_MAGIC.to_vec();
-            for frame in 0..2u64 {
-                bytes.extend_from_slice(&frame.to_le_bytes());
-                bytes.extend_from_slice(&(frame * 100).to_le_bytes());
-                bytes.extend_from_slice(&100u32.to_le_bytes());
-            }
-            fs::write(&index, bytes).unwrap();
-            let mut store = MouseStore::new();
-            // Enter the composition path without drawing over the fixture.
-            store.cursor_frames.push(CursorFrameRecord {
-                timestamp_ms: 0,
-                x: 32,
-                y: 24,
-                visible: false,
-                shape_id: None,
-            });
-            write_mouse_records(&mouse, &store).unwrap();
-            let mut fixture = test_editing_session(false, false);
-            fixture.manifest.width = 64;
-            fixture.manifest.height = 48;
-            fixture.manifest.fps = 10;
-            fixture.manifest.audio_tracks.clear();
-            write_recording_bundle(
-                &bundle,
-                &fixture.manifest,
-                &[
-                    RecordingBundleAsset {
-                        kind: BundleAssetKind::VideoIndex,
-                        asset_id: None,
-                        path: &index,
-                    },
-                    RecordingBundleAsset {
-                        kind: BundleAssetKind::MouseStore,
-                        asset_id: None,
-                        path: &mouse,
-                    },
-                ],
-            )
-            .unwrap();
-            fixture.artifact.bundle_path = bundle.clone();
-            fixture.artifact.local_paths.video_intermediate_path = bundle;
-            let editing = EditingSession::open(fixture.artifact).unwrap();
+            let editing = screen_detail_bundle(directory.path(), None);
             let mut request = editing.export_request();
             request.output_path = directory.path().join("downscaled.mp4");
             request.maximum_width = Some(32);
@@ -7544,6 +7406,16 @@ mod tests {
             request.mouse.visible = with_overlay;
             let result = editing.export(request).unwrap();
             assert_eq!(result.runtime_report.path, ExportPathKind::FullTranscode);
+            #[cfg(target_os = "macos")]
+            {
+                let input = ffmpeg::format::input(&result.output_path).unwrap();
+                let stream = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+                assert_eq!(
+                    unsafe { (*stream.parameters().as_ptr()).color_trc },
+                    ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1,
+                    "editable recording with overlay={with_overlay}"
+                );
+            }
             let mut decoded = StreamingVideoFrameSource::spawn(
                 &result.output_path,
                 vec![0, 1],
@@ -7556,6 +7428,18 @@ mod tests {
             for phase in 0..2 {
                 let frame = decoded.frame_at(phase).unwrap();
                 assert_eq!((frame.width, frame.height), (32, 24));
+                let check_rgb = |x: usize, expected: [u8; 3]| {
+                    let start = (18 * 32 + x) * 4;
+                    let rgb = &frame.rgba[start..start + 3];
+                    assert!(
+                        rgb.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 10),
+                        "overlay={with_overlay}, phase={phase}, x={x}: got {rgb:?}, expected {expected:?}"
+                    );
+                };
+                check_rgb(6, [40, 210, 80]);
+                if with_overlay {
+                    check_rgb(24, [220, 40, 40]);
+                }
                 for x in [4, 12, 20, 28] {
                     let value = frame.rgba[(8 * 32 + x) * 4];
                     assert!(
@@ -7833,6 +7717,7 @@ mod tests {
             32,
             24,
             timeline,
+            ColorDescription::SRGB,
             ExportFormat::Mp4,
             VideoCodec::H264,
             false,
@@ -7852,6 +7737,11 @@ mod tests {
         .unwrap();
         let input = ffmpeg::format::input(&path).unwrap();
         let video = input.streams().best(ffmpeg::media::Type::Video).unwrap();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            unsafe { (*video.parameters().as_ptr()).color_trc },
+            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1
+        );
         use ffmpeg::Rescale;
         let represented_ms = video.duration().rescale(video.time_base(), (1, 1000));
         assert!(
@@ -7866,6 +7756,7 @@ mod tests {
             32,
             24,
             timeline,
+            ColorDescription::SRGB,
             ExportFormat::Mp4,
             VideoCodec::H264,
             false,
@@ -7933,7 +7824,7 @@ mod tests {
                 encode_threads: 1,
                 ..Default::default()
             },
-            false,
+            ColorDescription::SRGB,
             None,
             83,
             &cancel,
@@ -8631,6 +8522,14 @@ mod tests {
     }
 
     #[test]
+    fn native_overlay_colors_match_limited_bt709() {
+        assert_eq!(rgb_to_yuv420p_pixel(255, 0, 0), (63, 102, 240));
+        assert_eq!(rgb_to_yuv420p_pixel(0, 255, 0), (173, 42, 26));
+        assert_eq!(rgb_to_yuv420p_pixel(0, 0, 255), (32, 240, 118));
+        assert_eq!(rgb_to_yuv420p_pixel(255, 255, 255), (235, 128, 128));
+    }
+
+    #[test]
     fn native_horizontal_span_matches_per_pixel_yuv420p() {
         let mut optimized = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, 8, 8);
         optimized.data_mut(0).fill(16);
@@ -8707,7 +8606,7 @@ mod tests {
                 encode_threads: 1,
                 ..Default::default()
             },
-            false,
+            ColorDescription::SRGB,
             None,
             35,
             &cancel,

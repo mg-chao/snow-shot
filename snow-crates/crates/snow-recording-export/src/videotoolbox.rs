@@ -4,19 +4,29 @@ use crate::error::{RecordingExportError, Result};
 use ffmpeg_next as ffmpeg;
 use snow_media::{ColorDescription, PixelFormat, macos::PixelBuffer};
 
+pub(crate) fn configure(encoder: &mut ffmpeg::codec::encoder::video::Video, format: PixelFormat) {
+    let pixel = if format == PixelFormat::P010 {
+        crate::hdr::context(encoder, ffmpeg::color::TransferCharacteristic::SMPTE2084);
+        ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_P010LE
+    } else {
+        crate::hdr::srgb_video_context(encoder);
+        ffmpeg::ffi::AVPixelFormat::AV_PIX_FMT_NV12
+    };
+    unsafe { (*encoder.as_mut_ptr()).sw_pix_fmt = pixel };
+}
+
+/// Only completed, encoder-ready YUV surfaces cross the FFmpeg boundary.
 pub(crate) fn frame(image: PixelBuffer) -> Result<ffmpeg::frame::Video> {
-    if image.format() == PixelFormat::P010 && image.color() != ColorDescription::HDR10 {
-        return Err(RecordingExportError::InvalidConfig(
-            "P010 native input must contain converted BT.2020/PQ HDR10 pixels".into(),
-        ));
-    }
-    if image.format() == PixelFormat::Bgra8 && image.color() != ColorDescription::SRGB {
-        return Err(RecordingExportError::InvalidConfig(
-            "BGRA native input must be sRGB".into(),
-        ));
-    }
+    let hdr = match image.format() {
+        PixelFormat::Nv12 if image.is_srgb_nv12() => false,
+        PixelFormat::P010 if image.color() == ColorDescription::HDR10 => true,
+        _ => {
+            return Err(RecordingExportError::InvalidConfig(
+                "expected left-sited sRGB NV12 or BT.2020/PQ P010 video".into(),
+            ));
+        }
+    };
     let size = image.size();
-    let hdr = image.format() == PixelFormat::P010;
     unsafe extern "C" fn release(opaque: *mut std::ffi::c_void, _data: *mut u8) {
         unsafe {
             drop(Box::from_raw(opaque.cast::<PixelBuffer>()));
@@ -45,26 +55,11 @@ pub(crate) fn frame(image: PixelBuffer) -> Result<ffmpeg::frame::Video> {
         (*raw).height = size.height as i32;
         (*raw).data[3] = native;
         (*raw).buf[0] = buffer;
-        (*raw).color_range = if hdr {
-            ffmpeg::ffi::AVColorRange::AVCOL_RANGE_MPEG
+        if hdr {
+            crate::hdr::frame(&mut frame, true);
         } else {
-            ffmpeg::ffi::AVColorRange::AVCOL_RANGE_JPEG
-        };
-        (*raw).colorspace = if hdr {
-            ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT2020_NCL
-        } else {
-            ffmpeg::ffi::AVColorSpace::AVCOL_SPC_BT709
-        };
-        (*raw).color_primaries = if hdr {
-            ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT2020
-        } else {
-            ffmpeg::ffi::AVColorPrimaries::AVCOL_PRI_BT709
-        };
-        (*raw).color_trc = if hdr {
-            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084
-        } else {
-            ffmpeg::ffi::AVColorTransferCharacteristic::AVCOL_TRC_IEC61966_2_1
-        };
+            crate::hdr::srgb_video_frame(&mut frame);
+        }
         Ok(frame)
     }
 }

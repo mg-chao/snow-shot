@@ -66,6 +66,12 @@ impl ColorDescription {
         range: ColorRange::Full,
         alpha: AlphaMode::Premultiplied,
     };
+    /// Opaque SDR video encoded from nonlinear sRGB desktop pixels with a BT.709 matrix.
+    pub const SRGB_VIDEO: Self = Self {
+        range: ColorRange::Video,
+        alpha: AlphaMode::Opaque,
+        ..Self::SRGB
+    };
     pub const HDR10: Self = Self {
         primaries: ColorPrimaries::Bt2020,
         transfer: TransferFunction::Pq,

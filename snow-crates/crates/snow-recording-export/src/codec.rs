@@ -547,6 +547,7 @@ pub(crate) fn open_video_encoder(
     } else if apply_hardware_encoder_options(
         &mut options,
         codec.name(),
+        video_encoder.format(),
         video_config.quality,
         purpose,
         offline && rate.target_rate.is_some(),
@@ -594,12 +595,13 @@ pub(crate) fn open_video_encoder(
 pub(crate) fn apply_hardware_encoder_options(
     options: &mut ffmpeg::Dictionary<'_>,
     name: &str,
+    pixel: ffmpeg::format::Pixel,
     quality: u8,
     purpose: VideoEncoderPurpose,
     budgeted: bool,
     preset: Option<VideoEncodingSpeed>,
 ) -> bool {
-    crate::presets::set_hardware_effort(options, name, purpose, preset);
+    crate::presets::set_hardware_effort(options, name, pixel, purpose, preset);
     let offline = purpose == VideoEncoderPurpose::OfflineOutput;
     let qp = quality_to_h264_crf(quality).to_string();
     // NVENC and the bundled VideoToolbox wrapper shift the input timeline by
@@ -889,6 +891,7 @@ mod tests {
             assert!(apply_hardware_encoder_options(
                 &mut options,
                 "hevc_qsv",
+                ffmpeg::format::Pixel::NV12,
                 80,
                 purpose,
                 false,
@@ -908,6 +911,7 @@ mod tests {
                 assert!(apply_hardware_encoder_options(
                     &mut options,
                     name,
+                    ffmpeg::format::Pixel::NV12,
                     80,
                     VideoEncoderPurpose::OfflineOutput,
                     budgeted,
@@ -933,6 +937,7 @@ mod tests {
                 assert!(apply_hardware_encoder_options(
                     &mut options,
                     name,
+                    ffmpeg::format::Pixel::NV12,
                     80,
                     VideoEncoderPurpose::OfflineOutput,
                     budgeted,
@@ -964,6 +969,7 @@ mod tests {
             assert!(apply_hardware_encoder_options(
                 &mut options,
                 name,
+                ffmpeg::format::Pixel::NV12,
                 80,
                 VideoEncoderPurpose::OfflineOutput,
                 true,
@@ -1007,6 +1013,7 @@ mod tests {
             assert!(apply_hardware_encoder_options(
                 &mut lower,
                 name,
+                ffmpeg::format::Pixel::NV12,
                 40,
                 VideoEncoderPurpose::LiveOutput,
                 false,
@@ -1015,6 +1022,7 @@ mod tests {
             assert!(apply_hardware_encoder_options(
                 &mut higher,
                 name,
+                ffmpeg::format::Pixel::NV12,
                 80,
                 VideoEncoderPurpose::LiveOutput,
                 false,
@@ -1038,6 +1046,7 @@ mod tests {
         apply_hardware_encoder_options(
             &mut mf,
             "h264_mf",
+            ffmpeg::format::Pixel::NV12,
             80,
             VideoEncoderPurpose::LiveOutput,
             false,
@@ -1063,7 +1072,15 @@ mod tests {
                 (VideoEncoderPurpose::RecordingSource, source),
             ] {
                 let mut options = ffmpeg::Dictionary::new();
-                apply_hardware_encoder_options(&mut options, name, 80, purpose, false, None);
+                apply_hardware_encoder_options(
+                    &mut options,
+                    name,
+                    ffmpeg::format::Pixel::NV12,
+                    80,
+                    purpose,
+                    false,
+                    None,
+                );
                 assert_eq!(options.get(key), Some(expected));
             }
         }
@@ -1088,6 +1105,7 @@ mod tests {
             assert!(apply_hardware_encoder_options(
                 &mut options,
                 name,
+                ffmpeg::format::Pixel::NV12,
                 80,
                 VideoEncoderPurpose::OfflineOutput,
                 false,
