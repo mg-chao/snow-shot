@@ -1981,9 +1981,8 @@ bool pinnedResultUsesLinearFiltering(const SnowCanvasRenderContext& context,
     if (context.devicePixelRatio <= 0.0) {
         return false;
     }
-    const auto targetPixels = targetRect.size() * context.devicePixelRatio;
-    return targetPixels.toSize() != sourceSize &&
-           !snowCanvasUsesNearestNeighborForUpscaling(upscalingMode, sourceSize, targetPixels);
+    return pinnedImageUsesLinearFiltering(sourceSize, targetRect.size() * context.devicePixelRatio,
+                                          upscalingMode);
 }
 } // namespace
 
@@ -3991,11 +3990,9 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
                                  transformedFrameSize(image.size(), m_pinnedLiveTransform) !=
                                      m_imageViewportPhysicalSize);
         } else {
-            painter.setRenderHint(
-                QPainter::SmoothPixmapTransform,
-                image.size() != m_imageViewportPhysicalSize &&
-                    !snowCanvasUsesNearestNeighborForUpscaling(upscalingMode, image.size(),
-                                                               m_imageViewportPhysicalSize));
+            painter.setRenderHint(QPainter::SmoothPixmapTransform,
+                                  pinnedImageUsesLinearFiltering(
+                                      image.size(), m_imageViewportPhysicalSize, upscalingMode));
             paintExposedScreenshotImage(painter, targetRect, image, QRectF(image.rect()),
                                         context.exposedRegion);
         }

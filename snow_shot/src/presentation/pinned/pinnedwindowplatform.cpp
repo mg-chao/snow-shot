@@ -3,7 +3,6 @@
 #include "screenshotpinnedgeometrymapping.h"
 #if defined(Q_OS_WIN)
 #include "../../platform/windows/pinnedwindownative.h"
-#include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include <qt_windows.h>
 #endif
 #include <QCursor>
@@ -67,11 +66,15 @@ PinnedPlacement recoverPinnedPlacement(PinnedPlacement placement, const QScreen&
 
 PinnedWindowPlatform::PinnedWindowPlatform(QWidget* window, Role role)
     : m_window(window), m_role(role) {
+    // Companion placement already accounts for the work area, including deliberate
+    // overflow when no direction offers at least half of the comparison area.
+    m_preservePlacementOrigin = role == Role::Companion;
     window->installEventFilter(this);
 #ifndef Q_OS_MACOS
     // Cocoa descendants inherit capture's shared stacking policy. Attaching a
     // second pin platform to popups would retain pin settings after reparenting.
-    qApp->installEventFilter(this);
+    if (role == Role::Image)
+        qApp->installEventFilter(this);
 #endif
     const auto changed = [this](bool layoutChanged) {
         if (environmentChanged)
@@ -198,6 +201,26 @@ class QtPinnedWindowPlatform final : public PinnedWindowPlatform {
         return m_window && m_window->internalWinId() != 0;
     }
     void detach() override {}
+    bool applyGeometry(const QRect& target, QScreen* screen, GeometryUpdate update) override {
+        if (m_role != Role::Companion)
+            return PinnedWindowPlatform::applyGeometry(target, screen, update);
+        // Offscreen companion anchors are desktop logical coordinates.
+        if (!m_window || !screen || !target.isValid())
+            return false;
+        if (m_window->screen() != screen) {
+            m_window->setScreen(screen);
+            // A move-only QWidget update can retain the old backing pixel size
+            // after a DPR change. Commit both logical extents together.
+            if (auto* handle = m_window->windowHandle())
+                handle->setGeometry(target);
+        }
+        m_window->setGeometry(target);
+        return true;
+    }
+    QRect windowGeometry() const override {
+        return m_role == Role::Companion && m_window ? m_window->geometry()
+                                                     : PinnedWindowPlatform::windowGeometry();
+    }
     bool applyPlacement(const PinnedPlacement& placement, QScreen* screen,
                         GeometryUpdate) override {
         if (!m_window || !screen || !placement.isValid() ||
@@ -295,10 +318,6 @@ class WindowsPinnedWindowPlatform final : public PinnedWindowPlatform {
     }
     bool startSystemMove() override {
         return m_window && m_window->windowHandle() && m_window->windowHandle()->startSystemMove();
-    }
-    bool handleNativeEvent(const QByteArray& type, void* message, qintptr* result) override {
-        auto* pin = qobject_cast<ScreenshotPinnedWindow*>(m_window.data());
-        return pin && PinnedWindowWindowsEvents::handle(*pin, type, message, result);
     }
     bool systemInteractionReleased() const override {
         return (GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0;

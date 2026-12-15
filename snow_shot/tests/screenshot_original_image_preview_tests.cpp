@@ -1,7 +1,9 @@
 #include "snow_shot/presentation/screenshotoriginalimagepreviewwindow.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
+#include "../src/presentation/ocr/previewrenderer.h"
 
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QEventLoop>
 #include <QMouseEvent>
 #include <QPainter>
@@ -15,6 +17,7 @@
 #include <QScopeGuard>
 
 #include <cmath>
+#include <functional>
 #include <array>
 #include <algorithm>
 #include <iostream>
@@ -25,6 +28,7 @@
 #if defined(Q_OS_WIN) || defined(_WIN32)
 #include <QtGui/qscreen_platform.h>
 #include <qt_windows.h>
+#include <dwmapi.h>
 #endif
 
 #ifdef Q_OS_MACOS
@@ -36,16 +40,16 @@
 class ScreenshotOriginalImagePreviewWindowTestAccess final {
   public:
     static const QImage& raster(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_viewportImage;
+        return window.raster();
     }
     static const QImage& source(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_sourceImage;
+        return window.m_state.image;
     }
     static quint64 generation(const ScreenshotOriginalImagePreviewWindow& window) {
         return window.m_rasterGeneration;
     }
     static QWidget* aboveSibling(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_aboveSibling;
+        return window.m_state.aboveSibling;
     }
     static bool beginDrag(ScreenshotOriginalImagePreviewWindow& window, const QPointF& cursor) {
         return window.beginDrag(cursor);
@@ -65,14 +69,11 @@ class ScreenshotOriginalImagePreviewWindowTestAccess final {
     static QTimer* scaleLabelTimer(const ScreenshotOriginalImagePreviewWindow& window) {
         return window.m_scaleLabel->dismissalTimer();
     }
-    static bool hasHintSurface(const ScreenshotOriginalImagePreviewWindow& window) {
-        return bool(window.m_hintSurface);
-    }
     static QRect workArea(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_placementWorkArea;
+        return window.m_placement.workArea;
     }
     static void invalidateWorkArea(ScreenshotOriginalImagePreviewWindow& window) {
-        window.m_placementWorkArea.translate(1, 0);
+        window.m_placement.workArea.translate(1, 0);
     }
     static bool scaleSteps(ScreenshotOriginalImagePreviewWindow& window, int steps,
                            const QPointF& cursor) {
@@ -90,6 +91,24 @@ void settle() {
     for (int pass = 0; pass < 4; ++pass)
         QApplication::processEvents(QEventLoop::AllEvents);
 }
+
+#ifdef Q_OS_WIN
+QImage displayedPreviewPixels(QScreen* screen, const RECT& monitor, const QRect& target,
+                              const std::function<bool(const QImage&)>& ready) {
+    // DwmFlush can complete before the newly mapped tool is visible in a
+    // desktop capture. Wait for that frame without repainting the preview.
+    const QRect local = target.translated(-QPoint(monitor.left, monitor.top));
+    const QDeadlineTimer deadline(1500);
+    QImage displayed;
+    do {
+        require(SUCCEEDED(DwmFlush()), "wait for the preview to reach the desktop");
+        displayed = screen->grabWindow(0).toImage().copy(local);
+        if (ready(displayed))
+            break;
+    } while (!deadline.hasExpired());
+    return displayed;
+}
+#endif
 
 QImage sourceImage(const QSize& size = QSize(16, 12)) {
     QImage image(size, QImage::Format_ARGB32_Premultiplied);
@@ -111,24 +130,26 @@ ScreenshotOriginalImagePreviewState stateFor(QWidget* owner = nullptr) {
 }
 
 void originalImageStateDefaultsDisableFormulaPresentation() {
-    const ScreenshotOriginalImagePreviewState state{
-        sourceImage(), QRectF(0, 0, 16, 12), QRect(140, 140, 16, 12), nullptr, true, false};
-    require(state.pinned && !state.staysOnTop && state.aboveSibling == nullptr && !state.formula &&
-                !state.dimmed && !state.background.isValid() && !state.statusColor.isValid() &&
-                state.status.isEmpty(),
+    const auto state = stateFor();
+    require(!state.formula() && state.aboveSibling == nullptr,
             "original-image state must default to an undimmed preview without formula status");
 }
 
-class ResizeCounter final : public QObject {
+class EventCounter final : public QObject {
   public:
+    explicit EventCounter(QEvent::Type type) : m_type(type) {}
+
     int count = 0;
 
   protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
-        if (event->type() == QEvent::Resize)
+        if (event->type() == m_type)
             ++count;
         return QObject::eventFilter(watched, event);
     }
+
+  private:
+    const QEvent::Type m_type;
 };
 
 bool sendMouseEvent(QWidget& widget, QEvent::Type type, const QPointF& globalPosition,
@@ -189,6 +210,56 @@ void placementHonorsTheResultMonitorAndPriority() {
             "table placement uses the existing fallback below fifty percent");
     require(Preview::placement({}, work, 4).geometry.isEmpty(),
             "empty results must not produce a preview");
+}
+
+void sourceSlicesUseDesktopUnitsAndIgnoreImageDpr() {
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    auto state = stateFor();
+    state.image = sourceImage(QSize(181, 101));
+    state.image.setDevicePixelRatio(2);
+    const QRectF canvas(5, 7, 362, 202);
+    state.resultRect = QRect(300, 150, 80, 32);
+    require(!state.setSourceRegion(canvas, QRectF(380, 10, 10, 10), Qt::FastTransformation),
+            "a comparison outside the source has no drawable pixels");
+    ScreenshotOriginalImagePreviewWindow preview;
+    for (const int x : {13, 14}) {
+        const QRectF visible(5 + x * 2, 7 + 11 * 2, 282, 106);
+        const QRect pixels(x, 11, 141, 53);
+        require(state.setSourceRegion(canvas, visible, Qt::FastTransformation) &&
+                    state.sourcePixels() == pixels,
+                "map the covered canvas to native image pixels");
+        const auto before = Access::generation(preview);
+        require(preview.present(state), "present native subregion");
+        settle();
+        const auto& frame = Access::raster(preview);
+        require(
+            Access::source(preview).constBits() == state.image.constBits() &&
+                Access::generation(preview) == before + 1,
+            "changing only the source origin must invalidate one frame without copying the source");
+#ifdef Q_OS_MACOS
+        // Red encodes the source column. Downsampling can blend adjacent columns.
+        require(preview.size() == state.resultRect.size() &&
+                    frame.size() == preview.size() * preview.devicePixelRatioF() &&
+                    qAbs(frame.pixelColor(0, 0).red() - x) <= 1 &&
+                    qAbs(frame.pixelColor(frame.rect().bottomRight()).red() - pixels.right()) <= 1,
+                "the entire source slice must fill the logical comparison area");
+#else
+        require(frame.rect().contains(QRect(QPoint(), pixels.size())),
+                "the covering widget must contain every source pixel");
+        for (int row = 0; row < frame.height(); ++row) {
+            for (int col = 0; col < frame.width(); ++col) {
+                const QRgb expected = col < pixels.width() && row < pixels.height()
+                                          ? state.image.pixel(x + col, 11 + row)
+                                          : qRgba(0, 0, 0, 0);
+                require(frame.pixel(col, row) == expected,
+                        "each covered pixel must appear once with transparent rounding margins");
+            }
+        }
+#endif
+        state.resultRect.translate(1, 1);
+        require(preview.present(state) && Access::generation(preview) == before + 1,
+                "anchor movement must reuse a native slice");
+    }
 }
 
 void viewportRasterPreservesClippingAndLetterboxing() {
@@ -310,6 +381,198 @@ void movementReusesTheRasterAndContentChangesInvalidateIt() {
             "source revision changes must invalidate the raster");
 }
 
+void imagePlanUsesTheEffectiveFilterAndPreservesAlpha() {
+    using namespace snow_shot::presentation;
+    auto state = stateFor();
+    state.image = sourceImage(QSize(18, 12));
+    for (int y = 0; y < state.image.height(); ++y) {
+        for (int x = 0; x < state.image.width(); ++x) {
+            const int alpha = (x + y) % 3 == 0 ? 0 : ((x + y) % 3 == 1 ? 97 : 255);
+            state.image.setPixel(x, y, qPremultiply(qRgba(x * 11, y * 20, 128, alpha)));
+        }
+    }
+    state.image.setDevicePixelRatio(2);
+    const QRect slice(1, 0, 16, 12);
+    const auto plan = [&](int percent, qreal dpr, Qt::TransformationMode mode) {
+        require(state.setSourceRegion(state.image.rect(), slice, mode), "prepare an alpha slice");
+        const QRect target(QPoint(17, 21), slice.size() * (percent / 100.0));
+        return previewRenderPlan(state, target, target, percent / 100.0, dpr, true, QFont{});
+    };
+    const auto original = plan(100, 1.25, Qt::SmoothTransformation);
+    require(original && original == plan(100, 1.75, Qt::FastTransformation),
+            "an exact physical image needs the same pixels on every DPR and filter setting");
+    const auto smaller = plan(50, 1, Qt::SmoothTransformation);
+    require(smaller && smaller == plan(50, 1, Qt::FastTransformation),
+            "an upscaling preference cannot affect a downscale");
+    const auto smooth = plan(200, 1, Qt::SmoothTransformation);
+    const auto sharp = plan(200, 1, Qt::FastTransformation);
+    require(smooth && sharp && smooth != sharp, "upscaling must include the effective filter");
+
+    PreviewFrame frame;
+    require(frame.prepare(*original, state.image, 1.25), "paint the exact alpha slice");
+    for (int y = 0; y < slice.height(); ++y)
+        for (int x = 0; x < slice.width(); ++x)
+            require(frame.image().pixel(x, y) == state.image.pixel(slice.x() + x, y),
+                    "direct replacement preserves transparent and premultiplied pixels");
+    const auto* pixels = frame.image().constBits();
+    require(frame.prepare(*original, state.image, 1.25) && frame.image().constBits() == pixels,
+            "a cache hit must retain the original storage");
+    require(frame.prepare(*smooth, state.image, 1), "render the smooth image");
+    const QImage before = frame.image();
+    require(frame.prepare(*sharp, state.image, 1) && frame.image() != before,
+            "changing the effective filter replaces the zoomed raster");
+}
+
+void filterChangesReuseUnscaledAndReducedFrames() {
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    auto state = stateFor();
+    ScreenshotOriginalImagePreviewWindow preview;
+    const auto present = [&](Qt::TransformationMode mode) {
+        require(state.setSourceRegion(state.image.rect(), state.image.rect(), mode) &&
+                    preview.present(state),
+                "present the same source with a different upscaling preference");
+    };
+    present(Qt::SmoothTransformation);
+    const auto verifyReuse = [&](Qt::TransformationMode mode) {
+        const auto generation = Access::generation(preview);
+        const auto* pixels = Access::raster(preview).constBits();
+        present(mode);
+        require(Access::generation(preview) == generation &&
+                    Access::raster(preview).constBits() == pixels,
+                "changing an inactive filter must keep the committed frame");
+    };
+    if (Access::raster(preview).size() == state.image.size())
+        verifyReuse(Qt::FastTransformation);
+    require(Access::scaleSteps(preview, -8, {}), "reduce the image before changing filtering");
+    verifyReuse(Qt::SmoothTransformation);
+    verifyReuse(Qt::FastTransformation);
+}
+
+void smallOverlayRestoresTheCachedFrame() {
+    using snow_shot::presentation::PreviewOverlay;
+    for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        QImage base = sourceImage(QSize(503, 277));
+        base.setDevicePixelRatio(dpr);
+        const QRect label(9, 11, 81, 23);
+        const auto paint = [&](QPainter& painter) {
+            painter.fillRect(label, QColor(10, 23, 70, 135));
+            painter.fillRect(label.adjusted(5, 4, -7, -8), Qt::white);
+        };
+        QImage expected = base.copy();
+        {
+            QPainter painter(&expected);
+            paint(painter);
+        }
+        PreviewOverlay overlay;
+        overlay.compose(base, label, paint);
+        const auto bounds =
+            QRectF(QPointF(label.topLeft()) * dpr, QSizeF(label.size()) * dpr).toAlignedRect();
+        require(overlay.sizeInBytes() == 4 * bounds.width() * bounds.height(),
+                "the overlay must allocate only the affected physical pixels");
+        QImage published = base.copy();
+        for (int pass = 0; pass < 3; ++pass) {
+            overlay.exchangePixels(published.bits(), published.bytesPerLine());
+            require(published == expected, "the patch must match full-frame composition");
+            overlay.exchangePixels(published.bits(), published.bytesPerLine());
+            require(published == base, "publishing must leave every original pixel intact");
+        }
+        const QRect corner = QRectF(QPointF(), base.deviceIndependentSize()).toAlignedRect();
+        const QRect edge(corner.bottomRight() - QPoint(11, 9), QSize(20, 20));
+        overlay.compose(base, edge, [&](QPainter& painter) { painter.fillRect(edge, Qt::red); });
+        overlay.exchangePixels(published.bits(), published.bytesPerLine());
+        require(published.pixelColor(published.rect().bottomRight()) == Qt::red,
+                "the clipped overlay must include the last physical pixel");
+        overlay.exchangePixels(published.bits(), published.bytesPerLine());
+        require(published == base, "the clipped patch restores the last row and column");
+        overlay.compose(base, {}, {});
+        require(overlay.empty(), "dismissing the readout releases the patch");
+    }
+}
+
+void clippedSmoothZoomPreservesEdgeSamples() {
+    using namespace snow_shot::presentation;
+    auto state = stateFor();
+    state.image = QImage(40000, 20, QImage::Format_ARGB32_Premultiplied);
+    for (int y = 0; y < state.image.height(); ++y) {
+        auto* row = reinterpret_cast<QRgb*>(state.image.scanLine(y));
+        for (int x = 0; x < state.image.width(); ++x)
+            row[x] = qRgb(x % 2 * 255, y % 2 * 255, 0);
+    }
+
+    const QSize sliceSize(7200, 20);
+    const QRect target(QPoint(), sliceSize * 5);
+    const auto render = [&](const QRect& client) {
+        const auto plan = previewRenderPlan(state, target, client, 5, 1, true, QFont{});
+        PreviewFrame frame;
+        require(plan && frame.prepare(*plan, state.image, 1) &&
+                    frame.image().size() == client.size(),
+                "render only the visible part of the oversized preview");
+        return frame.image();
+    };
+    // Exercise both direct painting and rebased tiles beyond Qt's raster coordinate limit.
+    for (const int origin : {0, 32800}) {
+        const QRect slice(QPoint(origin, 0), sliceSize);
+        require(state.setSourceRegion(state.image.rect(), slice, Qt::SmoothTransformation),
+                "prepare alternating rows and columns for smooth zoom");
+        for (const int x : {5, 35000}) {
+            const QRect client(x, 5, 100, 50);
+            const QImage reference = render(client.adjusted(-5, -5, 5, 5));
+            const QRgb corner = reference.pixel(5, 5);
+            require(qRed(corner) > 0 && qRed(corner) < 255 && qGreen(corner) > 0 &&
+                        qGreen(corner) < 255,
+                    "the reference corner must blend adjacent rows and columns");
+            require(render(client) == reference.copy(QRect(QPoint(5, 5), client.size())),
+                    "clipping a smooth zoom must preserve interpolation at all four edges");
+        }
+    }
+}
+
+void largeZoomUsesAClippedViewportAndKeepsTheGrabPoint() {
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    using namespace snow_shot::presentation;
+    require(previewFitsRaster(QSize(3840, 2160), 2) && !previewFitsRaster(QSize(3840, 2160), 5) &&
+                !previewFitsRaster(QSize(36000, 30), 1) &&
+                !previewFitsRaster(QSize(26214, 30), 1.25),
+            "large zooms must respect both the byte budget and Qt's raster coordinate limit");
+    auto state = stateFor();
+    state.image = sourceImage(QSize(7200, 20));
+    state.resultRect = QRect(80, 100, 7200, 20);
+    state.mouseWheelZoomMode = QStringLiteral("mouse_position");
+    ScreenshotOriginalImagePreviewWindow preview;
+    require(state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state),
+            "prepare a wide original image");
+    const QRect initial = preview.geometry();
+    const QPoint cursor = initial.topLeft() + QPoint(30, 5);
+    const auto sample = [&](QPoint position) {
+        const auto& image = Access::raster(preview);
+        const QPoint pixel = ((position - preview.geometry().topLeft()) * image.devicePixelRatio());
+        require(image.rect().contains(pixel), "the zoom anchor must remain visible");
+        return image.pixel(pixel);
+    };
+    const auto original = sample(cursor);
+    require(Access::scaleSteps(preview, 40, cursor) && qFuzzyCompare(preview.scaleFactor(), 5.0),
+            "a large source must retain the full requested zoom");
+    const QRect zoomed(cursor - QPoint(150, 25), initial.size() * 5);
+    const QRect desktop = preview.screen()->virtualGeometry();
+    require(preview.geometry() == zoomed.intersected(desktop) && sample(cursor) == original,
+            "zooming clips only off-desktop pixels and preserves the source under the pointer");
+    const auto generation = Access::generation(preview);
+    require(preview.present(state) && Access::generation(preview) == generation,
+            "an unchanged clipped surface must hit the raster cache");
+    const QPoint delta(-15, 0);
+    require(Access::beginDrag(preview, cursor), "grab the clipped image");
+    Access::moveDrag(preview, cursor + delta);
+    Access::endDrag(preview);
+    require(preview.geometry() == zoomed.translated(delta).intersected(desktop) &&
+                sample(cursor + delta) == original && Access::generation(preview) == generation + 1,
+            "dragging a clipped image must reveal the new source pixels at the same zoom");
+    require(Access::scaleSteps(preview, -40, cursor + delta) &&
+                preview.geometry() == initial.translated(delta) &&
+                sample(cursor + delta) == original,
+            "the unclipped source geometry must survive a zoom and pan round trip");
+}
+
 void formulaStateSurvivesQueuedBackingRefreshes() {
     ScreenshotOriginalImagePreviewWindow preview;
     auto state = stateFor();
@@ -317,11 +580,11 @@ void formulaStateSurvivesQueuedBackingRefreshes() {
     state.image = QImage(24, 20, QImage::Format_ARGB32_Premultiplied);
     state.image.fill(QColor(210, 30, 40));
     state.imageRectInViewport = QRectF(16, 16, 24, 20);
-    state.formula = true;
-    state.dimmed = true;
-    state.background = QColor(20, 50, 90);
-    state.statusColor = QColor(245, 235, 220);
-    state.status = QStringLiteral("Invalid formula source");
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.dimmed = true;
+    formula.background = QColor(20, 50, 90);
+    formula.statusColor = QColor(245, 235, 220);
+    formula.status = QStringLiteral("Invalid formula source");
     require(preview.present(state), "presenting a dimmed formula preview failed");
     settle();
     const QImage initial = ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
@@ -329,33 +592,40 @@ void formulaStateSurvivesQueuedBackingRefreshes() {
     const qreal scale = ScreenshotOriginalImagePreviewWindow::usesPhysicalGeometry()
                             ? 1.0
                             : preview.devicePixelRatioF();
-    require(initial.pixelColor(0, 0) == state.background &&
+    require(initial.pixelColor(0, 0) == formula.background &&
                 initial.pixelColor(qRound(20 * scale), qRound(20 * scale)) !=
                     state.image.pixelColor(4, 4) &&
-                preview.accessibleDescription() == state.status,
+                preview.accessibleDescription() == formula.status,
             "formula errors must retain an opaque themed background and dim the prior image");
     for (const QEvent::Type eventType :
          {QEvent::DevicePixelRatioChange, QEvent::ScreenChangeInternal, QEvent::WinIdChange}) {
         QEvent backingChange(eventType);
         QApplication::sendEvent(&preview, &backingChange);
         settle();
-        require(preview.isVisible() && preview.accessibleDescription() == state.status &&
+        require(preview.isVisible() && preview.accessibleDescription() == formula.status &&
                     ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview) == initial &&
                     ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview) ==
                         generation,
                 "queued backing refreshes must preserve formula pixels, error status and cache");
     }
-    state.background = QColor(90, 35, 20);
-    state.statusColor = QColor(225, 245, 235);
-    state.status = QStringLiteral("Renderer unavailable");
+    formula.background = QColor(90, 35, 20);
+    formula.statusColor = QColor(225, 245, 235);
+    formula.status = QStringLiteral("Renderer unavailable");
     require(preview.present(state), "changing the formula preview theme failed");
     settle();
     require(ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview).pixelColor(0, 0) ==
-                    state.background &&
-                preview.accessibleDescription() == state.status &&
+                    formula.background &&
+                preview.accessibleDescription() == formula.status &&
                 ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview) ==
                     generation + 1,
             "formula theme and status changes must invalidate the raster once");
+
+    QFont font = preview.font();
+    font.setItalic(!font.italic());
+    preview.setFont(font);
+    settle();
+    require(ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview) == generation + 2,
+            "a font change refreshes the visible formula status without a new image");
 }
 
 void formulaPlaceholdersRetainNullImagesAndExactSmallExtents() {
@@ -364,24 +634,24 @@ void formulaPlaceholdersRetainNullImagesAndExactSmallExtents() {
     state.image = {};
     state.resultRect.setSize(QSize(97, 65));
     state.imageRectInViewport = QRectF(QPointF(), QSizeF(state.resultRect.size()));
-    state.formula = true;
-    state.background = QColor(35, 75, 115);
-    state.statusColor = QColor(245, 245, 245);
-    state.status = QStringLiteral("Rendering formula...");
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(35, 75, 115);
+    formula.statusColor = QColor(245, 245, 245);
+    formula.status = QStringLiteral("Rendering formula...");
     require(preview.present(state), "presenting an image-free formula placeholder failed");
     settle();
     const QImage initial = ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
     const quint64 generation = ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview);
-    require(!initial.isNull() && initial.pixelColor(0, 0) == state.background &&
+    require(!initial.isNull() && initial.pixelColor(0, 0) == formula.background &&
                 ScreenshotOriginalImagePreviewWindowTestAccess::source(preview).isNull() &&
-                preview.accessibleDescription() == state.status,
+                preview.accessibleDescription() == formula.status,
             "formula loading must remain visible without a rendered source image");
     for (const QEvent::Type eventType :
          {QEvent::DevicePixelRatioChange, QEvent::ScreenChangeInternal}) {
         QEvent backingChange(eventType);
         QApplication::sendEvent(&preview, &backingChange);
         settle();
-        require(preview.isVisible() && preview.accessibleDescription() == state.status &&
+        require(preview.isVisible() && preview.accessibleDescription() == formula.status &&
                     ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview) == initial &&
                     ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview) ==
                         generation,
@@ -389,7 +659,7 @@ void formulaPlaceholdersRetainNullImagesAndExactSmallExtents() {
     }
     state.resultRect.setSize(QSize(3, 2));
     state.imageRectInViewport = QRectF(QPointF(), QSizeF(state.resultRect.size()));
-    state.status.clear();
+    formula.status.clear();
     require(preview.present(state), "presenting a tiny formula placeholder failed");
     settle();
     const QImage& tiny = ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
@@ -397,7 +667,7 @@ void formulaPlaceholdersRetainNullImagesAndExactSmallExtents() {
                             ? 1.0
                             : preview.devicePixelRatioF();
     require(tiny.size() == QSize(qRound(3 * scale), qRound(2 * scale)) &&
-                tiny.pixelColor(0, 0) == state.background && preview.size() == QSize(3, 2),
+                tiny.pixelColor(0, 0) == formula.background && preview.size() == QSize(3, 2),
             "placeholder rendering must retain exact tiny viewport dimensions");
 }
 
@@ -415,9 +685,9 @@ void formulaErrorsFitTheCompleteImageAboveTheFooter() {
         painter.fillRect(QRect(108, 68, 12, 12), Qt::yellow);
     }
     state.imageRectInViewport = QRectF(40, 10, 120, 80);
-    state.formula = true;
-    state.background = QColor(20, 20, 20);
-    state.statusColor = QColor(220, 220, 220);
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(20, 20, 20);
+    formula.statusColor = QColor(220, 220, 220);
     require(preview.present(state), "presenting the formula marker fixture failed");
     settle();
     const QImage valid = ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
@@ -427,8 +697,8 @@ void formulaErrorsFitTheCompleteImageAboveTheFooter() {
     require(valid.pixelColor(qRound(46 * scale), qRound(16 * scale)) == QColor(Qt::red) &&
                 valid.pixelColor(qRound(154 * scale), qRound(84 * scale)) == QColor(Qt::yellow),
             "a valid formula retains its supplied source mapping");
-    state.dimmed = true;
-    state.status = QStringLiteral("Invalid formula source");
+    formula.dimmed = true;
+    formula.status = QStringLiteral("Invalid formula source");
     require(preview.present(state), "presenting the retained formula and error footer failed");
     settle();
     const QImage error = ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
@@ -459,7 +729,7 @@ void formulaErrorsFitTheCompleteImageAboveTheFooter() {
                         [](int count) { return count > 4; }) &&
                 markerBounds.bottom() < error.height() * 0.6 &&
                 std::abs(qreal(markerBounds.width()) / markerBounds.height() - 1.5) < 0.1 &&
-                brightestMarker < 180 && preview.accessibleDescription() == state.status,
+                brightestMarker < 180 && preview.accessibleDescription() == formula.status,
             "an error footer preserves all dimmed formula corners and their complete aspect ratio");
     const quint64 generation = ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview);
     state.resultRect.translate(20, 10);
@@ -471,7 +741,7 @@ void formulaErrorsFitTheCompleteImageAboveTheFooter() {
     state.image = QImage(31, 13, QImage::Format_ARGB32_Premultiplied);
     state.image.fill(QColor(240, 80, 40));
     state.imageRectInViewport = QRectF(0, 0, 31, 13);
-    state.statusColor = Qt::blue;
+    formula.statusColor = Qt::blue;
     require(preview.present(state), "presenting a tiny retained formula failed");
     const QImage tiny = ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview);
     bool formulaVisible = false;
@@ -485,7 +755,7 @@ void formulaErrorsFitTheCompleteImageAboveTheFooter() {
     }
     require(
         formulaVisible && tiny.size() == QSize(qRound(31 * scale), qRound(13 * scale)) &&
-            preview.accessibleDescription() == state.status,
+            preview.accessibleDescription() == formula.status,
         "tiny selections contract padding while retaining formula pixels and accessible errors");
 }
 
@@ -560,6 +830,58 @@ void wheelZoomUsesPinnedLevelsAndShowsAnEphemeralHint() {
     require(Access::scaleSteps(preview, -100, QPointF(preview.geometry().center())) &&
                 qFuzzyCompare(Access::scalePercent(preview), qreal(10)),
             "manual zoom must clamp at ten percent");
+}
+
+void movingResultClearsTheReadoutOnAReusedFrame() {
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    ScreenshotOriginalImagePreviewWindow preview;
+    auto state = stateFor();
+    state.resultRect = QRect(300, 120, 200, 100);
+    state.image = sourceImage(QSize(200, 100));
+    state.image.fill(QColor(210, 30, 40));
+    state.mouseWheelZoomMode = QStringLiteral("top_left");
+    require(state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state) && Access::scaleSteps(preview, 1, {}),
+            "prepare a visible zoom readout");
+    settle();
+    auto* label = Access::scaleLabel(preview);
+    EventCounter paints(QEvent::Paint);
+    label->installEventFilter(&paints);
+    require(Access::scaleSteps(preview, -1, {}) && label->isVisible(),
+            "zoom back to the automatic extent with the readout visible");
+    require(paints.count <= 1, "a wheel step must compose the visible readout at most once");
+    settle();
+    const auto generation = Access::generation(preview);
+    const auto sample =
+        (QPointF(label->geometry().center()) * preview.devicePixelRatioF()).toPoint();
+    state.resultRect.translate(10, 0);
+    require(preview.present(state), "move the result before the readout expires");
+    preview.repaint();
+    settle();
+    require(label->isHidden() && !Access::scaleLabelTimer(preview)->isActive() &&
+                Access::generation(preview) == generation,
+            "automatic placement must dismiss the hint while retaining the cached frame");
+    QImage displayed;
+#ifdef Q_OS_WIN
+    if (ScreenshotOriginalImagePreviewWindow::usesPhysicalGeometry()) {
+        const auto* native = preview.screen()->nativeInterface<QNativeInterface::QWindowsScreen>();
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        require(native && GetMonitorInfoW(native->handle(), &info), "read the preview monitor");
+        const auto target = ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview);
+        displayed = displayedPreviewPixels(
+            preview.screen(), info.rcMonitor, target, [&](const QImage& frame) {
+                return frame.rect().contains(sample) &&
+                       frame.pixelColor(sample).rgb() ==
+                           Access::raster(preview).pixelColor(sample).rgb();
+            });
+    } else
+#endif
+        displayed = preview.grab().toImage();
+    require(displayed.rect().contains(sample) &&
+                displayed.pixelColor(sample).rgb() ==
+                    Access::raster(preview).pixelColor(sample).rgb(),
+            "the dismissed readout must also disappear from the published frame");
 }
 
 void visibleScaleHintRetranslatesWithoutChangingZoom() {
@@ -759,21 +1081,21 @@ void zoomScalesTheViewportMappingAndFormulaPlaceholders() {
     require(preview.present(state) && preview.size() == QSize(120, 90) &&
                 Access::generation(preview) == generation,
             "content refresh must not compound the stored source mapping or zoom");
-    state.formula = true;
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
     state.image = {};
-    state.background = QColor(35, 75, 115);
-    state.statusColor = Qt::white;
-    state.status = QStringLiteral("Rendering formula...");
+    formula.background = QColor(35, 75, 115);
+    formula.statusColor = Qt::white;
+    formula.status = QStringLiteral("Rendering formula...");
     require(preview.present(state) && preview.size() == QSize(120, 90) &&
                 Access::source(preview).isNull() &&
-                Access::raster(preview).pixelColor(0, 0) == state.background &&
-                preview.accessibleDescription() == state.status,
+                Access::raster(preview).pixelColor(0, 0) == formula.background &&
+                preview.accessibleDescription() == formula.status,
             "zoomed formula placeholders must remain visible without a source image");
     state.image = sourceImage();
-    state.dimmed = true;
-    state.status = QStringLiteral("Invalid formula source");
+    formula.dimmed = true;
+    formula.status = QStringLiteral("Invalid formula source");
     require(preview.present(state) && preview.size() == QSize(120, 90) &&
-                preview.accessibleDescription() == state.status &&
+                preview.accessibleDescription() == formula.status &&
                 Access::source(preview).constBits() == state.image.constBits(),
             "zoomed formula errors must retain the source and status footer");
 }
@@ -785,10 +1107,10 @@ void rejectedZoomPreservesGeometryRasterAndScale() {
     ScreenshotOriginalImagePreviewWindow preview;
     auto state = stateFor();
     state.resultRect = QRect(0, 0, 1000, 1000);
-    state.formula = true;
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
     state.image = {};
     state.imageRectInViewport = QRectF(0, 0, 1000, 1000);
-    state.background = QColor(35, 75, 115);
+    formula.background = QColor(35, 75, 115);
     state.mouseWheelZoomMode = QStringLiteral("top_left");
     require(preview.present(state) &&
                 Access::scaleSteps(preview, -1, QPointF(preview.geometry().center())),
@@ -820,8 +1142,8 @@ void rejectedAutomaticPresentationPreservesThePriorValidPreview() {
     ScreenshotOriginalImagePreviewWindow preview;
     auto state = stateFor();
     state.resultRect = QRect(300, 180, 100, 80);
-    state.formula = true;
-    state.background = QColor(35, 75, 115);
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(35, 75, 115);
     require(preview.present(state), "preparing the automatic presentation rollback fixture failed");
     const QRect geometry = preview.geometry();
     const qreal scale = Access::scalePercent(preview);
@@ -832,7 +1154,8 @@ void rejectedAutomaticPresentationPreservesThePriorValidPreview() {
     oversized.resultRect.setSize(QSize(20000, 20000));
     oversized.imageRectInViewport = QRectF(0, 0, 20000, 20000);
     oversized.image.fill(Qt::blue);
-    oversized.status = QStringLiteral("Replacement status");
+    std::get<FormulaPreviewContent>(oversized.content).status =
+        QStringLiteral("Replacement status");
     require(
         preview.present(oversized) && preview.isVisible() && preview.geometry() == geometry &&
             qFuzzyCompare(Access::scalePercent(preview), scale) &&
@@ -857,6 +1180,121 @@ QScreen* mixedDpiScreen(const QString& name, qreal dpr) {
     throw std::runtime_error("the mixed-DPI fixture screen is missing");
 }
 
+void mixedDpiAutomaticPlacementUsesLogicalDimensions() {
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    auto* high = mixedDpiScreen(QStringLiteral("secondary"), 2);
+    auto* low = mixedDpiScreen(QStringLiteral("external"), 1);
+    auto state = stateFor();
+    // Too little room on either side forces full-size placement on the adjacent display.
+    state.resultRect = QRect(high->geometry().topLeft() + QPoint(40, 0), QSize(1860, 160));
+    state.image = sourceImage(state.resultRect.size() * 2);
+    ScreenshotOriginalImagePreviewWindow preview;
+    require(state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state),
+            "place a comparison across displays");
+    settle();
+    QRect expected = state.resultRect;
+    expected.moveRight(state.resultRect.left() - 5);
+    require(preview.screen() == low && preview.geometry() == expected &&
+                qFuzzyCompare(preview.scaleFactor(), qreal(1)) &&
+                Access::raster(preview).size() == expected.size(),
+            "overflow onto 1x must preserve the result gap and logical size");
+    const auto generation = Access::generation(preview);
+    require(preview.present(state) && preview.geometry() == expected &&
+                Access::generation(preview) == generation,
+            "repeated automatic placement must keep the destination raster");
+
+    state.resultRect =
+        QRect(high->geometry().left() + 41, high->availableGeometry().bottom() - 12, 50, 22);
+    state.preferLeft = true;
+    state.image = sourceImage(QSize(100, 44));
+    require(state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state),
+            "place a fitted source on the 2x display");
+    settle();
+    require(preview.screen() == high && preview.size() == QSize(37, 16) &&
+                preview.geometry().bottomLeft() == high->availableGeometry().bottomLeft() &&
+                qFuzzyCompare(preview.scaleFactor(), qreal(.74)) &&
+                Access::raster(preview).size() == QSize(74, 32) &&
+                Access::raster(preview).pixelColor(73, 31).alpha() == 255,
+            "automatic fitting must round the logical size before allocating backing pixels");
+
+    state.image = sourceImage(QSize(1, 51));
+    state.resultRect = QRect(200, 100, 1, 26);
+    require(state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state) && Access::scaleSteps(preview, -6, {}) &&
+                Access::raster(preview).pixelColor(0, 0).alpha() == 255,
+            "zooming out a one-pixel slice must keep the minimum pinned image extent visible");
+}
+
+void mixedDpiFormulaOutputFollowsAutomaticPlacement() {
+    auto* low = mixedDpiScreen(QStringLiteral("external"), 1);
+    auto* high = mixedDpiScreen(QStringLiteral("secondary"), 2);
+    ScreenshotOriginalImagePreviewWindow preview;
+    auto state = stateFor();
+    state.content.emplace<FormulaPreviewContent>().background = Qt::white;
+    state.resultRect = QRect(low->geometry().topLeft() + QPoint(480, 200), QSize(2620, 100));
+    require(preview.present(state), "place the formula above the result on the 1x display");
+    settle();
+    require(preview.screen() == low, "the initial formula must be on the result display");
+
+    // Moving the result to the top leaves too little room on either side to fit.
+    // The full-size preview extends onto the 2x display while the result stays on 1x.
+    state.resultRect.moveTop(low->availableGeometry().top());
+    const auto output = preview.formulaOutput(state);
+    require(preview.present(state), "move the formula preview onto the adjacent display");
+    settle();
+    require(low->geometry().contains(state.resultRect) && preview.screen() == high &&
+                qFuzzyCompare(output.dpr, preview.devicePixelRatioF()) &&
+                qFuzzyCompare(output.scale, preview.scaleFactor()),
+            "the first formula render must use the destination display's DPR and zoom");
+}
+
+void mixedDpiDragPreservesLogicalSizeAndGrabPoint() {
+    using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
+    auto* low = mixedDpiScreen(QStringLiteral("external"), 1);
+    auto* high = mixedDpiScreen(QStringLiteral("secondary"), 2);
+    const int boundary = high->geometry().left();
+    require(low->geometry().right() + 1 == boundary, "the drag needs adjacent displays");
+    auto state = stateFor();
+    state.resultRect = QRect(low->geometry().topLeft() + QPoint(500, 50), QSize(400, 120));
+    state.image = sourceImage(state.resultRect.size());
+    state.mouseWheelZoomMode = QStringLiteral("top_left");
+    ScreenshotOriginalImagePreviewWindow preview;
+    require(state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state),
+            "prepare a comparison on the 1x display");
+    settle();
+    require(Access::raster(preview) == state.image, "the initial 1x image must be exact");
+    const QPoint grab(40, 20);
+    const auto drag = [&](int direction, const QSize& size, QScreen* destination) {
+        require(Access::beginDrag(preview, preview.geometry().topLeft() + grab),
+                "grab the preview near its left edge");
+        for (int step = -300; step <= 300; step += 10) {
+            const QPoint cursor(boundary + direction * step, 120);
+            Access::moveDrag(preview, cursor);
+            settle();
+            require(preview.geometry() == QRect(cursor - grab, size) &&
+                        preview.cursor().shape() == Qt::ClosedHandCursor &&
+                        Access::raster(preview).size() == size * preview.devicePixelRatioF(),
+                    "straddling the boundary must preserve the grab, size and backing resolution");
+        }
+        Access::endDrag(preview);
+        settle();
+        const QRect dragged = preview.geometry();
+        const auto generation = Access::generation(preview);
+        require(preview.screen() == destination && preview.present(state) &&
+                    preview.geometry() == dragged && Access::generation(preview) == generation,
+                "refreshing the dragged comparison must reuse the destination raster");
+    };
+    drag(1, QSize(400, 120), high);
+    require(Access::raster(preview).pixel(799, 239) == state.image.pixel(399, 119),
+            "the full source must fill the 2x backing image");
+    require(Access::scaleSteps(preview, 2, {}), "zoom the preview on the 2x display");
+    drag(-1, QSize(480, 144), low);
+    require(qFuzzyCompare(preview.scaleFactor(), qreal(1.2)), "dragging must preserve zoom");
+}
+
 void mixedDpiPresentationUsesTheDestinationRasterLimit() {
     using Access = ScreenshotOriginalImagePreviewWindowTestAccess;
     QScreen* const lowDpi = mixedDpiScreen(QStringLiteral("external"), 1);
@@ -868,8 +1306,8 @@ void mixedDpiPresentationUsesTheDestinationRasterLimit() {
     ScreenshotOriginalImagePreviewWindow preview(&owner);
     auto state = stateFor(&owner);
     state.resultRect = owner.geometry();
-    state.formula = true;
-    state.background = QColor(35, 75, 115);
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(35, 75, 115);
     require(preview.present(state), "preparing the owned mixed-DPI preview failed");
     settle();
     const QPointF cursor(preview.geometry().center());
@@ -911,8 +1349,8 @@ void mixedDpiRejectedPresentationPreservesTheWindowAndCache() {
     ScreenshotOriginalImagePreviewWindow preview(&owner);
     auto state = stateFor(&owner);
     state.resultRect = owner.geometry();
-    state.formula = true;
-    state.background = QColor(35, 75, 115);
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(35, 75, 115);
     state.mouseWheelZoomMode = QStringLiteral("top_left");
     require(preview.present(state) &&
                 Access::scaleSteps(preview, -1, QPointF(preview.geometry().center())),
@@ -922,7 +1360,7 @@ void mixedDpiRejectedPresentationPreservesTheWindowAndCache() {
     const quint64 generation = Access::generation(preview);
     const uchar* const pixels = Access::raster(preview).constBits();
     const uchar* const sourcePixels = Access::source(preview).constBits();
-    ResizeCounter resizeCounter;
+    EventCounter resizeCounter(QEvent::Resize);
     preview.installEventFilter(&resizeCounter);
     int screenChanges = 0;
     const QMetaObject::Connection connection =
@@ -934,8 +1372,9 @@ void mixedDpiRejectedPresentationPreservesTheWindowAndCache() {
     oversized.resultRect = QRect(-3000, 600, 3800, 1100);
     oversized.image = sourceImage(QSize(20, 18));
     oversized.imageRectInViewport = QRectF(0, 0, 3800, 1100);
-    oversized.background = QColor(180, 30, 40);
-    oversized.status = QStringLiteral("Replacement status");
+    std::get<FormulaPreviewContent>(oversized.content).background = QColor(180, 30, 40);
+    std::get<FormulaPreviewContent>(oversized.content).status =
+        QStringLiteral("Replacement status");
     const QRect target = ScreenshotOriginalImagePreviewWindow::placement(
                              oversized.resultRect, highDpi->availableGeometry(), 4)
                              .geometry;
@@ -974,8 +1413,8 @@ void mixedDpiWheelZoomPreparesOneRasterForTheDestination() {
     // Both logical and native geometry centers stay on the intended fixture display.
     state.resultRect = QRect(0, 0, 1000, 333);
     state.imageRectInViewport = QRectF(0, 0, 1000, 333);
-    state.formula = true;
-    state.background = QColor(35, 75, 115);
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(35, 75, 115);
     state.mouseWheelZoomMode = QStringLiteral("top_left");
     require(preview.present(state), "preparing the high-DPI wheel fixture failed");
     settle();
@@ -1068,7 +1507,7 @@ void mouseDraggingPreservesTheViewportAndOwner() {
     const quint64 generation = ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview);
     const uchar* const pixels =
         ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview).constBits();
-    ResizeCounter resizeCounter;
+    EventCounter resizeCounter(QEvent::Resize);
     preview.installEventFilter(&resizeCounter);
     const QPointF cursor(initial.topLeft() + QPoint(7, 9));
     require(preview.cursor().shape() == Qt::OpenHandCursor,
@@ -1508,26 +1947,19 @@ void nativeWindowMatchesOddResultExtentsAfterRepaints() {
                     painted.pixel(size.width() - 1, size.height() - 1) ==
                         raster.pixel(size.width() - 1, size.height() - 1),
                 "the native paint surface must retain the first and final visible image pixels");
-        const QImage desktop = preview.windowHandle()->screen()->grabWindow(0).toImage();
-        const QRect visible =
-            ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview).translated(
-                -QPoint(info.rcMonitor.left, info.rcMonitor.top));
-        const QImage displayed = desktop.copy(visible);
-        if (displayed.size() != size ||
-            displayed.pixelColor(0, 0).rgb() != raster.pixelColor(0, 0).rgb() ||
-            displayed.pixelColor(size.width() - 1, size.height() - 1).rgb() !=
-                raster.pixelColor(size.width() - 1, size.height() - 1).rgb()) {
-            std::cerr << "displayed " << displayed.width() << 'x' << displayed.height()
-                      << "; first " << std::hex << displayed.pixelColor(0, 0).rgb() << '/'
-                      << raster.pixelColor(0, 0).rgb() << "; last "
-                      << displayed.pixelColor(size.width() - 1, size.height() - 1).rgb() << '/'
-                      << raster.pixelColor(size.width() - 1, size.height() - 1).rgb() << std::dec
-                      << '\n';
-        }
-        require(displayed.size() == size &&
-                    displayed.pixelColor(0, 0).rgb() == raster.pixelColor(0, 0).rgb() &&
-                    displayed.pixelColor(size.width() - 1, size.height() - 1).rgb() ==
-                        raster.pixelColor(size.width() - 1, size.height() - 1).rgb(),
+        const auto matchesRaster = [&](const QImage& frame) {
+            const QPoint last(size.width() - 1, size.height() - 1);
+            return frame.size() == size &&
+                   frame.pixelColor(0, 0).rgb() == raster.pixelColor(0, 0).rgb() &&
+                   frame.pixelColor(last).rgb() == raster.pixelColor(last).rgb();
+        };
+        const QImage displayed = displayedPreviewPixels(
+            preview.screen(), info.rcMonitor,
+            ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview), matchesRaster);
+        if (!matchesRaster(displayed))
+            qWarning() << "Visible frame" << displayed.size() << "expected" << size << "DPR"
+                       << preview.devicePixelRatioF();
+        require(matchesRaster(displayed),
                 "the native visible surface must retain the full physical image raster");
         require(ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview).size() ==
                     state.resultRect.size(),
@@ -1603,7 +2035,13 @@ void nativeWindowMatchesOddResultExtentsAfterRepaints() {
         for (int pass = 0; pass < 4; ++pass) {
             preview.repaint();
             settle();
-            require(ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview) == fallback,
+            const auto observed = ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview);
+            if (observed != fallback)
+                qWarning()
+                    << "Fitted preview" << observed << "expected" << fallback << "DPR"
+                    << preview.devicePixelRatioF() << "pass" << pass << "raster"
+                    << ScreenshotOriginalImagePreviewWindowTestAccess::raster(preview).size();
+            require(observed == fallback,
                     "automatically fitted previews must retain the exact native rectangle");
             require(ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview) ==
                         fallbackGeneration,
@@ -1641,8 +2079,12 @@ void nativeZoomHintSurvivesRepaintsWithoutChangingCachedPixels() {
     const quint64 generation = Access::generation(preview);
     const uchar* const pixels = Access::raster(preview).constBits();
     auto* label = Access::scaleLabel(preview);
-    require(label && label->isVisible() && Access::hasHintSurface(preview),
-            "native zooming must show and compose the scale hint");
+    require(label && label->isVisible(), "native zooming must show and compose the scale hint");
+    // Desktop captures can outlast the transient timeout on a busy machine.
+    // Keep the original deadline for the font check and deliver timeout explicitly below.
+    auto* timer = Access::scaleLabelTimer(preview);
+    require(timer && timer->isActive(), "native zooming must arm the dismissal timer");
+    timer->stop();
     const qreal dpr = preview.devicePixelRatioF();
     const QRect hint(qRound(label->x() * dpr), qRound(label->y() * dpr),
                      qRound(label->width() * dpr), qRound(label->height() * dpr));
@@ -1650,10 +2092,23 @@ void nativeZoomHintSurvivesRepaintsWithoutChangingCachedPixels() {
     require(label->x() == content.left() + 8 &&
                 label->y() + label->height() == content.height() - 8,
             "native hints must anchor inside the exact image extent on fractional DPI grids");
-    const auto displayedImage = [&] {
-        const QImage desktop = preview.windowHandle()->screen()->grabWindow(0).toImage();
-        return desktop.copy(target.translated(-QPoint(info.rcMonitor.left, info.rcMonitor.top)));
+    const auto displayedImage = [&](const auto& ready) {
+        return displayedPreviewPixels(preview.screen(), info.rcMonitor, target, ready);
     };
+    const QPoint corner = hint.topLeft();
+    const QPoint background(qRound((label->x() + label->width() / 2.0) * dpr),
+                            qRound((label->y() + 1) * dpr));
+    QImage expected(1, 1, QImage::Format_ARGB32_Premultiplied);
+    expected.fill(Access::raster(preview).pixelColor(background));
+    QPainter compositor(&expected);
+    compositor.fillRect(expected.rect(), QColor(0, 0, 0, 150));
+    compositor.end();
+    const auto matchesHint = [&](const QImage& frame) {
+        return frame.size() == target.size() &&
+               frame.pixelColor(corner).rgb() == Access::raster(preview).pixelColor(corner).rgb() &&
+               frame.pixelColor(background).rgb() == expected.pixelColor(0, 0).rgb();
+    };
+    QImage beforeFontChange;
     for (int pass = 0; pass < 3; ++pass) {
         preview.repaint();
         QEvent update(QEvent::UpdateRequest);
@@ -1661,60 +2116,41 @@ void nativeZoomHintSurvivesRepaintsWithoutChangingCachedPixels() {
         QEvent backingChange(QEvent::DevicePixelRatioChange);
         QApplication::sendEvent(&preview, &backingChange);
         settle();
-        const QImage displayed = displayedImage();
-        bool hintVisible = false;
-        const QRect visibleHint = hint.intersected(displayed.rect());
-        for (int y = visibleHint.top(); y <= visibleHint.bottom() && !hintVisible; ++y) {
-            for (int x = visibleHint.left(); x <= visibleHint.right(); ++x) {
-                if (displayed.pixelColor(x, y).rgb() !=
-                    Access::raster(preview).pixelColor(x, y).rgb()) {
-                    hintVisible = true;
-                    break;
-                }
-            }
-        }
-        require(hintVisible && Access::hasHintSurface(preview) &&
-                    ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview) == target &&
+        beforeFontChange = displayedImage(matchesHint);
+        require(matchesHint(beforeFontChange),
+                "native hints must preserve rounded corners and apply their background once");
+        require(ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview) == target &&
                     Access::generation(preview) == generation &&
                     Access::raster(preview).constBits() == pixels,
                 "native repaints must preserve the hint, exact extent and original cached pixels");
-        const QPoint corner = hint.topLeft();
-        const QPoint background(qRound((label->x() + label->width() / 2.0) * dpr),
-                                qRound((label->y() + 1) * dpr));
-        QImage expected(1, 1, QImage::Format_ARGB32_Premultiplied);
-        expected.fill(Access::raster(preview).pixelColor(background));
-        QPainter compositor(&expected);
-        compositor.fillRect(expected.rect(), QColor(0, 0, 0, 150));
-        compositor.end();
-        require(displayed.pixelColor(corner).rgb() ==
-                        Access::raster(preview).pixelColor(corner).rgb() &&
-                    displayed.pixelColor(background).rgb() == expected.pixelColor(0, 0).rgb(),
-                "native hints must preserve rounded corners and apply their background once");
     }
     const auto hintState = label->captureState();
     const int previousHeight = label->height();
-    const QImage beforeFontChange = displayedImage();
     QFont larger = label->font();
     larger.setPixelSize(label->fontMetrics().height() + 8);
     label->setFont(larger);
     settle();
-    require(label->height() > previousHeight && displayedImage() != beforeFontChange &&
-                Access::hasHintSurface(preview) &&
+    const auto newBackground =
+        QPoint(qRound((label->x() + label->width() / 2.0) * dpr), qRound((label->y() + 1) * dpr));
+    const auto changedHint = [&](const QImage& frame) {
+        return frame.size() == target.size() && frame != beforeFontChange &&
+               frame.pixelColor(newBackground).rgb() == expected.pixelColor(0, 0).rgb();
+    };
+    require(label->height() > previousHeight && changedHint(displayedImage(changedHint)) &&
                 label->captureState().deadline == hintState.deadline &&
                 Access::generation(preview) == generation &&
                 Access::raster(preview).constBits() == pixels,
             "native font changes must refresh the hint without rebuilding image pixels or timer");
-    auto* timer = Access::scaleLabelTimer(preview);
-    require(timer != nullptr, "native zoom hint must own its timeout timer");
-    timer->stop();
     require(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection),
             "dispatching the native hint timeout failed");
     preview.repaint();
     settle();
-    const QImage displayed = displayedImage();
     const QPoint sample = hint.center();
-    require(label->isHidden() && !Access::hasHintSurface(preview) &&
-                displayed.rect().contains(sample) &&
+    const QImage displayed = displayedImage([&](const QImage& frame) {
+        return frame.rect().contains(sample) &&
+               frame.pixelColor(sample).rgb() == Access::raster(preview).pixelColor(sample).rgb();
+    });
+    require(label->isHidden() && displayed.rect().contains(sample) &&
                 displayed.pixelColor(sample).rgb() ==
                     Access::raster(preview).pixelColor(sample).rgb() &&
                 Access::generation(preview) == generation &&
@@ -1742,14 +2178,14 @@ void nativeFormulaPlaceholderPreservesOddPhysicalExtents() {
     ScreenshotOriginalImagePreviewWindow preview(&owner);
     auto state = stateFor(&owner);
     state.image = {};
-    state.formula = true;
-    state.background = QColor(25, 75, 125);
-    state.statusColor = QColor(245, 245, 245);
+    auto& formula = state.content.emplace<FormulaPreviewContent>();
+    formula.background = QColor(25, 75, 125);
+    formula.statusColor = QColor(245, 245, 245);
     for (const QSize size : {QSize(421, 239), QSize(97, 25), QSize(3, 2)}) {
         state.resultRect =
             QRect(info.rcWork.left + 500, info.rcWork.top + 113, size.width(), size.height());
         state.imageRectInViewport = QRectF(QPointF(), QSizeF(size));
-        state.status = size.width() > 3 ? QStringLiteral("Rendering formula...") : QString{};
+        formula.status = size.width() > 3 ? QStringLiteral("Rendering formula...") : QString{};
         require(preview.present(state), "presenting an odd native formula placeholder failed");
         settle();
         const quint64 generation =
@@ -1763,10 +2199,10 @@ void nativeFormulaPlaceholderPreservesOddPhysicalExtents() {
             require(preview.isVisible() &&
                         ScreenshotOriginalImagePreviewWindow::nativeClientRect(&preview).size() ==
                             size &&
-                        raster.size() == size && raster.pixelColor(0, 0) == state.background &&
+                        raster.size() == size && raster.pixelColor(0, 0) == formula.background &&
                         raster.pixelColor(size.width() - 1, size.height() - 1) ==
-                            state.background &&
-                        preview.accessibleDescription() == state.status &&
+                            formula.background &&
+                        preview.accessibleDescription() == formula.status &&
                         ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview) ==
                             generation,
                     "native placeholder refresh must preserve exact pixels, dimensions and status");
@@ -1793,8 +2229,10 @@ void nativeDraggingPreservesOddPhysicalExtentsAcrossMonitors() {
         auto state = stateFor(&owner);
         state.image = sourceImage(size);
         state.resultRect = QRect(ownerGeometry.topLeft(), size);
-        state.imageRectInViewport = QRectF(QPointF(), QSizeF(size));
-        require(preview.present(state), "preparing native cross-monitor dragging failed");
+        require(
+            state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state),
+            "preparing native cross-monitor dragging failed");
         settle();
         const quint64 generation =
             ScreenshotOriginalImagePreviewWindowTestAccess::generation(preview);
@@ -1929,8 +2367,11 @@ void macPreviewPreservesLogicalGeometryAndAlienChildren() {
                 canvas.setGeometry(owner.rect());
                 settleMacNative();
                 state.resultRect = ScreenshotOriginalImagePreviewWindow::nativeClientRect(&owner);
-                state.imageRectInViewport = QRectF(QPointF(), QSizeF(state.resultRect.size()));
-                require(preview.present(state), "presenting the logical Cocoa preview failed");
+                state.image = sourceImage(size * 2);
+                require(state.setSourceRegion(state.image.rect(), state.image.rect(),
+                                              Qt::FastTransformation) &&
+                            preview.present(state),
+                        "presenting the logical Cocoa preview failed");
                 for (int pass = 0; pass < 3; ++pass) {
                     preview.repaint();
                     settleMacNative();
@@ -1964,8 +2405,11 @@ void macDraggingPreservesLogicalExtentsAcrossMonitors() {
         preview.clear();
         auto state = stateFor(&owner);
         state.resultRect = QRect(ownerGeometry.topLeft(), size);
-        state.imageRectInViewport = QRectF(QPointF(), QSizeF(size));
-        require(preview.present(state), "preparing Cocoa cross-monitor dragging failed");
+        state.image = sourceImage(size * 2);
+        require(
+            state.setSourceRegion(state.image.rect(), state.image.rect(), Qt::FastTransformation) &&
+                preview.present(state),
+            "preparing Cocoa cross-monitor dragging failed");
         settleMacNative();
         const QPoint offset(11, 13);
         const QPointF cursor(preview.geometry().topLeft() + offset);
@@ -2156,7 +2600,7 @@ int main(int argc, char** argv) {
     for (int index = 1; index < argc; ++index) {
         if (QByteArray(argv[index]) == QByteArrayLiteral("--mixed-dpi-only")) {
             qputenv("QT_SCALE_FACTOR", "1");
-            qputenv("QT_SCREEN_SCALE_FACTORS", "retina=2;external=1");
+            qputenv("QT_SCREEN_SCALE_FACTORS", "retina=2;external=1;secondary=2");
             qunsetenv("QT_SCALE_FACTOR_ROUNDING_POLICY");
             qunsetenv("QT_WIDGETS_HIGHDPI_DOWNSCALE");
             break;
@@ -2165,15 +2609,20 @@ int main(int argc, char** argv) {
     QApplication application(argc, argv);
     try {
         if (application.arguments().contains(QStringLiteral("--mixed-dpi-only"))) {
+            mixedDpiDragPreservesLogicalSizeAndGrabPoint();
+            mixedDpiAutomaticPlacementUsesLogicalDimensions();
+            mixedDpiFormulaOutputFollowsAutomaticPlacement();
             mixedDpiPresentationUsesTheDestinationRasterLimit();
             mixedDpiImagePresentationReusesTheDestinationRaster();
             mixedDpiRejectedPresentationPreservesTheWindowAndCache();
             mixedDpiWheelZoomPreparesOneRasterForTheDestination();
         } else if (application.arguments().contains(QStringLiteral("--native-only"))) {
 #if defined(Q_OS_WIN) || defined(_WIN32)
+            sourceSlicesUseDesktopUnitsAndIgnoreImageDpr();
             nativePreviewPreservesAlienRecognitionAndCanvasChildren();
             nativeWindowMatchesOddResultExtentsAfterRepaints();
             nativeFormulaPlaceholderPreservesOddPhysicalExtents();
+            movingResultClearsTheReadoutOnAReusedFrame();
             nativeZoomHintSurvivesRepaintsWithoutChangingCachedPixels();
             nativeOverlappingSiblingRemainsAboveWithoutActivation();
             nativeDraggingPreservesOddPhysicalExtentsAcrossMonitors();
@@ -2186,14 +2635,21 @@ int main(int argc, char** argv) {
         } else {
             originalImageStateDefaultsDisableFormulaPresentation();
             placementHonorsTheResultMonitorAndPriority();
+            sourceSlicesUseDesktopUnitsAndIgnoreImageDpr();
             viewportRasterPreservesClippingAndLetterboxing();
             largeSourceCoordinatesRetainVisiblePixels();
             sourceDprMetadataDoesNotAlterViewportMapping();
             movementReusesTheRasterAndContentChangesInvalidateIt();
+            imagePlanUsesTheEffectiveFilterAndPreservesAlpha();
+            filterChangesReuseUnscaledAndReducedFrames();
+            smallOverlayRestoresTheCachedFrame();
+            clippedSmoothZoomPreservesEdgeSamples();
+            largeZoomUsesAClippedViewportAndKeepsTheGrabPoint();
             formulaStateSurvivesQueuedBackingRefreshes();
             formulaPlaceholdersRetainNullImagesAndExactSmallExtents();
             formulaErrorsFitTheCompleteImageAboveTheFooter();
             wheelZoomUsesPinnedLevelsAndShowsAnEphemeralHint();
+            movingResultClearsTheReadoutOnAReusedFrame();
             visibleScaleHintRetranslatesWithoutChangingZoom();
             scaleHintFontChangesPreservePixelsAndDeadline();
             wheelGesturesRespectBoundariesAndIgnoreMomentum();

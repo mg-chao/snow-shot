@@ -10,6 +10,7 @@
 #endif
 
 #include "snow_draw_qt/snow_canvas_runtime.h"
+#include "snow_shot/presentation/pinnedsurface.h"
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
 #include "snow_shot/presentation/screenshotexportcoordinator.h"
@@ -933,11 +934,10 @@ class ScreenshotPinnedWindow final : public QWidget {
                                      std::optional<QPoint> physicalDelta = {});
     bool translatePhysicalDrag(const QPoint& delta);
     void endControlledInteraction(bool cancel);
-    std::unique_ptr<snow_shot::presentation::PinnedWindowPlatform> m_platform;
+    snow_shot::presentation::PinnedSurface m_surface;
     std::unique_ptr<ScreenshotPinnedClipboard> m_clipboard;
     bool m_platformReconciliationPending = false;
     bool m_platformRecoveryPending = false;
-    bool m_platformApplying = false;
     bool m_nativeRestoreInFlight = false;
     std::optional<snow_shot::storage::PinnedWindowPlacement> m_platformPlacement;
     std::optional<snow_shot::storage::PinnedWindowPlacement> m_interactionPlacement;
@@ -1130,7 +1130,6 @@ class ScreenshotPinnedWindow final : public QWidget {
     QSize m_originalPixelSize;
     QRect m_preThumbnailNativeGeometry;
     snow_shot::storage::PinnedWindowPlacement m_preThumbnailPlacement;
-    std::unique_ptr<ScreenshotPinnedNativeGeometryController> m_nativeGeometryController;
     std::function<void(const snow_shot::storage::PinnedWindowRecord&)> m_persistenceWriter;
     ReplacementPersistenceWriter m_replacementPersistenceWriter;
     quint64 m_persistenceSourceRevision = 0;

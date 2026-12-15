@@ -66,14 +66,14 @@ bool sourceMappingFitsRaster(const QRectF& source, qreal sourcePerTargetX, qreal
            sourcePerTargetY <= kMaximumRasterSourceScale;
 }
 
-void paintScaledSourceWindow(QPainter& painter, const QRectF& targetWindow, const QImage& image,
+bool paintScaledSourceWindow(QPainter& painter, const QRectF& targetWindow, const QImage& image,
                              const QRect& sourceBounds) {
     if (targetWindow.isEmpty() || sourceBounds.isEmpty()) {
-        return;
+        return false;
     }
     const QImage sourceWindow = imageWindow(image, sourceBounds);
     if (sourceWindow.isNull()) {
-        return;
+        return false;
     }
 
     // Scale in QImage, whose transform path does not use the raster paint engine's 16.16
@@ -91,10 +91,11 @@ void paintScaledSourceWindow(QPainter& painter, const QRectF& targetWindow, cons
     QImage scaled = snowCanvasScaleImage(sourceWindow, QSize(scaledWidth, scaledHeight),
                                          Qt::IgnoreAspectRatio, mode);
     if (scaled.isNull()) {
-        return;
+        return false;
     }
     scaled.setDevicePixelRatio(1.0);
     painter.drawImage(targetWindow, scaled, QRectF(scaled.rect()));
+    return true;
 }
 
 } // namespace
@@ -148,31 +149,37 @@ bool ScreenshotImageSource::imageIsOpaque(const QImage& image) const {
     return opaque;
 }
 
-void paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, const QImage& image,
+bool pinnedImageUsesLinearFiltering(const QSize& sourcePixels, const QSizeF& targetPixels,
+                                    Qt::TransformationMode upscalingMode) {
+    return targetPixels.toSize() != sourcePixels &&
+           !snowCanvasUsesNearestNeighborForUpscaling(upscalingMode, sourcePixels, targetPixels);
+}
+
+bool paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, const QImage& image,
                                  const QRectF& sourceRect, const QRegion& exposedRegion) {
     if (image.isNull() || !finiteRect(targetRect) || !targetRect.isValid() ||
         targetRect.isEmpty() || !finiteRect(sourceRect) || !sourceRect.isValid() ||
         sourceRect.isEmpty() || exposedRegion.isEmpty()) {
-        return;
+        return false;
     }
 
     const qreal sourcePerTargetX = sourceRect.width() / targetRect.width();
     const qreal sourcePerTargetY = sourceRect.height() / targetRect.height();
     if (!std::isfinite(sourcePerTargetX) || !std::isfinite(sourcePerTargetY) ||
         sourcePerTargetX <= 0.0 || sourcePerTargetY <= 0.0) {
-        return;
+        return false;
     }
 
     const QRectF drawableSource = sourceRect.intersected(QRectF(image.rect()));
     if (!drawableSource.isValid() || drawableSource.isEmpty()) {
-        return;
+        return false;
     }
     const QRectF drawableTarget(
         targetRect.left() + (drawableSource.left() - sourceRect.left()) / sourcePerTargetX,
         targetRect.top() + (drawableSource.top() - sourceRect.top()) / sourcePerTargetY,
         drawableSource.width() / sourcePerTargetX, drawableSource.height() / sourcePerTargetY);
     if (!drawableTarget.isValid() || drawableTarget.isEmpty()) {
-        return;
+        return false;
     }
 
     // Keep the ordinary path as a single draw. The explicit clip makes this
@@ -182,7 +189,7 @@ void paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, co
         painter.setClipRegion(exposedRegion, Qt::IntersectClip);
         painter.drawImage(targetRect, image, sourceRect);
         painter.restore();
-        return;
+        return true;
     }
 
     const auto sourceForTarget = [&](const QRectF& target) {
@@ -201,6 +208,7 @@ void paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, co
     const qreal samplingPaddingY =
         smoothSampling ? std::max(kMinimumSourceSamplingPadding, sourcePerTargetY) : 0.0;
 
+    bool complete = true;
     for (const QRect& exposedRectangle : exposedRegion) {
         const QRectF exposedTarget = drawableTarget.intersected(QRectF(exposedRectangle));
         if (!exposedTarget.isValid() || exposedTarget.isEmpty()) {
@@ -261,7 +269,8 @@ void paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, co
                     // source pixels; splitting that target pixel cannot make the 16.16 increment
                     // finite, while QImage's scaler can reduce the source safely.
                     const QRectF targetWindow = targetForSource(QRectF(sourceBounds));
-                    paintScaledSourceWindow(painter, targetWindow, image, sourceBounds);
+                    if (!paintScaledSourceWindow(painter, targetWindow, image, sourceBounds))
+                        complete = false;
                 } else if (sourceMappingFitsRaster(sampleSource, sourcePerTargetX,
                                                    sourcePerTargetY)) {
                     painter.drawImage(sampleTarget, image, sampleSource);
@@ -270,6 +279,8 @@ void paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, co
                     if (!boundedSource.isNull()) {
                         painter.drawImage(sampleTarget, boundedSource,
                                           sampleSource.translated(-sourceBounds.topLeft()));
+                    } else {
+                        complete = false;
                     }
                 }
                 painter.restore();
@@ -277,4 +288,5 @@ void paintExposedScreenshotImage(QPainter& painter, const QRectF& targetRect, co
         }
         painter.restore();
     }
+    return complete;
 }
