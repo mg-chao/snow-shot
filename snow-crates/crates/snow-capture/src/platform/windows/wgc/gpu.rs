@@ -53,7 +53,7 @@ impl GpuWgcCapturer {
     ) -> CaptureResult<WgcWorker> {
         let mut worker = WgcWorker::new_with_device(
             target,
-            Some(device),
+            WorkerDevice::Shared(device),
             WgcUpdateMode::default(),
             WGC_FRAME_POOL_BUFFERS,
             acquisition,

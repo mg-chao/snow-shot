@@ -1082,6 +1082,11 @@ fn native_window_id(value: isize) -> Result<WindowId, String> {
     }
 }
 
+#[cfg(windows)]
+use snow_capture::capture_session::SnapshotCleanup;
+#[cfg(not(windows))]
+type SnapshotCleanup = ();
+
 /// One physical target's snapshot, including work queued before its backend opens.
 struct TargetSnapshot {
     include_cursor: bool,
@@ -1118,13 +1123,22 @@ impl TargetSnapshot {
     }
 
     fn capture(self, session: &mut CaptureSession) -> Result<Frame, CaptureFailure> {
+        self.capture_for_delivery(session).map(|(frame, _)| frame)
+    }
+
+    fn capture_for_delivery(
+        self,
+        session: &mut CaptureSession,
+    ) -> Result<(Frame, SnapshotCleanup), CaptureFailure> {
         #[cfg(windows)]
-        let frame = session.capture_snapshot_with_deadline(
+        let (frame, cleanup) = session.capture_snapshot_for_delivery(
             self.include_cursor,
             self.cancellation,
             self.correction,
             self.deadline,
-        );
+        )?;
+        #[cfg(not(windows))]
+        let cleanup = ();
         #[cfg(not(windows))]
         let frame = match self.correction {
             Some(query) => session.capture_snapshot_with_color_query(
@@ -1133,8 +1147,8 @@ impl TargetSnapshot {
                 query,
             ),
             None => session.capture_snapshot(self.include_cursor, self.cancellation),
-        };
-        let mut frame = frame?;
+        }?;
+        let mut frame = frame;
         if session.active_capture_access_count() != 0 {
             session.release_capture_access();
             return Err("capture access remained active after one-shot capture".into());
@@ -1142,7 +1156,7 @@ impl TargetSnapshot {
         if self.include_cursor {
             frame.composite_attached_cursor();
         }
-        Ok(frame)
+        Ok((frame, cleanup))
     }
 }
 
