@@ -254,7 +254,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                             scrollingRect(selection.translated(context.geometry.canvasOrigin()))},
                            {QStringLiteral("mode"), static_cast<int>(mode)},
                            {QStringLiteral("restore_colors"), restoreOriginalColors}});
-        context.overlayCoordinator.setScrollingCaptureMode(context.displaySession, true);
+        context.overlayCoordinator.setScrollingCaptureMode(context.displaySession, canvasSelection);
 
         logPreparation();
         logScrollingEvent("scrolling.prepared", generation);
@@ -371,7 +371,8 @@ struct ScreenshotScrollingCaptureController::Impl {
         canvasSelection = {};
 
         if (wasActive) {
-            context.overlayCoordinator.setScrollingCaptureMode(context.displaySession, false);
+            context.overlayCoordinator.setScrollingCaptureMode(context.displaySession,
+                                                               std::nullopt);
             if (restoreScreenshotPresentation) {
                 context.overlayCoordinator.applyDisplayModels(context.displaySession);
             }
@@ -474,8 +475,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                           {{QStringLiteral("stage"), QStringLiteral("capture_or_stitch")},
                            {QStringLiteral("preview_received"), previewReceived}},
                           QtWarningMsg);
-        const bool showError = !error.silent();
-        if (showError)
+        if (!error.silent())
             qWarning("Scrolling capture stream failed: %s", qUtf8Printable(error.detail));
         autoScroller.setPaused(true);
         ++generation;
@@ -485,11 +485,11 @@ struct ScreenshotScrollingCaptureController::Impl {
         // sharing policies until the source has stopped, including failed starts.
         QMetaObject::invokeMethod(
             &owner,
-            [this, failedGeneration = generation, showError, kind = error.kind]() {
+            [this, failedGeneration = generation, error = std::move(error)] {
                 if (active && generation == failedGeneration) {
                     stop(true);
-                    if (showError && context.captureFailed)
-                        context.captureFailed(kind);
+                    if (context.captureFailed)
+                        context.captureFailed(error);
                 }
             },
             Qt::QueuedConnection);
@@ -649,6 +649,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                         .translated(-thumbnailHost->captureGeometry().topLeft()));
             }
         }
+        emit owner.viewportMoved();
         return true;
     }
 
@@ -1030,16 +1031,23 @@ bool ScreenshotScrollingCaptureController::movingSelection() const {
 QJsonObject ScreenshotScrollingCaptureController::state() const {
     const auto& s = *m_impl;
     const auto trim = s.trimRange;
-    return {{QStringLiteral("active"), s.active},
-            {QStringLiteral("axis"), s.mode == ScreenshotScrollingRecognitionMode::Horizontal
-                                         ? QStringLiteral("horizontal")
-                                         : QStringLiteral("vertical")},
-            {QStringLiteral("auto_scroll"), s.autoScrollEnabled},
-            {QStringLiteral("ready"), !s.latestOutputSize.isEmpty()},
-            {QStringLiteral("content_revision"), static_cast<qint64>(s.contentRevision)},
-            {QStringLiteral("width"), s.latestOutputSize.width()},
-            {QStringLiteral("height"), s.latestOutputSize.height()},
-            {QStringLiteral("trim"), QJsonArray{trim.top, trim.bottom}}};
+    QJsonObject state{
+        {QStringLiteral("active"), s.active},
+        {QStringLiteral("axis"), s.mode == ScreenshotScrollingRecognitionMode::Horizontal
+                                     ? QStringLiteral("horizontal")
+                                     : QStringLiteral("vertical")},
+        {QStringLiteral("auto_scroll"), s.autoScrollEnabled},
+        {QStringLiteral("ready"), !s.latestOutputSize.isEmpty()},
+        {QStringLiteral("content_revision"), static_cast<qint64>(s.contentRevision)},
+        {QStringLiteral("width"), s.latestOutputSize.width()},
+        {QStringLiteral("height"), s.latestOutputSize.height()},
+        {QStringLiteral("trim"), QJsonArray{trim.top, trim.bottom}}};
+    if (s.active) {
+        const auto& r = s.canvasSelection;
+        state.insert(QStringLiteral("viewport_bounds"),
+                     QJsonArray{r.x(), r.y(), r.width(), r.height()});
+    }
+    return state;
 }
 bool ScreenshotScrollingCaptureController::setTrimRange(int start, int end) {
     return m_impl->setTrimRange({start, end});

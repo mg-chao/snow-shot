@@ -53,8 +53,7 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
         completion({}, {});
     };
     const auto action = params.value(QStringLiteral("action")).toString();
-    const bool scrolling =
-        s.m_scrollingCaptureController && s.m_scrollingCaptureController->active();
+    const bool scrolling = s.activeScrollingViewport().has_value();
     if (scrolling && method != QStringLiteral("snow_shot_screenshot_scrolling") &&
         method != QStringLiteral("snow_shot_screenshot_scroll_once")) {
         completion({}, QStringLiteral("invalid_state"));
@@ -195,7 +194,7 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
                 return;
             }
             if (action == QStringLiteral("stop")) {
-                static_cast<void>(s.stopScrollingCapture(true));
+                s.setMoveTool();
                 success();
                 return;
             }

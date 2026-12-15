@@ -142,10 +142,9 @@ void ScreenshotInteractionState::returnToSelectionMode(bool selectorReady) {
 }
 
 bool ScreenshotInteractionState::enterSelectionDrag(ScreenshotSelectionDragMode dragMode) {
-    resetEffectEditors();
-    if (dragMode == ScreenshotSelectionDragMode::None) {
+    if (scrollingCapture() || dragMode == ScreenshotSelectionDragMode::None)
         return false;
-    }
+    resetEffectEditors();
 
     if (!m_dragging) {
         ++m_selectionModeRevision;
@@ -248,6 +247,6 @@ bool ScreenshotInteractionState::canResizeSelection() const {
 }
 
 bool ScreenshotInteractionState::selectionHandlesVisible() const {
-    return !m_recognitionSelectionActive &&
+    return !scrollingCapture() && !m_recognitionSelectionActive &&
            (!manualSelecting() || (m_dragging && !m_marqueeGesture));
 }

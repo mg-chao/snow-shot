@@ -6,12 +6,22 @@
 
 ScreenshotToolbarPresentationState
 makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
-                                       const ScreenshotSelectionModel& selection) {
+                                       const ScreenshotSelectionModel& selection,
+                                       std::optional<QRect> scrollingViewport) {
     ScreenshotToolbarPresentationState state;
-    state.selectionPixels = selection.pixelSelection();
-    state.regionType = selection.regionType();
-    state.selectionCanvas = selection.normalizedSelection();
     state.inactive = interaction.inactive();
+    state.regionType = selection.regionType();
+    state.selectionPixels = scrollingViewport.value_or(selection.pixelSelection());
+    state.ocrAvailable = state.selectionPixels.isEmpty() ||
+                         screenshotOcrImageWithinPixelLimit(state.selectionPixels.size());
+    if (interaction.scrollingCapture()) {
+        state.selectionCanvas = state.selectionPixels;
+        state.selectionEditable = false;
+        state.selectionResizable = false;
+        state.cornerRadiusApplicable = false;
+        return state;
+    }
+    state.selectionCanvas = selection.normalizedSelection();
     state.selectionToolbarMode =
         interaction.selectionToolbarMode() && !selection.regionOperationActive() &&
         !(interaction.marqueeSelecting() && state.regionType != ScreenshotRegionType::Rectangle);
@@ -20,9 +30,6 @@ makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interac
     state.intelligentSelecting = interaction.intelligentSelecting();
     state.selectionDragging = interaction.dragging();
     state.editing = interaction.editing();
-    const QRect selectionPixels = state.selectionPixels;
-    state.ocrAvailable = selectionPixels.width() < 1 || selectionPixels.height() < 1 ||
-                         screenshotOcrImageWithinPixelLimit(selectionPixels.size());
     state.aspectRatioLocked = selection.aspectRatioLocked();
     state.aspectRatioPreset = selection.aspectRatioPreset();
     state.cornerRadius = selection.cornerRadius();

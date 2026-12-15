@@ -298,17 +298,20 @@ ScreenshotExportSource::fromArtifact(std::shared_ptr<ScreenshotExportArtifact> a
     ScreenshotExportSource source;
     source.m_clipboardPlacement = artifact->clipboardPlacement();
     source.m_clipboardAppearance = artifact->clipboardAppearance();
+    source.m_imagePinPlacement = artifact->imagePinPlacement();
     source.m_rowSourceLoader = [artifact = std::move(artifact)](QObject* receiver, auto complete) {
         return artifact->requestRowSource(receiver, std::move(complete));
     };
     return source;
 }
 
-ScreenshotExportSource ScreenshotExportSource::fromRowSourceLoader(RowSourceLoader loader,
-                                                                   qint64 maximumImagePixels) {
+ScreenshotExportSource
+ScreenshotExportSource::fromRowSourceLoader(RowSourceLoader loader, qint64 maximumImagePixels,
+                                            std::optional<ImagePinPlacement> pinPlacement) {
     ScreenshotExportSource source;
     source.m_rowSourceLoader = std::move(loader);
     source.m_maximumImagePixels = maximumImagePixels;
+    source.m_imagePinPlacement = std::move(pinPlacement);
     return source;
 }
 
@@ -1511,6 +1514,12 @@ void ScreenshotExportArtifact::completePng(int compressionLevel,
         dispatchResult(cancelled, subscriber.receiver, std::move(subscriber.callback),
                        std::move(delivered));
     }
+}
+
+std::optional<ScreenshotExportSource::ImagePinPlacement>
+ScreenshotExportArtifact::imagePinPlacement() const {
+    assertOwnerThread();
+    return m_impl->source.m_imagePinPlacement;
 }
 
 std::optional<ScreenshotClipboardPlacement> ScreenshotExportArtifact::clipboardPlacement() const {

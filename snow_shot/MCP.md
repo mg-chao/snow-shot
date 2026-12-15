@@ -60,7 +60,10 @@ live authenticated endpoint. A later call discovers the endpoint again.
    `snow_shot_screenshot_set_tool_style`, `snow_shot_screenshot_edit_elements`, `snow_shot_screenshot_apply_annotations`,
    `snow_shot_screenshot_undo`, and `snow_shot_screenshot_redo`.
 5. Use `snow_shot_screenshot_scrolling` to start/stop scrolling, change axis, set automatic scrolling,
-   move the selection, or trim the stitched result. Use `snow_shot_screenshot_scroll_once` with `up`,
+   move the fixed-size viewport along the active axis, or trim the stitched result.
+   While scrolling, `scrolling.viewport_bounds` gives the visible `[x, y, width, height]` in canvas
+   coordinates. The editor's `selection` stays unchanged and cannot be edited until scrolling stops.
+   Recording and scrolling history use the current viewport. Use `snow_shot_screenshot_scroll_once` with `up`,
    `down`, `left`, or `right` for one native wheel notch. The call returns `direction` and
    `dispatch_status: "posted"` as soon as native input is posted. Capture and stitching continue
    asynchronously; this response does not guarantee changed or settled content. Query
@@ -278,6 +281,11 @@ Paths close to form filled regions. The whole operand is validated before the
 live selection changes. Nonfinite/out-of-canvas coordinates, empty results,
 paths outside 3–8192 points, and excessive accumulated operands are rejected.
 Rectangle bounds align outward to captured pixels through the existing model.
+Adding a region creates a separate edit target. Subtraction cuts each affected
+region and keeps the surviving targets. Replacement clears the previous targets.
+A contained addition can advance the session or document revision even when the
+outline is unchanged. Screenshot state reports the editor's `selection_revision`
+separately from the session `revision` used for requests.
 
 ## Typed annotations
 

@@ -51,6 +51,7 @@ struct ScreenshotPresentationServicesContext {
         ScreenshotPresentationFrameScheduler::Backend::Automatic;
     std::function<void(const QPointF&)> presentSelectionDragColorPicker = {};
     std::function<void()> sampleExternalDrag = {};
+    std::function<std::optional<QRect>()> activeScrollingViewport = {};
 };
 
 class ScreenshotPresentationServices final {

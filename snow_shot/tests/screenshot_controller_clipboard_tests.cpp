@@ -362,6 +362,10 @@ void mcpSelectionPreservesLiveInputTransactions() {
         const auto before = controller.mcpState();
         const auto sessionBefore = session.state();
         const auto modelRevision = selection.changeRevision();
+        ScreenshotControllerTestAccess::commands(controller).startScrollingScreenshot();
+        requireAdmission(input.selectionTransactionActive() && controller.mcpState() == before &&
+                             selection.changeRevision() == modelRevision,
+                         "scrolling cannot take ownership of an unfinished editor gesture");
         const QJsonObject replacement{{QStringLiteral("bounds"), QJsonArray{20, 20, 25, 20}}};
         requireAdmission(
             call(QStringLiteral("snow_shot_screenshot_set_selection"), replacement, revision - 1)
@@ -427,6 +431,16 @@ void mcpSelectionPreservesLiveInputTransactions() {
         requireAdmission(
             session.state() == committed,
             "late recognition cannot restore operations discarded by an accepted selection");
+        const auto added = call(QStringLiteral("snow_shot_screenshot_set_selection"),
+                                {{QStringLiteral("operation"), QStringLiteral("add")},
+                                 {QStringLiteral("bounds"), QJsonArray{24, 24, 8, 8}}});
+        requireAdmission(
+            added.ok && selection.createdRegionCount() == 2 &&
+                session.state().value(QStringLiteral("selection")) ==
+                    committed.value(QStringLiteral("selection")) &&
+                session.state().value(QStringLiteral("revision")).toInteger() >
+                    committed.value(QStringLiteral("revision")).toInteger(),
+            "adding a contained target advances the session revision even with the same outline");
         session.shutdown();
     }
 }
@@ -2130,6 +2144,13 @@ void automaticQrWaitsForStableConfirmation() {
     controller.mcpCancelCapture();
     QCoreApplication::processEvents();
     require(!qrController(), "cancelling before dispatch avoids starting automatic recognition");
+
+    confirm();
+    ScreenshotControllerTestAccess::interaction(controller).enterScrollingCapture();
+    QCoreApplication::processEvents();
+    require(!qrController() && scans->inspections.isEmpty(),
+            "automatic recognition waits while the scrolling viewport is active");
+    controller.mcpCancelCapture();
 
     confirm();
     auto& input = ScreenshotControllerTestAccess::overlayInput(controller);
@@ -4487,8 +4508,21 @@ void screenshotImageEditingHandoff() {
                 !Access::scrollingCapturePausedForExport(controller),
             "a stale completion preserves the adjusted scrolling capture and releases the pause");
     Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+    const auto revision = Access::selection(controller).changeRevision();
+    require(invoke(), "start a handoff before moving the viewport");
+    waitUntil([&] { return bool(loaded); }, "the next scrolling raster reaches the editor");
+    bool moved = false;
+    controller.mcpCommand(QStringLiteral("snow_shot_screenshot_scrolling"),
+                          {{QStringLiteral("action"), QStringLiteral("move")},
+                           {QStringLiteral("offset"), QJsonArray{0, 8}}},
+                          [&](QJsonObject, QString error) { moved = error.isEmpty(); });
+    std::exchange(loaded, {})(true);
+    require(moved && Access::selection(controller).changeRevision() == revision &&
+                !controller.captureAvailable() && !Access::exportActive(controller) &&
+                !Access::scrollingCapturePausedForExport(controller),
+            "a moved viewport invalidates a pending handoff independently of editor revisions");
     require(invoke() && Access::scrollingCapturePausedForExport(controller),
-            "pause scrolling while a second snapshot is pending");
+            "pause scrolling while another snapshot is pending");
     controller.mcpCancelCapture();
     require(controller.captureAvailable() && !Access::scrollingCapturePausedForExport(controller),
             "cancelling capture releases the pause and retires the handoff");
@@ -4694,6 +4728,102 @@ void scrollingMcpSavesLargeSnapshotsFromRows() {
             "a full-size MCP save must reuse snapshot rows without a backing image");
 }
 
+snow_shot::storage::PinnedWindowRecord
+pinScrollingArtifact(ScreenshotController& controller,
+                     const std::shared_ptr<ScreenshotExportArtifact>& artifact) {
+    std::optional<bool> pinned;
+    require(artifact && controller.mcpPinArtifact(artifact, [&](bool ok) { pinned = ok; }),
+            "MCP pin accepts the scrolling artifact");
+    waitUntil([&] { return pinned.has_value(); }, "MCP scrolling pin completes");
+    require(*pinned && visiblePins().size() == 1, "MCP scrolling pin presents one window");
+    const auto record = visiblePins().first()->persistenceSnapshot();
+    closePins();
+    return record;
+}
+
+void scrollingMcpPinsTheStitchedImage() {
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    selection.region = QRegion(QRect(10, 12, 25, 50)).united(QRect(65, 12, 25, 50));
+    selection.layoutCompaction = {true, 2};
+    ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
+    const auto image = fixture();
+    ScreenshotControllerTestAccess::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
+    const auto record = pinScrollingArtifact(controller, controller.mcpExportArtifact(1.0));
+    require(samePixels(record.image, image),
+            "MCP pin keeps the complete stitched image without the editor mask or compaction");
+}
+
+void scrollingMcpPinKeepsSnapshotGeometry() {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    const auto image = fixture();
+    Access::prepareSelection(controller, image, selection, true);
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
+    const auto artifact = controller.mcpExportArtifact(0.5);
+    std::optional<ScreenshotExportImageResult> output;
+    require(artifact && artifact->requestImage(&controller,
+                                               [&](auto result) { output = std::move(result); }),
+            "request a scaled scrolling image before pinning");
+    waitUntil([&] { return output.has_value(); }, "materialize the scrolling snapshot");
+    require(output->succeeded() && output->image.size() == image.size() * 0.5,
+            "the artifact contains the scaled snapshot");
+
+    // The session encodes the image asynchronously before publishing the pin.
+    const auto deferred = controller.mcpExportArtifact(1.0);
+    bool trimmed = false;
+    controller.mcpCommand(QStringLiteral("snow_shot_screenshot_scrolling"),
+                          {{QStringLiteral("action"), QStringLiteral("trim")},
+                           {QStringLiteral("start"), 0},
+                           {QStringLiteral("end"), 40}},
+                          [&](QJsonObject, QString error) { trimmed = error.isEmpty(); });
+    require(trimmed, "change the live trim after snapshot acquisition");
+    const auto record = pinScrollingArtifact(controller, artifact);
+    require(record.initialWindowSize == image.size() && samePixels(record.image, output->image),
+            "pin geometry uses the original unscaled snapshot despite a later trim");
+
+    std::optional<bool> loaded;
+    require(deferred && deferred->requestImage(&controller,
+                                               [&](auto result) { loaded = result.succeeded(); }),
+            "request the artifact that had not acquired its rows before trimming");
+    waitUntil([&] { return loaded.has_value(); }, "finish the deferred scrolling request");
+    require(!*loaded && !Access::scrollingCapturePausedForExport(controller),
+            "a stale request cannot pair new rows with the original pin geometry");
+
+    Access::commands(controller).setMoveTool();
+    const auto derived =
+        std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromArtifact(artifact));
+    const auto afterStop = pinScrollingArtifact(controller, derived);
+    require(afterStop.initialWindowSize == image.size() &&
+                samePixels(afterStop.image, output->image),
+            "a derived snapshot keeps its placement after returning to the editor");
+}
+
+void scrollingMcpPinFallsBackWhenViewportCenterIsBetweenDisplays() {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotController controller;
+    const auto image = fixture();
+    Access::prepareSelection(controller, image, {}, true);
+    CapturedDisplayModel second;
+    second.stableId = QStringLiteral("offset-display");
+    second.logicalRect = QRect(QPoint(image.width(), 60), image.size());
+    second.physicalRect = second.logicalRect;
+    second.image = image;
+    second.logicalToPhysicalScale = 1.0;
+    second.geometryResolved = true;
+    second.active = true;
+    Access::addDisplay(controller, std::move(second));
+    // The left edge is on the first display and the center is above the second.
+    Access::selection(controller).setSelectionRect(QRect(image.width() - 20, 10, 80, 40));
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
+    const auto record = pinScrollingArtifact(controller, controller.mcpExportArtifact(1.0));
+    require(record.initialWindowSize == image.size() && samePixels(record.image, image),
+            "a viewport centered in a display gap can still pin on its overlapping display");
+}
+
 void scrollingMcpPreservesExplicitOutputScale() {
     ScreenshotController controller;
     ScreenshotSelectionParams selection;
@@ -4745,11 +4875,22 @@ void scrollingCopyUsesHiDpiScalingWithEveryFileOption() {
         ScreenshotController controller;
         ScreenshotSelectionParams selection;
         selection.selection = QRect(10, 12, 80, 50);
+        selection.region = QRegion(QRect(10, 12, 25, 50)).united(QRect(65, 12, 25, 50));
+        selection.layoutCompaction = {true, 2};
         ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
         ScreenshotControllerTestAccess::setDisplayScale(controller, 2.0);
         const auto snapshot = scrollingSnapshot(fixture());
         const auto before = storage.captureHistory().recordsSnapshot().revision;
         ScreenshotControllerTestAccess::prepareScrollingSnapshot(controller, snapshot);
+        bool moved = false;
+        controller.mcpCommand(
+            QStringLiteral("snow_shot_screenshot_scrolling"),
+            {{QStringLiteral("action"), QStringLiteral("move")},
+             {QStringLiteral("offset"), QJsonArray{5, 8}}},
+            [&](const QJsonObject&, const QString& error) { moved = error.isEmpty(); });
+        require(moved && ScreenshotControllerTestAccess::selection(controller).selectionRegion() ==
+                             *selection.region,
+                "moving the scrolling viewport must preserve the compound editor mask");
         ScreenshotControllerTestAccess::commands(controller).copySelectionToClipboard();
         require(settings.setHiDpiImageScaling(QStringLiteral("disabled")),
                 "queued scrolling export must retain its accepted scale");
@@ -4764,9 +4905,11 @@ void scrollingCopyUsesHiDpiScalingWithEveryFileOption() {
         require(record.contentKind == snow_shot::storage::CaptureHistoryContentKind::ResultOnly &&
                     record.scrolling == true && record.result &&
                     record.result->imageSize == copied.size() &&
-                    record.selection.rectangle == selection.selection &&
+                    record.selection.rectangle == selection.selection.translated(0, 8) &&
+                    !record.selection.region && !record.selection.layoutCompaction.enabled &&
                     record.displays.isEmpty() && record.canvasBytes == 0,
-                "the flat scrolling result retains output dimensions and the original viewport");
+                "the flat scrolling result stores the moved viewport without editor masking or "
+                "compaction");
         if (flags & 2)
             require(!path.isEmpty() && QImage(path).size() == QSize(60, 40),
                     "scrolling clipboard file uses the same scale");
@@ -5402,14 +5545,15 @@ void captureCancellationReleasesNativeDialogs() {
             cancelNative = [&] { ++nativeCancels; };
         },
         nullptr);
-    ScreenshotController controller;
-    controller.setPrintService(&printing);
-    controller.setAirDropService(&sharing);
     ScreenshotSelectionParams selection;
     selection.selection = QRect(10, 12, 80, 50);
-    auto& commands = Access::commands(controller);
     for (const bool print : {true, false}) {
         for (const bool finishSnapshot : {false, true}) {
+            // prepareSelection bypasses startCapture's reset of the session teardown guard.
+            ScreenshotController controller;
+            controller.setPrintService(&printing);
+            controller.setAirDropService(&sharing);
+            auto& commands = Access::commands(controller);
             Access::prepareSelection(controller, fixture(), selection);
             require(Access::presentSelection(controller), "show the capture before native export");
             if (print)
@@ -6497,6 +6641,9 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         scrollingMcpExportCompletesWhenSnapshotIsCancelled();
         scrollingMcpSavesLargeSnapshotsFromRows();
         scrollingMcpPreservesExplicitOutputScale();
+        scrollingMcpPinsTheStitchedImage();
+        scrollingMcpPinKeepsSnapshotGeometry();
+        scrollingMcpPinFallsBackWhenViewportCenterIsBetweenDisplays();
         return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--mcp-selection-admission-tests"))) {

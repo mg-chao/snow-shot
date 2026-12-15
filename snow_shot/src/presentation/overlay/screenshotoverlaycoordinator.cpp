@@ -212,22 +212,15 @@ void ScreenshotOverlayCoordinator::updateOverlayState(
 }
 
 void ScreenshotOverlayCoordinator::setScrollingCaptureMode(
-    const ScreenshotDisplaySession& displaySession, bool enabled) {
+    const ScreenshotDisplaySession& displaySession, std::optional<QRect> viewport) {
     displaySession.forEachActiveOverlay(
-        [enabled](qsizetype, const CapturedDisplayModel&, ScreenshotOverlayWindow* overlay) {
-            if (overlay == nullptr) {
+        [viewport](qsizetype, const CapturedDisplayModel&, ScreenshotOverlayWindow* overlay) {
+            if (!overlay)
                 return;
-            }
-            SnowCanvasWidget* canvas = overlay->canvas();
-            if (enabled) {
-                if (canvas != nullptr) {
-                    canvas->clearCursorForLayer(SnowCanvasCursorLayer::Host);
-                }
-                overlay->setScrollingCaptureMode(true);
-                return;
-            }
-
-            overlay->setScrollingCaptureMode(false);
+            if (viewport && overlay->canvas())
+                overlay->canvas()->clearCursorForLayer(SnowCanvasCursorLayer::Host);
+            // Switching modes repaints synchronously, before the first frame is captured.
+            overlay->setScrollingCaptureMode(viewport.has_value(), viewport.value_or(QRect{}));
         });
 }
 
@@ -293,18 +286,18 @@ void ScreenshotOverlayCoordinator::setScrollingResultPreview(
         return;
     }
     const auto* statusOwner = scrollingStatusOwner(displaySession, selection);
-    displaySession.forEachActiveOverlay([&](qsizetype, const CapturedDisplayModel& display,
-                                            ScreenshotOverlayWindow* overlay) {
-        if (overlay == nullptr) {
-            return;
-        }
-        if (selection.intersects(ScreenshotGeometryMapper::displayCanvasRect(display))) {
-            overlay->setScrollingResultPreview(image, selection, overlay == statusOwner,
-                                               cropGuides);
-        } else {
-            overlay->clearScrollingResultPreview();
-        }
-    });
+    displaySession.forEachActiveOverlay(
+        [&](qsizetype, const CapturedDisplayModel& display, ScreenshotOverlayWindow* overlay) {
+            if (overlay == nullptr) {
+                return;
+            }
+            if (selection.intersects(ScreenshotGeometryMapper::displayCanvasRect(display))) {
+                overlay->setScrollingResultPreview(image, selection, overlay == statusOwner,
+                                                   cropGuides);
+            } else {
+                overlay->clearScrollingResultPreview();
+            }
+        });
 }
 
 void ScreenshotOverlayCoordinator::clearScrollingResultPreview(

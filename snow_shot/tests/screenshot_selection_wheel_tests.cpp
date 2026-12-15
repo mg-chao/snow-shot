@@ -339,8 +339,16 @@ void wheelDoesNotReplaceCustomRegionsOrInterruptSelectionGestures() {
             "wheel edits must not interrupt a selection effect drag");
     fixture.presentation.interaction.finishEffectDrag();
     fixture.presentation.interaction.enterScrollingCapture();
-    require(!fixture.scroll(QPoint(0, 120)) && fixture.selection() == original,
-            "scrolling capture must retain the wheel without resizing the selection");
+    const auto revision = fixture.presentation.selection.changeRevision();
+    fixture.workflow->adjustSelectionFromToolbar(1, 2, 3, 4);
+    fixture.workflow->setSelectionCornerRadiusFromToolbar(8);
+    fixture.workflow->setSelectionEffectWidthFromToolbar(10);
+    fixture.workflow->adjustSelectionEffectsFromWheel(1, 1);
+    fixture.workflow->previewSelectionEffect(ScreenshotSelectionEffectHandle::Width, 13);
+    fixture.workflow->toggleSelectionAspectRatioLockFromToolbar();
+    require(!fixture.scroll(QPoint(0, 120)) && fixture.selection() == original &&
+                fixture.presentation.selection.changeRevision() == revision,
+            "scrolling capture passes through wheel input and ignores selection property edits");
     fixture.presentation.interaction.setMoveTool(true, false);
     QPainterPath path;
     path.addEllipse(original);

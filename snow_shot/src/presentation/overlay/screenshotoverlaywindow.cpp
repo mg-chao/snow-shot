@@ -271,6 +271,11 @@ void ScreenshotOverlayWindow::setScreenshotSelection(const QRectF& selection, bo
 
 void ScreenshotOverlayWindow::setScreenshotSelectionState(
     const ScreenshotSelectionVisualState& requestedState) {
+    if (m_scrollingCaptureMode) {
+        if (m_screenshotRenderer)
+            m_screenshotRenderer->setScrollingViewport(requestedState.bounds);
+        return;
+    }
     if (m_canvas != nullptr) {
         const QRectF normalizedSelection = requestedState.bounds.normalized();
         const QRectF configuredArea = requestedState.present && normalizedSelection.isValid() &&
@@ -422,7 +427,7 @@ QJsonObject ScreenshotOverlayWindow::scrollingDiagnostics() const {
     return fields;
 }
 
-void ScreenshotOverlayWindow::setScrollingCaptureMode(bool enabled) {
+void ScreenshotOverlayWindow::setScrollingCaptureMode(bool enabled, const QRectF& viewport) {
     if (!enabled) {
         clearScrollingResultPreview();
         clearScrollingThumbnail();
@@ -445,6 +450,8 @@ void ScreenshotOverlayWindow::setScrollingCaptureMode(bool enabled) {
         if (m_screenshotRenderer != nullptr) {
             m_screenshotRenderer->setRenderMode(
                 ScreenshotCanvasRenderer::RenderMode::ScrollingCapture);
+            if (!viewport.isEmpty())
+                m_screenshotRenderer->setScrollingViewport(viewport);
         }
     } else {
         if (m_screenshotRenderer != nullptr) {

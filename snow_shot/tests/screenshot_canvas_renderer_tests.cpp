@@ -7087,6 +7087,29 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
                 "leaving scrolling must restore the screenshot and canvas interaction");
         canvas->removeEventFilter(&paintObserver);
     }
+
+    ScreenshotSelectionVisualState editor;
+    editor.bounds = QRect(10, 10, 60, 40);
+    editor.present = true;
+    editor.region = QRegion(QRect(10, 10, 20, 40)).united(QRect(50, 10, 20, 40));
+    editor.confirmedRegion = *editor.region;
+    editor.highlightedRegion = ScreenshotRegionGeometry(QRect(10, 10, 20, 40));
+    overlay.setScreenshotSelectionState(editor);
+    const auto standard = renderCanvas(*canvas);
+    overlay.setScrollingCaptureMode(true, editor.bounds);
+    require(!overlay.screenshotSelectionHandlesVisible() &&
+                !overlay.screenshotSelectionBorderVisible() &&
+                renderCanvas(*canvas).pixelColor(40, 20).alpha() == 0,
+            "the gap between editor regions must be transparent in the scrolling viewport");
+    const auto moved = editor.bounds.translated(0, 20);
+    overlay.setScreenshotSelectionState(ScreenshotSelectionVisualState::scrollingViewport(moved));
+    const auto scrolling = renderCanvas(*canvas);
+    require(overlay.screenshotSelection() == moved && scrolling.pixelColor(40, 60).alpha() == 0 &&
+                scrolling.pixelColor(20, 20).alpha() == 128,
+            "moving the viewport must dim the vacated area and reveal the new rectangle");
+    overlay.setScrollingCaptureMode(false);
+    require(overlay.screenshotSelection() == editor.bounds && renderCanvas(*canvas) == standard,
+            "the first standard frame must retain the untouched editor mask and highlights");
 }
 
 void scrollingThumbnailHasAnIndependentInputWindow() {

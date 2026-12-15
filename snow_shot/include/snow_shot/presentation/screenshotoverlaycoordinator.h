@@ -69,7 +69,8 @@ class ScreenshotOverlayCoordinator final : public ScreenshotOverlayExclusionPort
                             const ScreenshotSelectionVisualState& selectionState,
                             bool intelligentSelecting, bool manualSelecting, bool dragging,
                             bool updateCursors = true);
-    void setScrollingCaptureMode(const ScreenshotDisplaySession& displaySession, bool enabled);
+    void setScrollingCaptureMode(const ScreenshotDisplaySession& displaySession,
+                                 std::optional<QRect> viewport);
     void setScrollingSelectionMoveHint(const ScreenshotDisplaySession& displaySession,
                                        const QRectF& canvasSelection);
     void setScrollingResultPreview(const ScreenshotDisplaySession& displaySession,
