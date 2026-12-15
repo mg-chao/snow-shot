@@ -102,6 +102,7 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "pin_to_screen/text_color",
     "pin_to_screen/text_background_color",
     "pin_to_screen/action_tools_layout",
+    "image_editing/action_tools_layout",
     "screen_recording/clarity",
     "screen_recording/frame_rate",
     "screen_recording/video_quality",

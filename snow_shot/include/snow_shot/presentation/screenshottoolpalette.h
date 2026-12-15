@@ -270,7 +270,6 @@ class ScreenshotToolPalette final : public QWidget,
         bool enableMoveOptionsToolbar = false;
         MoveToolPresentation moveToolPresentation = MoveToolPresentation::EditSelection;
         bool showSelectTool = true;
-        bool showImageEditingStripTools = false;
         bool showShapeTool = true;
         bool showSpeechBubbleTool = true;
         bool showArrowTool = true;
@@ -1042,6 +1041,7 @@ class ScreenshotToolPalette final : public QWidget,
     QSpacerItem* m_shapeStyleGroupSeparatorTrailingSpacing = nullptr;
     adqt::widgets::AdButton* m_moveButton = nullptr;
     std::array<adqt::widgets::AdButton*, 4> m_imageEditingStripButtons{};
+    QString m_activeImageEditingStripId;
     adqt::widgets::AdButton* m_cursorButton = nullptr;
     adqt::widgets::AdButton* m_hideSelectionToolbarButton = nullptr;
     adqt::widgets::AdButton* m_recaptureButton = nullptr;

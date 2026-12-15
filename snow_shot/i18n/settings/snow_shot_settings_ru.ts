@@ -1035,6 +1035,33 @@
         </message>
     </context>
     <context>
+        <name>ImageEditingToolbarEditorSettingsWidget</name>
+        <message>
+            <source>Drag tools here to hide them from the image editing toolbar</source>
+            <translation>Перетащите инструменты сюда, чтобы скрыть их на панели редактирования изображения</translation>
+        </message>
+        <message>
+            <source>Drop beside a tool to create a position. Drop above a tool to stack it. The bottom tool stays on the main toolbar row</source>
+            <translation>Перетащите инструмент рядом с другим, чтобы создать позицию, или выше него, чтобы объединить в стек. Нижний инструмент остаётся в основном ряду панели</translation>
+        </message>
+        <message>
+            <source>Hidden image editing toolbar tools</source>
+            <translation>Скрытые инструменты панели редактирования изображения</translation>
+        </message>
+        <message>
+            <source>Hidden tools</source>
+            <translation>Скрытые инструменты</translation>
+        </message>
+        <message>
+            <source>Image editing toolbar preview</source>
+            <translation>Предпросмотр панели редактирования изображения</translation>
+        </message>
+        <message>
+            <source>No hidden tools</source>
+            <translation>Скрытых инструментов нет</translation>
+        </message>
+    </context>
+    <context>
         <name>LoginItemService</name>
         <message>
             <source>A launch-at-login change is already in progress</source>
@@ -2842,6 +2869,10 @@
             <translation>Настройка инструментов плавающей панели</translation>
         </message>
         <message>
+            <source>Customize the image editing action toolbar</source>
+            <translation>Настройка панели действий при редактировании изображения</translation>
+        </message>
+        <message>
             <source>Customize the main interface, toolbar rows and custom tray menu</source>
             <translation>Настройка главного интерфейса, панелей и пользовательского меню в трее</translation>
         </message>
@@ -3064,6 +3095,10 @@
         <message>
             <source>Drag tools to reorder, group, or hide them on the floating toolbar</source>
             <translation>Перетаскивайте инструменты, чтобы изменить порядок, объединить в группы или скрыть их на плавающей панели</translation>
+        </message>
+        <message>
+            <source>Drag tools to reorder, stack, or hide them on the image editing toolbar</source>
+            <translation>Перетаскивайте инструменты, чтобы изменить порядок, объединить их в стек или скрыть на панели редактирования изображения</translation>
         </message>
         <message>
             <source>Draw a dashed crosshair at the pointer while guides are enabled</source>
@@ -3472,6 +3507,14 @@
         <message>
             <source>Image editing</source>
             <translation>Редактирование изображения</translation>
+        </message>
+        <message>
+            <source>Image editing action toolbar</source>
+            <translation>Панель действий при редактировании изображения</translation>
+        </message>
+        <message>
+            <source>Image editing toolbar settings</source>
+            <translation>Настройки панели редактирования изображения</translation>
         </message>
         <message>
             <source>Image export</source>

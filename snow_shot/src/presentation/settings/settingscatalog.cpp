@@ -760,6 +760,18 @@ SettingsItemDefinition screenshotToolbarEditorItem() {
             SettingsCustomDefinition{SettingsCustomRenderer::ScreenshotToolbarEditor}};
 }
 
+SettingsItemDefinition imageEditingToolbarEditorItem() {
+    return {QStringLiteral("interface.image-editing.image-editing-toolbar-editor"),
+            settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image editing toolbar settings")),
+            settingsText(QT_TRANSLATE_NOOP(
+                "SettingsCatalog",
+                "Drag tools to reorder, stack, or hide them on the image editing toolbar")),
+            {settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Tool positions")),
+             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Hidden tools"))},
+            QStringLiteral("image_editing/action_tools_layout"),
+            SettingsCustomDefinition{SettingsCustomRenderer::ImageEditingToolbarEditor}};
+}
+
 SettingsItemDefinition pinnedToolbarEditorItem() {
     return {QStringLiteral("interface.pin-to-screen.pinned-toolbar-editor"),
             settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Pin to screen toolbar settings")),
@@ -5268,6 +5280,10 @@ SettingsItemDefinition floatingToolbarDropBehaviorItem() {
           settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image editing"))}});
 }
 
+constexpr CatalogItemFactory catalogPageDesktopToolsSectionImageEditingToolbarItems[] = {
+    {imageEditingToolbarEditorItem},
+};
+
 constexpr CatalogItemFactory catalogPageDesktopToolsSectionFloatingToolbarItems[] = {
     {floatingToolbarEnabledItem},
     {floatingToolbarDropBehaviorItem},
@@ -5287,6 +5303,17 @@ constexpr CatalogSectionRecord catalogPageDesktopToolsSections[] = {
             QT_TRANSLATE_NOOP("SettingsCatalog", "System tray icon, actions and menu")),
         .reset = SettingsSectionReset::Tray,
         .items = catalogPageDesktopToolsSectionTrayItems,
+        .factory = nullptr,
+        .layout = SettingsSectionItemLayout::VerticalList,
+        .collapsed = false,
+    },
+    {
+        .id = u"image-editing-action-toolbar",
+        .title = settingsText(QT_TRANSLATE_NOOP("SettingsCatalog", "Image editing action toolbar")),
+        .description = settingsText(
+            QT_TRANSLATE_NOOP("SettingsCatalog", "Customize the image editing action toolbar")),
+        .reset = SettingsSectionReset::ImageEditingActionToolbar,
+        .items = catalogPageDesktopToolsSectionImageEditingToolbarItems,
         .factory = nullptr,
         .layout = SettingsSectionItemLayout::VerticalList,
         .collapsed = false,
@@ -7559,6 +7586,10 @@ QStringList SettingsCatalog::validationErrors() const {
                         rendererSupported = true;
                         expectedKey = storage::radialMenuLayoutKey();
                         expectedKind = storage::ConfigurationValueKind::Structured;
+                        break;
+                    case SettingsCustomRenderer::ImageEditingToolbarEditor:
+                        rendererSupported = true;
+                        expectedKey = QStringLiteral("image_editing/action_tools_layout");
                         break;
                     case SettingsCustomRenderer::PinnedToolbarEditor:
                         rendererSupported = true;

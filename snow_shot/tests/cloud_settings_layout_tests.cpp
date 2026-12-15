@@ -91,9 +91,10 @@ void trayMergePreservesOrderOrKeepsTheEditLocal() {
             "independent but cyclic constraints cannot produce a complete menu order");
 }
 
-void currentDeviceProjectionDropsFutureLayoutIds() {
+void currentDeviceProjectionDropsFutureLayoutIds(const QString& key) {
     using namespace snow_shot::storage;
-    const auto key = u"screenshot_toolbar/layout"_s;
+    require(cloudSettingSupported(key) && cloudSettingLayout(key),
+            "toolbar layouts participate in sync");
     const auto current = ConfigurationSchema::defaultValue(key);
     auto future = current.toObject();
     auto positions = future.value(u"positions"_s).toArray();
@@ -113,5 +114,7 @@ void runCloudSettingsLayoutTests() {
     toolbarMergeKeepsAnIrreconcilableEditLocal();
     toolbarMergeDoesNotSplitGroupsAtUnrelatedItems();
     trayMergePreservesOrderOrKeepsTheEditLocal();
-    currentDeviceProjectionDropsFutureLayoutIds();
+    currentDeviceProjectionDropsFutureLayoutIds(QStringLiteral("screenshot_toolbar/layout"));
+    currentDeviceProjectionDropsFutureLayoutIds(
+        QStringLiteral("image_editing/action_tools_layout"));
 }

@@ -5896,6 +5896,15 @@ void sharedToolbarLayoutModelOperationsAreDeterministic() {
              QStringLiteral("arrow"), QStringLiteral("free-draw"));
     exercise(ScreenshotToolbarLayoutKind::PinnedActionTools, QStringLiteral("barcode-recognition"),
              QStringLiteral("table-recognition"), QStringLiteral("text-translation"));
+    exercise(ScreenshotToolbarLayoutKind::ImageEditingActionTools, QStringLiteral("crop-rows"),
+             QStringLiteral("pin-to-screen"), QStringLiteral("expand-columns"));
+    for (const auto kind : {ScreenshotToolbarLayoutKind::ActionTools,
+                            ScreenshotToolbarLayoutKind::PinnedActionTools}) {
+        const auto ids = defaultOrder(kind);
+        for (const auto& strip : snow_shot::presentation::toolbar_layout::imageEditingStripTools)
+            require(!ids.contains(QLatin1String(strip.id)),
+                    "crop and expansion tools must be exclusive to image editing");
+    }
     exercise(ScreenshotToolbarLayoutKind::ActionTools, QStringLiteral("barcode-recognition"),
              QStringLiteral("table-recognition"), QStringLiteral("record-screen"));
 
@@ -9443,8 +9452,7 @@ void hiddenToolbarShortcutsPreserveToolsAndLayouts() {
                 true;
             options.actions =
                 ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::CancelAction;
-            // A Pin action with the pinned layout belongs to Image Editing and is fixed.
-            // The actual pinned toolbar does not expose that action.
+            // The pinned toolbar does not expose a second Pin action.
             if (actionKind == ScreenshotToolbarLayoutKind::ActionTools)
                 options.actions |= ScreenshotToolPalette::PinAction;
             options.actionToolsLayoutKind = actionKind;

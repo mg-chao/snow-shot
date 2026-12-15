@@ -175,6 +175,7 @@
         "ScreenshotToolbarEditor",
         "RecordingToolbarEditor",
         "PinnedToolbarEditor",
+        "ImageEditingToolbarEditor",
         "TrayMenuOptions",
         "FloatingToolbarEditor",
         "CloudUploadConfigurations"

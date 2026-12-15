@@ -12,6 +12,7 @@
 #include "snow_shot/storage/settingsadapters.h"
 #include "widgets/button.h"
 #include "widgets/modal.h"
+#include "widgets/popover.h"
 #include "../src/presentation/imageediting/imageeditingexportcontroller.h"
 
 #include <QApplication>
@@ -169,34 +170,92 @@ void toolbarAndShortcut() {
                 "pin immediately precedes the text recognition position");
     };
     verifyOrder();
-    const auto kind = snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools;
-    auto layout = snow_shot::storage::ScreenshotToolbarSettings().layout(kind);
-    // Move OCR into a grouped position to exercise rebuilding the shared pinned layout.
-    for (auto& position : layout.positions)
-        position.removeAll(QStringLiteral("text-recognition"));
-    layout.positions.prepend(
-        {QStringLiteral("text-recognition"), QStringLiteral("text-translation")});
-    window.palette()->setActionToolsLayout(layout);
+    using Kind = snow_shot::storage::ScreenshotToolbarLayoutKind;
+    constexpr auto kind = Kind::ImageEditingActionTools;
+    const snow_shot::storage::ScreenshotToolbarSettings settings;
+    const auto initial = settings.layout(kind);
+    const auto pinned = settings.layout(Kind::PinnedActionTools);
+    const auto screenshot = settings.layout(Kind::ActionTools);
+    const auto restoreLayouts = qScopeGuard([&] {
+        static_cast<void>(settings.setLayout(kind, initial));
+        static_cast<void>(settings.setLayout(Kind::PinnedActionTools, pinned));
+    });
+    require(settings.setLayout(Kind::PinnedActionTools,
+                               {{}, toolbar_layout::defaultOrder(Kind::PinnedActionTools)}),
+            "customize pinned layout while the editor is open");
     verifyOrder();
-    for (auto& position : layout.positions)
-        position.removeAll(QStringLiteral("text-recognition"));
-    layout.hidden.append(QStringLiteral("text-recognition"));
-    window.palette()->setActionToolsLayout(layout);
+    const auto pinId = QStringLiteral("pin-to-screen");
+    const auto rows = QStringLiteral("crop-rows");
+    const auto columns = QStringLiteral("expand-columns");
+    const auto custom = toolbar_layout::moveItemToPosition(initial, kind, pinId, 0);
+    require(settings.setLayout(kind, custom), "move Pin independently of text recognition");
     drainEvents();
-    const auto hiddenOcrButtons = actionButtons(*window.palette());
-    if (hiddenOcrButtons.first() != pin) {
-        QStringList positions;
-        for (auto* button : hiddenOcrButtons)
-            positions.append(QStringLiteral("%1:%2@%3")
-                                 .arg(button->accessibleName(),
-                                      button->property("screenshotToolbarPositionItems")
-                                          .toStringList()
-                                          .join(QLatin1Char(',')))
-                                 .arg(button->mapToGlobal(QPoint()).x()));
-        throw std::runtime_error(QStringLiteral("pin must be first when OCR is hidden: %1")
-                                     .arg(positions.join(QLatin1Char(';')))
-                                     .toStdString());
+    require(actionButtons(*window.palette()).value(0) == pin,
+            "live editor moves Pin to the first slot");
+
+    auto hidden = toolbar_layout::defaultOrder(kind);
+    hidden.removeAll(pinId);
+    hidden.removeAll(rows);
+    hidden.removeAll(columns);
+    const QStringList group{pinId, columns, rows};
+    require(settings.setLayout(kind, {{group}, hidden}), "stack Pin with crop and expansion");
+    drainEvents();
+    const auto buttons = actionButtons(*window.palette());
+    require(buttons.size() == 1 &&
+                buttons.first()->property("screenshotToolbarPositionItems").toStringList() ==
+                    group &&
+                buttons.first()->property("screenshotToolbarItemId").toString() == rows &&
+                pin->isHidden(),
+            "only the bottom tool of a mixed stack is visible");
+    auto* trigger = buttons.first();
+    trigger->click();
+    require(window.canvas()->mode() == ImageEditingMode::CropRows &&
+                trigger->buttonStyle() == AdButton::ButtonStyle::Solid,
+            "clicking the stack enters crop mode and highlights its trigger");
+    auto* popover = trigger->findChild<adqt::widgets::AdPopover*>();
+    require(popover, "mixed stack has a popover");
+    const auto select = [&](const QString& id) {
+        popover->show();
+        auto* option = popover->contentWidget()
+                           ? popover->contentWidget()->findChild<AdButton*>(
+                                 QStringLiteral("screenshotActionToolGroupOption-") + id)
+                           : nullptr;
+        require(option && option->isEnabled(), "stacked action is available in its popover");
+        option->click();
+        popover->hide();
+        drainEvents();
+    };
+    select(columns);
+    require(window.canvas()->mode() == ImageEditingMode::ExpandColumns &&
+                trigger->property("screenshotToolbarItemId").toString() == columns &&
+                trigger->buttonStyle() == AdButton::ButtonStyle::Solid,
+            "choosing a grouped expansion switches the active mode and trigger");
+    trigger->click();
+    require(window.canvas()->mode() == ImageEditingMode::Pan &&
+                trigger->buttonStyle() == AdButton::ButtonStyle::Text,
+            "clicking the selected expansion returns to Pan");
+    select(pinId);
+    awaitCondition([&] { return sink.images.size() == 1; }, "grouped Pin dispatches once");
+    sink.completions.last()(true);
+    require(settings.setLayout(kind, {{}, toolbar_layout::defaultOrder(kind)}),
+            "all image editing actions can be hidden");
+    drainEvents();
+    require(actionButtons(*window.palette()).isEmpty() && pin->isHidden() &&
+                settings.layout(Kind::ActionTools) == screenshot,
+            "the editor never reinserts hidden tools or changes screenshot actions");
+    window.canvas()->window()->activateWindow();
+    window.canvas()->setFocus();
+    drainEvents();
+    for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
+        PhysicalKeyEvent event(type, Qt::Key_F, Qt::AltModifier);
+        QApplication::sendEvent(window.canvas(), &event);
     }
+    awaitCondition([&] { return sink.images.size() == 2; }, "configured shortcut pins once");
+    sink.completions.last()(true);
+    require(actionButtons(*window.palette()).isEmpty(),
+            "the Pin shortcut leaves hidden actions hidden");
+    require(settings.setLayout(kind, initial), "restore default Image editing layout");
+    verifyOrder();
 
     PinTranslator translator;
     QApplication::installTranslator(&translator);
@@ -206,23 +265,14 @@ void toolbarAndShortcut() {
             "pin accessibility and tooltip follow runtime language changes");
     QApplication::removeTranslator(&translator);
 
-    window.canvas()->window()->activateWindow();
-    window.canvas()->setFocus();
-    drainEvents();
-    for (const auto type : {QEvent::ShortcutOverride, QEvent::KeyPress, QEvent::KeyRelease}) {
-        PhysicalKeyEvent event(type, Qt::Key_F, Qt::AltModifier);
-        QApplication::sendEvent(window.canvas(), &event);
-    }
-    awaitCondition([&] { return sink.images.size() == 1; }, "configured shortcut pins once");
-    sink.completions.last()(true);
     pin->click();
-    awaitCondition([&] { return sink.images.size() == 2; }, "button dispatches the next pin once");
+    awaitCondition([&] { return sink.images.size() == 3; }, "button dispatches the next pin once");
     sink.completions.last()(true);
     require(window.modal()->isOpen(), "successful pinning leaves Image Editing open");
     window.shutdown();
 
-    ScreenshotToolPalette pinned(screenshotDrawingToolbarOptions());
-    require(!pinned.findChild<AdButton*>(QStringLiteral("screenshotPinToScreenButton")),
+    ScreenshotToolPalette pinnedPalette(screenshotDrawingToolbarOptions());
+    require(!pinnedPalette.findChild<AdButton*>(QStringLiteral("screenshotPinToScreenButton")),
             "ordinary pinned-image editing does not gain another pin control");
 }
 

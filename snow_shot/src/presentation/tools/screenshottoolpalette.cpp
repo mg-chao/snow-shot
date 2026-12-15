@@ -168,23 +168,6 @@ namespace outlined_icons = adqt::icons::antd::outlined;
 namespace custom_outlined_icons = snow_shot::presentation::icons::custom::outlined;
 
 using snow_shot::presentation::ImageEditingMode;
-struct ImageEditingStripButton {
-    ImageEditingMode mode;
-    const char* text;
-    QString objectName;
-    adqt::icons::IconRef (*icon)(const adqt::icons::IconColors&);
-};
-const ImageEditingStripButton kImageEditingStripButtons[]{
-    {ImageEditingMode::CropRows, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical crop"),
-     QStringLiteral("imageEditingCropRows"), &custom_outlined_icons::CropVertical},
-    {ImageEditingMode::CropColumns, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal crop"),
-     QStringLiteral("imageEditingCropColumns"), &custom_outlined_icons::CropHorizontal},
-    {ImageEditingMode::ExpandRows, QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical expansion"),
-     QStringLiteral("imageEditingExpandRows"), &custom_outlined_icons::ExpandVertical},
-    {ImageEditingMode::ExpandColumns,
-     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal expansion"),
-     QStringLiteral("imageEditingExpandColumns"), &custom_outlined_icons::ExpandHorizontal},
-};
 namespace toolbar_layout = snow_shot::presentation::toolbar_layout;
 
 constexpr int TOOLBAR_ITEM_SPACING = 8;
@@ -2261,8 +2244,8 @@ void ScreenshotToolPalette::setTableQrEntryTool(Tool tool) {
     if (tool != Tool::Table && tool != Tool::Qr) {
         return;
     }
-    if (m_options.actionToolsLayoutKind ==
-        snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
+    if (m_options.actionToolsLayoutKind !=
+        snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools) {
         selectActionToolGroupEntry(actionToolItemId(tool));
         return;
     }
@@ -5820,6 +5803,8 @@ ScreenshotToolPalette::actionToolSourceButton(const QString& itemId) const {
     if (m_options.showRecordingControls) {
         return recordingActionSourceButton(itemId);
     }
+    if (const auto strip = toolbar_layout::imageEditingStripIndex(itemId))
+        return m_imageEditingStripButtons[*strip];
     if (itemId == QStringLiteral("document-recognition"))
         return m_documentButton;
     if (itemId == QStringLiteral("latex-recognition"))
@@ -5937,6 +5922,14 @@ bool ScreenshotToolPalette::activateActionTool(const QString& itemId, bool toggl
         return isEnabled() && activateToolFromToolbar(*tool, toggleVisibleButton);
     if (!canActivateActionTool(itemId))
         return false;
+    if (const auto strip = toolbar_layout::imageEditingStripIndex(itemId)) {
+        if (m_activeImageEditingStripId == itemId)
+            activateDefaultToolbarTool();
+        else
+            emit imageEditingStripToolRequested(
+                toolbar_layout::imageEditingStripTools[*strip].mode);
+        return true;
+    }
     if (itemId != QStringLiteral("image-editing")) {
         selectActionToolGroupEntry(itemId);
     }
@@ -6095,7 +6088,8 @@ void ScreenshotToolPalette::refreshActionToolGroup(int groupIndex) {
         return;
     }
     ActionToolGroup& group = m_actionToolGroups[groupIndex];
-    const QString activeItemId = m_activeTool ? actionToolItemId(*m_activeTool) : QString();
+    const QString activeItemId =
+        m_activeTool ? actionToolItemId(*m_activeTool) : m_activeImageEditingStripId;
     QString entryItemId = toolbarGroupEntryItemId(group, activeItemId);
     if (m_scrollingFileOnly) {
         const QString save = QStringLiteral("save-as-file");
@@ -6279,8 +6273,8 @@ adqt::widgets::AdButton* ScreenshotToolPalette::createActionToolGroup(const QStr
     const QSet<QString> items(availableItemIds.cbegin(), availableItemIds.cend());
     const bool nativeRecognitionGroup =
         items == recognitionItems && m_tableButton != nullptr && m_tableQrPopover != nullptr &&
-        m_options.actionToolsLayoutKind !=
-            snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools;
+        m_options.actionToolsLayoutKind ==
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
     const bool recognitionNeedsIndependentTrigger =
         availableItemIds.size() == 1 &&
         (availableItemIds.constFirst() == QStringLiteral("barcode-recognition") ||
@@ -6489,6 +6483,8 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
 
     const bool configurableResultActions =
         m_options.actionToolsLayoutKind ==
+            snow_shot::storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools ||
+        m_options.actionToolsLayoutKind ==
             snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools ||
         m_options.actionToolsLayoutKind ==
             snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools;
@@ -6497,8 +6493,10 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
     const bool configurableConfirm =
         m_options.actionToolsLayoutKind ==
         snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools;
-    const QVector<adqt::widgets::AdButton*> actionSources{
+    QVector<adqt::widgets::AdButton*> actionSources{
         m_tableButton,
+        m_documentButton,
+        m_cloudUploadButton,
         m_markdownButton,
         m_latexButton,
         m_htmlButton,
@@ -6517,6 +6515,8 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         configurableCancel ? m_cancelButton : nullptr,
         configurableConfirm ? m_confirmButton : nullptr,
     };
+    for (auto* button : m_imageEditingStripButtons)
+        actionSources.append(button);
     for (adqt::widgets::AdButton* source : actionSources) {
         if (source != nullptr) {
             source->hide();
@@ -6524,12 +6524,6 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         }
     }
 
-    bool stripToolsAdded = false;
-    const auto addStripTools = [&] {
-        for (auto* button : m_imageEditingStripButtons)
-            addFixedWidget(button);
-        stripToolsAdded = true;
-    };
     bool hasActionPositions = false;
     bool actionSeparatorPending = false;
     auto actionPositions = m_actionToolsLayout.positions;
@@ -6538,17 +6532,6 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         std::ranges::none_of(actionPositions,
                              [&save](const auto& items) { return items.contains(save); }))
         actionPositions.push_back({save});
-    if (m_pinButton && m_options.actionToolsLayoutKind ==
-                           snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
-        // Image Editing shares the pinned layout, but adds its own fixed pin action.
-        const auto recognition = std::find_if(
-            actionPositions.cbegin(), actionPositions.cend(), [](const auto& position) {
-                return position.contains(QStringLiteral("text-recognition"));
-            });
-        actionPositions.insert(recognition == actionPositions.cend() ? actionPositions.cbegin()
-                                                                     : recognition,
-                               QStringList{QStringLiteral("pin-to-screen")});
-    }
     for (const QStringList& position : std::as_const(actionPositions)) {
         if (std::any_of(position.cbegin(), position.cend(), toolbar_layout::isSeparator)) {
             actionSeparatorPending = true;
@@ -6573,9 +6556,6 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         if (!hasActionPositions && hasContent) {
             addSeparator();
         }
-        if (!stripToolsAdded && availableItemIds.contains(QStringLiteral("table-recognition"))) {
-            addStripTools();
-        }
         if (hasContent && !separated) {
             addMainToolbarSpacing(TOOLBAR_ITEM_SPACING);
         }
@@ -6587,11 +6567,6 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
         hasContent = true;
         separated = false;
         hasActionPositions = true;
-    }
-
-    // Keep the editor tools available even when recognition is hidden or unavailable.
-    if (!stripToolsAdded) {
-        addStripTools();
     }
 
     QVector<QWidget*> resultActions{
@@ -6625,6 +6600,8 @@ void ScreenshotToolPalette::applyMainToolbarLayout(bool notify) {
     if (m_activeTool) {
         selectDynamicEntryTool(*m_activeTool);
         setActiveToolButton(toolEntryButton(*m_activeTool));
+    } else if (!m_activeImageEditingStripId.isEmpty()) {
+        selectActionToolGroupEntry(m_activeImageEditingStripId);
     }
 
     if (m_scaleScope != nullptr)
@@ -6825,13 +6802,20 @@ void ScreenshotToolPalette::setHistoryState(const SnowCanvasHistoryState& state)
 }
 
 void ScreenshotToolPalette::setImageEditingMode(ImageEditingMode mode) {
+    m_activeImageEditingStripId.clear();
     for (std::size_t i = 0; i < m_imageEditingStripButtons.size(); ++i) {
         if (auto* button = m_imageEditingStripButtons[i]) {
-            const bool active = mode == kImageEditingStripButtons[i].mode;
+            const auto& strip = toolbar_layout::imageEditingStripTools[i];
+            const bool active = mode == strip.mode;
+            if (active)
+                m_activeImageEditingStripId = QString::fromLatin1(strip.id);
             button->setChecked(active);
             setScreenshotToolPaletteButtonActive(button, active);
         }
     }
+    if (!m_activeImageEditingStripId.isEmpty())
+        selectActionToolGroupEntry(m_activeImageEditingStripId);
+    refreshActionToolGroups();
 }
 
 void ScreenshotToolPalette::updateHistoryActionAvailability() {
@@ -6901,24 +6885,20 @@ bool ScreenshotToolPalette::addMainSecondaryButtons(const Options& options, QBox
         hasButton = true;
     };
 
-    if (options.showImageEditingStripTools) {
-        static_assert(std::size(kImageEditingStripButtons) ==
+    if (options.actionToolsLayoutKind ==
+        snow_shot::storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools) {
+        static_assert(std::size(toolbar_layout::imageEditingStripTools) ==
                       std::tuple_size_v<decltype(m_imageEditingStripButtons)>);
         for (std::size_t i = 0; i < m_imageEditingStripButtons.size(); ++i) {
-            const auto& definition = kImageEditingStripButtons[i];
-            auto* button = addToolButton(definition.text, definition.icon({}));
-            button->setObjectName(definition.objectName);
+            const auto& strip = toolbar_layout::imageEditingStripTools[i];
+            auto* button = addToolButton(strip.label, toolbar_layout::icon(strip.icon));
+            button->setObjectName(QString::fromLatin1(strip.objectName));
             button->setCheckable(true);
             button->setCheckedUsesActiveStyle(false);
             m_imageEditingStripButtons[i] = button;
             addButton(button);
             connect(button, &adqt::widgets::AdButton::clicked, this,
-                    [this, mode = definition.mode](bool checked) {
-                        if (checked)
-                            emit imageEditingStripToolRequested(mode);
-                        else
-                            activateDefaultToolbarTool();
-                    });
+                    [this, id = QString::fromLatin1(strip.id)] { activateActionTool(id); });
         }
     }
 
@@ -7020,7 +7000,9 @@ bool ScreenshotToolPalette::addMainSecondaryButtons(const Options& options, QBox
         addButton(m_pinButton);
         connect(m_pinButton, &adqt::widgets::AdButton::clicked, this,
                 [this]() { activateActionTool(QStringLiteral("pin-to-screen")); });
-        if (snow_shot::app::editionActionToolAvailable(QStringLiteral("pin-window-to-screen"))) {
+        if (options.actionToolsLayoutKind ==
+                snow_shot::storage::ScreenshotToolbarLayoutKind::ActionTools &&
+            snow_shot::app::editionActionToolAvailable(QStringLiteral("pin-window-to-screen"))) {
             m_pinWindowButton =
                 addActionButton("Pin window to screen", custom_outlined_icons::PinWindowToScreen());
             applyScreenshotShortcutTooltip(m_pinWindowButton,

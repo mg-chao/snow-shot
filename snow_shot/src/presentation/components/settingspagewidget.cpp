@@ -106,6 +106,7 @@ permissionForRenderer(settings::SettingsCustomRenderer renderer) {
     case Renderer::DrawingToolbarEditor:
     case Renderer::ScreenshotToolbarEditor:
     case Renderer::RecordingToolbarEditor:
+    case Renderer::ImageEditingToolbarEditor:
     case Renderer::PinnedToolbarEditor:
     case Renderer::FloatingToolbarEditor:
     case Renderer::RadialMenuEditor:
@@ -730,6 +731,8 @@ class SettingsPageWidget::Impl {
                                 settings::SettingsCustomRenderer::ScreenshotToolbarEditor ||
                             payload.renderer ==
                                 settings::SettingsCustomRenderer::RecordingToolbarEditor ||
+                            payload.renderer ==
+                                settings::SettingsCustomRenderer::ImageEditingToolbarEditor ||
                             payload.renderer ==
                                 settings::SettingsCustomRenderer::PinnedToolbarEditor) {
                             runtime.anchor = new QWidget(list);

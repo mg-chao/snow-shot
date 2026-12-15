@@ -1219,7 +1219,7 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     const auto drawing = snow_shot::storage::ScreenshotToolbarSettings().layout(
         snow_shot::storage::ScreenshotToolbarLayoutKind::DrawingTools);
     const auto actions = snow_shot::storage::ScreenshotToolbarSettings().layout(
-        snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools);
+        snow_shot::storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools);
     auto hiddenDrawing = snow_shot::presentation::toolbar_layout::defaultOrder(
         snow_shot::storage::ScreenshotToolbarLayoutKind::DrawingTools);
     hiddenDrawing.removeAll(QStringLiteral("text"));
@@ -1227,7 +1227,7 @@ void verifyEditingToolbar(snow_shot::presentation::ImageEditingWindow& window) {
     window.palette()->setActionToolsLayout(
         {{},
          snow_shot::presentation::toolbar_layout::defaultOrder(
-             snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools)});
+             snow_shot::storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools)});
     editor->resize(180, 300);
     editor->move(available.topLeft() + QPoint(12, 100));
     window.palette()->setActiveTool(Tool::Text);
@@ -2332,7 +2332,7 @@ void runImageEditingTests() {
     auto* columnButton =
         floating->findChild<adqt::widgets::AdButton*>(QStringLiteral("imageEditingCropColumns"));
     auto* mainPanel = window.palette()->mainPanel();
-    const auto verifyCropButtons = [&] {
+    const auto verifyCropButtons = [&](bool reversed = false) {
         adqt::widgets::AdButton* tableButton = nullptr;
         for (auto* button : mainPanel->findChildren<adqt::widgets::AdButton*>()) {
             if (button->isVisible() && button->property("screenshotToolbarPositionItems")
@@ -2357,19 +2357,22 @@ void runImageEditingTests() {
         const QRect rowGeometry(rowButton->mapTo(mainPanel, QPoint{}), rowButton->size());
         const QRect columnGeometry(columnButton->mapTo(mainPanel, QPoint{}), columnButton->size());
         const QRect tableGeometry(tableButton->mapTo(mainPanel, QPoint{}), tableButton->size());
-        require(rowGeometry.right() < columnGeometry.left() &&
-                    columnGeometry.right() < tableGeometry.left() &&
-                    rowGeometry.y() == tableGeometry.y() && columnGeometry.y() == tableGeometry.y(),
-                "vertical then horizontal crop precede table recognition on the same row");
+        const bool ordered = reversed ? tableGeometry.right() < columnGeometry.left() &&
+                                            columnGeometry.right() < rowGeometry.left()
+                                      : rowGeometry.right() < columnGeometry.left() &&
+                                            columnGeometry.right() < tableGeometry.left();
+        require(ordered && rowGeometry.y() == tableGeometry.y() &&
+                    columnGeometry.y() == tableGeometry.y(),
+                "crop and table recognition positions follow the configured order");
     };
     verifyCropButtons();
     const auto savedActionLayout = snow_shot::storage::ScreenshotToolbarSettings().layout(
-        snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools);
+        snow_shot::storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools);
     auto reorderedActions = savedActionLayout;
     std::reverse(reorderedActions.positions.begin(), reorderedActions.positions.end());
     window.palette()->setActionToolsLayout(reorderedActions);
     QApplication::processEvents();
-    verifyCropButtons();
+    verifyCropButtons(true);
     window.palette()->setActionToolsLayout(savedActionLayout);
     QApplication::processEvents();
     verifyCropButtons();
@@ -2605,8 +2608,25 @@ void runImageEditingTests() {
     QTemporaryDir exportDirectory;
     const snow_shot::storage::ScreenshotSettings exportSettings;
     const QString oldDirectory = exportSettings.imageSaveDirectory();
-    require(exportSettings.setImageSaveDirectory(exportDirectory.path()),
-            "configure isolated Quick Save directory");
+    const auto oldFormat = exportSettings.imageFormat();
+    const auto oldDialog = exportSettings.saveAsFileDialog();
+    require(exportSettings.setImageSaveDirectory(exportDirectory.path()) &&
+                exportSettings.setImageFormat(QStringLiteral("png")) &&
+                exportSettings.setSaveAsFileDialog(QStringLiteral("system")),
+            "configure isolated image exports");
+    // Expose both save actions directly while a text draft is active.
+    using Kind = snow_shot::storage::ScreenshotToolbarLayoutKind;
+    constexpr auto kind = Kind::ImageEditingActionTools;
+    auto layout = toolbar_layout::moveItemToPosition(toolbar_layout::normalizedLayout({}, kind),
+                                                     kind, QStringLiteral("quick-save"), 0);
+    layout = toolbar_layout::moveItemToPosition(layout, kind, QStringLiteral("save-as-file"), 1);
+    ocr.palette()->setActionToolsLayout(layout);
+    auto* quickSave = ocr.palette()->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotQuickSaveButton"));
+    auto* saveAs = ocr.palette()->findChild<adqt::widgets::AdButton*>(
+        QStringLiteral("screenshotSaveAsFileButton"));
+    require(quickSave && quickSave->isVisible() && saveAs && saveAs->isVisible(),
+            "unstacking Quick Save keeps both save actions available");
     int fileExports = 0;
     bool fileSucceeded = false;
     QObject::connect(&ocr, &ImageEditingWindow::exportFinished, &ocr, [&](bool success) {
@@ -2614,40 +2634,39 @@ void runImageEditingTests() {
         fileSucceeded = success;
     });
     ocr.recognition()->setTextDraft(QStringLiteral("Quick Save text"));
-    ocr.palette()->quickSaveRequested();
-    awaitCondition([&] { return fileExports == 1; }, "text Quick Save completes");
-    const auto textFiles =
-        QDir(exportDirectory.path()).entryList({QStringLiteral("*.txt")}, QDir::Files);
-    require(fileSucceeded && textFiles.size() == 1 && !ocr.dirty() && ocr.modal()->isOpen(),
-            "Quick Save uses configured directory, saves the text checkpoint, and stays open");
-    QFile savedText(QDir(exportDirectory.path()).filePath(textFiles.first()));
-    require(savedText.open(QIODevice::ReadOnly) &&
-                savedText.readAll() == QByteArrayLiteral("Quick Save text"),
-            "text Quick Save preserves exact recognition content");
-    savedText.close();
-    require(exportSettings.setImageSaveDirectory(savedText.fileName()),
-            "configure failure fixture");
+    quickSave->click();
+    awaitCondition([&] { return fileExports == 1; }, "image Quick Save completes");
+    const auto imageFiles =
+        QDir(exportDirectory.path()).entryList({QStringLiteral("*.png")}, QDir::Files);
+    require(fileSucceeded && imageFiles.size() == 1 && ocr.dirty() && ocr.modal()->isOpen() &&
+                ocr.recognition()->textDraft() == QStringLiteral("Quick Save text"),
+            "Quick Save exports the image and leaves the open text draft unsaved");
+    const auto savedImage = exportDirectory.filePath(imageFiles.first());
+    require(QImage(savedImage).size() == ocr.document()->image().size(),
+            "Quick Save preserves the image dimensions");
+    require(exportSettings.setImageSaveDirectory(savedImage), "configure failure fixture");
     ocr.recognition()->setTextDraft(QStringLiteral("Still unsaved"));
-    ocr.palette()->quickSaveRequested();
+    quickSave->click();
     awaitCondition([&] { return fileExports == 2; }, "failed Quick Save completes");
     require(!fileSucceeded && ocr.dirty() &&
                 ocr.recognition()->textDraft() == QStringLiteral("Still unsaved"),
             "failed export preserves the editor and its unsaved content");
     static_cast<void>(exportSettings.setImageSaveDirectory(oldDirectory));
+    static_cast<void>(exportSettings.setImageFormat(oldFormat));
     const bool previousNativeDialogs = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
-    QTimer::singleShot(0, &ocr, [&] {
-        QPointer<QFileDialog> dialog = ocr.canvas()->window()->findChild<QFileDialog*>();
-        require(dialog, "recognition Save As opens a result dialog");
-        ocr.shutdown();
-        if (dialog)
-            dialog->reject();
-    });
-    ocr.palette()->saveRequested();
-    awaitCondition([&] { return !ocr.modal()->isOpen(); },
-                   "recognition Save As remains nonblocking and can be closed");
-    require(fileExports == 2, "closing during recognition Save As prevents a late export callback");
+    saveAs->click();
+    awaitCondition(
+        [&] {
+            return ocr.canvas()->window()->findChild<QFileDialog*>(
+                QStringLiteral("screenshotManualSaveDialog"));
+        },
+        "Save As opens the image dialog while editing text");
+    ocr.shutdown();
+    require(!ocr.modal()->isOpen() && fileExports == 2,
+            "closing during Save As prevents a late export callback");
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, previousNativeDialogs);
+    static_cast<void>(exportSettings.setSaveAsFileDialog(oldDialog));
     DeferredOcr provider;
     ImageEditingWindow fresh(
         {[&] { return ScreenshotPinnedRecognitionProviders{&provider, nullptr, nullptr}; }});

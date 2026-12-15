@@ -7,6 +7,7 @@
 #include "snow_shot/proxyconfiguration.h"
 #include "snow_shot/selectiontransitionanimation.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
+#include "snow_shot/storage/imageeditingtoolbarsettings.h"
 #include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/app/edition.h"
 #include "snow_shot/clouduploadconfiguration.h"
@@ -130,6 +131,7 @@ enum class SchemaDefaultFactory : quint8 {
     PicturesDirectory,
     DrawingToolbar,
     PinnedToolbar,
+    ImageEditingToolbar,
     ActionToolbar,
     RecordingToolbar,
     NextSelectionType,
@@ -1641,6 +1643,8 @@ constexpr SchemaEntryDescriptor kEntryDescriptors[] = {
      nullptr, &kSchemaAllowed37},
     {u"screenshot_toolbar/layout", factoryDefault(SchemaDefaultFactory::DrawingToolbar),
      ConfigurationValueKind::Structured},
+    {u"image_editing/action_tools_layout",
+     factoryDefault(SchemaDefaultFactory::ImageEditingToolbar), ConfigurationValueKind::Structured},
     {u"pin_to_screen/action_tools_layout", factoryDefault(SchemaDefaultFactory::PinnedToolbar),
      ConfigurationValueKind::Structured},
     {u"screenshot_toolbar/action_tools_layout", factoryDefault(SchemaDefaultFactory::ActionToolbar),
@@ -1940,6 +1944,11 @@ QJsonValue materializeFactory(SchemaDefaultFactory factory) {
         return defaultOutputDirectory(QStandardPaths::PicturesLocation);
     case SchemaDefaultFactory::DrawingToolbar:
         return defaultToolbarLayout(defaultDrawingToolbarPositions());
+    case SchemaDefaultFactory::ImageEditingToolbar: {
+        const auto layout = defaultImageEditingToolbarLayout();
+        return QJsonObject{{QStringLiteral("positions"), jsonArray(layout.positions)},
+                           {QStringLiteral("hidden"), jsonArray(layout.hidden)}};
+    }
     case SchemaDefaultFactory::PinnedToolbar:
         return defaultToolbarLayout(defaultPinnedActionToolbarPositions(), true);
     case SchemaDefaultFactory::ActionToolbar:
@@ -3129,6 +3138,11 @@ ConfigurationNormalization ConfigurationSchema::normalize(const QString& key,
     if (key == QStringLiteral("screenshot_toolbar/layout")) {
         return normalizeToolbarLayout(value, kDrawingToolbarItemIds,
                                       defaultDrawingToolbarPositions());
+    }
+    if (key == QStringLiteral("image_editing/action_tools_layout")) {
+        const auto layout = defaultImageEditingToolbarLayout();
+        return normalizeToolbarLayout(value, imageEditingToolbarItemIds(), layout.positions, false,
+                                      layout.hidden, false);
     }
     if (key == QStringLiteral("pin_to_screen/action_tools_layout")) {
         return normalizeToolbarLayout(value, kPinnedActionToolbarItemIds,

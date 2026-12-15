@@ -224,16 +224,17 @@ void verifySettings() {
     require(catalog.validationErrors().isEmpty(), "settings catalog validates");
     const auto* desktopTools = catalog.page(QStringLiteral("desktop-tools"));
     require(desktopTools != nullptr, "desktop tools settings page exists");
-    require(desktopTools->sections.size() == 3 &&
+    require(desktopTools->sections.size() == 4 &&
                 desktopTools->sections.at(0).id == QStringLiteral("tray") &&
-                desktopTools->sections.at(1).id == QStringLiteral("floating-toolbar") &&
-                desktopTools->sections.at(1).items.size() == 4 &&
-                desktopTools->sections.at(1).items.at(0).id ==
+                desktopTools->sections.at(1).id == QStringLiteral("image-editing-action-toolbar") &&
+                desktopTools->sections.at(2).id == QStringLiteral("floating-toolbar") &&
+                desktopTools->sections.at(2).items.size() == 4 &&
+                desktopTools->sections.at(2).items.at(0).id ==
                     QStringLiteral("floating-toolbar.enabled") &&
-                desktopTools->sections.at(1).items.at(1).id ==
+                desktopTools->sections.at(2).items.at(1).id ==
                     QStringLiteral("floating-toolbar.drop-behavior") &&
-                desktopTools->sections.at(2).id == QStringLiteral("wheel-menu"),
-            "the floating toolbar section stays between Tray and Wheel Menu");
+                desktopTools->sections.at(3).id == QStringLiteral("wheel-menu"),
+            "Image editing follows Tray and the floating toolbar precedes Wheel Menu");
 }
 void verifyHoverMovementWithoutEnter() {
     const storage::FloatingToolbarSettings stored;

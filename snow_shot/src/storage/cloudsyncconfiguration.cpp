@@ -21,7 +21,7 @@
 namespace snow_shot::storage {
 namespace {
 
-static_assert(std::size(detail::kCloudSettingKeys) == 324);
+static_assert(std::size(detail::kCloudSettingKeys) == 325);
 
 const auto kTranslationModelKey = QStringLiteral("screenshot_translation/model");
 const auto kInterfaceLanguageKey = QStringLiteral("interface/language");
@@ -166,6 +166,7 @@ bool cloudSettingLayout(const QString& key) {
            key == QStringLiteral("screenshot_toolbar/layout") ||
            key == QStringLiteral("screenshot_toolbar/action_tools_layout") ||
            key == QStringLiteral("pin_to_screen/action_tools_layout") ||
+           key == QStringLiteral("image_editing/action_tools_layout") ||
            key == QStringLiteral("screen_recording/action_tools_layout");
 }
 
