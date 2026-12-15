@@ -1463,6 +1463,18 @@
             <translation>Скрытые инструменты кругового меню</translation>
         </message>
         <message>
+            <source>Large</source>
+            <translation>Большой</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>Средний</translation>
+        </message>
+        <message>
+            <source>Small</source>
+            <translation>Маленький</translation>
+        </message>
+        <message>
             <source>Wheel menu preview</source>
             <translation>Предпросмотр кругового меню</translation>
         </message>
@@ -2238,6 +2250,10 @@
             <translation>Мозаика кистью</translation>
         </message>
         <message>
+            <source>Button size</source>
+            <translation>Размер кнопок</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>Отмена</translation>
         </message>
@@ -2460,6 +2476,10 @@
         <message>
             <source>Choose the size of the screenshot, pinned, and recording toolbars</source>
             <translation>Выберите размер панелей скриншота, закреплённых окон и записи</translation>
+        </message>
+        <message>
+            <source>Choose the size of the wheel menu buttons and icons</source>
+            <translation>Выберите размер кнопок и значков кругового меню</translation>
         </message>
         <message>
             <source>Choose the source language or detect it automatically</source>

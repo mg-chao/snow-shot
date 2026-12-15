@@ -675,6 +675,8 @@ QVariant BuiltInSettingsBackend::selectValue(SettingsSelectBinding binding) cons
         return storage::PinToScreenSettings().imageScalingEffect();
     case SettingsSelectBinding::FloatingToolbarDropBehavior:
         return storage::FloatingToolbarSettings().dropBehavior();
+    case SettingsSelectBinding::RadialMenuButtonSize:
+        return storage::RadialMenuSettings().buttonSize();
     case SettingsSelectBinding::PinTextSelectionOnRecognitionResults:
         return storage::PinToScreenSettings().textSelectionOnRecognitionResults();
     case SettingsSelectBinding::PinMouseWheelZoomMode:
@@ -951,6 +953,8 @@ bool BuiltInSettingsBackend::applySelectValue(SettingsSelectBinding binding,
         return storage::PinToScreenSettings().setMiddleMouseButtonAction(value.toString());
     case SettingsSelectBinding::FloatingToolbarDropBehavior:
         return storage::FloatingToolbarSettings().setDropBehavior(value.toString());
+    case SettingsSelectBinding::RadialMenuButtonSize:
+        return storage::RadialMenuSettings().setButtonSize(value.toString());
     case SettingsSelectBinding::PinDuplicateContentAction:
         return storage::PinToScreenSettings().setDuplicateContentAction(value.toString());
     case SettingsSelectBinding::PinImageScalingEffect:
@@ -3178,6 +3182,8 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
         return resetValues({
             {storage::radialMenuLayoutKey(),
              storage::ConfigurationSchema::defaultValue(storage::radialMenuLayoutKey())},
+            {storage::radialMenuButtonSizeKey(),
+             storage::ConfigurationSchema::defaultValue(storage::radialMenuButtonSizeKey())},
         });
     case SettingsSectionReset::ScreenRecording:
         return resetValues({

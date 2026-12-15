@@ -1463,6 +1463,18 @@
             <translation>Hidden wheel menu tools</translation>
         </message>
         <message>
+            <source>Large</source>
+            <translation>Large</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>Medium</translation>
+        </message>
+        <message>
+            <source>Small</source>
+            <translation>Small</translation>
+        </message>
+        <message>
             <source>Wheel menu preview</source>
             <translation>Wheel menu preview</translation>
         </message>
@@ -2238,6 +2250,10 @@
             <translation>Brush mosaic</translation>
         </message>
         <message>
+            <source>Button size</source>
+            <translation>Button size</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>Cancel</translation>
         </message>
@@ -2460,6 +2476,10 @@
         <message>
             <source>Choose the size of the screenshot, pinned, and recording toolbars</source>
             <translation>Choose the size of the screenshot, pinned, and recording toolbars</translation>
+        </message>
+        <message>
+            <source>Choose the size of the wheel menu buttons and icons</source>
+            <translation>Choose the size of the wheel menu buttons and icons</translation>
         </message>
         <message>
             <source>Choose the source language or detect it automatically</source>

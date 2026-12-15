@@ -128,6 +128,7 @@ enum class SettingsSelectBinding {
     ToolbarSkinPosition,
     TrayMenuSkinPosition,
     FullscreenWindowFilter,
+    RadialMenuButtonSize,
 };
 
 struct SettingsSelectDefinition {

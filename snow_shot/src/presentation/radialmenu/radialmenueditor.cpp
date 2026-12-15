@@ -28,6 +28,7 @@
 namespace snow_shot::presentation {
 namespace {
 const auto wheelMenuEditorPrefix = QStringLiteral("settings-wheel-menu");
+const auto wheelButtonSizeField = QStringLiteral("wheel-menu.button-size");
 const auto wheelToolMimeType = QStringLiteral("application/x-snow-shot-wheel-tool");
 constexpr int hiddenSource = -1;
 
@@ -71,12 +72,23 @@ using WheelToolDrop = std::function<bool(const WheelToolDrag&, std::optional<int
 
 class WheelPreview final : public QWidget {
   public:
-    explicit WheelPreview(WheelToolDrop drop, QWidget* parent)
+    WheelPreview(QStringView buttonSize, WheelToolDrop drop, QWidget* parent)
         : QWidget(parent), m_drop(std::move(drop)) {
         setObjectName(QStringLiteral("settings-wheel-menu-preview"));
-        setFixedSize(radial::preferredDiameter, radial::preferredDiameter);
+        setButtonSize(buttonSize);
         setAcceptDrops(true);
         setMouseTracking(true);
+    }
+
+    void setButtonSize(QStringView buttonSize) {
+        const auto geometry = radial::Layout::preferred(buttonSize);
+        if (m_geometry.radius == geometry.radius)
+            return;
+        m_geometry = geometry;
+        m_pressed = radial::outside;
+        m_highlight = {};
+        setFixedSize(geometry.diameter(), geometry.diameter());
+        invalidate();
     }
 
     void setTools(const storage::RadialMenuLayout& tools) {
@@ -223,7 +235,7 @@ class WheelPreview final : public QWidget {
         }
     }
 
-    const radial::Layout m_geometry{radial::preferredDiameter * 0.5 - 1};
+    radial::Layout m_geometry;
     const WheelToolDrop m_drop;
     storage::RadialMenuLayout m_tools;
     styles::ThemeColorScheme m_theme;
@@ -251,10 +263,12 @@ class RadialMenuEditor final : public SettingsCustomWidget {
                   const auto tool = readWheelToolDrag(&mime);
                   return tool && moveTool(*tool, std::nullopt);
               }) {
-        m_preview =
-            new WheelPreview([this](const WheelToolDrag& tool,
-                                    std::optional<int> target) { return moveTool(tool, target); },
-                             m_view.previewStage());
+        m_preview = new WheelPreview(
+            session.state(wheelButtonSizeField).acceptedValue.toString(),
+            [this](const WheelToolDrag& tool, std::optional<int> target) {
+                return moveTool(tool, target);
+            },
+            m_view.previewStage());
         m_view.setPreview(m_preview);
         m_error = new QLabel(this);
         m_error->setWordWrap(true);
@@ -276,6 +290,8 @@ class RadialMenuEditor final : public SettingsCustomWidget {
                 [this](const QString& id, const settings::SettingsFieldState& state) {
                     if (id == m_definition.id)
                         sync(state);
+                    else if (id == wheelButtonSizeField)
+                        m_preview->setButtonSize(state.acceptedValue.toString());
                 });
         connect(&session, &settings::SettingsRuntimeSession::auxiliaryIntegerChanged, this,
                 [this](settings::SettingsIntegerBinding binding, int) {

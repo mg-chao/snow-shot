@@ -75,4 +75,15 @@ bool RadialMenuSettings::setLayout(const RadialMenuLayout& layout) const {
     return ApplicationStorage::instance().configuration().setValue(radialMenuLayoutKey(),
                                                                    radialMenuLayoutToJson(layout));
 }
+
+QString RadialMenuSettings::buttonSize() const {
+    return ApplicationStorage::instance()
+        .configuration()
+        .value(radialMenuButtonSizeKey())
+        .toString();
+}
+
+bool RadialMenuSettings::setButtonSize(const QString& size) const {
+    return ApplicationStorage::instance().configuration().setValue(radialMenuButtonSizeKey(), size);
+}
 } // namespace snow_shot::storage

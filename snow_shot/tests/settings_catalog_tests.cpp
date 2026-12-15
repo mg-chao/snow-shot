@@ -4188,13 +4188,19 @@ void featureNavigationAndSearchAreConsistent() {
             "toolbar drop behavior is immediately below Show toolbar");
     const auto* desktop = catalog.page(QStringLiteral("desktop-tools"));
     const auto* wheel = registry.fieldForCustom(settings::SettingsCustomRenderer::RadialMenuEditor);
+    const auto* buttonSize =
+        registry.fieldForSelect(settings::SettingsSelectBinding::RadialMenuButtonSize);
     require(desktop && desktop->title.translated() == QStringLiteral("Tray and Auxiliary Tools") &&
                 desktop->sections.constLast().id == QStringLiteral("wheel-menu") &&
                 desktop->sections.constLast().title.translated() == QStringLiteral("Wheel Menu") &&
                 wheel && wheel->configurationKey == storage::radialMenuLayoutKey() &&
-                wheel->reset == settings::SettingsSectionReset::RadialMenu &&
-                registry.fieldsForReset(wheel->reset).size() == 1,
-            "the wheel editor is the last section and owns its own reset field");
+                wheel->reset == settings::SettingsSectionReset::RadialMenu && buttonSize &&
+                buttonSize->configurationKey == storage::radialMenuButtonSizeKey() &&
+                buttonSize->reset == wheel->reset &&
+                registry.fieldsForReset(wheel->reset).size() == 2 &&
+                desktop->sections.constLast().items.at(0).id == buttonSize->id &&
+                desktop->sections.constLast().items.at(1).id == wheel->id,
+            "button size precedes the wheel editor and shares its section reset");
     for (const auto& traits : presentation::globalActionTraitsCatalog) {
         if (!presentation::auxiliaryGlobalToolId(traits.action,
                                                  presentation::AuxiliaryToolSurface::WheelMenu))

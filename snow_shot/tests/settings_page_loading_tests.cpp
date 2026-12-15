@@ -2489,6 +2489,10 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
     namespace storage = snow_shot::storage;
     const auto field = QStringLiteral("wheel-menu.layout");
     const auto key = storage::radialMenuLayoutKey();
+    const auto sizeField = QStringLiteral("wheel-menu.button-size");
+    const auto sizeKey = storage::radialMenuButtonSizeKey();
+    const auto medium = QStringLiteral("medium");
+    const auto large = QStringLiteral("large");
     const auto addedTool = QStringLiteral("global_shortcuts/screenshot_ocr_copy");
     const auto replacement = QStringLiteral("global_shortcuts/screenshot_focused_window");
     const storage::RadialMenuSettings preferences;
@@ -2579,7 +2583,30 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
     }
     require(rows.size() > 1, "hidden wheel tools wrap beneath the preview");
 
-    const radial::Layout geometry{preview->width() * 0.5 - 1};
+    auto* sizeSelect = page.findChild<adqt::widgets::AdSelect*>(
+        settings::generatedObjectName(QStringLiteral("settings-control"), sizeField));
+    require(sizeSelect && sizeSelect->accessibleName() == QStringLiteral("Button size") &&
+                sizeSelect->currentValue() == medium && preferences.buttonSize() == medium &&
+                preview->size() == QSize(290, 290) &&
+                sizeSelect->mapTo(&page, sizeSelect->rect().bottomLeft()).y() <
+                    previewStage->mapTo(&page, QPoint()).y(),
+            "the button size selector sits above the editor and defaults to Medium");
+    const auto* options = sizeSelect->model();
+    require(options->rowCount() == 3 && options->index(0, 0).data() == QStringLiteral("Small") &&
+                options->index(1, 0).data() == QStringLiteral("Medium") &&
+                options->index(2, 0).data() == QStringLiteral("Large"),
+            "the selector offers Small, Medium and Large in order");
+    sizeSelect->setCurrentValue(QStringLiteral("small"));
+    drainEvents();
+    require(preview->size() == QSize(218, 218) &&
+                preferences.buttonSize() == QStringLiteral("small") &&
+                wheelButton->size() == toolbarButton->size() && preferences.layout() == defaults,
+            "changing size updates the preview without resizing hidden buttons or moving tools");
+    sizeSelect->setCurrentValue(large);
+    drainEvents();
+    require(preview->size() == QSize(362, 362) && preferences.buttonSize() == large,
+            "large buttons resize the mounted editor");
+    const auto geometry = radial::Layout::preferred(large);
     radial::Renderer renderer;
     renderer.prepare(
         geometry, defaults,
@@ -2692,7 +2719,8 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
         QDir(applicationStorage.configurationDirectory()).filePath(QStringLiteral("config.json")),
         true, false);
     const auto persisted = storage::radialMenuLayoutToJson(saved);
-    require(reloaded.value(key) == persisted, "a reload preserves the exact sector positions");
+    require(reloaded.value(key) == persisted && reloaded.value(sizeKey) == large,
+            "a reload preserves the exact sector positions and size");
 
     QTemporaryDir backup;
     const auto archive = backup.filePath(QStringLiteral("settings.zip"));
@@ -2701,17 +2729,19 @@ void customizeWheelMenu(const settings::SettingsRegistry& registry,
                 .isEmpty(),
             "write a backup with the customized wheel");
     const auto imported = storage::ConfigurationArchive::read(archive);
-    require(imported.isValid() && imported.values.value(key) == persisted,
-            "the layout round-trips through a configuration archive");
+    require(imported.isValid() && imported.values.value(key) == persisted &&
+                imported.values.value(sizeKey) == large,
+            "the layout and button size round-trip through a configuration archive");
     require(session.reset(settings::SettingsSectionReset::RadialMenu) &&
                 preferences.layout() == defaults && !isHidden(defaults[2]) &&
-                store.value(floatingKey) == initialToolbar,
+                preferences.buttonSize() == medium && sizeSelect->currentValue() == medium &&
+                preview->size() == QSize(290, 290) && store.value(floatingKey) == initialToolbar,
             "wheel section reset restores its exact defaults");
 
     constexpr auto delayBinding = settings::SettingsIntegerBinding::ScreenshotDelaySeconds;
     const int oldDelay = session.integerValue(delayBinding);
     const int newDelay = oldDelay == 7 ? 8 : 7;
-    const auto delayPosition = geometry.itemCenter(1);
+    const auto delayPosition = radial::Layout::preferred(medium).itemCenter(1);
     QMouseEvent hoverDelay(QEvent::MouseMove, delayPosition, preview->mapToGlobal(delayPosition),
                            Qt::NoButton, Qt::NoButton, Qt::NoModifier);
     QCoreApplication::sendEvent(preview, &hoverDelay);

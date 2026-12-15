@@ -15,6 +15,10 @@ using RadialMenuLayout = std::array<QString, radialMenuCapacity>;
     return QStringLiteral("radial_menu/layout");
 }
 
+[[nodiscard]] inline QString radialMenuButtonSizeKey() {
+    return QStringLiteral("radial_menu/button_size");
+}
+
 [[nodiscard]] inline QString radialMenuMainWindowId() {
     return QStringLiteral("tray.show-main-window");
 }
@@ -28,6 +32,8 @@ class RadialMenuSettings final {
   public:
     [[nodiscard]] RadialMenuLayout layout() const;
     bool setLayout(const RadialMenuLayout& layout) const;
+    [[nodiscard]] QString buttonSize() const;
+    bool setButtonSize(const QString& size) const;
 };
 } // namespace snow_shot::storage
 

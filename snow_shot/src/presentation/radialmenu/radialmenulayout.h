@@ -4,14 +4,15 @@
 #include "snow_shot/storage/radialmenusettings.h"
 #include <QPainterPath>
 #include <QRect>
+#include <QtMath>
 #include <algorithm>
 #include <cmath>
 #include <numbers>
 
 namespace snow_shot::presentation::radial {
-inline constexpr int preferredDiameter = 256;
 inline constexpr int sectorsPerRing = storage::radialMenuSectorsPerRing;
 inline constexpr int maxRings = 2;
+inline constexpr qreal ringToHubRatio = 1.2;
 inline constexpr int capacity = storage::radialMenuCapacity;
 inline constexpr qreal sectorDegrees = 360.0 / sectorsPerRing;
 inline constexpr int outside = -2;
@@ -25,8 +26,20 @@ struct Layout {
     explicit Layout(qreal outerRadius = 0, bool showOuterRing = true)
         : radius(outerRadius), outerRingVisible(showOuterRing) {}
 
+    [[nodiscard]] static Layout preferred(QStringView buttonSize, int fontSize = 14) {
+        // The original 256 px wheel had a 1 px rim and three equal radial bands.
+        // Keep its hub at Medium and give each tool ring 20% more depth.
+        const int baseDiameter = qRound(256 * std::max(1.0, fontSize / 14.0));
+        const qreal baseHub = (baseDiameter * 0.5 - 1) / 3;
+        const qreal scale = buttonSize == u"small" ? 0.75 : buttonSize == u"large" ? 1.25 : 1.0;
+        return Layout(baseHub * scale * (1 + maxRings * ringToHubRatio));
+    }
+
     qreal radius;
     bool outerRingVisible;
+    [[nodiscard]] int diameter() const {
+        return qCeil(2 * (radius + 1));
+    }
     [[nodiscard]] int ringCount() const {
         return outerRingVisible ? maxRings : 1;
     }
@@ -37,10 +50,14 @@ struct Layout {
         return 90 + sectorDegrees * (0.5 - slot % sectorsPerRing);
     }
     [[nodiscard]] QPointF center() const {
-        return {radius + 1, radius + 1};
+        const qreal half = diameter() * 0.5;
+        return {half, half};
     }
     [[nodiscard]] qreal hub() const {
-        return radius / 3;
+        return radius / (1 + maxRings * ringToHubRatio);
+    }
+    [[nodiscard]] qreal ringDepth() const {
+        return hub() * ringToHubRatio;
     }
     [[nodiscard]] QRectF hubContentBounds(qreal iconSize, qreal gap) const {
         const qreal inset = std::max(0.0, hub() - 2.0);
@@ -55,7 +72,7 @@ struct Layout {
         return {center() + QPointF(-width * 0.5, top), QSizeF(width, bottom - top)};
     }
     [[nodiscard]] qreal ringBoundary(int boundary) const {
-        return hub() + (radius - hub()) * boundary / maxRings;
+        return hub() + ringDepth() * boundary;
     }
     [[nodiscard]] qreal visibleRadius() const {
         return ringBoundary(ringCount());
