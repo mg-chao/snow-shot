@@ -495,8 +495,17 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
 
     const QImage liveImage = solidImage(QSize(16, 16), qRgb(40, 50, 60));
     fixture.displays.displayAt(0).image = liveImage;
+    // A contained region leaves the outline unchanged, but is still a separate edit target.
+    auto& selection = fixture.selection;
+    selection.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Add);
+    selection.setSelectionRect(QRect(4, 4, 8, 8));
+    selection.commitRegionOperation();
+    fixture.interaction.confirmSelection();
+    const auto inner = selection.regionAt(QPoint(8, 8));
+    const auto outer = selection.regionAt(QPoint(1, 1));
     require(history.navigateToRecord(originalId), "could not browse original history record");
     waitForNavigation(history, "original history record navigation timed out");
+    require(!selection.multiRegionEditing(), "a history record inherited the live regions");
     auto newer = takeSnapshot(history.snapshotCurrent(true), "newer navigation snapshot failed");
     newer.createdUtc = started.addMSecs(1);
     const QImage newerImage = solidImage(QSize(16, 16), qRgb(70, 80, 90));
@@ -514,6 +523,10 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
             "displayed history position referred to a different metadata row");
     require(history.navigateNext() && equalPixels(fixture.displays.displayAt(0).image, liveImage),
             "metadata reconciliation lost the original live endpoint");
+    require(selection.multiRegionEditing() && selection.createdRegionCount() == 2 &&
+                selection.regionAt(QPoint(8, 8)) == inner &&
+                selection.regionAt(QPoint(1, 1)) == outer,
+            "returning from history must restore individually editable live regions");
 }
 
 void storageClearPreservesHistoryLiveEndpoint() {

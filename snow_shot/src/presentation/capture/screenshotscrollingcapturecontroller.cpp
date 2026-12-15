@@ -474,8 +474,7 @@ struct ScreenshotScrollingCaptureController::Impl {
                           {{QStringLiteral("stage"), QStringLiteral("capture_or_stitch")},
                            {QStringLiteral("preview_received"), previewReceived}},
                           QtWarningMsg);
-        const bool showError = !error.silent();
-        if (showError)
+        if (!error.silent())
             qWarning("Scrolling capture stream failed: %s", qUtf8Printable(error.detail));
         autoScroller.setPaused(true);
         ++generation;
@@ -485,11 +484,11 @@ struct ScreenshotScrollingCaptureController::Impl {
         // sharing policies until the source has stopped, including failed starts.
         QMetaObject::invokeMethod(
             &owner,
-            [this, failedGeneration = generation, showError, kind = error.kind]() {
+            [this, failedGeneration = generation, error = std::move(error)] {
                 if (active && generation == failedGeneration) {
                     stop(true);
-                    if (showError && context.captureFailed)
-                        context.captureFailed(kind);
+                    if (context.captureFailed)
+                        context.captureFailed(error);
                 }
             },
             Qt::QueuedConnection);

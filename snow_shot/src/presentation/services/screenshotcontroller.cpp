@@ -458,6 +458,8 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     void cancelPendingScrollingStart(bool restorePresentation);
     void restoreScrollingStartPresentation();
     [[nodiscard]] bool stopScrollingCapture(bool restoreScreenshotPresentation);
+    void restoreSelectionAfterScrolling();
+    void returnToEditingAfterScrollingFailure();
     void pauseScrollingCaptureForSelectionResize();
     void resumeScrollingCaptureAfterSelectionResize();
     void activateEditingTool(std::optional<SnowCanvasTool> canvasTool,
@@ -834,6 +836,7 @@ struct ScreenshotController::Impl final : public ScreenshotToolbarCommandSink,
     std::unique_ptr<ScreenshotOcrController> m_ocrController;
     std::unique_ptr<ScreenshotSelectionResizeWorkflow> m_selectionResizeWorkflow;
     std::unique_ptr<ScreenshotScrollingCaptureController> m_scrollingCaptureController;
+    std::optional<ScreenshotSelectionModel> m_selectionBeforeScrolling;
     struct PendingScrollingStart {
         QPointer<adqt::widgets::AdModal> modal;
         QPointer<ScreenshotOverlayWindow> keyboardOwner;
@@ -1757,10 +1760,11 @@ bool ScreenshotController::Impl::ensureScrollingFeature() {
             []() {
                 return snow_shot::storage::ScreenshotSettings().captureUiInScrollingScreenshot();
             },
-            [this](snow_shot::CaptureFailure::Kind kind) {
-                if (auto* toolbar = m_overlayCoordinator->toolbar())
-                    toolbar->setScrollingScreenshotMode(false);
-                if (kind == snow_shot::CaptureFailure::Kind::OutputTooLarge) {
+            [this](const snow_shot::CaptureFailure& failure) {
+                returnToEditingAfterScrollingFailure();
+                if (failure.silent())
+                    return;
+                if (failure.kind == snow_shot::CaptureFailure::Kind::OutputTooLarge) {
                     m_messages->warning(
                         QStringLiteral("scrolling-output-too-large"),
                         QCoreApplication::translate("ScreenshotController",
@@ -2160,6 +2164,7 @@ void ScreenshotController::Impl::createCaptureWorkflow() {
             },
             [this]() {
                 cancelImageEditingHandoff();
+                m_selectionBeforeScrolling.reset();
                 if (m_scrollingCaptureController != nullptr &&
                     m_scrollingCaptureController->active()) {
                     // The toolbar is already hidden. Its reset belongs to overlay maintenance.
@@ -2393,12 +2398,14 @@ void ScreenshotController::Impl::createDisplayConfigurationObserver() {
             if (auto cancel = std::exchange(m_cancelSaveDialog, {}))
                 cancel();
             const bool scrollingStopped = stopScrollingCapture(false);
-            if (scrollingStopped)
+            if (scrollingStopped) {
+                returnToEditingAfterScrollingFailure();
                 m_messages->warning(
                     QStringLiteral("scrolling-display-changed"),
                     QCoreApplication::translate("ScreenshotController",
                                                 "Scrolling capture stopped because the display "
                                                 "configuration changed. Select the region again"));
+            }
             if (m_captureWorkflow != nullptr) {
                 m_captureWorkflow->handleDisplayConfigurationChanged();
             }
@@ -3421,6 +3428,8 @@ bool ScreenshotController::Impl::stopScrollingCapture(bool restoreScreenshotPres
         return false;
     }
 
+    if (restoreScreenshotPresentation)
+        restoreSelectionAfterScrolling();
     m_scrollingCaptureController->stop(restoreScreenshotPresentation);
     if (m_overlayCoordinator != nullptr) {
         if (ScreenshotToolbarWindow* toolbar = m_overlayCoordinator->toolbar()) {
@@ -3430,22 +3439,37 @@ bool ScreenshotController::Impl::stopScrollingCapture(bool restoreScreenshotPres
     return true;
 }
 
+void ScreenshotController::Impl::restoreSelectionAfterScrolling() {
+    if (m_selectionBeforeScrolling) {
+        m_selection = *m_selectionBeforeScrolling;
+        m_selectionBeforeScrolling.reset();
+    }
+}
+
+void ScreenshotController::Impl::returnToEditingAfterScrollingFailure() {
+    restoreSelectionAfterScrolling();
+    m_interaction.setMoveTool(m_selection.hasPixelSelection(), false);
+    m_captureState.sessionState = ScreenshotSessionState::Editing;
+    if (auto* toolbar = m_overlayCoordinator->toolbar())
+        toolbar->setScrollingScreenshotMode(false);
+    m_presentationServices->updateOverlayState();
+    restoreToolUiAfterScrollingCapture();
+}
+
 void ScreenshotController::Impl::pauseScrollingCaptureForSelectionResize() {
+    // The resize restarts the stream, but the original selection belongs to the whole tool visit.
     static_cast<void>(stopScrollingCapture(false));
 }
 
 void ScreenshotController::Impl::resumeScrollingCaptureAfterSelectionResize() {
-    if (m_scrollingCaptureController == nullptr || m_scrollingCaptureController->active() ||
-        !m_selection.hasPixelSelection()) {
+    if (m_scrollingCaptureController == nullptr || m_scrollingCaptureController->active()) {
         return;
     }
 
     const ScreenshotScrollingRecognitionMode mode = m_scrollingCaptureController->recognitionMode();
-    if (!m_scrollingCaptureController->start(m_selection.pixelSelection(), mode)) {
-        m_interaction.setMoveTool(true, false);
-        m_captureState.sessionState = ScreenshotSessionState::Editing;
-        m_presentationServices->updateOverlayState();
-        restoreToolUiAfterScrollingCapture();
+    if (!m_selection.hasPixelSelection() ||
+        !m_scrollingCaptureController->start(m_selection.pixelSelection(), mode)) {
+        returnToEditingAfterScrollingFailure();
         return;
     }
 
@@ -3560,6 +3584,7 @@ void ScreenshotController::Impl::startScrollingScreenshot() {
 bool ScreenshotController::Impl::requestScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
                                                             bool fromMcp) {
     if (m_pendingScrollingStart || m_interaction.inactive() || !m_selection.hasPixelSelection() ||
+        m_selection.regionOperationActive() || m_selection.constructionActive() ||
         !ensureScrollingFeature() || m_scrollingCaptureController->active()) {
         return false;
     }
@@ -3595,7 +3620,6 @@ bool ScreenshotController::Impl::requestScrollingScreenshot(ScreenshotScrollingR
 
 bool ScreenshotController::Impl::beginScrollingScreenshot(ScreenshotScrollingRecognitionMode mode,
                                                           bool presentationJustHidden) {
-    m_selection.setSelectionRect(m_selection.normalizedSelection());
     const auto current = deactivateRecognition();
     if (!current())
         return false;
@@ -3614,6 +3638,13 @@ bool ScreenshotController::Impl::beginScrollingScreenshot(ScreenshotScrollingRec
     static_cast<void>(resetCanvasEditingState());
     if (!current())
         return false;
+    // Only replace the selection once the stream has started. Even a rectangular union can
+    // contain multiple editable regions, which cannot be reconstructed from its outline.
+    if (!m_selection.resizable() || m_selection.regionType() != ScreenshotRegionType::Rectangle) {
+        m_selectionBeforeScrolling.emplace(m_selection);
+        m_selection.setSelectionRect(m_scrollingCaptureController->canvasSelection());
+        m_selection.setRegionType(ScreenshotRegionType::Rectangle);
+    }
     m_interaction.enterScrollingCapture();
     m_captureState.sessionState = ScreenshotSessionState::Editing;
     m_presentationServices->updateOverlayState();
@@ -6673,7 +6704,6 @@ bool ScreenshotController::Impl::prepareHistoryCandidate(
 }
 
 void ScreenshotController::Impl::startScreenRecording() {
-    m_selection.setSelectionRect(m_selection.normalizedSelection());
     deactivateRecognition();
     snow_shot::presentation::recording::startScreenshotRecording(
         m_selection.pixelSelection(), m_geometry.canvasOrigin(),

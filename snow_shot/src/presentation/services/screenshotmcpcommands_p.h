@@ -195,7 +195,7 @@ void ScreenshotController::mcpCommand(const QString& method, const QJsonObject& 
                 return;
             }
             if (action == QStringLiteral("stop")) {
-                static_cast<void>(s.stopScrollingCapture(true));
+                s.setMoveTool();
                 success();
                 return;
             }
