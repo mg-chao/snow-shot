@@ -6,13 +6,109 @@
 #include <QPainter>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
-#include <vector>
+#include <utility>
+
+namespace {
+constexpr int runs = 20;
+using Timings = std::array<double, runs>;
+
+void printTimings(Timings values) {
+    std::sort(values.begin(), values.end());
+    std::printf(",%.4f,%.4f", (values[9] + values[10]) / 2, values[18]);
+}
+
+bool measure(const QImage& image, const ScreenshotOcrPresentation& base, const char* scenario,
+             QColor ink, QColor fill, QColor alternateFill = {}) {
+    Timings text{}, cachedText{}, background{}, cachedBackground{}, changedInk{}, combined{};
+    for (int run = -3; run < runs; ++run) {
+        auto result = base;
+        QElapsedTimer timer;
+        const auto time = [&](auto& timings, auto prepare) {
+            timer.start();
+            prepare();
+            const auto ns = timer.nsecsElapsed();
+            if (run >= 0)
+                timings[static_cast<std::size_t>(run)] = static_cast<double>(ns) / 1e6;
+        };
+        const auto prepareText = [&] {
+            prepareScreenshotOcrTextColors(result, image, image.rect());
+        };
+        const auto prepareFill = [&] {
+            prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+        };
+        time(text, prepareText);
+        time(background, prepareFill);
+        if (run >= 0) {
+            const auto index = static_cast<std::size_t>(run);
+            combined[index] = text[index] + background[index];
+        }
+        time(cachedText, prepareText);
+        time(cachedBackground, prepareFill);
+        for (const auto& line : std::as_const(result.lines)) {
+            if (line.sourceTextColor != ink || !line.backgroundFillColor.isValid() ||
+                (line.backgroundFillColor != fill && line.backgroundFillColor != alternateFill)) {
+                std::fprintf(stderr, "Unexpected ink or fill in %s (%lld lines)\n", scenario,
+                             static_cast<long long>(base.lines.size()));
+                return false;
+            }
+        }
+        result.lines.front().sourceTextColor = ink.isValid() ? QColor() : QColor(Qt::white);
+        time(changedInk, prepareFill);
+    }
+    const auto count = static_cast<long long>(base.lines.size());
+    std::printf("%d,%d,%lld,%s,%lld", image.width(), image.height(), count, scenario,
+                ink.isValid() ? count : 0LL);
+    for (const auto& timings :
+         {text, cachedText, background, cachedBackground, changedInk, combined})
+        printTimings(timings);
+    std::puts("");
+    std::fflush(stdout);
+    return true;
+}
+
+enum class Caption { Dense, Split, Patch, Blank };
+
+bool measureCaptions(Caption caption, const char* name) {
+    QImage image(3840, 2160, QImage::Format_ARGB32_Premultiplied);
+    const QColor dark(35, 22, 25), light(174, 148, 127);
+    image.fill(dark);
+    QPainter painter(&image);
+    ScreenshotOcrPresentation base;
+    for (int i = 0; i < 500; ++i) {
+        const int x = i % 10 * 384 + 12;
+        const int y = i / 10 * 43 + 8;
+        ScreenshotOcrLine line;
+        const QRectF box(x, y, 360, 24);
+        line.quad = {box.topLeft(), box.topRight(), box.bottomRight(), box.bottomLeft()};
+        base.lines.push_back(line);
+        if (caption != Caption::Dense)
+            painter.fillRect(x + 180, y - 8, 190, 40, light);
+        if (caption == Caption::Dense) {
+            for (int offset = 0; offset < 360; offset += 12) {
+                const int value = 251 + offset % 5;
+                painter.fillRect(x + offset, y + 1, 9, 22, QColor(value, value, value));
+            }
+        } else if (caption == Caption::Split) {
+            for (int offset = 4; offset < 356; offset += 11)
+                painter.fillRect(x + offset, y + 3, 6, 18, Qt::white);
+        } else if (caption == Caption::Patch) {
+            painter.fillRect(x, y, 120, 24, Qt::white);
+        }
+    }
+    painter.end();
+    const bool hasInk = caption == Caption::Dense || caption == Caption::Split;
+    return measure(image, base, name, hasInk ? QColor(Qt::white) : QColor(), dark,
+                   caption == Caption::Dense ? QColor() : light);
+}
+} // namespace
 
 int main(int argc, char** argv) {
     QCoreApplication application(argc, argv);
     std::puts("width,height,lines,scenario,accepted,cold_median_ms,cold_p95_ms,cached_median_ms,"
-              "cached_p95_ms");
+              "cached_p95_ms,fill_median_ms,fill_p95_ms,cached_fill_median_ms,cached_fill_p95_ms,"
+              "one_ink_change_median_ms,one_ink_change_p95_ms,combined_median_ms,combined_p95_ms");
     for (const QSize size : {QSize(1920, 1080), QSize(3840, 2160)}) {
         for (const int count : {100, 500, 1000}) {
             for (const bool rotated : {false, true}) {
@@ -40,39 +136,14 @@ int main(int argc, char** argv) {
                     painter.restore();
                 }
                 painter.end();
-                std::vector<double> cold, cached;
-                qsizetype accepted = 0;
-                for (int run = 0; run < 23; ++run) {
-                    auto result = base;
-                    QElapsedTimer timer;
-                    timer.start();
-                    prepareScreenshotOcrTextColors(result, image, image.rect());
-                    const double coldMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
-                    timer.restart();
-                    prepareScreenshotOcrTextColors(result, image, image.rect());
-                    const double cachedMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
-                    accepted = std::count_if(result.lines.begin(), result.lines.end(),
-                                             [](const auto& line) {
-                                                 return line.sourceTextColor == QColor(26, 13, 171);
-                                             });
-                    if (accepted != count) {
-                        std::fprintf(stderr, "Unexpected color acceptance %lld/%d\n",
-                                     static_cast<long long>(accepted), count);
-                        return 1;
-                    }
-                    if (run >= 3) {
-                        cold.push_back(coldMs);
-                        cached.push_back(cachedMs);
-                    }
-                }
-                std::sort(cold.begin(), cold.end());
-                std::sort(cached.begin(), cached.end());
-                std::printf("%d,%d,%d,%s,%lld,%.4f,%.4f,%.4f,%.4f\n", size.width(), size.height(),
-                            count, rotated ? "skewed" : "flat", static_cast<long long>(accepted),
-                            (cold[9] + cold[10]) / 2, cold[18], (cached[9] + cached[10]) / 2,
-                            cached[18]);
-                std::fflush(stdout);
+                if (!measure(image, base, rotated ? "skewed" : "flat", QColor(26, 13, 171),
+                             Qt::white))
+                    return 1;
             }
         }
     }
+    if (!measureCaptions(Caption::Dense, "dense") || !measureCaptions(Caption::Split, "split") ||
+        !measureCaptions(Caption::Patch, "split-patch") ||
+        !measureCaptions(Caption::Blank, "split-blank"))
+        return 1;
 }

@@ -106,6 +106,92 @@ void splitBackgroundChoosesDominantPaletteColor() {
     prepareScreenshotOcrFillColors(presentation, source, source.rect(), true);
     require(presentation.lines[0].backgroundFillColor == tied,
             "equal-color tie breaking must not depend on quad winding");
+
+    source.fill(blue);
+    QPainter(&source).fillRect(80, 0, 80, 100, dark);
+    presentation.lines = {box(20, 20, 120, 60), box(0, 0, 80, 100)};
+    prepareScreenshotOcrFillColors(presentation, source, source.rect(), true);
+    require(presentation.lines.at(0).backgroundFillColor == dark,
+            "a neighboring box must exclude the left half of the perimeter");
+    presentation.lines[1].quad.translate(80, 0);
+    prepareScreenshotOcrFillColors(presentation, source, source.rect(), true);
+    require(presentation.lines.at(0).backgroundFillColor == blue,
+            "moving a neighbor must invalidate perimeter evidence for unchanged boxes");
+}
+
+void parallelTiesAndSingleInkChangesRetainAllExclusions() {
+    QImage source(160, 100, QImage::Format_RGB32);
+    const QColor blue(20, 80, 210), dark(32, 32, 32);
+    source.fill(blue);
+    QPainter(&source).fillRect(80, 0, 80, 100, dark);
+    ScreenshotOcrPresentation result;
+    // Every block ties. Repeated blocks force the crowded-neighborhood fallback.
+    for (int i = 0; i < 133; ++i)
+        result.lines.push_back(box(20, 20, 120, 60));
+    result.lines.push_back(box(80, 0, 80, 100));
+    prepareScreenshotOcrFillColors(result, source, source.rect(), true);
+    for (int i = 0; i < 133; ++i)
+        require(result.lines.at(i).backgroundFillColor == blue,
+                "all batches must exclude the right-hand perimeter, even beyond the local list");
+    const auto original = result;
+    result.lines[82].sourceTextColor = blue;
+    prepareScreenshotOcrFillColors(result, source, source.rect(), true);
+    require(result.lines.at(82).backgroundFillColor == dark &&
+                original.lines.at(82).backgroundFillColor == blue,
+            "a single changed ink must refresh its fill without modifying the original");
+    result.lines[82].sourceTextColor = QColor();
+    prepareScreenshotOcrFillColors(result, source, source.rect(), true);
+    require(result.lines.at(82).backgroundFillColor == blue,
+            "a new tie on an incremental update must still exclude unchanged neighbors");
+}
+
+void transparentInteriorUsesPerimeterEvidence() {
+    QImage image(180, 90, QImage::Format_ARGB32_Premultiplied);
+    const QColor panel(29, 57, 116);
+    image.fill(panel);
+    {
+        QPainter painter(&image);
+        painter.setCompositionMode(QPainter::CompositionMode_Source);
+        painter.fillRect(20, 20, 140, 50, Qt::transparent);
+    }
+    ScreenshotOcrPresentation result;
+    result.lines = {box(20, 20, 140, 50)};
+    result.lines[0].sourceTextColor = panel;
+    prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+    require(result.lines.at(0).backgroundFillColor == panel,
+            "missing interior evidence must use the perimeter without excluding the ink");
+}
+
+void inkAndPolicyChangesRefreshOnlyDependentFills() {
+    QImage image(360, 90, QImage::Format_RGB32);
+    const QColor panel(29, 57, 116);
+    image.fill(panel);
+    QPainter(&image).fillRect(20, 20, 95, 50, Qt::white);
+    ScreenshotOcrPresentation result;
+    result.lines = {box(20, 20, 140, 50), box(200, 20, 140, 50)};
+    result.lines[0].smartMergeTranslation = true;
+    prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+    const auto shared = result;
+    result.lines[0].sourceTextColor = Qt::white;
+    prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+    require(result.lines.at(0).backgroundFillColor == panel &&
+                result.lines.at(1).backgroundFillColor == panel &&
+                shared.lines.at(0).backgroundFillColor == Qt::white,
+            "new ink must refresh its own fill without mutating a shared presentation");
+    prepareScreenshotOcrFillColors(result, image, image.rect(), false);
+    require(result.lines.at(0).backgroundFillColor == panel &&
+                !result.lines.at(1).backgroundFillColor.isValid(),
+            "switching to blur must preserve the smart-merge fill");
+    result.lines[1].sourceTextColor = Qt::red;
+    auto snapshot = result;
+    prepareScreenshotOcrFillColors(snapshot, image, image.rect(), false);
+    require(snapshot.lines.constData() == result.lines.constData(),
+            "ink changes on blurred lines cannot affect any solid fill");
+    result.lines[0].sourceTextColor = QColor();
+    prepareScreenshotOcrFillColors(result, image, image.rect(), true);
+    require(result.lines.at(0).backgroundFillColor == Qt::white &&
+                result.lines.at(1).backgroundFillColor == panel,
+            "removing the ink exclusion and restoring solid fill must refresh both lines");
 }
 
 void backgroundFillNeverBlurs() {
@@ -593,6 +679,9 @@ int main(int argc, char** argv) {
     isolatedContaminationCannotDetermineTheBackground();
     darkBubbleWithNearBlackCodeBackground();
     splitBackgroundChoosesDominantPaletteColor();
+    parallelTiesAndSingleInkChangesRetainAllExclusions();
+    transparentInteriorUsesPerimeterEvidence();
+    inkAndPolicyChangesRefreshOnlyDependentFills();
     backgroundFillNeverBlurs();
     mixedRegionsRetainTheBlurFallback();
     smartMergeFillsTheWholeParagraphWithTheSourceColor();

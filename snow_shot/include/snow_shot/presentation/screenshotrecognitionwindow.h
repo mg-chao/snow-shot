@@ -185,7 +185,7 @@ class ScreenshotRecognitionWindow final : public QWidget {
     [[nodiscard]] std::unique_ptr<QMimeData> textSelectionClipboardMimeData() const;
     void updateOcrText(int lineIndex, const QString& text, bool streaming = false);
     void updateOcrTexts(const QVector<ScreenshotOcrTextUpdate>& updates);
-    void updateOcrColors();
+    void updateOcrColors(const QVector<int>& lineIndices);
     void clearOcrPresentation();
     [[nodiscard]] std::optional<ScreenshotRecognitionImageSnapshot>
     imageSnapshot(QImage image, const QRectF& canvasRect, QImage filteredImage,

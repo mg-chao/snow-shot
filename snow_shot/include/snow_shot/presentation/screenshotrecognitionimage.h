@@ -22,6 +22,7 @@ struct ScreenshotRecognitionImageSnapshot final {
     ScreenshotTextAnnotationRenderSnapshot textAnnotations;
     bool displayedBackgroundOnly = false;
     QTransform filteredToCanvas = {};
+    ScreenshotOcrColorCache colorCache{};
 };
 
 // Paints filtered pixels, recognized text and persistent marks, in that order, over an

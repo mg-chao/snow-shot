@@ -6402,10 +6402,11 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
             {},
             {},
             [this](const ScreenshotOcrPresentation& presentation) {
+                QVector<int> changedLines;
                 if (m_displayOcrPresentation &&
-                    m_displayOcrPresentation->applyPreparedColors(presentation) &&
+                    m_displayOcrPresentation->applyPreparedColors(presentation, &changedLines) &&
                     m_recognitionContent)
-                    m_recognitionContent->updateOcrColors();
+                    m_recognitionContent->updateOcrColors(changedLines);
             },
             Qt::WindowModal,
             [this](ScreenshotRecognitionCopy intent) {
@@ -7166,12 +7167,14 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
                     const auto image = m_originalImage;
                     const auto bounds = m_canvasSourceRect;
                     const auto originalLines = m_originalOcrPresentation->lines;
+                    const auto colorCache = m_originalOcrPresentation->colorCache;
                     request.prepareRecognitionOverlay =
-                        [preparation, image, bounds, originalLines](
+                        [preparation, image, bounds, originalLines, colorCache](
                             ScreenshotRecognitionImageSnapshot& output, const QImage& displayImage,
                             const std::function<bool()>& cancelled) {
                             ScreenshotOcrPresentation original;
                             original.lines = originalLines;
+                            original.colorCache = colorCache;
                             prepareScreenshotOcrTextColors(original, image, bounds);
                             if (cancelled && cancelled())
                                 return false;
@@ -7182,17 +7185,15 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
                             ScreenshotOcrPresentation display;
                             display.lines = output.lines;
                             display.applyPreparedColors(original);
-                            QRect pixels;
-                            output.filteredImage = renderScreenshotOcrFilteredImage(
-                                displayImage, output.canvasRect, display,
-                                preparation.backgroundColor,
-                                std::max(qreal(1),
-                                         displayImage.width() / output.canvasRect.width()),
-                                &pixels);
-                            output.filteredCanvasRect = screenshotOcrFilteredImageCanvasRect(
-                                output.canvasRect, displayImage.size(), pixels);
+                            auto rendered =
+                                renderScreenshotOcrBackground(displayImage, output.canvasRect,
+                                                              display, preparation.backgroundColor);
+                            if (!rendered.applyContrast(display))
+                                return false;
+                            output.filteredImage = std::move(rendered.image);
+                            output.filteredCanvasRect = rendered.canvasRect;
                             output.lines = std::move(display.lines);
-                            return !output.filteredImage.isNull();
+                            return true;
                         };
                 }
             } else {

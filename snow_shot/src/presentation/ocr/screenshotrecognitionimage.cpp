@@ -94,16 +94,16 @@ QImage renderScreenshotRecognitionImage(const ScreenshotRecognitionImageSnapshot
         prepared = snapshot;
         ScreenshotOcrPresentation presentation;
         presentation.lines = snapshot.lines;
+        presentation.colorCache = snapshot.colorCache;
         prepareScreenshotOcrTextColors(presentation, image, rect);
         if (stopped())
             return {};
         prepareScreenshotOcrFillColors(presentation, image, rect, false);
-        QRect filteredPixels;
-        prepared->filteredImage = renderScreenshotOcrFilteredImage(
-            image, rect, presentation, {}, std::max<qreal>(1.0, canvasToPixels.m11()),
-            &filteredPixels);
-        prepared->filteredCanvasRect =
-            screenshotOcrFilteredImageCanvasRect(rect, snapshot.image.size(), filteredPixels);
+        auto rendered = renderScreenshotOcrBackground(image, rect, presentation, {});
+        if (!rendered.applyContrast(presentation))
+            return {};
+        prepared->filteredImage = std::move(rendered.image);
+        prepared->filteredCanvasRect = rendered.canvasRect;
         prepared->lines = std::move(presentation.lines);
     }
     // Conversion may already own the destination. Detach only if it is still shared.

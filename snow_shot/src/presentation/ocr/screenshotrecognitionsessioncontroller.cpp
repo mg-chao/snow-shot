@@ -147,6 +147,8 @@ copyTextPresentation(const std::shared_ptr<ScreenshotOcrPresentation>& presentat
     auto copy = std::make_shared<ScreenshotOcrPresentation>();
     copy->selection = presentation->selection;
     copy->lines = presentation->lines;
+    copy->colorCache = presentation->colorCache;
+    copy->solidBackgroundFill = presentation->solidBackgroundFill;
     // A captured result has no live request to finish its preview layout.
     for (int index = 0; index < copy->lines.size(); ++index) {
         if (copy->lines.at(index).translationStreaming)
@@ -166,6 +168,7 @@ prepareOverlayLayout(const ScreenshotOcrPresentation& source,
     auto overlay = std::make_shared<ScreenshotOcrPresentation>();
     overlay->selection = source.selection;
     overlay->lines = layout.lines;
+    overlay->colorCache = source.colorCache;
     QVector<QVector<int>> sourceIndices;
     for (int index = 0; index < overlay->lines.size(); ++index) {
         const auto& indices = overlay->lines[index].sourceLineIndices;
@@ -4443,9 +4446,10 @@ void ScreenshotRecognitionSessionController::startTextRender() {
     if (request.presentation)
         request.presentation = std::make_shared<ScreenshotOcrPresentation>(*request.presentation);
     const auto callbackCompleted = std::make_shared<bool>(false);
+    const bool expectsBackground = request.rendersBackground();
     const auto token = m_recognition->render(
         std::move(request), this,
-        [this, generation, key, presentation,
+        [this, generation, key, presentation, expectsBackground,
          callbackCompleted](ScreenshotOcrRecognitionResult output) {
             *callbackCompleted = true;
             if (generation == m_textRenderGeneration) {
@@ -4463,25 +4467,28 @@ void ScreenshotRecognitionSessionController::startTextRender() {
                     return;
                 return;
             }
-            if (output.presentation && presentation->applyPreparedColors(*output.presentation)) {
+            // Color-only requests intentionally return no image. For a background refresh,
+            // the existing pixels and their contrast must survive a failed render together.
+            if (!output.error.isEmpty() || (expectsBackground && output.filteredImage.isNull())) {
+                if (updateBusyState())
+                    hideRecognitionMessage();
+                return;
+            }
+            QVector<int> changedLines;
+            if (output.presentation &&
+                presentation->applyPreparedColors(
+                    *output.presentation, m_actions.applyOcrColors ? nullptr : &changedLines)) {
                 if (m_actions.applyOcrColors) {
                     if (!notifyUiCallback(m_actions.applyOcrColors, std::cref(*presentation)))
                         return;
                 } else if (auto* window = content()) {
-                    window->updateOcrColors();
+                    window->updateOcrColors(changedLines);
                 }
                 if (!guard || generation != m_textRenderGeneration ||
                     m_presentation != presentation)
                     return;
             }
-            if (!output.error.isEmpty() || output.filteredImage.isNull()) {
-                if (!updateBusyState())
-                    return;
-                if (!hideRecognitionMessage())
-                    return;
-                return;
-            }
-            if (m_actions.applyOcrBackgroundImage) {
+            if (expectsBackground && m_actions.applyOcrBackgroundImage) {
                 if (!notifyUiCallback(m_actions.applyOcrBackgroundImage, m_presentation,
                                       std::move(output.filteredImage),
                                       output.filteredImageCanvasRect))

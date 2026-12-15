@@ -233,20 +233,16 @@ preparePinnedImageRecord(storage::PinnedWindowRecord record,
         presentation = translated ? recognition.translatedText : recognition.text->presentation;
         ScreenshotRecognitionImageSnapshot overlay;
         overlay.canvasRect = result.backgroundCanvasRect;
-        overlay.lines = presentation->lines;
         overlay.font = preparation.font;
         overlay.textColor = preparation.textColor;
-        QRect filteredPixels;
-        overlay.filteredImage = renderScreenshotOcrFilteredImage(
-            result.backgroundImage, result.backgroundCanvasRect, *presentation,
-            preparation.backgroundColor,
-            std::max(qreal(1),
-                     result.backgroundImage.width() / result.backgroundCanvasRect.width()),
-            &filteredPixels);
-        if (overlay.filteredImage.isNull())
+        auto rendered =
+            renderScreenshotOcrBackground(result.backgroundImage, result.backgroundCanvasRect,
+                                          *presentation, preparation.backgroundColor);
+        if (!rendered.applyContrast(*presentation))
             return prepared;
-        overlay.filteredCanvasRect = screenshotOcrFilteredImageCanvasRect(
-            result.backgroundCanvasRect, result.backgroundImage.size(), filteredPixels);
+        overlay.filteredImage = std::move(rendered.image);
+        overlay.filteredCanvasRect = rendered.canvasRect;
+        overlay.lines = presentation->lines;
         result.recognitionOverlay = std::move(overlay);
     }
     if (!stopped())

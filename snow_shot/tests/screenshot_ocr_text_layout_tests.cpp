@@ -862,6 +862,71 @@ void sourceColorsPaintWithoutChangingSelectionOrShaping() {
             "uncertain text must retain the existing dark-background fallback");
 }
 
+void lowContrastInkFallsBackAgainstTheRenderedFill() {
+    ScreenshotOcrLine line;
+    line.text = QStringLiteral("Readable caption");
+    line.quad = quad(QRectF(20, 20, 360, 40));
+    line.sourceTextColor = Qt::white;
+    line.backgroundFillColor = QColor(253, 253, 253);
+    line.smartMergeTranslation = true;
+    ScreenshotOcrTextLayout layout;
+    QTransform transform;
+    const auto paints = [&](const QColor& expected) {
+        if (!configureScreenshotOcrTextLayout(layout, line, {}, QGuiApplication::font(), Qt::red,
+                                              {}, &transform))
+            return false;
+        const auto image = paint(layout, transform);
+        return coloredPixels(image, expected, image.rect()) > 30;
+    };
+    require(paints(Qt::black), "near-white fills must not hide white merged translations");
+    line.smartMergeTranslation = false;
+    line.sourceTextColor = QColor(27, 32, 40);
+    line.backgroundFillColor = line.sourceTextColor;
+    require(paints(Qt::white), "dark ink matching the fill must render white");
+    line.backgroundFillColor = QColor(238, 240, 245);
+    require(paints(line.sourceTextColor), "a fill change must restore readable source ink");
+    line.backgroundFillColor = Qt::white;
+    line.sourceTextColor = QColor(148, 148, 148);
+    require(paints(line.sourceTextColor), "ink just above 3:1 must retain its source color");
+    line.sourceTextColor = QColor(149, 149, 149);
+    require(paints(Qt::black), "ink just below 3:1 must fall back to black on white");
+    line.backgroundFillColor = QColor();
+    require(paints(line.sourceTextColor), "an unknown background must preserve source ink");
+    line.blurredBackground = {0.25, 0.8};
+    line.sourceTextColor = Qt::blue;
+    require(paints(Qt::black), "contrast must be sufficient even on the darker side of the blur");
+    line.blurredBackground = {0.4, 0.8};
+    require(paints(Qt::blue), "a readable colored caption must keep its original ink on blur");
+    line.sourceTextColor = QColor();
+    require(paints(Qt::black), "a low-contrast theme color must also adapt to a light blur");
+}
+
+void wordColorsCanArriveAfterSourceRowFitting() {
+    ScreenshotOcrLine line;
+    line.text = QStringLiteral("Colored text Colored text Colored text Colored text");
+    line.paragraph = true;
+    line.quad = quad(QRectF(20, 20, 800, 80));
+    line.sourceLineQuads = {quad(QRectF(20, 70, 800, 30)), quad(QRectF(20, 20, 300, 30)),
+                            quad(QRectF(330, 20, 490, 30))};
+    ScreenshotOcrTextLayout layout;
+    QTransform transform;
+    require(configureScreenshotOcrTextLayout(layout, line, {}, QGuiApplication::font(), Qt::black,
+                                             {}, &transform) &&
+                layout.usesSourceRows(),
+            "word grouping must not require ink estimates");
+    line.sourceLineTextColors = {Qt::blue, Qt::red, QColor()};
+    require(layout.updateColors(line, Qt::black) &&
+                coloredPixels(paint(layout, transform), Qt::red, QRect(0, 0, 1000, 60)) > 30,
+            "the smaller word must supply the row ink while the larger is unknown");
+    line.sourceLineTextColors[2] = Qt::green;
+    require(layout.updateColors(line, Qt::black) &&
+                coloredPixels(paint(layout, transform), Qt::green, QRect(0, 0, 1000, 60)) > 30,
+            "the larger word must take precedence when its ink becomes known");
+    line.sourceLineTextColors[1] = Qt::blue;
+    require(!layout.updateColors(line, Qt::black),
+            "an unused word color must not invalidate glyphs");
+}
+
 void sourceRowsKeepTheirColorsAfterSorting() {
     ScreenshotOcrLine line;
     line.text = QStringLiteral("Colored text Colored text Colored text Colored text");
@@ -887,6 +952,26 @@ void sourceRowsKeepTheirColorsAfterSorting() {
     require(coloredPixels(image, Qt::red, QRect(0, 0, 1000, 60)) > 30 &&
                 coloredPixels(image, Qt::green, QRect(0, 60, 1000, 120)) > 30,
             "cached source rows must paint updated colors");
+    const auto bounds = layout.boundingRect();
+    line.blurredBackground = {0.01, 0.05};
+    require(layout.updateColors(line, Qt::black) && !layout.updateColors(line, Qt::black) &&
+                layout.boundingRect() == bounds,
+            "a source-row contrast change must update paint once without reshaping");
+    const auto recolored = paint(layout, transform);
+    require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform),
+            "source rows over blur must configure");
+    image = paint(layout, transform);
+    require(image == recolored, "a color-only update must match full row configuration");
+    require(coloredPixels(image, Qt::white, QRect(0, 0, 1000, 60)) > 30 &&
+                coloredPixels(image, Qt::green, QRect(0, 60, 1000, 120)) > 30,
+            "dark blur must only replace the low-contrast source row");
+    line.backgroundFillColor = Qt::white;
+    require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform),
+            "source rows with a shared fill must configure");
+    image = paint(layout, transform);
+    require(coloredPixels(image, Qt::red, QRect(0, 0, 1000, 60)) > 30 &&
+                coloredPixels(image, Qt::black, QRect(0, 60, 1000, 120)) > 30,
+            "only the low-contrast row must switch to black on a light fill");
     line.fontSizeCapRatio = 0.8;
     require(configureScreenshotOcrTextLayout(layout, line, {}, font, Qt::black, {}, &transform),
             "translated paragraphs must configure with source color");
@@ -923,6 +1008,8 @@ int main(int argc, char** argv) {
     smartMergeKeepsVerticalSourceFontSize();
     invisibleRunsDoNotIncreaseOcrInkHeight();
     sourceColorsPaintWithoutChangingSelectionOrShaping();
+    lowContrastInkFallsBackAgainstTheRenderedFill();
+    wordColorsCanArriveAfterSourceRowFitting();
     sourceRowsKeepTheirColorsAfterSorting();
     return failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

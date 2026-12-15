@@ -36,13 +36,26 @@ class ScreenshotOcrTextLayout final {
         bool operator==(const SmartMergeLayout&) const = default;
     };
 
+    struct SourceRows {
+        QVector<QRectF> bounds;
+        // Several detector boxes can share one fitted row. Keep them in row order
+        // so recoloring can pick the largest known ink without repeating geometry work.
+        struct Word {
+            qsizetype index;
+            qsizetype row;
+            qreal area;
+        };
+        QVector<Word> words;
+    };
+
     void configure(const QString& text, const QFont& font, const QColor& textColor,
                    const ScreenshotOcrTextRange& selection, ScreenshotOcrTextDirection direction,
-                   qreal targetAspectRatio, bool paragraph, const QVector<QRectF>& sourceRows = {},
+                   qreal targetAspectRatio, bool paragraph, const SourceRows& sourceRows = {},
                    std::optional<qreal> fontSizeCapRatio = {},
                    std::optional<TranslationLayout> translation = {},
-                   const QVector<QColor>& sourceRowColors = {},
                    std::optional<SmartMergeLayout> smartMerge = {});
+    // Update paint colors without changing glyph placement or selection.
+    bool updateColors(const ScreenshotOcrLine& line, const QColor& defaultTextColor);
     void setSelection(const ScreenshotOcrTextRange& selection);
     [[nodiscard]] int cursorPositionAt(const QPointF& itemPosition) const;
     [[nodiscard]] QVector<ScreenshotTextAnnotationFragment>
@@ -109,6 +122,7 @@ class ScreenshotOcrTextLayout final {
     std::vector<VerticalGlyph> m_verticalGlyphs;
     std::vector<FittedRow> m_fittedRows;
     QVector<QRectF> m_sourceRows;
+    QVector<SourceRows::Word> m_sourceWords;
     QVector<QColor> m_sourceRowColors;
     QVector<int> m_graphemeBoundaries;
     qreal m_verticalCellAdvance = 0.0;

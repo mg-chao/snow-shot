@@ -3,6 +3,7 @@
 #include "translation_test_support.h"
 #include "snow_shot/presentation/screenshottableeditor.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
+#include "snow_shot/presentation/screenshotocrvisuals.h"
 #include "snow_shot/presentation/screenshotocrtexttransform.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
 #include <QTextEdit>
@@ -1919,6 +1920,77 @@ void cachedRecognitionUsesTheSelectedFillStyle() {
     controller.deactivate();
 }
 
+void failedBackgroundRefreshKeepsDisplayedColors() {
+    BackgroundOcrRecognition recognition;
+    int colors = 0;
+    int backgrounds = 0;
+    ScreenshotRecognitionSessionActions actions;
+    actions.applyOcrPresentation = [](auto) {};
+    actions.applyOcrColors = [&](const auto&) { ++colors; };
+    actions.applyOcrBackgroundImage = [&](auto, QImage, QRectF) { ++backgrounds; };
+    ScreenshotRecognitionSessionController session(&recognition, nullptr, nullptr, actions);
+    QImage image(64, 64, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    session.setTarget({QStringLiteral("refresh"), image, image.rect()});
+    session.activate(ScreenshotRecognitionSessionController::Mode::Text);
+    auto original = std::make_shared<ScreenshotOcrPresentation>();
+    original->selection = image.rect();
+    original->lines.push_back({QStringLiteral("Text"), 1.0, {{5, 5}, {55, 5}, {55, 25}, {5, 25}}});
+    original->lines[0].sourceTextColor = Qt::white;
+    const ScreenshotOcrLuminanceRange initial{0.8, 1.0};
+    original->lines[0].blurredBackground = initial;
+    original->solidBackgroundFill = recognition.requests.at(0).backgroundFill;
+    recognition.completions[0]({original, {}, image, image.rect()});
+    require(backgrounds == 1, "the initial render must publish the background");
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        session.renderTextBackground();
+        const auto& request = recognition.renders.constLast();
+        require(request.rendersBackground(), "the refresh must expect an image");
+        auto prepared = request.presentation;
+        prepared->lines[0].blurredBackground = {};
+        prepared->lines[0].sourceTextColor = Qt::red;
+        recognition.renderCompletions.last()({prepared,
+                                              attempt == 0 ? QStringLiteral("failed") : QString(),
+                                              attempt == 1 ? QImage() : image, image.rect()});
+        if (attempt < 2)
+            require(colors == 0 && backgrounds == 1 &&
+                        original->lines.at(0).blurredBackground == initial &&
+                        original->lines.at(0).sourceTextColor == Qt::white && !session.busy(),
+                    "a failed or missing background must leave the displayed colors intact");
+    }
+    require(colors == 1 && backgrounds == 2 && original->lines.at(0).sourceTextColor == Qt::red,
+            "a subsequent successful render must publish both colors and pixels");
+}
+
+void recognitionSnapshotsRetainPreparedColors() {
+    ControllableOcrRecognition recognition;
+    PromptRecorder recorder;
+    auto controller = makeTextSession(recognition, recorder);
+    QImage source(64, 64, QImage::Format_RGB32);
+    source.fill(Qt::white);
+    auto original = std::make_shared<ScreenshotOcrPresentation>();
+    original->selection = source.rect();
+    original->lines.push_back({QStringLiteral("Text"), 1.0, {{5, 5}, {55, 5}, {55, 25}, {5, 25}}});
+    prepareScreenshotOcrTextColors(*original, source, source.rect());
+    prepareScreenshotOcrFillColors(*original, source, source.rect(), true);
+    ScreenshotRecognitionResults cached;
+    cached.key = QStringLiteral("session");
+    cached.text = ScreenshotOcrRecognitionResult{original, {}, {}, {}};
+    cached.translatedText = std::make_shared<ScreenshotOcrPresentation>(*original);
+    cached.translatedText->lines[0].text = QStringLiteral("Translated");
+    controller->seedRecognitionResults(cached);
+    const auto frozen = controller->recognitionResultsSnapshot();
+    require(frozen.text.has_value(), "a snapshot must include cached source text");
+    for (const auto& copy : {frozen.text->presentation, frozen.translatedText}) {
+        require(copy && copy->solidBackgroundFill, "snapshots must preserve the fill policy");
+        const auto shared = copy->lines;
+        prepareScreenshotOcrTextColors(*copy, source, source.rect());
+        prepareScreenshotOcrFillColors(*copy, source, source.rect(), true);
+        require(copy->lines.constData() == shared.constData(),
+                "original and translated snapshots must reuse colors without detaching");
+    }
+}
+
 void displayedRecognitionSnapshotPreservesCachedResults() {
     ControllableOcrRecognition recognition;
     PromptRecorder recorder;
@@ -2606,6 +2678,8 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--ocr-background-only"))) {
         copyOnlySkipsTextPresentation();
         cachedRecognitionUsesTheSelectedFillStyle();
+        failedBackgroundRefreshKeepsDisplayedColors();
+        recognitionSnapshotsRetainPreparedColors();
         snow_shot::storage::ApplicationStorage::instance().shutdown();
         return 0;
     }
@@ -2650,7 +2724,9 @@ int main(int argc, char** argv) {
     tablePreparationPreservesSessionAndSiblingPopovers();
     copyOnlySkipsTextPresentation();
     cachedRecognitionUsesTheSelectedFillStyle();
+    failedBackgroundRefreshKeepsDisplayedColors();
     translationLanguageSelectsUseCodePrefixGroups();
+    recognitionSnapshotsRetainPreparedColors();
     displayedRecognitionSnapshotPreservesCachedResults();
     cachedVerificationStaysSilent();
     liveDownloadsStillSurfaceThePrompt();

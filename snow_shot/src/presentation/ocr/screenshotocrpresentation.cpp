@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 
+#include "screenshotocrluminance.h"
 #include <QTextBoundaryFinder>
 #include <QTransform>
 
@@ -211,16 +212,27 @@ qreal normalizedLineOffset(const ScreenshotOcrLine& line, const QPointF& canvasP
     }
     return bounds.width() > 0.0 ? (canvasPosition.x() - bounds.left()) / bounds.width() : 0.0;
 }
+
 } // namespace
 
-QColor screenshotOcrContrastingTextColor(const QColor& background) {
-    const auto linear = [](double channel) {
-        return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
-    };
-    const double luminance = 0.2126 * linear(static_cast<double>(background.redF())) +
-                             0.7152 * linear(static_cast<double>(background.greenF())) +
-                             0.0722 * linear(static_cast<double>(background.blueF()));
-    return QColor((luminance + 0.05) / 0.05 >= 1.05 / (luminance + 0.05) ? Qt::black : Qt::white);
+QColor ScreenshotOcrLuminanceRange::contrastingTextColor(const QColor& source) const {
+    if (minimum > maximum)
+        return source;
+    constexpr double minimumContrast = 3.0;
+    // Compare with the least favorable part of the background for each ink.
+    const double dark = minimum + 0.05;
+    const double light = maximum + 0.05;
+    if (source.isValid()) {
+        const double ink = snow_shot::presentation::relativeLuminance(source) + 0.05;
+        if (ink >= minimumContrast * light || dark >= minimumContrast * ink)
+            return source;
+    }
+    return QColor(dark / 0.05 >= 1.05 / light ? Qt::black : Qt::white);
+}
+
+QColor screenshotOcrContrastingTextColor(const QColor& background, const QColor& source) {
+    const double fill = snow_shot::presentation::relativeLuminance(background);
+    return ScreenshotOcrLuminanceRange{fill, fill}.contrastingTextColor(source);
 }
 
 void ScreenshotOcrPresentation::prepareForRendering() {
@@ -310,7 +322,10 @@ void ScreenshotOcrPresentation::prepareForRendering() {
     m_geometryPrepared = true;
 }
 
-bool ScreenshotOcrPresentation::applyPreparedColors(const ScreenshotOcrPresentation& source) {
+bool ScreenshotOcrPresentation::applyPreparedColors(const ScreenshotOcrPresentation& source,
+                                                    QVector<int>* changedLines) {
+    if (changedLines)
+        changedLines->clear();
     if (lines.size() != source.lines.size())
         return false;
     bool changed = solidBackgroundFill != source.solidBackgroundFill;
@@ -320,20 +335,19 @@ bool ScreenshotOcrPresentation::applyPreparedColors(const ScreenshotOcrPresentat
         const auto& current = lines.at(index);
         if (current.sourceTextColor == color.sourceTextColor &&
             current.sourceLineTextColors == color.sourceLineTextColors &&
-            current.backgroundFillColor == color.backgroundFillColor)
+            current.backgroundFillColor == color.backgroundFillColor &&
+            current.blurredBackground == color.blurredBackground)
             continue;
         auto& line = lines[index];
         line.sourceTextColor = color.sourceTextColor;
         line.sourceLineTextColors = color.sourceLineTextColors;
         line.backgroundFillColor = color.backgroundFillColor;
+        line.blurredBackground = color.blurredBackground;
+        if (changedLines)
+            changedLines->push_back(static_cast<int>(index));
         changed = true;
     }
-    m_textColorImageKey = source.m_textColorImageKey;
-    m_textColorCanvasRect = source.m_textColorCanvasRect;
-    m_textColorGeometry = source.m_textColorGeometry;
-    m_fillColorImageKey = source.m_fillColorImageKey;
-    m_fillColorCanvasRect = source.m_fillColorCanvasRect;
-    m_fillColorGeometry = source.m_fillColorGeometry;
+    colorCache = source.colorCache;
     return changed;
 }
 

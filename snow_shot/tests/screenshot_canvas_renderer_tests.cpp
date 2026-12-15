@@ -4756,6 +4756,47 @@ std::shared_ptr<ScreenshotOcrPresentation> ocrLineBoxRenderingPresentation() {
     return presentation;
 }
 
+void ocrColorPublicationReusesGeometryAndUnaffectedGlyphs() {
+    QWidget host;
+    host.resize(400, 310);
+    host.setAttribute(Qt::WA_DontShowOnScreen);
+    ScreenshotOcrTextLayer layer(&host);
+    auto presentation = ocrLineBoxRenderingPresentation();
+    for (auto& line : presentation->lines)
+        line.sourceTextColor = Qt::blue;
+    layer.setPresentation(presentation);
+    host.show();
+    layer.synchronize(QTransform(1.25, 0.0, 0.0, 1.25, 7.25, 9.5), host.rect());
+    QApplication::processEvents();
+    const auto before = renderOcrSelectionLayer(layer, 1.5);
+    const auto geometry = layer.geometrySynchronizationCount();
+    const auto builds = layer.glyphRasterBuildCount();
+    const auto selection = presentation->selectedText();
+    auto worker = *presentation;
+    worker.lines[2].sourceTextColor = Qt::red;
+    worker.lines[3].backgroundFillColor = Qt::white; // Blue remains readable.
+    QVector<int> changed;
+    require(presentation->applyPreparedColors(worker, &changed) && changed == QVector<int>{2, 3},
+            "color publication must identify only changed lines in display order");
+    layer.updateTextColors(changed);
+    const auto after = renderOcrSelectionLayer(layer, 1.5);
+    require(before != after, "the changed visible ink should be repainted");
+    require(layer.geometrySynchronizationCount() == geometry &&
+                selection == presentation->selectedText(),
+            "changing ink should preserve layout and selection");
+    if (layer.glyphRasterBuildCount() != builds + 1)
+        std::cerr << "glyph builds before=" << builds << " after=" << layer.glyphRasterBuildCount()
+                  << " hits=" << layer.glyphRasterHitCount()
+                  << " direct=" << layer.glyphDirectPaintCount() << '\n';
+    require(layer.glyphRasterBuildCount() == builds + 1,
+            "only the changed visible ink should rebuild a glyph raster");
+    require(!presentation->applyPreparedColors(worker, &changed) && changed.isEmpty(),
+            "a second identical publication should have no dirty lines");
+    layer.updateLineText(2);
+    require(renderOcrSelectionLayer(layer, 1.5) == after,
+            "color-only updates must paint the same pixels as full configuration");
+}
+
 void ocrLineBoxPreviewMatchesEngineVisuals() {
     using Rendering = ScreenshotOcrTextLayer::RenderingMode;
     auto& themeManager = adqt::theme::ThemeManager::instance();
@@ -11065,6 +11106,7 @@ int main(int argc, char** argv) {
                     0,
                 "the OCR preview test requires a system TrueType font");
 #endif
+        ocrColorPublicationReusesGeometryAndUnaffectedGlyphs();
         ocrLineBoxPreviewMatchesEngineVisuals();
         ocrLineBoxSelectionUpdatesOnlyChangedItemsAndDamage();
         ocrMarqueeDamageRetainsInteriorsAndMatchesFullPainting();
@@ -11352,6 +11394,7 @@ int main(int argc, char** argv) {
             "the vertical OCR renderer test requires a system CJK font");
 #endif
     if (application.arguments().contains(QStringLiteral("--ocr-presentation"))) {
+        ocrColorPublicationReusesGeometryAndUnaffectedGlyphs();
         ocrLineBoxPreviewMatchesEngineVisuals();
         ocrLineBoxSelectionUpdatesOnlyChangedItemsAndDamage();
         ocrMarqueeDamageRetainsInteriorsAndMatchesFullPainting();

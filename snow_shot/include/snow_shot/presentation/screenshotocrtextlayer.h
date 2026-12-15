@@ -43,7 +43,7 @@ class ScreenshotOcrTextLayer final : public QGraphicsView {
     void updateSelection();
     void updateLineText(int lineIndex);
     void updateLineTexts(const QVector<int>& lineIndices);
-    void updateTextColors();
+    void updateTextColors(const QVector<int>& lineIndices);
     [[nodiscard]] ScreenshotOcrTextPosition textPositionAt(const QPointF& canvasPosition,
                                                            bool useClosestLine) const;
 
