@@ -4097,6 +4097,8 @@ void featureNavigationAndSearchAreConsistent() {
           Destination{"Screenshot folder", "screenshot-output.image-save-directory",
                       "files-history"},
           Destination{"Autostart", "system.auto-start-at-boot", "general"},
+          Destination{"Image editing toolbar settings",
+                      "interface.image-editing.image-editing-toolbar-editor", "desktop-tools"},
           Destination{"GIF frame rate", "screen-recording.animated-image-frame-rate",
                       "screen-recording"}}) {
         const auto hits = search.search(QString::fromLatin1(expected.query));
@@ -4187,6 +4189,19 @@ void featureNavigationAndSearchAreConsistent() {
                 floating->items[1].id == QStringLiteral("floating-toolbar.drop-behavior"),
             "toolbar drop behavior is immediately below Show toolbar");
     const auto* desktop = catalog.page(QStringLiteral("desktop-tools"));
+    const auto* editor =
+        registry.fieldForCustom(settings::SettingsCustomRenderer::ImageEditingToolbarEditor);
+    require(desktop && desktop->sections.size() == 4 && editor &&
+                desktop->sections[0].id == QStringLiteral("tray") &&
+                desktop->sections[1].id == QStringLiteral("image-editing-action-toolbar") &&
+                desktop->sections[1].title.translated() ==
+                    QStringLiteral("Image editing action toolbar") &&
+                desktop->sections[2].id == QStringLiteral("floating-toolbar") &&
+                editor->sectionId == desktop->sections[1].id &&
+                editor->configurationKey == QStringLiteral("image_editing/action_tools_layout") &&
+                editor->reset == settings::SettingsSectionReset::ImageEditingActionToolbar &&
+                registry.fieldsForReset(editor->reset).size() == 1,
+            "the image editing toolbar follows Tray and resets only its own layout");
     const auto* wheel = registry.fieldForCustom(settings::SettingsCustomRenderer::RadialMenuEditor);
     require(desktop && desktop->title.translated() == QStringLiteral("Tray and Auxiliary Tools") &&
                 desktop->sections.constLast().id == QStringLiteral("wheel-menu") &&

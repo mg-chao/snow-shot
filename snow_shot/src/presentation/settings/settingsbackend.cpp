@@ -2839,6 +2839,7 @@ SettingsResetResult BuiltInSettingsBackend::resetSectionWithResults(SettingsSect
     case SettingsSectionReset::ScreenRecordingVideo:
     case SettingsSectionReset::ScreenRecordingAnimation:
     case SettingsSectionReset::ScreenRecordingEncoding:
+    case SettingsSectionReset::ImageEditingActionToolbar:
     case SettingsSectionReset::PinToScreenToolbar:
     case SettingsSectionReset::ScreenshotActionToolbar:
         return resetValues(sectionDefaults(reset));

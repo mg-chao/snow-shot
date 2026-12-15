@@ -3743,6 +3743,11 @@ if(SNOW_SHOT_BUILD_TESTS)
         COMMAND snow-shot-settings-page-loading-tests --fullscreen-settings-only)
     add_test(NAME snow-shot-action-toolbar-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --action-toolbar-settings-only)
+    add_test(NAME snow-shot-image-editing-toolbar-settings-tests
+        COMMAND snow-shot-settings-page-loading-tests --image-editing-toolbar-settings-only
+            -platform offscreen)
+    set_tests_properties(snow-shot-image-editing-toolbar-settings-tests PROPERTIES
+        SNOW_TEST_CROSS_PLATFORM TRUE)
     add_test(NAME snow-shot-settings-layout-stability-tests
         COMMAND snow-shot-settings-page-loading-tests --layout-stability-only)
     add_test(NAME snow-shot-tray-selection-settings-tests
@@ -3752,6 +3757,7 @@ if(SNOW_SHOT_BUILD_TESTS)
     add_test(NAME snow-shot-wheel-menu-settings-tests
         COMMAND snow-shot-settings-page-loading-tests --wheel-menu-only -platform offscreen)
     set_tests_properties(snow-shot-settings-navigation-tests snow-shot-action-toolbar-settings-tests
+        snow-shot-image-editing-toolbar-settings-tests
         snow-shot-settings-layout-stability-tests snow-shot-tray-selection-settings-tests
         snow-shot-settings-catalog-reset-tests snow-shot-fullscreen-settings-tests
         snow-shot-wheel-menu-settings-tests PROPERTIES

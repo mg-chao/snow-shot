@@ -596,6 +596,27 @@ void runMcpApplicationTests() {
             storage::RecordingSettings().autoHideToolbar(),
         "MCP toolbar auto-hide rejects string booleans without changing the preference");
 
+    const auto* imageEditingField =
+        registry.fieldForCustom(settings::SettingsCustomRenderer::ImageEditingToolbarEditor);
+    require(imageEditingField, "the image editing toolbar is discoverable over MCP");
+    constexpr auto imageEditingKind = storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools;
+    const auto originalEditingLayout = session.toolbarLayout(imageEditingKind);
+    auto editingLayout = originalEditingLayout;
+    editingLayout.hidden.append(editingLayout.positions.takeFirst());
+    const auto editingJson = settingsJson(QVariant::fromValue(editingLayout));
+    require(call(QStringLiteral("settings_update"),
+                 {{QStringLiteral("values"), QJsonObject{{imageEditingField->id, editingJson}}}},
+                 configuration.revision())
+                    .ok &&
+                session.toolbarLayout(imageEditingKind) == editingLayout,
+            "MCP can hide the first image editing tool");
+    require(call(QStringLiteral("settings_reset"),
+                 {{QStringLiteral("page_id"), imageEditingField->pageId},
+                  {QStringLiteral("section_id"), imageEditingField->sectionId}},
+                 configuration.revision())
+                    .ok &&
+                session.toolbarLayout(imageEditingKind) == originalEditingLayout,
+            "MCP resets the image editing toolbar");
     const auto* recordingToolbarField =
         registry.field(QStringLiteral("interface.screen-recording.recording-toolbar-editor"));
     require(recordingToolbarField != nullptr, "recording toolbar layout is discoverable over MCP");

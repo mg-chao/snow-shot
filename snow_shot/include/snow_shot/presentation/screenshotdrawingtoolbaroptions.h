@@ -3,7 +3,9 @@
 #include "snow_shot/presentation/screenshottoolpalette.h"
 #include "snow_shot/presentation/screenshotcanvastoolstyles.h"
 namespace snow_shot::presentation {
-inline ScreenshotToolPalette::Options screenshotDrawingToolbarOptions() {
+inline ScreenshotToolPalette::Options
+screenshotDrawingToolbarOptions(storage::ScreenshotToolbarLayoutKind actionLayoutKind =
+                                    storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
     ScreenshotToolPalette::Options options;
     options.showDragHandle = true;
     options.showHistoryActions = true;
@@ -33,8 +35,7 @@ inline ScreenshotToolPalette::Options screenshotDrawingToolbarOptions() {
     options.showImageConversionTools = true;
     options.toolbarLayout = snow_shot::storage::ScreenshotToolbarSettings().layout(
         snow_shot::storage::ScreenshotToolbarLayoutKind::DrawingTools);
-    options.actionToolsLayoutKind =
-        snow_shot::storage::ScreenshotToolbarLayoutKind::PinnedActionTools;
+    options.actionToolsLayoutKind = actionLayoutKind;
     options.actionToolsLayout =
         snow_shot::storage::ScreenshotToolbarSettings().layout(options.actionToolsLayoutKind);
     options.showSaveButton = true;

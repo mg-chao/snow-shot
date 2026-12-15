@@ -2165,6 +2165,48 @@ void screenshotTranslationSettingsRoundTripSupportedValues() {
             "translation language codes should normalize to their canonical persisted form");
 }
 
+void imageEditingToolbarLayoutPersistsIndependently() {
+    using Kind = storage::ScreenshotToolbarLayoutKind;
+    constexpr auto kind = Kind::ImageEditingActionTools;
+    QTemporaryDir temporary;
+    const QString executable = temporary.filePath(QStringLiteral("bin"));
+    require(temporary.isValid() && QDir().mkpath(executable),
+            "create isolated image editor storage");
+    auto& app = initialize(executable, temporary.path());
+    const storage::ScreenshotToolbarSettings toolbar;
+    const auto defaults = toolbar.layout(kind);
+    require(defaults.positions.size() == 11 && defaults.hidden.isEmpty() &&
+                defaults.positions.at(0) == QStringList{QStringLiteral("crop-rows")} &&
+                defaults.positions.at(3) == QStringList{QStringLiteral("expand-columns")} &&
+                defaults.positions.at(4).constLast() == QStringLiteral("table-recognition") &&
+                defaults.positions.at(5) == QStringList{QStringLiteral("pin-to-screen")} &&
+                defaults.positions.at(9).constLast() == QStringLiteral("save-as-file") &&
+                defaults.positions.at(10) == QStringList{QStringLiteral("copy")},
+            "factory layout preserves the image editor's crop, expansion, recognition and export "
+            "positions");
+    auto pinned = toolbar.layout(Kind::PinnedActionTools);
+    pinned.positions.swapItemsAt(0, 1);
+    const auto screenshot = toolbar.layout(Kind::ActionTools);
+    require(toolbar.setLayout(Kind::PinnedActionTools, pinned) && toolbar.layout(kind) == defaults,
+            "pinned customization does not seed the image editor");
+    auto custom = defaults;
+    custom.hidden = custom.positions.takeAt(5);
+    const auto crop = custom.positions.takeFirst();
+    custom.positions.last().prepend(crop.first());
+    auto malformed = custom;
+    malformed.positions.first().append({QStringLiteral("confirm"), QStringLiteral("image-editing"),
+                                        QStringLiteral("cancel"),
+                                        QStringLiteral("pin-window-to-screen")});
+    malformed.hidden.append(crop);
+    require(toolbar.setLayout(kind, malformed) && toolbar.layout(kind) == custom &&
+                app.flushNow().success,
+            "the image editor discards foreign actions and duplicates");
+    static_cast<void>(initialize(executable, temporary.path()));
+    require(toolbar.layout(kind) == custom && toolbar.layout(Kind::PinnedActionTools) == pinned &&
+                toolbar.layout(Kind::ActionTools) == screenshot,
+            "custom image editing stacks and hidden tools survive a restart independently");
+}
+
 void recordingActionToolbarLayoutRepairsAndPersistsIndependently() {
     const QString key = QStringLiteral("screen_recording/action_tools_layout");
     const QStringList ids{
@@ -5253,6 +5295,7 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(QStringLiteral("--toolbar-layout-only"))) {
         screenshotUiSchemaRepairsStructuredValues();
         screenshotUiAdaptersRoundTripTypedValues();
+        imageEditingToolbarLayoutPersistsIndependently();
         recordingActionToolbarLayoutRepairsAndPersistsIndependently();
         storage::ApplicationStorage::instance().shutdown();
         return 0;
@@ -5312,6 +5355,7 @@ int main(int argc, char** argv) {
     globalMouseCombinationSchemaIsStrictAndPersistent();
     screenshotUiSchemaRepairsStructuredValues();
     screenshotUiAdaptersRoundTripTypedValues();
+    imageEditingToolbarLayoutPersistsIndependently();
     recordingActionToolbarLayoutRepairsAndPersistsIndependently();
     screenshotTranslationSettingsRoundTripSupportedValues();
     settingsAdaptersRoundTripAndRejectInvalidValues();

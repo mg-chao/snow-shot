@@ -99,6 +99,7 @@ enum class ScreenshotToolbarLayoutKind {
     ActionTools,
     FloatingTools,
     RecordingActionTools,
+    ImageEditingActionTools,
 };
 
 [[nodiscard]] QColor colorFromRgbaString(const QString& value);

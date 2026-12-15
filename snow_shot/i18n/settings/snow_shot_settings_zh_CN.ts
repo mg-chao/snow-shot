@@ -1035,6 +1035,33 @@
         </message>
     </context>
     <context>
+        <name>ImageEditingToolbarEditorSettingsWidget</name>
+        <message>
+            <source>Drag tools here to hide them from the image editing toolbar</source>
+            <translation>将工具拖到此处，即可在图像编辑工具栏中隐藏它们</translation>
+        </message>
+        <message>
+            <source>Drop beside a tool to create a position. Drop above a tool to stack it. The bottom tool stays on the main toolbar row</source>
+            <translation>拖放到工具旁边可新建位置；拖放到工具上方可将其堆叠。最下方的工具会保留在主工具栏上</translation>
+        </message>
+        <message>
+            <source>Hidden image editing toolbar tools</source>
+            <translation>隐藏的图像编辑工具栏工具</translation>
+        </message>
+        <message>
+            <source>Hidden tools</source>
+            <translation>隐藏的工具</translation>
+        </message>
+        <message>
+            <source>Image editing toolbar preview</source>
+            <translation>图像编辑工具栏预览</translation>
+        </message>
+        <message>
+            <source>No hidden tools</source>
+            <translation>没有隐藏的工具</translation>
+        </message>
+    </context>
+    <context>
         <name>LoginItemService</name>
         <message>
             <source>A launch-at-login change is already in progress</source>
@@ -2842,6 +2869,10 @@
             <translation>自定义悬浮工具栏中的工具</translation>
         </message>
         <message>
+            <source>Customize the image editing action toolbar</source>
+            <translation>自定义图像编辑操作工具栏</translation>
+        </message>
+        <message>
             <source>Customize the main interface, toolbar rows and custom tray menu</source>
             <translation>自定义主界面、工具栏和自定义托盘菜单</translation>
         </message>
@@ -3064,6 +3095,10 @@
         <message>
             <source>Drag tools to reorder, group, or hide them on the floating toolbar</source>
             <translation>拖动工具可调整悬浮工具栏中的顺序、分组或隐藏工具</translation>
+        </message>
+        <message>
+            <source>Drag tools to reorder, stack, or hide them on the image editing toolbar</source>
+            <translation>拖动工具可在图像编辑工具栏中调整顺序、堆叠或隐藏工具</translation>
         </message>
         <message>
             <source>Draw a dashed crosshair at the pointer while guides are enabled</source>
@@ -3472,6 +3507,14 @@
         <message>
             <source>Image editing</source>
             <translation>图像编辑</translation>
+        </message>
+        <message>
+            <source>Image editing action toolbar</source>
+            <translation>图像编辑操作工具栏</translation>
+        </message>
+        <message>
+            <source>Image editing toolbar settings</source>
+            <translation>图像编辑工具栏设置</translation>
         </message>
         <message>
             <source>Image export</source>

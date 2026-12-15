@@ -153,9 +153,9 @@ class PreviewSurface final : public QWidget {
     QColor m_foreground;
 };
 ScreenshotToolPalette::Options editorOptions() {
-    auto options = screenshotDrawingToolbarOptions();
+    auto options = screenshotDrawingToolbarOptions(
+        storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools);
     options.moveToolPresentation = ScreenshotToolPalette::MoveToolPresentation::Pan;
-    options.showImageEditingStripTools = true;
     options.showAirDropButton = true;
     options.actions = ScreenshotToolPalette::CopyAction | ScreenshotToolPalette::PinAction;
     options.copyButtonWithNeutralIcon = false;
@@ -447,9 +447,9 @@ struct ImageEditingWindow::Impl {
             QObject::connect(
                 &storage.configuration(), &storage::ConfigurationStore::valueChanged, &q,
                 [this](const QString& key, const QJsonValue&) {
-                    if (key == QStringLiteral("pin_to_screen/action_tools_layout")) {
+                    if (key == QStringLiteral("image_editing/action_tools_layout")) {
                         palette->setActionToolsLayout(storage::ScreenshotToolbarSettings().layout(
-                            storage::ScreenshotToolbarLayoutKind::PinnedActionTools));
+                            storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools));
                         placeToolbar();
                     } else if (key == QStringLiteral("screenshot_toolbar/layout")) {
                         palette->setToolbarLayout(storage::ScreenshotToolbarSettings().layout(

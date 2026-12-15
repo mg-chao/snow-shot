@@ -34,6 +34,7 @@
     "CustomAiModelsSettingsWidget",
     "DrawingToolbarEditorSettingsWidget",
     "FloatingToolbarEditorSettingsWidget",
+    "ImageEditingToolbarEditorSettingsWidget",
     "GlobalMouseRow",
     "MouseOperationRow",
     "MouseOperations",

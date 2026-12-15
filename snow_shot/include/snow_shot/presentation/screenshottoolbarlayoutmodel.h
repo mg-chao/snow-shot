@@ -6,14 +6,18 @@
 #include "snow_shot/presentation/components/icons/snowshoticons.h"
 #include "snow_shot/storage/settingsadapters.h"
 #include "snow_shot/storage/floatingtoolbarsettings.h"
+#include "snow_shot/storage/imageeditingtoolbarsettings.h"
+#include "snow_shot/presentation/imageeditingmode.h"
 #include "antd_icons.h"
 
+#include <QAnyStringView>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
 #include <algorithm>
+#include <optional>
 
 namespace snow_shot::presentation::toolbar_layout {
 
@@ -70,6 +74,10 @@ enum class Icon {
     ImageStitching,
     ImageSplitting,
     ImageEditing,
+    CropRows,
+    CropColumns,
+    ExpandRows,
+    ExpandColumns,
     Select,
     Shape,
     Arrow,
@@ -207,6 +215,33 @@ struct EditorDescriptor {
     return result;
 }
 
+struct ImageEditingStripTool {
+    ImageEditingMode mode;
+    const char* id;
+    const char* objectName;
+    const char* label;
+    Icon icon;
+};
+
+inline constexpr ImageEditingStripTool imageEditingStripTools[]{
+    {ImageEditingMode::CropRows, "crop-rows", "imageEditingCropRows",
+     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical crop"), Icon::CropRows},
+    {ImageEditingMode::CropColumns, "crop-columns", "imageEditingCropColumns",
+     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal crop"), Icon::CropColumns},
+    {ImageEditingMode::ExpandRows, "expand-rows", "imageEditingExpandRows",
+     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Vertical expansion"), Icon::ExpandRows},
+    {ImageEditingMode::ExpandColumns, "expand-columns", "imageEditingExpandColumns",
+     QT_TRANSLATE_NOOP("ScreenshotToolPalette", "Horizontal expansion"), Icon::ExpandColumns},
+};
+
+[[nodiscard]] inline std::optional<std::size_t> imageEditingStripIndex(QAnyStringView id) {
+    for (std::size_t i = 0; i < std::size(imageEditingStripTools); ++i) {
+        if (id == QLatin1String(imageEditingStripTools[i].id))
+            return i;
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] inline const QVector<EditorDescriptor>& actionDescriptors() {
     static const QVector<EditorDescriptor> value = [] {
         QVector<EditorDescriptor> result{
@@ -272,6 +307,8 @@ struct EditorDescriptor {
              QT_TRANSLATE_NOOP("ScreenshotToolbarEditorSettingsWidget", "Cancel screenshot"),
              Icon::Cancel},
         };
+        for (const auto& strip : imageEditingStripTools)
+            result.push_back({strip.id, "ScreenshotToolPalette", strip.label, strip.icon});
         result.removeIf([](const EditorDescriptor& descriptor) {
             return !app::editionActionToolAvailable(QString::fromLatin1(descriptor.id));
         });
@@ -390,11 +427,20 @@ editorDescriptors(storage::ScreenshotToolbarLayoutKind kind) {
              Icon::Separator});
         return result;
     }
-    if (kind == storage::ScreenshotToolbarLayoutKind::ActionTools) {
+    if (kind == storage::ScreenshotToolbarLayoutKind::ActionTools ||
+        kind == storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools) {
         auto result = actionDescriptors();
-        result.removeIf([](const EditorDescriptor& descriptor) {
-            return QLatin1String(descriptor.id) == QLatin1String("confirm");
-        });
+        if (kind == storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools) {
+            const auto ids = storage::imageEditingToolbarItemIds();
+            result.removeIf([&ids](const EditorDescriptor& descriptor) {
+                return !ids.contains(QLatin1String(descriptor.id));
+            });
+        } else {
+            result.removeIf([](const EditorDescriptor& descriptor) {
+                return QLatin1String(descriptor.id) == QLatin1String("confirm") ||
+                       imageEditingStripIndex(QLatin1String(descriptor.id)).has_value();
+            });
+        }
         result.push_back(
             {"separator", "DrawingToolbarEditorSettingsWidget",
              QT_TRANSLATE_NOOP("DrawingToolbarEditorSettingsWidget", "Separator component"),
@@ -473,6 +519,8 @@ defaultPositions(storage::ScreenshotToolbarLayoutKind kind) {
         }
         return positions;
     }
+    if (kind == storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools)
+        return storage::defaultImageEditingToolbarLayout().positions;
     if (kind == storage::ScreenshotToolbarLayoutKind::FloatingTools)
         return storage::defaultFloatingToolbarLayout().positions;
     if (kind == storage::ScreenshotToolbarLayoutKind::PinnedActionTools) {
@@ -868,17 +916,20 @@ normalizedLayout(const storage::ScreenshotToolbarLayout& input,
         return normalizedLayout(input, defaultOrder(kind), defaultPositions(kind), false, false,
                                 {QStringLiteral("duration")});
     }
-    if (kind == storage::ScreenshotToolbarLayoutKind::FloatingTools) {
+    if (kind == storage::ScreenshotToolbarLayoutKind::FloatingTools ||
+        kind == storage::ScreenshotToolbarLayoutKind::ImageEditingActionTools) {
+        const auto defaults = kind == storage::ScreenshotToolbarLayoutKind::FloatingTools
+                                  ? storage::defaultFloatingToolbarLayout()
+                                  : storage::defaultImageEditingToolbarLayout();
         auto candidate = input;
-        for (const auto& id : storage::defaultFloatingToolbarLayout().hidden) {
+        for (const auto& id : defaults.hidden) {
             const bool positioned =
                 std::any_of(candidate.positions.cbegin(), candidate.positions.cend(),
                             [&id](const QStringList& position) { return position.contains(id); });
             if (!positioned && !candidate.hidden.contains(id))
                 candidate.hidden.append(id);
         }
-        return normalizedLayout(candidate, defaultOrder(kind), defaultPositions(kind), false,
-                                false);
+        return normalizedLayout(candidate, defaultOrder(kind), defaults.positions, false, false);
     }
     return normalizedLayout(input, defaultOrder(kind), defaultPositions(kind),
                             kind == storage::ScreenshotToolbarLayoutKind::ActionTools);
@@ -1023,6 +1074,14 @@ moveItemToHidden(const storage::ScreenshotToolbarLayout& input,
         return custom::ImageSplitting();
     case Icon::ImageEditing:
         return custom::ImageEditing();
+    case Icon::CropRows:
+        return custom::CropVertical();
+    case Icon::CropColumns:
+        return custom::CropHorizontal();
+    case Icon::ExpandRows:
+        return custom::ExpandVertical();
+    case Icon::ExpandColumns:
+        return custom::ExpandHorizontal();
     case Icon::Select:
         return custom::ToolSelect();
     case Icon::Shape:
