@@ -29,6 +29,8 @@ class WindowCursorCoordinator final : public QObject {
     };
 
     explicit WindowCursorCoordinator(Backend backend, QObject* parent = nullptr);
+    // Offscreen fixtures can supply a backend before the first window registers.
+    static QPointer<WindowCursorCoordinator>& shared();
     void addWindow(QWidget* window);
     void invalidate();
 
