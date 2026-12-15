@@ -126,11 +126,18 @@ void applyCursor(QWidget* target, bool grabbed) {
 }
 } // namespace
 
-void configureWindowCursorUpdates(QWidget* window) {
-    if (!window || QGuiApplication::platformName() != QStringLiteral("cocoa"))
-        return;
+QPointer<detail::WindowCursorCoordinator>& detail::WindowCursorCoordinator::shared() {
     static QPointer<detail::WindowCursorCoordinator> coordinator;
+    return coordinator;
+}
+
+void configureWindowCursorUpdates(QWidget* window) {
+    if (!window)
+        return;
+    auto& coordinator = detail::WindowCursorCoordinator::shared();
     if (!coordinator) {
+        if (QGuiApplication::platformName() != QStringLiteral("cocoa"))
+            return;
         auto events = std::make_shared<CocoaCursorEvents>();
         coordinator = new detail::WindowCursorCoordinator(
             {[] { return bool(NSApp.active); }, [events] { return events->suspended(); },

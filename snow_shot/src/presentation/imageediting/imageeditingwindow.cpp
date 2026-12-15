@@ -26,6 +26,9 @@
 #include "snow_shot/presentation/screenshotcanvastools.h"
 #include "snow_shot/presentation/screenshotstylebinding.h"
 #include "snow_shot/presentation/screenshotfloatingtoolpalettewindow.h"
+#ifdef Q_OS_MACOS
+#include "../../platform/macos/windowcursorcoordinator.h"
+#endif
 #include "snow_shot/presentation/pinnedgeometry.h"
 #include "snow_shot/presentation/screenshottoolpalettehost.h"
 #include "snow_shot/presentation/screenshotrecognitionsessioncontroller.h"
@@ -852,6 +855,10 @@ struct ImageEditingWindow::Impl {
             if (editorWindow)
                 editorWindow->removeEventFilter(&q);
             editorWindow = surface->window();
+#ifdef Q_OS_MACOS
+            // The non-key toolbar inherits cursor updates from its current transient owner.
+            platform::macos::configureWindowCursorUpdates(editorWindow);
+#endif
             // Keep the toolbar native surface independent of the modal's content tree.
             // Reparenting that tree can destroy child HWNDs without hiding their QWidgets.
             floating->setTransientOwnerWindow(editorWindow);

@@ -5944,7 +5944,8 @@ if(SNOW_SHOT_BUILD_TESTS)
             ENVIRONMENT "QT_QPA_PLATFORM=windows")
     elseif(APPLE)
         target_sources(snow-shot-pinned-window-tests PRIVATE
-            tests/macos_image_editing_toolbar_tests.mm)
+            tests/macos_image_editing_toolbar_tests.mm
+            ../cmake/test-support/macos_native_input.mm)
         add_test(NAME snow-shot-image-editing-toolbar-stacking-tests
             COMMAND snow-shot-pinned-window-tests --image-editing-toolbar-stacking-only
                 -platform offscreen)
