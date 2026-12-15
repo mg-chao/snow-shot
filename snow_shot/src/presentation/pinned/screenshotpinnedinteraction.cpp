@@ -231,10 +231,10 @@ void ScreenshotPinnedWindow::reconcilePlatformEnvironment(bool layoutChanged) {
         else
             return;
     }
-    if (!m_platformApplying)
+    if (!m_surface.isApplying())
         stopAttentionShake();
-    if (!m_platform || !m_platform->usesControlledInteraction() || !m_presented || m_closing ||
-        m_platformApplying)
+    if (!m_surface.platform() || !m_surface.platform()->usesControlledInteraction() ||
+        !m_presented || m_closing || m_surface.isApplying())
         return;
     m_platformRecoveryPending = m_platformRecoveryPending || layoutChanged;
     if (m_platformReconciliationPending)
@@ -248,7 +248,7 @@ void ScreenshotPinnedWindow::reconcilePlatformEnvironment(bool layoutChanged) {
             else
                 return;
         }
-        if (m_closing || !m_nativeGeometryController || !m_platformPlacement || m_platformApplying)
+        if (m_closing || !m_surface.geometry() || !m_platformPlacement || m_surface.isApplying())
             return;
         if (m_interactionPlacement) {
             const auto displays = QGuiApplication::screens();
@@ -269,12 +269,10 @@ void ScreenshotPinnedWindow::reconcilePlatformEnvironment(bool layoutChanged) {
             return;
         if (recover)
             placement = platform::recoverPinnedPlacement(placement, *target);
-        m_platformApplying = true;
-        const bool applied = m_platform->applyStablePlacement(placement, target);
-        m_platformApplying = false;
+        const bool applied = m_surface.applyStablePlacement(placement, target);
         if (!applied)
             return;
-        m_platformPlacement = m_platform->placement();
+        m_platformPlacement = m_surface.platform()->placement();
         if (!m_platformPlacement)
             return;
         target = platform::pinnedDisplay(*m_platformPlacement, target);
@@ -286,9 +284,9 @@ void ScreenshotPinnedWindow::reconcilePlatformEnvironment(bool layoutChanged) {
                 m_preThumbnailPlacement, *platform::pinnedDisplay(m_preThumbnailPlacement, target));
         }
         const QRect targetRect = platform::pinnedWindowRect(*m_platformPlacement, *target);
-        if (m_nativeGeometryController->beginProgrammatic(
+        if (m_surface.geometry()->beginProgrammatic(
                 targetRect, ScreenshotPinnedNativeGeometryController::Origin::DpiTransition)) {
-            static_cast<void>(m_nativeGeometryController->commitTarget());
+            static_cast<void>(m_surface.geometry()->commitTarget());
         }
         m_preserveScaleForSettledGeometry = true;
         updateCanvasViewport();
@@ -313,16 +311,16 @@ bool ScreenshotPinnedWindow::beginControlledInteraction(const QPointF& desktopPo
     if (m_interactionPlacement || m_cropJob.isValid() || m_contentReplacementJob.isValid() ||
         m_cropSelectionOrigin || m_closing || m_geometryAnimating || !screen())
         return false;
-    const auto placement = m_platform->placement();
+    const auto placement = m_surface.platform()->placement();
     if (!placement)
         return false;
     if (handle ? !interactiveResizingEnabled() : (!windowDragEnabled() && !m_clickThroughActive))
         return false;
     exitHideToTop();
     const QRect pixels = platform::pinnedWindowRect(*placement, *screen());
-    const bool begun =
-        handle ? m_nativeGeometryController->beginResize(resize_geometry::DragHandle(*handle))
-               : m_nativeGeometryController->beginMove(pixels.topLeft());
+    const bool begun = handle
+                           ? m_surface.geometry()->beginResize(resize_geometry::DragHandle(*handle))
+                           : m_surface.geometry()->beginMove(pixels.topLeft());
     if (!begun)
         return false;
     if (!handle && m_recognitionContent && (m_ocrMode || m_hiddenTextSelection)) {
@@ -348,7 +346,7 @@ bool ScreenshotPinnedWindow::beginControlledInteraction(const QPointF& desktopPo
     }
     beginAuxiliaryWindowInteraction();
     if (!m_clickThroughActive)
-        static_cast<void>(m_platform->activate());
+        static_cast<void>(m_surface.platform()->activate());
     m_interactionGrabber = QWidget::mouseGrabber();
     if (!m_interactionGrabber) {
         m_interactionGrabber = this;
@@ -373,17 +371,17 @@ bool ScreenshotPinnedWindow::beginControlledInteraction(const QPointF& desktopPo
 bool ScreenshotPinnedWindow::translatePhysicalDrag(const QPoint& delta) {
     // Windows can position a native window directly. Never round-trip a selected
     // pin's origin through the desktop coordinates of a different display.
-    const QRect target = m_nativeGeometryController->committedGeometry().translated(delta);
-    if (!m_nativeGeometryController->acceptInteractiveGeometry(target))
+    const QRect target = m_surface.geometry()->committedGeometry().translated(delta);
+    if (!m_surface.geometry()->acceptInteractiveGeometry(target))
         return false;
-    const QScopedValueRollback<bool> applying(m_platformApplying, true);
+    const auto applying = m_surface.scopedApply();
     for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!screen() || !m_platform->applyGeometry(target, screen()) ||
+        if (!screen() || !m_surface.platform()->applyGeometry(target, screen()) ||
             !controlsInteractiveGeometry())
             return false;
         // A synchronous backing-store update may have rounded the position even
         // when the size is correct. Keep the requested target for the retry.
-        if (m_platform->windowGeometry() == target && screen()) {
+        if (m_surface.platform()->windowGeometry() == target && screen()) {
             m_platformPlacement = platform::pinnedPlacement(target, *screen());
             return true;
         }
@@ -457,17 +455,15 @@ void ScreenshotPinnedWindow::updateControlledInteraction(const QPointF& desktopP
     bool settled = false;
     const int attempts = placement.units == platform::PinnedGeometryUnits::LogicalPixels ? 1 : 3;
     for (int attempt = 0; attempt < attempts; ++attempt) {
-        if (!m_nativeGeometryController->acceptInteractiveGeometry(
+        if (!m_surface.geometry()->acceptInteractiveGeometry(
                 platform::pinnedWindowRect(placement, *target))) {
             endControlledInteraction(true);
             return;
         }
-        m_platformApplying = true;
-        const bool applied = m_platform->applyPlacement(placement, target);
-        m_platformApplying = false;
+        const bool applied = m_surface.applyPlacement(placement, target);
         if (!applied)
             break;
-        m_platformPlacement = m_platform->placement();
+        m_platformPlacement = m_surface.platform()->placement();
         if (!m_platformPlacement)
             break;
         target = platform::pinnedDisplay(*m_platformPlacement, target);
@@ -487,7 +483,7 @@ void ScreenshotPinnedWindow::updateControlledInteraction(const QPointF& desktopP
         endControlledInteraction(true);
         return;
     }
-    static_cast<void>(m_nativeGeometryController->acceptInteractiveGeometry(
+    static_cast<void>(m_surface.geometry()->acceptInteractiveGeometry(
         platform::pinnedWindowRect(*m_platformPlacement, *target)));
     if (m_systemSizingActive && !m_interactionCropRect)
         setEffectiveScale(
@@ -524,18 +520,16 @@ void ScreenshotPinnedWindow::endControlledInteraction(bool cancel) {
     if (cancel) {
         if (m_interactionCropRect)
             m_cropRect = m_interactionCropRect;
-        m_nativeGeometryController->cancelPendingInteraction();
+        m_surface.geometry()->cancelPendingInteraction();
         if (QScreen* target = platform::pinnedDisplay(original, screen())) {
-            m_platformApplying = true;
-            const bool restored = m_platform->applyStablePlacement(original, target);
-            m_platformApplying = false;
+            const bool restored = m_surface.applyStablePlacement(original, target);
             if (restored)
-                m_platformPlacement = m_platform->placement();
+                m_platformPlacement = m_surface.platform()->placement();
             else
                 QTimer::singleShot(0, this, &QWidget::close);
         }
     } else {
-        static_cast<void>(m_nativeGeometryController->commitTarget());
+        static_cast<void>(m_surface.geometry()->commitTarget());
     }
     m_interactionCropRect.reset();
     clearWindowDragCursor();
@@ -1056,7 +1050,7 @@ bool ScreenshotPinnedWindow::beginMouseOperation(QObject* receiver, QMouseEvent&
     // Qt's mouse fallback for Windows Ink retains the stylus device. Keep those drags
     // on event coordinates because the system mouse cursor can lag behind the pen.
     if (geometry && stroke.press.drag && event.spontaneous() &&
-        !m_platform->usesControlledInteraction() &&
+        !m_surface.platform()->usesControlledInteraction() &&
         event.deviceType() != QInputDevice::DeviceType::Stylus) {
         // Invert Qt's global event mapping. The rounded widget extent used for hit
         // testing can put the anchor a pixel away from the actual press at high DPI.

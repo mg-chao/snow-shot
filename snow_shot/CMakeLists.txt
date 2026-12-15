@@ -75,14 +75,9 @@ else()
 endif()
 
 set(SNOW_PINNED_PLATFORM_SOURCES)
-if(NOT APPLE)
-    list(APPEND SNOW_PINNED_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/presentation/pinned/pinnedwindowplatform.cpp)
-endif()
 if(WIN32)
     list(APPEND SNOW_PINNED_PLATFORM_SOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/pinnedwindowevents.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/pinnedwindownative.cpp)
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/platform/windows/pinnedwindowevents.cpp)
 endif()
 
 set(SNOW_PINNED_STACKING_SOURCES
@@ -2171,7 +2166,6 @@ set(PROJECT_CXX_SOURCES
     src/presentation/ocr/screenshotocrpresentation.cpp
     src/presentation/ocr/screenshotocrvisuals.cpp
     src/presentation/ocr/screenshotocrtexteditingsession.cpp
-    src/presentation/pinned/screenshotpinnednativegeometrycontroller.cpp
     src/presentation/pinned/screenshotpinnednativegeometrycontroller.h
     src/presentation/pinned/screenshotpinnedclickthroughgeometry.cpp
     src/presentation/pinned/screenshotpinnedclickthroughgeometry.h
@@ -2187,7 +2181,6 @@ set(PROJECT_CXX_SOURCES
     include/snow_shot/presentation/globalcanvascontroller.h
     src/presentation/globalcanvas/globalcanvascontroller.cpp
     src/presentation/globalcanvas/globalcanvasplatform.cpp
-    src/presentation/pinned/screenshotpinnedresizegeometry.cpp
     src/presentation/pinned/screenshotpinnedrestoregeometry.cpp
     src/presentation/pinned/screenshotpinnedhidetotopcontroller.cpp
     src/presentation/pinned/screenshotpinnedlive.cpp
@@ -5763,9 +5756,7 @@ if(SNOW_SHOT_BUILD_TESTS)
         src/presentation/services/screenshotexportpinnedsource.cpp
         src/presentation/ocr/screenshotrecognitionimage.cpp
         src/presentation/selection/screenshotselectionexportuiservices.cpp
-        src/presentation/pinned/screenshotpinnednativegeometrycontroller.cpp
         src/presentation/pinned/screenshotpinnedclickthroughgeometry.cpp
-        src/presentation/pinned/screenshotpinnedresizegeometry.cpp
         src/presentation/pinned/screenshotpinnedrestoregeometry.cpp
         src/presentation/pinned/screenshotpinnedhidetotopcontroller.cpp
         src/presentation/pinned/screenshotpinnedlive.cpp
@@ -11442,8 +11433,6 @@ if(WIN32 AND SNOW_SHOT_BUILD_BENCHMARKS)
         src/presentation/services/screenshotexportpinnedsource.cpp
         src/presentation/ocr/screenshotrecognitionimage.cpp
         src/presentation/selection/screenshotselectionexportuiservices.cpp
-        src/presentation/pinned/screenshotpinnednativegeometrycontroller.cpp
-        src/presentation/pinned/screenshotpinnedresizegeometry.cpp
         src/presentation/pinned/screenshotpinnedrestoregeometry.cpp
         src/presentation/pinned/screenshotpinnedhidetotopcontroller.cpp
         src/presentation/pinned/screenshotpinnedlive.cpp
@@ -13927,13 +13916,37 @@ if(SNOW_SHOT_BUILD_BENCHMARKS)
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endif()
 
+add_library(snow_shot_pinned_surface STATIC
+    src/presentation/pinned/pinnedsurface.cpp
+    src/presentation/pinned/screenshotpinnednativegeometrycontroller.cpp
+    src/presentation/pinned/screenshotpinnedresizegeometry.cpp
+    src/presentation/overlay/screenshotimagerendering.cpp)
+target_include_directories(snow_shot_pinned_surface PUBLIC include)
+target_link_libraries(snow_shot_pinned_surface PUBLIC Qt6::Widgets snow_canvas_image)
+if(APPLE)
+    snow_shot_link_macos_window_platform(snow_shot_pinned_surface)
+else()
+    target_sources(snow_shot_pinned_surface PRIVATE src/presentation/pinned/pinnedwindowplatform.cpp)
+endif()
+if(WIN32)
+    target_sources(snow_shot_pinned_surface PRIVATE src/platform/windows/pinnedwindownative.cpp)
+    target_link_libraries(snow_shot_pinned_surface PRIVATE Qt6::GuiPrivate comctl32 user32 gdi32)
+endif()
+snow_shot_register_source_capability(pinned_surface
+    FULL_TARGET snow_shot_pinned_surface MINI_TARGET snow_shot_pinned_surface)
+snow_shot_source_requires(pinned_surface SOURCES
+    src/presentation/overlay/screenshotcanvasrenderer.cpp
+    src/presentation/pinned/screenshotpinnedwindow.cpp)
+
 add_library(snow_shot_original_image_preview STATIC
     include/snow_shot/presentation/screenshotoriginalimagepreviewwindow.h
-    src/presentation/ocr/screenshotoriginalimagepreviewwindow.cpp
-    src/presentation/overlay/screenshotimagerendering.cpp)
+    src/presentation/ocr/previewlayout.cpp
+    src/presentation/ocr/previewraster.cpp
+    src/presentation/ocr/previewrenderer.cpp
+    src/presentation/ocr/previewrenderer.h
+    src/presentation/ocr/screenshotoriginalimagepreviewwindow.cpp)
 target_include_directories(snow_shot_original_image_preview PUBLIC include)
-target_link_libraries(snow_shot_original_image_preview PUBLIC Qt6::Widgets snow_canvas_image
-    PRIVATE adqt::dpi_window)
+target_link_libraries(snow_shot_original_image_preview PUBLIC snow_shot_pinned_surface)
 snow_shot_link_macos_window_platform(snow_shot_original_image_preview)
 if(WIN32)
     target_link_libraries(snow_shot_original_image_preview PRIVATE user32 gdi32)
@@ -13942,7 +13955,9 @@ endif()
 get_property(_snow_preview_consumers DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_snow_target IN LISTS _snow_preview_consumers)
     get_target_property(_snow_sources ${_snow_target} SOURCES)
-    if("${_snow_sources}" MATCHES "screenshot(recognitionwindow|canvasrenderer)\\.cpp")
+    if("src/presentation/ocr/screenshotrecognitionwindow.cpp" IN_LIST _snow_sources)
+        # Compile with the host's edition flags, including builds without LaTeX recognition.
+        target_sources(${_snow_target} PRIVATE src/presentation/ocr/recognitioncompanioncontroller.cpp)
         target_link_libraries(${_snow_target} PRIVATE snow_shot_original_image_preview)
     endif()
 endforeach()
@@ -13973,6 +13988,7 @@ if(SNOW_SHOT_BUILD_TESTS)
             LABELS "interactive;macos" RUN_SERIAL TRUE TIMEOUT 120)
     endif()
     if(WIN32)
+        target_link_libraries(snow-shot-original-image-preview-tests PRIVATE dwmapi)
         set(_preview_scales 1 1.25 1.5 1.75 2)
         set(_preview_factors 0.5 0.625 0.75 0.875 1)
         foreach(_preview_scale _preview_factor IN ZIP_LISTS _preview_scales _preview_factors)
@@ -14004,6 +14020,13 @@ if(SNOW_SHOT_BUILD_TESTS)
             -platform offscreen)
     add_test(NAME snow-shot-recognition-original-image-preview-window-tests
         COMMAND snow-shot-recognition-window-tests --preview-window-only -platform offscreen)
+    foreach(_preview_scale IN ITEMS 1 1.25 1.5 1.75 2)
+        add_test(NAME snow-shot-original-image-preview-pixels-${_preview_scale}-tests
+            COMMAND snow-shot-recognition-window-tests --preview-pixels-only -platform offscreen)
+        set_tests_properties(snow-shot-original-image-preview-pixels-${_preview_scale}-tests
+            PROPERTIES LABELS "unit" TIMEOUT 60 ENVIRONMENT "QT_SCALE_FACTOR=${_preview_scale}"
+            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    endforeach()
     add_test(NAME snow-shot-pinned-original-image-preview-tests
         COMMAND snow-shot-pinned-window-tests --original-image-preview-only -platform offscreen)
     add_test(NAME snow-shot-original-image-preview-settings-tests
@@ -14037,7 +14060,10 @@ if(SNOW_SHOT_BUILD_BENCHMARKS)
         snow_shot_original_image_preview)
     snow_shot_import_offscreen_platform(snow-shot-original-image-preview-performance-benchmark)
     add_test(NAME snow-shot-original-image-preview-performance-benchmark
-        COMMAND snow-shot-original-image-preview-performance-benchmark -platform offscreen)
+        COMMAND snow-shot-original-image-preview-performance-benchmark
+            -platform offscreen:configfile=original_image_preview_mixed_dpi_screens.json)
+    set_tests_properties(snow-shot-original-image-preview-performance-benchmark PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     set_tests_properties(snow-shot-original-image-preview-performance-benchmark PROPERTIES
         LABELS "benchmark" TIMEOUT 120
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

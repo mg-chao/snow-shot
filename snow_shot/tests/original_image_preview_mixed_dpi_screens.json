@@ -15,6 +15,14 @@
       "width": 3840,
       "height": 2400,
       "dpr": 1
+    },
+    {
+      "name": "secondary",
+      "x": 5760,
+      "y": 0,
+      "width": 3840,
+      "height": 2400,
+      "dpr": 1
     }
   ],
   "windowFrameMargins": false,

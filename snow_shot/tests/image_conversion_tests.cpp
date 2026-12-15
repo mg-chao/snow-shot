@@ -1709,15 +1709,18 @@ void conversionClipboardPreservesFormats() {
     require(copy.isAccepted() && captureCopies == 0,
             "HTML preview keyboard Copy stays local to recognition");
     requireSelectedHtml();
+    bool contextCopyTriggered = false;
     QTimer::singleShot(0, view, [&] {
         auto* menu = view->findChild<adqt::widgets::AdContextMenu*>(
             QStringLiteral("screenshotImageConversionContextMenu"));
         require(menu && !menu->actions().isEmpty(), "HTML preview exposes context Copy");
         menu->actions().first()->trigger();
+        contextCopyTriggered = true;
         menu->close();
     });
     QApplication::clipboard()->setText(QStringLiteral("context sentinel"));
     browser->customContextMenuRequested(browser->viewport()->rect().center());
+    until([&] { return contextCopyTriggered; }, "HTML context Copy action did not run");
     requireSelectedHtml();
     browser->selectAll();
     require(view->copyToClipboard() &&
@@ -2803,8 +2806,10 @@ void latexKeyboardHistoryRoutesToSession() {
     QContextMenuEvent context(QContextMenuEvent::Mouse, menuPosition,
                               editor->viewport()->mapToGlobal(menuPosition));
     QApplication::sendEvent(editor->viewport(), &context);
-    require(contextCopyTriggered && context.isAccepted() &&
-                QApplication::clipboard()->text() == selectedSource && copyCallbacks == 0,
+    // AdContextMenu::popupAt returns before the queued action runs.
+    until([&] { return contextCopyTriggered; }, "LaTeX context Copy action did not run");
+    require(context.isAccepted() && QApplication::clipboard()->text() == selectedSource &&
+                copyCallbacks == 0,
             "LaTeX context Copy preserves the selected source without finishing capture");
     window.activateWindow();
     editor->setFocus();
