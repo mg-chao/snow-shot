@@ -6,6 +6,7 @@
 #include <QRectF>
 #include <QtGlobal>
 
+#include <cmath>
 #include <optional>
 
 enum class ScreenshotSelectionDragMode : int {
@@ -40,7 +41,13 @@ enum class ScreenshotSelectionDragMode : int {
 // selection past the canvas.
 [[nodiscard]] QRectF marqueeScreenshotSelectionRect(const QPointF& start, const QPointF& end);
 
-[[nodiscard]] QRect screenshotPixelRectForSelection(const QRectF& selection);
+// Include every pixel touched by the half-open selection.
+[[nodiscard]] inline QRect screenshotPixelRectForSelection(const QRectF& selection) {
+    const auto rect = selection.normalized();
+    if (!rect.isValid() || !std::isfinite(rect.right()) || !std::isfinite(rect.bottom()))
+        return {};
+    return rect.toAlignedRect();
+}
 
 [[nodiscard]] ScreenshotSelectionDragMode
 screenshotSelectionDragModeForPoint(const QRectF& selection, const QPointF& point, bool borderOnly,

@@ -8,6 +8,7 @@
 #include "snow_shot/presentation/screenshotocrtextlayer.h"
 #include "snow_shot/presentation/screenshotocrtextlayout.h"
 #include "snow_shot/presentation/screenshotselectionbackground.h"
+#include "snow_shot/presentation/screenshotselectiongeometry.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 
 #include "snow_draw_qt/snow_canvas_widget.h"
@@ -4201,9 +4202,16 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
     if (m_renderMode == RenderMode::ScrollingCapture) {
         if (!m_maskVisible)
             return;
+        const QRectF capture = screenshotPixelRectForSelection(m_scrollingViewport);
+        QRectF opening = context.canvasToViewTransform.mapRect(capture);
+        const auto device = painter.deviceTransform();
+        // When camera zoom cancels the device scale, rounding again could add a pixel.
+        if ((context.canvasToViewTransform * device).isScaling()) {
+            const QRectF pixels = screenshotPixelRectForSelection(device.mapRect(opening));
+            opening = device.inverted().mapRect(pixels);
+        }
         const QRectF viewport(context.viewportRect);
-        const QRectF area =
-            context.canvasToViewTransform.mapRect(m_scrollingViewport).intersected(viewport);
+        const QRectF area = opening.intersected(viewport);
         if (area.isEmpty()) {
             painter.fillRect(viewport, m_maskColor);
         } else if (!paintPixelAlignedRectangularMask(painter, viewport, area, m_maskColor)) {
