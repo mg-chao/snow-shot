@@ -46,8 +46,9 @@ RadialMenuPopup::RadialMenuPopup()
 
 void RadialMenuPopup::openAt(QPointF pointer, QScreen& screen,
                              const storage::RadialMenuLayout& tools, int delaySeconds,
-                             bool nativeDrag) {
+                             bool nativeDrag, const QString& buttonSize) {
     m_anchor = pointer;
+    m_buttonSize = buttonSize;
     m_moved = false;
     m_nativeDrag = nativeDrag;
     m_pressed = m_hovered = radial::outside;
@@ -91,13 +92,14 @@ void RadialMenuPopup::dismiss() {
 void RadialMenuPopup::place() {
     if (!m_screen)
         return;
-    const auto bounds = radial::Layout::placement(
-        m_anchor, m_screen->availableGeometry(),
-        qRound(radial::preferredDiameter * std::max(1.0, m_theme.metricAlias.fontSize / 14.0)));
+    const auto preferred = radial::Layout::preferred(m_buttonSize, m_theme.metricAlias.fontSize);
+    const auto bounds =
+        radial::Layout::placement(m_anchor, m_screen->availableGeometry(), preferred.diameter());
     if (bounds.isEmpty())
         return;
-    if (size() != bounds.size() || m_layout.radius == 0) {
-        m_layout.radius = std::max(0.0, bounds.width() * 0.5 - 1);
+    const qreal outerRadius = std::min(preferred.radius, std::max(0.0, bounds.width() * 0.5 - 1));
+    if (size() != bounds.size() || m_layout.radius != outerRadius) {
+        m_layout.radius = outerRadius;
         invalidate();
         setGeometry(bounds);
     } else {

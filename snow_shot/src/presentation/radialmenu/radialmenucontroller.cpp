@@ -103,10 +103,11 @@ void RadialMenuController::begin(Mode mode, QPointF position, QScreen* screen) {
     }
     m_mode = mode;
     m_screen = screen;
-    m_tools = storage::RadialMenuSettings().layout();
-    m_popup->openAt(position, *screen,
-                    availableTools(configuration.value(kTranslationPageEnabled).toBool()),
-                    storage::ScreenshotSettings().delaySeconds(), mode == Mode::Drag);
+    const storage::RadialMenuSettings preferences;
+    m_tools = preferences.layout();
+    m_popup->openAt(
+        position, *screen, availableTools(configuration.value(kTranslationPageEnabled).toBool()),
+        storage::ScreenshotSettings().delaySeconds(), mode == Mode::Drag, preferences.buttonSize());
 }
 
 void RadialMenuController::openPicker() {

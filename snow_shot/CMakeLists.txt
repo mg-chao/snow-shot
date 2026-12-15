@@ -4252,6 +4252,10 @@ if(SNOW_SHOT_BUILD_TESTS)
     set_tests_properties(snow-shot-radial-menu-tests PROPERTIES
         LABELS unit ENVIRONMENT "${_SNOW_SHOT_OFFSCREEN_QPA_ENVIRONMENT}"
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+    if(WIN32)
+        set_property(TEST snow-shot-radial-menu-tests snow-shot-wheel-menu-settings-tests
+            APPEND PROPERTY ENVIRONMENT "QT_QPA_FONTDIR=$ENV{SystemRoot}/Fonts")
+    endif()
     if(APPLE OR WIN32)
         add_test(NAME snow-shot-radial-menu-native-tests COMMAND snow-shot-radial-menu-tests --native)
         set_tests_properties(snow-shot-radial-menu-native-tests PROPERTIES LABELS interactive RUN_SERIAL TRUE

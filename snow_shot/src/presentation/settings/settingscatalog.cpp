@@ -5291,7 +5291,22 @@ constexpr CatalogItemFactory catalogPageDesktopToolsSectionFloatingToolbarItems[
     {floatingToolbarEditorItem},
 };
 
+SettingsItemDefinition radialMenuButtonSizeItem() {
+    return fixedSelectItem(
+        QStringLiteral("wheel-menu.button-size"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Button size"),
+        QT_TRANSLATE_NOOP("SettingsCatalog", "Choose the size of the wheel menu buttons and icons"),
+        storage::radialMenuButtonSizeKey(), SettingsSelectBinding::RadialMenuButtonSize,
+        {{QStringLiteral("small"),
+          {"RadialMenuEditor", QT_TRANSLATE_NOOP("RadialMenuEditor", "Small")}},
+         {QStringLiteral("medium"),
+          {"RadialMenuEditor", QT_TRANSLATE_NOOP("RadialMenuEditor", "Medium")}},
+         {QStringLiteral("large"),
+          {"RadialMenuEditor", QT_TRANSLATE_NOOP("RadialMenuEditor", "Large")}}});
+}
+
 constexpr CatalogItemFactory catalogPageDesktopToolsSectionRadialMenuItems[] = {
+    {radialMenuButtonSizeItem},
     {radialMenuEditorItem},
 };
 
@@ -6739,6 +6754,9 @@ QStringList SettingsCatalog::validationErrors() const {
                         break;
                     case SettingsSelectBinding::FloatingToolbarDropBehavior:
                         expectedKey = QStringLiteral("floating_toolbar/drop_behavior");
+                        break;
+                    case SettingsSelectBinding::RadialMenuButtonSize:
+                        expectedKey = storage::radialMenuButtonSizeKey();
                         break;
                     case SettingsSelectBinding::PinTextSelectionOnRecognitionResults:
                         expectedKey =

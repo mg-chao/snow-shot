@@ -123,8 +123,9 @@ void publicMetadataMatchesOriginal(const QJsonArray& metadata,
             continue;
         }
 #endif
-        if (includeEntry(key) && !historyViewModeKeys().contains(key) &&
-            !selectionOffsetKeys().contains(key) && !key.startsWith(u"silent_execution/"))
+        if (includeEntry(key) && key != snow_shot::storage::radialMenuButtonSizeKey() &&
+            !historyViewModeKeys().contains(key) && !selectionOffsetKeys().contains(key) &&
+            !key.startsWith(u"silent_execution/"))
             actual.append(entry);
     }
     QFile file(QString::fromUtf8(SNOW_SCHEMA_BASELINE_JSON));
@@ -604,6 +605,15 @@ void desktopToolLayouts() {
         require(floatingIds.contains(legacy) == snow_shot::app::editionActionToolAvailable(legacy),
                 "each existing toolbar-only action keeps its edition support");
     }
+
+    const auto sizeKey = radialMenuButtonSizeKey();
+    require(ConfigurationSchema::defaultValue(sizeKey) == QStringLiteral("medium") &&
+                ConfigurationSchema::normalize(sizeKey, QStringLiteral("small")).valid &&
+                ConfigurationSchema::normalize(sizeKey, QStringLiteral("medium")).valid &&
+                ConfigurationSchema::normalize(sizeKey, QStringLiteral("large")).valid &&
+                !ConfigurationSchema::normalize(sizeKey, QStringLiteral("unknown")).valid &&
+                !ConfigurationSchema::normalize(sizeKey, 1).valid,
+            "wheel buttons default to medium and accept only the three named sizes");
 
     const auto key = radialMenuLayoutKey();
     const auto defaults = ConfigurationSchema::defaultValue(key).toArray();

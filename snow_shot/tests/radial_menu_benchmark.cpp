@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     popup.installEventFilter(&paints);
     popup.openAt(center, *screen, tools, 3, false);
     const double cold = timeThroughPaint();
-    const radial::Layout layout{popup.width() * 0.5 - 1};
+    const auto layout = radial::Layout::preferred(u"medium");
     std::array<double, 200> warm{}, hover{}, ringSwitch{};
     for (std::size_t i = 0; i < warm.size(); ++i) {
         popup.dismiss();

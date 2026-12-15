@@ -1490,6 +1490,18 @@
             <translation>輪盤選單的隱藏工具</translation>
         </message>
         <message>
+            <source>Large</source>
+            <translation>大</translation>
+        </message>
+        <message>
+            <source>Medium</source>
+            <translation>中</translation>
+        </message>
+        <message>
+            <source>Small</source>
+            <translation>小</translation>
+        </message>
+        <message>
             <source>Wheel menu preview</source>
             <translation>輪盤選單預覽</translation>
         </message>
@@ -2265,6 +2277,10 @@
             <translation>畫筆馬賽克</translation>
         </message>
         <message>
+            <source>Button size</source>
+            <translation>按鈕大小</translation>
+        </message>
+        <message>
             <source>Cancel</source>
             <translation>取消</translation>
         </message>
@@ -2487,6 +2503,10 @@
         <message>
             <source>Choose the size of the screenshot, pinned, and recording toolbars</source>
             <translation>選擇截圖、固定到螢幕與螢幕錄製工具列大小</translation>
+        </message>
+        <message>
+            <source>Choose the size of the wheel menu buttons and icons</source>
+            <translation>選擇輪盤選單中按鈕和圖示的大小</translation>
         </message>
         <message>
             <source>Choose the source language or detect it automatically</source>

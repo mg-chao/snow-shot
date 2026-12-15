@@ -91,8 +91,41 @@ void click(RadialMenuPopup& wheel, QPointF local) {
 }
 
 void geometry() {
+    const auto medium = radial::Layout::preferred(u"medium");
+    constexpr qreal originalDepth = 127.0 / 3;
+    require(qFuzzyCompare(medium.hub(), originalDepth) &&
+                qFuzzyCompare(medium.ringDepth(), originalDepth * 1.2),
+            "medium preserves the original cancel radius and enlarges both rings by 20%");
+    require(qFuzzyCompare(radial::Layout::preferred(u"medium", 28).hub(), 255.0 / 3),
+            "font scaling preserves the original cancel size at a larger font");
+    const auto checkSize = [&](QStringView name, qreal scale, int diameter, int iconSize,
+                               int cancelIconSize) {
+        const auto layout = radial::Layout::preferred(name);
+        require(
+            layout.diameter() == diameter && qFuzzyCompare(layout.hub(), medium.hub() * scale) &&
+                qFuzzyCompare(layout.ringBoundary(1) - layout.hub(), medium.ringDepth() * scale) &&
+                qFuzzyCompare(layout.radius - layout.ringBoundary(1), medium.ringDepth() * scale),
+            "each size scales the hub and both rings before rounding the window");
+        require(layout.hit(layout.polar(layout.hub() - 0.01, 0)) == radial::cancel &&
+                    layout.hit(layout.polar(layout.hub() + 0.01, 0)) == 0 &&
+                    layout.hit(layout.polar(layout.ringBoundary(1) - 0.01, 0)) == 0 &&
+                    layout.hit(layout.polar(layout.ringBoundary(1) + 0.01, 0)) == 8 &&
+                    layout.hit(layout.polar(layout.radius + 0.01, 0)) == radial::outside,
+                "each size has matching cancel, inner, outer and outside hit boundaries");
+        radial::Renderer renderer;
+        renderer.prepare(layout, storage::defaultRadialMenuLayout(),
+                         styles::ThemeManager::instance().themeColorScheme(), QApplication::font(),
+                         1.0, 0);
+        require(renderer.icon(0).width() == iconSize && renderer.icon(8).width() == iconSize &&
+                    renderer.icon(radial::cancel).width() == cancelIconSize,
+                "tool and cancel icons each scale with their own button");
+    };
+    checkSize(u"small", 0.75, 218, 18, 10);
+    checkSize(u"medium", 1.0, 290, 24, 13);
+    checkSize(u"large", 1.25, 362, 30, 16);
+
     for (const bool showOuter : {false, true}) {
-        const radial::Layout layout{127, showOuter};
+        const radial::Layout layout{medium.radius, showOuter};
         require(layout.ringCount() == (showOuter ? 2 : 1), "show up to two rings");
         for (int ring = 0; ring < layout.ringCount(); ++ring) {
             const qreal mid = (layout.ringBoundary(ring) + layout.ringBoundary(ring + 1)) * 0.5;
@@ -108,23 +141,13 @@ void geometry() {
             }
         }
     }
-    const radial::Layout layout{127};
-    require(qFuzzyCompare(layout.ringBoundary(1) - layout.hub(), layout.hub()) &&
-                qFuzzyCompare(layout.radius - layout.ringBoundary(1), layout.hub()),
-            "each of the two rings is as deep as the cancel radius");
-    require(layout.hit(layout.center()) == radial::cancel &&
-                layout.hit(layout.polar(layout.hub() + 0.01, 0)) == 0 &&
-                layout.hit(layout.polar(layout.ringBoundary(1) - 0.01, 0)) == 0 &&
-                layout.hit(layout.polar(layout.ringBoundary(1) + 0.01, 0)) == 8 &&
-                layout.hit(layout.polar(layout.radius + 0.01, 0)) == radial::outside,
-            "radial boundaries");
-    const radial::Layout innerOnly{127, false};
-    require(radial::capacity == 16 && innerOnly.itemCenter(0) == layout.itemCenter(0) &&
-                innerOnly.hit(layout.itemCenter(8)) == radial::outside,
+    const radial::Layout innerOnly{medium.radius, false};
+    require(radial::capacity == 16 && innerOnly.itemCenter(0) == medium.itemCenter(0) &&
+                innerOnly.hit(medium.itemCenter(8)) == radial::outside,
             "hiding the outer ring preserves inner geometry and excludes outer sectors");
 
     const QRect work(-1800, -420, 1100, 770);
-    constexpr int size = radial::preferredDiameter;
+    const int size = radial::Layout::preferred(u"large").diameter();
     for (const auto& point :
          {work.topLeft(), work.topRight(), work.bottomLeft(), work.bottomRight(), work.center()})
         require(work.contains(radial::Layout::placement(point, work, size)),
@@ -141,8 +164,8 @@ void captions() {
     QFont preferred;
     preferred.setPixelSize(14);
     preferred.setWeight(QFont::Medium);
-    const radial::Layout layout{127};
-    const qreal icon = 15, gap = 3;
+    const auto layout = radial::Layout::preferred(u"small");
+    const qreal icon = 10, gap = 2;
     const auto bounds = layout.hubContentBounds(icon, gap);
     const QSizeF space(bounds.width(), bounds.height() - icon - gap);
     const auto insideHub = [&](QPointF point) {
@@ -213,7 +236,7 @@ void interactions() {
     auto* wheel = popup();
     require(wheel && wheel->isVisible() && wheel->highlighted() == radial::outside,
             "opens neutral");
-    const radial::Layout layout{wheel->width() * 0.5 - 1};
+    const auto layout = radial::Layout::preferred(u"medium");
     click(*wheel, {0, 0});
     require(wheel->isVisible() && actions.isEmpty(), "outside click keeps the menu open");
     click(*wheel, layout.center());
@@ -351,7 +374,7 @@ void interactions() {
             "release supersedes the last hover and duplicate finish");
     drag(Kind::Begin, 3, pointer);
     drag(Kind::Update, 3, at(180));
-    drag(Kind::Finish, 3, pointer);
+    drag(Kind::Finish, 3, wheel->mapToGlobal(layout.center()));
     require(actions.size() == 4 && !wheel->isVisible(), "drag back to center cancels");
     drag(Kind::Begin, 4, pointer);
     drag(Kind::Cancel, 4, at(180));
@@ -429,6 +452,19 @@ void interactions() {
 #endif
     require(preferences.setLayout(storage::defaultRadialMenuLayout()),
             "restore the default wheel layout");
+    for (const auto& name :
+         {QStringLiteral("small"), QStringLiteral("large"), QStringLiteral("medium")}) {
+        require(preferences.setButtonSize(name), "save a wheel button size");
+        const auto resized = radial::Layout::preferred(name);
+        controller.openPicker();
+        require(wheel->width() == resized.diameter(), "the next picker uses the saved size");
+        wheel->trackPointer(wheel->mapToGlobal(resized.polar(resized.hub() + 1, 0)));
+        require(wheel->highlighted() == 0, "the resized tool is selectable next to Cancel");
+        const auto actionCount = actions.size();
+        click(*wheel, resized.polar(resized.hub() - 1, 0));
+        require(!wheel->isVisible() && actions.size() == actionCount,
+                "the resized cancel button closes the picker without invoking a tool");
+    }
 }
 
 void requireSmoothRim(RadialMenuPopup& wheel, const radial::Layout& layout, const QImage& painted) {
@@ -511,8 +547,9 @@ void borderCoverage() {
 
     for (const qreal dpr : {1.0, 1.5, 2.0}) {
         for (bool showOuter : {false, true}) {
-            constexpr int size = radial::preferredDiameter;
-            const radial::Layout layout{size * 0.5 - 1, showOuter};
+            auto layout = radial::Layout::preferred(u"medium");
+            layout.outerRingVisible = showOuter;
+            const int size = layout.diameter();
             radial::Renderer renderer;
             renderer.prepare(layout, {}, theme, QApplication::font(), dpr, 0);
             const auto frame = [&](radial::Highlight highlight) {
@@ -560,9 +597,8 @@ void appearance() {
     for (auto mode : {styles::ThemeMode::Light, styles::ThemeMode::Dark}) {
         theme.setThemeMode(mode);
         wheel.openAt(pos, *screen, storage::defaultRadialMenuLayout(), 7, false);
-        require(wheel.size() == QSize(256, 256),
-                "use a compact logical diameter at the default text size");
-        const radial::Layout layout{wheel.width() * 0.5 - 1};
+        require(wheel.size() == QSize(290, 290), "use medium at the default text size");
+        const auto layout = radial::Layout::preferred(u"medium");
         const auto neutral = wheel.grab().toImage();
         requireSmoothRim(wheel, layout, neutral);
         const auto sample = [](const QImage& frame, QPointF point) {
@@ -583,7 +619,7 @@ void appearance() {
                 "hovering the inner ring dims the complete outer ring and keeps the hub opaque");
         const qreal dpr = neutral.devicePixelRatio();
         const QPoint iconCenter = (layout.itemCenter(8) * dpr).toPoint();
-        const int extent = qRound(10 * dpr);
+        const int extent = qRound(12 * dpr);
         for (int y = -extent; y <= extent; ++y)
             for (int x = -extent; x <= extent; ++x) {
                 const auto pixel = iconCenter + QPoint(x, y);
@@ -627,7 +663,7 @@ void appearance() {
         QApplication::processEvents();
         wheel.openAt(pos, *screen, storage::defaultRadialMenuLayout(), 7, false);
         static_cast<void>(wheel.grab());
-        const radial::Layout layout{wheel.width() * 0.5 - 1};
+        const auto layout = radial::Layout::preferred(u"medium");
         wheel.trackPointer(wheel.mapToGlobal(layout.polar(layout.radius * 0.6, 225)));
         const QString name = QCoreApplication::translate("SettingsCatalog", "Wheel menu");
         require(wheel.accessibleName() == name &&
@@ -679,7 +715,8 @@ void nativeAlwaysOnTopSelection() {
             controller.openPicker();
             auto* wheel = popup();
             require(wheel && wheel->isVisible(), "open the wheel above the Windows test window");
-            const radial::Layout geometry{wheel->width() * 0.5 - 1, false};
+            auto geometry = radial::Layout::preferred(u"medium");
+            geometry.outerRingVisible = false;
             const QPointF clickPosition = geometry.itemCenter(0);
             const WId wheelId = wheel->internalWinId();
             POINT native{qRound(clickPosition.x() * wheel->devicePixelRatioF()),
@@ -744,7 +781,7 @@ void nativeSurfaces() {
         Q_UNUSED(recording);
 #endif
         menu.openAt(center, *screen, storage::defaultRadialMenuLayout(), 3, false);
-        const radial::Layout layout{menu.width() * 0.5 - 1};
+        const auto layout = radial::Layout::preferred(u"medium");
         const auto corner = menu.mapToGlobal(QPoint(4, 4));
         const auto inner = menu.mapToGlobal(QPoint(menu.width() / 2, menu.height() / 5));
         QElapsedTimer waiting;

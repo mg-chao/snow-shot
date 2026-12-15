@@ -128,10 +128,9 @@ bool Renderer::prepare(const Layout& layout, const storage::RadialMenuLayout& to
     QPainterPath hub;
     hub.addEllipse(layout.circle(layout.hub()));
     m_highlightedHub = rasterizeBorders(dpr, sharedBorders(layout, cancel), hub);
-    const auto radius = layout.radius;
     QFont preferred = font;
     preferred.setPixelSize(
-        std::max(1, std::min(theme.metricAlias.fontSize, qRound(radius * 0.12))));
+        std::max(1, std::min(theme.metricAlias.fontSize, qRound(layout.hub() * 0.36))));
     preferred.setWeight(QFont::Medium);
     const int closeSize = std::max(1, qRound(layout.hub() * 0.30));
     m_closeIcon =
@@ -146,8 +145,8 @@ bool Renderer::prepare(const Layout& layout, const storage::RadialMenuLayout& to
         QCoreApplication::translate("snow_shot::presentation::RadialMenuPopup", "Cancel"),
         preferred, captionBounds);
 
-    const int extent = std::max(1, qRound(radius * 0.16));
-    const int physicalSize = qCeil(2 * (radius + 1) * dpr);
+    const int extent = std::max(1, qRound(layout.ringDepth() * 0.48));
+    const int physicalSize = qCeil(layout.diameter() * dpr);
     for (int ring = 0; ring < layout.ringCount(); ++ring) {
         auto& layer = m_rings[static_cast<std::size_t>(ring)];
         const auto localBorders = ringBorders(layout, ring);
@@ -207,6 +206,8 @@ QString Renderer::caption(int slot) const {
 }
 
 const QPixmap& Renderer::icon(int slot) const {
+    if (slot == cancel)
+        return m_closeIcon;
     return m_items.at(static_cast<std::size_t>(slot)).icon;
 }
 
