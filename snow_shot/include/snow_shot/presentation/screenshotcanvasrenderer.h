@@ -282,10 +282,8 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
         bool valid = false;
         QTransform canvasToViewTransform;
         QRect viewportRect;
-        int cornerRadius = 0;
         int borderCornerRadius = 0;
         QRectF effectiveRect;
-        QRectF outlineRect;
         bool rectangular = false;
         QPainterPath effectivePath;
         QPainterPath outlinePath;
@@ -342,8 +340,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void paintBackground(QPainter& painter, const SnowCanvasRenderContext& context,
                          bool originalOnly);
     [[nodiscard]] QRectF pinnedViewportForContext(const SnowCanvasRenderContext& context) const;
-    SelectionViewGeometry& selectionViewGeometry(const SnowCanvasRenderContext& context,
-                                                 int cornerRadius, int borderCornerRadius);
+    SelectionViewGeometry& selectionViewGeometry(const SnowCanvasRenderContext& context);
     [[nodiscard]] ScreenshotOcrTextLayer* ensureOcrTextLayer();
     // Keep offscreen pixels until the canvas has accounted for sampling dependencies.
     [[nodiscard]] QRegion canvasImageDamageRegion(const QRectF& canvasRect) const;

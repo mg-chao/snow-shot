@@ -1185,35 +1185,6 @@ std::size_t regionPixelCount(const QRegion& region) {
 }
 #endif
 
-QPainterPath selectionShapePath(const QRectF& selection, int cornerRadius,
-                                const QTransform& canvasToViewTransform, qreal inset = 0.0) {
-    QRectF viewRect = canvasToViewTransform.mapRect(selection.normalized());
-    viewRect.adjust(inset, inset, -inset, -inset);
-
-    QPainterPath path;
-    if (!viewRect.isValid() || viewRect.isEmpty()) {
-        return path;
-    }
-
-    const qreal canvasRadius = std::min<qreal>(
-        std::max(0, cornerRadius), std::min(selection.width(), selection.height()) / 2.0);
-    if (canvasRadius <= 0.0) {
-        path.addRect(viewRect);
-        return path;
-    }
-
-    const qreal horizontalScale =
-        std::hypot(canvasToViewTransform.m11(), canvasToViewTransform.m12());
-    const qreal verticalScale =
-        std::hypot(canvasToViewTransform.m21(), canvasToViewTransform.m22());
-    const qreal horizontalRadius =
-        std::clamp(canvasRadius * horizontalScale - inset, 0.0, viewRect.width() / 2.0);
-    const qreal verticalRadius =
-        std::clamp(canvasRadius * verticalScale - inset, 0.0, viewRect.height() / 2.0);
-    path.addRoundedRect(viewRect, horizontalRadius, verticalRadius, Qt::AbsoluteSize);
-    return path;
-}
-
 bool rectFCovers(const QRectF& outer, const QRect& inner) {
     if (!inner.isValid() || inner.isEmpty() || !outer.isValid() || outer.isEmpty()) {
         return false;
@@ -3584,8 +3555,7 @@ void ScreenshotCanvasRenderer::renderBeforeCanvas(QPainter& painter,
         return;
     if (m_renderMode == RenderMode::Standard && m_selectionState.region &&
         m_selectionState.showsEffectsPreview()) {
-        selectionViewGeometry(context, m_selectionState.cornerRadius,
-                              m_ocrPresentation == nullptr ? m_selectionState.cornerRadius : 0);
+        selectionViewGeometry(context);
         paintSelectionPreview(painter, context);
     }
 }
@@ -4078,60 +4048,59 @@ void ScreenshotCanvasRenderer::paintBackground(QPainter& painter,
 }
 
 ScreenshotCanvasRenderer::SelectionViewGeometry&
-ScreenshotCanvasRenderer::selectionViewGeometry(const SnowCanvasRenderContext& context,
-                                                int cornerRadius, int borderCornerRadius) {
+ScreenshotCanvasRenderer::selectionViewGeometry(const SnowCanvasRenderContext& context) {
+    const auto& state = m_selectionState;
+    const auto& transform = context.canvasToViewTransform;
+    const int borderCornerRadius = m_ocrPresentation ? 0 : state.cornerRadius;
     auto& geometry = m_selectionViewGeometry;
-    if (geometry.valid && geometry.canvasToViewTransform == context.canvasToViewTransform &&
-        geometry.viewportRect == context.viewportRect && geometry.cornerRadius == cornerRadius &&
+    if (geometry.valid && geometry.canvasToViewTransform == transform &&
+        geometry.viewportRect == context.viewportRect &&
         geometry.borderCornerRadius == borderCornerRadius) {
         return geometry;
     }
 
-    const bool shaped = m_selectionState.region.has_value();
     geometry = {};
 #if defined(SNOW_SHOT_BENCH_INTERNALS)
     ++g_selectionGeometryBuilds;
 #endif
-    geometry.canvasToViewTransform = context.canvasToViewTransform;
+    geometry.canvasToViewTransform = transform;
     geometry.viewportRect = context.viewportRect;
-    geometry.cornerRadius = cornerRadius;
     geometry.borderCornerRadius = borderCornerRadius;
-    geometry.rectangular = !shaped && m_selectionState.draftPath.isEmpty() && cornerRadius == 0 &&
-                           borderCornerRadius == 0;
-    geometry.effectiveRect = context.canvasToViewTransform.mapRect(m_selectionState.bounds);
-    geometry.outlineRect = geometry.effectiveRect.adjusted(0.5, 0.5, -0.5, -0.5);
-    geometry.effectivePath = geometry.rectangular ? QPainterPath{}
-                             : shaped ? context.canvasToViewTransform.map(screenshotRegionPath(
-                                            *m_selectionState.region, cornerRadius))
-                                      : selectionShapePath(m_selectionState.bounds, cornerRadius,
-                                                           context.canvasToViewTransform);
-    geometry.outlinePath =
-        geometry.rectangular ? QPainterPath{}
-        : shaped
-            ? context.canvasToViewTransform.map(screenshotRegionPath(
-                  m_selectionState.confirmedRegion.isEmpty() ? *m_selectionState.region
-                                                             : m_selectionState.confirmedRegion,
-                  borderCornerRadius))
-            : selectionShapePath(m_selectionState.bounds, borderCornerRadius,
-                                 context.canvasToViewTransform, 0.5);
-    geometry.draftPath = context.canvasToViewTransform.map(m_selectionState.draftPath);
-    geometry.maskPath = {};
-    if (!geometry.rectangular && geometry.effectivePath.fillRule() == Qt::OddEvenFill) {
+    geometry.rectangular = !state.region && state.draftPath.isEmpty() && state.cornerRadius == 0;
+    geometry.effectiveRect = transform.mapRect(state.bounds);
+    geometry.valid = true;
+    if (geometry.rectangular)
+        return geometry;
+
+    geometry.draftPath = transform.map(state.draftPath);
+    geometry.effectivePath =
+        transform.map(state.region ? screenshotRegionPath(*state.region, state.cornerRadius)
+                                   : screenshotSelectionPath(state.bounds, {}, state.cornerRadius));
+
+    // The stroke follows the mask opening except for pending region edits and square OCR outlines.
+    const bool matchesConfirmed = state.region && *state.region == state.confirmedRegion;
+    const bool pendingEdit = state.region && !matchesConfirmed && !state.confirmedRegion.isEmpty();
+    if (!pendingEdit && borderCornerRadius == state.cornerRadius) {
+        geometry.outlinePath = geometry.effectivePath;
+    } else if (state.region) {
+        const auto& outline = pendingEdit ? state.confirmedRegion : *state.region;
+        geometry.outlinePath = transform.map(screenshotRegionPath(outline, borderCornerRadius));
+    } else {
+        geometry.outlinePath.addRect(geometry.effectiveRect);
+    }
+
+    if (geometry.effectivePath.fillRule() == Qt::OddEvenFill) {
         geometry.maskPath.setFillRule(Qt::OddEvenFill);
         geometry.maskPath.addRect(
             QRectF(context.viewportRect).united(geometry.effectivePath.boundingRect()));
-        if (m_selectionState.present)
+        if (state.present)
             geometry.maskPath.addPath(geometry.effectivePath);
     }
-    // Cache the geometry decisions along with the paths. Cursor motion changes
-    // none of these inputs, including potentially large confirmed contours.
-    geometry.maskCacheEligible =
-        shaped && m_selectionState.present && !m_selectionState.stationaryRegions &&
-        m_selectionState.draftPath.isEmpty() && geometry.effectivePath.elementCount() > 32 &&
-        *m_selectionState.region == m_selectionState.confirmedRegion;
-    geometry.sharedDraftOutline = !m_selectionState.subtracting && !geometry.draftPath.isEmpty() &&
+    geometry.maskCacheEligible = matchesConfirmed && state.present && !state.stationaryRegions &&
+                                 state.draftPath.isEmpty() &&
+                                 geometry.effectivePath.elementCount() > 32;
+    geometry.sharedDraftOutline = !state.subtracting && !geometry.draftPath.isEmpty() &&
                                   geometry.draftPath == geometry.outlinePath;
-    geometry.valid = true;
     return geometry;
 }
 
@@ -4139,7 +4108,6 @@ void ScreenshotCanvasRenderer::paintSelectionPreview(QPainter& painter,
                                                      const SnowCanvasRenderContext& context) {
     const QRectF previewBounds =
         selectionPreviewBounds(m_selectionState, context.canvasToViewTransform);
-    const QRectF selectionView = context.canvasToViewTransform.mapRect(m_selectionState.bounds);
     painter.save();
     painter.setClipRect(previewBounds, Qt::IntersectClip);
     maskSelectionPreview(painter, context, previewBounds);
@@ -4160,13 +4128,9 @@ void ScreenshotCanvasRenderer::paintSelectionPreview(QPainter& painter,
                                       m_selectionState.effectColor, context.canvasToViewTransform,
                                       context.exposedRegion, m_selectionState.effectOffset);
     } else {
-        const qreal scale =
-            std::max<qreal>(1.0e-6, std::min(std::hypot(context.canvasToViewTransform.m11(),
-                                                        context.canvasToViewTransform.m12()),
-                                             std::hypot(context.canvasToViewTransform.m21(),
-                                                        context.canvasToViewTransform.m22())));
+        const qreal scale = viewScale(context.canvasToViewTransform);
         ScreenshotSelectionShadowRenderer::renderResultShadow(
-            painter, selectionView, m_selectionState.cornerRadius * scale,
+            painter, m_selectionViewGeometry.effectiveRect, m_selectionState.cornerRadius * scale,
             m_selectionState.effectWidth * scale, m_selectionState.effectColor,
             context.devicePixelRatio, QPointF(m_selectionState.effectOffset) * scale);
     }
@@ -4259,15 +4223,13 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
     }
 
     painter.save();
-    const int visibleCornerRadius =
-        m_renderMode == RenderMode::Standard ? m_selectionState.cornerRadius : 0;
-    const int selectionBorderCornerRadius = m_ocrPresentation == nullptr ? visibleCornerRadius : 0;
+    const int visibleCornerRadius = m_selectionState.cornerRadius;
     const bool shaped = m_selectionState.region.has_value();
-    auto& geometry =
-        selectionViewGeometry(context, visibleCornerRadius, selectionBorderCornerRadius);
+    auto& geometry = selectionViewGeometry(context);
+    const auto& selectionView = geometry.effectiveRect;
     const auto& effectivePath = geometry.effectivePath;
     const auto& outlinePath = geometry.outlinePath;
-    if (visibleCornerRadius > 0 || shaped || !m_selectionState.draftPath.isEmpty()) {
+    if (!geometry.rectangular) {
         painter.setRenderHint(QPainter::Antialiasing, true);
     }
 
@@ -4292,8 +4254,8 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
     if (m_maskVisible && !cachedMask) {
         const bool rectangularMask =
             geometry.rectangular && m_selectionState.present &&
-            paintPixelAlignedRectangularMask(painter, QRectF(context.viewportRect),
-                                             geometry.effectiveRect, m_maskColor);
+            paintPixelAlignedRectangularMask(painter, QRectF(context.viewportRect), selectionView,
+                                             m_maskColor);
         if (!rectangularMask && m_selectionState.present &&
             effectivePath.fillRule() == Qt::WindingFill) {
             ScreenshotResultCompositor::fillOutsideSelection(painter, context.viewportRect,
@@ -4303,7 +4265,7 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
                 geometry.maskPath.setFillRule(Qt::OddEvenFill);
                 geometry.maskPath.addRect(QRectF(context.viewportRect));
                 if (m_selectionState.present)
-                    geometry.maskPath.addRect(geometry.effectiveRect);
+                    geometry.maskPath.addRect(selectionView);
             }
             painter.fillPath(
                 m_selectionState.stationaryRegions
@@ -4343,8 +4305,6 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
     }
     const bool drawSelection = m_renderMode == RenderMode::Standard && m_selectionState.present;
     const QColor selectionAccent = m_selectionBorderColor;
-    const QRectF selectionView =
-        drawSelection ? context.canvasToViewTransform.mapRect(m_selectionState.bounds) : QRectF();
     if (drawSelection) {
         if (effectsPreview) {
             if (!shaped) {
@@ -4379,8 +4339,8 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
             // Cache in local physical-pixel coordinates. Integer-pixel moves
             // reuse the raster; fractional moves retain their exact sample phase.
             if (geometry.rectangular) {
-                if (geometry.outlineRect.isValid() && !geometry.outlineRect.isEmpty())
-                    painter.drawRect(geometry.outlineRect);
+                if (!selectionView.isEmpty())
+                    painter.drawRect(selectionView);
             } else if (!shaped || m_selectionState.stationaryRegions ||
                        (m_selectionState.confirmedRegion.isEmpty() && !sharedDraftOutline) ||
                        !m_outlineCache.draw(painter, outlinePath, selectionAccent, false,

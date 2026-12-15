@@ -1851,12 +1851,16 @@ void rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs() {
     renderer.setMaskColor(mask);
     renderer.setSelectionBorderColor(border);
     const QRect viewport(0, 0, 96, 72);
-    const std::array selections{QRectF(12, 10, 50, 40),
-                                QRectF(12.25, 10.5, 40.75, 24.5),
-                                QRectF(12.25, 10.75, 0.4, 0.5),
-                                QRectF(-10, 20, 40, 30),
-                                QRectF(viewport),
-                                QRectF{}};
+    const std::array selections{
+        std::pair{QRectF(12, 10, 50, 40), 0},
+        std::pair{QRectF(12.25, 10.5, 40.75, 24.5), 0},
+        std::pair{QRectF(12.25, 10.75, 0.4, 0.5), 0},
+        std::pair{QRectF(-10, 20, 40, 30), 0},
+        std::pair{QRectF(viewport), 0},
+        std::pair{QRectF{}, 0},
+        std::pair{QRectF(12.25, 10.5, 40.75, 24.5), 8},
+        std::pair{QRectF(12, 10, 50, 40), 60},
+    };
     const std::array exposures{QRegion(viewport),
                                QRegion(QRect(9, 7, 34, 29)) + QRect(55, 32, 20, 23)};
     const std::array transforms{QTransform{}, QTransform(1.25, 0, 0, 0.75, 3.5, 2.25)};
@@ -1866,10 +1870,20 @@ void rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs() {
     shearedPainter.translate(48, 36).shear(0.18, -0.11).translate(-48, -36);
     const std::array painterTransforms{QTransform{}, rotatedPainter, shearedPainter};
     for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
-        for (const auto& selection : selections) {
-            renderer.setSelection(selection, false);
-            for (const auto& exposure : exposures) {
-                for (const auto& transform : transforms) {
+        for (const auto& [selection, radius] : selections) {
+            renderer.setSelection(selection, false, radius);
+            QPainterPath boundary;
+            if (!selection.isEmpty()) {
+                const qreal r =
+                    std::min<qreal>(radius, std::min(selection.width(), selection.height()) / 2);
+                boundary.addRoundedRect(selection, r, r);
+            }
+            for (const auto& transform : transforms) {
+                const auto hole = transform.map(boundary);
+                QPainterPath exterior;
+                exterior.addRect(QRectF(viewport));
+                exterior.addPath(hole);
+                for (const auto& exposure : exposures) {
                     for (const auto& painterTransform : painterTransforms) {
                         for (const bool antialias : {false, true}) {
                             for (const bool borderVisible : {false, true}) {
@@ -1890,22 +1904,13 @@ void rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs() {
                                     painter.setRenderHint(QPainter::Antialiasing, antialias);
                                     painter.setClipRegion(exposure);
                                     if (reference) {
-                                        const QRectF hole =
-                                            transform.mapRect(selection.normalized());
-                                        QPainterPath path;
-                                        path.setFillRule(Qt::OddEvenFill);
-                                        path.addRect(QRectF(viewport));
-                                        if (!selection.isEmpty())
-                                            path.addRect(hole);
-                                        painter.fillPath(path, mask);
-                                        const QRectF outline = hole.adjusted(0.5, 0.5, -0.5, -0.5);
-                                        if (borderVisible && !selection.isEmpty() &&
-                                            outline.isValid() && !outline.isEmpty()) {
-                                            QPainterPath outlinePath;
-                                            outlinePath.addRect(outline);
+                                        if (radius > 0)
+                                            painter.setRenderHint(QPainter::Antialiasing);
+                                        painter.fillPath(exterior, mask);
+                                        if (borderVisible && !hole.isEmpty()) {
                                             painter.setPen(QPen(border, 2));
                                             painter.setBrush(Qt::NoBrush);
-                                            painter.drawPath(outlinePath);
+                                            painter.drawPath(hole);
                                         }
                                     } else {
                                         renderer.renderAfterCanvas(
@@ -1920,21 +1925,21 @@ void rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs() {
                                     std::cerr
                                         << "rectangle raster mismatch: DPR " << dpr << ", rect "
                                         << selection.x() << ',' << selection.y() << ' '
-                                        << selection.width() << 'x' << selection.height() << ", AA "
-                                        << antialias << ", border " << borderVisible
-                                        << ", transform " << transform.m11() << ','
-                                        << transform.m22() << ',' << transform.dx() << ','
-                                        << transform.dy() << ", painter transform "
-                                        << painterTransform.m11() << ',' << painterTransform.m12()
-                                        << ',' << painterTransform.m21() << ','
-                                        << painterTransform.m22() << ',' << painterTransform.dx()
-                                        << ',' << painterTransform.dy() << '\n';
+                                        << selection.width() << 'x' << selection.height()
+                                        << ", radius " << radius << ", AA " << antialias
+                                        << ", border " << borderVisible << ", transform "
+                                        << transform.m11() << ',' << transform.m22() << ','
+                                        << transform.dx() << ',' << transform.dy()
+                                        << ", painter transform " << painterTransform.m11() << ','
+                                        << painterTransform.m12() << ',' << painterTransform.m21()
+                                        << ',' << painterTransform.m22() << ','
+                                        << painterTransform.dx() << ',' << painterTransform.dy()
+                                        << '\n';
                                 }
                                 require(
                                     actual == expected,
-                                    "rectangular fast paths must preserve mask and border pixels "
-                                    "for fractional DPR, clipping, alpha, subpixel rectangles, "
-                                    "and non-axis painter transforms");
+                                    "the border must be centered on the mask opening for square "
+                                    "and rounded selections across scales and transforms");
                             }
                         }
                     }
@@ -11088,6 +11093,7 @@ int main(int argc, char** argv) {
             QStringLiteral("--rectangular-selection-rendering-only"))) {
         rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs();
         partialRoundedMaskMatchesFullViewportMaskAtFractionalDpr();
+        ocrPresentationSelectionBorderIgnoresRoundedCorners();
         return 0;
     }
     if (application.arguments().contains(QStringLiteral("--guide-rendering-only"))) {
