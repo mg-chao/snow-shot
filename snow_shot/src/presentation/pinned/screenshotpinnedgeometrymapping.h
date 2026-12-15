@@ -69,11 +69,15 @@ class ScreenshotPinnedGeometryMapping final {
         return logical;
     }
 
+    [[nodiscard]] static QSize coveringLogicalSize(const QSize& pixels, qreal dpr) {
+        return QSize(minimumCoveringLogicalExtent(pixels.width(), dpr),
+                     minimumCoveringLogicalExtent(pixels.height(), dpr));
+    }
+
     [[nodiscard]] QSize coveringLogicalSize() const {
         if (!isValid())
             return {};
-        return QSize(minimumCoveringLogicalExtent(m_client.width(), m_dpr),
-                     minimumCoveringLogicalExtent(m_client.height(), m_dpr));
+        return coveringLogicalSize(m_client.size(), m_dpr);
     }
 
     [[nodiscard]] double viewportZoom(const QSizeF& canvasSize) const {

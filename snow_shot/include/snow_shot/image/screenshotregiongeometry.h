@@ -84,6 +84,9 @@ class ScreenshotRegionGeometry {
     bool isEmpty() const {
         return custom() ? localPath().isEmpty() : m_rectangles.isEmpty();
     }
+    qsizetype operandCount() const {
+        return custom() ? m_vector->operands.size() : m_rectangles.rectCount();
+    }
     int rectCount() const {
         return custom() ? (isEmpty() ? 0 : 2) : m_rectangles.rectCount();
     }

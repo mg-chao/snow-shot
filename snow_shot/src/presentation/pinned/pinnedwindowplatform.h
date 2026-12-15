@@ -44,7 +44,7 @@ using PinnedPlacement = storage::PinnedWindowPlacement;
 
 class PinnedWindowPlatform : public QObject {
   public:
-    enum class Role { Image, Auxiliary };
+    enum class Role { Image, Auxiliary, Companion };
     enum class GeometryUpdate { PreserveContents, DiscardContents };
     explicit PinnedWindowPlatform(QWidget* window, Role role);
     ~PinnedWindowPlatform() override;
@@ -61,9 +61,6 @@ class PinnedWindowPlatform : public QObject {
         return false;
     }
     [[nodiscard]] virtual bool activate() = 0;
-    virtual bool handleNativeEvent(const QByteArray&, void*, qintptr*) {
-        return false;
-    }
     virtual void setResizeInteractionState(const bool*) {}
     virtual void setMoveKeyCombinations(const QList<QKeyCombination>&) {}
     virtual void setSystemMoveActive(bool) {}

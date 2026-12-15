@@ -18,7 +18,8 @@ Upload to Cloud, and AirDrop share the same image source within each window.
 - R4: The image source uses the same pixel dimensions across destinations. Screenshot standard
   composites use their configured HiDPI scale. Recognition snapshots omit selection, carets, toolbars,
   and drawing annotations.
-  Follow-up pins use the image at native resolution.
+  Follow-up pins use the image at native resolution. For recognition exports and translation
+  copies the pin uses the same rectangular pixels even when ordinary pins keep drawings editable.
   Clipboard, automatic saves after copying, capture history eligibility, and pin persistence retain
   their existing behavior.
 - R5: Rendering and encoding stay on export workers. Snapshots contain Qt value types with
@@ -41,10 +42,15 @@ rows retain their indentation, gaps, and shorter final row with bounded spacing 
 scaling. Overlapping rows or translations that cannot fit readably use ordinary paragraph layout.
 The canvas keeps selection and grapheme-safe hit testing; export renders without selection.
 
-The recognition session checks the shared setting and captures the attached view. Screenshot
-supplies the capture selection, Pinned supplies its transformed base and crop geometry, and Image
-Editing supplies the document base. The storage key stays stable so stored preferences continue to
-apply.
+The recognition session checks the shared setting and captures the attached view. Screenshot uses
+the full pixel bounds of the selection for recognition, translation copies and recognition image
+exports. Gaps between regions and rounded corners retain their source pixels. Leaving recognition
+restores the editable regions, corner radius and layout compaction for ordinary screenshots.
+A direct pin can inherit recognition results only if its unmasked selection matches the recognized
+rectangle in the same capture. Changing cursor visibility invalidates the cached source and
+returns an active recognition tool to Move.
+Pinned supplies its transformed base and crop geometry, and Image Editing supplies the document
+base. The storage key stays stable so stored preferences continue to apply.
 
 ## Focused verification
 
@@ -53,7 +59,7 @@ apply.
 | R1 | settings catalog order/default/binding; translation settings backend persistence and isolated reset |
 | R2–R3 | recognition session visibility; offscreen recognition window snapshot excludes editor/QR pages and owns copied values |
 | R2–R4 | offscreen pinned recognition save integration: enabled/disabled, OCR/translation/editor, Quick Save, both dialogs, dialog-time changes, zoom, rotated paragraph source regions |
-| R3–R5 | recognition image tests: native pixels, unchanged source buffers, displayed background crop, effects, mixed Unicode, paragraph/vertical/perspective text, independent worker equality, cancellation and invalid input |
+| R3–R5 | recognition image tests: native pixels, unchanged source buffers, displayed background crop, opacity, mixed Unicode, paragraph/vertical/perspective text, independent worker equality, cancellation and invalid input |
 | R4–R5 | `mergedParagraphUsesSourceRows`: row geometry, Unicode hit testing, selection, zoom, cache invalidation and fallback; `sourceRowsSurviveImageExportOnWorkers`: row occupancy, gaps, shorter final row, worker equality and overlap fallback; existing export artifact, Quick Save, and save-dialog regressions |
 | R2–R6 | Screenshot and Image Editing image output comparisons; pinned Print and AirDrop; document Quick Save during recognition; pinned missing-table and workbook saves |
 | R2–R4 | Batch and individual pinned saves agree with both recognition output settings. System Save freezes image pixels and history while the dialog runs. Follow-up pins from Print, AirDrop, and Upload retain native resolution for selections and scrolling captures. |

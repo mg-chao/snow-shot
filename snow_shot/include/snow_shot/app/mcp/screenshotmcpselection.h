@@ -137,19 +137,25 @@ inline bool applySelection(ScreenshotSelectionModel& model, const QRectF& canvas
                                                         : ScreenshotRegionType::Polyline;
         operand = ScreenshotRegionGeometry::fromPath(path, regionType);
     }
-    const auto current = model.selectionRegion();
-    if (operation != QStringLiteral("replace") &&
-        (current.toJson().value(QStringLiteral("operands")).toArray().size() >= 64 ||
-         current.toJson().value(QStringLiteral("rectangles")).toArray().size() >= 64))
-        return fail(QStringLiteral("operation"));
-    auto result = operation == QStringLiteral("add")        ? current.united(operand)
-                  : operation == QStringLiteral("subtract") ? current.subtracted(operand)
-                                                            : operand;
-    if (result.isEmpty() || result.boundingRect().width() < 1 || result.boundingRect().height() < 1)
+    auto candidate = model;
+    if (operation == QStringLiteral("replace")) {
+        candidate.setSelectionRegion(operand);
+    } else {
+        constexpr qsizetype maxOperands = 64;
+        const bool adding = operation == QStringLiteral("add");
+        if (model.selectionRegion().operandCount() >= maxOperands ||
+            (adding && model.createdRegionCount() >= maxOperands))
+            return fail(QStringLiteral("operation"));
+        using Operation = ScreenshotSelectionModel::RegionOperation;
+        candidate.beginRegionOperation(adding ? Operation::Add : Operation::Subtract);
+        candidate.setDraftRegion(operand);
+        candidate.commitRegionOperation();
+    }
+    if (!candidate.hasPixelSelection())
         return fail(QStringLiteral("bounds"));
-    model.setRegionType(regionType);
-    model.setSelectionRegion(result);
-    model.clearAspectRatioPresetForReplacement();
+    candidate.setRegionType(regionType);
+    candidate.clearAspectRatioPresetForReplacement();
+    model = std::move(candidate);
     return true;
 }
 } // namespace snow_shot::app::mcp

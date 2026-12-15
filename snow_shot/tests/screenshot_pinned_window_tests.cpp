@@ -244,25 +244,25 @@ void runMacImageEditingToolbarStackingTests();
 class ScreenshotOriginalImagePreviewWindowTestAccess {
   public:
     static const QImage& raster(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_viewportImage;
+        return window.raster();
     }
     static const QImage& source(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_sourceImage;
+        return window.m_state.image;
     }
-    static QRectF imageRect(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_imageRectInViewport;
+    static QRect sourcePixels(const ScreenshotOriginalImagePreviewWindow& window) {
+        return window.m_state.sourcePixels();
     }
     static quint64 rasterGeneration(const ScreenshotOriginalImagePreviewWindow& window) {
         return window.m_rasterGeneration;
     }
     static QRect workArea(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_placementWorkArea;
+        return window.m_placement.workArea;
     }
     static int gap(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_placementGap;
+        return window.m_placement.gap;
     }
     static QString zoomMode(const ScreenshotOriginalImagePreviewWindow& window) {
-        return window.m_mouseWheelZoomMode;
+        return window.m_state.mouseWheelZoomMode;
     }
     static bool scaleSteps(ScreenshotOriginalImagePreviewWindow& window, int steps,
                            const QPointF& cursor) {
@@ -631,10 +631,10 @@ class ScreenshotPinnedWindowTestAccess {
         return window.m_screenshotRenderer->imageSourceSnapshot();
     }
     static QRect originalPreviewTargetGeometry(const ScreenshotPinnedWindow& window) {
-        return window.m_nativeGeometryController->targetGeometry();
+        return window.m_surface.geometry()->targetGeometry();
     }
     static int originalPreviewGeometryPhase(const ScreenshotPinnedWindow& window) {
-        return static_cast<int>(window.m_nativeGeometryController->phase());
+        return static_cast<int>(window.m_surface.geometry()->phase());
     }
     static void setOriginalPreviewSource(ScreenshotPinnedWindow& window,
                                          ScreenshotImageSource source) {
@@ -712,18 +712,18 @@ class ScreenshotPinnedWindowTestAccess {
     }
     static ScreenshotPinnedNativeGeometryController&
     nativeController(ScreenshotPinnedWindow& window) {
-        return *window.m_nativeGeometryController;
+        return *window.m_surface.geometry();
     }
     static bool finishNativeInteraction(ScreenshotPinnedWindow& window) {
         return window.finishNativeGeometryInteraction();
     }
     static bool activateNativeInput(ScreenshotPinnedWindow& window) {
-        return window.m_platform->activate();
+        return window.m_surface.platform()->activate();
     }
     static ObservedPinnedPlatform* installObservedPlatform(ScreenshotPinnedWindow& window) {
         auto platform = std::make_unique<ObservedPinnedPlatform>(&window);
         auto* result = platform.get();
-        window.m_platform = std::move(platform);
+        window.m_surface.m_platform = std::move(platform);
         result->notification = [&window] { window.handleNativeGeometryObservation(); };
         return result;
     }
@@ -766,19 +766,18 @@ class ScreenshotPinnedWindowTestAccess {
         window.adoptSettledNativeScale();
     }
     static bool dpiTarget(ScreenshotPinnedWindow& window, const QRect& rect) {
-        return window.m_nativeGeometryController->adoptDpiTarget(rect, std::nullopt);
+        return window.m_surface.geometry()->adoptDpiTarget(rect, std::nullopt);
     }
     static FailingPinnedPlatform* installFailingPlatform(ScreenshotPinnedWindow& window) {
-        auto platform =
-            std::make_unique<FailingPinnedPlatform>(&window, std::move(window.m_platform));
+        auto platform = std::make_unique<FailingPinnedPlatform>(
+            &window, std::move(window.m_surface.m_platform));
         auto* result = platform.get();
-        window.m_platform = std::move(platform);
+        window.m_surface.m_platform = std::move(platform);
         return result;
     }
     static bool applyStablePlacement(ScreenshotPinnedWindow& window,
                                      const snow_shot::presentation::PinnedPlacement& placement) {
-        const QScopedValueRollback<bool> applying(window.m_platformApplying, true);
-        return window.m_platform->applyStablePlacement(placement, window.screen());
+        return window.m_surface.applyStablePlacement(placement, window.screen());
     }
     static bool interactionActive(const ScreenshotPinnedWindow& window) {
         return window.m_interactionPlacement.has_value();
@@ -801,7 +800,7 @@ class ScreenshotPinnedWindowTestAccess {
     }
     static bool lockInteractionActive(const ScreenshotPinnedWindow& window) {
         return window.m_windowDragActive || window.m_systemSizingActive ||
-               window.m_nativeGeometryController->hasInteractiveTransaction();
+               window.m_surface.geometry()->hasInteractiveTransaction();
     }
     static QTimer* lockReadoutTimer(ScreenshotPinnedWindow& window) {
         return window.m_scaleLabel->dismissalTimer();
@@ -922,7 +921,7 @@ class ScreenshotPinnedWindowTestAccess {
         return window.m_pendingEdit == ScreenshotPinnedWindow::PendingEdit::FirstFrame;
     }
     static void rejectReplacementGeometry(ScreenshotPinnedWindow& window) {
-        window.m_nativeGeometryController.reset();
+        window.m_surface.m_geometry.reset();
     }
     static void saveReplacement(ScreenshotPinnedWindow& window) {
         window.persistNow();
@@ -1019,7 +1018,7 @@ class ScreenshotPinnedWindowTestAccess {
     }
 #ifdef Q_OS_WIN
     static bool beginPreviewNativeMove(ScreenshotPinnedWindow& window) {
-        if (!window.m_nativeGeometryController->beginMove(QPoint())) {
+        if (!window.m_surface.geometry()->beginMove(QPoint())) {
             return false;
         }
         window.m_windowDragActive = true;
@@ -1041,18 +1040,18 @@ class ScreenshotPinnedWindowTestAccess {
     }
     static bool beginNoMotionNativeMove(ScreenshotPinnedWindow& window) {
         POINT cursor{};
-        return GetCursorPos(&cursor) != FALSE && window.m_nativeGeometryController != nullptr &&
-               window.m_nativeGeometryController->beginMove(QPoint(cursor.x, cursor.y));
+        return GetCursorPos(&cursor) != FALSE && window.m_surface.geometry() != nullptr &&
+               window.m_surface.geometry()->beginMove(QPoint(cursor.x, cursor.y));
     }
     static bool beginNoMotionNativeResize(ScreenshotPinnedWindow& window) {
-        return window.m_nativeGeometryController != nullptr &&
-               window.m_nativeGeometryController->beginResize(
+        return window.m_surface.geometry() != nullptr &&
+               window.m_surface.geometry()->beginResize(
                    screenshot_pinned_resize_geometry::DragHandle::Right);
     }
     static bool nativeMoveForHideTest(ScreenshotPinnedWindow& window, bool move) {
         POINT cursor{};
         if (!GetCursorPos(&cursor) ||
-            !window.m_nativeGeometryController->beginMove(QPoint(cursor.x, cursor.y))) {
+            !window.m_surface.geometry()->beginMove(QPoint(cursor.x, cursor.y))) {
             return false;
         }
         window.m_windowDragActive = true;
@@ -1070,14 +1069,14 @@ class ScreenshotPinnedWindowTestAccess {
         qintptr result = 0;
         const bool handled =
             window.nativeEvent(QByteArrayLiteral("windows_generic_MSG"), &message, &result);
-        const bool continued = window.m_windowDragActive &&
-                               window.m_nativeGeometryController->hasInteractiveTransaction();
+        const bool continued =
+            window.m_windowDragActive && window.m_surface.geometry()->hasInteractiveTransaction();
         static_cast<void>(window.finishNativeGeometryInteraction());
         window.finishWindowMove();
         return handled && continued;
     }
     static bool nativeResizeForHideTest(ScreenshotPinnedWindow& window) {
-        if (!window.m_nativeGeometryController->beginResize(
+        if (!window.m_surface.geometry()->beginResize(
                 screenshot_pinned_resize_geometry::DragHandle::BottomRight)) {
             return false;
         }
@@ -1092,7 +1091,7 @@ class ScreenshotPinnedWindowTestAccess {
         qintptr result = 0;
         const bool handled =
             window.nativeEvent(QByteArrayLiteral("windows_generic_MSG"), &message, &result);
-        const bool continued = window.m_nativeGeometryController->hasInteractiveTransaction();
+        const bool continued = window.m_surface.geometry()->hasInteractiveTransaction();
         static_cast<void>(window.finishNativeGeometryInteraction());
         window.m_systemSizingActive = false;
         return handled && continued;
@@ -1118,7 +1117,7 @@ class ScreenshotPinnedWindowTestAccess {
                                           ScreenshotPinnedWindow::GeometryMutation::Move);
     }
     static bool geometrySettled(const ScreenshotPinnedWindow& window) {
-        const auto* controller = window.m_nativeGeometryController.get();
+        const auto* controller = window.m_surface.geometry();
         return window.interactiveResizingEnabled() && controller != nullptr &&
                controller->phase() == ScreenshotPinnedNativeGeometryController::Phase::Stable &&
                controller->committedGeometry() == window.currentNativeGeometry();
@@ -1161,12 +1160,12 @@ class ScreenshotPinnedWindowTestAccess {
         window.m_screenshotRenderer->setImageSource(config.imageSource);
         window.m_screenshotRenderer->setPinnedResultSurface(config.canvasSourceRect);
         window.restorePersistentState(config);
-        static_cast<void>(window.m_nativeGeometryController->initialize(outer));
+        static_cast<void>(window.m_surface.geometry()->initialize(outer));
         window.winId();
-        static_cast<void>(window.m_platform->attach());
-        static_cast<void>(window.m_platform->applyGeometry(outer, config.screen ? config.screen
-                                                                                : window.screen()));
-        window.m_platformPlacement = window.m_platform->placement();
+        static_cast<void>(window.m_surface.platform()->attach());
+        static_cast<void>(window.m_surface.platform()->applyGeometry(
+            outer, config.screen ? config.screen : window.screen()));
+        window.m_platformPlacement = window.m_surface.platform()->placement();
         window.m_presented = true;
         window.m_firstContentFramePublished = true;
         const QSize expanded =
@@ -1679,8 +1678,16 @@ void withNativeLeftButtonDown(const std::function<void()>& action) {
     const auto restoreKeys = qScopeGuard([&] { SetKeyboardState(originalKeys.data()); });
     auto keys = originalKeys;
     keys[VK_LBUTTON] = 0x80;
-    require(SetKeyboardState(keys.data()) != FALSE, "hold left button during native handoff");
-    action();
+    // A pending input update can replace the thread's synthetic key state on
+    // the first read. Establish the precondition before dispatching the handoff once.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        require(SetKeyboardState(keys.data()) != FALSE, "hold left button during native handoff");
+        if ((GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+            action();
+            return;
+        }
+    }
+    require(false, "could not establish the held-button state for the native handoff");
 }
 #endif
 
@@ -2772,6 +2779,22 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
                     initialPreview.bottomRight() &&
                 window.currentNativeGeometry() == initialPin,
             "a pinned companion must inherit its configured wheel anchor without resizing the pin");
+    {
+        const QString previous = pinSettings.imageScalingEffect();
+        const auto restore =
+            qScopeGuard([&] { static_cast<void>(pinSettings.setImageScalingEffect(previous)); });
+        const QRect zoomed = ScreenshotOriginalImagePreviewWindow::nativeClientRect(preview);
+        const auto generation = PreviewAccess::rasterGeneration(*preview);
+        require(pinSettings.setImageScalingEffect(previous == QStringLiteral("sharp")
+                                                      ? QStringLiteral("smooth")
+                                                      : QStringLiteral("sharp")),
+                "change the open pin's image scaling effect");
+        QCoreApplication::processEvents();
+        require(preview && PreviewAccess::rasterGeneration(*preview) > generation,
+                "a pinned comparison must redraw when the scaling effect changes");
+        require(ScreenshotOriginalImagePreviewWindow::nativeClientRect(preview) == zoomed,
+                "a scaling effect change must preserve the pinned preview zoom");
+    }
     const auto requirePreviewDestroyed = [&](const char* message) {
         require(!preview || preview->isHidden(), "a dismissed pin preview must hide immediately");
         waitForUi(20);
@@ -2803,54 +2826,53 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
     refreshPreview();
     require(canvas->internalWinId() == 0 && content->internalWinId() == 0,
             "creating the preview must preserve the pin's shared nonnative recognition canvas");
-    int projectionPass = 0;
     const auto verifyProjection = [&](bool preferLeft = false) {
-        ++projectionPass;
         refreshPreview();
         const auto source = Access::originalPreviewSource(window);
         const bool physical = ScreenshotOriginalImagePreviewWindow::usesPhysicalGeometry();
-        const qreal scale = physical ? canvas->devicePixelRatioF() : 1.0;
         const QRect contentNative =
             snow_shot::presentation::pinnedContentRect(window.currentNativeGeometry());
         const qreal contentDpr =
             snow_shot::presentation::pinnedGeometryScale(canvas->devicePixelRatioF());
         const qreal inset = snow_shot::presentation::pinnedShadowMargin() / contentDpr;
-        QRectF expectedRect =
-            canvas->canvasToViewTransform().mapRect(source.materializedCanvasRect);
-        expectedRect.translate(-inset, -inset);
-        expectedRect = QRectF(expectedRect.topLeft() * scale, expectedRect.size() * scale);
-        if (!preview->isVisible() || PreviewAccess::imageRect(*preview) != expectedRect ||
-            PreviewAccess::source(*preview).cacheKey() != source.materializedImage.cacheKey()) {
-            const QRectF observed = PreviewAccess::imageRect(*preview);
-            std::cerr << "pin projection pass " << projectionPass << ": visible "
-                      << preview->isVisible() << "; expected mapping " << expectedRect.x() << ','
-                      << expectedRect.y() << ' ' << expectedRect.width() << 'x'
-                      << expectedRect.height() << "; observed mapping " << observed.x() << ','
-                      << observed.y() << ' ' << observed.width() << 'x' << observed.height()
-                      << "; source key " << source.materializedImage.cacheKey() << "/"
-                      << PreviewAccess::source(*preview).cacheKey() << '\n';
-        }
-        require(preview->isVisible() && PreviewAccess::imageRect(*preview) == expectedRect &&
+        const QRectF projection = canvas->canvasToViewTransform()
+                                      .mapRect(source.materializedCanvasRect)
+                                      .translated(-inset, -inset);
+        const QRectF visible =
+            projection.intersected(QRectF(QPointF(), QSizeF(contentNative.size()) / contentDpr));
+        const auto pixels = source.materializedImage.size();
+        const auto mapping = QTransform::fromScale(pixels.width() / projection.width(),
+                                                   pixels.height() / projection.height());
+        const QRect slice = ScreenshotPinnedGeometryMapping::roundedDeviceRect(
+            mapping.mapRect(visible.translated(-projection.topLeft())));
+        require(preview->isVisible() && PreviewAccess::sourcePixels(*preview) == slice &&
                     PreviewAccess::source(*preview).cacheKey() ==
                         source.materializedImage.cacheKey(),
-                "the preview must share the displayed source image and its exact viewport mapping");
+                "the preview shares the transformed image and only samples the visible region");
         const QRect result =
             physical ? contentNative
                      : QRectF(QPointF(window.mapToGlobal(QPoint())) + QPointF(inset, inset),
                               QSizeF(contentNative.size()) / contentDpr)
                            .toRect();
+        const qreal rasterScale = physical ? 1.0 : preview->devicePixelRatioF();
+        const QSize baseline =
+            snow_shot::presentation::kPinnedGeometryUnits ==
+                    snow_shot::presentation::PinnedGeometryUnits::LogicalPixels
+                ? result.size()
+                : ScreenshotPinnedGeometryMapping::coveringLogicalSize(slice.size(), rasterScale);
         const auto placement = ScreenshotOriginalImagePreviewWindow::placement(
-            result, PreviewAccess::workArea(*preview), PreviewAccess::gap(*preview), preferLeft);
+            result, PreviewAccess::workArea(*preview), PreviewAccess::gap(*preview), preferLeft,
+            baseline);
         const QSize expectedSize = placement.geometry.size();
         if (ScreenshotOriginalImagePreviewWindow::nativeClientRect(preview).size() !=
             expectedSize) {
             const QSize observed =
                 ScreenshotOriginalImagePreviewWindow::nativeClientRect(preview).size();
             const QRect target = Access::originalPreviewTargetGeometry(window);
-            std::cerr << "pin projection pass " << projectionPass << ": expected extent "
-                      << expectedSize.width() << 'x' << expectedSize.height()
-                      << "; observed extent " << observed.width() << 'x' << observed.height()
-                      << "; target " << target.width() << 'x' << target.height() << "; phase "
+            std::cerr << "pin preview expected extent " << expectedSize.width() << 'x'
+                      << expectedSize.height() << "; observed extent " << observed.width() << 'x'
+                      << observed.height() << "; target " << target.width() << 'x'
+                      << target.height() << "; phase "
                       << Access::originalPreviewGeometryPhase(window) << "; logical sizes "
                       << window.width() << 'x' << window.height() << '/' << canvas->width() << 'x'
                       << canvas->height() << '\n';
@@ -2873,19 +2895,15 @@ void pinnedOriginalImagePreviewFollowsViewAndAuxiliaryLifecycle() {
             require(raster.size() == expectedSize,
                     "the pin preview raster must retain every odd native client pixel");
         }
-        const qreal rasterScale = physical ? 1.0 : preview->devicePixelRatioF();
-        const qreal scaleX = qreal(expectedSize.width()) / result.width() * rasterScale;
-        const qreal scaleY = qreal(expectedSize.height()) / result.height() * rasterScale;
         for (const QPointF fraction :
              {QPointF(.25, .25), QPointF(.75, .25), QPointF(.25, .75), QPointF(.75, .75)}) {
-            const QPoint pixel(
-                qRound((expectedRect.x() + expectedRect.width() * fraction.x()) * scaleX),
-                qRound((expectedRect.y() + expectedRect.height() * fraction.y()) * scaleY));
-            const QPoint sourcePixel(qRound(source.materializedImage.width() * fraction.x()),
-                                     qRound(source.materializedImage.height() * fraction.y()));
+            const QPoint local(qRound(slice.width() * fraction.x()),
+                               qRound(slice.height() * fraction.y()));
+            const QPoint pixel(qRound(raster.width() * fraction.x()),
+                               qRound(raster.height() * fraction.y()));
             require(raster.rect().contains(pixel) &&
                         raster.pixelColor(pixel) ==
-                            source.materializedImage.pixelColor(sourcePixel),
+                            source.materializedImage.pixelColor(slice.topLeft() + local),
                     "source landmarks must keep their position and color in the preview viewport");
         }
         const quint64 generation = PreviewAccess::rasterGeneration(*preview);

@@ -68,7 +68,7 @@ void ScreenshotToolbarPresenter::showSelectionToolbar(
 
 void ScreenshotToolbarPresenter::repositionForContentChange(
     const ScreenshotToolbarPresentationState& state) {
-    if (!state.selectionToolbarMode) {
+    if (!state.selectionToolbarMode && !state.editing) {
         return;
     }
 
@@ -78,7 +78,8 @@ void ScreenshotToolbarPresenter::repositionForContentChange(
     }
 
     moveToolbar(state);
-    moveSelectionToolbar(state);
+    if (state.selectionToolbarMode)
+        moveSelectionToolbar(state);
 }
 
 void ScreenshotToolbarPresenter::updateSelectionToolbarState(

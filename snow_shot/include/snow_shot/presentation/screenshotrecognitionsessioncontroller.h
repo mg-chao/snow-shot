@@ -164,6 +164,10 @@ class ScreenshotRecognitionSessionController final : public QObject {
     [[nodiscard]] bool hasTarget(const QString& key) const {
         return m_target.key == key && hasTarget();
     }
+    // A value copy shares the raster and remains valid across reentrant UI callbacks.
+    [[nodiscard]] QImage targetImage(const QString& key) const {
+        return hasTarget(key) ? m_target.image : QImage{};
+    }
     void prefetchText();
     // Copies the current target's original text independently of its displayed view or draft.
     bool copySourceTextToClipboard(ScreenshotClipboardService::PublicationId publication = 0,
@@ -241,8 +245,7 @@ class ScreenshotRecognitionSessionController final : public QObject {
     // Freeze the attached on-image view and its currently displayed background for image output.
     [[nodiscard]] std::optional<ScreenshotRecognitionImageSnapshot>
     imageExportSnapshot(QImage image, const QRectF& canvasRect, QImage filteredImage,
-                        const QRectF& filteredCanvasRect,
-                        const ScreenshotResultStyle& style = {}) const;
+                        const QRectF& filteredCanvasRect) const;
     void setShowOriginalImage(bool show);
     [[nodiscard]] bool showOriginalImage() const {
         return m_showOriginalImage;

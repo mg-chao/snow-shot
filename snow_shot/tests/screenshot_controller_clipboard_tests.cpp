@@ -4,6 +4,8 @@
 #include "saturated_export_queue.h"
 #include "screenshot_clipboard_test_output.h"
 #include "translation_test_support.h"
+#include "snow_draw_qt/snow_canvas_custom_renderer.h"
+#include "snow_draw_qt/snow_canvas_widget.h"
 #include "snow_shot/presentation/screenshotclouduploadservice.h"
 #include "canvas_automatic_selection_test_support.h"
 #include "screenshot_controller_test_access.h"
@@ -35,6 +37,7 @@
 #include "snow_shot/presentation/screenshotselectionparams.h"
 #include "snow_shot/presentation/screenshotselectionsettingsstore.h"
 #include "snow_shot/presentation/screenshotselectionexportuiservices.h"
+#include "snow_shot/presentation/screenshotpinnedrecognition.h"
 #include "snow_shot/presentation/screenshotpinnedwindow.h"
 #include "snow_shot/presentation/styles/thememanager.h"
 #include "snow_shot/presentation/systemtraycontroller.h"
@@ -362,6 +365,10 @@ void mcpSelectionPreservesLiveInputTransactions() {
         const auto before = controller.mcpState();
         const auto sessionBefore = session.state();
         const auto modelRevision = selection.changeRevision();
+        ScreenshotControllerTestAccess::commands(controller).startScrollingScreenshot();
+        requireAdmission(input.selectionTransactionActive() && controller.mcpState() == before &&
+                             selection.changeRevision() == modelRevision,
+                         "scrolling cannot take ownership of an unfinished editor gesture");
         const QJsonObject replacement{{QStringLiteral("bounds"), QJsonArray{20, 20, 25, 20}}};
         requireAdmission(
             call(QStringLiteral("snow_shot_screenshot_set_selection"), replacement, revision - 1)
@@ -427,6 +434,16 @@ void mcpSelectionPreservesLiveInputTransactions() {
         requireAdmission(
             session.state() == committed,
             "late recognition cannot restore operations discarded by an accepted selection");
+        const auto added = call(QStringLiteral("snow_shot_screenshot_set_selection"),
+                                {{QStringLiteral("operation"), QStringLiteral("add")},
+                                 {QStringLiteral("bounds"), QJsonArray{24, 24, 8, 8}}});
+        requireAdmission(
+            added.ok && selection.createdRegionCount() == 2 &&
+                session.state().value(QStringLiteral("selection")) ==
+                    committed.value(QStringLiteral("selection")) &&
+                session.state().value(QStringLiteral("revision")).toInteger() >
+                    committed.value(QStringLiteral("revision")).toInteger(),
+            "adding a contained target advances the session revision even with the same outline");
         session.shutdown();
     }
 }
@@ -745,6 +762,151 @@ void rejectedSilentOcrPreservesDrawingTool() {
               "the retry must copy its result");
 }
 
+void recognitionUsesRectangularSelection() {
+    using Access = ScreenshotControllerTestAccess;
+    using Tool = ScreenshotToolPalette::Tool;
+    PendingRecognition provider;
+    ScreenshotController controller(nullptr, nullptr, &provider);
+    auto image = fixture();
+    image.fill(Qt::white);
+    const QRect first(10, 10, 30, 60);
+    const QRect second(80, 10, 30, 60);
+    const QRect bounds = first.united(second);
+    image.setPixelColor(bounds.topLeft(), Qt::red);
+    image.setPixelColor(bounds.center(), Qt::blue);
+    ScreenshotSelectionParams params;
+    params.selection = first;
+    params.radius = 12;
+    Access::prepareSelection(controller, image, params);
+    Access::setCursorPatch(controller, image.copy(0, 0, 3, 3), {20, 20});
+    auto& selection = Access::selection(controller);
+    selection.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Add);
+    selection.setSelectionRect(second);
+    selection.commitRegionOperation();
+    selection.setLayoutCompaction({true, 3});
+    const auto revision = selection.changeRevision();
+    const auto firstId = selection.regionAt(first.center());
+    const auto secondId = selection.regionAt(second.center());
+    auto* overlay = Access::presentSelection(controller);
+    auto* palette = Access::toolbar(controller)->palette();
+    const auto mask = [&] {
+        QImage pixels(image.size(), QImage::Format_ARGB32_Premultiplied);
+        pixels.fill(Qt::transparent);
+        QPainter painter(&pixels);
+        overlay->canvas()->customRenderer()->renderAfterCanvas(
+            painter, {pixels.rect(), pixels.rect(), {}, 1.0});
+        painter.end();
+        return pixels;
+    };
+    const auto original = mask();
+    require(firstId && secondId && firstId != secondId && selection.cornerRadius() == 12 &&
+                original.pixelColor(bounds.topLeft()).alpha() > 0 &&
+                original.pixelColor(bounds.center()).alpha() > 0,
+            "the original selection has two editable regions separated by a masked gap");
+    require(palette->activateToolShortcut(Tool::Ocr) && visibleRecognitionWindow(),
+            "open recognition for a rounded multi-region selection");
+    require(provider.requests == 1 && provider.image == image.copy(bounds),
+            "recognition reads the full rectangle including corners and the gap");
+    auto& commands = Access::commands(controller);
+    commands.addScreenshotRegion();
+    commands.subtractScreenshotRegion();
+    commands.setScreenshotRegionType(int(ScreenshotRegionType::Freehand));
+    commands.setLayoutCompaction(false, 0);
+    commands.setSelectionBackgroundOpacityPercent(70);
+    const auto checkViewport = [&] {
+        const auto active = mask();
+        require(overlay->screenshotSelection() == bounds &&
+                    !overlay->screenshotSelectionBorderVisible() &&
+                    !overlay->screenshotSelectionHandlesVisible() &&
+                    active.pixelColor(bounds.topLeft()).alpha() == 0 &&
+                    active.pixelColor(bounds.center()).alpha() == 0 &&
+                    active.pixelColor(1, 1).alpha() > 0 && selection.changeRevision() == revision,
+                "recognition exposes only the bounding rectangle without editing the selection");
+    };
+    checkViewport();
+#if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
+    require(palette->activateToolShortcut(Tool::TextTranslation), "switch to translation");
+    checkViewport();
+#endif
+    const auto active = palette->activeTool();
+    require(active && palette->activateToolShortcut(*active) &&
+                Access::interaction(controller).moveToolActive() && mask() == original &&
+                selection.changeRevision() == revision &&
+                selection.regionAt(first.center()) == firstId &&
+                selection.regionAt(second.center()) == secondId,
+            "toggling recognition off restores the rounded mask and both edit targets");
+
+    require(palette->activateToolShortcut(Tool::Ocr), "reopen recognition");
+    provider.completeText(bounds, QStringLiteral("Cached text"));
+    auto* ocr = controller.findChild<ScreenshotOcrController*>();
+    waitUntil([&] { return ocr && ocr->hasTextResult(); }, "cache the completed recognition");
+    const auto requests = provider.requests;
+    const auto source = ocr->imageSnapshot();
+    require(source && source->image.constBits() == provider.image.constBits(),
+            "recognition and export share the source image");
+    require(commands.setScreenshotCursorVisible(!commands.screenshotCursorVisible()) &&
+                !ocr->active() && !visibleRecognitionWindow() &&
+                Access::interaction(controller).moveToolActive() &&
+                overlay->screenshotSelectionBorderVisible() && mask() == original,
+            "changing capture pixels exits recognition and restores the editable mask");
+    commands.setOcrTool();
+    require(provider.requests == requests + 1, "cursor changes invalidate recognition");
+    provider.completeText(bounds, QStringLiteral("Updated text"));
+    waitUntil([&] { return ocr->hasTextResult(); }, "cache the updated recognition");
+    commands.setMoveTool();
+    selection.setSelectionRect(bounds);
+    commands.setOcrTool();
+    const auto reopened = ocr->imageSnapshot();
+    require(ocr->hasTextResult() && provider.requests == requests + 1 && reopened &&
+                reopened->image.constBits() == provider.image.constBits(),
+            "changing only the mask at identical bounds reuses recognition and its pixels");
+}
+
+void pinsOnlyReuseMatchingRecognition() {
+    using Access = ScreenshotControllerTestAccess;
+    enum class Case { Rectangle, Gap, GapAfterMove, Rounded, Moved };
+    for (auto scenario :
+         {Case::Rectangle, Case::Gap, Case::GapAfterMove, Case::Rounded, Case::Moved}) {
+        PendingRecognition provider;
+        ScreenshotController controller(nullptr, nullptr, &provider);
+        ScreenshotSelectionParams params;
+        params.selection = QRect(10, 10, 100, 60);
+        if (scenario == Case::Gap || scenario == Case::GapAfterMove)
+            params.region = QRegion(QRect(10, 10, 30, 60)).united(QRect(80, 10, 30, 60));
+        if (scenario == Case::Rounded)
+            params.radius = 12;
+        Access::prepareSelection(controller, fixture(), params);
+        Access::presentSelection(controller);
+        auto& commands = Access::commands(controller);
+        commands.setOcrTool();
+        require(provider.requests == 1, "start OCR before pinning");
+        auto result = std::make_shared<ScreenshotOcrPresentation>();
+        result->selection = params.selection;
+        result->lines.push_back(
+            {QStringLiteral("Gap"), 1.0, {{43, 16}, {76, 16}, {76, 29}, {43, 29}}});
+        result->prepareForRendering();
+        provider.complete({result});
+        auto* ocr = controller.findChild<ScreenshotOcrController*>();
+        waitUntil([&] { return ocr && ocr->hasTextResult(); }, "finish OCR before pinning");
+        if (scenario == Case::GapAfterMove || scenario == Case::Moved)
+            commands.setMoveTool();
+        if (scenario == Case::Moved)
+            Access::selection(controller).setSelectionRect(params.selection.translated(4, 0));
+        commands.pinSelectionToScreen();
+        waitUntil([&] { return visiblePins().size() == 1 && !Access::exportActive(controller); },
+                  "the direct pin is ready");
+        const auto pin = visiblePins().first()->persistenceSnapshot();
+        const auto cached =
+            decodeScreenshotPinnedRecognition(pin.recognitionResults, QApplication::font());
+        const bool reusable = scenario == Case::Rectangle;
+        require(cached.text.has_value() == reusable && pin.recognitionVisible == reusable,
+                "only matching, unmasked pins inherit the recognition cache and visibility");
+        if (params.region)
+            require(pin.image.pixelColor(50, 10).alpha() == 0, "the pinned gap stays masked");
+        closePins();
+    }
+}
+
 void recognitionWindowShowCanSupersedeActivation() {
     using Access = ScreenshotControllerTestAccess;
     using Tool = ScreenshotToolPalette::Tool;
@@ -967,6 +1129,10 @@ void silentRecognition() {
         ScreenshotController controller(nullptr, nullptr, &provider);
         ScreenshotSelectionParams params;
         params.selection = QRect(10, 10, 60, 40);
+        if (test == Case::Shortcut) {
+            params.region = QRegion(QRect(10, 10, 20, 40)).united(QRect(50, 10, 20, 40));
+            params.radius = 8;
+        }
         Access::prepareSelection(controller, fixture(), params);
         const QPointer<ScreenshotOverlayWindow> overlay = Access::presentSelection(controller);
         require(overlay && overlay->isVisible(), "region selection is visible before silent OCR");
@@ -1009,10 +1175,8 @@ void silentRecognition() {
                   "the detached job delivers its frozen pixels to recognition");
         require(provider.rendering == ScreenshotOcrRendering::None,
                 "detached OCR skips text and background rendering even for a reused request");
-        require(provider.image.size() == params.selection.size() &&
-                    provider.image.pixelColor(0, 0) ==
-                        fixture().pixelColor(params.selection.topLeft()),
-                "detached OCR reads the selected pixels from the original capture");
+        require(provider.image == fixture().copy(params.selection),
+                "detached OCR reads the full rectangle from the original capture");
         const bool superseded = test == Case::Superseded || test == Case::SupersededFailure;
         if (superseded)
             clipboard->setText(QStringLiteral("Newer clipboard"));
@@ -2132,6 +2296,13 @@ void automaticQrWaitsForStableConfirmation() {
     require(!qrController(), "cancelling before dispatch avoids starting automatic recognition");
 
     confirm();
+    ScreenshotControllerTestAccess::interaction(controller).enterScrollingCapture();
+    QCoreApplication::processEvents();
+    require(!qrController() && scans->inspections.isEmpty(),
+            "automatic recognition waits while the scrolling viewport is active");
+    controller.mcpCancelCapture();
+
+    confirm();
     auto& input = ScreenshotControllerTestAccess::overlayInput(controller);
     QString error;
     const QJsonObject replacement{{QStringLiteral("type"), QStringLiteral("rectangle")},
@@ -3119,14 +3290,20 @@ void globalReleaseUsesModifiersPressedSinceTheLastMovement() {
 }
 
 #if SNOW_SHOT_ENABLE_TEXT_TRANSLATION
-void captureTranslationImageCopyDetaches(const QString& directory,
-                                         [[maybe_unused]] bool clipboardBusy = false) {
+void captureTranslationImageCopyDetaches(const QString& directory, bool clipboardBusy = false) {
     using Access = ScreenshotControllerTestAccess;
     const auto shutter = enableExportShutterSound();
     const snow_shot::storage::ScreenshotTranslationSettings settings;
     const bool previousCopyAsImage = settings.copyTranslationResultsAsImage();
-    const auto restore =
-        qScopeGuard([&] { settings.setCopyTranslationResultsAsImage(previousCopyAsImage); });
+    const snow_shot::storage::ScreenshotSettings captureSettings;
+    const auto previousTasks = captureSettings.exportTasks(ExportTrigger::ScreenshotCopy);
+    const auto restore = qScopeGuard([&] {
+        settings.setCopyTranslationResultsAsImage(previousCopyAsImage);
+        captureSettings.setExportTasks(ExportTrigger::ScreenshotCopy, previousTasks);
+    });
+    if (!clipboardBusy)
+        require(captureSettings.setExportTasks(ExportTrigger::ScreenshotCopy, ExportTask::Pin),
+                "pin the copied translation image");
     require(settings.setCopyTranslationResultsAsImage(true), "enable translation image copy");
     int sounds = 0;
     ScreenshotOcrRecognitionService recognition(isolatedRecognitionOptions(directory));
@@ -3134,6 +3311,10 @@ void captureTranslationImageCopyDetaches(const QString& directory,
     Access::setShutterSoundPlayer(controller, [&] { ++sounds; });
     ScreenshotSelectionParams params;
     params.selection = QRect(10, 10, 60, 40);
+    params.region = QRegion(QRect(10, 10, 20, 40)).united(QRect(50, 10, 20, 40));
+    params.layoutCompaction = {true, 3};
+    params.radius = 8;
+    params.shadowWidth = 4;
     Access::prepareSelection(controller, fixture(), params);
     Access::presentSelection(controller);
     auto& commands = Access::commands(controller);
@@ -3156,6 +3337,10 @@ void captureTranslationImageCopyDetaches(const QString& directory,
     const auto prepared = session->recognitionClipboardMimeData();
     require(prepared && prepared->hasImage(), "the translated overlay prepares an image");
     const auto expected = qvariant_cast<QImage>(prepared->imageData());
+    require(expected.size() == params.selection.size() &&
+                expected.pixelColor(0, 0).alpha() == 127 &&
+                expected.pixelColor(30, 35).alpha() == 127,
+            "translation retains the full source rectangle, including the gap and corners");
     QImage sentinel(2, 2, QImage::Format_RGB32);
     sentinel.fill(Qt::red);
     require(ScreenshotClipboardService::publishImage(QApplication::clipboard(), sentinel),
@@ -3202,6 +3387,12 @@ void captureTranslationImageCopyDetaches(const QString& directory,
     require(sounds == 1, "a translated image export plays before publication");
     waitUntil([&] { return samePixels(readScreenshotClipboardOutput().image, expected); },
               "the prepared translation image survives capture teardown");
+    waitUntil([] { return visiblePins().size() == 1; }, "pin the copied translation");
+    const auto pin = visiblePins().first()->persistenceSnapshot();
+    require(pin.initialWindowSize == expected.size() && pin.canvasSourceRect == params.selection &&
+                samePixels(pin.image, expected),
+            "translation follow-up pins use the native clipboard pixels and geometry");
+    closePins();
 }
 #endif
 
@@ -4487,8 +4678,21 @@ void screenshotImageEditingHandoff() {
                 !Access::scrollingCapturePausedForExport(controller),
             "a stale completion preserves the adjusted scrolling capture and releases the pause");
     Access::prepareScrollingSnapshot(controller, scrollingSnapshot(fixture()));
+    const auto revision = Access::selection(controller).changeRevision();
+    require(invoke(), "start a handoff before moving the viewport");
+    waitUntil([&] { return bool(loaded); }, "the next scrolling raster reaches the editor");
+    bool moved = false;
+    controller.mcpCommand(QStringLiteral("snow_shot_screenshot_scrolling"),
+                          {{QStringLiteral("action"), QStringLiteral("move")},
+                           {QStringLiteral("offset"), QJsonArray{0, 8}}},
+                          [&](QJsonObject, QString error) { moved = error.isEmpty(); });
+    std::exchange(loaded, {})(true);
+    require(moved && Access::selection(controller).changeRevision() == revision &&
+                !controller.captureAvailable() && !Access::exportActive(controller) &&
+                !Access::scrollingCapturePausedForExport(controller),
+            "a moved viewport invalidates a pending handoff independently of editor revisions");
     require(invoke() && Access::scrollingCapturePausedForExport(controller),
-            "pause scrolling while a second snapshot is pending");
+            "pause scrolling while another snapshot is pending");
     controller.mcpCancelCapture();
     require(controller.captureAvailable() && !Access::scrollingCapturePausedForExport(controller),
             "cancelling capture releases the pause and retires the handoff");
@@ -4694,6 +4898,102 @@ void scrollingMcpSavesLargeSnapshotsFromRows() {
             "a full-size MCP save must reuse snapshot rows without a backing image");
 }
 
+snow_shot::storage::PinnedWindowRecord
+pinScrollingArtifact(ScreenshotController& controller,
+                     const std::shared_ptr<ScreenshotExportArtifact>& artifact) {
+    std::optional<bool> pinned;
+    require(artifact && controller.mcpPinArtifact(artifact, [&](bool ok) { pinned = ok; }),
+            "MCP pin accepts the scrolling artifact");
+    waitUntil([&] { return pinned.has_value(); }, "MCP scrolling pin completes");
+    require(*pinned && visiblePins().size() == 1, "MCP scrolling pin presents one window");
+    const auto record = visiblePins().first()->persistenceSnapshot();
+    closePins();
+    return record;
+}
+
+void scrollingMcpPinsTheStitchedImage() {
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    selection.region = QRegion(QRect(10, 12, 25, 50)).united(QRect(65, 12, 25, 50));
+    selection.layoutCompaction = {true, 2};
+    ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
+    const auto image = fixture();
+    ScreenshotControllerTestAccess::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
+    const auto record = pinScrollingArtifact(controller, controller.mcpExportArtifact(1.0));
+    require(samePixels(record.image, image),
+            "MCP pin keeps the complete stitched image without the editor mask or compaction");
+}
+
+void scrollingMcpPinKeepsSnapshotGeometry() {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotController controller;
+    ScreenshotSelectionParams selection;
+    selection.selection = QRect(10, 12, 80, 50);
+    const auto image = fixture();
+    Access::prepareSelection(controller, image, selection, true);
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
+    const auto artifact = controller.mcpExportArtifact(0.5);
+    std::optional<ScreenshotExportImageResult> output;
+    require(artifact && artifact->requestImage(&controller,
+                                               [&](auto result) { output = std::move(result); }),
+            "request a scaled scrolling image before pinning");
+    waitUntil([&] { return output.has_value(); }, "materialize the scrolling snapshot");
+    require(output->succeeded() && output->image.size() == image.size() * 0.5,
+            "the artifact contains the scaled snapshot");
+
+    // The session encodes the image asynchronously before publishing the pin.
+    const auto deferred = controller.mcpExportArtifact(1.0);
+    bool trimmed = false;
+    controller.mcpCommand(QStringLiteral("snow_shot_screenshot_scrolling"),
+                          {{QStringLiteral("action"), QStringLiteral("trim")},
+                           {QStringLiteral("start"), 0},
+                           {QStringLiteral("end"), 40}},
+                          [&](QJsonObject, QString error) { trimmed = error.isEmpty(); });
+    require(trimmed, "change the live trim after snapshot acquisition");
+    const auto record = pinScrollingArtifact(controller, artifact);
+    require(record.initialWindowSize == image.size() && samePixels(record.image, output->image),
+            "pin geometry uses the original unscaled snapshot despite a later trim");
+
+    std::optional<bool> loaded;
+    require(deferred && deferred->requestImage(&controller,
+                                               [&](auto result) { loaded = result.succeeded(); }),
+            "request the artifact that had not acquired its rows before trimming");
+    waitUntil([&] { return loaded.has_value(); }, "finish the deferred scrolling request");
+    require(!*loaded && !Access::scrollingCapturePausedForExport(controller),
+            "a stale request cannot pair new rows with the original pin geometry");
+
+    Access::commands(controller).setMoveTool();
+    const auto derived =
+        std::make_shared<ScreenshotExportArtifact>(ScreenshotExportSource::fromArtifact(artifact));
+    const auto afterStop = pinScrollingArtifact(controller, derived);
+    require(afterStop.initialWindowSize == image.size() &&
+                samePixels(afterStop.image, output->image),
+            "a derived snapshot keeps its placement after returning to the editor");
+}
+
+void scrollingMcpPinFallsBackWhenViewportCenterIsBetweenDisplays() {
+    using Access = ScreenshotControllerTestAccess;
+    ScreenshotController controller;
+    const auto image = fixture();
+    Access::prepareSelection(controller, image, {}, true);
+    CapturedDisplayModel second;
+    second.stableId = QStringLiteral("offset-display");
+    second.logicalRect = QRect(QPoint(image.width(), 60), image.size());
+    second.physicalRect = second.logicalRect;
+    second.image = image;
+    second.logicalToPhysicalScale = 1.0;
+    second.geometryResolved = true;
+    second.active = true;
+    Access::addDisplay(controller, std::move(second));
+    // The left edge is on the first display and the center is above the second.
+    Access::selection(controller).setSelectionRect(QRect(image.width() - 20, 10, 80, 40));
+    Access::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
+    const auto record = pinScrollingArtifact(controller, controller.mcpExportArtifact(1.0));
+    require(record.initialWindowSize == image.size() && samePixels(record.image, image),
+            "a viewport centered in a display gap can still pin on its overlapping display");
+}
+
 void scrollingMcpPreservesExplicitOutputScale() {
     ScreenshotController controller;
     ScreenshotSelectionParams selection;
@@ -4745,11 +5045,22 @@ void scrollingCopyUsesHiDpiScalingWithEveryFileOption() {
         ScreenshotController controller;
         ScreenshotSelectionParams selection;
         selection.selection = QRect(10, 12, 80, 50);
+        selection.region = QRegion(QRect(10, 12, 25, 50)).united(QRect(65, 12, 25, 50));
+        selection.layoutCompaction = {true, 2};
         ScreenshotControllerTestAccess::prepareSelection(controller, fixture(), selection);
         ScreenshotControllerTestAccess::setDisplayScale(controller, 2.0);
         const auto snapshot = scrollingSnapshot(fixture());
         const auto before = storage.captureHistory().recordsSnapshot().revision;
         ScreenshotControllerTestAccess::prepareScrollingSnapshot(controller, snapshot);
+        bool moved = false;
+        controller.mcpCommand(
+            QStringLiteral("snow_shot_screenshot_scrolling"),
+            {{QStringLiteral("action"), QStringLiteral("move")},
+             {QStringLiteral("offset"), QJsonArray{5, 8}}},
+            [&](const QJsonObject&, const QString& error) { moved = error.isEmpty(); });
+        require(moved && ScreenshotControllerTestAccess::selection(controller).selectionRegion() ==
+                             *selection.region,
+                "moving the scrolling viewport must preserve the compound editor mask");
         ScreenshotControllerTestAccess::commands(controller).copySelectionToClipboard();
         require(settings.setHiDpiImageScaling(QStringLiteral("disabled")),
                 "queued scrolling export must retain its accepted scale");
@@ -4764,9 +5075,11 @@ void scrollingCopyUsesHiDpiScalingWithEveryFileOption() {
         require(record.contentKind == snow_shot::storage::CaptureHistoryContentKind::ResultOnly &&
                     record.scrolling == true && record.result &&
                     record.result->imageSize == copied.size() &&
-                    record.selection.rectangle == selection.selection &&
+                    record.selection.rectangle == selection.selection.translated(0, 8) &&
+                    !record.selection.region && !record.selection.layoutCompaction.enabled &&
                     record.displays.isEmpty() && record.canvasBytes == 0,
-                "the flat scrolling result retains output dimensions and the original viewport");
+                "the flat scrolling result stores the moved viewport without editor masking or "
+                "compaction");
         if (flags & 2)
             require(!path.isEmpty() && QImage(path).size() == QSize(60, 40),
                     "scrolling clipboard file uses the same scale");
@@ -5086,6 +5399,12 @@ void cloudUploadEndsCaptureOnlyOnSuccess() {
 void recognitionImageOutputsMatch(const QString& directory) {
     using Access = ScreenshotControllerTestAccess;
     const snow_shot::storage::ScreenshotSettings settings;
+    const auto previousTasks = settings.exportTasks(ExportTrigger::ScreenshotSave);
+    const auto previousEditable = settings.keepAnnotationsEditableAfterPinningToScreen();
+    const auto restore = qScopeGuard([&] {
+        settings.setExportTasks(ExportTrigger::ScreenshotSave, previousTasks);
+        settings.setKeepAnnotationsEditableAfterPinningToScreen(previousEditable);
+    });
     const snow_shot::storage::TextRecognitionSettings textSettings;
     cloud_upload_tests::S3Server server;
     const auto profile = cloud_upload_tests::configuration(server.url());
@@ -5100,6 +5419,8 @@ void recognitionImageOutputsMatch(const QString& directory) {
         const QString name = includeRecognition ? QStringLiteral("recognized-capture")
                                                 : QStringLiteral("standard-capture");
         require(settings.setAutoSaveFilenameFormat(name) &&
+                    settings.setExportTasks(ExportTrigger::ScreenshotSave, ExportTask::Pin) &&
+                    settings.setKeepAnnotationsEditableAfterPinningToScreen(includeRecognition) &&
                     textSettings.setSaveRecognitionResultAsImage(includeRecognition),
                 "configure the image output branch for this capture");
         QImage printed, shared;
@@ -5117,6 +5438,12 @@ void recognitionImageOutputsMatch(const QString& directory) {
         controller.setAirDropService(&share);
         ScreenshotSelectionParams selection;
         selection.selection = QRect(10, 12, 80, 50);
+        selection.radius = 8;
+        if (includeRecognition) {
+            selection.region = QRegion(QRect(10, 12, 25, 50)).united(QRect(65, 12, 25, 50));
+            selection.layoutCompaction = {true, 2};
+            selection.shadowWidth = 4;
+        }
         auto& commands = Access::commands(controller);
         const auto presentRecognizedCapture = [&] {
             Access::prepareSelection(controller, fixture(), selection);
@@ -5146,6 +5473,14 @@ void recognitionImageOutputsMatch(const QString& directory) {
         waitUntil([&] { return !shared.isNull() && !share.busy(); }, "share the capture snapshot");
         commands.quickSaveSelection();
         waitUntil([&] { return !Access::exportActive(controller); }, "save the capture snapshot");
+        waitUntil([] { return visiblePins().size() == 1; }, "pin the saved capture");
+        const auto pin = visiblePins().first()->persistenceSnapshot();
+        require(pin.initialWindowSize == selection.selection.size() &&
+                    pin.canvasSourceRect == selection.selection &&
+                    pin.image.size() == selection.selection.size(),
+                "follow-up placement uses the exported image's native bounds");
+        closePins();
+        require(settings.setExportTasks(ExportTrigger::ScreenshotSave, {}), "clear save pin");
 
         presentRecognizedCapture();
         const auto previousUploads = server.count;
@@ -5161,6 +5496,18 @@ void recognitionImageOutputsMatch(const QString& directory) {
                     samePixels(saved, QImage::fromData(server.body)) && samePixels(saved, shared) &&
                     printed == ScreenshotPrintService::opaqueImage(saved),
                 "all capture outputs use the same image and configured output dimensions");
+        if (includeRecognition) {
+            SnowCanvasRuntime imported;
+            require(imported.restoreDocumentSession(pin.canvasSession) &&
+                        !imported.hasDocumentContent(),
+                    "recognition pins do not reintroduce hidden drawing annotations");
+            require(samePixels(pin.image, saved) && saved.pixelColor(0, 0).alpha() == 127 &&
+                        saved.pixelColor(40, 40).alpha() == 127,
+                    "saved recognition includes the original corner and inter-region pixels");
+        } else {
+            require(pin.image.pixelColor(0, 0).alpha() == 0,
+                    "standard follow-up pins retain the rounded screenshot mask");
+        }
     }
 }
 
@@ -5187,16 +5534,25 @@ void systemSaveFreezesCaptureAndHistory(const QString& directory) {
     });
     auto& history = applicationStorage.captureHistory();
     for (const bool scrolling : {false, true}) {
-        ScreenshotController controller;
+        PendingRecognition recognition;
+        ScreenshotController controller(nullptr, nullptr, &recognition);
         ScreenshotSelectionParams selection;
         selection.selection = QRect(10, 12, 80, 50);
+        if (!scrolling) {
+            selection.region = QRegion(QRect(10, 12, 25, 50)).united(QRect(65, 12, 25, 50));
+            selection.radius = 8;
+        }
         auto image = fixture();
         image.fill(Qt::blue);
         Access::prepareSelection(controller, image, selection);
-        if (scrolling)
+        if (scrolling) {
             Access::prepareScrollingSnapshot(controller, scrollingSnapshot(image));
-        else
+        } else {
             Access::presentSelection(controller);
+            Access::commands(controller).setOcrTool();
+            require(recognition.requests == 1, "open recognition before saving the selection");
+            Access::commands(controller).setMoveTool();
+        }
         const auto canvasHistory = Access::runtime(controller).serializeDocumentHistory();
         const auto revision = history.recordsSnapshot().revision;
         const QString path = QDir(directory).filePath(
@@ -5242,6 +5598,13 @@ void systemSaveFreezesCaptureAndHistory(const QString& directory) {
                 "system Save writes the original capture dimensions");
         require(saved.pixelColor(10, 10) == QColor(Qt::blue),
                 "system Save writes the pixels before the dialog-time edit");
+        if (!scrolling) {
+            require(record.selection.region == selection.region &&
+                        record.selection.cornerRadius == selection.radius &&
+                        saved.pixelColor(0, 0).alpha() == 0 &&
+                        saved.pixelColor(40, 40).alpha() == 0,
+                    "saving after recognition restores the original regions and rounded corners");
+        }
         require(resultImage && samePixels(saved, *resultImage),
                 "the history result and saved file contain the same pixels");
     }
@@ -5402,14 +5765,15 @@ void captureCancellationReleasesNativeDialogs() {
             cancelNative = [&] { ++nativeCancels; };
         },
         nullptr);
-    ScreenshotController controller;
-    controller.setPrintService(&printing);
-    controller.setAirDropService(&sharing);
     ScreenshotSelectionParams selection;
     selection.selection = QRect(10, 12, 80, 50);
-    auto& commands = Access::commands(controller);
     for (const bool print : {true, false}) {
         for (const bool finishSnapshot : {false, true}) {
+            // prepareSelection bypasses startCapture's reset of the session teardown guard.
+            ScreenshotController controller;
+            controller.setPrintService(&printing);
+            controller.setAirDropService(&sharing);
+            auto& commands = Access::commands(controller);
             Access::prepareSelection(controller, fixture(), selection);
             require(Access::presentSelection(controller), "show the capture before native export");
             if (print)
@@ -6374,6 +6738,8 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         require(snow_shot::storage::ScreenshotSettings().setAutoRecognizeQrCode(false),
                 "Quick OCR coverage isolates the text recognition command");
 #endif
+        recognitionUsesRectangularSelection();
+        pinsOnlyReuseMatchingRecognition();
         recognitionWindowShowCanSupersedeActivation();
         cancellationDuringRecognitionTeardownWins();
         queuedRecognitionDuringTeardownRestartsOcr();
@@ -6497,6 +6863,9 @@ int runScreenshotControllerClipboardTests(int argc, char** argv) {
         scrollingMcpExportCompletesWhenSnapshotIsCancelled();
         scrollingMcpSavesLargeSnapshotsFromRows();
         scrollingMcpPreservesExplicitOutputScale();
+        scrollingMcpPinsTheStitchedImage();
+        scrollingMcpPinKeepsSnapshotGeometry();
+        scrollingMcpPinFallsBackWhenViewportCenterIsBetweenDisplays();
         return EXIT_SUCCESS;
     }
     if (application.arguments().contains(QStringLiteral("--mcp-selection-admission-tests"))) {

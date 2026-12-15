@@ -1001,11 +1001,11 @@ class DocumentWorker final : public QObject {
             return {success(request, state), {}};
         }
         if (method == QStringLiteral("snow_shot_document_set_selection")) {
-            const auto before = document.selection.selectionRegion().toJson();
+            const auto before = document.selection.changeRevision();
             QString field;
             if (!applySelection(document.selection, document.canvasBounds, params, &field))
                 return {failure(request, QStringLiteral("invalid_parameters"), field), {}};
-            if (before != document.selection.selectionRegion().toJson()) {
+            if (before != document.selection.changeRevision()) {
                 ++document.revision;
                 invalidate(document);
             }

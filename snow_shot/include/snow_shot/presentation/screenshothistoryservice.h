@@ -47,7 +47,8 @@ class ScreenshotHistoryService final : public QObject {
                              Clock clock = {});
     ~ScreenshotHistoryService();
 
-    [[nodiscard]] std::optional<ScreenshotHistoryEntry> snapshotCurrent(bool persistent) const;
+    [[nodiscard]] std::optional<ScreenshotHistoryEntry>
+    snapshotCurrent(bool persistent, std::optional<QRect> scrollingViewport = std::nullopt) const;
     void commit(ScreenshotHistoryEntry entry);
     [[nodiscard]] bool navigateToRecord(const QString& recordId);
     [[nodiscard]] bool canNavigatePrevious();
@@ -80,7 +81,8 @@ class ScreenshotHistoryService final : public QObject {
     [[nodiscard]] QRect currentCanvasBounds() const;
     [[nodiscard]] bool ensureLiveEndpoint();
     [[nodiscard]] bool navigateTo(int index);
-    [[nodiscard]] bool applyEntry(const ScreenshotHistoryEntry& entry);
+    [[nodiscard]] bool applyEntry(const ScreenshotHistoryEntry& entry,
+                                  const ScreenshotSelectionModel* liveSelection = nullptr);
     void finishPersistentNavigation(quint64 generation, int index, const QString& entryId,
                                     std::optional<ScreenshotHistoryEntry> entry);
     void reapCompletedLoads();
@@ -101,7 +103,8 @@ class ScreenshotHistoryService final : public QObject {
     Clock m_clock;
     QVector<snow_shot::storage::CaptureHistoryRecord> m_entries;
     QSet<QString> m_unreadableEntries;
-    std::optional<ScreenshotHistoryEntry> m_liveEndpoint;
+    struct LiveEndpoint;
+    std::unique_ptr<LiveEndpoint> m_liveEndpoint;
     int m_navigationIndex = -1;
     quint64 m_navigationGeneration = 0;
     bool m_navigationInProgress = false;

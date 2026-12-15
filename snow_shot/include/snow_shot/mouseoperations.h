@@ -45,6 +45,8 @@ enum class Action {
     MultiSelect,
     Crop,
     PanCrop,
+    ApplyCrop,
+    CancelCrop,
     Move,
     ForceMove,
     Export,

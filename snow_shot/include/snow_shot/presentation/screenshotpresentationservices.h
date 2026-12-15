@@ -32,6 +32,7 @@ class ScreenshotOverlayWindow;
 class ScreenshotSelectionModel;
 class ScreenshotToolbarPresenter;
 struct ScreenshotToolbarPresentationState;
+struct ScreenshotSelectionViewport;
 
 struct ScreenshotPresentationServicesContext {
     ScreenshotCaptureState& captureState;
@@ -51,6 +52,7 @@ struct ScreenshotPresentationServicesContext {
         ScreenshotPresentationFrameScheduler::Backend::Automatic;
     std::function<void(const QPointF&)> presentSelectionDragColorPicker = {};
     std::function<void()> sampleExternalDrag = {};
+    std::function<std::optional<QRect>()> activeScrollingViewport = {};
 };
 
 class ScreenshotPresentationServices final {
@@ -106,6 +108,8 @@ class ScreenshotPresentationServices final {
     void presentGuideLines(ScreenshotOverlayWindow* owner, const CapturedDisplayModel* display,
                            const QPointF& localPosition, bool anchored) const;
     [[nodiscard]] ScreenshotToolbarPresentationState toolbarPresentationState() const;
+    [[nodiscard]] ScreenshotToolbarPresentationState
+    toolbarPresentationState(const ScreenshotSelectionViewport& viewport) const;
 
     ScreenshotPresentationServicesContext m_context;
     std::unique_ptr<State> m_state;

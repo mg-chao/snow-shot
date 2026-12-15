@@ -28,7 +28,7 @@ struct ScreenshotScrollingCaptureControllerContext {
     // When enabled the overlay and the screenshot toolbar stay capturable, so
     // they appear in the stitched scrolling screenshot.
     std::function<bool()> captureUiInScrollingScreenshot = []() { return false; };
-    std::function<void(snow_shot::CaptureFailure::Kind)> captureFailed = {};
+    std::function<void(const snow_shot::CaptureFailure&)> captureFailed = {};
     std::function<bool()> presentationSuppressed = [] { return false; };
     // Uses the stitcher's default limit when omitted.
     std::optional<std::uint64_t> maxOutputPixels = std::nullopt;
@@ -83,6 +83,7 @@ class ScreenshotScrollingCaptureController final : public QObject {
 
   signals:
     void stateChanged();
+    void viewportMoved();
 
   private:
     friend class ScreenshotControllerTestAccess;

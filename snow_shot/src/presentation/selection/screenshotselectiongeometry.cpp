@@ -1,7 +1,5 @@
 #include "snow_shot/presentation/screenshotselectiongeometry.h"
 
-#include "snow_shot/presentation/screenshotgeometry.h"
-
 #include <algorithm>
 #include <cmath>
 
@@ -213,10 +211,6 @@ QRectF marqueeScreenshotSelectionRect(const QPointF& start, const QPointF& end) 
         return QRectF(topLeft, QSizeF(0.0, 0.0));
     }
     return QRectF(topLeft, span);
-}
-
-QRect screenshotPixelRectForSelection(const QRectF& selection) {
-    return ScreenshotHalfOpenRect::fromRectF(selection).toAlignedQRect();
 }
 
 ScreenshotSelectionDragMode

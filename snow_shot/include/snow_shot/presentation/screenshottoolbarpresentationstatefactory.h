@@ -5,6 +5,12 @@
 
 class ScreenshotInteractionState;
 class ScreenshotSelectionModel;
+struct ScreenshotSelectionViewport;
+
+[[nodiscard]] ScreenshotToolbarPresentationState
+makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
+                                       const ScreenshotSelectionModel& selection,
+                                       const ScreenshotSelectionViewport& viewport);
 
 [[nodiscard]] ScreenshotToolbarPresentationState
 makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,

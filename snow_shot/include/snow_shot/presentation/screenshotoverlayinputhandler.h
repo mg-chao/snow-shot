@@ -103,12 +103,6 @@ struct ScreenshotOverlayInputActions {
     std::function<bool(ScreenshotOverlayWindow* overlay, const QPointF& localPosition)>
         sampleCanvasColor = [](ScreenshotOverlayWindow*, const QPointF&) { return false; };
 
-    // Scrolling capture uses a pass-through hole over the selected area. A border
-    // resize temporarily removes that hole and starts the capture again once the
-    // gesture has committed.
-    std::function<void()> pauseScrollingCapture = []() {};
-    std::function<void()> resumeScrollingCapture = []() {};
-
     // Confirmed-session tool shortcuts follow toolbar visibility. Selection-stage
     // shortcuts prepare the current region before using the same toolbar commands.
     std::function<bool()> mainToolbarVisible = []() { return true; };
@@ -308,7 +302,6 @@ class ScreenshotOverlayInputHandler final {
                                               const QPointF& position);
     void restoreToolAfterSelectionResize();
     void restoreToolAfterReselection();
-    void restoreScrollingCaptureAfterFailedResize();
     void finishTransientDrag();
 
     void flushFreehandPoints(bool finish = false);
@@ -332,7 +325,6 @@ class ScreenshotOverlayInputHandler final {
     std::optional<ScreenshotActiveTool> m_toolBeforeSelectionResize;
     // Retained across selection gestures until confirmation or an explicit tool command.
     std::optional<ScreenshotActiveTool> m_toolBeforeReselection;
-    bool m_scrollingCaptureSelectionResize = false;
     bool m_moveEntireSelectionShortcut = false;
     bool m_keepSelectionAspectRatioShortcut = false;
     AspectRatioSnapShortcutState m_selectionAspectRatioSnapShortcut =

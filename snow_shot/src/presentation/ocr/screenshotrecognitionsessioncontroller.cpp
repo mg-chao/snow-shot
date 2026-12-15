@@ -3986,15 +3986,15 @@ bool ScreenshotRecognitionSessionController::originalImageVisible() const {
 
 std::optional<ScreenshotRecognitionImageSnapshot>
 ScreenshotRecognitionSessionController::imageExportSnapshot(
-    QImage image, const QRectF& canvasRect, QImage filteredImage, const QRectF& filteredCanvasRect,
-    const ScreenshotResultStyle& style) const {
+    QImage image, const QRectF& canvasRect, QImage filteredImage,
+    const QRectF& filteredCanvasRect) const {
     const auto* view = content();
     if (!view || !originalImageVisible() ||
         !snow_shot::storage::TextRecognitionSettings().saveRecognitionResultAsImage())
         return std::nullopt;
 
     auto snapshot = view->imageSnapshot(std::move(image), canvasRect, std::move(filteredImage),
-                                        filteredCanvasRect, style);
+                                        filteredCanvasRect);
     if (snapshot)
         snapshot->displayedBackgroundOnly = true;
     return snapshot;

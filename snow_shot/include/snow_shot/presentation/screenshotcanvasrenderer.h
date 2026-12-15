@@ -67,6 +67,15 @@ struct ScreenshotSelectionVisualState {
     QVector<QPointF> draftVertices;
     QVector<SnowCanvasSnapGuide> snapGuides;
 
+    [[nodiscard]] static ScreenshotSelectionVisualState rectangularViewport(const QRectF& bounds) {
+        ScreenshotSelectionVisualState state;
+        state.bounds = bounds;
+        state.present = !bounds.isEmpty();
+        state.handlesVisible = false;
+        state.borderVisible = false;
+        return state;
+    }
+
     [[nodiscard]] bool showsEffectsPreview() const {
         return present && bounds.isValid() && (toolbarHovered || effectPreviewVisible) &&
                (region || cornerRadius > 0 || effectWidth > 0);
@@ -153,6 +162,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     ~ScreenshotCanvasRenderer() override;
 
     void setRenderMode(RenderMode mode);
+    void setScrollingViewport(const QRectF& viewport);
     void setImage(QImage image, const QRectF& canvasRect);
     // Sampling can use captures outside this overlay's background viewport.
     void setImageSource(ScreenshotImageSource source, const QRectF& damage = {},
@@ -272,10 +282,8 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
         bool valid = false;
         QTransform canvasToViewTransform;
         QRect viewportRect;
-        int cornerRadius = 0;
         int borderCornerRadius = 0;
         QRectF effectiveRect;
-        QRectF outlineRect;
         bool rectangular = false;
         QPainterPath effectivePath;
         QPainterPath outlinePath;
@@ -332,8 +340,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void paintBackground(QPainter& painter, const SnowCanvasRenderContext& context,
                          bool originalOnly);
     [[nodiscard]] QRectF pinnedViewportForContext(const SnowCanvasRenderContext& context) const;
-    SelectionViewGeometry& selectionViewGeometry(const SnowCanvasRenderContext& context,
-                                                 int cornerRadius, int borderCornerRadius);
+    SelectionViewGeometry& selectionViewGeometry(const SnowCanvasRenderContext& context);
     [[nodiscard]] ScreenshotOcrTextLayer* ensureOcrTextLayer();
     // Keep offscreen pixels until the canvas has accounted for sampling dependencies.
     [[nodiscard]] QRegion canvasImageDamageRegion(const QRectF& canvasRect) const;
@@ -354,6 +361,8 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     mutable QTransform m_opaqueCoverageTransform;
     mutable QRect m_opaqueCoverageViewport;
     mutable bool m_opaqueCoverageValid = false;
+    // The scrolling mask has no effect on the editor's selection or its cached contours.
+    QRectF m_scrollingViewport;
     QImage m_scrollingResultPreviewImage;
     QRectF m_scrollingResultPreviewCanvasRect;
     ScreenshotScrollingCropGuides m_scrollingCropGuides;

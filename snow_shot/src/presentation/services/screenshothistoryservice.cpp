@@ -38,6 +38,12 @@ bool restoreCanvasPayload(SnowCanvasRuntime& runtime, const QByteArray& payload)
 
 } // namespace
 
+struct ScreenshotHistoryService::LiveEndpoint {
+    ScreenshotHistoryEntry entry;
+    // Persisted geometry describes the result, but cannot recover individual edit targets.
+    ScreenshotSelectionModel selection;
+};
+
 ScreenshotHistoryService::ScreenshotHistoryService(ScreenshotHistoryServiceContext context,
                                                    QString storageRoot, Clock clock)
     : m_context(std::move(context)),
@@ -432,7 +438,8 @@ QRect ScreenshotHistoryService::currentCanvasBounds() const {
 }
 
 std::optional<ScreenshotHistoryEntry>
-ScreenshotHistoryService::snapshotCurrent(bool persistent) const {
+ScreenshotHistoryService::snapshotCurrent(bool persistent,
+                                          std::optional<QRect> scrollingViewport) const {
     using snow_shot::storage::CaptureHistoryMode;
     const auto mode =
         persistent && m_repository ? m_repository->policy().mode : CaptureHistoryMode::Full;
@@ -458,7 +465,12 @@ ScreenshotHistoryService::snapshotCurrent(bool persistent) const {
                     display.canvasUsesPoints};
             }
         });
-    entry.selection = m_context.selection.params(bounds);
+    entry.scrolling = scrollingViewport.has_value();
+    if (scrollingViewport) {
+        entry.selection.selection = *scrollingViewport;
+    } else {
+        entry.selection = m_context.selection.params(bounds);
+    }
     if (mode == CaptureHistoryMode::ResultsOnly) {
         if (!entry.desktopGeometry || entry.selection.selection.isEmpty())
             return std::nullopt;
@@ -526,7 +538,7 @@ bool ScreenshotHistoryService::navigateToRecord(const QString& recordId) {
 }
 
 bool ScreenshotHistoryService::ensureLiveEndpoint() {
-    if (m_liveEndpoint.has_value() && m_navigationIndex != 0) {
+    if (m_liveEndpoint && m_navigationIndex != 0) {
         return true;
     }
     std::optional<ScreenshotHistoryEntry> liveEndpoint = snapshotCurrent(false);
@@ -537,7 +549,7 @@ bool ScreenshotHistoryService::ensureLiveEndpoint() {
         m_context.interaction.confirmSelection();
         liveEndpoint->intelligentSelectionMode = false;
     }
-    m_liveEndpoint = std::move(liveEndpoint);
+    m_liveEndpoint = std::make_unique<LiveEndpoint>(std::move(*liveEndpoint), m_context.selection);
     m_navigationIndex = 0;
     return true;
 }
@@ -580,7 +592,7 @@ bool ScreenshotHistoryService::navigateTo(int index) {
         return false;
     }
     if (index == 0) {
-        if (!applyEntry(*m_liveEndpoint)) {
+        if (!applyEntry(m_liveEndpoint->entry, &m_liveEndpoint->selection)) {
             return false;
         }
         m_navigationIndex = 0;
@@ -755,15 +767,17 @@ void ScreenshotHistoryService::resetSelectionNavigation() {
     m_selectionNavigationId.clear();
 }
 
-bool ScreenshotHistoryService::applyEntry(const ScreenshotHistoryEntry& entry) {
+bool ScreenshotHistoryService::applyEntry(const ScreenshotHistoryEntry& entry,
+                                          const ScreenshotSelectionModel* liveSelection) {
     const bool pointSources =
         std::any_of(entry.displays.cbegin(), entry.displays.cend(),
                     [](const auto& display) { return display.canvasUsesPoints; });
     const QRect bounds = pointSources ? currentCanvasBounds().united(entry.recordedCanvasBounds)
                                       : currentCanvasBounds();
-    ScreenshotSelectionModel restoredSelection = m_context.selection;
-    auto selectionParams = entry.selection;
-    if (!restoredSelection.applyParams(selectionParams, bounds) && !selectionParams.region) {
+    const bool restoreLive = liveSelection && bounds.contains(liveSelection->pixelSelection());
+    ScreenshotSelectionModel restoredSelection = restoreLive ? *liveSelection : m_context.selection;
+    if (!restoreLive && !restoredSelection.applyParams(entry.selection, bounds) &&
+        !entry.selection.region) {
         return false;
     }
 

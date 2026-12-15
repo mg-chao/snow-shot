@@ -1,12 +1,6 @@
 #include "snow_shot/presentation/screenshotinteractionstate.h"
 #include "snow_shot/presentation/screenshotselectionmodel.h"
 
-namespace {
-bool recognitionTool(ScreenshotActiveTool tool) {
-    return isScreenshotRecognitionTool(tool);
-}
-} // namespace
-
 bool ScreenshotInteractionState::beginEffectDrag(EffectGesture gesture) {
     if (!movingSelection() || !moveToolActive() || dragging() || m_effectEditorsSuppressed ||
         gesture.handle == ScreenshotSelectionEffectHandle::None)
@@ -46,7 +40,6 @@ void ScreenshotInteractionState::reset() {
     m_mode = ScreenshotCaptureMode::Inactive;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = false;
 }
 
 void ScreenshotInteractionState::beginCapture() {
@@ -56,7 +49,6 @@ void ScreenshotInteractionState::beginCapture() {
     m_mode = ScreenshotCaptureMode::ManualSelecting;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = false;
 }
 
 void ScreenshotInteractionState::enterOverlayVisible(bool selectorReady) {
@@ -67,7 +59,6 @@ void ScreenshotInteractionState::enterOverlayVisible(bool selectorReady) {
                            : ScreenshotCaptureMode::ManualSelecting;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = false;
 }
 
 void ScreenshotInteractionState::setMoveTool(bool hasSelection, bool selectorReady) {
@@ -75,7 +66,6 @@ void ScreenshotInteractionState::setMoveTool(bool hasSelection, bool selectorRea
     m_activeTool = ScreenshotActiveTool::Move;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = false;
     if (hasSelection) {
         m_mode = ScreenshotCaptureMode::MovingSelection;
         return;
@@ -91,7 +81,6 @@ void ScreenshotInteractionState::setCanvasTool(ScreenshotActiveTool tool) {
     m_mode = ScreenshotCaptureMode::Editing;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = recognitionTool(tool);
 }
 
 void ScreenshotInteractionState::setOcrTool() {
@@ -127,7 +116,6 @@ void ScreenshotInteractionState::enterScrollingCapture() {
     m_mode = ScreenshotCaptureMode::ScrollingCapture;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = false;
 }
 
 void ScreenshotInteractionState::returnToSelectionMode(bool selectorReady) {
@@ -138,14 +126,12 @@ void ScreenshotInteractionState::returnToSelectionMode(bool selectorReady) {
                            : ScreenshotCaptureMode::ManualSelecting;
     m_dragMode = ScreenshotSelectionDragMode::None;
     m_dragging = false;
-    m_recognitionSelectionActive = false;
 }
 
 bool ScreenshotInteractionState::enterSelectionDrag(ScreenshotSelectionDragMode dragMode) {
-    resetEffectEditors();
-    if (dragMode == ScreenshotSelectionDragMode::None) {
+    if (scrollingCapture() || dragMode == ScreenshotSelectionDragMode::None)
         return false;
-    }
+    resetEffectEditors();
 
     if (!m_dragging) {
         ++m_selectionModeRevision;
@@ -220,6 +206,18 @@ bool ScreenshotInteractionState::scrollingCapture() const {
     return m_mode == ScreenshotCaptureMode::ScrollingCapture;
 }
 
+bool ScreenshotInteractionState::usesRectangularViewport() const {
+    return scrollingCapture() || isScreenshotRecognitionTool(m_activeTool);
+}
+
+ScreenshotSelectionViewport
+ScreenshotInteractionState::selectionViewport(const ScreenshotSelectionModel& selection,
+                                              std::optional<QRect> scrollingViewport) const {
+    const auto canvas = selection.normalizedSelection();
+    const auto pixels = scrollingViewport.value_or(screenshotPixelRectForSelection(canvas));
+    return {pixels, usesRectangularViewport() ? QRectF(pixels) : canvas};
+}
+
 bool ScreenshotInteractionState::selecting() const {
     return intelligentSelecting() || manualSelecting();
 }
@@ -239,15 +237,18 @@ bool ScreenshotInteractionState::cursorMovementEnabled() const {
     return selecting() || movingSelection() || editing();
 }
 
-bool ScreenshotInteractionState::selectionToolbarMode() const {
-    return intelligentSelecting() || manualSelecting() || movingSelection() || editing();
+bool ScreenshotInteractionState::canEditSelectionProperties() const {
+    return !inactive() && !usesRectangularViewport();
 }
 
-bool ScreenshotInteractionState::canResizeSelection() const {
+bool ScreenshotInteractionState::canResizeSelectionFromBorder() const {
     return movingSelection() || editing();
 }
 
+bool ScreenshotInteractionState::canResizeSelection() const {
+    return canResizeSelectionFromBorder() && canEditSelectionProperties();
+}
+
 bool ScreenshotInteractionState::selectionHandlesVisible() const {
-    return !m_recognitionSelectionActive &&
-           (!manualSelecting() || (m_dragging && !m_marqueeGesture));
+    return !usesRectangularViewport() && (!manualSelecting() || (m_dragging && !m_marqueeGesture));
 }

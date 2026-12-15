@@ -271,6 +271,11 @@ void ScreenshotOverlayWindow::setScreenshotSelection(const QRectF& selection, bo
 
 void ScreenshotOverlayWindow::setScreenshotSelectionState(
     const ScreenshotSelectionVisualState& requestedState) {
+    if (m_scrollingCaptureMode) {
+        if (m_screenshotRenderer)
+            m_screenshotRenderer->setScrollingViewport(requestedState.bounds);
+        return;
+    }
     if (m_canvas != nullptr) {
         const QRectF normalizedSelection = requestedState.bounds.normalized();
         const QRectF configuredArea = requestedState.present && normalizedSelection.isValid() &&
@@ -284,18 +289,8 @@ void ScreenshotOverlayWindow::setScreenshotSelectionState(
             std::optional<QRectF>(configuredArea),
         });
     }
-    if (m_screenshotRenderer != nullptr) {
-        ScreenshotSelectionVisualState state = requestedState;
-        state.borderVisible = m_screenshotRenderer->selectionBorderVisible();
-        m_screenshotRenderer->applySelectionState(state);
-    }
-}
-
-void ScreenshotOverlayWindow::setScreenshotSelectionRegion(
-    const ScreenshotRegionGeometry& region, const ScreenshotRegionGeometry& confirmed,
-    const QRectF& marquee, bool subtracting, const QColor& danger) {
     if (m_screenshotRenderer)
-        m_screenshotRenderer->setSelectionRegion(region, confirmed, marquee, subtracting, danger);
+        m_screenshotRenderer->applySelectionState(requestedState);
 }
 
 void ScreenshotOverlayWindow::clearScreenshotSelection() {
@@ -422,7 +417,7 @@ QJsonObject ScreenshotOverlayWindow::scrollingDiagnostics() const {
     return fields;
 }
 
-void ScreenshotOverlayWindow::setScrollingCaptureMode(bool enabled) {
+void ScreenshotOverlayWindow::setScrollingCaptureMode(bool enabled, const QRectF& viewport) {
     if (!enabled) {
         clearScrollingResultPreview();
         clearScrollingThumbnail();
@@ -445,6 +440,8 @@ void ScreenshotOverlayWindow::setScrollingCaptureMode(bool enabled) {
         if (m_screenshotRenderer != nullptr) {
             m_screenshotRenderer->setRenderMode(
                 ScreenshotCanvasRenderer::RenderMode::ScrollingCapture);
+            if (!viewport.isEmpty())
+                m_screenshotRenderer->setScrollingViewport(viewport);
         }
     } else {
         if (m_screenshotRenderer != nullptr) {

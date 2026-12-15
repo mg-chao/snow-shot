@@ -1,4 +1,5 @@
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
+#include "recognitioncompanioncontroller.h"
 #include "snow_shot/presentation/canvasstatusreadout.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 #include "snow_shot/presentation/screenshotclipboardservice.h"
@@ -72,9 +73,6 @@
 #include <QVBoxLayout>
 #include <QWindow>
 #include <QtMath>
-#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
-#include "snow_shot/presentation/screenshotlatexrenderer.h"
-#endif
 
 #include <algorithm>
 #include <cmath>
@@ -459,8 +457,9 @@ ScreenshotRecognitionWindow::ScreenshotRecognitionWindow(
     : QWidget(parent, presentationMode == PresentationMode::EmbeddedChild
                           ? Qt::Widget
                           : Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint),
-      m_actions(std::move(actions)), m_contentContainer(new QWidget(this)),
-      m_stack(new QStackedLayout(m_contentContainer)),
+      m_actions(std::move(actions)),
+      m_companion(std::make_unique<RecognitionCompanionController>(*this)),
+      m_contentContainer(new QWidget(this)), m_stack(new QStackedLayout(m_contentContainer)),
       m_textLayer(new ScreenshotOcrTextLayer(
           this, presentationMode == PresentationMode::EmbeddedChild
                     ? ScreenshotOcrTextLayer::HighlightingResolution::Image
@@ -509,16 +508,7 @@ ScreenshotRecognitionWindow::ScreenshotRecognitionWindow(
     m_textLayer->viewport()->setAttribute(Qt::WA_TransparentForMouseEvents, true);
 
     registerWindowShortcuts();
-    m_originalImagePreviewHost = this;
     installEventFilter(this);
-    connect(qApp, &QGuiApplication::screenAdded, this, [this] {
-        m_originalImagePreviewHostHandle = nullptr;
-        refreshOriginalImagePreview();
-    });
-    connect(qApp, &QGuiApplication::screenRemoved, this, [this] {
-        m_originalImagePreviewHostHandle = nullptr;
-        refreshOriginalImagePreview();
-    });
 #if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
     connect(&adqt::theme::ThemeManager::instance(), &adqt::theme::ThemeManager::themeChanged, this,
             [this] { refreshOriginalImagePreview(); });
@@ -534,7 +524,7 @@ ScreenshotRecognitionWindow::~ScreenshotRecognitionWindow() {
         callbacks.cancelCopy();
     cancelLineBoxSelection();
     clearLatexPreview();
-    delete m_originalImagePreview.data();
+    m_companion->dismiss();
     clearFormattedText();
     if (m_textEditor != nullptr) {
         const QSignalBlocker blocker(m_textEditor);
@@ -572,7 +562,7 @@ bool ScreenshotRecognitionWindow::present(const Config& config) {
 
     cancelLineBoxSelection();
     m_canvasSelection = config.canvasSelection.normalized();
-    m_originalImagePreviewTransientOwner = config.transientOwner;
+    m_companion->setTransientOwner(config.transientOwner);
     m_formattedTextDevicePixelRatio = config.formattedTextDevicePixelRatio;
     m_presentationMode = config.presentationMode;
 #ifdef Q_OS_WIN
@@ -638,200 +628,44 @@ bool ScreenshotRecognitionWindow::updateSelectionGeometry(const QRect& geometry,
 }
 
 void ScreenshotRecognitionWindow::setOriginalImagePreviewEnabled(bool enabled, bool preferLeft) {
-    if (m_originalImagePreviewEnabled == enabled &&
-        m_originalImagePreviewPreferLeft == preferLeft) {
-        return;
-    }
-    m_originalImagePreviewEnabled = enabled;
-    m_originalImagePreviewPreferLeft = preferLeft;
-    refreshOriginalImagePreview();
+    m_companion->setEnabled(enabled, preferLeft);
 }
 
 bool ScreenshotRecognitionWindow::originalImagePreviewEnabled() const {
-    return m_originalImagePreviewEnabled;
+    return m_companion->enabled();
 }
 
 void ScreenshotRecognitionWindow::setOriginalImagePreviewSource(QImage image,
                                                                 const QRectF& canvasRect) {
-    if (m_originalImagePreviewSource.cacheKey() == image.cacheKey() &&
-        m_originalImagePreviewCanvasRect == canvasRect) {
-        return;
-    }
-    m_originalImagePreviewSource = std::move(image);
-    m_originalImagePreviewCanvasRect = canvasRect;
-    refreshOriginalImagePreview();
+    m_companion->setSource(std::move(image), canvasRect);
 }
 
 void ScreenshotRecognitionWindow::setOriginalImagePreviewProvider(
     std::function<std::optional<ScreenshotOriginalImagePreviewState>()> provider, QWidget* host) {
-    if (m_originalImagePreviewHost && m_originalImagePreviewHost != this) {
-        m_originalImagePreviewHost->removeEventFilter(this);
-    }
-    m_originalImagePreviewProvider = std::move(provider);
-    m_originalImagePreviewHost = host != nullptr ? host : this;
-    m_originalImagePreviewHost->installEventFilter(this);
-    if (m_originalImagePreviewHostHandle) {
-        m_originalImagePreviewHostHandle->removeEventFilter(this);
-    }
-    m_originalImagePreviewHostHandle = nullptr;
-    refreshOriginalImagePreview();
+    m_companion->setProvider(std::move(provider), host);
 }
 
 void ScreenshotRecognitionWindow::setOriginalImagePreviewSuppressed(bool suppressed) {
-    if (m_originalImagePreviewSuppressed == suppressed) {
-        return;
-    }
-    m_originalImagePreviewSuppressed = suppressed;
-    refreshOriginalImagePreview();
+    m_companion->setSuppressed(suppressed);
 }
 
 void ScreenshotRecognitionWindow::setOriginalImagePreviewAboveSiblingProvider(
     std::function<QWidget*()> provider) {
-    m_originalImagePreviewAboveSiblingProvider = std::move(provider);
-    refreshOriginalImagePreview();
+    m_companion->setAboveSibling(std::move(provider));
 }
 
 void ScreenshotRecognitionWindow::syncOriginalImagePreviewStacking(bool staysOnTop) {
-    if (m_originalImagePreviewStaysOnTop == staysOnTop) {
-        return;
-    }
-    m_originalImagePreviewStaysOnTop = staysOnTop;
-    refreshOriginalImagePreview();
+    m_companion->setStaysOnTop(staysOnTop);
 }
 
 void ScreenshotRecognitionWindow::refreshOriginalImagePreview() {
-    if (!companionPreviewEnabled() || m_originalImagePreviewSuppressed || !isVisible() ||
-        !m_originalImagePreviewHost || !m_originalImagePreviewHost->isVisible() ||
-        m_originalImagePreviewHost->isMinimized()) {
-        destroyOriginalImagePreview();
-        return;
-    }
-    if (m_originalImagePreviewRefreshPending) {
-        return;
-    }
-    m_originalImagePreviewRefreshPending = true;
-    QTimer::singleShot(0, this, [this] {
-        m_originalImagePreviewRefreshPending = false;
-        updateOriginalImagePreview();
-    });
+    m_companion->refresh();
 }
 
-void ScreenshotRecognitionWindow::destroyOriginalImagePreview() {
-#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
-    if (m_latexRenderer && m_latexRenderPending) {
-        m_latexRenderer->cancel();
-        m_latexRequestToken = 0;
-        m_latexRenderPending = false;
-        m_latexFallbackPending = false;
-        m_latexPendingKey = {};
-        m_latexFallbackAttemptKey = {};
-        m_latexRequestedSize = {};
-    }
-#endif
-    if (!m_originalImagePreview) {
-        return;
-    }
-    auto* preview = m_originalImagePreview.data();
-    m_originalImagePreview = nullptr;
-    preview->removeEventFilter(this);
-    preview->hide();
-    // Hide can arrive while Qt is dispatching events to the preview or its host.
-    preview->deleteLater();
-}
-
-void ScreenshotRecognitionWindow::observeOriginalImagePreviewHost() {
-    QWindow* handle = m_originalImagePreviewHost->window()->windowHandle();
-    if (m_originalImagePreviewHostHandle == handle &&
-        !m_originalImagePreviewConnections.isEmpty()) {
-        return;
-    }
-    for (const auto& connection : std::as_const(m_originalImagePreviewConnections)) {
-        disconnect(connection);
-    }
-    m_originalImagePreviewConnections.clear();
-    if (m_originalImagePreviewHostHandle) {
-        m_originalImagePreviewHostHandle->removeEventFilter(this);
-    }
-    m_originalImagePreviewHostHandle = handle;
-    if (handle != nullptr) {
-        handle->installEventFilter(this);
-        m_originalImagePreviewConnections.append(connect(
-            handle, &QWindow::screenChanged, this, [this] { refreshOriginalImagePreview(); }));
-    }
-    for (QScreen* screen : QGuiApplication::screens()) {
-        m_originalImagePreviewConnections.append(
-            connect(screen, &QScreen::availableGeometryChanged, this,
-                    [this] { refreshOriginalImagePreview(); }));
-        m_originalImagePreviewConnections.append(connect(
-            screen, &QScreen::geometryChanged, this, [this] { refreshOriginalImagePreview(); }));
-        m_originalImagePreviewConnections.append(
-            connect(screen, &QScreen::logicalDotsPerInchChanged, this,
-                    [this] { refreshOriginalImagePreview(); }));
-    }
-}
-
-void ScreenshotRecognitionWindow::updateOriginalImagePreview() {
-    if (!companionPreviewEnabled() || m_originalImagePreviewSuppressed || !isVisible() ||
-        !m_originalImagePreviewHost || !m_originalImagePreviewHost->isVisible() ||
-        m_originalImagePreviewHost->isMinimized()) {
-        destroyOriginalImagePreview();
-        return;
-    }
-    observeOriginalImagePreviewHost();
-    std::optional<ScreenshotOriginalImagePreviewState> state;
-    if (m_originalImagePreviewProvider) {
-        state = m_originalImagePreviewProvider();
-    } else {
-        state.emplace();
-        state->mouseWheelZoomMode = snow_shot::storage::PinToScreenSettings().mouseWheelZoomMode();
-        state->image = m_originalImagePreviewSource;
-        state->imageRectInViewport =
-            canvasToLocalTransform().mapRect(m_originalImagePreviewCanvasRect);
-        if (ScreenshotOriginalImagePreviewWindow::usesPhysicalGeometry()) {
-            const qreal dpr = devicePixelRatioF();
-            state->imageRectInViewport = QRectF(state->imageRectInViewport.topLeft() * dpr,
-                                                state->imageRectInViewport.size() * dpr);
-        }
-        state->resultRect = ScreenshotOriginalImagePreviewWindow::nativeClientRect(this);
-        state->transientOwner = m_originalImagePreviewTransientOwner
-                                    ? m_originalImagePreviewTransientOwner.data()
-                                    : this;
-    }
-#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
-    if (state && m_latexPreviewEnabled)
-        prepareLatexPreview(*state);
-#endif
-    if (!state || (!state->formula && state->image.isNull()) || state->resultRect.isEmpty() ||
-        !state->imageRectInViewport.isValid()) {
-        destroyOriginalImagePreview();
-        return;
-    }
-    state->staysOnTop = m_originalImagePreviewStaysOnTop;
-    state->preferLeft = m_originalImagePreviewPreferLeft;
-    if (m_originalImagePreviewAboveSiblingProvider) {
-        state->aboveSibling = m_originalImagePreviewAboveSiblingProvider();
-    }
-    if (!m_originalImagePreview) {
-        m_originalImagePreview = new ScreenshotOriginalImagePreviewWindow(this);
-        auto* preview = m_originalImagePreview.data();
-        connect(preview, &ScreenshotOriginalImagePreviewWindow::hidden, this, [this, preview] {
-            if (m_originalImagePreview == preview) {
-                destroyOriginalImagePreview();
-            }
-        });
-    }
-#if SNOW_SHOT_ENABLE_LATEX_RECOGNITION
-    m_originalImagePreview->setAccessibleName(m_latexPreviewEnabled ? tr("LaTeX formula preview")
-                                                                    : tr("Original image preview"));
-#endif
-    if (!m_originalImagePreview->present(*state)) {
-        destroyOriginalImagePreview();
-    }
-}
-
-std::optional<ScreenshotRecognitionImageSnapshot> ScreenshotRecognitionWindow::imageSnapshot(
-    QImage image, const QRectF& canvasRect, QImage filteredImage, const QRectF& filteredCanvasRect,
-    const ScreenshotResultStyle& style, bool includeHiddenContent) const {
+std::optional<ScreenshotRecognitionImageSnapshot>
+ScreenshotRecognitionWindow::imageSnapshot(QImage image, const QRectF& canvasRect,
+                                           QImage filteredImage, const QRectF& filteredCanvasRect,
+                                           bool includeHiddenContent) const {
     if ((!includeHiddenContent && (m_showOriginalImage || m_selectionOnly)) ||
         m_stack->currentWidget() != m_textLayer || image.isNull() || !canvasRect.isValid() ||
         !std::isfinite(canvasRect.left()) || !std::isfinite(canvasRect.top()) ||
@@ -842,7 +676,6 @@ std::optional<ScreenshotRecognitionImageSnapshot> ScreenshotRecognitionWindow::i
     snapshot.canvasRect = canvasRect;
     snapshot.filteredImage = std::move(filteredImage);
     snapshot.filteredCanvasRect = filteredCanvasRect;
-    snapshot.resultStyle = style;
     return snapshot;
 }
 
@@ -1541,7 +1374,7 @@ bool ScreenshotRecognitionWindow::companionPreviewEnabled() const {
     if (m_latexPreviewEnabled)
         return true;
 #endif
-    return m_originalImagePreviewEnabled && !m_showOriginalImage;
+    return m_companion->enabled() && !m_showOriginalImage;
 }
 
 void ScreenshotRecognitionWindow::setLatexPreviewEnabled(bool enabled) {
@@ -1549,15 +1382,8 @@ void ScreenshotRecognitionWindow::setLatexPreviewEnabled(bool enabled) {
     if (m_latexPreviewEnabled == enabled)
         return;
     m_latexPreviewEnabled = enabled;
-    if (!enabled && m_latexRenderer) {
-        m_latexRenderer->cancel();
-        m_latexRequestToken = 0;
-        m_latexRenderPending = false;
-        m_latexFallbackPending = false;
-        m_latexPendingKey = {};
-        m_latexFallbackAttemptKey = {};
-        m_latexRequestedSize = {};
-    }
+    if (!enabled)
+        m_companion->cancelFormula();
     refreshOriginalImagePreview();
 #else
     Q_UNUSED(enabled)
@@ -1573,20 +1399,7 @@ void ScreenshotRecognitionWindow::clearLatexPreview() {
     disconnect(m_latexDocumentConnection);
     m_latexDocument = nullptr;
     m_latexSource = {};
-    if (m_latexRenderer)
-        m_latexRenderer->clearCache();
-    if (m_latexPreviewTimer)
-        m_latexPreviewTimer->stop();
-    m_latexRequestToken = 0;
-    m_latexPreviewImage = {};
-    m_latexValidKey = {};
-    m_latexPendingKey = {};
-    m_latexFallbackAttemptKey = {};
-    m_latexRequestedSource.clear();
-    m_latexRequestedSize = {};
-    m_latexPreviewError = 0;
-    m_latexRenderPending = false;
-    m_latexFallbackPending = false;
+    m_companion->resetFormula();
     if (enabled)
         refreshOriginalImagePreview();
 #endif
@@ -1613,17 +1426,7 @@ void ScreenshotRecognitionWindow::showLatexEditorWithOwner(
         // Rebind the validated editing baseline without dropping the passive companion or
         // its last valid image. Retire work which still refers to the provisional document.
         disconnect(m_latexDocumentConnection);
-        if (m_latexRenderer)
-            m_latexRenderer->cancel();
-        m_latexPreviewTimer->stop();
-        m_latexRequestToken = 0;
-        m_latexRenderPending = false;
-        m_latexFallbackPending = false;
-        m_latexPendingKey = {};
-        m_latexFallbackAttemptKey = {};
-        m_latexRequestedSource.clear();
-        m_latexRequestedSize = {};
-        m_latexPreviewError = 0;
+        m_companion->resetFormula(true);
     }
     showTextEditorWithOwner(document, std::move(documentOwner), streaming, streaming,
                             completingStream);
@@ -1635,15 +1438,8 @@ void ScreenshotRecognitionWindow::showLatexEditorWithOwner(
     m_latexStreaming = streaming;
     m_latexDocument = document;
     m_latexSource = std::move(source);
-    if (!m_latexPreviewTimer) {
-        m_latexPreviewTimer = new QTimer(this);
-        m_latexPreviewTimer->setSingleShot(true);
-        m_latexPreviewTimer->setInterval(150);
-        connect(m_latexPreviewTimer, &QTimer::timeout, this,
-                &ScreenshotRecognitionWindow::refreshOriginalImagePreview);
-    }
     m_latexDocumentConnection = connect(document, &QTextDocument::contentsChanged, this,
-                                        &ScreenshotRecognitionWindow::scheduleLatexPreview);
+                                        [this] { m_companion->scheduleFormula(); });
     setLatexPreviewEnabled(true);
     if (completingStream)
         refreshOriginalImagePreview();
@@ -1686,145 +1482,6 @@ QString ScreenshotRecognitionWindow::currentLatexSource(int selectionStart,
     return source.mid(sourceStart, sourceEnd - sourceStart);
 }
 
-void ScreenshotRecognitionWindow::scheduleLatexPreview() {
-    if (m_latexStreaming) {
-        // Throttle instead of debouncing: an uninterrupted token stream must still render.
-        if (!m_latexPreviewTimer->isActive())
-            m_latexPreviewTimer->start();
-        return;
-    }
-    if (m_latexRenderPending && m_latexRenderer) {
-        m_latexRenderer->cancel();
-        m_latexRequestedSize = {};
-    }
-    m_latexRequestToken = 0;
-    m_latexRenderPending = false;
-    m_latexFallbackPending = false;
-    m_latexPendingKey = {};
-    m_latexFallbackAttemptKey = {};
-    if (currentLatexSource().trimmed().isEmpty()) {
-        m_latexPreviewTimer->stop();
-        m_latexPreviewImage = {};
-        m_latexValidKey = {};
-        m_latexRequestedSource.clear();
-        m_latexRequestedSize = {};
-        m_latexPreviewError = 0;
-        refreshOriginalImagePreview();
-    } else {
-        m_latexPreviewTimer->start();
-    }
-}
-
-QString ScreenshotRecognitionWindow::latexPreviewStatus() const {
-    using Error = ScreenshotLatexRenderer::Error;
-    if (m_latexStreaming && static_cast<Error>(m_latexPreviewError) == Error::InvalidFormula)
-        return m_latexPreviewImage.isNull() ? tr("Rendering formula...") : QString{};
-    switch (static_cast<Error>(m_latexPreviewError)) {
-    case Error::InvalidFormula:
-        return tr("Unable to preview this formula. Check the LaTeX source");
-    case Error::LimitExceeded:
-        return tr("Formula preview limit exceeded");
-    case Error::InitializationFailed:
-        return tr("Formula renderer is unavailable");
-    case Error::None:
-        break;
-    }
-    if (m_latexRenderPending || (m_latexStreaming && m_latexPreviewImage.isNull()))
-        return tr("Rendering formula...");
-    if (currentLatexSource().trimmed().isEmpty())
-        return tr("No formula to preview");
-    return {};
-}
-
-void ScreenshotRecognitionWindow::prepareLatexPreview(ScreenshotOriginalImagePreviewState& state) {
-    state.formula = true;
-    const auto theme = adqt::theme::ThemeManager::instance().resolveTheme(this);
-    state.background = theme.colorBgContainer;
-    state.statusColor = theme.colorText;
-    const qreal dpr = devicePixelRatioF();
-    const qreal geometryScale =
-        ScreenshotOriginalImagePreviewWindow::usesPhysicalGeometry() ? 1.0 / dpr : 1.0;
-    const QSizeF logicalViewport = QSizeF(state.resultRect.size()) * geometryScale;
-    const qreal padding =
-        std::min({12.0, logicalViewport.width() / 8.0, logicalViewport.height() / 8.0});
-    const QSize renderSize(std::max(1, qFloor(logicalViewport.width() - padding * 2)),
-                           std::max(1, qFloor(logicalViewport.height() - padding * 2)));
-    if (m_latexDocument) {
-        const QString source = currentLatexSource();
-        if (!source.trimmed().isEmpty() && !m_latexPreviewTimer->isActive() &&
-            (!m_latexStreaming || !m_latexRenderPending) &&
-            (source != m_latexRequestedSource || renderSize != m_latexRequestedSize ||
-             !qFuzzyCompare(dpr, m_latexRequestedDpr) ||
-             theme.colorText != m_latexRequestedForeground)) {
-            if (!m_latexRenderer) {
-                m_latexRenderer = new ScreenshotLatexRenderer(this);
-                connect(m_latexRenderer, &ScreenshotLatexRenderer::rendered, this,
-                        [this](quint64 token, const QImage& image,
-                               ScreenshotLatexRenderer::Error error) {
-                            if (token != m_latexRequestToken || !m_latexPreviewEnabled ||
-                                !m_latexDocument)
-                                return;
-                            m_latexRenderPending = false;
-                            if (!m_latexFallbackPending)
-                                m_latexPreviewError = static_cast<int>(error);
-                            if (error == ScreenshotLatexRenderer::Error::None &&
-                                (!m_latexStreaming || !image.isNull())) {
-                                m_latexPreviewImage = image;
-                                m_latexValidKey = m_latexPendingKey;
-                                if (!m_latexFallbackPending)
-                                    m_latexFallbackAttemptKey = {};
-                            }
-                            m_latexFallbackPending = false;
-                            refreshOriginalImagePreview();
-                        });
-            }
-            m_latexRequestedSource = source;
-            m_latexRequestedSize = renderSize;
-            m_latexRequestedDpr = dpr;
-            m_latexRequestedForeground = theme.colorText;
-            m_latexRenderPending = true;
-            if (m_latexFallbackPending)
-                m_latexFallbackAttemptKey = {};
-            m_latexFallbackPending = false;
-            m_latexPendingKey = {source, renderSize, dpr, theme.colorText};
-            m_latexRequestToken =
-                m_latexRenderer->request(source, renderSize, dpr, theme.colorText);
-        } else if (!m_latexRenderPending && !m_latexPreviewTimer->isActive() &&
-                   m_latexPreviewError != 0 && !m_latexPreviewImage.isNull() &&
-                   !m_latexValidKey.source.isEmpty()) {
-            const LatexRenderKey fallback{m_latexValidKey.source, renderSize, dpr, theme.colorText};
-            if (!(fallback == m_latexValidKey) && !(fallback == m_latexFallbackAttemptKey)) {
-                // Keep the invalid draft's request key and error intact. The retained formula
-                // needs its own raster for a new theme or viewport, not another draft retry.
-                m_latexFallbackAttemptKey = fallback;
-                m_latexPendingKey = fallback;
-                m_latexRenderPending = true;
-                m_latexFallbackPending = true;
-                m_latexRequestToken = m_latexRenderer->request(fallback.source, fallback.size,
-                                                               fallback.dpr, fallback.foreground);
-            }
-        }
-    }
-    state.image = m_latexPreviewImage;
-    state.dimmed =
-        m_latexPreviewError != 0 &&
-        !(m_latexStreaming &&
-          m_latexPreviewError == static_cast<int>(ScreenshotLatexRenderer::Error::InvalidFormula));
-    state.status = latexPreviewStatus();
-    const qreal viewScale = 1.0 / geometryScale;
-    const QRectF logicalRect(QPointF(), logicalViewport);
-    QRectF formulaRect = logicalRect;
-    if (!state.image.isNull()) {
-        QSizeF formulaSize = QSizeF(state.image.size()) / state.image.devicePixelRatio();
-        if (formulaSize.width() > renderSize.width() || formulaSize.height() > renderSize.height())
-            formulaSize.scale(QSizeF(renderSize), Qt::KeepAspectRatio);
-        formulaRect = QRectF(logicalRect.center() -
-                                 QPointF(formulaSize.width() / 2, formulaSize.height() / 2),
-                             formulaSize);
-    }
-    state.imageRectInViewport =
-        QRectF(formulaRect.topLeft() * viewScale, formulaRect.size() * viewScale);
-}
 #endif
 
 void ScreenshotRecognitionWindow::showDocument(
@@ -2909,8 +2566,7 @@ bool ScreenshotRecognitionWindow::eventFilter(QObject* watched, QEvent* event) {
             m_modelThinkingReadout->showPersistent();
     }
     if (event != nullptr &&
-        (watched == this || watched == window() || watched == m_originalImagePreviewHost ||
-         watched == m_originalImagePreviewHostHandle)) {
+        (watched == this || watched == window() || m_companion->watches(watched))) {
         switch (event->type()) {
         case QEvent::Hide:
         case QEvent::Close:
@@ -2927,31 +2583,10 @@ bool ScreenshotRecognitionWindow::eventFilter(QObject* watched, QEvent* event) {
             break;
         }
     }
-    if (watched == m_originalImagePreview) {
+    if (m_companion->isPreview(watched))
         return QWidget::eventFilter(watched, event);
-    }
-    if (event != nullptr && (watched == this || watched == m_originalImagePreviewHost ||
-                             watched == m_originalImagePreviewHostHandle)) {
-        switch (event->type()) {
-        case QEvent::Hide:
-        case QEvent::Close:
-            destroyOriginalImagePreview();
-            refreshOriginalImagePreview();
-            break;
-        case QEvent::Show:
-        case QEvent::Move:
-        case QEvent::Resize:
-        case QEvent::WindowStateChange:
-        case QEvent::ScreenChangeInternal:
-        case QEvent::DevicePixelRatioChange:
-        case QEvent::WinIdChange:
-        case QEvent::PlatformSurface:
-            refreshOriginalImagePreview();
-            break;
-        default:
-            break;
-        }
-    }
+    if (event && (watched == this || m_companion->watches(watched)))
+        m_companion->handleHostEvent(event->type());
     if (event != nullptr && event->type() == QEvent::ChildAdded) {
         const auto* childEvent = static_cast<const QChildEvent*>(event);
         if (auto* childWidget = qobject_cast<QWidget*>(childEvent->child());
