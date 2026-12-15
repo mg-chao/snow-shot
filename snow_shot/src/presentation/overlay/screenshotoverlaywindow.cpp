@@ -247,6 +247,10 @@ QRectF ScreenshotOverlayWindow::screenshotSelection() const {
     return m_screenshotRenderer != nullptr ? m_screenshotRenderer->selection() : QRectF();
 }
 
+std::optional<QPointF> ScreenshotOverlayWindow::selectionGuideCenter() const {
+    return m_screenshotRenderer ? m_screenshotRenderer->selectionGuideCenter() : std::nullopt;
+}
+
 void ScreenshotOverlayWindow::clearScreenshotGuideLines() {
     if (m_screenshotRenderer != nullptr) {
         m_screenshotRenderer->clearGuideLines();

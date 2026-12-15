@@ -788,6 +788,8 @@ void recognitionUsesRectangularSelection() {
     const auto firstId = selection.regionAt(first.center());
     const auto secondId = selection.regionAt(second.center());
     auto* overlay = Access::presentSelection(controller);
+    const QColor borderColor(184, 28, 136);
+    overlay->setScreenshotSelectionBorderColor(borderColor);
     auto* palette = Access::toolbar(controller)->palette();
     const auto mask = [&] {
         QImage pixels(image.size(), QImage::Format_ARGB32_Premultiplied);
@@ -816,8 +818,10 @@ void recognitionUsesRectangularSelection() {
     const auto checkViewport = [&] {
         const auto active = mask();
         require(overlay->screenshotSelection() == bounds &&
-                    !overlay->screenshotSelectionBorderVisible() &&
+                    overlay->screenshotSelectionBorderVisible() &&
                     !overlay->screenshotSelectionHandlesVisible() &&
+                    active.pixelColor(bounds.topLeft() - QPoint(1, 1)) == borderColor &&
+                    active.pixelColor(bounds.topLeft() - QPoint(2, 2)) == active.pixelColor(1, 1) &&
                     active.pixelColor(bounds.topLeft()).alpha() == 0 &&
                     active.pixelColor(bounds.center()).alpha() == 0 &&
                     active.pixelColor(1, 1).alpha() > 0 && selection.changeRevision() == revision,

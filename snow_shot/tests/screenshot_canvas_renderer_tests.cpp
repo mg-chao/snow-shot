@@ -3319,8 +3319,9 @@ void screenshotImageMaskAndSelectionRenderInTheirOwnedPasses() {
             "scrolling capture should retain only the dim mask outside the selection");
     require(scrollingOutput.pixelColor(40, 40).alpha() == 0,
             "scrolling capture should expose a transparent selection hole");
-    require(scrollingOutput.pixelColor(20, 40).blue() == 0,
-            "scrolling capture should hide the selection border");
+    require(scrollingOutput.pixelColor(19, 40) == QColor(0x40, 0x96, 0xff) &&
+                scrollingOutput.pixelColor(20, 40).alpha() == 0,
+            "the scrolling border must end at the first transparent pixel");
     require(renderer.hasSelection(), "scrolling capture should retain selection state");
 
     renderer.setRenderMode(ScreenshotCanvasRenderer::RenderMode::Standard);
@@ -7081,14 +7082,125 @@ void verticalOcrTextKeepsCjkGraphemesUprightAndSelectable() {
     canvas.setCustomRenderer(nullptr);
 }
 
-void requireScrollingMask(const QImage& image, const QRect& capturePixels) {
+void requireViewportMask(const QImage& image, const QRect& capturePixels, const QColor& border) {
+    const int solid = qFloor(image.devicePixelRatio());
+    const int extent = qCeil(image.devicePixelRatio());
+    const QRect solidBounds = capturePixels.adjusted(-solid, -solid, solid, solid);
+    const QRect outerBounds = capturePixels.adjusted(-extent, -extent, extent, extent);
     for (int y = 0; y < image.height(); ++y) {
         for (int x = 0; x < image.width(); ++x) {
-            const int alpha = capturePixels.contains(x, y) ? 0 : 128;
-            require(image.pixel(x, y) == qRgba(0, 0, 0, alpha),
-                    "the scrolling mask must dim only pixels outside the capture");
+            const auto pixel = image.pixel(x, y);
+            if (capturePixels.contains(x, y)) {
+                require(pixel == qRgba(0, 0, 0, 0), "every capture pixel must stay transparent");
+            } else if (solidBounds.contains(x, y)) {
+                require(pixel == border.rgba(), "the border must touch all four edges and corners");
+            } else if (outerBounds.contains(x, y)) {
+                require(qAlpha(pixel) > 128 && qAlpha(pixel) < 255,
+                        "fractional border widths must blend evenly into the mask");
+            } else {
+                require(pixel == qRgba(0, 0, 0, 128), "only the mask may extend beyond the border");
+            }
         }
     }
+}
+
+void captureViewportsSharePixelAlignedBorders() {
+    using Mode = ScreenshotCanvasRenderer::RenderMode;
+    SnowCanvasWidget canvas;
+    ScreenshotCanvasRenderer renderer(canvas);
+    const QRect viewport(0, 0, 80, 80);
+    const QRect bounds(9, 9, 62, 42);
+    const QColor border(184, 28, 136);
+    renderer.setMaskVisible(true);
+    renderer.setSelectionBorderColor(border);
+    renderer.setSelection(bounds, false);
+    renderer.applySelectionState(ScreenshotSelectionVisualState::rectangularViewport(bounds));
+    const auto render = [&](Mode mode, qreal dpr) {
+        renderer.setRenderMode(mode);
+        require(renderer.selectionBorderVisible() && !renderer.selectionHandlesVisible(),
+                "capture viewports keep a border without resize handles");
+        QImage image(viewport.size() * dpr, QImage::Format_ARGB32_Premultiplied);
+        image.setDevicePixelRatio(dpr);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        painter.setRenderHint(QPainter::Antialiasing);
+        renderer.renderAfterCanvas(painter, {viewport, viewport, {}, dpr});
+        painter.end();
+        return image;
+    };
+    for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
+        const QImage recognition = render(Mode::Standard, dpr);
+        const auto pixels = QTransform::fromScale(dpr, dpr).mapRect(QRectF(bounds));
+        requireViewportMask(recognition, pixels.toAlignedRect(), border);
+        require(render(Mode::ScrollingCapture, dpr) == recognition,
+                "recognition and scrolling must expose the same physical pixels");
+    }
+
+    renderer.setMaskVisible(false);
+    const QColor translucent(255, 0, 255, 128);
+    renderer.setSelectionBorderColor(translucent);
+    for (const auto mode : {Mode::Standard, Mode::ScrollingCapture}) {
+        const QImage image = render(mode, 1.0);
+        require(image.pixelColor(0, 0).alpha() == 0 &&
+                    image.pixelColor(bounds.topLeft()).alpha() == 0 &&
+                    image.pixelColor(8, 20) == translucent && image.pixelColor(8, 8) == translucent,
+                "an undimmed viewport paints the border exactly once at edges and corners");
+    }
+}
+
+void captureBorderReachesAdjacentDisplay() {
+    NoopOverlayEventSink eventSink;
+    auto* canvas = new SnowCanvasWidget;
+    ScreenshotOverlayWindow overlay(eventSink, canvas);
+    CapturedDisplayModel display;
+    display.canvasRect = QRect(160, 0, 160, 160);
+    display.logicalToPhysicalScale = 2.0;
+    display.active = true;
+    ScreenshotDisplaySession displays;
+    displays.appendDisplay(display, &overlay);
+    ScreenshotOverlayCanvasPresenter presenter({});
+    overlay.setCaptureGeometry(QRect(160, 0, 80, 80));
+    require(canvas->setViewportCamera(240, 80, 0.5), "set the adjacent display camera");
+    overlay.setScreenshotSelectionBorderColor(Qt::magenta);
+    const QRect capture(100, 20, 60, 80);
+    const auto state = ScreenshotSelectionVisualState::rectangularViewport(capture);
+    const auto crossing =
+        ScreenshotSelectionVisualState::rectangularViewport(capture.adjusted(0, 0, 1, 0));
+    const auto present = [&](const ScreenshotSelectionVisualState& selection) {
+        presenter.updateOverlayState(displays, selection, false, false, false);
+        presenter.updateGuideLines(displays, &overlay, {}, true, Qt::transparent, Qt::cyan,
+                                   Qt::green);
+    };
+    present(crossing);
+    overlay.show();
+    QApplication::processEvents();
+    const QImage spanning = renderCanvas(*canvas, 2.0);
+    require(overlay.selectionGuideCenter() == crossing.bounds.center() &&
+                imageRectContainsColor(spanning, spanning.rect(), Qt::green),
+            "one captured column on the adjacent display must retain the horizontal center guide");
+    CanvasPaintRegionObserver observer;
+    canvas->installEventFilter(&observer);
+    for (const bool scrolling : {false, true}) {
+        overlay.setScrollingCaptureMode(scrolling, capture);
+        observer.begin();
+        present(state);
+        QApplication::processEvents();
+        const QRegion damage = observer.region();
+        const QImage image = renderCanvas(*canvas, 2.0);
+        if (!scrolling)
+            requireChangedPixelsCoveredByDirtyRegion(
+                spanning, image, damage, "leaving the display must erase the entire center guide");
+        require(
+            overlay.screenshotSelection() == capture && image.pixelColor(0, 40) == Qt::magenta &&
+                image.pixelColor(1, 40) == Qt::magenta && image.pixelColor(2, 40) != Qt::magenta,
+            "an outside border may reach the next display without extending the capture");
+        require(!overlay.selectionGuideCenter() &&
+                    !imageRectContainsColor(image, image.rect(), Qt::green),
+                "a display touched only by the border must not show a selection center guide");
+        require(imageRectContainsColor(image, image.rect(), Qt::cyan) == !scrolling,
+                "the monitor guide remains independent of the capture border");
+    }
+    canvas->removeEventFilter(&observer);
 }
 
 void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
@@ -7102,6 +7214,8 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
     screenshot.fill(QColor(30, 90, 180));
     overlay.setScreenshotImage(screenshot, QRectF(0, 0, 80, 80));
     overlay.setScreenshotMaskVisible(true);
+    const QColor border(184, 28, 136);
+    overlay.setScreenshotSelectionBorderColor(border);
     overlay.show();
     QApplication::processEvents();
 
@@ -7121,8 +7235,8 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
         const QRectF capture = ScreenshotHalfOpenRect::fromRectF(selection).toAlignedQRect();
         for (const qreal dpr : {1.0, 1.25, 1.5, 1.75, 2.0}) {
             const auto pixels = QTransform::fromScale(dpr, dpr).mapRect(capture);
-            requireScrollingMask(renderCanvas(*canvas, dpr),
-                                 ScreenshotHalfOpenRect::fromRectF(pixels).toAlignedQRect());
+            requireViewportMask(renderCanvas(*canvas, dpr),
+                                ScreenshotHalfOpenRect::fromRectF(pixels).toAlignedQRect(), border);
         }
         paintObserver.begin();
         overlay.setScrollingCaptureMode(false);
@@ -7146,13 +7260,13 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
     const QRect capture(9, 9, 62, 42);
     overlay.setScrollingCaptureMode(true, capture);
     require(!overlay.screenshotSelectionHandlesVisible() &&
-                !overlay.screenshotSelectionBorderVisible() &&
+                overlay.screenshotSelectionBorderVisible() &&
                 overlay.screenshotSelection() == capture,
-            "scrolling must use the capture bounds without editor decorations");
-    requireScrollingMask(renderCanvas(*canvas), capture);
+            "scrolling must outline the capture bounds without editor handles");
+    requireViewportMask(renderCanvas(*canvas), capture, border);
     const auto moved = capture.translated(0, 20);
     overlay.setScreenshotSelectionState(ScreenshotSelectionVisualState::rectangularViewport(moved));
-    requireScrollingMask(renderCanvas(*canvas), moved);
+    requireViewportMask(renderCanvas(*canvas), moved, border);
     overlay.setScrollingCaptureMode(false);
     require(overlay.screenshotSelection() == editor.bounds && renderCanvas(*canvas) == standard,
             "the first standard frame must retain the untouched editor mask and highlights");
@@ -7168,7 +7282,8 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
                                   capture.adjusted(0, 0, 120, 0)}) {
             overlay.setScrollingCaptureMode(true, local.translated(origin));
             const int extent = qRound(80 * dpr);
-            requireScrollingMask(renderCanvas(*canvas, dpr).copy(0, 0, extent, extent), local);
+            requireViewportMask(renderCanvas(*canvas, dpr).copy(0, 0, extent, extent), local,
+                                border);
             overlay.setScrollingCaptureMode(false);
         }
     }
@@ -11150,6 +11265,8 @@ int main(int argc, char** argv) {
     if (application.arguments().contains(
             QStringLiteral("--rectangular-selection-rendering-only"))) {
         rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs();
+        captureViewportsSharePixelAlignedBorders();
+        captureBorderReachesAdjacentDisplay();
         partialRoundedMaskMatchesFullViewportMaskAtFractionalDpr();
         ocrPresentationSelectionBorderIgnoresRoundedCorners();
         return 0;
@@ -11471,6 +11588,8 @@ int main(int argc, char** argv) {
     chunkedImagePaintersRenderPastTheRasterCoordinateLimit();
     partialRoundedMaskMatchesFullViewportMaskAtFractionalDpr();
     rectangularMaskAndBorderMatchPathRasterizationAtFractionalDprs();
+    captureViewportsSharePixelAlignedBorders();
+    captureBorderReachesAdjacentDisplay();
     imageSourceOpacityMetadataIsSharedAndTracksPixelChanges();
     overlayWatermarkRendersOnlyInsideScreenshotSelection();
     overlayTextWrapUsesScreenshotSelection();
