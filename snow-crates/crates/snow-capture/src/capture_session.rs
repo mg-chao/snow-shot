@@ -12,6 +12,10 @@ use crate::backend::{
 use crate::error::{CaptureError, CaptureResult};
 #[cfg(windows)]
 use crate::first_frame::{self, Acquisition, FirstFrameDeadline};
+#[cfg(windows)]
+pub use crate::platform::windows::wgc::SnapshotCleanup;
+#[cfg(not(windows))]
+type SnapshotCleanup = ();
 use crate::frame::{CapturePixelFormat, DirtyRect, Frame};
 use crate::monitor::{MonitorId, MonitorKey};
 use crate::region::{CaptureRegion, MonitorLayout};
@@ -677,17 +681,13 @@ where
     }
 
     #[cfg(windows)]
-    fn park_snapshot(&mut self, output: &mut OutputHistoryCache<K>) -> bool {
-        if self.capturers.len() != 1
-            || !self
-                .capturers
-                .values_mut()
-                .all(|capturer| capturer.park_after_snapshot())
-        {
-            return false;
+    fn park_snapshot(&mut self, output: &mut OutputHistoryCache<K>) -> Option<SnapshotCleanup> {
+        if self.capturers.len() != 1 {
+            return None;
         }
+        let cleanup = self.capturers.values_mut().next()?.park_after_snapshot()?;
         output.clear();
-        true
+        Some(cleanup)
     }
 
     fn active_capture_access_count(&self) -> usize {
@@ -951,11 +951,11 @@ impl CaptureSessionRuntime {
     }
 
     #[cfg(windows)]
-    fn park_snapshot(&mut self) -> bool {
+    fn park_snapshot(&mut self) -> Option<SnapshotCleanup> {
         match self {
             Self::Monitor(runtime) => runtime.capturers.park_snapshot(&mut runtime.output),
             Self::Window(runtime) => runtime.capturers.park_snapshot(&mut runtime.output),
-            Self::Region(_) => false,
+            Self::Region(_) => None,
         }
     }
 }
@@ -1187,6 +1187,7 @@ impl CaptureSession {
             #[cfg(windows)]
             None,
         )
+        .map(|(frame, _)| frame)
     }
 
     /// Acquire pixels while a shared Magnifier query runs, waiting only before
@@ -1204,6 +1205,7 @@ impl CaptureSession {
             #[cfg(windows)]
             None,
         )
+        .map(|(frame, _)| frame)
     }
 
     /// Capture a snapshot against a deadline started by the target's request owner.
@@ -1215,6 +1217,20 @@ impl CaptureSession {
         correction: Option<crate::color_effect::PendingScreenColorTransform>,
         deadline: FirstFrameDeadline,
     ) -> CaptureResult<Frame> {
+        self.capture_snapshot_for_delivery(include_cursor, cancellation, correction, deadline)
+            .map(|(frame, _)| frame)
+    }
+
+    /// Close native capture access before returning. The monitor worker can
+    /// send the CPU frame before dropping the remaining inactive handles.
+    #[cfg(windows)]
+    pub fn capture_snapshot_for_delivery(
+        &mut self,
+        include_cursor: bool,
+        cancellation: snow_core::cancellation::CancellationToken,
+        correction: Option<crate::color_effect::PendingScreenColorTransform>,
+        deadline: FirstFrameDeadline,
+    ) -> CaptureResult<(Frame, SnapshotCleanup)> {
         self.capture_snapshot_impl(include_cursor, cancellation, correction, Some(deadline))
     }
 
@@ -1224,7 +1240,7 @@ impl CaptureSession {
         cancellation: snow_core::cancellation::CancellationToken,
         snapshot: Option<crate::color_effect::PendingScreenColorTransform>,
         #[cfg(windows)] deadline: Option<FirstFrameDeadline>,
-    ) -> CaptureResult<Frame> {
+    ) -> CaptureResult<(Frame, SnapshotCleanup)> {
         if cancellation.is_canceled() {
             self.release_idle_resources();
             return Err(CaptureError::Canceled);
@@ -1250,11 +1266,16 @@ impl CaptureSession {
         let result = capture(self);
         self.config.pending_screen_color_transform = None;
         #[cfg(windows)]
-        let parked = result.is_ok()
+        let (parked, cleanup) = if result.is_ok()
             && self.config.mode == CaptureMode::Snapshot
-            && self.runtime.park_snapshot();
+            && let Some(cleanup) = self.runtime.park_snapshot()
+        {
+            (true, cleanup)
+        } else {
+            (false, SnapshotCleanup::default())
+        };
         #[cfg(not(windows))]
-        let parked = false;
+        let (parked, cleanup) = (false, ());
         // Native snapshots are already prepared. Re-enumerating after releasing
         // them would delay cancellation and could reject a valid captured frame
         // after its target moves or disappears.
@@ -1273,7 +1294,7 @@ impl CaptureSession {
             return Err(CaptureError::Canceled);
         }
         match (result, reset) {
-            (Ok(frame), Ok(())) => Ok(frame),
+            (Ok(frame), Ok(())) => Ok((frame, cleanup)),
             (Err(error), _) | (_, Err(error)) => Err(error),
         }
     }
@@ -2471,12 +2492,12 @@ mod tests {
         }
 
         #[cfg(windows)]
-        fn park_after_snapshot(&mut self) -> bool {
+        fn park_after_snapshot(&mut self) -> Option<SnapshotCleanup> {
             if !self.state.lock().unwrap().can_park {
-                return false;
+                return None;
             }
             self.release_capture_access();
-            true
+            Some(SnapshotCleanup::default())
         }
 
         fn capture_access_active(&self) -> bool {
@@ -3441,6 +3462,25 @@ mod tests {
         assert_eq!(session.active_capture_access_count(), 0);
         state.lock().unwrap().fail_capture = false;
         assert!(session.capture_snapshot(false, Default::default()).is_ok());
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_delivery_closes_capture_before_returning_the_frame() -> CaptureResult<()> {
+        let state = Arc::new(Mutex::new(LifecycleState {
+            can_park: true,
+            ..Default::default()
+        }));
+        let mut session = lifecycle_session(Arc::clone(&state))?;
+        let deadline = FirstFrameDeadline::snapshot(&CaptureTarget::PrimaryMonitor);
+        let (frame, cleanup) =
+            session.capture_snapshot_for_delivery(false, Default::default(), None, deadline)?;
+        assert!(!state.lock().unwrap().active);
+        assert_eq!(session.active_capture_access_count(), 0);
+        assert!(session.monitor_output_cache_is_empty());
+        drop(cleanup);
+        assert_eq!(frame.dimensions(), (4, 4));
         Ok(())
     }
 

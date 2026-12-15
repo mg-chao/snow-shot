@@ -328,11 +328,19 @@ pub(crate) trait MonitorCapturer: Send {
     /// idle. This method is idempotent.
     fn release_capture_access(&mut self) {}
 
-    /// Close capture access and keep only preparation safe for the next snapshot.
-    /// Returning false leaves cleanup and preparation to the session.
+    /// Close all source access now, allowing only passive handles to be
+    /// destroyed after the frame has been sent to the caller.
     #[cfg(windows)]
-    fn park_after_snapshot(&mut self) -> bool {
-        false
+    fn close_snapshot(&mut self) -> crate::capture_session::SnapshotCleanup {
+        self.release_capture_access();
+        Default::default()
+    }
+
+    /// Close capture access and keep only preparation safe for the next snapshot.
+    /// Returning None leaves cleanup and preparation to the session.
+    #[cfg(windows)]
+    fn park_after_snapshot(&mut self) -> Option<crate::capture_session::SnapshotCleanup> {
+        None
     }
 
     /// Whether this capturer currently owns active OS capture access.

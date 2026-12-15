@@ -35,6 +35,19 @@ struct MonitorSession {
     session: Option<CaptureSession>,
 }
 
+// The reply owns the complete frame. Only inactive native handles can be
+// released in parallel with presentation, before this worker takes more work.
+fn send_snapshot<T, E, C>(reply: mpsc::Sender<Result<T, E>>, result: Result<(T, C), E>) {
+    match result {
+        Ok((frame, _cleanup)) => {
+            let _ = reply.send(Ok(frame));
+        }
+        Err(error) => {
+            let _ = reply.send(Err(error));
+        }
+    }
+}
+
 impl MonitorSession {
     fn get(&mut self) -> Result<&mut CaptureSession, CaptureFailure> {
         match &mut self.session {
@@ -75,7 +88,7 @@ impl MonitorSession {
                 let started = Instant::now();
                 let result = snapshot
                     .open(|| self.get())
-                    .and_then(|session| snapshot.capture(session))
+                    .and_then(|session| snapshot.capture_for_delivery(session))
                     .map_err(|error| {
                         let message = capture_stage_error(
                             "monitor frame acquisition",
@@ -84,7 +97,7 @@ impl MonitorSession {
                         );
                         error.with_message(message)
                     });
-                let _ = reply.send(result);
+                send_snapshot(reply, result);
             }
             WorkerCommand::ResetToPrepared(reply) => {
                 let result = self
@@ -541,6 +554,30 @@ pub(super) fn reset_workers_to_prepared(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshot_delivery_precedes_cleanup_even_when_the_receiver_left() {
+        struct OnDrop<F: FnOnce()>(Option<F>);
+        impl<F: FnOnce()> Drop for OnDrop<F> {
+            fn drop(&mut self) {
+                self.0.take().unwrap()();
+            }
+        }
+
+        let (tx, rx) = mpsc::channel::<Result<u8, ()>>();
+        let cleanup = OnDrop(Some(|| assert_eq!(rx.try_recv(), Ok(Ok(42)))));
+        send_snapshot(tx, Ok((42, cleanup)));
+
+        let released = std::cell::Cell::new(false);
+        let (tx, rx) = mpsc::channel::<Result<u8, ()>>();
+        drop(rx);
+        send_snapshot(tx, Ok((42, OnDrop(Some(|| released.set(true))))));
+        assert!(released.get());
+
+        let (tx, rx) = mpsc::channel();
+        send_snapshot::<(), _, ()>(tx, Err("canceled"));
+        assert_eq!(rx.try_recv(), Ok(Err("canceled")));
+    }
 
     fn worker(id: u32, fail_first: bool, observed: mpsc::Sender<(u32, Instant)>) -> MonitorWorker {
         let (tx, rx) = mpsc::channel();

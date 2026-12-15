@@ -567,25 +567,22 @@ impl MonitorCapturer for AutomaticWindowsCapturer {
         }
     }
 
-    fn park_after_snapshot(&mut self) -> bool {
+    fn park_after_snapshot(&mut self) -> Option<wgc::SnapshotCleanup> {
         if self.selected != Some(CaptureBackendKind::WindowsGraphicsCapture) {
-            return false;
+            return None;
         }
-        let Some(capturer) = self
+        let capturer = self
             .candidates
             .iter_mut()
             .find(|candidate| candidate.kind == CaptureBackendKind::WindowsGraphicsCapture)
-            .and_then(|candidate| candidate.capturer.as_mut())
-        else {
-            return false;
-        };
+            .and_then(|candidate| candidate.capturer.as_mut())?;
         // WGC closes the worker and all native access here. The retained
         // target will be discarded if the display generation changes.
-        capturer.release_capture_access();
+        let cleanup = capturer.close_snapshot();
         capturer.set_acquisition(Acquisition::default());
         self.acquisition = Acquisition::default();
         self.pending_screen_color_transform = None;
-        true
+        Some(cleanup)
     }
 
     fn capture_access_active(&self) -> bool {

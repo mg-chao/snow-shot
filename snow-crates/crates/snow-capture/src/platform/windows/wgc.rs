@@ -259,11 +259,13 @@ struct WindowsGraphicsCaptureCapturer {
     acquisition: Acquisition,
     commands: Sender<(Acquisition, WorkerCommand)>,
     join: Option<JoinHandle<()>>,
+    snapshot: Option<SnapshotResources>,
 }
 
 impl WindowsGraphicsCaptureCapturer {
     fn spawn(
         target: WorkerTarget,
+        snapshot: Option<SnapshotResources>,
         update_mode: WgcUpdateMode,
         pool_buffers: i32,
         startup_timeout: Duration,
@@ -274,6 +276,10 @@ impl WindowsGraphicsCaptureCapturer {
         let admission = snow_core::raster_admission::current();
         let report_attempt = diagnostics::is_active();
         let startup = acquisition.clone();
+        let device = match &snapshot {
+            Some(resources) => WorkerDevice::Snapshot(resources.clone()),
+            None => WorkerDevice::New,
+        };
         let join = thread::Builder::new()
             .name("snow-wgc".into())
             .spawn(move || {
@@ -285,7 +291,7 @@ impl WindowsGraphicsCaptureCapturer {
                             startup.check()?;
                             let worker = WgcWorker::new_with_device(
                                 target,
-                                None,
+                                device,
                                 update_mode,
                                 pool_buffers,
                                 &startup,
@@ -313,6 +319,7 @@ impl WindowsGraphicsCaptureCapturer {
                 acquisition,
                 commands: command_tx,
                 join: Some(join),
+                snapshot,
             }),
             Ok((Err(error), failure)) => {
                 let _ = join.join();
@@ -422,6 +429,99 @@ impl WindowsGraphicsCaptureCapturer {
     }
 }
 
+// Only a committed one-shot request can reach this point. The item and device
+// are independent until the frame pool is created. Join even on failure so
+// cancellation, topology changes and shutdown never leave a late device behind.
+fn open_snapshot_pair<I, D: Send>(
+    open_item: impl FnOnce() -> CaptureResult<I>,
+    open_device: impl Fn() -> CaptureResult<D> + Sync,
+) -> CaptureResult<(I, D)> {
+    let report = diagnostics::is_active();
+    thread::scope(|scope| {
+        let Ok(worker) = thread::Builder::new()
+            .name("snow-wgc-device".into())
+            .spawn_scoped(scope, || {
+                diagnostics::with_failure_context(report, Stage::Initialization, &open_device)
+            })
+        else {
+            // A thread is optional. The same request can still open sequentially.
+            return Ok((open_item()?, open_device()?));
+        };
+        let item = open_item();
+        let device = worker
+            .join()
+            .unwrap_or((Err(CaptureError::WorkerDead), None));
+        // Keep the item's diagnostics on ties. A lost adapter must stop backend
+        // fallback even if opening the item also failed with a platform error.
+        match (item, device) {
+            (Err(item), (Err(device), failure))
+                if item.allows_backend_fallback() && !device.allows_backend_fallback() =>
+            {
+                diagnostics::restore_failure_context((Err(device), failure))
+            }
+            (item, device) => Ok((item?, diagnostics::restore_failure_context(device)?)),
+        }
+    })
+}
+
+fn open_snapshot_device<A, D>(
+    acquisition: &Acquisition,
+    resolve_adapter: impl FnOnce() -> CaptureResult<A>,
+    create_device: impl FnOnce(&A) -> CaptureResult<D>,
+) -> CaptureResult<D> {
+    let adapter = acquisition.blocking_call(resolve_adapter)?;
+    acquisition.blocking_call(|| create_device(&adapter))
+}
+
+// Only passive handles can outlive the capture thread. No pool, session,
+// borrowed surface or callback is shared with the delivery path.
+#[derive(Clone)]
+struct SnapshotResources {
+    item: GraphicsCaptureItem,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+}
+
+impl SnapshotResources {
+    fn open(monitor: usize, adapter_luid: u64, acquisition: &Acquisition) -> CaptureResult<Self> {
+        let (item, (device, context)) = open_snapshot_pair(
+            || {
+                let _com = CoInitGuard::init_multithreaded().map_err(CaptureError::platform)?;
+                acquisition
+                    .blocking_call(|| create_monitor_capture_item(HMONITOR(monitor as *mut c_void)))
+            },
+            || {
+                open_snapshot_device(
+                    acquisition,
+                    || super::monitor::resolve_adapter_by_luid(adapter_luid),
+                    |adapter| d3d11::create_d3d11_device_for_adapter(adapter, false),
+                )
+            },
+        )?;
+        Ok(Self {
+            item,
+            device,
+            context,
+        })
+    }
+}
+
+/// Holds only inactive native handles until the monitor worker sends the frame.
+/// Drop on the requesting thread immediately after delivery.
+#[derive(Default)]
+pub struct SnapshotCleanup {
+    resources: Option<SnapshotResources>,
+}
+
+impl Drop for SnapshotCleanup {
+    fn drop(&mut self) {
+        if let Some(resources) = self.resources.take() {
+            let _com = CoInitGuard::init_multithreaded().ok();
+            drop(resources);
+        }
+    }
+}
+
 struct PreparedWgcCapturer {
     acquisition: Acquisition,
     target: WorkerTarget,
@@ -458,7 +558,28 @@ impl PreparedWgcCapturer {
         }
     }
 
-    fn ensure_active(&mut self) -> CaptureResult<&mut WindowsGraphicsCaptureCapturer> {
+    fn snapshot_monitor(&self, readback: ReadbackTarget) -> Option<(usize, u64)> {
+        match self.target {
+            WorkerTarget::Monitor {
+                monitor,
+                adapter_luid,
+                ..
+            } if readback == ReadbackTarget::Full
+                && self.capture_mode == CaptureMode::Snapshot
+                && self.acquisition.is_one_shot()
+                && self.update_mode != WgcUpdateMode::OrderedIncremental
+                && self.target.hdr_to_sdr().is_some() =>
+            {
+                Some((monitor, adapter_luid))
+            }
+            _ => None,
+        }
+    }
+
+    fn ensure_active(
+        &mut self,
+        readback: ReadbackTarget,
+    ) -> CaptureResult<&mut WindowsGraphicsCaptureCapturer> {
         self.acquisition.check()?;
         if self.active.is_none() {
             diagnostics::set_stage(Stage::Initialization);
@@ -467,8 +588,18 @@ impl PreparedWgcCapturer {
             } else {
                 WGC_WORKER_START_TIMEOUT
             };
+            // Start both operations on the committed monitor request, before
+            // starting the dedicated WGC worker. Preparation never enters here.
+            let snapshot = self
+                .snapshot_monitor(readback)
+                .map(|(monitor, adapter)| {
+                    SnapshotResources::open(monitor, adapter, &self.acquisition)
+                })
+                .transpose()?;
+            self.acquisition.check()?;
             let mut active = WindowsGraphicsCaptureCapturer::spawn(
                 self.target,
+                snapshot,
                 self.update_mode,
                 frame_pool_buffers(
                     self.target,
@@ -495,7 +626,7 @@ impl PreparedWgcCapturer {
         reuse: Option<Frame>,
         destination_has_history: bool,
     ) -> CaptureResult<Frame> {
-        let active = self.ensure_active()?;
+        let active = self.ensure_active(ReadbackTarget::Full)?;
         diagnostics::set_stage(Stage::FirstFrame);
         active.capture_with_history_hint(reuse, destination_has_history)
     }
@@ -506,7 +637,7 @@ impl PreparedWgcCapturer {
         destination: &mut Frame,
         destination_has_history: bool,
     ) -> CaptureResult<CaptureSampleMetadata> {
-        let active = self.ensure_active()?;
+        let active = self.ensure_active(ReadbackTarget::Region(blit))?;
         diagnostics::set_stage(Stage::FirstFrame);
         active.capture_region_into(blit, destination, destination_has_history)
     }
@@ -722,22 +853,38 @@ struct WgcWorker {
     _com: CoInitGuard,
 }
 
+enum WorkerDevice<'a> {
+    New,
+    Shared(&'a snow_d3d11::SharedDevice),
+    Snapshot(SnapshotResources),
+}
+
 impl WgcWorker {
     fn new_with_device(
         target: WorkerTarget,
-        shared: Option<&snow_d3d11::SharedDevice>,
+        source: WorkerDevice<'_>,
         update_mode: WgcUpdateMode,
         pool_buffers: i32,
         acquisition: &Acquisition,
     ) -> CaptureResult<Self> {
         let com = CoInitGuard::init_multithreaded().map_err(CaptureError::platform)?;
         let hdr_to_sdr = target.hdr_to_sdr();
-        let (device, context, item) = match target {
-            WorkerTarget::Monitor {
-                adapter_luid,
-                monitor,
-                ..
-            } => {
+        let shared = match &source {
+            WorkerDevice::Shared(device) => Some(*device),
+            _ => None,
+        };
+        let (device, context, item) = match (target, source) {
+            (WorkerTarget::Monitor { .. }, WorkerDevice::Snapshot(resources)) => {
+                (resources.device, resources.context, resources.item)
+            }
+            (
+                WorkerTarget::Monitor {
+                    adapter_luid,
+                    monitor,
+                    ..
+                },
+                _,
+            ) => {
                 let adapter = super::monitor::resolve_adapter_by_luid(adapter_luid)?;
                 let (device, context) = if let Some(shared) = shared {
                     (shared.device().clone(), shared.context().clone())
@@ -749,7 +896,7 @@ impl WgcWorker {
                 let item = acquisition.blocking_call(|| create_monitor_capture_item(monitor))?;
                 (device, context, item)
             }
-            WorkerTarget::Window { hwnd, .. } => {
+            (WorkerTarget::Window { hwnd, .. }, _) => {
                 let (device, context) =
                     acquisition.blocking_call(|| d3d11::create_d3d11_device_default(false))?;
                 let hwnd = HWND(hwnd as *mut c_void);
@@ -1912,6 +2059,15 @@ impl crate::backend::MonitorCapturer for WindowsMonitorCapturer {
         self.inner.release_capture_access();
     }
 
+    fn close_snapshot(&mut self) -> SnapshotCleanup {
+        let mut active = self.inner.active.take();
+        let resources = active.as_mut().and_then(|worker| worker.snapshot.take());
+        // The session, frame pool, handlers and textures must all be gone
+        // before a caller can receive the frame.
+        drop(active);
+        SnapshotCleanup { resources }
+    }
+
     fn capture_access_active(&self) -> bool {
         self.inner.capture_access_active()
     }
@@ -2015,6 +2171,160 @@ mod tests {
     use super::*;
 
     #[test]
+    fn snapshot_pair_joins_both_initializers_and_preserves_errors() -> CaptureResult<()> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let caller = thread::current().id();
+        let (item, device) = open_snapshot_pair(|| Ok(12), || Ok(thread::current().id()))?;
+        assert_eq!(item, 12);
+        assert_ne!(device, caller);
+        let finished = AtomicBool::new(false);
+        let result = open_snapshot_pair(
+            || Err::<(), _>(CaptureError::Canceled),
+            || {
+                finished.store(true, Ordering::Release);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(CaptureError::Canceled)));
+        assert!(finished.load(Ordering::Acquire));
+        let result = open_snapshot_pair(|| Ok(()), || Err::<(), _>(CaptureError::AccessLost));
+        assert!(matches!(result, Err(CaptureError::AccessLost)));
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_device_skips_creation_when_adapter_lookup_exhausts_the_request() {
+        use crate::error::FirstFrameTimeoutKind;
+        use crate::first_frame::FirstFrameDeadline;
+        use snow_core::cancellation::CancellationToken;
+
+        for cancel in [true, false] {
+            let (deadline, clock) = FirstFrameDeadline::test_clock(
+                &crate::CaptureTarget::PrimaryMonitor,
+                crate::CaptureWorkload::Snapshot,
+                Duration::from_secs(1),
+            );
+            let token = CancellationToken::default();
+            deadline.bind_cancellation(token.clone());
+            let acquisition = Acquisition::one_shot(deadline.clone());
+            let error = open_snapshot_device(
+                &acquisition,
+                || {
+                    if cancel {
+                        token.cancel();
+                    } else {
+                        *clock.lock().unwrap() = deadline.expires_at();
+                    }
+                    Ok(())
+                },
+                |_| -> CaptureResult<()> { panic!("device creation started after adapter lookup") },
+            )
+            .unwrap_err();
+            if cancel {
+                assert!(matches!(error, CaptureError::Canceled));
+            } else {
+                assert_eq!(
+                    error.first_frame_timeout_kind(),
+                    Some(FirstFrameTimeoutKind::BlockingCall)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn snapshot_pair_preserves_terminal_errors_and_their_diagnostics() {
+        use crate::snapshot_diagnostics::{AttemptGroup, Operation, record_test_attempts};
+
+        let fail = |item_error, device_error: CaptureError| {
+            let (result, records) = record_test_attempts(|| {
+                let attempt = AttemptGroup::new(Operation::Frame)
+                    .begin(CaptureBackendKind::WindowsGraphicsCapture);
+                let result = open_snapshot_pair(
+                    || {
+                        diagnostics::note_hresult(DXGI_ERROR_ACCESS_LOST);
+                        Err::<(), _>(item_error)
+                    },
+                    || {
+                        diagnostics::note_hresult(DXGI_ERROR_DEVICE_REMOVED);
+                        Err::<(), _>(device_error.clone())
+                    },
+                );
+                attempt.finish(&result, |_| true);
+                result
+            });
+            (result.unwrap_err(), records[0].hresult)
+        };
+
+        let (error, hresult) = fail(
+            CaptureError::platform(anyhow::anyhow!("failed to open item")),
+            CaptureError::MonitorLost,
+        );
+        assert!(matches!(error, CaptureError::MonitorLost));
+        assert_eq!(hresult, Some(DXGI_ERROR_DEVICE_REMOVED.0));
+
+        let (error, hresult) = fail(CaptureError::Canceled, CaptureError::AccessLost);
+        assert!(matches!(error, CaptureError::Canceled));
+        assert_eq!(hresult, Some(DXGI_ERROR_ACCESS_LOST.0));
+
+        let (error, hresult) = fail(CaptureError::AccessLost, CaptureError::Timeout);
+        assert!(matches!(error, CaptureError::AccessLost));
+        assert_eq!(hresult, Some(DXGI_ERROR_ACCESS_LOST.0));
+    }
+
+    #[test]
+    fn parallel_setup_is_limited_to_full_one_shot_hdr_monitors() -> CaptureResult<()> {
+        use super::super::display_color::HdrStatus;
+        let hdr = HdrMonitorMetadata {
+            hdr_enabled: HdrStatus::Known(true),
+            ..Default::default()
+        };
+        let monitor = WorkerTarget::Monitor {
+            adapter_luid: 17,
+            monitor: 46,
+            hdr_metadata: hdr,
+        };
+        let parallel = |capture: &PreparedWgcCapturer| {
+            capture.snapshot_monitor(ReadbackTarget::Full) == Some((46, 17))
+        };
+        let mut capture = PreparedWgcCapturer::new(monitor);
+        assert!(!parallel(&capture));
+        capture.set_acquisition(Acquisition::one_shot(
+            crate::first_frame::FirstFrameDeadline::snapshot(&crate::CaptureTarget::PrimaryMonitor),
+        ));
+        assert!(parallel(&capture));
+        let crop = ReadbackTarget::Region(CaptureBlitRegion {
+            src_x: 0,
+            src_y: 0,
+            width: 200,
+            height: 100,
+            dst_x: 0,
+            dst_y: 0,
+        });
+        assert!(capture.snapshot_monitor(crop).is_none());
+        capture.set_capture_mode(CaptureMode::Continuous)?;
+        assert!(!parallel(&capture));
+        capture.set_capture_mode(CaptureMode::Snapshot)?;
+        capture.set_wgc_update_mode(WgcUpdateMode::OrderedIncremental)?;
+        assert!(!parallel(&capture));
+        capture.set_wgc_update_mode(WgcUpdateMode::CompleteOnly)?;
+        assert!(parallel(&capture));
+        capture.target = WorkerTarget::Window {
+            hwnd: 123,
+            hdr_metadata: hdr,
+        };
+        assert!(!parallel(&capture));
+        capture.target = WorkerTarget::Monitor {
+            adapter_luid: 17,
+            monitor: 46,
+            hdr_metadata: HdrMonitorMetadata::default(),
+        };
+        assert!(!parallel(&capture));
+        assert!(!capture.capture_access_active());
+        Ok(())
+    }
+
+    #[test]
     fn snapshot_attempt_preserves_hresult_after_wgc_normalization_on_worker() {
         use crate::snapshot_diagnostics::{AttemptGroup, Operation, record_test_attempts};
 
@@ -2063,7 +2373,9 @@ mod tests {
                             monitor: monitor.handle.0 as usize,
                             hdr_metadata: monitor.hdr_metadata,
                         },
-                        device.as_ref(),
+                        device
+                            .as_ref()
+                            .map_or(WorkerDevice::New, WorkerDevice::Shared),
                         WgcUpdateMode::default(),
                         WGC_FRAME_POOL_BUFFERS,
                         &Acquisition::default(),
@@ -2114,7 +2426,9 @@ mod tests {
                                 monitor: monitor.handle.0 as usize,
                                 hdr_metadata: monitor.hdr_metadata,
                             },
-                            device.as_ref(),
+                            device
+                                .as_ref()
+                                .map_or(WorkerDevice::New, WorkerDevice::Shared),
                             WgcUpdateMode::default(),
                             WGC_FRAME_POOL_BUFFERS,
                             &Acquisition::default(),
