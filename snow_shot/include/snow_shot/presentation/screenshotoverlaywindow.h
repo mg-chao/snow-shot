@@ -77,6 +77,7 @@ class ScreenshotOverlayWindow final : public QWidget {
     void setSelectionCenterGuideLineColor(const QColor& color);
     void setSelectionGridGuide(const QRectF& bounds, const QColor& color);
     [[nodiscard]] QRectF screenshotSelection() const;
+    [[nodiscard]] std::optional<QPointF> selectionGuideCenter() const;
     void clearScreenshotGuideLines();
     void setScreenshotSelection(const QRectF& selection, bool handlesVisible, int cornerRadius,
                                 int shadowWidth = 0,

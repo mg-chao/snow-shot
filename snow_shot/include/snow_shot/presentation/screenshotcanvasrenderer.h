@@ -37,7 +37,11 @@ class ScreenshotOcrTextLayer;
 struct ScreenshotOcrTextPosition;
 
 struct ScreenshotSelectionVisualState {
+    enum class Presentation { Editable, CaptureViewport, CaptureBorderOnly };
+    static constexpr qreal captureBorderWidth = 1.0; // Logical pixels outside the opening.
+
     QRectF bounds;
+    Presentation presentation = Presentation::Editable;
     bool present = false;
     bool handlesVisible = true;
     bool borderVisible = true;
@@ -70,10 +74,21 @@ struct ScreenshotSelectionVisualState {
     [[nodiscard]] static ScreenshotSelectionVisualState rectangularViewport(const QRectF& bounds) {
         ScreenshotSelectionVisualState state;
         state.bounds = bounds;
+        state.presentation = Presentation::CaptureViewport;
         state.present = !bounds.isEmpty();
         state.handlesVisible = false;
-        state.borderVisible = false;
         return state;
+    }
+
+    [[nodiscard]] bool isCaptureViewport() const {
+        return presentation == Presentation::CaptureViewport ||
+               presentation == Presentation::CaptureBorderOnly;
+    }
+
+    [[nodiscard]] std::optional<QPointF> guideCenter() const {
+        if (!present || bounds.isEmpty() || presentation == Presentation::CaptureBorderOnly)
+            return std::nullopt;
+        return bounds.center();
     }
 
     [[nodiscard]] bool showsEffectsPreview() const {
@@ -85,29 +100,7 @@ struct ScreenshotSelectionVisualState {
         return bounds.marginsAdded(screenshotSelectionEffectInsets(effectWidth, effectOffset));
     }
 
-    [[nodiscard]] bool operator==(const ScreenshotSelectionVisualState& other) const {
-        return backgroundOpacityPercent == other.backgroundOpacityPercent &&
-               backgroundBlurPercent == other.backgroundBlurPercent && bounds == other.bounds &&
-               present == other.present && handlesVisible == other.handlesVisible &&
-               borderVisible == other.borderVisible && cornerRadius == other.cornerRadius &&
-               borderType == other.borderType && effectWidth == other.effectWidth &&
-               effectColor == other.effectColor && effectOffset == other.effectOffset &&
-               toolbarHovered == other.toolbarHovered &&
-               effectEditorsVisible == other.effectEditorsVisible &&
-               hoveredEffectHandle == other.hoveredEffectHandle &&
-               activeEffectHandle == other.activeEffectHandle &&
-               effectPreviewVisible == other.effectPreviewVisible && region == other.region &&
-               confirmedRegion == other.confirmedRegion &&
-               highlightedRegion == other.highlightedRegion &&
-               stationaryRegions == other.stationaryRegions && marquee == other.marquee &&
-               subtracting == other.subtracting && dangerColor == other.dangerColor &&
-               draftPath == other.draftPath && draftVertices == other.draftVertices &&
-               snapGuides == other.snapGuides;
-    }
-
-    [[nodiscard]] bool operator!=(const ScreenshotSelectionVisualState& other) const {
-        return !(*this == other);
-    }
+    [[nodiscard]] bool operator==(const ScreenshotSelectionVisualState&) const = default;
 };
 
 QRegion planScreenshotSelectionDamage(const ScreenshotSelectionVisualState& previous,
@@ -265,6 +258,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     [[nodiscard]] bool selectionToolbarHovered() const;
     [[nodiscard]] bool selectionBorderVisible() const;
     [[nodiscard]] QRectF selection() const;
+    [[nodiscard]] std::optional<QPointF> selectionGuideCenter() const;
     // True when the next paint will Source-fill or blit screenshot content over
     // every pixel of widgetRect, so a parent translucent clear is redundant.
     [[nodiscard]] bool coversWidgetRect(const QRect& widgetRect) const override;
@@ -332,6 +326,10 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     void releaseEffectCaches();
     void updateBackdrop(const QRegion& damage);
     void refreshBaseImageSources();
+    void paintCaptureViewport(QPainter& painter, const SnowCanvasRenderContext& context) const;
+    void paintEditableSelection(QPainter& painter, const SnowCanvasRenderContext& context);
+    void paintGuideLines(QPainter& painter, const SnowCanvasRenderContext& context) const;
+    void paintSelectionGridGuide(QPainter& painter, const SnowCanvasRenderContext& context) const;
     void paintSelectionBackground(QPainter& painter, const SnowCanvasRenderContext& context,
                                   const QRectF& bounds);
     void paintSelectionPreview(QPainter& painter, const SnowCanvasRenderContext& context);
