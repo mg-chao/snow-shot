@@ -6,7 +6,8 @@
 #include <cmath>
 
 namespace snow_shot::presentation {
-inline double linearChannel(double channel) {
+inline double linearChannel(float value) {
+    const double channel = static_cast<double>(value);
     return channel <= 0.04045 ? channel / 12.92 : std::pow((channel + 0.055) / 1.055, 2.4);
 }
 
