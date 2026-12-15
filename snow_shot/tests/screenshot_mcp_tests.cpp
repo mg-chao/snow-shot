@@ -625,6 +625,57 @@ void selection() {
                 "path selection");
     }
 }
+void selectionOperationsKeepEditTargets() {
+    ScreenshotSelectionModel model;
+    const QRectF canvas(0, 0, 800, 600);
+    QString field;
+    const auto apply = [&](const QString& operation, QJsonArray bounds) {
+        return applySelection(
+            model, canvas,
+            {{QStringLiteral("operation"), operation}, {QStringLiteral("bounds"), bounds}}, &field);
+    };
+    require(apply(QStringLiteral("replace"), {10, 10, 200, 120}), "set the outer rectangle");
+    const auto outline = model.selectionRegion();
+    const auto before = model.changeRevision();
+    require(apply(QStringLiteral("add"), {30, 30, 60, 60}) && model.selectionRegion() == outline &&
+                model.changeRevision() > before && model.createdRegionCount() == 2,
+            "a contained addition changes edit targets without changing the outline");
+    const auto outer = model.regionAt({15, 15});
+    const auto inner = model.regionAt({35, 35});
+    require(outer && inner && inner != outer, "the newest overlapping region owns its hits");
+    require(apply(QStringLiteral("subtract"), {50, 50, 20, 20}) && !model.regionAt({60, 60}) &&
+                model.regionAt({15, 15}) == outer && model.regionAt({35, 35}) == inner,
+            "a cut applies to all intersecting regions and preserves surviving IDs");
+    const auto revision = model.changeRevision();
+    const auto cut = model.selectionRegion();
+    require(!apply(QStringLiteral("subtract"), {0, 0, 800, 600}) &&
+                field == QStringLiteral("bounds") && model.changeRevision() == revision &&
+                model.selectionRegion() == cut && model.regionAt({35, 35}) == inner,
+            "an empty result must roll back the whole operation");
+    require(applySelection(
+                model, canvas,
+                {{QStringLiteral("operation"), QStringLiteral("add")},
+                 {QStringLiteral("type"), QStringLiteral("freehand")},
+                 {QStringLiteral("points"),
+                  QJsonArray{QJsonArray{300, 40}, QJsonArray{400, 40}, QJsonArray{300, 140}}}},
+                &field) &&
+                model.createdRegionCount() == 3 && model.regionAt({35, 35}) == inner &&
+                model.regionAt({310, 50}) &&
+                model.duplicateLatestRegion({500, 300}, canvas.toRect()) &&
+                model.createdRegionCount() == 4,
+            "a custom addition stays independently editable and duplicable");
+    require(apply(QStringLiteral("replace"), {10, 10, 200, 120}) && !model.multiRegionEditing() &&
+                model.createdRegionCount() == 0,
+            "explicit replacement clears the old edit targets");
+    for (int i = 1; i < 64; ++i)
+        require(apply(QStringLiteral("add"), {30, 30, 60, 60}), "add a contained operand");
+    const auto atLimit = model.changeRevision();
+    require(!apply(QStringLiteral("add"), {30, 30, 60, 60}) &&
+                field == QStringLiteral("operation") && model.changeRevision() == atLimit &&
+                model.createdRegionCount() == 64,
+            "contained additions must obey the operand budget even with one rectangle");
+}
+
 void selectionStyle() {
     ScreenshotSelectionModel model;
     model.setSelectionRect(QRect(10, 20, 100, 80));
@@ -1683,6 +1734,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (app.arguments().contains(QStringLiteral("--selection-style-only"))) {
+        selection();
+        selectionOperationsKeepEditTargets();
         selectionStyle();
         return 0;
     }
@@ -1714,6 +1767,7 @@ int main(int argc, char** argv) {
     transport();
     descriptorOverride();
     selection();
+    selectionOperationsKeepEditTargets();
     selectionStyle();
     session();
     return 0;

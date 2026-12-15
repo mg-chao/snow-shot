@@ -495,8 +495,26 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
 
     const QImage liveImage = solidImage(QSize(16, 16), qRgb(40, 50, 60));
     fixture.displays.displayAt(0).image = liveImage;
+    // A contained region leaves the outline unchanged, but is still a separate edit target.
+    auto& selection = fixture.selection;
+    selection.beginRegionOperation(ScreenshotSelectionModel::RegionOperation::Add);
+    selection.setSelectionRect(QRect(4, 4, 8, 8));
+    selection.commitRegionOperation();
+    fixture.interaction.confirmSelection();
+    const auto inner = selection.regionAt(QPoint(8, 8));
+    const auto outer = selection.regionAt(QPoint(1, 1));
+    selection.setLayoutCompaction({true, 2});
+    const auto revision = selection.changeRevision();
+    const QRect viewport(2, 4, 10, 10);
+    const auto scrolling =
+        takeSnapshot(history.snapshotCurrent(true, viewport), "scrolling metadata snapshot failed");
+    require(scrolling.scrolling && scrolling.selection.selection == viewport &&
+                !scrolling.selection.region && !scrolling.selection.layoutCompaction.enabled &&
+                selection.changeRevision() == revision,
+            "full history records a plain scrolling viewport and preserves the live model");
     require(history.navigateToRecord(originalId), "could not browse original history record");
     waitForNavigation(history, "original history record navigation timed out");
+    require(!selection.multiRegionEditing(), "a history record inherited the live regions");
     auto newer = takeSnapshot(history.snapshotCurrent(true), "newer navigation snapshot failed");
     newer.createdUtc = started.addMSecs(1);
     const QImage newerImage = solidImage(QSize(16, 16), qRgb(70, 80, 90));
@@ -514,6 +532,10 @@ void historyNavigationSurvivesIdlePublication(const QString& root, int maximumEn
             "displayed history position referred to a different metadata row");
     require(history.navigateNext() && equalPixels(fixture.displays.displayAt(0).image, liveImage),
             "metadata reconciliation lost the original live endpoint");
+    require(selection.multiRegionEditing() && selection.createdRegionCount() == 2 &&
+                selection.regionAt(QPoint(8, 8)) == inner &&
+                selection.regionAt(QPoint(1, 1)) == outer,
+            "returning from history must restore individually editable live regions");
 }
 
 void storageClearPreservesHistoryLiveEndpoint() {
@@ -2510,7 +2532,7 @@ void nonMoveToolPermanentlySwitchesForSelectionResize() {
             "canceling selection resize must permanently reactivate the previous tool");
 }
 
-void recognitionAndScrollingToolsResizeSelectionBorder() {
+void selectionBorderResizeFollowsToolMode() {
     const ScreenshotActiveTool recognitionTools[] = {
         ScreenshotActiveTool::Ocr,
         ScreenshotActiveTool::TextTranslation,
@@ -2584,36 +2606,30 @@ void recognitionAndScrollingToolsResizeSelectionBorder() {
     ScreenshotIntelligentSelectionModel intelligent;
     ScreenshotInteractionState interaction;
     interaction.enterScrollingCapture();
-    int pauseCount = 0;
-    int resumeCount = 0;
-    ScreenshotOverlayInputActions actions;
-    actions.pauseScrollingCapture = [&pauseCount]() { ++pauseCount; };
-    actions.resumeScrollingCapture = [&resumeCount, &interaction]() {
-        ++resumeCount;
-        interaction.enterScrollingCapture();
-    };
-    actions.showToolbar = [&] {
-        require(interaction.scrollingCapture(),
-                "scrolling must resume before toolbar presentation after a resize");
-    };
-    ScreenshotOverlayInputHandler handler({
-        captureState,
-        interaction,
-        selection,
-        intelligent,
-        geometry,
-        displays,
-        std::move(actions),
-    });
-
-    require(handler.shouldHandleMouseEvent(nullptr, QPointF(30, 20), false),
-            "scrolling capture must reserve selection-border events");
-    handler.handleMousePress(nullptr, QPointF(30, 20));
+    const auto revision = selection.changeRevision();
+    ScreenshotOverlayInputHandler handler(
+        {captureState, interaction, selection, intelligent, geometry, displays, {}});
+    const QPointF edge(30, 20);
+    require(!interaction.canResizeSelection() && !interaction.selectionHandlesVisible() &&
+                !interaction.enterSelectionDrag(ScreenshotSelectionDragMode::All) &&
+                !handler.shouldHandleMouseEvent(nullptr, edge, false) &&
+                !handler.shouldHandleMouseEvent(nullptr, edge, true) &&
+                handler.selectionResizeDragModeAtCanvasPosition(edge) ==
+                    ScreenshotSelectionDragMode::None &&
+                !handler.beginSelectionResizeAtCanvasPosition(edge),
+            "scrolling capture must pass border input through without offering handles");
+    handler.handleMousePress(nullptr, edge);
     handler.handleMouseMove(nullptr, QPointF(40, 20));
     handler.handleMouseRelease(nullptr, QPointF(40, 20));
-    require(selection.normalizedSelection() == QRectF(10, 10, 30, 20) && pauseCount == 1 &&
-                resumeCount == 1 && interaction.scrollingCapture(),
-            "scrolling capture must pause during resize and restart with the new selection");
+    handler.beginRegionOperation(false);
+    handler.beginRegionOperation(true);
+    handler.setRegionType(ScreenshotRegionType::Freehand);
+    handler.confirmSelection();
+    require(!handler.cycleRegionType(false) && !handler.canActivateRegionOperationShortcut() &&
+                !handler.activateMoveEntireSelectionShortcut() &&
+                selection.changeRevision() == revision && interaction.scrollingCapture() &&
+                !handler.selectionTransactionActive(),
+            "direct selection edits and shortcuts must leave scrolling and its selection intact");
 }
 
 void selectionResizeModeAdjustsGrabOffsetAtPress() {
@@ -6418,7 +6434,6 @@ void explicitToolbarCommandFinishesCanvasResize() {
     interaction.setCanvasTool(ScreenshotActiveTool::Text);
     int restoredTools = 0;
     int confirmations = 0;
-    int scrollingResumes = 0;
     ScreenshotOverlayInputActions actions;
     actions.activateTool = [&](ScreenshotActiveTool tool, ScreenshotToolActivationReason reason) {
         require(reason == ScreenshotToolActivationReason::SelectionResize,
@@ -6432,12 +6447,6 @@ void explicitToolbarCommandFinishesCanvasResize() {
         return true;
     };
     actions.selectionConfirmed = [&] { ++confirmations; };
-    actions.resumeScrollingCapture = [&] {
-        require(!interaction.selecting() && !interaction.dragging(),
-                "scrolling may resume only after the resized selection is confirmed");
-        ++scrollingResumes;
-        interaction.enterScrollingCapture();
-    };
     ScreenshotOverlayInputHandler handler(
         {capture, interaction, selection, intelligent, geometry, displays, actions});
     require(handler.beginSelectionResizeAtCanvasPosition(QPointF(90, 50)),
@@ -6459,15 +6468,11 @@ void explicitToolbarCommandFinishesCanvasResize() {
             "resized tool must not return after explicit tool activation");
 
     interaction.enterScrollingCapture();
-    selection.setSelectionRect(QRectF(10, 20, 80, 60));
-    require(handler.beginSelectionResizeAtCanvasPosition(QPointF(90, 50)) &&
-                handler.activateToolbarShortcutForSelection(activateShape) && scrollingResumes == 1,
-            "a scrolling resize must finish before dispatching its toolbar command");
-    handler.handleMouseRelease(nullptr, QPointF(140, 50));
-    handler.resetTransientShortcuts();
-    require(scrollingResumes == 1 && confirmations == 2 &&
-                interaction.activeTool() == ScreenshotActiveTool::Shape,
-            "later release must not restart scrolling over the requested tool");
+    require(
+        !handler.beginSelectionResizeAtCanvasPosition(QPointF(committed.right(), 50)) &&
+            !handler.activateToolbarShortcutForSelection(activateShape) && confirmations == 1 &&
+            interaction.scrollingCapture(),
+        "scrolling must not start a resize transaction or dispatch through resize confirmation");
 }
 
 void selectionToolbarCommandsDoNotReopenRetiredCaptures() {
@@ -8601,7 +8606,7 @@ int main(int argc, char** argv) {
                 "initialize isolated quick selection settings");
         quickSelectionModificationControlsBorderResize();
         nonMoveToolPermanentlySwitchesForSelectionResize();
-        recognitionAndScrollingToolsResizeSelectionBorder();
+        selectionBorderResizeFollowsToolMode();
         appStorage.shutdown();
         return 0;
     }
@@ -8613,7 +8618,7 @@ int main(int argc, char** argv) {
         manualSelectionCanMoveExistingSelection();
         moveToolModificationLeavesConfirmedStageUntilRelease();
         nonMoveToolPermanentlySwitchesForSelectionResize();
-        recognitionAndScrollingToolsResizeSelectionBorder();
+        selectionBorderResizeFollowsToolMode();
         return 0;
     }
     QTemporaryDir temporary;
@@ -8838,7 +8843,7 @@ int main(int argc, char** argv) {
     manualSelectionCanMoveExistingSelection();
     moveToolModificationLeavesConfirmedStageUntilRelease();
     nonMoveToolPermanentlySwitchesForSelectionResize();
-    recognitionAndScrollingToolsResizeSelectionBorder();
+    selectionBorderResizeFollowsToolMode();
     rightClickReselectionTests();
     selectionResizeModeAdjustsGrabOffsetAtPress();
     eraserWheelUsesBrushCreationWidthOnly();

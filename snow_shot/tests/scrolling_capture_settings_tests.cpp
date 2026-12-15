@@ -350,7 +350,7 @@ void changedSettingsRecapture(ScreenshotScrollingRecognitionMode mode, bool auto
         coordinator,
         [] { return false; },
         [&] { return settings.captureUiInScrollingScreenshot(); },
-        [&](FailureKind kind) { failureKind = kind; },
+        [&](const snow_shot::CaptureFailure& failure) { failureKind = failure.kind; },
         [] { return true; },
         std::uint64_t{limitViewportExtent} * limitViewportExtent,
     });

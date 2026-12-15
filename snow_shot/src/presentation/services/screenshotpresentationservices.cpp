@@ -60,6 +60,9 @@ PresentationLifecycle presentationLifecycle(const ScreenshotPresentationServices
 ScreenshotSelectionVisualState
 selectionVisualState(const ScreenshotPresentationServicesContext& context, bool toolbarHovered,
                      const QRectF& selection) {
+    if (context.interaction.scrollingCapture())
+        return ScreenshotSelectionVisualState::scrollingViewport(selection);
+
     const bool regionOperation = context.selection.regionOperationActive();
     const bool shaped = regionOperation || context.selection.selectionRegion().rectCount() > 1;
     ScreenshotSelectionVisualState visualState;
@@ -445,14 +448,15 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
         m_state->presentationDirty = true;
     }
     const auto toolbar = toolbarPresentationState();
-    const auto visual = selectionVisualState(m_context, m_selectionToolbarHovered,
-                                             m_context.selection.normalizedSelection());
+    const auto visual =
+        selectionVisualState(m_context, m_selectionToolbarHovered, toolbar.selectionCanvas);
     ScreenshotShortcutHintContext hints{m_context.interaction.activeTool(),
                                         m_context.interaction.mode(),
                                         m_context.quickSelectionDisabledTools};
     hints.configuredShortcuts = m_configuredShortcuts;
     hints.smartSelectionEnabled = m_context.intelligentSelection.smartSelectionEnabled();
-    hints.multiRegionEditing = m_context.selection.multiRegionEditing();
+    hints.multiRegionEditing =
+        !m_context.interaction.scrollingCapture() && m_context.selection.multiRegionEditing();
     hints.regionOperationActive = m_context.selection.regionOperationActive();
     hints.regionConstructionActive = m_context.selection.constructionActive();
     const bool firstSelection =
@@ -936,7 +940,10 @@ ScreenshotColorPickerContext ScreenshotPresentationServices::colorPickerContext(
 
 ScreenshotToolbarPresentationState
 ScreenshotPresentationServices::toolbarPresentationState() const {
-    auto state = makeScreenshotToolbarPresentationState(m_context.interaction, m_context.selection);
+    const auto viewport =
+        m_context.activeScrollingViewport ? m_context.activeScrollingViewport() : std::nullopt;
+    auto state = makeScreenshotToolbarPresentationState(m_context.interaction, m_context.selection,
+                                                        viewport);
     state.selectionDisplayUnit = m_uiPreferences.selectionDisplayUnit;
     return state;
 }

@@ -2617,7 +2617,10 @@ void ScreenshotCanvasRenderer::setRenderMode(RenderMode mode) {
     }
     releaseEffectCaches();
     m_renderMode = mode;
-    if (mode != RenderMode::ScrollingCapture) {
+    if (mode == RenderMode::ScrollingCapture) {
+        m_scrollingViewport = m_selectionState.bounds;
+    } else {
+        m_scrollingViewport = {};
         m_scrollingResultPreviewImage = {};
         m_scrollingResultPreviewCanvasRect = {};
         m_scrollingCropGuides = {};
@@ -2632,6 +2635,16 @@ void ScreenshotCanvasRenderer::setRenderMode(RenderMode mode) {
 
 void ScreenshotCanvasRenderer::setImage(QImage image, const QRectF& canvasRect) {
     setImageSource(ScreenshotImageSource::fromImage(std::move(image), canvasRect));
+}
+
+void ScreenshotCanvasRenderer::setScrollingViewport(const QRectF& viewport) {
+    if (m_renderMode != RenderMode::ScrollingCapture || m_scrollingViewport == viewport)
+        return;
+    const auto previous = ScreenshotSelectionVisualState::scrollingViewport(m_scrollingViewport);
+    m_scrollingViewport = viewport;
+    const auto next = ScreenshotSelectionVisualState::scrollingViewport(viewport);
+    m_canvas.update(planScreenshotSelectionDamage(previous, next, m_canvas.rect(),
+                                                  m_canvas.canvasToViewTransform(), m_maskVisible));
 }
 
 void ScreenshotCanvasRenderer::setScrollingResultPreview(
@@ -3441,11 +3454,12 @@ bool ScreenshotCanvasRenderer::guideLinesVisible() const {
 }
 
 bool ScreenshotCanvasRenderer::hasSelection() const {
-    return m_selectionState.present;
+    return m_renderMode == RenderMode::ScrollingCapture ? !m_scrollingViewport.isEmpty()
+                                                        : m_selectionState.present;
 }
 
 bool ScreenshotCanvasRenderer::selectionHandlesVisible() const {
-    return m_selectionState.handlesVisible;
+    return m_renderMode != RenderMode::ScrollingCapture && m_selectionState.handlesVisible;
 }
 
 int ScreenshotCanvasRenderer::selectionCornerRadius() const {
@@ -3461,11 +3475,12 @@ bool ScreenshotCanvasRenderer::selectionToolbarHovered() const {
 }
 
 bool ScreenshotCanvasRenderer::selectionBorderVisible() const {
-    return m_selectionState.borderVisible;
+    return m_renderMode != RenderMode::ScrollingCapture && m_selectionState.borderVisible;
 }
 
 QRectF ScreenshotCanvasRenderer::selection() const {
-    return m_selectionState.bounds;
+    return m_renderMode == RenderMode::ScrollingCapture ? m_scrollingViewport
+                                                        : m_selectionState.bounds;
 }
 
 bool ScreenshotCanvasRenderer::coversWidgetRect(const QRect& widgetRect) const {
@@ -4219,6 +4234,22 @@ void ScreenshotCanvasRenderer::renderAfterCanvas(QPainter& painter,
                 context.canvasToViewTransform *
                 QTransform::fromTranslate(-textViewport.x(), -textViewport.y());
             m_ocrTextLayer->synchronize(textTransform, textViewport);
+        }
+        return;
+    }
+    if (m_renderMode == RenderMode::ScrollingCapture) {
+        if (!m_maskVisible)
+            return;
+        const QRectF viewport(context.viewportRect);
+        const QRectF area =
+            context.canvasToViewTransform.mapRect(m_scrollingViewport).intersected(viewport);
+        if (area.isEmpty()) {
+            painter.fillRect(viewport, m_maskColor);
+        } else if (!paintPixelAlignedRectangularMask(painter, viewport, area, m_maskColor)) {
+            QPainterPath mask;
+            mask.addRect(viewport);
+            mask.addRect(area);
+            painter.fillPath(mask, m_maskColor);
         }
         return;
     }

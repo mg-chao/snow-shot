@@ -54,16 +54,12 @@ struct InputFixture {
     ScreenshotGeometryMapper geometry;
     ScreenshotDisplaySession displays;
     int updates = 0;
-    int scrollingPauses = 0;
-    int scrollingResumes = 0;
     ScreenshotOverlayInputHandler input{
         {capture, interaction, selection, intelligent, geometry, displays, actions()}};
 
     ScreenshotOverlayInputActions actions() {
         ScreenshotOverlayInputActions result;
         result.updateOverlayState = [this] { ++updates; };
-        result.pauseScrollingCapture = [this] { ++scrollingPauses; };
-        result.resumeScrollingCapture = [this] { ++scrollingResumes; };
         return result;
     }
 
@@ -153,17 +149,17 @@ void captureTerminationClearsExternalInputState() {
     fixture.requireReleased();
 }
 
-void captureTerminationDoesNotResumeScrollingCapture() {
+void scrollingCaptureHasNoResizeGestureToRestore() {
     InputFixture fixture;
     fixture.selection.setSelectionRect(QRectF(20, 20, 100, 100));
     fixture.interaction.enterScrollingCapture();
-    require(fixture.input.beginSelectionResizeAtCanvasPosition(QPointF(20, 20)),
-            "scrolling capture must permit border resize");
-    require(fixture.scrollingPauses == 1 && fixture.scrollingResumes == 0,
-            "border resize must pause scrolling until the live gesture completes");
+    const auto revision = fixture.selection.changeRevision();
+    require(!fixture.input.beginSelectionResizeAtCanvasPosition(QPointF(20, 20)) &&
+                !fixture.input.selectionTransactionActive(),
+            "scrolling must leave the editor idle at selection edges");
     fixture.input.endCaptureSession();
-    require(fixture.scrollingResumes == 0,
-            "session termination must not resume an interrupted scrolling capture");
+    require(fixture.selection.changeRevision() == revision && !fixture.interaction.dragging(),
+            "session cleanup must have no pending selection resize");
     fixture.requireReleased();
 }
 
@@ -218,6 +214,6 @@ void runScreenshotSessionInputCleanupTests() {
     captureTerminationReleasesActiveCustomRegionDrafts();
     captureTerminationReleasesCompletedFreehandInput();
     captureTerminationClearsExternalInputState();
-    captureTerminationDoesNotResumeScrollingCapture();
+    scrollingCaptureHasNoResizeGestureToRestore();
     sessionModelResetReleasesRegionBuffers();
 }

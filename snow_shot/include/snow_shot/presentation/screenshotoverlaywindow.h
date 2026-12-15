@@ -4,7 +4,6 @@
 #include "snow_shot/presentation/mouseoperationinput.h"
 #include "snow_shot/presentation/screenshotscrollingtypes.h"
 
-
 #include <QColor>
 #include <QJsonObject>
 #include <QPointer>
@@ -106,7 +105,7 @@ class ScreenshotOverlayWindow final : public QWidget {
     void commitInitialSelectionCursor();
     void setCanvasClearBackgroundEnabled(bool enabled);
     [[nodiscard]] QJsonObject scrollingDiagnostics() const;
-    void setScrollingCaptureMode(bool enabled);
+    void setScrollingCaptureMode(bool enabled, const QRectF& viewport = {});
     [[nodiscard]] QRect initialScrollingThumbnailGeometry(const QRect& localSelection,
                                                           ScreenshotScrollingRecognitionMode mode,
                                                           const QSize& viewportSize) const;

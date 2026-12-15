@@ -67,6 +67,15 @@ struct ScreenshotSelectionVisualState {
     QVector<QPointF> draftVertices;
     QVector<SnowCanvasSnapGuide> snapGuides;
 
+    [[nodiscard]] static ScreenshotSelectionVisualState scrollingViewport(const QRectF& bounds) {
+        ScreenshotSelectionVisualState state;
+        state.bounds = bounds;
+        state.present = !bounds.isEmpty();
+        state.handlesVisible = false;
+        state.borderVisible = false;
+        return state;
+    }
+
     [[nodiscard]] bool showsEffectsPreview() const {
         return present && bounds.isValid() && (toolbarHovered || effectPreviewVisible) &&
                (region || cornerRadius > 0 || effectWidth > 0);
@@ -153,6 +162,7 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     ~ScreenshotCanvasRenderer() override;
 
     void setRenderMode(RenderMode mode);
+    void setScrollingViewport(const QRectF& viewport);
     void setImage(QImage image, const QRectF& canvasRect);
     // Sampling can use captures outside this overlay's background viewport.
     void setImageSource(ScreenshotImageSource source, const QRectF& damage = {},
@@ -354,6 +364,8 @@ class ScreenshotCanvasRenderer final : public SnowCanvasCustomRenderer {
     mutable QTransform m_opaqueCoverageTransform;
     mutable QRect m_opaqueCoverageViewport;
     mutable bool m_opaqueCoverageValid = false;
+    // The scrolling mask has no effect on the editor's selection or its cached contours.
+    QRectF m_scrollingViewport;
     QImage m_scrollingResultPreviewImage;
     QRectF m_scrollingResultPreviewCanvasRect;
     ScreenshotScrollingCropGuides m_scrollingCropGuides;
