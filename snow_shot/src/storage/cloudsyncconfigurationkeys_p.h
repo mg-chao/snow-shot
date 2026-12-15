@@ -281,6 +281,8 @@ inline constexpr const char* kCloudSettingKeys[] = {
     "pin_to_screen_shortcuts/split_image",
     "pin_to_screen_shortcuts/image_editing",
     "pin_to_screen_shortcuts/image_compression",
+    "pin_to_screen_shortcuts/apply_crop",
+    "pin_to_screen_shortcuts/cancel_crop",
     "pin_to_screen_shortcuts/show_all_windows",
     "pin_to_screen_shortcuts/hide_other_windows",
     "pin_to_screen_shortcuts/close_other_windows",

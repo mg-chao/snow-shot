@@ -1450,6 +1450,8 @@ void ScreenshotPinnedWindow::registerWindowShortcuts() {
         {"split_image", MenuCommand::SplitImage},
         {"image_editing", MenuCommand::ImageEditing},
         {"image_compression", MenuCommand::ImageCompression},
+        {"apply_crop", MenuCommand::ApplyCrop},
+        {"cancel_crop", MenuCommand::CancelCrop},
         {"show_all_windows", MenuCommand::ShowAllWindows},
         {"hide_other_windows", MenuCommand::HideOtherWindows},
         {"close_other_windows", MenuCommand::CloseOtherWindows},
@@ -1595,6 +1597,8 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
         {"split_image", "screenshotPinnedSplitImageAction"},
         {"image_editing", "screenshotPinnedImageEditingAction"},
         {"image_compression", "screenshotPinnedImageCompressionAction"},
+        {"apply_crop", "screenshotPinnedApplyCropAction"},
+        {"cancel_crop", "screenshotPinnedCancelCropAction"},
         {"show_all_windows", "screenshotPinnedShowAllWindowsAction"},
         {"hide_other_windows", "screenshotPinnedHideOtherWindowsAction"},
         {"close_other_windows", "screenshotPinnedCloseOtherWindowsAction",
@@ -1639,9 +1643,12 @@ void ScreenshotPinnedWindow::reloadPinnedWindowShortcuts() {
     };
     for (const auto& action : actions) {
         const QString actionId = QString::fromLatin1(action.id);
+        // A live pin can gain or lose a crop without reloading shortcuts. Check it on activation.
+        const bool cropCommand = actionId == u"apply_crop" || actionId == u"cancel_crop";
         const snow_shot::shortcuts::ShortcutBindingList shortcuts =
-            liveCommandAllowed(actionId) ? settings.shortcuts(actionId)
-                                         : snow_shot::shortcuts::ShortcutBindingList{};
+            cropCommand || liveCommandAllowed(actionId)
+                ? settings.shortcuts(actionId)
+                : snow_shot::shortcuts::ShortcutBindingList{};
         const auto combinations = ShortcutManager::keyCombinationsFromBindings(shortcuts);
         if (actionId.startsWith(QStringLiteral("move_cursor_"))) {
             movementCombinations.append(combinations);
@@ -3547,6 +3554,9 @@ bool ScreenshotPinnedWindow::menuCommandAvailable(MenuCommand command) const {
     case MenuCommand::ImageCompression:
         return m_firstContentFramePublished &&
                (isLiveWindow() || !m_transformedImage.isNull() || m_imageSource.isValid());
+    case MenuCommand::ApplyCrop:
+    case MenuCommand::CancelCrop:
+        return cropActionsAllowed();
     case MenuCommand::ShowAllWindows:
     case MenuCommand::HideOtherWindows:
     case MenuCommand::CloseOtherWindows:
@@ -3583,6 +3593,12 @@ bool ScreenshotPinnedWindow::executeMenuCommand(MenuCommand command) {
             editLiveImage();
         else
             emit imageEditingRequested(m_persistenceId);
+        return true;
+    case MenuCommand::ApplyCrop:
+        applyCrop();
+        return true;
+    case MenuCommand::CancelCrop:
+        cancelCrop();
         return true;
     case MenuCommand::ShowAllWindows:
         showAllPinnedWindows();

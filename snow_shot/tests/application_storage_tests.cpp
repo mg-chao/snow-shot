@@ -1273,7 +1273,7 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
         {QStringLiteral("qr_code_recognition"), QJsonArray{QStringLiteral("Ctrl+Q")}},
         {QStringLiteral("video_recording"), QJsonArray{QStringLiteral("Ctrl+R")}},
         {QStringLiteral("text_recognition"), QJsonArray{QStringLiteral("Ctrl+D")}},
-        {QStringLiteral("text_recognition_copy"), QJsonArray{}},
+        {QStringLiteral("text_recognition_copy"), QJsonArray{QStringLiteral("Shift+D")}},
         {QStringLiteral("text_translation"), QJsonArray{QStringLiteral("Ctrl+T")}},
         {QStringLiteral("scrolling_screenshot"), QJsonArray{QStringLiteral("L")}},
         {QStringLiteral("print"), QJsonArray{QStringLiteral("Ctrl+P")}},
@@ -1310,6 +1310,8 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
     const QMap<QString, QJsonArray> pinToScreenShortcutDefaults{
         {QStringLiteral("copy_to_clipboard"), QJsonArray{QStringLiteral("Ctrl+C")}},
         {QStringLiteral("copy_original_content"), QJsonArray{QStringLiteral("Ctrl+Shift+C")}},
+        {QStringLiteral("apply_crop"), QJsonArray{}},
+        {QStringLiteral("cancel_crop"), QJsonArray{}},
         {QStringLiteral("print"), QJsonArray{QStringLiteral("Ctrl+P")}},
         {QStringLiteral("save_as_file"), QJsonArray{QStringLiteral("Ctrl+S")}},
         {QStringLiteral("drawing_mode"), QJsonArray{QStringLiteral("Space")}},
@@ -1435,7 +1437,8 @@ void settingsSchemaDefaultsAndValidationAreComplete() {
         {QStringLiteral("text_recognition/fill_style"),
          {QStringLiteral("blur"), QStringLiteral("background_fill")}},
         {QStringLiteral("text_recognition/model_type"),
-         {QStringLiteral("extra_small"), QStringLiteral("small"), QStringLiteral("medium")}},
+         {QStringLiteral("extra_small"), QStringLiteral("small"), QStringLiteral("medium"),
+          QStringLiteral("russian_v5"), QStringLiteral("korean_v5")}},
         {QStringLiteral("screenshot/auto_execute_after_text_recognition"),
          {QStringLiteral("no_action"), QStringLiteral("copy_text"),
           QStringLiteral("copy_text_and_end_screenshot"), QStringLiteral("quick_copy_text"),
@@ -2275,7 +2278,10 @@ void verifyPinToScreenShortcutSettings() {
     const storage::PinToScreenShortcutSettings shortcutSettings;
     const shortcuts::ShortcutBindingMap defaults = shortcutSettings.allShortcuts();
     require(
-        defaults.size() == 46 &&
+        defaults.size() == 48 && defaults.contains(QStringLiteral("apply_crop")) &&
+            defaults.value(QStringLiteral("apply_crop")).isEmpty() &&
+            defaults.contains(QStringLiteral("cancel_crop")) &&
+            defaults.value(QStringLiteral("cancel_crop")).isEmpty() &&
             portable(defaults.value(QStringLiteral("copy_to_clipboard"))) ==
                 QStringList{QStringLiteral("Ctrl+C")} &&
             portable(defaults.value(QStringLiteral("copy_original_content"))) ==

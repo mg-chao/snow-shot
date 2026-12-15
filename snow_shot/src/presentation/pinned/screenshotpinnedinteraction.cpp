@@ -595,6 +595,12 @@ void ScreenshotPinnedWindow::executeMouseClick(snow_shot::mouse::Action action,
     case Lock:
         toggleLockMode();
         break;
+    case ApplyCrop:
+        executeMenuCommand(MenuCommand::ApplyCrop);
+        break;
+    case CancelCrop:
+        executeMenuCommand(MenuCommand::CancelCrop);
+        break;
     case ShowAllWindows:
         executeMenuCommand(MenuCommand::ShowAllWindows);
         break;

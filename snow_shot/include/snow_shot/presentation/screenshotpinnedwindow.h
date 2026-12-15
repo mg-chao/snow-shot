@@ -541,6 +541,8 @@ class ScreenshotPinnedWindow final : public QWidget {
         SplitImage,
         ImageEditing,
         ImageCompression,
+        ApplyCrop,
+        CancelCrop,
         ShowAllWindows,
         HideOtherWindows,
         CloseOtherWindows,
