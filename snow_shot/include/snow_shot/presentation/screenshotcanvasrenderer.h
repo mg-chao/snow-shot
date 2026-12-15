@@ -67,7 +67,7 @@ struct ScreenshotSelectionVisualState {
     QVector<QPointF> draftVertices;
     QVector<SnowCanvasSnapGuide> snapGuides;
 
-    [[nodiscard]] static ScreenshotSelectionVisualState scrollingViewport(const QRectF& bounds) {
+    [[nodiscard]] static ScreenshotSelectionVisualState rectangularViewport(const QRectF& bounds) {
         ScreenshotSelectionVisualState state;
         state.bounds = bounds;
         state.present = !bounds.isEmpty();

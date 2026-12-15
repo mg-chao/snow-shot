@@ -2640,9 +2640,9 @@ void ScreenshotCanvasRenderer::setImage(QImage image, const QRectF& canvasRect) 
 void ScreenshotCanvasRenderer::setScrollingViewport(const QRectF& viewport) {
     if (m_renderMode != RenderMode::ScrollingCapture || m_scrollingViewport == viewport)
         return;
-    const auto previous = ScreenshotSelectionVisualState::scrollingViewport(m_scrollingViewport);
+    const auto previous = ScreenshotSelectionVisualState::rectangularViewport(m_scrollingViewport);
     m_scrollingViewport = viewport;
-    const auto next = ScreenshotSelectionVisualState::scrollingViewport(viewport);
+    const auto next = ScreenshotSelectionVisualState::rectangularViewport(viewport);
     m_canvas.update(planScreenshotSelectionDamage(previous, next, m_canvas.rect(),
                                                   m_canvas.canvasToViewTransform(), m_maskVisible));
 }

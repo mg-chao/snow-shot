@@ -7,29 +7,28 @@
 ScreenshotToolbarPresentationState
 makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
                                        const ScreenshotSelectionModel& selection,
-                                       std::optional<QRect> scrollingViewport) {
+                                       const ScreenshotSelectionViewport& viewport) {
     ScreenshotToolbarPresentationState state;
     state.inactive = interaction.inactive();
-    state.regionType = selection.regionType();
-    state.selectionPixels = scrollingViewport.value_or(selection.pixelSelection());
+    state.editing = interaction.editing();
+    state.selectionPixels = viewport.pixels;
+    state.selectionCanvas = viewport.canvas;
     state.ocrAvailable = state.selectionPixels.isEmpty() ||
                          screenshotOcrImageWithinPixelLimit(state.selectionPixels.size());
-    if (interaction.scrollingCapture()) {
-        state.selectionCanvas = state.selectionPixels;
+    if (interaction.usesRectangularViewport()) {
         state.selectionEditable = false;
         state.selectionResizable = false;
         state.cornerRadiusApplicable = false;
         return state;
     }
-    state.selectionCanvas = selection.normalizedSelection();
+    state.regionType = selection.regionType();
     state.selectionToolbarMode =
-        interaction.selectionToolbarMode() && !selection.regionOperationActive() &&
+        interaction.canEditSelectionProperties() && !selection.regionOperationActive() &&
         !(interaction.marqueeSelecting() && state.regionType != ScreenshotRegionType::Rectangle);
     state.selectionEditable = interaction.canResizeSelection();
     state.selectionResizable = selection.resizable() && state.selectionEditable;
     state.intelligentSelecting = interaction.intelligentSelecting();
     state.selectionDragging = interaction.dragging();
-    state.editing = interaction.editing();
     state.aspectRatioLocked = selection.aspectRatioLocked();
     state.aspectRatioPreset = selection.aspectRatioPreset();
     state.cornerRadius = selection.cornerRadius();
@@ -46,4 +45,11 @@ makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interac
     state.effectWidth = selection.effectWidth();
     state.effectColor = selection.effectColor();
     return state;
+}
+
+ScreenshotToolbarPresentationState
+makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
+                                       const ScreenshotSelectionModel& selection) {
+    return makeScreenshotToolbarPresentationState(interaction, selection,
+                                                  interaction.selectionViewport(selection));
 }

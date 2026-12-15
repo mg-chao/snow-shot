@@ -289,18 +289,8 @@ void ScreenshotOverlayWindow::setScreenshotSelectionState(
             std::optional<QRectF>(configuredArea),
         });
     }
-    if (m_screenshotRenderer != nullptr) {
-        ScreenshotSelectionVisualState state = requestedState;
-        state.borderVisible = m_screenshotRenderer->selectionBorderVisible();
-        m_screenshotRenderer->applySelectionState(state);
-    }
-}
-
-void ScreenshotOverlayWindow::setScreenshotSelectionRegion(
-    const ScreenshotRegionGeometry& region, const ScreenshotRegionGeometry& confirmed,
-    const QRectF& marquee, bool subtracting, const QColor& danger) {
     if (m_screenshotRenderer)
-        m_screenshotRenderer->setSelectionRegion(region, confirmed, marquee, subtracting, danger);
+        m_screenshotRenderer->applySelectionState(requestedState);
 }
 
 void ScreenshotOverlayWindow::clearScreenshotSelection() {

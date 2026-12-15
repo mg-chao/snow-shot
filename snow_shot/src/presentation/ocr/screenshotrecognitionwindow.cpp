@@ -829,9 +829,10 @@ void ScreenshotRecognitionWindow::updateOriginalImagePreview() {
     }
 }
 
-std::optional<ScreenshotRecognitionImageSnapshot> ScreenshotRecognitionWindow::imageSnapshot(
-    QImage image, const QRectF& canvasRect, QImage filteredImage, const QRectF& filteredCanvasRect,
-    const ScreenshotResultStyle& style, bool includeHiddenContent) const {
+std::optional<ScreenshotRecognitionImageSnapshot>
+ScreenshotRecognitionWindow::imageSnapshot(QImage image, const QRectF& canvasRect,
+                                           QImage filteredImage, const QRectF& filteredCanvasRect,
+                                           bool includeHiddenContent) const {
     if ((!includeHiddenContent && (m_showOriginalImage || m_selectionOnly)) ||
         m_stack->currentWidget() != m_textLayer || image.isNull() || !canvasRect.isValid() ||
         !std::isfinite(canvasRect.left()) || !std::isfinite(canvasRect.top()) ||
@@ -842,7 +843,6 @@ std::optional<ScreenshotRecognitionImageSnapshot> ScreenshotRecognitionWindow::i
     snapshot.canvasRect = canvasRect;
     snapshot.filteredImage = std::move(filteredImage);
     snapshot.filteredCanvasRect = filteredCanvasRect;
-    snapshot.resultStyle = style;
     return snapshot;
 }
 

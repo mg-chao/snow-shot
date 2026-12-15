@@ -4,6 +4,7 @@
 #include "snow_shot/presentation/screenshotrecognizeddocument.h"
 #include "snow_shot/presentation/screenshotocrpresentation.h"
 #include "snow_shot/presentation/screenshotrecognitionwindow.h"
+#include "snow_shot/image/screenshotresultcompositor.h"
 #include "snow_shot/presentation/crosshaircursor.h"
 #include "snow_shot/presentation/screenshotlatexrenderer.h"
 #include "snow_shot/presentation/screenshottableeditor.h"
@@ -670,7 +671,7 @@ void ocrTextHighlightingPreservesInteractionAndExports() {
             "the highlighting fixture has distinct text and background hit regions");
     QImage source(host.size(), QImage::Format_ARGB32_Premultiplied);
     source.fill(QColor(22, 90, 130));
-    const auto originalSnapshot = window.imageSnapshot(source, host.rect(), {}, {}, {});
+    const auto originalSnapshot = window.imageSnapshot(source, host.rect(), {}, {});
     require(originalSnapshot.has_value(), "OCR exports produce an image snapshot");
     const QImage originalExport = renderScreenshotRecognitionImage(*originalSnapshot);
     const QImage originalPrint = window.printViewportSnapshot(source, host.rect());
@@ -710,7 +711,7 @@ void ocrTextHighlightingPreservesInteractionAndExports() {
                 highlightedCopy && highlightedCopy->text() == originalCopy->text() &&
                 layer->scene()->items() == sceneItems,
             "highlighting preserves text hit tests, clipboard data and graphics item identities");
-    const auto highlightedSnapshot = window.imageSnapshot(source, host.rect(), {}, {}, {});
+    const auto highlightedSnapshot = window.imageSnapshot(source, host.rect(), {}, {});
     require(highlightedSnapshot &&
                 renderScreenshotRecognitionImage(*highlightedSnapshot) == originalExport &&
                 window.printViewportSnapshot(source, host.rect()) == originalPrint,
@@ -3018,7 +3019,7 @@ void originalImageOverrideHidesEveryContentPage() {
         QImage image(320, 200, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::blue);
         window.setShowOriginalImage(true);
-        require(!window.imageSnapshot(image, image.rect(), {}, {}, {}),
+        require(!window.imageSnapshot(image, image.rect(), {}, {}),
                 "hidden recognition is excluded from image snapshots");
         QTextDocument document;
         document.setPlainText(QStringLiteral("Preserved draft"));
@@ -3103,8 +3104,8 @@ void recognitionViewportExportsComposeTextAnnotationsOnce() {
         for (const int scale : {1, 2}) {
             for (const qreal opacity : {1.0, 0.6}) {
                 const QSize output = source.size() * scale;
-                auto reference = window.imageSnapshot(source.scaled(output), canvasRect, filtered,
-                                                      filteredRect, {});
+                auto reference =
+                    window.imageSnapshot(source.scaled(output), canvasRect, filtered, filteredRect);
                 require(reference.has_value(), "capture the file export reference");
                 // The two paths size OCR fonts in their respective coordinate spaces. Compare
                 // each with its own text raster, followed by exactly one annotation pass.
@@ -3164,7 +3165,7 @@ void imageSnapshotTracksOnlyOriginalImageAndOwnsItsResult() {
     presentation->lines.push_back(line);
     window.setOcrPresentation(presentation);
     presentation->selectAll();
-    auto snapshot = window.imageSnapshot(image, rect, {}, {}, {});
+    auto snapshot = window.imageSnapshot(image, rect, {}, {});
     require(snapshot && snapshot->lines.size() == 1 && snapshot->canvasRect == rect,
             "original-image surface yields a value snapshot in canvas coordinates");
     presentation->setLineText(0, QStringLiteral("Later streaming result"));
@@ -3175,18 +3176,18 @@ void imageSnapshotTracksOnlyOriginalImageAndOwnsItsResult() {
     QTextDocument document;
     document.setPlainText(QStringLiteral("Editor draft"));
     window.showTextEditor(&document);
-    require(!window.imageSnapshot(image, rect, {}, {}, {}), "text editor is excluded");
+    require(!window.imageSnapshot(image, rect, {}, {}), "text editor is excluded");
     window.showQrContents({QStringLiteral("https://example.com")});
-    require(!window.imageSnapshot(image, rect, {}, {}, {}), "QR surface is excluded");
+    require(!window.imageSnapshot(image, rect, {}, {}), "QR surface is excluded");
     auto formatted = std::make_shared<QTextDocument>();
     formatted->setHtml(QStringLiteral("<p>Formatted recognition result</p>"));
     window.showFormattedText(formatted);
-    require(!window.imageSnapshot(image, rect, {}, {}, {}), "formatted text surface is excluded");
+    require(!window.imageSnapshot(image, rect, {}, {}), "formatted text surface is excluded");
     window.setTableSession(std::make_shared<ScreenshotTableEditingSession>(
         ScreenshotTableDocument::fromPlainText(QStringLiteral("A\tB\nC\tD"))));
-    require(!window.imageSnapshot(image, rect, {}, {}, {}), "table surface is excluded");
+    require(!window.imageSnapshot(image, rect, {}, {}), "table surface is excluded");
     window.setOcrPresentation({});
-    snapshot = window.imageSnapshot(image, rect, {}, {}, {});
+    snapshot = window.imageSnapshot(image, rect, {}, {});
     require(snapshot && snapshot->lines.isEmpty(),
             "pending OCR snapshots the current image without waiting");
 }

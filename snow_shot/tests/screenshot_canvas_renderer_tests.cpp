@@ -7102,7 +7102,7 @@ void scrollingModeRendersTransparentSelectionWithoutWindowMask() {
                 renderCanvas(*canvas).pixelColor(40, 20).alpha() == 0,
             "the gap between editor regions must be transparent in the scrolling viewport");
     const auto moved = editor.bounds.translated(0, 20);
-    overlay.setScreenshotSelectionState(ScreenshotSelectionVisualState::scrollingViewport(moved));
+    overlay.setScreenshotSelectionState(ScreenshotSelectionVisualState::rectangularViewport(moved));
     const auto scrolling = renderCanvas(*canvas);
     require(overlay.screenshotSelection() == moved && scrolling.pixelColor(40, 60).alpha() == 0 &&
                 scrolling.pixelColor(20, 20).alpha() == 128,

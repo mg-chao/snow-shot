@@ -426,7 +426,7 @@ void translationImageCopyHonorsSelectionAndSnapshots() {
             QImage background(160, 240, QImage::Format_ARGB32_Premultiplied);
             background.fill(Qt::white);
             auto snapshot =
-                window.imageSnapshot(background, session.source->selection, {}, {}, {}, true);
+                window.imageSnapshot(background, session.source->selection, {}, {}, true);
             return snapshot ? renderScreenshotRecognitionImage(*snapshot) : QImage{};
         };
         session.controller->beginTextTranslation();
@@ -1835,7 +1835,7 @@ void runPinnedOriginalImageTranslationTests() {
                 changed.setStretch(savedFont.stretch() == 150 ? 80 : 150);
                 QApplication::setFont(changed);
                 const auto displayed =
-                    content->imageSnapshot(image, mergedConfig.canvasSourceRect, {}, {}, {});
+                    content->imageSnapshot(image, mergedConfig.canvasSourceRect, {}, {});
                 require(displayed && displayed->lines.size() == 1 &&
                             displayed->lines.first().sourceTextMetrics &&
                             displayed->lines.first().sourceTextMetrics->measuredFont ==
@@ -2015,7 +2015,7 @@ void runPinnedOriginalImageTranslationTests() {
             [&] { return controller->textDraft().endsWith(QStringLiteral("queued for save")); },
             "receive a translation delta while the display is still queued");
         const auto displayed = [&] {
-            return content->imageSnapshot(background, config.canvasSourceRect, {}, {}, {}, true);
+            return content->imageSnapshot(background, config.canvasSourceRect, {}, {}, true);
         };
         const auto before = displayed();
         require(before && before->lines[1].text == QStringLiteral("vertical result"),

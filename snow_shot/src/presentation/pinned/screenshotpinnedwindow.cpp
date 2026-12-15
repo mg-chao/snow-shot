@@ -6367,7 +6367,7 @@ void ScreenshotPinnedWindow::configureRecognitionSession() {
                 auto snapshot = m_recognitionContent->imageSnapshot(
                     background.image, background.canvasRect,
                     m_screenshotRenderer->ocrFilteredImage(),
-                    m_screenshotRenderer->ocrFilteredCanvasRect(), {}, true);
+                    m_screenshotRenderer->ocrFilteredCanvasRect(), true);
                 if (!snapshot)
                     return {};
                 reprojectPinnedRecognitionImage(*snapshot, background.displayedToExportCanvas);
@@ -7029,7 +7029,7 @@ ScreenshotPinnedImageSnapshot ScreenshotPinnedWindow::renderedImageSnapshot(View
         recognitionVisible
             ? m_recognitionContent->imageSnapshot(displayed.image, displayed.canvasRect,
                                                   m_screenshotRenderer->ocrFilteredImage(),
-                                                  m_screenshotRenderer->ocrFilteredCanvasRect(), {})
+                                                  m_screenshotRenderer->ocrFilteredCanvasRect())
             : std::nullopt;
     // Tables and text editors paint their own viewport independently of image orientation.
     const bool widgetPresentation = recognitionVisible && !viewportOverlay;

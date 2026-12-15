@@ -1288,9 +1288,9 @@ Session* ImageEditingWindow::Impl::ensureSession() {
     actions.renderTranslationImage = [this] {
         if (!recognitionView)
             return QImage{};
-        auto snapshot = recognitionView->imageSnapshot(
-            document.image(), document.bounds(), canvas->recognitionBackground(),
-            canvas->recognitionBackgroundRect(), ScreenshotResultStyle{}, true);
+        auto snapshot = recognitionView->imageSnapshot(document.image(), document.bounds(),
+                                                       canvas->recognitionBackground(),
+                                                       canvas->recognitionBackgroundRect(), true);
         return snapshot ? renderScreenshotRecognitionImage(*snapshot) : QImage{};
     };
     actions.setConversionState = [this](bool active, bool busy, auto format) {

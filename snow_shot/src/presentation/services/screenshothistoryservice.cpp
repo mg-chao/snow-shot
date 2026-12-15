@@ -465,8 +465,8 @@ ScreenshotHistoryService::snapshotCurrent(bool persistent,
                     display.canvasUsesPoints};
             }
         });
+    entry.scrolling = scrollingViewport.has_value();
     if (scrollingViewport) {
-        entry.scrolling = true;
         entry.selection.selection = *scrollingViewport;
     } else {
         entry.selection = m_context.selection.params(bounds);

@@ -39,7 +39,7 @@ void ScreenshotSelectionEditWorkflow::adjustSelectionFromToolbar(int minDx, int 
 }
 
 void ScreenshotSelectionEditWorkflow::setSelectionCornerRadiusFromToolbar(int radius) {
-    if (m_context.interaction.scrollingCapture())
+    if (!m_context.interaction.canEditSelectionProperties())
         return;
     const bool cancelled = m_context.interaction.cancelEffectDrag();
     const bool changed = m_context.selection.setCornerRadius(radius);
@@ -56,7 +56,7 @@ void ScreenshotSelectionEditWorkflow::setSelectionCornerRadiusFromToolbar(int ra
 }
 
 void ScreenshotSelectionEditWorkflow::setSelectionEffectWidthFromToolbar(int effectWidth) {
-    if (m_context.interaction.scrollingCapture())
+    if (!m_context.interaction.canEditSelectionProperties())
         return;
     const bool cancelled = m_context.interaction.cancelEffectDrag();
     const bool changed = m_context.selection.setEffectWidth(effectWidth);
@@ -73,7 +73,7 @@ void ScreenshotSelectionEditWorkflow::setSelectionEffectWidthFromToolbar(int eff
 }
 
 void ScreenshotSelectionEditWorkflow::toggleSelectionAspectRatioLockFromToolbar() {
-    if (!m_context.selection.resizable() || !m_context.interaction.canResizeSelection())
+    if (!m_context.interaction.canResizeSelection() || !m_context.selection.resizable())
         return;
     m_context.selection.toggleAspectRatioLock(
         snow_shot::presentation::kScreenshotSelectionMinimumSize);
@@ -87,7 +87,7 @@ void ScreenshotSelectionEditWorkflow::toggleSelectionAspectRatioLockFromToolbar(
 void ScreenshotSelectionEditWorkflow::adjustSelectionEffectsFromWheel(int radiusDelta,
                                                                       int effectDelta) {
     using namespace snow_shot::presentation;
-    if (m_context.interaction.scrollingCapture())
+    if (!m_context.interaction.canEditSelectionProperties())
         return;
     const bool cancelled = m_context.interaction.cancelEffectDrag();
     const bool radiusChanged = radiusDelta != 0 && m_context.selection.cornerRadiusApplicable() &&
@@ -112,7 +112,7 @@ void ScreenshotSelectionEditWorkflow::adjustSelectionEffectsFromWheel(int radius
 
 void ScreenshotSelectionEditWorkflow::previewSelectionEffect(ScreenshotSelectionEffectHandle handle,
                                                              int value) {
-    if (m_context.interaction.scrollingCapture())
+    if (!m_context.interaction.canEditSelectionProperties())
         return;
     const bool changed =
         handle == ScreenshotSelectionEffectHandle::Width
@@ -128,7 +128,7 @@ void ScreenshotSelectionEditWorkflow::commitSelectionEffects() {
 
 void ScreenshotSelectionEditWorkflow::setSelectionAspectRatioPresetFromToolbar(
     ScreenshotSelectionAspectRatioPreset preset) {
-    if (!m_context.selection.resizable() || !m_context.interaction.canResizeSelection() ||
+    if (!m_context.interaction.canResizeSelection() || !m_context.selection.resizable() ||
         (preset != ScreenshotSelectionAspectRatioPreset::Free &&
          screenshotSelectionAspectRatioHeightOverWidth(preset) <= 0.0)) {
         return;
@@ -197,7 +197,7 @@ void ScreenshotSelectionEditWorkflow::applySelectionParamsFromToolbar(
 }
 
 void ScreenshotSelectionEditWorkflow::repositionToolbarForContentChange() {
-    if (!m_context.interaction.canResizeSelection()) {
+    if (!m_context.interaction.movingSelection() && !m_context.interaction.editing()) {
         return;
     }
 
@@ -221,7 +221,7 @@ void ScreenshotSelectionEditWorkflow::setColorPickerSuppressedForScreenshotUi(
 
 void ScreenshotSelectionEditWorkflow::applySelectionParams(
     const ScreenshotSelectionParams& params) {
-    if (m_context.interaction.scrollingCapture())
+    if (!m_context.interaction.canEditSelectionProperties())
         return;
     const QRect bounds = selectionBounds();
     const auto restored = clampScreenshotSelectionParamsForRestore(params, bounds);
