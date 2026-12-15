@@ -1130,6 +1130,14 @@
             <translation>Annotation mode</translation>
         </message>
         <message>
+            <source>Apply crop</source>
+            <translation>Apply crop</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>Cancel crop</translation>
+        </message>
+        <message>
             <source>Cancel screenshot</source>
             <translation>Cancel screenshot</translation>
         </message>
@@ -2014,6 +2022,10 @@
             <translation>Applies when Normal screenshot is selected</translation>
         </message>
         <message>
+            <source>Apply crop</source>
+            <translation>Apply crop</translation>
+        </message>
+        <message>
             <source>Apply to recognized text when editing or copying</source>
             <translation>Apply to recognized text when editing or copying</translation>
         </message>
@@ -2228,6 +2240,10 @@
         <message>
             <source>Cancel</source>
             <translation>Cancel</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>Cancel crop</translation>
         </message>
         <message>
             <source>Cancel screenshot</source>

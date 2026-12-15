@@ -1130,6 +1130,14 @@
             <translation>标注模式</translation>
         </message>
         <message>
+            <source>Apply crop</source>
+            <translation>应用裁剪</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>取消裁剪</translation>
+        </message>
+        <message>
             <source>Cancel screenshot</source>
             <translation>取消截图</translation>
         </message>
@@ -2014,6 +2022,10 @@
             <translation>选择“普通截图”时生效</translation>
         </message>
         <message>
+            <source>Apply crop</source>
+            <translation>应用裁剪</translation>
+        </message>
+        <message>
             <source>Apply to recognized text when editing or copying</source>
             <translation>编辑或复制识别文字时应用</translation>
         </message>
@@ -2228,6 +2240,10 @@
         <message>
             <source>Cancel</source>
             <translation>取消</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>取消裁剪</translation>
         </message>
         <message>
             <source>Cancel screenshot</source>

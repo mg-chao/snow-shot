@@ -36,12 +36,16 @@ int main(int argc, char** argv) {
     const auto defaults = pinned.allShortcuts();
     const QStringList menuShortcuts{
         QStringLiteral("split_image"),        QStringLiteral("image_editing"),
-        QStringLiteral("image_compression"),  QStringLiteral("show_all_windows"),
+        QStringLiteral("image_compression"),  QStringLiteral("apply_crop"),
+        QStringLiteral("cancel_crop"),        QStringLiteral("show_all_windows"),
         QStringLiteral("hide_other_windows"), QStringLiteral("close_other_windows"),
         QStringLiteral("close_all_windows")};
     const std::pair<mouse::Action, mouse::Binding> menuGestures[] = {
         {mouse::Action::Lock, {mouse::Kind::Click, Qt::BackButton}},
         {mouse::Action::ClickThrough, {mouse::Kind::DoubleClick, Qt::ForwardButton}},
+        {mouse::Action::ApplyCrop, {mouse::Kind::Click, Qt::BackButton, Qt::ControlModifier}},
+        {mouse::Action::CancelCrop,
+         {mouse::Kind::DoubleClick, Qt::ForwardButton, Qt::ControlModifier}},
         {mouse::Action::ShowAllWindows, {mouse::Kind::Click, Qt::BackButton, Qt::ShiftModifier}},
         {mouse::Action::HideOtherWindows,
          {mouse::Kind::Click, Qt::ForwardButton, Qt::ShiftModifier}},
@@ -197,14 +201,24 @@ int main(int argc, char** argv) {
                     !backend.applyMouseOperation(mouse::Action::CloseAllWindows,
                                                  menuGestures[0].second),
                 "pinned settings reject conflicting menu bindings");
-        require(session.reset(settings::SettingsSectionReset::PinToScreenShortcuts) &&
-                    session.reset(settings::SettingsSectionReset::PinnedMouse),
-                "both pinned input sections can be reset");
+        require(
+            !session.applyLocalShortcuts(scope, QStringLiteral("cancel_crop"),
+                                         pinned.shortcuts(QStringLiteral("apply_crop"))) &&
+                !backend.applyMouseOperation(mouse::Action::CancelCrop,
+                                             backend.mouseBindings().get(mouse::Action::ApplyCrop)),
+            "apply and cancel crop reject conflicting bindings");
+        require(session.reset(settings::SettingsSectionReset::PinToScreenShortcuts),
+                "reset pinned keyboard shortcuts");
+        for (const auto& [action, gesture] : menuGestures)
+            require(backend.mouseBindings().get(action) == gesture,
+                    "resetting pinned shortcuts preserves mouse gestures");
         for (qsizetype i = 0; i < menuShortcuts.size(); ++i) {
             require(pinned.shortcuts(menuShortcuts[i]).isEmpty() &&
                         session.applyLocalShortcuts(scope, menuShortcuts[i], menuShortcut(i)),
                     "reset removes assigned menu shortcuts");
         }
+        require(session.reset(settings::SettingsSectionReset::PinnedMouse),
+                "reset pinned mouse gestures");
         for (const auto& [action, gesture] : menuGestures)
             require(backend.mouseBindings().get(action) == mouse::Binding{} &&
                         backend.applyMouseOperation(action, gesture),

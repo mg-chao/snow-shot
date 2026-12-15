@@ -1046,6 +1046,108 @@ void wheelCancelsCropGestures() {
             "wheel zoom cancels the pan and keeps the original crop");
 }
 
+void cropBindings() {
+    const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
+    auto& store = snow_shot::storage::ApplicationStorage::instance().configuration();
+    const auto applyId = QStringLiteral("apply_crop");
+    const auto cancelId = QStringLiteral("cancel_crop");
+    const auto applyKey = definition(Action::ApplyCrop).key();
+    const auto cancelKey = definition(Action::CancelCrop).key();
+    for (const bool live : {false, true}) {
+        for (const bool keyboard : {false, true}) {
+            ScreenshotPinnedWindow window;
+            if (live) {
+                live_pinned_tests::present(
+                    window,
+                    live_pinned_tests::config(std::make_shared<live_pinned_tests::FakeSource>()));
+            } else {
+                Access::prepareReplacement(window, pinned_crop_tests::config());
+                window.show();
+            }
+            window.activateWindow();
+            window.setFocus();
+            waitForUi(10);
+            const auto full = Access::visibleCrop(window);
+            const auto originalSize = Access::originalImage(window).size();
+            const auto crop = full.adjusted(20, 10, -20, -10);
+            const auto apply = [&] {
+                if (keyboard)
+                    sendShortcut(window, Qt::Key_F6);
+                else
+                    click(window, Qt::BackButton, Qt::ShiftModifier);
+            };
+            const auto cancel = [&] {
+                if (keyboard)
+                    sendShortcut(window, Qt::Key_F7);
+                else
+                    doubleClick(window, Qt::ForwardButton);
+            };
+
+            require(shortcuts.setShortcuts(applyId, {QStringLiteral("F6")}) &&
+                        shortcuts.setShortcuts(cancelId, {QStringLiteral("F7")}) &&
+                        store.setValues(
+                            {{applyKey, encode({Kind::Click, Qt::BackButton, Qt::ShiftModifier})},
+                             {cancelKey, encode({Kind::DoubleClick, Qt::ForwardButton})}}),
+                    "bind crop actions before a crop exists");
+            apply();
+            cancel();
+            require(!Access::cropApplying(window) && Access::visibleCrop(window) == full,
+                    "crop commands leave an uncropped pin unchanged");
+            require(Access::crop(window, crop), "select a crop after binding the actions");
+            Access::contextMenu(window);
+            auto* applyAction = Access::applyCropAction(window);
+            auto* cancelAction = Access::cancelCropAction(window);
+            require(applyAction && cancelAction &&
+                        applyAction->text().endsWith(QStringLiteral("\tF6")) &&
+                        cancelAction->text().endsWith(QStringLiteral("\tF7")),
+                    "both crop actions show their configured shortcuts");
+
+            Access::setLock(window, true);
+            apply();
+            cancel();
+            require(!Access::cropApplying(window) && Access::visibleCrop(window) == crop,
+                    "locked pins reject crop commands");
+            Access::setLock(window, false);
+            if (keyboard) {
+                const auto center =
+                    ScreenshotLivePinnedWindowTestAccess::contentGeometry(window).center();
+                require(Access::beginCrop(window, center), "start a nested crop selection");
+                apply();
+                cancel();
+                require(Access::cropSelecting(window) && !Access::cropApplying(window) &&
+                            Access::visibleCrop(window) == crop,
+                        "crop commands cannot change a crop during selection");
+                Access::endCrop(window, center, true);
+            }
+            cancel();
+            require(Access::visibleCrop(window) == full &&
+                        Access::originalImage(window).size() == originalSize,
+                    "cancel restores the full viewport");
+            require(Access::crop(window, crop), "select a second crop without reloading bindings");
+            apply();
+            translation_tests::waitUntil([&] { return !Access::cropApplying(window); },
+                                         "configured apply finishes");
+            const auto appliedSize = Access::originalImage(window).size();
+            require(appliedSize != originalSize && Access::visibleCrop(window) == crop &&
+                        window.isLiveWindow() == live,
+                    "apply commits the crop and preserves the source type");
+
+            require(shortcuts.setShortcuts(applyId, {}) && shortcuts.setShortcuts(cancelId, {}) &&
+                        store.setValues({{applyKey, QJsonObject{}}, {cancelKey, QJsonObject{}}}) &&
+                        !applyAction->text().contains(u'\t') &&
+                        !cancelAction->text().contains(u'\t'),
+                    "clearing shortcuts updates the existing menu");
+            const auto smaller = crop.adjusted(4, 4, -4, -4);
+            require(Access::crop(window, smaller), "select a smaller crop");
+            apply();
+            cancel();
+            require(!Access::cropApplying(window) && Access::visibleCrop(window) == smaller &&
+                        Access::originalImage(window).size() == appliedSize,
+                    "cleared bindings no longer apply or cancel a crop");
+        }
+    }
+}
+
 void selectedLifecycleBindings() {
     const snow_shot::storage::PinToScreenShortcutSettings shortcuts;
     const snow_shot::storage::PinToScreenSettings settings;
@@ -1282,6 +1384,7 @@ void run() {
     penDragFollowsTabletPosition();
 #endif
     defaultDoubleClickClosesPin();
+    cropBindings();
     selectedLifecycleBindings();
     selectedLockBindings();
     windowManagementBindings();

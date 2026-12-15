@@ -325,15 +325,23 @@ void cloudSyncConfiguration() {
         QStringLiteral("pin_to_screen/ignore_image_processing_on_export");
     const auto mouseRateKey = QStringLiteral("screen_recording/mouse_effects_frame_rate");
     const auto exportPresetKey = QStringLiteral("screen_recording/export_encoding_preset");
-    require(keys.size() == 363 &&
+    require(keys.size() == 367 &&
                 unique.contains(QStringLiteral("screen_recording/audio_quality")) &&
                 unique.contains(QStringLiteral("system/context_menu_merge")) &&
                 unique.contains(QStringLiteral("pin_to_screen/border_width")) &&
                 unique.contains(QStringLiteral("global_shortcuts/radial_menu")) &&
                 unique.contains(QStringLiteral("global_mouse/radial_menu")) &&
                 unique.size() == keys.size() &&
-                std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 200,
-            "cloud allowlist requires all 363 unique schema keys and 200 platform records");
+                std::count_if(keys.cbegin(), keys.cend(), cloudSettingPlatformSpecific) == 204,
+            "cloud allowlist requires all 367 unique schema keys and 204 platform records");
+    for (const auto* name :
+         {"pin_to_screen_shortcuts/apply_crop", "pin_to_screen_shortcuts/cancel_crop",
+          "pin_to_screen_mouse/apply_crop", "pin_to_screen_mouse/cancel_crop"}) {
+        const auto key = QString::fromLatin1(name);
+        require(unique.contains(key) && cloudSettingPlatformSpecific(key) &&
+                    cloudSettingSupported(key) == !snow_shot::app::edition::isMini,
+                "pinned crop bindings sync per platform in Full");
+    }
     require(unique.contains(exportPresetKey) && !cloudSettingPlatformSpecific(exportPresetKey) &&
                 cloudSettingSupported(exportPresetKey) == !snow_shot::app::edition::isMini,
             "the export encoding preset syncs across platforms in Full");

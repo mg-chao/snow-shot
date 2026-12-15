@@ -1130,6 +1130,14 @@
             <translation>Режим разметок</translation>
         </message>
         <message>
+            <source>Apply crop</source>
+            <translation>Применить обрезку</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>Отменить обрезку</translation>
+        </message>
+        <message>
             <source>Cancel screenshot</source>
             <translation>Отменить скриншот</translation>
         </message>
@@ -2014,6 +2022,10 @@
             <translation>Действует, если выбран «Обычный скриншот»</translation>
         </message>
         <message>
+            <source>Apply crop</source>
+            <translation>Применить обрезку</translation>
+        </message>
+        <message>
             <source>Apply to recognized text when editing or copying</source>
             <translation>Применять к распознанному тексту при редактировании и копировании</translation>
         </message>
@@ -2228,6 +2240,10 @@
         <message>
             <source>Cancel</source>
             <translation>Отмена</translation>
+        </message>
+        <message>
+            <source>Cancel crop</source>
+            <translation>Отменить обрезку</translation>
         </message>
         <message>
             <source>Cancel screenshot</source>
