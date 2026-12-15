@@ -4097,6 +4097,49 @@
         ],
         "positions": [
           [
+            "pin-to-screen"
+          ],
+          [
+            "separator"
+          ],
+          [
+            "upload-to-cloud",
+            "print",
+            "quick-save",
+            "save-as-file"
+          ],
+          [
+            "copy"
+          ],
+          [
+            "crop-rows"
+          ],
+          [
+            "crop-columns"
+          ],
+          [
+            "expand-rows"
+          ],
+          [
+            "expand-columns"
+          ]
+        ]
+      },
+      "integerRange": null,
+      "key": "image_editing/action_tools_layout",
+      "maximumListItems": -1,
+      "valueKind": "Structured"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 5,
+      "defaultStringIsNull": false,
+      "defaultValue": {
+        "hidden": [
+          "text-recognition"
+        ],
+        "positions": [
+          [
             "separator"
           ],
           [

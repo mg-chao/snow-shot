@@ -8,6 +8,7 @@
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
+#include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QCryptographicHash>
@@ -21,6 +22,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace snow_shot::app {
@@ -36,6 +38,7 @@ const QJsonValue missingOperation(QJsonValue::Null);
 const QJsonValue undefined(QJsonValue::Undefined);
 const QString ocrModelKey = u"text_recognition/model_type"_s;
 const QString deferredOcrModelKey = u"deferred_ocr_model"_s;
+const std::array radialMenuKeys{storage::radialMenuLayoutKey(), storage::radialMenuButtonSizeKey()};
 
 bool isMenuKey(const QString& key) {
     return key.startsWith(u"system/context_menu_") || key.startsWith(u"context_menu_shortcuts/");
@@ -460,12 +463,54 @@ class CloudSettingsSyncService::Impl {
         if (haveBaseline) {
             deferredOcrModel = state.value(deferredOcrModelKey).toString();
             signedOut = state.value(u"signed_out"_s).toObject();
+            // Before radial menu sync these values belonged to the device, across accounts.
+            for (const auto& key : radialMenuKeys) {
+                if (!signedOut.contains(key))
+                    signedOut.insert(key, storage::cloudSettingValue(key, store.value(key)));
+            }
             signedOutLocalOnly = readKeySet(state.value(u"signed_out_local_only"_s));
             profiles = state.value(u"profiles"_s).toObject();
             owner = state.value(u"owner"_s).toString();
-            profile = Profile::read(profiles.take(owner).toObject());
+            if (!owner.isEmpty())
+                profile = takeProfile();
             lastCompletedSync = profile.lastSuccess;
         }
+    }
+
+    Profile takeProfile() {
+        auto restored = Profile::read(profiles.take(owner).toObject());
+        // The API that predates wheel sync also rejected these client settings. Retry each
+        // affected group once on upgrade, including the other half of a binding swap.
+        if (!restored.values.contains(storage::radialMenuLayoutKey())) {
+            const auto newlyAccepted = [](const QString& key) {
+                return key == u"image_editing/action_tools_layout" ||
+                       key == u"pin_to_screen_shortcuts/apply_crop" ||
+                       key == u"pin_to_screen_shortcuts/cancel_crop" ||
+                       key == u"pin_to_screen_mouse/apply_crop" ||
+                       key == u"pin_to_screen_mouse/cancel_crop";
+            };
+            for (const auto& group : pendingGroups(restored.pending)) {
+                if (!std::any_of(group.cbegin(), group.cend(), newlyAccepted))
+                    continue;
+                for (const auto& key : group) {
+                    auto& edit = restored.pending[key];
+                    if (edit.rejection == u"invalid_value") {
+                        edit.rejection.clear();
+                        edit.rejectedRevision.clear();
+                    }
+                }
+            }
+        }
+        for (const auto& key : radialMenuKeys) {
+            if (restored.values.contains(key) || !signedOut.contains(key))
+                continue;
+            restored.values.insert(key, signedOut.value(key));
+            if (!signedOutLocalOnly.contains(key))
+                restored.seed.insert(key, signedOut.value(key));
+            // Re-read even an unchanged revision to resolve any previously unknown cloud record.
+            restored.resume = true;
+        }
+        return restored;
     }
 
     void startCheck(bool manual) {
@@ -658,7 +703,7 @@ class CloudSettingsSyncService::Impl {
                     profile = {};
                     restoreNeeded = false;
                 } else if (profiles.contains(owner)) {
-                    profile = Profile::read(profiles.take(owner).toObject());
+                    profile = takeProfile();
                 } else {
                     profile = {};
                     profile.values = signedOut;
@@ -803,6 +848,8 @@ class CloudSettingsSyncService::Impl {
                 override.insert(u"operation"_s, operation);
                 profile.layoutEdits.insert(key, override);
                 profile.pending.remove(key);
+                if (key == storage::radialMenuLayoutKey())
+                    queueChanged = true;
                 continue;
             }
             const auto fallback = deferredFallback.isArray() || deferredFallback.isObject()
@@ -905,10 +952,10 @@ class CloudSettingsSyncService::Impl {
         });
     }
 
-    QList<QStringList> pendingGroups() const {
+    QList<QStringList> pendingGroups(const EditMap& pending) const {
         Values changes;
         Values before;
-        for (auto it = profile.pending.cbegin(); it != profile.pending.cend(); ++it) {
+        for (auto it = pending.cbegin(); it != pending.cend(); ++it) {
             changes.insert(it.key(), resolved(store, it.key(), it->operation));
             const auto base = resolved(store, it.key(), it->base);
             before.insert(it.key(), base.isUndefined() ? it->fallback : base);
@@ -927,7 +974,7 @@ class CloudSettingsSyncService::Impl {
         }
         profile.sent.clear();
         Values resolvedEdits;
-        for (const auto& group : pendingGroups()) {
+        for (const auto& group : pendingGroups(profile.pending)) {
             const bool conflict =
                 std::any_of(group.cbegin(), group.cend(), [&](const QString& key) {
                     const auto& edit = *profile.pending.constFind(key);
@@ -978,13 +1025,19 @@ class CloudSettingsSyncService::Impl {
         const auto edit = profile.layoutEdits.value(key).toObject();
         if (edit.isEmpty())
             return raw;
-        if (!storage::cloudSettingLayoutComplete(key, raw) ||
-            !storage::cloudSettingLayoutComplete(key, edit.value(u"base"_s)))
+        // Fixed slots can preserve unrecognized actions verbatim while other sectors change.
+        const bool radial = key == storage::radialMenuLayoutKey();
+        const auto canMerge = [&](const QJsonValue& value) {
+            return radial ? !storage::cloudSettingLocalValue(key, value, {}).isUndefined()
+                          : storage::cloudSettingLayoutComplete(key, value);
+        };
+        const auto base = edit.value(u"base"_s);
+        if (!canMerge(raw) || !canMerge(base))
             return undefined;
         const auto local = resolved(store, key, edit.value(u"operation"_s));
-        const auto merged = detail::mergeCloudLayout(edit.value(u"base"_s), raw,
-                                                     edit.value(u"projection"_s), local);
-        if (merged.isUndefined() || !storage::cloudSettingLayoutComplete(key, merged))
+        const auto merge = radial ? detail::mergeRadialMenuLayout : detail::mergeCloudLayout;
+        const auto merged = merge(base, raw, edit.value(u"projection"_s), local);
+        if (merged.isUndefined() || !canMerge(merged))
             return undefined;
         profile.layoutEdits.remove(key);
         if (merged != raw)
@@ -1138,7 +1191,7 @@ class CloudSettingsSyncService::Impl {
             it = profile.pending.erase(it);
         }
         resolvedEdits.insert(reconcilePending(cloud));
-        if (!profile.joined)
+        if (!profile.seed.isEmpty())
             seedMissingKeys(cloud);
 
         const auto current = store.snapshot();
@@ -1243,7 +1296,7 @@ class CloudSettingsSyncService::Impl {
     QJsonArray prepareUpload(bool allowExplicit) {
         QJsonArray groups;
         qsizetype totalBytes = 1024;
-        for (const auto& group : pendingGroups()) {
+        for (const auto& group : pendingGroups(profile.pending)) {
             QJsonArray items;
             for (const auto& key : group) {
                 const auto& edit = profile.pending.value(key);

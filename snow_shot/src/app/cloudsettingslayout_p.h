@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "snow_shot/storage/radialmenusettings.h"
+
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonValue>
@@ -66,6 +68,30 @@ T mergeLayoutProperty(T base, T cloud, T projection, T local, bool& conflict) {
     if (cloud != base && cloud != local)
         conflict = true;
     return local;
+}
+
+// Each sector has a permanent address. A gap must never participate in list ordering.
+inline QJsonValue mergeRadialMenuLayout(const QJsonValue& rawBase, const QJsonValue& rawCloud,
+                                        const QJsonValue& projectedBase,
+                                        const QJsonValue& localValue) {
+    const auto base = rawBase.toArray();
+    const auto cloud = rawCloud.toArray();
+    const auto projection = projectedBase.toArray();
+    const auto local = localValue.toArray();
+    for (const auto* layout : {&base, &cloud, &projection, &local}) {
+        if (layout->size() != storage::radialMenuCapacity)
+            return QJsonValue::Undefined;
+    }
+    auto result = cloud;
+    for (qsizetype i = 0; i < base.size(); ++i) {
+        if (local.at(i) == projection.at(i) || local.at(i) == cloud.at(i))
+            continue;
+        // A device can only replace a tool it could see and that has not changed remotely.
+        if (base.at(i) != projection.at(i) || cloud.at(i) != base.at(i))
+            return QJsonValue::Undefined;
+        result[i] = local.at(i);
+    }
+    return result;
 }
 
 using LayoutRelations = QMap<QString, QSet<QString>>;

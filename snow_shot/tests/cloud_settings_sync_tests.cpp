@@ -6,6 +6,7 @@
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/configurationstore.h"
 #include "snow_shot/storage/exporttasks.h"
+#include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/presentation/translationpagecontroller.h"
 
 #include <QCryptographicHash>
@@ -597,6 +598,92 @@ void restorePausedAccount(const QString& path) {
               "resuming writes restores and persists the paused account's local settings");
     require(service.reads == reads && service.writes == writes,
             "restoring a paused account does not contact the sync endpoint");
+}
+
+void radialMenuSync(const QString& firstPath, const QString& secondPath) {
+    using namespace snow_shot::storage;
+    const auto layout = radialMenuLayoutKey();
+    const auto size = radialMenuButtonSizeKey();
+    const auto crop = u"pin_to_screen_shortcuts/apply_crop"_s;
+    const QJsonArray shortcut{QJsonObject{{u"portable"_s, u"Ctrl+F7"_s}}};
+    const auto empty = radialMenuLayoutToJson({});
+    auto custom = empty;
+    custom[4] = radialMenuMainWindowId();
+    custom[13] = u"global_shortcuts/screenshot_copy"_s;
+    Service service;
+    service.set(u"A"_s, size, u"large"_s);
+    {
+        const auto owner =
+            QString::fromLatin1(QCryptographicHash::hash(service.origin().toUtf8() + '\0' + 'A',
+                                                         QCryptographicHash::Sha256)
+                                    .toHex());
+        const QJsonObject rejected{
+            {u"operation"_s, QJsonObject{{u"op"_s, u"set"_s}, {u"value"_s, shortcut}}},
+            {u"sequence"_s, u"1"_s},
+            {u"rejection"_s, u"invalid_value"_s}};
+        const QJsonObject profile{{u"joined"_s, true},
+                                  {u"confirmed"_s, service.snapshots[u"A"_s]},
+                                  {u"values"_s, QJsonObject{{crop, shortcut}}},
+                                  {u"sequence"_s, u"1"_s},
+                                  {u"pending"_s, QJsonObject{{crop, rejected}}}};
+        const QJsonObject journal{{u"version"_s, 1},
+                                  {u"profiles"_s, QJsonObject{{owner, profile}}}};
+        ConfigurationStore store(firstPath, true, true);
+        require(store.setCloudSyncState(journal, {{layout, custom}, {size, u"small"_s}}) &&
+                    store.flushNow().success,
+                "an existing account has local wheel preferences from before wheel sync");
+    }
+    Device first(firstPath, service);
+    first.signInAndSync(u"A"_s);
+    require(service.operation(u"A"_s, layout).value(u"value"_s) == custom &&
+                first.store.value(size) == u"large"_s,
+            "upgrade seeds only the missing wheel setting and honors the existing cloud size");
+    require(service.operation(u"A"_s, crop).value(u"value"_s) == shortcut,
+            "upgrade retries a pending crop shortcut rejected by the previous API");
+    Device second(secondPath, service);
+    second.signInAndSync(u"A"_s);
+    require(second.store.value(layout) == custom && second.store.value(size) == u"large"_s,
+            "another device receives the wheel layout and size together");
+    require(second.store.setValues({{layout, empty}, {size, u"small"_s}}),
+            "remove every wheel action and shrink the buttons");
+    second.check();
+    first.check();
+    require(first.store.value(layout) == empty && first.store.value(size) == u"small"_s &&
+                service.operation(u"A"_s, layout).value(u"op"_s) == u"set"_s,
+            "an intentionally empty wheel survives sync as sixteen empty slots");
+    require(first.store.setValues({{layout, first.store.defaultValue(layout)},
+                                   {size, first.store.defaultValue(size)}},
+                                  ConfigurationWriteOrigin::Reset),
+            "reset the wheel section");
+    first.check();
+    second.check();
+    require(second.store.value(layout) == second.store.defaultValue(layout) &&
+                second.store.value(size) == u"medium"_s &&
+                service.operation(u"A"_s, layout).value(u"op"_s) == u"reset"_s &&
+                service.operation(u"A"_s, size).value(u"op"_s) == u"reset"_s,
+            "wheel resets restore each device's factory settings");
+
+    auto cloud = custom;
+    cloud[2] = u"global_shortcuts/future_tool"_s;
+    service.set(u"A"_s, layout, cloud);
+    second.check();
+    require(second.store.value(layout) == custom,
+            "a tool this device cannot display leaves a gap in the same slot");
+    custom[0] = u"global_shortcuts/screen_record"_s;
+    require(second.store.setValue(layout, custom), "edit a visible sector");
+    cloud[0] = custom.at(0);
+    waitUntil(
+        [&] {
+            return service.operation(u"A"_s, layout).value(u"value"_s) == cloud &&
+                   !second.sync.checking();
+        },
+        "editing a visible sector syncs without clearing a cloud-only action");
+    custom[2] = u"global_shortcuts/screenshot"_s;
+    require(second.store.setValue(layout, custom), "assign a locally empty sector");
+    second.check();
+    require(service.operation(u"A"_s, layout).value(u"value"_s) == cloud &&
+                second.store.value(layout) == custom,
+            "a conflicting edit stays local and preserves the unrecognized cloud action");
 }
 
 void competingEdits(const QString& firstPath, const QString& secondPath) {
@@ -1386,6 +1473,7 @@ int main(int argc, char* argv[]) {
     workerCheckpointSurvivesRestart(temp.filePath(u"worker-checkpoint.json"_s));
     ocrModelDownloadOrigin(temp.filePath(u"ocr-origin.json"_s));
     restorePausedAccount(temp.filePath(u"paused-account.json"_s));
+    radialMenuSync(temp.filePath(u"wheel-a.json"_s), temp.filePath(u"wheel-b.json"_s));
     competingEdits(temp.filePath(u"first.json"_s), temp.filePath(u"second.json"_s));
     pauseSurvivesWriteFailure(temp.filePath(u"suspended-pause"_s), true);
     pauseSurvivesWriteFailure(temp.filePath(u"failed-pause"_s), false);

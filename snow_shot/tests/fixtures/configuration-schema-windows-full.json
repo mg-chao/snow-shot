@@ -4436,6 +4436,61 @@
         "hidden": [],
         "positions": [
           [
+            "crop-rows"
+          ],
+          [
+            "crop-columns"
+          ],
+          [
+            "expand-rows"
+          ],
+          [
+            "expand-columns"
+          ],
+          [
+            "convert-to-html",
+            "convert-to-markdown",
+            "latex-recognition",
+            "barcode-recognition",
+            "document-recognition",
+            "table-recognition"
+          ],
+          [
+            "pin-to-screen"
+          ],
+          [
+            "text-recognition"
+          ],
+          [
+            "text-translation"
+          ],
+          [
+            "separator"
+          ],
+          [
+            "upload-to-cloud",
+            "print",
+            "quick-save",
+            "save-as-file"
+          ],
+          [
+            "copy"
+          ]
+        ]
+      },
+      "integerRange": null,
+      "key": "image_editing/action_tools_layout",
+      "maximumListItems": -1,
+      "valueKind": "Structured"
+    },
+    {
+      "allowedStringValues": [],
+      "defaultJsonType": 5,
+      "defaultStringIsNull": false,
+      "defaultValue": {
+        "hidden": [],
+        "positions": [
+          [
             "convert-to-html",
             "convert-to-markdown",
             "latex-recognition",

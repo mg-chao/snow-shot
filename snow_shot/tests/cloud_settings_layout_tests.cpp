@@ -2,6 +2,7 @@
 #include "../src/app/cloudsettingslayout_p.h"
 #include "snow_shot/storage/cloudsyncconfiguration.h"
 #include "snow_shot/storage/configurationschema.h"
+#include "snow_shot/storage/radialmenusettings.h"
 
 #include <QJsonArray>
 #include <QJsonObject>
@@ -91,6 +92,53 @@ void trayMergePreservesOrderOrKeepsTheEditLocal() {
             "independent but cyclic constraints cannot produce a complete menu order");
 }
 
+void radialMenuPreservesFixedSlots() {
+    using namespace snow_shot::storage;
+    using snow_shot::app::detail::mergeRadialMenuLayout;
+    const auto key = radialMenuLayoutKey();
+    const auto empty = radialMenuLayoutToJson({});
+    auto current = empty;
+    current[3] = u"global_shortcuts/screenshot"_s;
+    current[15] = radialMenuMainWindowId();
+    require(cloudSettingLayout(key) && cloudSettingLayoutComplete(key, empty) &&
+                cloudSettingValue(key, current) == current &&
+                cloudSettingLocalValue(key, current, empty) == current,
+            "wheel layouts preserve both rings and repeated empty slots");
+    auto future = current;
+    future[7] = u"global_shortcuts/future_tool"_s;
+    require(!cloudSettingLayoutComplete(key, future) &&
+                cloudSettingLocalValue(key, future, empty) == current &&
+                cloudSettingValue(key, future).isUndefined(),
+            "an unsupported action leaves a local gap without making the projection uploadable");
+    auto duplicate = current;
+    duplicate[0] = radialMenuMainWindowId();
+    auto invalid = current;
+    invalid[1] = 42;
+    auto shortLayout = current;
+    shortLayout.removeLast();
+    for (const auto& bad : {duplicate, invalid, shortLayout}) {
+        require(!cloudSettingLayoutComplete(key, bad) &&
+                    cloudSettingLocalValue(key, bad, current).isUndefined() &&
+                    cloudSettingValue(key, bad).isUndefined(),
+                "malformed cloud layouts cannot silently clear or shift sectors");
+    }
+
+    auto cloud = future;
+    cloud[15] = QJsonValue();
+    auto local = current;
+    local[0] = u"global_shortcuts/screenshot_delay"_s;
+    auto expected = cloud;
+    expected[0] = local.at(0);
+    require(mergeRadialMenuLayout(future, cloud, current, local) == expected,
+            "independent wheel edits keep an unobserved action in its original sector");
+    cloud[0] = u"global_shortcuts/screen_record"_s;
+    require(mergeRadialMenuLayout(future, cloud, current, local).isUndefined(),
+            "conflicting assignments to one sector stay local");
+    local[7] = u"global_shortcuts/screen_record"_s;
+    require(mergeRadialMenuLayout(future, future, current, local).isUndefined(),
+            "a local edit cannot overwrite an unobserved assignment");
+}
+
 void currentDeviceProjectionDropsFutureLayoutIds(const QString& key) {
     using namespace snow_shot::storage;
     require(cloudSettingSupported(key) && cloudSettingLayout(key),
@@ -114,6 +162,7 @@ void runCloudSettingsLayoutTests() {
     toolbarMergeKeepsAnIrreconcilableEditLocal();
     toolbarMergeDoesNotSplitGroupsAtUnrelatedItems();
     trayMergePreservesOrderOrKeepsTheEditLocal();
+    radialMenuPreservesFixedSlots();
     currentDeviceProjectionDropsFutureLayoutIds(QStringLiteral("screenshot_toolbar/layout"));
     currentDeviceProjectionDropsFutureLayoutIds(
         QStringLiteral("image_editing/action_tools_layout"));

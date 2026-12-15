@@ -8,6 +8,7 @@
 #include "snow_shot/shortcuts/shortcutbinding.h"
 #include "snow_shot/storage/configurationschema.h"
 #include "snow_shot/storage/exporttasks.h"
+#include "snow_shot/storage/radialmenusettings.h"
 #include "snow_shot/storage/settingsadapters.h"
 
 #include <QFile>
@@ -21,7 +22,7 @@
 namespace snow_shot::storage {
 namespace {
 
-static_assert(std::size(detail::kCloudSettingKeys) == 325);
+static_assert(std::size(detail::kCloudSettingKeys) == 327);
 
 const auto kTranslationModelKey = QStringLiteral("screenshot_translation/model");
 const auto kInterfaceLanguageKey = QStringLiteral("interface/language");
@@ -56,16 +57,21 @@ QString builtInCloudTranslationId(const QString& id) {
 }
 
 bool layoutIds(const QString& key, const QJsonValue& raw, QSet<QString>& ids) {
-    const auto addIds = [&ids](const QJsonValue& list) {
+    const bool radial = key == radialMenuLayoutKey();
+    const auto addIds = [&ids, radial](const QJsonValue& list) {
         if (!list.isArray())
             return false;
         for (const auto& item : list.toArray()) {
+            if (radial && item.isNull())
+                continue;
             if (!item.isString() || item.toString().isEmpty() || ids.contains(item.toString()))
                 return false;
             ids.insert(item.toString());
         }
         return true;
     };
+    if (radial)
+        return raw.toArray().size() == radialMenuCapacity && addIds(raw);
     if (key == kTrayMenuKey)
         return addIds(raw);
     const auto object = raw.toObject();
@@ -162,7 +168,8 @@ bool cloudSettingPlatformSpecific(const QString& key) {
 }
 
 bool cloudSettingLayout(const QString& key) {
-    return key == kTrayMenuKey || key == QStringLiteral("floating_toolbar/layout") ||
+    return key == kTrayMenuKey || key == radialMenuLayoutKey() ||
+           key == QStringLiteral("floating_toolbar/layout") ||
            key == QStringLiteral("screenshot_toolbar/layout") ||
            key == QStringLiteral("screenshot_toolbar/action_tools_layout") ||
            key == QStringLiteral("pin_to_screen/action_tools_layout") ||
@@ -176,6 +183,8 @@ bool cloudSettingLayoutComplete(const QString& key, const QJsonValue& raw) {
     QSet<QString> originalIds;
     QSet<QString> normalizedIds;
     const auto normalized = ConfigurationSchema::normalize(key, raw);
+    if (key == radialMenuLayoutKey())
+        return normalized.valid && normalized.value == raw;
     return normalized.valid && layoutIds(key, raw, originalIds) &&
            layoutIds(key, normalized.value, normalizedIds) &&
            std::all_of(originalIds.cbegin(), originalIds.cend(),
@@ -190,7 +199,7 @@ QJsonValue cloudSettingValue(const QString& key, const QJsonValue& local) {
         return model.isEmpty() ? kUnavailableCloudValue : QJsonValue(model);
     }
     const auto normalized = ConfigurationSchema::normalize(key, local);
-    if (!normalized.valid)
+    if (!normalized.valid || (key == radialMenuLayoutKey() && normalized.value != local))
         return kUnavailableCloudValue;
     // Local file recovery salvages individual bindings. A cloud action is one atomic list.
     if (ConfigurationSchema::entry(key)->valueKind == ConfigurationValueKind::ShortcutList &&
@@ -222,6 +231,9 @@ QJsonValue cloudSettingLocalValue(const QString& key, const QJsonValue& cloud,
         QSet<QString> ids;
         if (!layoutIds(key, cloud, ids))
             return kUnavailableCloudValue;
+        // An unavailable action leaves a gap on this device. Keep its raw slot in the snapshot.
+        if (key == radialMenuLayoutKey())
+            return ConfigurationSchema::normalize(key, cloud).value;
     }
     const auto value = cloudSettingValue(key, cloud);
     if (value.isUndefined())
