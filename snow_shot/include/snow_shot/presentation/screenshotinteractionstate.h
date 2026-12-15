@@ -12,6 +12,11 @@
 
 class ScreenshotSelectionModel;
 
+struct ScreenshotSelectionViewport {
+    QRect pixels;
+    QRectF canvas;
+};
+
 enum class ScreenshotActiveTool {
     Move,
     Select,
@@ -172,10 +177,17 @@ class ScreenshotInteractionState final {
     [[nodiscard]] bool movingSelection() const;
     [[nodiscard]] bool editing() const;
     [[nodiscard]] bool scrollingCapture() const;
+    // These tools use the selection's pixel bounds without replacing its editable geometry.
+    [[nodiscard]] bool usesRectangularViewport() const;
+    [[nodiscard]] ScreenshotSelectionViewport
+    selectionViewport(const ScreenshotSelectionModel& selection,
+                      std::optional<QRect> scrollingViewport = std::nullopt) const;
     [[nodiscard]] bool selecting() const;
     [[nodiscard]] bool preselectionActive(const ScreenshotSelectionModel& selection) const;
     [[nodiscard]] bool cursorMovementEnabled() const;
-    [[nodiscard]] bool selectionToolbarMode() const;
+    [[nodiscard]] bool canEditSelectionProperties() const;
+    // A border drag may first switch from a recognition tool to Move.
+    [[nodiscard]] bool canResizeSelectionFromBorder() const;
     [[nodiscard]] bool canResizeSelection() const;
     [[nodiscard]] bool selectionHandlesVisible() const;
 
@@ -192,7 +204,6 @@ class ScreenshotInteractionState final {
     ScreenshotSelectionDragMode m_dragMode = ScreenshotSelectionDragMode::None;
     bool m_dragging = false;
     bool m_marqueeGesture = false;
-    bool m_recognitionSelectionActive = false;
     quint64 m_selectionModeRevision = 0;
 };
 

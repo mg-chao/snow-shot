@@ -1,5 +1,6 @@
 #include "snow_shot/presentation/screenshotclipboardcontent.h"
 #include "snow_shot/presentation/screenshotrecognitionimage.h"
+#include "snow_shot/image/screenshotresultcompositor.h"
 #include "snow_shot/presentation/screenshotselectionshadowrenderer.h"
 #include "snowimageqtcodec.h"
 #include "../../test-support/memorysnapshot.h"

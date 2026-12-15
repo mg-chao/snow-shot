@@ -71,7 +71,9 @@ live authenticated endpoint. A later call discovers the endpoint again.
 6. Use `snow_shot_screenshot_recognize`, `snow_shot_screenshot_translate`, or `snow_shot_screenshot_auto_filter`; each returns
    an operation ID. Poll `snow_shot_screenshot_operation` and use `snow_shot_screenshot_edit_recognition` or
    `snow_shot_screenshot_export_recognition` for results. These operations use configured providers and
-   also work in silent sessions.
+   also work in silent sessions. Screenshot recognition reads the entire bounding rectangle of
+   `selection`, including gaps between regions and pixels outside rounded corners. Switching out
+   of recognition restores the original selection on screen.
 7. Use `snow_shot_screenshot_render`, `snow_shot_screenshot_save`, `snow_shot_screenshot_copy`, or
    `snow_shot_screenshot_pin`. Continue with the new revision returned by each output.
 8. Call `snow_shot_screenshot_finish` to close the capture and release ownership. Set

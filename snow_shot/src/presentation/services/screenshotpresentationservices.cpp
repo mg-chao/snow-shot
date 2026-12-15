@@ -57,11 +57,18 @@ PresentationLifecycle presentationLifecycle(const ScreenshotPresentationServices
             context.displaySession.cursorVisible};
 }
 
+ScreenshotSelectionViewport
+selectionViewport(const ScreenshotPresentationServicesContext& context) {
+    const auto scrolling =
+        context.activeScrollingViewport ? context.activeScrollingViewport() : std::nullopt;
+    return context.interaction.selectionViewport(context.selection, scrolling);
+}
+
 ScreenshotSelectionVisualState
 selectionVisualState(const ScreenshotPresentationServicesContext& context, bool toolbarHovered,
                      const QRectF& selection) {
-    if (context.interaction.scrollingCapture())
-        return ScreenshotSelectionVisualState::scrollingViewport(selection);
+    if (context.interaction.usesRectangularViewport())
+        return ScreenshotSelectionVisualState::rectangularViewport(selection);
 
     const bool regionOperation = context.selection.regionOperationActive();
     const bool shaped = regionOperation || context.selection.selectionRegion().rectCount() > 1;
@@ -447,16 +454,16 @@ ScreenshotPresentationServices::Preparation ScreenshotPresentationServices::prep
         m_state->pointerKnown = false;
         m_state->presentationDirty = true;
     }
-    const auto toolbar = toolbarPresentationState();
-    const auto visual =
-        selectionVisualState(m_context, m_selectionToolbarHovered, toolbar.selectionCanvas);
+    const auto viewport = selectionViewport(m_context);
+    const auto toolbar = toolbarPresentationState(viewport);
+    const auto visual = selectionVisualState(m_context, m_selectionToolbarHovered, viewport.canvas);
     ScreenshotShortcutHintContext hints{m_context.interaction.activeTool(),
                                         m_context.interaction.mode(),
                                         m_context.quickSelectionDisabledTools};
     hints.configuredShortcuts = m_configuredShortcuts;
     hints.smartSelectionEnabled = m_context.intelligentSelection.smartSelectionEnabled();
-    hints.multiRegionEditing =
-        !m_context.interaction.scrollingCapture() && m_context.selection.multiRegionEditing();
+    hints.multiRegionEditing = m_context.interaction.canEditSelectionProperties() &&
+                               m_context.selection.multiRegionEditing();
     hints.regionOperationActive = m_context.selection.regionOperationActive();
     hints.regionConstructionActive = m_context.selection.constructionActive();
     const bool firstSelection =
@@ -940,8 +947,11 @@ ScreenshotColorPickerContext ScreenshotPresentationServices::colorPickerContext(
 
 ScreenshotToolbarPresentationState
 ScreenshotPresentationServices::toolbarPresentationState() const {
-    const auto viewport =
-        m_context.activeScrollingViewport ? m_context.activeScrollingViewport() : std::nullopt;
+    return toolbarPresentationState(selectionViewport(m_context));
+}
+
+ScreenshotToolbarPresentationState ScreenshotPresentationServices::toolbarPresentationState(
+    const ScreenshotSelectionViewport& viewport) const {
     auto state = makeScreenshotToolbarPresentationState(m_context.interaction, m_context.selection,
                                                         viewport);
     state.selectionDisplayUnit = m_uiPreferences.selectionDisplayUnit;

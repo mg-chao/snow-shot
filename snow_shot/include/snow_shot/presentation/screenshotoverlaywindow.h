@@ -88,10 +88,6 @@ class ScreenshotOverlayWindow final : public QWidget {
                                      const QPointF& cursorGlobal = {});
     void setSelectionDraft(const QPainterPath& path, const QVector<QPointF>& vertices);
     void clearScreenshotSelection();
-    void setScreenshotSelectionRegion(const ScreenshotRegionGeometry& region,
-                                      const ScreenshotRegionGeometry& confirmed,
-                                      const QRectF& marquee, bool subtracting,
-                                      const QColor& danger);
     [[nodiscard]] bool hasScreenshotSelection() const;
     [[nodiscard]] bool screenshotSelectionHandlesVisible() const;
     void setScreenshotSelectionBorderVisible(bool visible);

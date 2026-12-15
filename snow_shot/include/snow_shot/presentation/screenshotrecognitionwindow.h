@@ -189,8 +189,7 @@ class ScreenshotRecognitionWindow final : public QWidget {
     void clearOcrPresentation();
     [[nodiscard]] std::optional<ScreenshotRecognitionImageSnapshot>
     imageSnapshot(QImage image, const QRectF& canvasRect, QImage filteredImage,
-                  const QRectF& filteredCanvasRect, const ScreenshotResultStyle& style,
-                  bool includeHiddenContent = false) const;
+                  const QRectF& filteredCanvasRect, bool includeHiddenContent = false) const;
     // The backdrop must not contain textAnnotations: canvas-text pages compose them once
     // after recognition content and before output opacity. Other result pages ignore them.
     [[nodiscard]] QImage

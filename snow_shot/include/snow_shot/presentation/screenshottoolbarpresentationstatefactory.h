@@ -3,14 +3,17 @@
 
 #include "snow_shot/presentation/screenshottoolbarpresenter.h"
 
-#include <optional>
-
 class ScreenshotInteractionState;
 class ScreenshotSelectionModel;
+struct ScreenshotSelectionViewport;
 
 [[nodiscard]] ScreenshotToolbarPresentationState
 makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
                                        const ScreenshotSelectionModel& selection,
-                                       std::optional<QRect> scrollingViewport = std::nullopt);
+                                       const ScreenshotSelectionViewport& viewport);
+
+[[nodiscard]] ScreenshotToolbarPresentationState
+makeScreenshotToolbarPresentationState(const ScreenshotInteractionState& interaction,
+                                       const ScreenshotSelectionModel& selection);
 
 #endif // SNOW_SHOT_PRESENTATION_SCREENSHOTTOOLBARPRESENTATIONSTATEFACTORY_H
